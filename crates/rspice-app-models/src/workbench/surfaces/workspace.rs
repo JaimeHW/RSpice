@@ -13,6 +13,7 @@
 
 pub(crate) mod card;
 pub(crate) use rspice_app_state::workbench::app_state::parts_index as catalog;
+mod datasheet;
 mod detail;
 mod editor;
 mod files;
@@ -293,6 +294,7 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>) {
         }
     });
     files::show_dialogs(ui.ctx(), cx, &catalog);
+    datasheet::show_dialog(ui.ctx(), cx);
     update::show(ui.ctx(), cx, &catalog);
 }
 

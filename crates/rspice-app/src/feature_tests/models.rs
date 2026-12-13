@@ -6,6 +6,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod browser_path;
 mod commands;
+mod datasheet_points;
 #[cfg(not(target_arch = "wasm32"))]
 mod gf180_kit;
 mod model_files;

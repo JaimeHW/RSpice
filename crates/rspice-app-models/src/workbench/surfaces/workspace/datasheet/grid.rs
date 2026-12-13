@@ -1,0 +1,538 @@
+//! How the Datasheet tab is drawn: the bar with the bench's biases and its
+//! units, and the table of the points in a band for each curve.
+
+use egui::{Id, Key, Rect, Stroke, Ui, UiBuilder, pos2, vec2};
+use rspice_simulation::model_curves::{TEMPERATURE, unit_scale, units_of};
+use rspice_ui_kit::panels::PANEL_INSET;
+use rspice_ui_kit::plot::paint_marker_swatch;
+
+use crate::ui::theme::{self, FontWeight};
+use crate::ui::tokens::{self, Tokens};
+use crate::ui::widgets::table::{
+    Cell, CellEditor, Column, DataTable, Group, LineHeights, TextRun, Tone, scroll_room,
+};
+use crate::ui::widgets::{
+    Button, PAGE_BAR_GAP, bar_actions, bar_button, compact_height, compact_page_bar_height, select,
+    select_width,
+};
+
+use super::super::super::model_curves::strip::{self, GROUP_GAP, NAME_GAP, WellRow};
+use super::super::editor::{ModelEdit, keep_escape};
+use super::columns::{Bench, figures};
+use super::sheet::BenchSheet;
+use super::table::number;
+use super::{BandShown, BarAction, DatasheetView, Menu, Place, TABLE_ID, Well, places};
+
+/// The column of the rows' numbers, and the least one of values is made.
+const NUMBER_WIDTH: f32 = 47.0;
+const VALUE_WIDTH: f32 = 72.0;
+/// The first of the two columns a point's values stand in.
+const X_COLUMN: usize = 1;
+/// The side of a band's mark, as the legend draws one.
+const MARK_SIDE: f32 = 8.0;
+const ADD_CURVE: &str = "Add curve";
+const OPEN_FILE: &str = "Open CSV file\u{2026}";
+const NO_POINTS: &str = "Type points read off the datasheet, or press Ctrl+V to paste rows of \
+                         them. They are drawn over the curve.";
+
+/// The table's column for one of a point's two values.
+pub(super) const fn column_of(cell: usize) -> usize {
+    X_COLUMN + cell
+}
+
+/// Which of a point's two values a column holds.
+pub(super) fn cell_of(column: usize) -> Option<usize> {
+    column.checked_sub(X_COLUMN).filter(|cell| *cell < 2)
+}
+
+/// A bias the reader has just finished with: what they typed, and whether
+/// they go on from it by the keyboard.
+struct Left {
+    well: Well,
+    text: String,
+    onward: bool,
+}
+
+impl DatasheetView {
+    /// The bar over the table: the biases every curve was taken at and the
+    /// unit of each column, spaced as the bias strip beside it is, then what
+    /// the tab does.
+    pub(super) fn bar(&mut self, ui: &mut Ui, edit: &mut ModelEdit) -> Option<BarAction> {
+        let t = Tokens::get(ui.ctx());
+        let bench = self.listed(edit)?;
+        let size = vec2(ui.available_width(), compact_page_bar_height(ui));
+        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        ui.painter().rect_filled(rect, 0.0, t.color.bg_panel);
+        ui.painter().hline(
+            rect.x_range(),
+            rect.bottom() - 0.5,
+            Stroke::new(1.0, t.color.border),
+        );
+        let centre = rect.top() + (rect.height() - 1.0) * 0.5;
+        let mut left = None;
+        let mut unit_picked = None;
+        let mut content = ui.new_child(UiBuilder::new().max_rect(rect));
+        let mut row = WellRow::new(&mut content, rect.left() + PANEL_INSET, centre);
+        for (at, quantity) in bench.bench.plots.conditions.iter().enumerate() {
+            let name = bench.bench.shown(*quantity);
+            row.name(&name);
+            let held = &bench.conditions[at];
+            left = self
+                .well(&mut row, Well::Condition(at), held, &name)
+                .or(left);
+            row.unit(quantity.unit);
+            row.x += GROUP_GAP;
+        }
+        for column in unit_columns(&bench.bench) {
+            let units = units_of(column.plain);
+            if units.len() < 2 {
+                continue;
+            }
+            row.name(&format!("{} in", column.names));
+            let label = format!("Unit of {}", column.names);
+            let options = units
+                .iter()
+                .map(|unit| (*unit).to_owned())
+                .collect::<Vec<_>>();
+            if let Some(picked) = row_select(&mut row, &label, column.unit, &options) {
+                unit_picked = Some((column.is_x, column.plain, units[picked]));
+            }
+            row.x += GROUP_GAP;
+        }
+        let used = row.x;
+        let mut actions = vec![BarAction::OpenFile];
+        if !self.is_empty(edit) && bench.takes_more_curves() {
+            actions.insert(0, BarAction::AddCurve);
+        }
+        let label = |action: BarAction| match action {
+            BarAction::AddCurve => ADD_CURVE,
+            BarAction::OpenFile => OPEN_FILE,
+        };
+        // One group at the bar's right end, from the units on where it does
+        // not all fit.
+        let widths = actions
+            .iter()
+            .map(|action| Button::new(label(*action)).measured_width(ui));
+        let width = widths.sum::<f32>() + PAGE_BAR_GAP * (actions.len() - 1) as f32;
+        let right = rect.right() - PANEL_INSET;
+        let room = Rect::from_min_max(
+            pos2((right - width).max(used).min(right), rect.top()),
+            pos2(right, rect.bottom() - 1.0),
+        );
+        let layout = egui::Layout::left_to_right(egui::Align::Center);
+        let mut end = ui.new_child(UiBuilder::new().max_rect(room).layout(layout));
+        end.spacing_mut().item_spacing.x = PAGE_BAR_GAP;
+        end.spacing_mut().interact_size.y = compact_height(&t.metrics);
+        let mut asked = None;
+        bar_actions(
+            &mut end,
+            "workbench.models.datasheet.bar",
+            &actions,
+            |ui, action, place| {
+                if bar_button(ui, place, label(action), None).clicked() {
+                    asked = Some(action);
+                }
+            },
+        );
+        if let Some(left) = left {
+            self.commit_well(edit, left.well, &left.text);
+        }
+        if let Some((is_x, plain, unit)) = unit_picked {
+            self.change(edit, |bench| {
+                if is_x {
+                    bench.bench.x_unit = unit;
+                } else {
+                    bench.set_unit(plain, unit);
+                }
+            });
+        }
+        asked
+    }
+
+    /// The well of one bias, its text kept while it has the keyboard.
+    fn well(
+        &mut self,
+        row: &mut WellRow<'_>,
+        well: Well,
+        stored: &str,
+        label: &str,
+    ) -> Option<Left> {
+        let typed = self.typing.as_ref().filter(|(held, _)| *held == well);
+        let mut text = typed.map_or(stored, |(_, text)| text).to_owned();
+        let refused = typed.is_none() && !text.is_empty() && number(&text).is_none();
+        if self.focus == Some(well) {
+            self.focus = None;
+            let ctx = row.ui.ctx();
+            ctx.memory_mut(|memory| memory.request_focus(well.id()));
+        }
+        let response = row.well(well.id(), &mut text, label, refused);
+        if response.has_focus() {
+            crate::workbench::app_state::report_escape_owner(&response);
+            self.typing = Some((well, text.clone()));
+        }
+        let was_typed = self.typing.as_ref().is_some_and(|(held, _)| *held == well);
+        if !was_typed || !strip::taken(&response) {
+            return None;
+        }
+        self.typing = None;
+        let (escaped, onward) = row.ui.input(|input| {
+            let tab = input.key_pressed(Key::Tab) && !input.modifiers.shift;
+            let onward = input.key_pressed(Key::Enter) || tab;
+            (input.key_pressed(Key::Escape), onward)
+        });
+        (!escaped).then_some(Left { well, text, onward })
+    }
+
+    /// The table, and what its bands, its cells and its keys asked for.
+    pub(super) fn table(&mut self, ui: &mut Ui, edit: &mut ModelEdit) {
+        let t = Tokens::get(ui.ctx());
+        let Some(bench) = self.listed(edit) else {
+            return;
+        };
+        let shown = self.bands_shown(edit);
+        let empty = self.is_empty(edit);
+        let places = places(&bench);
+        let mut open = self.open.take();
+        let open_row = open
+            .as_ref()
+            .and_then(|open| places.iter().position(|place| *place == open.place));
+        let columns = columns(ui, &bench.bench);
+        let groups = groups(&bench, &shown);
+
+        let mut left = None;
+        let mut quantity = None;
+        let mut menu = None;
+        let mut table = std::mem::take(&mut self.table);
+        let reveal = std::mem::take(&mut self.reveal);
+        // A row the tab turned to takes the keyboard with it, unless a cell
+        // or a well does.
+        let turned = reveal && open_row.is_none() && self.focus.is_none();
+        let mut band_words = |ui: &mut Ui, at: usize, room: Rect| {
+            let pressed = ui.input(|input| input.pointer.secondary_clicked());
+            if pressed
+                && ui.rect_contains_pointer(room)
+                && let Some(pointer) = ui.ctx().pointer_interact_pos()
+            {
+                menu = Some((Menu::Band(at), pointer));
+            }
+            self.band_words(ui, &bench, &shown, at, room, &mut left, &mut quantity)
+        };
+        let height = if empty {
+            // The sentence stands under the one row there is.
+            let lines = LineHeights::standard(&t);
+            lines.head + 2.0 * lines.row + 1.0
+        } else {
+            ui.available_height()
+        };
+        let editor = open_row.zip(open.as_mut()).map(|(row, open)| CellEditor {
+            row,
+            column: column_of(open.cell),
+            text: &mut open.text,
+            focus: std::mem::take(&mut open.focus),
+        });
+        let response = DataTable::new(TABLE_ID, &columns, places.len())
+            .state(&mut table)
+            .groups(&groups)
+            .band_words(&mut band_words)
+            .standard_rows()
+            .cell_selection()
+            .multi_select()
+            .max_height(height)
+            .reveal_selection(reveal)
+            .focus(turned)
+            .editing(editor)
+            .show(ui, |row| {
+                point_cells(&bench, &shown, places[row], open_row == Some(row))
+            });
+        self.table = table;
+        self.open = open;
+        self.focused = response.focused;
+        if empty {
+            ui.add_space(t.metrics.row_h * 0.5);
+            ui.horizontal(|ui| {
+                ui.add_space(PANEL_INSET);
+                let said = egui::RichText::new(NO_POINTS)
+                    .font(theme::sans(tokens::FS_1, FontWeight::Regular))
+                    .color(t.color.text_dim);
+                ui.add(egui::Label::new(said).wrap());
+            });
+        }
+        if let Some((band, quantity)) = quantity {
+            self.change(edit, |bench| bench.bands[band].quantity = quantity);
+        }
+        if let Some(Left { well, text, onward }) = left {
+            self.finish_well(edit, well, &text, onward);
+        }
+        self.answer(ui.ctx(), edit, &places, &response);
+        if self.open.is_some() {
+            keep_escape(ui);
+        }
+        if menu.is_some() {
+            self.menu = menu;
+        }
+    }
+
+    /// What a band says of its curve: its mark as the plot draws it, and the
+    /// biases that tell it from the others. Returns where the words end.
+    #[allow(clippy::too_many_arguments)]
+    fn band_words(
+        &mut self,
+        ui: &mut Ui,
+        bench: &BenchSheet,
+        shown: &[BandShown],
+        at: usize,
+        room: Rect,
+        left: &mut Option<Left>,
+        quantity: &mut Option<(usize, usize)>,
+    ) -> f32 {
+        let t = Tokens::get(ui.ctx());
+        let band = &bench.bands[at];
+        let plots = &bench.bench.plots;
+        let read = shown.get(at);
+        let ink = read
+            .and_then(|read| read.slot)
+            .map_or(t.color.text_dim, |slot| {
+                t.color.traces[slot % t.color.traces.len()]
+            });
+        let swatch = Rect::from_center_size(
+            pos2(room.left() + MARK_SIDE * 0.5, room.center().y),
+            vec2(MARK_SIDE, MARK_SIDE),
+        );
+        // A curve with no points has none in the plot to be told by.
+        let mark = read.and_then(|read| read.mark);
+        let words = if let Some(mark) = mark {
+            paint_marker_swatch(ui.painter(), swatch, ink, mark, egui::Color32::TRANSPARENT);
+            swatch.right() + NAME_GAP
+        } else {
+            room.left()
+        };
+        let mut row = WellRow::new(ui, words, room.center().y);
+        let mut end = None;
+        if plots.curves.len() > 1 {
+            let curves = plots.curves.iter();
+            let names = curves
+                .map(|curve| bench.bench.shown(*curve))
+                .collect::<Vec<_>>();
+            let label = format!("What curve {} plots", at + 1);
+            if let Some(picked) = row_select(&mut row, &label, &names[band.quantity], &names) {
+                *quantity = Some((at, picked));
+            }
+            end = Some(row.x);
+        }
+        let temperature = bench.bench.fixture.temperature_family();
+        let wells = [
+            plots.step.map(|step| (Well::Step(at), &band.step, step)),
+            temperature.then_some((Well::Temperature(at), &band.temperature, TEMPERATURE)),
+        ];
+        for (well, stored, quantity) in wells.into_iter().flatten() {
+            if end.is_some() {
+                row.x += GROUP_GAP;
+            }
+            let name = bench.bench.shown(quantity);
+            row.name(&name);
+            if let Some(finished) = self.well(&mut row, well, stored, &name) {
+                *left = Some(finished);
+            }
+            row.unit(quantity.unit);
+            end = Some(row.x);
+        }
+        end.unwrap_or_else(|| {
+            row.words(&bench.bench.shown(plots.curves[band.quantity]));
+            row.x
+        })
+    }
+}
+
+/// A select on a row of wells, as wide as its widest choice.
+fn row_select(
+    row: &mut WellRow<'_>,
+    label: &str,
+    selected: &str,
+    options: &[String],
+) -> Option<usize> {
+    let room = row.room(select_width(row.ui, options));
+    let id = Id::new((TABLE_ID, label));
+    let mut control = row.ui.new_child(UiBuilder::new().id(id).max_rect(room));
+    control.spacing_mut().interact_size.y = room.height();
+    select(&mut control, label, label, selected, options, room.width())
+}
+
+/// The table's columns: the rows' numbers, then the two values of a point
+/// and the two the model gives, all as wide.
+fn columns(ui: &Ui, bench: &Bench) -> Vec<Column> {
+    let units = unit_columns(bench);
+    let curves = units[1..].iter().map(UnitColumn::head).collect::<Vec<_>>();
+    let heads = [units[0].head(), curves.join(", ")];
+    let room = ui.available_width() - NUMBER_WIDTH - scroll_room(ui);
+    let width = (room / 4.0).floor().max(VALUE_WIDTH);
+    let number = |head: &str| Column::number(head, width).unsortable();
+    vec![
+        Column::number("", NUMBER_WIDTH).unsortable(),
+        number(&heads[0]),
+        number(&heads[1]),
+        number("Model").tooltip("What the model gives at the point."),
+        number("Error").tooltip("How far the model is from the point, relative to it."),
+    ]
+}
+
+/// The bands: how many points each has, and at its end how far the model is
+/// from them, or why they are not drawn.
+fn groups(bench: &BenchSheet, shown: &[BandShown]) -> Vec<Group> {
+    let mut names: Vec<String> = Vec::new();
+    let mut first_row = 0;
+    let mut groups = Vec::with_capacity(bench.bands.len());
+    for (at, band) in bench.bands.iter().enumerate() {
+        let name = bench.name(band);
+        // A band folds by what it is called, so each is called its own.
+        let alike = names.iter().filter(|held| **held == name).count();
+        let label = if alike == 0 {
+            name.clone()
+        } else {
+            format!("{name} ({})", alike + 1)
+        };
+        names.push(name);
+        let points = shown.get(at).map_or(0, |read| read.read.rows.len());
+        let mut group = Group::new(label, first_row);
+        group = match points {
+            0 => group.uncounted(),
+            count => group.counting(count),
+        };
+        if let Some(read) = shown.get(at) {
+            if let Some(refusal) = &read.read.refusal {
+                group = group.facts(vec![TextRun::Value(refusal.clone())], Tone::Error);
+            } else if let Some(fit) = read.fit {
+                let said = TextRun::Muted(format!("error {fit:.1} %"));
+                group = group.facts(vec![said], Tone::Neutral);
+            }
+        }
+        groups.push(group);
+        first_row += band.rows.len() + 1;
+    }
+    groups
+}
+
+/// One row's cells; the one `open` for typing says nothing of itself yet.
+fn point_cells(bench: &BenchSheet, shown: &[BandShown], place: Place, open: bool) -> Vec<Cell> {
+    let Place { band, row } = place;
+    let held = &bench.bands[band];
+    let mut cells = vec![Cell::faint((row + 1).to_string())];
+    let Some(values) = held.rows.get(row) else {
+        cells.extend([Cell::number("").editable(), Cell::number("").editable()]);
+        cells.extend([Cell::empty(), Cell::empty()]);
+        return cells;
+    };
+    let read = shown.get(band);
+    let refused = read.and_then(|read| {
+        let refused = &read.read.refused;
+        let at = refused
+            .binary_search_by_key(&row, |(row, _, _)| *row)
+            .ok()?;
+        refused.get(at)
+    });
+    cells.extend(values.iter().enumerate().map(|(cell, text)| {
+        let value = Cell::number(text.clone()).editable();
+        match refused {
+            Some((_, at, _)) if *at == cell => value.toned(Tone::Error),
+            _ => value.strong(),
+        }
+    }));
+    if let Some((_, cell, why)) = refused.filter(|_| !open) {
+        // A value still to come is said, and one that is none is marked.
+        let said = Cell::text(why.clone()).over_next(1);
+        cells.push(if values[*cell].is_empty() {
+            said.dimmed()
+        } else {
+            said.toned(Tone::Error)
+        });
+        cells.push(Cell::empty());
+        return cells;
+    }
+    let drawn = read.filter(|read| read.slot.is_some());
+    let point = drawn.and_then(|read| {
+        let point = read.read.rows.binary_search(&row).ok()?;
+        Some((*read.model.get(point)?, *read.error.get(point)?))
+    });
+    let Some((model, error)) = point else {
+        cells.extend([Cell::empty(), Cell::empty()]);
+        return cells;
+    };
+    let unit = bench.bench.units[held.quantity];
+    let scale = unit_scale(unit, bench.bench.plots.curves[held.quantity].unit).unwrap_or(1.0);
+    cells.push(model.map_or_else(
+        || Cell::absent().hint("The curve does not reach this point."),
+        |model| Cell::number(short(model / scale)).dimmed(),
+    ));
+    cells.push(error.map_or_else(Cell::empty, |error| {
+        Cell::number(signed_percent(error)).dimmed()
+    }));
+    cells
+}
+
+/// A column's quantities that are in one unit: the X axis alone, then those
+/// the curves plot.
+struct UnitColumn {
+    names: String,
+    is_x: bool,
+    plain: &'static str,
+    unit: &'static str,
+}
+
+impl UnitColumn {
+    fn head(&self) -> String {
+        if self.unit.is_empty() {
+            self.names.clone()
+        } else {
+            format!("{} ({})", self.names, self.unit)
+        }
+    }
+}
+
+fn unit_columns(bench: &Bench) -> Vec<UnitColumn> {
+    let mut columns = vec![UnitColumn {
+        names: bench.shown(bench.plots.x),
+        is_x: true,
+        plain: bench.plots.x.unit,
+        unit: bench.x_unit,
+    }];
+    for (quantity, unit) in bench.plots.curves.iter().zip(&bench.units) {
+        let name = bench.shown(*quantity);
+        let mut curves = columns[1..].iter_mut();
+        match curves.find(|column| column.plain == quantity.unit) {
+            Some(column) => {
+                column.names.push_str(", ");
+                column.names.push_str(&name);
+            }
+            None => columns.push(UnitColumn {
+                names: name,
+                is_x: false,
+                plain: quantity.unit,
+                unit,
+            }),
+        }
+    }
+    columns
+}
+
+/// `value` to four figures, the last of them a nought too, so the values of
+/// a column read alike.
+fn short(value: f64) -> String {
+    let size = value.abs();
+    if (0.1..10_000.0).contains(&size) {
+        let decimals = 3 - size.log10().floor() as i32;
+        return format!("{value:.*}", decimals.max(0) as usize).replace('-', "\u{2212}");
+    }
+    let rounded = format!("{value:.3e}").parse::<f64>();
+    figures(rounded.unwrap_or(value)).replace('-', "\u{2212}")
+}
+
+/// A relative error in percent, its sign always shown.
+fn signed_percent(error: f64) -> String {
+    let percent = format!("{:.1} %", (error * 100.0).abs());
+    if percent == "0.0 %" {
+        percent
+    } else if error < 0.0 {
+        format!("\u{2212}{percent}")
+    } else {
+        format!("+{percent}")
+    }
+}

@@ -2,9 +2,9 @@
 //! threads every run shares on desktop, in a worker of its own in the
 //! browser. Dropping the last handle stops it.
 
-use rspice_simulation::model_curves::{CurveKey, CurveRequest, CurveRunError, CurveSet};
+use rspice_simulation::model_curves::{CurveKey, CurveRequest};
 
-pub(super) type Answer = Result<CurveSet, CurveRunError>;
+use super::Answer;
 
 /// A request being solved.
 #[derive(Debug)]

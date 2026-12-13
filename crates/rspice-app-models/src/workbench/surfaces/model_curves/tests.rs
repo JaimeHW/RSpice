@@ -32,7 +32,7 @@ fn drawn(subject: &CurveSubject, state: &mut ModelCurvesState) -> Arc<Answer> {
         };
         let _ = ctx.run_ui(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                show_model_curves(ui, subject, state);
+                show_model_curves(ui, subject, state, None);
             });
         });
         if !state.is_solving()

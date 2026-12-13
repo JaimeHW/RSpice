@@ -9,7 +9,8 @@
 //!
 //! The points read off the part's datasheet are saved with it. Those of a
 //! part in a file the project only reads are kept in the project, with its
-//! record of the file: the file is never written.
+//! record of the file: the file is never written. What was typed for a point
+//! and is none is saved nowhere, and the save says so.
 
 use std::path::Path;
 
@@ -45,11 +46,15 @@ pub fn save_edit(
         .editing
         .as_mut()
         .ok_or_else(|| "No model is being edited.".to_owned())?;
+    let left_out = left_out(edit);
+    if edit.unsaved() && !edit.has_changes() {
+        return Ok(format!("{} has nothing else to save.{left_out}", edit.name));
+    }
     if let (true, true, Some(library)) = (edit.read_only, edit.unsaved(), edit.library.clone()) {
         model.publish_datasheet(&library, &edit.name, edit.points.to_vec())?;
         edit.saved_points = std::sync::Arc::clone(&edit.points);
         return Ok(format!(
-            "Saved the datasheet points of {} in the project. Undo takes the save back.",
+            "Saved the datasheet points of {} in the project. Undo takes the save back.{left_out}",
             edit.name
         ));
     }
@@ -86,8 +91,25 @@ pub fn save_edit(
     };
     saved(edit, &library, &name);
     Ok(format!(
-        "Saved {name} in the project's own models. Undo takes the save back."
+        "Saved {name} in the project's own models. Undo takes the save back.{left_out}"
     ))
+}
+
+/// What of the datasheet points a save of `edit` leaves out, after what the
+/// status line says it saved; nothing where every one is a point.
+fn left_out(edit: &ModelEdit) -> String {
+    match edit.unread_points() {
+        [] => String::new(),
+        [only] => format!(" {only}"),
+        [first, more @ ..] => {
+            let rows = if more.len() == 1 {
+                "row is"
+            } else {
+                "rows are"
+            };
+            format!(" {first} {} more {rows} left out too.", more.len())
+        }
+    }
 }
 
 /// What `text`, one `.model` card, defines, as the project's own models

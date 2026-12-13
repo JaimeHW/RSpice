@@ -11,15 +11,15 @@ use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 
 /// The strip's inset from the pane's edges.
-const STRIP_INSET: f32 = 8.0;
+pub(in crate::workbench::surfaces) const STRIP_INSET: f32 = 8.0;
 /// The air between a bias's name and its first well.
-const NAME_GAP: f32 = 6.0;
+pub(in crate::workbench::surfaces) const NAME_GAP: f32 = 6.0;
 /// The air between a value's well and its unit.
 const UNIT_GAP: f32 = 3.0;
 /// The air either side of the "to" that joins a range's two wells.
 const JOIN_GAP: f32 = 6.0;
 /// The air between two biases on a row.
-const GROUP_GAP: f32 = 16.0;
+pub(in crate::workbench::surfaces) const GROUP_GAP: f32 = 16.0;
 /// A well's room beside its value: egui's single-line inset either side and
 /// the cursor's width.
 const WELL_PAD: f32 = 2.0 * 4.0 + 2.0;
@@ -28,6 +28,109 @@ const WELL_LEAST: &str = "00";
 /// How many times the strip's middling bias a bias is as wide as when it is
 /// set on a row of its own rather than in a column with the others.
 const WIDE: f32 = 2.0;
+
+/// One row of named wells, in the words and wells Results' instrument bar
+/// sets its controls in: each quantity is its name, its value in a well as
+/// wide as the value and its unit, every one on the same baseline and the
+/// same air apart. The bias strip is rows of them, and so are the bar and
+/// the bands of the datasheet points beside it.
+pub(in crate::workbench::surfaces) struct WellRow<'u> {
+    pub(in crate::workbench::surfaces) ui: &'u mut Ui,
+    centre: f32,
+    baseline: f32,
+    /// Where the next thing on the row stands.
+    pub(in crate::workbench::surfaces) x: f32,
+}
+
+impl<'u> WellRow<'u> {
+    /// A row from `left`, its middle at `centre`.
+    pub(in crate::workbench::surfaces) fn new(ui: &'u mut Ui, left: f32, centre: f32) -> Self {
+        // A value's baseline in its well: the well centres its line.
+        let probe = ui.painter().layout_no_wrap(
+            "0".to_owned(),
+            theme::field_mono(),
+            Tokens::get(ui.ctx()).color.text,
+        );
+        Self {
+            baseline: centre + first_baseline(&probe) - probe.size().y * 0.5,
+            ui,
+            centre,
+            x: left,
+        }
+    }
+
+    /// Words that name no quantity.
+    pub(in crate::workbench::surfaces) fn words(&mut self, text: &str) {
+        let galley = bar_words(self.ui, text);
+        let width = galley.size().x;
+        self.ui.painter().galley(
+            pos2(self.x, self.baseline - first_baseline(&galley)),
+            galley,
+            Tokens::get(self.ui.ctx()).color.text_dim,
+        );
+        self.x += width;
+    }
+
+    /// The name a quantity starts with.
+    pub(in crate::workbench::surfaces) fn name(&mut self, name: &str) {
+        self.words(name);
+        self.x += NAME_GAP;
+    }
+
+    /// What the last well's value is in.
+    pub(in crate::workbench::surfaces) fn unit(&mut self, unit: &str) {
+        self.x += UNIT_GAP;
+        self.words(unit);
+    }
+
+    /// Room `width` wide for a control, the row's controls' height tall.
+    pub(in crate::workbench::surfaces) fn room(&mut self, width: f32) -> Rect {
+        let height = crate::ui::widgets::compact_height(&Tokens::get(self.ui.ctx()).metrics);
+        let room = Rect::from_min_size(
+            pos2(self.x, self.centre - height * 0.5),
+            vec2(width, height),
+        );
+        self.x += width;
+        room
+    }
+
+    /// A value's well, read out as `label`, its text in the error tone where
+    /// it is `refused`.
+    pub(in crate::workbench::surfaces) fn well(
+        &mut self,
+        id: egui::Id,
+        text: &mut String,
+        label: &str,
+        refused: bool,
+    ) -> egui::Response {
+        let room = self.room(well_width(self.ui, text));
+        let mut well = egui::TextEdit::singleline(text)
+            .id(id)
+            .font(theme::field_mono())
+            .vertical_align(egui::Align::Center);
+        if refused {
+            well = well.text_color(Tokens::get(self.ui.ctx()).color.err);
+        }
+        let response = self.ui.put(room, well);
+        crate::ui::widgets::name_control(self.ui, &response, label);
+        response
+    }
+}
+
+/// How wide the well of `text` stands.
+fn well_width(ui: &Ui, text: &str) -> f32 {
+    let figures = |text: &str| {
+        ui.painter()
+            .layout_no_wrap(
+                text.to_owned(),
+                theme::field_mono(),
+                Tokens::get(ui.ctx()).color.text,
+            )
+            .size()
+            .x
+    };
+    figures(text).max(figures(WELL_LEAST)) + WELL_PAD
+}
 
 /// The text of every well, and the biases it was filled from.
 #[derive(Debug, Clone, Default)]
@@ -233,17 +336,9 @@ pub(super) fn bias_strip(
     }
 
     // Measured before anything is laid out, so the rows are chosen whole.
-    let field_font = theme::field_mono();
-    let figures = |text: &str| {
-        ui.painter()
-            .layout_no_wrap(text.to_owned(), field_font.clone(), t.color.text)
-            .size()
-            .x
-    };
-    let least = figures(WELL_LEAST);
     let well_widths = texts
         .iter()
-        .map(|text| figures(text.as_str()).max(least) + WELL_PAD)
+        .map(|text| well_width(ui, text))
         .collect::<Vec<_>>();
     let to_width = bar_words(ui, "to").size().x;
     let measured = biases
@@ -263,7 +358,6 @@ pub(super) fn bias_strip(
     let room = ui.available_width() - 2.0 * STRIP_INSET;
     let layout = Layout::of(&measured, room);
 
-    let control = crate::ui::widgets::compact_height(&t.metrics);
     // Each row as tall as a bar, the last one's last point the strip's rule.
     let row_h = rspice_ui_kit::widgets::compact_page_bar_height(ui);
     let refusal_rows = usize::from(drafts.refused.is_some());
@@ -283,47 +377,24 @@ pub(super) fn bias_strip(
     if shown.is_none() {
         content.disable();
     }
-    // A value's baseline in its well: the well centres its line.
-    let probe = content
-        .painter()
-        .layout_no_wrap("0".to_owned(), field_font.clone(), t.color.text);
-    let baseline_below_centre = first_baseline(&probe) - probe.size().y * 0.5;
     let mut committed = false;
     for (index, bias) in biases.iter().enumerate() {
         let spot = layout.spots[index];
         let centre = rect.top() + row_h * spot.row as f32 + (row_h - 1.0) * 0.5;
-        let baseline = centre + baseline_below_centre;
-        let mut x = rect.left() + STRIP_INSET + spot.left;
-        let say = |ui: &Ui, x: f32, text: &str| {
-            let galley = bar_words(ui, text);
-            let width = galley.size().x;
-            ui.painter().galley(
-                pos2(x, baseline - first_baseline(&galley)),
-                galley,
-                t.color.text_dim,
-            );
-            width
-        };
-        say(&content, x, &bias.name);
-        x += spot.name + NAME_GAP;
+        let left = rect.left() + STRIP_INSET + spot.left;
+        let mut row = WellRow::new(&mut content, left, centre);
+        row.name(&bias.name);
+        // The wells of a column start after its widest name.
+        row.x = left + spot.name + NAME_GAP;
         for (part, well) in bias.wells.clone().enumerate() {
             if part > 0 {
-                x += JOIN_GAP;
-                x += say(&content, x, "to") + JOIN_GAP;
+                row.x += JOIN_GAP;
+                row.words("to");
+                row.x += JOIN_GAP;
             }
-            let width = well_widths[well];
-            let at = Rect::from_min_size(pos2(x, centre - control * 0.5), vec2(width, control));
-            let response = content.put(
-                at,
-                egui::TextEdit::singleline(&mut *texts[well])
-                    .id(well_id(well))
-                    .font(field_font.clone())
-                    .vertical_align(egui::Align::Center),
-            );
-            crate::ui::widgets::name_control(&content, &response, &bias.label);
+            let response = row.well(well_id(well), texts[well], &bias.label, false);
             committed |= taken(&response);
-            x += width + UNIT_GAP;
-            x += say(&content, x, bias.unit);
+            row.unit(bias.unit);
         }
     }
     if let Some(refusal) = &drafts.refused {
@@ -509,7 +580,7 @@ fn first_baseline(galley: &egui::Galley) -> f32 {
 }
 
 /// Whether the reader has just finished with a well.
-fn taken(response: &egui::Response) -> bool {
+pub(in crate::workbench::surfaces) fn taken(response: &egui::Response) -> bool {
     response.lost_focus()
         || (response.has_focus()
             && response

@@ -1,7 +1,7 @@
-//! The one model being edited, on the page in place of the parts: its text
-//! and its parameters on tabs of the left column, kept in step both ways, and
-//! its curves on the right, drawn from the text as it stands whichever tab is
-//! open. A pane is drawn only for what there is: a subcircuit that takes no
+//! The one model being edited, on the page in place of the parts: its text,
+//! its parameters and its datasheet points on tabs of the left column, the
+//! first two kept in step both ways, and its curves on the right, drawn from
+//! the text as it stands whichever tab is open. A pane is drawn only for what there is: a subcircuit that takes no
 //! parameters is its text alone.
 
 use std::path::PathBuf;
@@ -21,6 +21,7 @@ use crate::ui::widgets::{
     ActionPlace, Button, DockStrip, PageBar, Problem, StripTab, bar_actions, bar_button,
 };
 use crate::workbench::app_state::UnsavedModelEdit;
+use crate::workbench::app_state::{escape_owner_was_let_go, report_escape_owner};
 use crate::workbench::design_system::section_header_words;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::framework::requests::StandardCommand;
@@ -34,6 +35,7 @@ use rspice_app_workbench::workbench::text_editor::virtual_text_editor::{
 use super::super::model_curves::{RunReads, TextPart};
 use super::card::{self, ParameterRow};
 use super::catalog::{Catalog, Kept, PartForm, PartRow};
+use super::datasheet::{self, DatasheetView, Sheet};
 use super::{ModelsWorkspace, Switch};
 
 /// The key a model written from nothing is held under: the catalog has no
@@ -69,6 +71,10 @@ pub struct ModelEdit {
     pub points: Arc<[DatasheetCurve]>,
     /// The points as last saved.
     pub saved_points: Arc<[DatasheetCurve]>,
+    /// The points as the Datasheet tab holds them, with the cells that are
+    /// no points yet; none until the reader changes one.
+    pub(super) sheet: Option<Arc<Sheet>>,
+    pub(super) datasheet: DatasheetView,
     pub undo: Vec<Step>,
     pub redo: Vec<Step>,
     /// The value being typed into the parameter table: its row and text.
@@ -83,6 +89,7 @@ pub struct ModelEdit {
 pub struct Step {
     text: String,
     points: Arc<[DatasheetCurve]>,
+    sheet: Option<Arc<Sheet>>,
 }
 
 /// A tab of the editor's left column.
@@ -91,13 +98,20 @@ enum EditTab {
     #[default]
     Text,
     Parameters,
+    Datasheet,
 }
 
 impl ModelEdit {
     /// The text or the points have changes not saved, or the model was
     /// never saved. The points of a part the project does not own are still
-    /// the project's to keep.
+    /// the project's to keep. What was typed for a point and is none yet is
+    /// in no save, so it is never let go unasked.
     pub fn unsaved(&self) -> bool {
+        self.has_changes() || !self.unread_points().is_empty()
+    }
+
+    /// Whether a save would write anything.
+    pub(super) fn has_changes(&self) -> bool {
         self.points != self.saved_points
             || !self.read_only && (self.new || !self.text.equals_str(&self.saved))
     }
@@ -107,10 +121,16 @@ impl ModelEdit {
         self.key.starts_with(NEW_KEY)
     }
 
+    /// What of the Datasheet tab a save leaves out, each with why.
+    pub(super) fn unread_points(&self) -> &[String] {
+        self.sheet.as_ref().map_or(&[], |sheet| sheet.unread())
+    }
+
     fn step(&self) -> Step {
         Step {
             text: self.text.to_string(),
             points: Arc::clone(&self.points),
+            sheet: self.sheet.clone(),
         }
     }
 
@@ -120,6 +140,7 @@ impl ModelEdit {
             self.text = TextSnapshot::from(step.text);
         }
         self.points = step.points;
+        self.sheet = step.sheet;
     }
 
     /// Set the model as `step` has it, which Undo takes back.
@@ -149,6 +170,17 @@ impl ModelEdit {
         self.replace(Step {
             text,
             points: Arc::clone(&self.points),
+            sheet: self.sheet.clone(),
+        });
+    }
+
+    /// Set the model's datasheet points to those of `sheet`, which Undo
+    /// takes back.
+    pub(super) fn set_sheet(&mut self, sheet: Sheet) {
+        self.replace(Step {
+            text: self.text.to_string(),
+            points: Arc::clone(sheet.points()),
+            sheet: Some(Arc::new(sheet)),
         });
     }
 
@@ -165,9 +197,18 @@ impl ModelEdit {
         if part.datasheet != self.saved_points {
             if self.points == self.saved_points {
                 self.points = Arc::clone(&part.datasheet);
+                self.sheet = None;
             }
             self.saved_points = Arc::clone(&part.datasheet);
         }
+    }
+
+    /// Why the model can keep no datasheet points; none where it can.
+    pub(super) fn points_refusal(&self) -> Option<&'static str> {
+        (self.read_only && self.library.is_none()).then_some(
+            "The models built into RSpice keep no points. Edit a copy in this project, and give \
+             the points to the copy.",
+        )
     }
 
     /// Make the model a copy in the project, not yet given a file.
@@ -261,6 +302,8 @@ pub(super) fn recover(
         text: TextSnapshot::from(recovered.text),
         points: recovered.points.into(),
         saved_points: recovered.saved_points.into(),
+        sheet: None,
+        datasheet: DatasheetView::default(),
         undo: Vec::new(),
         redo: Vec::new(),
         editing: None,
@@ -302,6 +345,8 @@ fn edit_of(catalog: &Catalog, part: &PartRow, copy: bool) -> ModelEdit {
         text: TextSnapshot::from(text),
         points: Arc::clone(&part.datasheet),
         saved_points: Arc::clone(&part.datasheet),
+        sheet: None,
+        datasheet: DatasheetView::default(),
         undo: Vec::new(),
         redo: Vec::new(),
         editing: None,
@@ -327,6 +372,8 @@ fn new_card(name: &str, spice_type: &str) -> ModelEdit {
         text: TextSnapshot::from(format!(".model {name} {spice_type}()")),
         points: Arc::default(),
         saved_points: Arc::default(),
+        sheet: None,
+        datasheet: DatasheetView::default(),
         undo: Vec::new(),
         redo: Vec::new(),
         editing: None,
@@ -473,9 +520,13 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
     // from, once nothing else on the page holds the keyboard: a first Escape
     // in the text leaves the text.
     let workspace = &cx.state.workspace;
+    let asking = |edit: &ModelEdit| edit.datasheet.is_asking();
     if workspace.switching.is_none()
         && workspace.creating.is_none()
         && workspace.removing.is_none()
+        && !workspace.editing.as_ref().is_some_and(asking)
+        && !egui::Popup::is_any_open(ui.ctx())
+        && !escape_owner_was_let_go(ui.ctx())
         && ui.ctx().memory(|memory| memory.focused().is_none())
         && ui.input(|input| input.key_pressed(egui::Key::Escape))
     {
@@ -506,8 +557,9 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
         saved: &edit.saved,
         datasheet: &edit.points,
     };
-    let curves = !read.problems.is_empty()
-        || part.has_bench(&RunReads::of(cx.model), &mut cx.state.model_curves);
+    let problem = !read.problems.is_empty();
+    let bench = part.bench(&RunReads::of(cx.model), &mut cx.state.model_curves);
+    let curves = problem || bench.is_some();
     let body = ui.available_rect_before_wrap();
     let curves_width = if curves {
         crate::workbench::layout::LayoutSpec::model_curves_width(body.width())
@@ -532,21 +584,32 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
     let Some(edit) = cx.state.workspace.editing.as_mut() else {
         return;
     };
-    // The text and the parameters each take the column's height, on tabs
-    // as the view page's are; the curves beside them follow an edit made on
-    // either. A problem in the text marks its tab, so it shows while the
-    // parameters are open. A model that takes no parameters has its text
-    // alone, under no tabs.
-    if rows.is_empty() {
-        edit.tab = EditTab::Text;
-    } else {
+    // Each page takes the column's height, on tabs as the view page's are;
+    // the curves beside them follow an edit made on any. A problem in the
+    // text marks its tab, so it shows while another is open. A model that
+    // takes no parameters has none to list, one no bench draws has no curve
+    // to give points to, and a page alone stands under no tabs.
+    let mut view = std::mem::take(&mut edit.datasheet);
+    view.turn_to(bench, problem);
+    let mut pages = vec![EditTab::Text];
+    let mut tabs = vec![StripTab::new("Text").problem(problem.then_some(Problem::Failure))];
+    if !rows.is_empty() {
         let set = rows.iter().filter(|row| row.written.is_some()).count();
-        let problem = (!read.problems.is_empty()).then_some(Problem::Failure);
-        let tabs = [
-            StripTab::new("Text").problem(problem),
-            StripTab::new("Parameters").count(set),
-        ];
-        let pages = [EditTab::Text, EditTab::Parameters];
+        pages.push(EditTab::Parameters);
+        tabs.push(StripTab::new("Parameters").count(set));
+    }
+    if view.has_bench() {
+        let points = view.count(edit);
+        let tab = StripTab::new("Datasheet");
+        pages.push(EditTab::Datasheet);
+        tabs.push(if points > 0 { tab.count(points) } else { tab });
+    }
+    edit.datasheet = view;
+    let before = edit.tab;
+    if !pages.contains(&edit.tab) {
+        edit.tab = EditTab::Text;
+    }
+    if pages.len() > 1 {
         let current = pages.iter().position(|tab| *tab == edit.tab).unwrap_or(0);
         let asked = DockStrip::new("workbench.models.editor.tabs", "Model pages", &tabs)
             .current(current, true)
@@ -556,6 +619,12 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
             edit.tab = *tab;
         }
     }
+    if before == EditTab::Datasheet && edit.tab != before {
+        let mut view = std::mem::take(&mut edit.datasheet);
+        view.leave(edit);
+        edit.datasheet = view;
+    }
+    let mut points_asked = datasheet::Outcome::default();
     match edit.tab {
         EditTab::Text => {
             if let Some(file) = edit.file_shown() {
@@ -565,6 +634,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
             text_page(&mut left_ui, edit, &read, messages);
         }
         EditTab::Parameters => parameters_page(&mut left_ui, edit, &rows, subcircuit),
+        EditTab::Datasheet => points_asked = datasheet::show(&mut left_ui, edit),
     }
     // The curves, from the text as it stands.
     let now = edit.text.to_string();
@@ -592,14 +662,26 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
                 saved: &edit.saved,
                 datasheet: &edit.points,
             };
-            part.show(
-                &mut right_ui,
-                &RunReads::of(cx.model),
-                &mut cx.state.model_curves,
-            );
+            let reads = RunReads::of(cx.model);
+            let curves = &mut cx.state.model_curves;
+            let pressed = part.show(&mut right_ui, &reads, curves, edit.datasheet.marked());
+            let shown = part.bench(&reads, curves);
+            // The tab reads the curves before they are drawn beside it.
+            if edit.tab == EditTab::Datasheet
+                && shown.is_some_and(|shown| edit.datasheet.is_behind(&shown))
+            {
+                ui.ctx().request_repaint();
+            }
+            if let Some(pressed) = pressed {
+                let mut view = std::mem::take(&mut edit.datasheet);
+                view.pick(edit, pressed);
+                edit.datasheet = view;
+                edit.tab = EditTab::Datasheet;
+            }
         }
     }
     ui.allocate_rect(body, egui::Sense::hover());
+    points_asked.apply(cx);
     let workspace = &mut cx.state.workspace;
     if back {
         workspace.show_parts();
@@ -623,6 +705,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
             let saved = Step {
                 text: edit.saved.clone(),
                 points: Arc::clone(&edit.saved_points),
+                sheet: None,
             };
             edit.replace(saved);
         }
@@ -772,6 +855,19 @@ fn parameters_page(ui: &mut Ui, edit: &mut ModelEdit, rows: &[ParameterRow], sub
         }
         Some(EditOutcome::Cancel) => edit.editing = None,
         None => {}
+    }
+    if edit.editing.is_some() {
+        keep_escape(ui);
+    }
+}
+
+/// Escape in a table's open cell drops what was typed there, and is no
+/// shortcut of the page's.
+pub(super) fn keep_escape(ui: &Ui) {
+    if let Some(cell) = ui.memory(|memory| memory.focused())
+        && let Some(cell) = ui.ctx().read_response(cell)
+    {
+        report_escape_owner(&cell);
     }
 }
 

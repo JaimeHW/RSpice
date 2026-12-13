@@ -13,9 +13,9 @@
 //! answers kept are the ones the reader asked for in this session; nothing
 //! else is solved.
 
-mod panes;
+pub(super) mod panes;
 mod solving;
-mod strip;
+pub(super) mod strip;
 mod subject;
 #[cfg(test)]
 mod tests;
@@ -28,8 +28,8 @@ use std::sync::Arc;
 use egui::{Align, Layout, RichText, Ui, vec2};
 use rspice_model_library::DatasheetCurve;
 use rspice_simulation::model_curves::{
-    Biases, CurveKey, CurveModel, CurveRequest, CurveRunError, DatasheetBiases, DatasheetPoints,
-    Fixture,
+    Biases, CurveDevice, CurveKey, CurveModel, CurveRequest, CurveRunError, CurveSet,
+    DatasheetBiases, DatasheetPoints, Fixture,
 };
 
 use crate::state::model_library::{LibraryPartKind, ModelLibrary};
@@ -39,7 +39,7 @@ use crate::ui::widgets::{
     Button, SegmentedWidth, busy_mark, segmented, segmented_natural_width, select, select_width,
 };
 
-use solving::{Answer, Solving};
+use solving::Solving;
 pub use subject::{NoBench, RunReads, curve_model_of_part};
 
 /// What the Curves view measures: a model, the model as it was last saved
@@ -89,6 +89,9 @@ impl CurveSubject {
         self
     }
 }
+
+/// What a bench drew of a model, or why it drew nothing.
+pub type Answer = Result<CurveSet, CurveRunError>;
 
 /// Which model and bench a set of biases is for.
 type BenchOf = ([u8; 32], Fixture);
@@ -147,6 +150,21 @@ impl ModelCurvesState {
                 self.chosen.remove(&bench);
             }
         }
+    }
+
+    /// Show `fixture` of the part last shown where its datasheet points
+    /// were taken, letting go biases the reader set there.
+    pub fn show_at_points(&mut self, fixture: Fixture) {
+        self.fixture = Some(fixture);
+        if let Some((_, Ok(subject))) = &self.part {
+            self.chosen.remove(&(subject.part, fixture));
+        }
+    }
+
+    /// The answer last drawn for the part `part` on `fixture`.
+    fn drawn(&self, part: u64, fixture: Fixture) -> Option<Arc<Answer>> {
+        let key = self.last_drawn.get(&(part, fixture))?;
+        self.answers.get(key).cloned()
     }
 
     /// Take in the answers that came in since the last frame.
@@ -226,6 +244,24 @@ enum Slot {
     Original,
 }
 
+/// A datasheet point on the bench shown: which of the bench's datasheet
+/// curves it is of, and its place on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PointPlace {
+    pub curve: usize,
+    pub point: usize,
+}
+
+/// The bench a part's curves are shown on, the biases it runs at where they
+/// are known, and what was last drawn there.
+#[derive(Debug, Clone)]
+pub struct BenchShown {
+    pub device: CurveDevice,
+    pub fixture: Fixture,
+    pub biases: Option<Biases>,
+    pub drawn: Option<Arc<Answer>>,
+}
+
 /// What the Curves view holds, for a test that reads what it drew.
 #[cfg(any(test, feature = "test-support"))]
 impl crate::workbench::slots::ModelsState {
@@ -237,9 +273,7 @@ impl crate::workbench::slots::ModelsState {
 
     /// Every answer the Curves view drew this session.
     #[must_use]
-    pub fn curve_answers(
-        &self,
-    ) -> Vec<Result<rspice_simulation::model_curves::CurveSet, CurveRunError>> {
+    pub fn curve_answers(&self) -> Vec<Answer> {
         self.model_curves
             .answers
             .values()
@@ -288,7 +322,7 @@ pub fn show_part_curves(
         state.part = Some((key, subject));
     }
     let subject = state.part.as_ref().map(|(_, subject)| subject.clone());
-    show_subject(ui, subject, state);
+    show_subject(ui, subject, state, None);
 }
 
 /// The curves of `subject`, or why it has none.
@@ -296,12 +330,10 @@ fn show_subject(
     ui: &mut Ui,
     subject: Option<Result<CurveSubject, NoBench>>,
     state: &mut ModelCurvesState,
-) {
-    let Some(subject) = subject else {
-        return;
-    };
-    match subject {
-        Ok(subject) => show_model_curves(ui, &subject, state),
+    marked: Option<&[PointPlace]>,
+) -> Option<PointPlace> {
+    match subject? {
+        Ok(subject) => show_model_curves(ui, &subject, state, marked),
         Err(NoBench(why)) => {
             rspice_ui_kit::panels::empty_state(
                 ui,
@@ -309,6 +341,7 @@ fn show_subject(
                 "No curves for this part",
                 &why,
             );
+            None
         }
     }
 }
@@ -339,19 +372,34 @@ pub struct TextPart<'a> {
 }
 
 impl TextPart<'_> {
-    /// Whether a bench draws curves of the part as its text writes it: a
-    /// subcircuit whose pins name no op-amp has none, so its editor gives
-    /// the curves no room.
-    pub fn has_bench(&self, reads: &RunReads<'_>, state: &mut ModelCurvesState) -> bool {
-        matches!(self.subject(reads, state), Some(Ok(_)))
-    }
-
     /// Draw the part's curves in all of `ui`'s room, its text read in place
     /// of what its file holds among what a run of the open test `reads`, so
-    /// they follow the text as it is edited.
-    pub fn show(&self, ui: &mut Ui, reads: &RunReads<'_>, state: &mut ModelCurvesState) {
+    /// they follow the text as it is edited, with the datasheet points
+    /// `marked` picked out. Returns the point the reader pressed.
+    pub fn show(
+        &self,
+        ui: &mut Ui,
+        reads: &RunReads<'_>,
+        state: &mut ModelCurvesState,
+        marked: &[PointPlace],
+    ) -> Option<PointPlace> {
         let subject = self.subject(reads, state);
-        show_subject(ui, subject, state);
+        show_subject(ui, subject, state, Some(marked))
+    }
+
+    /// The bench the part's curves are shown on. None where no bench draws
+    /// any: a subcircuit whose pins name no op-amp has none, so its editor
+    /// gives the curves no room.
+    pub fn bench(&self, reads: &RunReads<'_>, state: &mut ModelCurvesState) -> Option<BenchShown> {
+        let subject = self.subject(reads, state)?.ok()?;
+        let device = subject.model.device;
+        let fixture = bench_shown(device, state.fixture);
+        Some(BenchShown {
+            device,
+            fixture,
+            biases: state.biases_of(&subject, fixture),
+            drawn: state.drawn(subject.part, fixture),
+        })
     }
 
     /// What the bench reads of the part, read again only when its text, its
@@ -397,14 +445,27 @@ impl TextPart<'_> {
     }
 }
 
-/// Draw `subject`'s curves in all of `ui`'s room: the bench choice and the
-/// strip of its biases on top, the panes under them.
-pub fn show_model_curves(ui: &mut Ui, subject: &CurveSubject, state: &mut ModelCurvesState) {
-    let fixtures = subject.model.device.fixtures();
-    let fixture = state
-        .fixture
+/// The bench shown of `device`: the one the reader `chose` where the device
+/// is measured on it, else its first.
+fn bench_shown(device: CurveDevice, chose: Option<Fixture>) -> Fixture {
+    let fixtures = device.fixtures();
+    chose
         .filter(|fixture| fixtures.contains(fixture))
-        .unwrap_or(fixtures[0]);
+        .unwrap_or(fixtures[0])
+}
+
+/// Draw `subject`'s curves in all of `ui`'s room: the bench choice and the
+/// strip of its biases on top, the panes under them. Where the page lists
+/// the datasheet points, those `marked` are picked out, and the one the
+/// reader pressed is returned.
+pub fn show_model_curves(
+    ui: &mut Ui,
+    subject: &CurveSubject,
+    state: &mut ModelCurvesState,
+    marked: Option<&[PointPlace]>,
+) -> Option<PointPlace> {
+    let fixtures = subject.model.device.fixtures();
+    let fixture = bench_shown(subject.model.device, state.fixture);
     state.fixture = Some(fixture);
     state.collect();
     let bench_of = (subject.digest, fixture);
@@ -456,7 +517,7 @@ pub fn show_model_curves(ui: &mut Ui, subject: &CurveSubject, state: &mut ModelC
     let actions = bench_band(ui, fixtures, fixture, state.is_solving(), chosen.is_some());
     if let Some(choice) = actions.fixture {
         state.fixture = Some(choice);
-        return;
+        return None;
     }
     if actions.cancel {
         for solving in [&state.solving, &state.solving_original]
@@ -468,7 +529,7 @@ pub fn show_model_curves(ui: &mut Ui, subject: &CurveSubject, state: &mut ModelC
     }
     if actions.defaults {
         state.choose(subject, fixture, None);
-        return;
+        return None;
     }
     let shown_biases = state.biases_of(subject, fixture);
     if let Some(biases) = strip::bias_strip(
@@ -486,7 +547,7 @@ pub fn show_model_curves(ui: &mut Ui, subject: &CurveSubject, state: &mut ModelC
         if cancelled_row(ui) {
             state.answers.remove(&key);
         }
-        return;
+        return None;
     }
     // The panes run to the column's edges and down to the dock under it,
     // as a Results plot does, on the ground every plot in Results stands on;
@@ -517,12 +578,20 @@ pub fn show_model_curves(ui: &mut Ui, subject: &CurveSubject, state: &mut ModelC
                         .as_deref()
                         .and_then(|original| original.as_ref().ok()),
                     datasheet: &subject.datasheet,
+                    marked,
                 },
             ),
-            Some(Err(error)) => panes::message(ui, &error.to_string(), false),
-            None => panes::message(ui, "Solving the curves.", false),
+            Some(Err(error)) => {
+                panes::message(ui, &error.to_string(), false);
+                None
+            }
+            None => {
+                panes::message(ui, "Solving the curves.", false);
+                None
+            }
         }
-    });
+    })
+    .inner
 }
 
 /// `model` reading its own card alone, where its own library is one file
