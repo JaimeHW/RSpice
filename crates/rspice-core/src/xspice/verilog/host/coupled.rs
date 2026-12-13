@@ -173,6 +173,10 @@ impl DigitalActiveExchange<'_> {
     pub(crate) fn require_standalone_execution(&self) -> Result<(), DigitalRunError> {
         self.host.get().require_standalone_execution()
     }
+    /// Whether a net an event participant observes changed in this settle.
+    pub(crate) fn has_external_changes(&self) -> bool {
+        self.host.get().has_external_changes()
+    }
     pub(crate) fn read_signal(&self, signal: DigitalSignalId) -> Option<&FourStateValue> {
         self.host.get().read(signal)
     }

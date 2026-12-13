@@ -46,8 +46,10 @@ impl Clone for DigitalSignalStore {
             bridged,
             charge,
             delays,
+            external_writes,
         } = self;
         Self {
+            external_writes: *external_writes,
             strengths: Arc::clone(strengths),
             passed: passed.clone(),
             bridged: bridged.clone(),
@@ -133,6 +135,7 @@ impl Clone for DigitalSignalStore {
             bridged,
             charge,
             delays,
+            external_writes,
         } = self;
         let Self {
             plan: source_plan,
@@ -173,7 +176,9 @@ impl Clone for DigitalSignalStore {
             bridged: source_bridged,
             charge: source_charge,
             delays: source_delays,
+            external_writes: source_external_writes,
         } = source;
+        *external_writes = *source_external_writes;
         delays.clone_from(source_delays);
         *strengths = Arc::clone(source_strengths);
         passed.clone_from(source_passed);

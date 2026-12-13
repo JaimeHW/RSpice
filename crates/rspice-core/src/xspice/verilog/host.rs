@@ -941,6 +941,26 @@ impl DigitalHost {
         self.effects.finish()
     }
 
+    /// How many writes from outside the design the store has taken; see
+    /// `DigitalSignalStore::external_writes`.
+    pub(crate) fn external_writes(&self) -> u64 {
+        self.store.external_writes()
+    }
+
+    /// Whether a net an event participant observes has changed since the
+    /// participant last took the changes.
+    pub(crate) fn has_external_changes(&self) -> bool {
+        self.store.has_external_changes()
+    }
+
+    /// Forget the changes no participant took. For a copy of the host that no
+    /// participant will ever read, run ahead of the analog clock.
+    pub(crate) fn discard_external_changes(&mut self) {
+        if self.store.has_external_changes() {
+            self.store.take_external_changes();
+        }
+    }
+
     /// Severity-task counts over the run.
     pub(crate) fn hdl_severities(&self) -> super::effects::SeverityCounts {
         self.effects.severities()

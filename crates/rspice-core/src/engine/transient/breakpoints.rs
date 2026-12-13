@@ -306,9 +306,12 @@ impl Engine {
         circuit: &mut crate::circuit::CircuitData,
         breakpoints: &mut BreakpointManager,
         accepted_time: Value,
-        tstop: Value,
+        (tstop, max_step): (Value, Value),
         read_step_completions: bool,
     ) -> Result<(), crate::engine::SimulationError> {
+        // The HDL entry below is the first activation the analog side can
+        // see, which the wheel finds by running ahead of this point.
+        circuit.run_hdl_ahead(super::hdl_reach(accepted_time, tstop, max_step))?;
         let key = circuit.breakpoint_request_key(accepted_time);
         let mut runtime_breakpoints = Vec::new();
         let mut landings = Vec::new();

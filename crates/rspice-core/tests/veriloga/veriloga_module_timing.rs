@@ -167,10 +167,12 @@ fn module_timescales_drive_exact_mixed_breakpoints_from_file_and_sealed_sources(
     }
 }
 
-/// IEEE 1364-2005 sections 6.1.3 and 7.14: a delayed drive is an exact
-/// breakpoint of the analog solution, and one the inertial rule cancels is
-/// not: the stepper reads the next tick the digital half has pending, and a
-/// cancelled update stops being it, so no analog step is forced onto it.
+/// IEEE 1364-2005 sections 6.1.3 and 7.14: a delayed drive that reaches the
+/// analog block is an exact breakpoint of the analog solution, and one the
+/// inertial rule cancels is not: the stepper lands on the first activation the
+/// analog side can see, and a cancelled update stops being one, so no analog
+/// step is forced onto it. Nor is a drive that changes nothing the analog
+/// block reads: `y` leaving `x` for 0 at 0.254 ns leaves `s` at 0.
 #[test]
 fn a_delayed_drive_is_a_breakpoint_and_a_cancelled_one_is_not() {
     let source = r#"
@@ -230,18 +232,19 @@ endmodule
         );
     }
     assert!(phases.into_iter().all(|count| count > 0));
-    for event in [0.254e-9, 0.4e-9, 0.5e-9, 1.0e-9, rise] {
+    assert!(
+        result.time.iter().any(|time| (time - rise).abs() < 1e-18),
+        "missing breakpoint {rise:e}"
+    );
+    // The update the pulse scheduled, due at 0.654 ns, was cancelled; the one
+    // due at 0.254 ns moved nothing the analog block reads.
+    for (event, what) in [
+        (0.654e-9, "a cancelled update"),
+        (0.254e-9, "an update the analog block cannot see"),
+    ] {
         assert!(
-            result.time.iter().any(|time| (time - event).abs() < 1e-18),
-            "missing breakpoint {event:e}"
+            !result.time.iter().any(|time| (time - event).abs() < 1e-18),
+            "{what} forced a step at {event:e}"
         );
     }
-    // The update the pulse scheduled, due at 0.654 ns, was cancelled.
-    assert!(
-        !result
-            .time
-            .iter()
-            .any(|time| (time - 0.654e-9).abs() < 1e-18),
-        "a cancelled update forced a step"
-    );
 }

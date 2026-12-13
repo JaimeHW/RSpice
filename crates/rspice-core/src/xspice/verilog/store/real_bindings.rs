@@ -441,6 +441,7 @@ impl DigitalSignalStore {
         reals: &[(ExternalRealDriverId, f64)],
     ) {
         assert!(self.external_batch.is_none());
+        self.external_writes = self.external_writes.wrapping_add(1);
         self.external_batch = Some(Vec::new());
         let start = self.external_changes.len();
         self.publish_external_drives(bits);

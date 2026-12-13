@@ -501,6 +501,23 @@ impl super::CircuitData {
         self.scheduler.next_xspice_activation()
     }
 
+    /// Run the HDL wheel ahead of the accepted point to `horizon` seconds,
+    /// the furthest the stepper can step from it, so that
+    /// [`Self::next_hdl_activation`] answers with the first activation the
+    /// analog side can see rather than the first one queued. See
+    /// `MixedDigitalCoordinator::run_ahead`.
+    pub(crate) fn run_hdl_ahead(&mut self, horizon: Value) -> Result<(), crate::SimulationError> {
+        #[cfg(feature = "veriloga")]
+        if let Some(coordinator) = self.scheduler.mixed_digital_coordinator.as_mut() {
+            coordinator
+                .run_ahead(&self.mixed_signal_hosts, horizon)
+                .map_err(shared_error)?;
+        }
+        #[cfg(not(feature = "veriloga"))]
+        let _ = horizon;
+        Ok(())
+    }
+
     /// Publish the transient stepper's hard minimum timestep to every lane.
     ///
     /// The scheduler stores and normalizes it once; every mixed module holds a

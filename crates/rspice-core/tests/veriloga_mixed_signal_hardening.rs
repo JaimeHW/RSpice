@@ -318,7 +318,7 @@ const FINGERPRINTED_FIXTURES: &[(&str, &str, Pinned)] = &[
         },
     ),
     (
-        "every_digital_activation_becomes_a_bit_exact_accepted_timepoint",
+        "every_activation_the_analog_side_sees_becomes_a_bit_exact_accepted_timepoint",
         "hardening_clock_divider",
         // Re-measured three times. 02921aeeb put the output behind an XSPICE
         // converter, which takes the deck off device truncation and onto the
@@ -382,9 +382,16 @@ const FINGERPRINTED_FIXTURES: &[(&str, &str, Pinned)] = &[
         // it into 1.7e-21 s at 171.21 ns, which every later point kept. The
         // root is now correctly rounded on every platform, and macOS measures
         // Linux's grid and voltage hash (0x00d9_39ce_b861_87f7).
+        //
+        // Re-measured on Windows x64, 1760 -> 1511, when an activation that
+        // changes nothing the analog side reads stopped being a timepoint:
+        // the 99 falling clock edges inside the run run inside the steps that
+        // contain them, and the landing and restart each cost go with them.
+        // All 100 QDIV edges stay accepted points with their own bits, and no
+        // falling edge before the stop is one.
         Pinned::Grid {
-            points: 1760,
-            grid_hash: 0xeb89_2010_5782_1df1,
+            points: 1511,
+            grid_hash: 0x8902_a196_be68_328d,
         },
     ),
     (
@@ -4166,21 +4173,23 @@ fn a_long_chain_of_crossings_accumulates_no_quantization_drift() {
 
 /// **Bound 3.** The other direction has no error: an event's tick seconds
 /// become an accepted analog timepoint bit-exactly, at every event of a long
-/// run.
+/// run that the analog side can see.
 ///
 /// This is D5 clause 2 — `tests/xspice/sync_contract.rs` pins it on one awkward event
-/// time, through the XSPICE path — exercised here over two hundred consecutive
+/// time, through the XSPICE path — exercised here over a hundred consecutive
 /// events of a mixed module instead. The chain is `next_hdl_activation` →
 /// `collect_transient_runtime_breakpoints` → `BreakpointManager::limit_step` →
 /// `snap_to_breakpoint`, and the last of those is what makes `t + dt` land on
 /// the stored breakpoint's own `f64` rather than a neighbour of it.
 ///
-/// The module toggles an internal clock every five ticks, so the events are
-/// `5 ns, 10 ns, 15 ns …` — and every one of those has to appear in the
-/// accepted grid with the bits `ticks_to_seconds` produced, not merely within
-/// tolerance of them.
+/// The module toggles an internal clock every five ticks and its output on
+/// each rising edge, so the output's events are `5 ns, 15 ns, 25 ns …` — and
+/// every one of those has to appear in the accepted grid with the bits
+/// `ticks_to_seconds` produced, not merely within tolerance of them. The
+/// falling clock edges between them change nothing the converter reads, so
+/// they run inside the steps that contain them and none is a timepoint.
 #[test]
-fn every_digital_activation_becomes_a_bit_exact_accepted_timepoint() {
+fn every_activation_the_analog_side_sees_becomes_a_bit_exact_accepted_timepoint() {
     const TSTOP_NS: u32 = 1000;
     const ACTIVATION_TICKS: u64 = 5;
 
@@ -4197,23 +4206,39 @@ fn every_digital_activation_becomes_a_bit_exact_accepted_timepoint() {
         events >= 200,
         "the run must cover many events for this to be a chain, saw {events}"
     );
-    let mut missing = Vec::new();
-    for index in 1..=events {
-        let expected = tick_to_seconds(index * ACTIVATION_TICKS);
-        if !result
+    let accepted = |seconds: f64| {
+        result
             .time
             .iter()
-            .any(|time| time.to_bits() == expected.to_bits())
-        {
-            missing.push(expected);
-        }
-    }
+            .any(|time| time.to_bits() == seconds.to_bits())
+    };
+    // Odd multiples of five ticks are rising clock edges, where QDIV moves.
+    // The last falling edge is the stop, which is a point of its own.
+    let (rising, falling): (Vec<u64>, Vec<u64>) = (1..events).partition(|index| index % 2 == 1);
+    let missing: Vec<f64> = rising
+        .iter()
+        .map(|index| tick_to_seconds(index * ACTIVATION_TICKS))
+        .filter(|seconds| !accepted(*seconds))
+        .collect();
     assert!(
         missing.is_empty(),
-        "{} of {events} digital activations were not accepted timepoints with their own \
-         bits; first few: {:?}",
+        "{} of {} QDIV edges were not accepted timepoints with their own bits; first few: {:?}",
         missing.len(),
+        rising.len(),
         &missing[..missing.len().min(5)]
+    );
+    let landed: Vec<f64> = falling
+        .iter()
+        .map(|index| tick_to_seconds(index * ACTIVATION_TICKS))
+        .filter(|seconds| accepted(*seconds))
+        .collect();
+    assert!(
+        landed.is_empty(),
+        "{} of {} falling clock edges, which change nothing the analog side reads, were \
+         landed on; first few: {:?}",
+        landed.len(),
+        falling.len(),
+        &landed[..landed.len().min(5)]
     );
 }
 
@@ -4456,7 +4481,9 @@ fn a_femtosecond_follow_up_activation_lands_instead_of_ending_the_run() {
 /// restarts through `mark_external_breakpoint_solved`, which leaves the
 /// runtime schedule alone. The window this case is about belongs to the
 /// ordinary restart — so the nanosecond activation here moves no boundary, and
-/// only the follow-up does.
+/// only the follow-up does. It reads `V(p, n)` instead, which is what makes it
+/// a point the stepper lands on: an activation that neither reads the analog
+/// solution nor moves a boundary runs inside the step that contains it.
 const MERGE_WINDOW_FOLLOW: &str = r#"
 `timescale 1ps/1fs
 `include "disciplines.vams"
@@ -4467,7 +4494,7 @@ module merge_window_follow(p, n, qd);
     reg spin, qd;
     initial begin spin = 1'b0; qd = 1'b0; end
     always begin
-        #1000 spin = ~spin;
+        #1000 spin = (V(p, n) > 1.0) ? spin : ~spin;
         #0.05 qd = ~qd;
     end
     analog I(p, n) <+ V(p, n) / 1000000.0;
@@ -6017,7 +6044,7 @@ fn an_off_grid_xspice_wake_is_dated_at_the_nearest_tick() {
 //=============================================================================
 
 /// A module whose discrete half re-arms itself every femtosecond forever, and
-/// never tells the analog side anything.
+/// samples the analog solution each time without driving anything back.
 ///
 /// `#0.001` on a `1ps/1fs` timescale is one unit of the declared *precision*:
 /// a free-running one-femtosecond process, a decade below the ten-femtosecond
@@ -6031,7 +6058,10 @@ fn an_off_grid_xspice_wake_is_dated_at_the_nearest_tick() {
 /// accepted point would instead trip the interleave guard, which reads a net
 /// that flips as fast as the solver samples it as a zero-delay feedback loop;
 /// what is being pinned here is the *schedule*, with the analog boundary
-/// entirely quiet.
+/// entirely quiet. It reads `V(p, n)` at each activation, because a schedule
+/// that reads nothing of the analog solution and drives nothing into it runs
+/// inside the steps that contain it and owes the stepper no point at all: only
+/// an activation the analog side can see is landed on.
 const FEMTOSECOND_FREE_RUNNING: &str = r#"
 `timescale 1ps/1fs
 `include "disciplines.vams"
@@ -6042,7 +6072,7 @@ module femtosecond_free_running(p, n, q);
     reg q;
     integer ticks;
     initial begin q = 1'b0; ticks = 0; end
-    always #0.001 ticks = ticks + 1;
+    always #0.001 ticks = ticks + (V(p, n) > 1.0);
     analog I(p, n) <+ V(p, n) / 1000000.0;
 endmodule
 "#;
@@ -6067,7 +6097,9 @@ endmodule
 /// what makes reaching `tstop` a statement about the reset: without it these
 /// same points would end the run.
 fn interrupted_femtosecond_cadence(sub_minimum_run: usize) -> String {
-    let ticks = "        #0.001 ticks = ticks + 1;\n".repeat(sub_minimum_run);
+    // Each activation samples the solution, as [`FEMTOSECOND_FREE_RUNNING`]'s
+    // does, so each is one the stepper lands on.
+    let ticks = "        #0.001 ticks = ticks + (V(p, n) > 1.0);\n".repeat(sub_minimum_run);
     format!(
         r#"
 `timescale 1ps/1fs

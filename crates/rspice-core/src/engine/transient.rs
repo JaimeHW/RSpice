@@ -231,13 +231,16 @@ fn xyce_iteration_retry_timestep(rejected_dt: Value, hard_min_dt: Value, max_dt:
 /// ([`BreakpointLanding::AnalogModelEvent`]), and whether a discrete activation
 /// is among the instants it serves.
 fn accepted_veriloga_event_time(
-    circuit: &crate::circuit::CircuitData,
+    circuit: &mut crate::circuit::CircuitData,
     floor_grid: &mut FloorLandingGrid,
     accepted_time: Value,
     hard_min_dt: Value,
-    stop_time: Value,
+    (stop_time, max_step): (Value, Value),
     next_breakpoint: Option<Value>,
 ) -> Result<(Option<Value>, bool, bool), SimulationError> {
+    // The HDL lane below answers with the first activation the analog side
+    // can see, which the wheel finds by running ahead of this point.
+    circuit.run_hdl_ahead(hdl_reach(accepted_time, stop_time, max_step))?;
     // An analog event less than one floor before the next scheduled
     // breakpoint is that breakpoint's instant computed another way
     // ([`crate::numerics::integration::coincides_before`]): no interval
@@ -323,6 +326,21 @@ fn accepted_veriloga_event_time(
         analog_event.is_some_and(|event| event <= target),
         activation.is_some_and(|activation| activation <= target),
     ))
+}
+
+/// How far the HDL wheel runs ahead of the point accepted at `accepted_time`
+/// to find the next activation the analog side can see: twice the longest step
+/// the stepper may take from it, and never past the stop.
+///
+/// What the wheel reports is a function of this reach and the committed
+/// digital state, so a resumed run, which computes it from the same accepted
+/// point and the same window, gets the uninterrupted run's answer.
+pub(super) fn hdl_reach(accepted_time: Value, stop_time: Value, max_step: Value) -> Value {
+    if max_step.is_finite() && max_step > 0.0 {
+        (accepted_time + 2.0 * max_step).min(stop_time)
+    } else {
+        stop_time
+    }
 }
 
 /// The latest of a run of instants each less than one floor after the one
@@ -5887,7 +5905,7 @@ impl Engine {
                 &mut circuit,
                 &mut breakpoints,
                 resume_time,
-                tstop,
+                (tstop, max_step),
                 !resumed,
             )?;
         }
@@ -6403,7 +6421,7 @@ impl Engine {
                     &mut circuit,
                     &mut breakpoints,
                     resume_time,
-                    tstop,
+                    (tstop, max_step),
                     true,
                 )?;
                 (
@@ -6411,11 +6429,11 @@ impl Engine {
                     pending_analog_model_event,
                     pending_landing_serves_activation,
                 ) = accepted_veriloga_event_time(
-                    &circuit,
+                    &mut circuit,
                     &mut veriloga_floor_grid,
                     resume_time,
                     timestep.hard_min_dt(),
-                    tstop,
+                    (tstop, max_step),
                     breakpoints.next_after(resume_time),
                 )?;
                 if circuit.has_any_veriloga_devices()
@@ -7026,11 +7044,11 @@ impl Engine {
                 pending_analog_model_event,
                 pending_landing_serves_activation,
             ) = accepted_veriloga_event_time(
-                &circuit,
+                &mut circuit,
                 &mut veriloga_floor_grid,
                 resume_time,
                 timestep.hard_min_dt(),
-                tstop,
+                (tstop, max_step),
                 breakpoints.next_after(resume_time),
             )?;
         }
@@ -7048,11 +7066,11 @@ impl Engine {
                 pending_analog_model_event,
                 pending_landing_serves_activation,
             ) = accepted_veriloga_event_time(
-                &circuit,
+                &mut circuit,
                 &mut veriloga_floor_grid,
                 resume_time,
                 timestep.hard_min_dt(),
-                tstop,
+                (tstop, max_step),
                 breakpoints.next_after(resume_time),
             )?;
             if circuit.has_any_veriloga_devices()
@@ -12673,7 +12691,7 @@ impl Engine {
                             &mut circuit,
                             &mut breakpoints,
                             t,
-                            tstop,
+                            (tstop, max_step),
                             true,
                         )?;
                     }
@@ -12698,11 +12716,11 @@ impl Engine {
                         pending_analog_model_event,
                         pending_landing_serves_activation,
                     ) = accepted_veriloga_event_time(
-                        &circuit,
+                        &mut circuit,
                         &mut veriloga_floor_grid,
                         t,
                         timestep.hard_min_dt(),
-                        tstop,
+                        (tstop, max_step),
                         breakpoints.next_after(t),
                     )?;
                     if analysis_final_step {
@@ -13497,7 +13515,7 @@ impl Engine {
                     &mut circuit,
                     &mut breakpoints,
                     t,
-                    tstop,
+                    (tstop, max_step),
                     true,
                 )?;
             }
@@ -13506,11 +13524,11 @@ impl Engine {
                 pending_analog_model_event,
                 pending_landing_serves_activation,
             ) = accepted_veriloga_event_time(
-                &circuit,
+                &mut circuit,
                 &mut veriloga_floor_grid,
                 t,
                 timestep.hard_min_dt(),
-                tstop,
+                (tstop, max_step),
                 breakpoints.next_after(t),
             )?;
             if analysis_final_step {

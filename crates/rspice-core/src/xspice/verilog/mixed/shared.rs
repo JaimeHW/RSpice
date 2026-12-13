@@ -4,6 +4,7 @@ use super::super::store::{ExternalBitDriverId, StoreError};
 use super::*;
 #[doc(hidden)]
 pub mod checkpoint;
+mod lookahead;
 mod observations;
 use crate::xspice::event_scheduler::EventLattice;
 use crate::xspice::event_scheduler::EventTarget;
@@ -296,6 +297,9 @@ pub struct MixedDigitalCoordinator {
     /// Receives the HDL output each committed trial produced. Output of a
     /// trial the solver rejects never reaches it.
     hdl_output: Option<Arc<dyn crate::config::HdlOutputSink>>,
+    /// The wheel run ahead of the accepted point, which decides the
+    /// activations the analog stepper lands on; see `lookahead.rs`.
+    lookahead: lookahead::Lookahead,
 }
 
 /// A design-requested end of run, with where it was requested.
@@ -772,6 +776,7 @@ impl MixedDigitalCoordinator {
             drives: Vec::new(),
             publications: Vec::new(),
             hdl_output: None,
+            lookahead: Default::default(),
         })
     }
 
@@ -784,6 +789,7 @@ impl MixedDigitalCoordinator {
     ) {
         use super::super::effects::files::HdlFileOptions;
         self.hdl_output = config.output.clone();
+        self.lookahead.forget();
         let digital = self.digital.make_mut();
         digital.configure_effects(super::super::effects::HdlEffectsConfig {
             plusargs: config.plusargs.clone(),
@@ -866,6 +872,7 @@ impl MixedDigitalCoordinator {
             drives: Vec::new(),
             publications: Vec::new(),
             hdl_output: self.hdl_output.clone(),
+            lookahead: Default::default(),
         }
     }
 
@@ -935,6 +942,7 @@ impl MixedDigitalCoordinator {
 
     #[doc(hidden)]
     pub fn start(&mut self) -> Result<(), MixedSignalError> {
+        self.lookahead.forget();
         if !self.enabled {
             self.digital.make_mut().prepare_start()?;
             self.enabled = true;
@@ -963,6 +971,7 @@ impl MixedDigitalCoordinator {
         drivers: &[(DigitalSignalId, EventTarget)],
         fallbacks: &[usize],
     ) -> Result<Vec<super::super::store::ExternalRealDriverId>, DigitalRunError> {
+        self.lookahead.forget();
         self.digital
             .make_mut()
             .attach_external_reals_with_fallbacks(observed, drivers, fallbacks)
@@ -974,6 +983,7 @@ impl MixedDigitalCoordinator {
         observed: &[usize],
         drivers: &[(usize, EventTarget)],
     ) -> Result<Vec<ExternalBitDriverId>, DigitalRunError> {
+        self.lookahead.forget();
         self.digital
             .make_mut()
             .attach_external_bits(observed, drivers)
@@ -984,6 +994,7 @@ impl MixedDigitalCoordinator {
         &mut self,
         drivers: &[ExternalBitDriverId],
     ) -> Result<(), DigitalRunError> {
+        self.lookahead.forget();
         self.digital.make_mut().observe_other_drivers(drivers)
     }
 
@@ -992,6 +1003,7 @@ impl MixedDigitalCoordinator {
         &mut self,
         drivers: &[ExternalBitDriverId],
     ) -> Result<(), DigitalRunError> {
+        self.lookahead.forget();
         self.digital.make_mut().segregate_external_bits(drivers)
     }
 
@@ -1070,6 +1082,7 @@ impl MixedDigitalCoordinator {
             .map(|(node, _, source)| (node, source))
             .collect();
         sources.extend(deck_reals);
+        self.lookahead.forget();
         self.digital.make_mut().configure_traces(&sources, retained);
     }
 
@@ -1095,6 +1108,7 @@ impl MixedDigitalCoordinator {
                 },
             )
             .collect();
+        self.lookahead.forget();
         self.digital.make_mut().trace_variables(vars);
     }
 
@@ -1203,8 +1217,17 @@ impl MixedDigitalCoordinator {
     /// nonblocking-update wakeup and external bit drivers, which belong to no
     /// module, and an answer of `None` there is the honest one.
     #[doc(hidden)]
+    ///
+    /// Once a transient has started the wheel running ahead
+    /// ([`Self::run_ahead`]), the activation reported is the first one the
+    /// analog side can see, within the reach the stepper gave: the others run
+    /// inside the steps that contain them (see `lookahead.rs`).
     pub fn next_event_time(&self) -> Result<Option<(Option<&str>, f64)>, MixedSignalError> {
-        let Some((tick, process)) = self.digital.next_tick_process() else {
+        let next = match self.visible_activation(self.ahead_horizon())? {
+            Some(visible) => visible,
+            None => self.digital.next_tick_process(),
+        };
+        let Some((tick, process)) = next else {
             return Ok(None);
         };
         let seconds = self
@@ -1342,7 +1365,18 @@ impl MixedDigitalCoordinator {
                 detail: "circuit digital acceptance must advance time".into(),
             });
         }
-        if let Some(next) = self.digital.next_tick()
+        // The activations the analog side cannot see run inside this step;
+        // only the first one it can see is owed a landing (`lookahead.rs`).
+        let landing = if self.runs_ahead() {
+            self.extend_ahead(tick)?;
+            match self.visible_activation(tick)? {
+                Some(visible) => visible.map(|(at, _)| at),
+                None => self.digital.next_tick(),
+            }
+        } else {
+            self.digital.next_tick()
+        };
+        if let Some(next) = landing
             && next < tick
         {
             let scheduled_seconds = self
@@ -1360,7 +1394,7 @@ impl MixedDigitalCoordinator {
         }
         // Read before the queue is drained, and reported to the instances by
         // the circuit trial: see `ActiveTrial::scheduled_activation`.
-        let scheduled_activation = self.digital.next_tick().is_some_and(|next| next <= tick);
+        let scheduled_activation = landing.is_some_and(|next| next <= tick);
         super::digital_edges::open_trial(&mut self.digital);
         let rollback = self.digital.clone();
         let cursor = SharedTrialCursor {
@@ -2234,6 +2268,7 @@ impl MixedDigitalCoordinator {
             return Ok(false);
         }
         self.digital = image.digital.clone();
+        self.lookahead.forget();
         self.accepted_observers.clone_from(&image.observers);
         self.accepted_observation_probes.clone_from(&image.probes);
         Ok(true)
@@ -2258,6 +2293,7 @@ impl MixedDigitalCoordinator {
         // store kept here has run its time-zero activations, so a transient
         // that continues from it does not print them again.
         let held = self.release_monitor_region();
+        self.lookahead.forget();
         self.release_hdl_output(crate::config::HdlPoint::OperatingPoint);
         self.accepted_observers = std::mem::take(&mut cursor.observers);
         self.accepted_observation_probes = std::mem::take(&mut cursor.observation_probes);

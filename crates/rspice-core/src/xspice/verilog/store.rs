@@ -445,6 +445,13 @@ pub(crate) struct DigitalSignalStore {
     /// Driver and net delays, and the values held back for the host's
     /// pending slots (`store/delays.rs`).
     delays: delays::StoreDelays,
+    /// How many writes from outside the design this store has taken: an A/D
+    /// decision, a converter's or a code model's drive, an analog variable's
+    /// sample. Only its changes are read, by the run-ahead that predicts the
+    /// committed store from an earlier one (`mixed/shared/lookahead.rs`): a
+    /// store that took no such write since the prediction began is a prefix
+    /// of the prediction. Never checkpointed.
+    external_writes: u64,
 }
 
 /// The plan's net types and drive strengths, indexed as the store is.
@@ -887,6 +894,7 @@ impl DigitalSignalStore {
             expression_error: None,
             expression_captures: Vec::new(),
             overrides: Default::default(),
+            external_writes: 0,
         };
         if !store.plan.bit_aliases.is_empty() {
             store
@@ -965,6 +973,7 @@ impl DigitalSignalStore {
     }
 
     pub(crate) fn sample_analog_variables(&mut self, samples: &[(DigitalAnalogProbeId, f64)]) {
+        self.external_writes = self.external_writes.wrapping_add(1);
         for &(id, value) in samples {
             self.analog_samples[usize::from(id)] = Some(value);
         }
@@ -1001,6 +1010,11 @@ impl DigitalSignalStore {
         }
     }
 
+    /// The count of writes from outside the design; see the field.
+    pub(crate) fn external_writes(&self) -> u64 {
+        self.external_writes
+    }
+
     /// The value a signal holds right now.
     pub(crate) fn value(&self, signal: DigitalSignalId) -> Option<&FourStateValue> {
         self.values.get(usize::from(signal))
@@ -1020,6 +1034,7 @@ impl DigitalSignalStore {
         plan: &CanonicalDigitalPlan,
     ) -> Result<(), StoreError> {
         self.check_force(signal, &value, plan)?;
+        self.external_writes = self.external_writes.wrapping_add(1);
         self.publish(signal, value);
         Ok(())
     }
@@ -1083,6 +1098,7 @@ impl DigitalSignalStore {
         plan: &CanonicalDigitalPlan,
     ) -> Result<(), StoreError> {
         self.check_force_real(signal, plan)?;
+        self.external_writes = self.external_writes.wrapping_add(1);
         self.publish_real(signal, value);
         Ok(())
     }
