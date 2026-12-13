@@ -1488,7 +1488,9 @@ struct TransientCapturePlan {
 }
 
 /// What an `.ESAVE` card asks of the HDL designs, beside the event nets.
+/// Only a build with Verilog reads the request.
 #[derive(Clone, Copy)]
+#[cfg_attr(not(feature = "veriloga"), allow(dead_code))]
 enum HdlSave<'a> {
     /// Every signal of every HDL instance's design, down to `depth` levels.
     All { depth: Option<u32> },

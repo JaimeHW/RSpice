@@ -130,7 +130,6 @@ pub use model_resolution::{
     unresolved_flattened_device_model_references,
 };
 pub use mutual_inductor::validate_mutual_inductor_references;
-#[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
 #[doc(hidden)]
 pub use output_symbols::hierarchy_pattern_matches;
 pub use output_symbols::{
