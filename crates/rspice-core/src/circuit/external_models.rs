@@ -4877,6 +4877,8 @@ impl CircuitData {
     /// stepper can place a fine restart without a level-true region
     /// pinning tiny steps forever.
     pub(crate) fn accept_all_veriloga_timestep(&mut self) -> Result<bool, String> {
+        #[cfg(feature = "veriloga")]
+        self.veriloga_devices.mark_pending_source_breakpoint();
         self.validate_nonmixed_model_acceptance()?;
         let discontinuity = self.veriloga_discontinuity_rising();
         #[cfg(feature = "veriloga")]
@@ -4885,6 +4887,16 @@ impl CircuitData {
         self.generated_veriloga_devices
             .apply_validated_state_acceptance();
         Ok(discontinuity)
+    }
+
+    /// Say whether the transient point about to be accepted lies on a
+    /// breakpoint of the circuit's sources, where an input an `absdelay` reads
+    /// may have a corner: the delay then lands a time point on its arrival.
+    pub(crate) fn set_veriloga_source_breakpoint(&mut self, at_breakpoint: bool) {
+        #[cfg(feature = "veriloga")]
+        self.veriloga_devices.set_source_breakpoint(at_breakpoint);
+        #[cfg(not(feature = "veriloga"))]
+        let _ = at_breakpoint;
     }
 
     /// One acceptance entry point for generated, runtime and mixed HDL models.

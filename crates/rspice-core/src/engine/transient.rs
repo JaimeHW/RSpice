@@ -6391,6 +6391,9 @@ impl Engine {
             let origin_state = circuit.nonlinear_state_snapshot();
             let origin_result = (|| -> Result<(), SimulationError> {
                 Self::evaluate_analog_candidate(&mut circuit, &mut matrix, &solution)?;
+                // The origin is where every waveform starts: a delayed copy
+                // starts one delay later.
+                circuit.set_veriloga_source_breakpoint(true);
                 if circuit.has_coupled_event_nets() {
                     self.accept_transient_models(
                         abort,
@@ -12628,6 +12631,9 @@ impl Engine {
                     let accepted_phase_context = outgoing_event
                         .as_ref()
                         .map_or(trial_phase_context, |event| event.phase_context());
+                    // A source corner here reaches an `absdelay` output one
+                    // delay later; the delay lands a point on it.
+                    circuit.set_veriloga_source_breakpoint(scheduled_breakpoint);
                     let (model_discontinuity, static_history) = self.accept_transient_models(
                         abort,
                         &mut circuit,
@@ -13450,6 +13456,9 @@ impl Engine {
             let accepted_phase_context = outgoing_event
                 .as_ref()
                 .map_or(trial_phase_context, |event| event.phase_context());
+            // A source corner here reaches an `absdelay` output one delay
+            // later; the delay lands a point on it.
+            circuit.set_veriloga_source_breakpoint(breakpoints.at_breakpoint(t));
             let (model_discontinuity, static_history) = self.accept_transient_models(
                 abort,
                 &mut circuit,

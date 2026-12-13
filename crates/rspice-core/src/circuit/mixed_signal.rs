@@ -1632,6 +1632,7 @@ impl CircuitData {
         initial_step: bool,
         final_step: bool,
     ) -> Result<bool, SimulationError> {
+        self.veriloga_devices.mark_pending_source_breakpoint();
         self.validate_nonmixed_model_acceptance()
             .map_err(SimulationError::Circuit)?;
         let mut discontinuity = self.veriloga_discontinuity_rising();

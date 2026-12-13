@@ -1261,6 +1261,25 @@ impl DelayBuffer {
         Ok(())
     }
 
+    /// Keep the candidate as an explicit continuous event, so that its
+    /// arrival one delay later is a breakpoint
+    /// ([`Self::next_discontinuity_after`]). For an accepted point at which
+    /// the input may have a corner, such as a source waveform's breakpoint:
+    /// the delayed corner then lands on a time point instead of being cut
+    /// across by a step. Only a fixed delay schedules arrivals; nothing
+    /// changes without a candidate or for a candidate that already is an
+    /// event.
+    pub fn declare_candidate_corner(&mut self) {
+        let Some(candidate) = self.candidate.as_mut() else {
+            return;
+        };
+        if matches!(candidate.configuration, DelayConfiguration::Fixed { .. })
+            && candidate.left_limit.is_none()
+        {
+            candidate.left_limit = Some(candidate.value);
+        }
+    }
+
     /// Iterate accepted samples without allocating a checkpoint copy.
     pub fn accepted_samples(
         &self,
