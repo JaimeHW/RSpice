@@ -575,7 +575,7 @@ fn successful_compilation_reports_warnings_and_retains_them_when_quiet() {
     std::fs::write(&root, "`include \"child.va\"\n").unwrap();
     std::fs::write(
         &child,
-        "module chatty(p,n);\ninout p,n; electrical p,n; parameter string label = \"x\";\nanalog begin\n $display(\"%s\", label);\n $strobe(\"two %s\", label);\n I(p,n) <+ V(p,n);\nend\nendmodule\n",
+        "module chatty(p,n);\ninout p,n; electrical p,n; real g, h;\nanalog begin\n I(p,n) <+ g * V(p,n);\n I(p,n) <+ h * V(p,n);\nend\nendmodule\n",
     )
     .unwrap();
     for quiet in [false, true] {
@@ -599,9 +599,9 @@ fn successful_compilation_reports_warnings_and_retains_them_when_quiet() {
             assert_eq!(warnings.len(), 2, "{interface}");
             for (warning, line) in warnings.iter().zip([4, 5]) {
                 assert_eq!(warning["severity"], "Warning");
-                assert_eq!(warning["code"], "VA-SEM-NO-EFFECT-SYSTEM-TASK");
+                assert_eq!(warning["code"], "VA-SEM-NEVER-ASSIGNED");
                 assert_eq!(warning["line"], line);
-                assert_eq!(warning["column"], 2);
+                assert_eq!(warning["column"], 12);
                 assert_eq!(
                     std::path::Path::new(warning["path"].as_str().unwrap())
                         .canonicalize()
@@ -627,10 +627,10 @@ fn successful_compilation_reports_warnings_and_retains_them_when_quiet() {
             } else {
                 let text = String::from_utf8(output.stderr).unwrap();
                 assert!(text.contains("Warning: "), "{text}");
-                assert!(text.contains("child.va:4:2:"), "{text}");
-                assert!(text.contains("child.va:5:2:"), "{text}");
-                assert!(text.contains("$display"), "{text}");
-                assert!(text.contains("$strobe"), "{text}");
+                assert!(text.contains("child.va:4:12:"), "{text}");
+                assert!(text.contains("child.va:5:12:"), "{text}");
+                assert!(text.contains("'g'"), "{text}");
+                assert!(text.contains("'h'"), "{text}");
             }
         }
     }

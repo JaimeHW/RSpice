@@ -2666,6 +2666,23 @@ impl SemanticAnalyzer {
         let mut computed = false;
         for term in terms {
             if let Expression::Identifier(identifier) = &term.signal
+                && matches!(identifier.name.as_str(), "initial_step" | "final_step")
+                && !index.contains_key(&identifier.name)
+            {
+                // Two passes read a process's sensitivity; report it once.
+                if !self.errors.iter().any(|error| error.span == term.span) {
+                    self.record_error_at(
+                        SemanticErrorKind::InvalidExpression(format!(
+                            "`{0}` is an analog event, which an always or initial block cannot \
+                             wait for; write `@({0})` in the analog block",
+                            identifier.name
+                        )),
+                        term.span,
+                    );
+                }
+                continue;
+            }
+            if let Expression::Identifier(identifier) = &term.signal
                 && self.names_digital_event(&identifier.name, signals, index)
             {
                 // IEEE 1364-2005 section 9.7.3: a named event is waited for,

@@ -1072,8 +1072,14 @@ fn initialization_errors_cannot_be_discarded_or_hidden_in_function_calls() {
 
 #[test]
 fn a_source_without_discarded_constructs_carries_no_warnings() {
+    // Its ports declared with a direction, which a port without one is
+    // warned for.
+    let source = SENSOR_BRIDGE_SOURCE.replace(
+        "module sensor_bridge(out, inp, inn);\n",
+        "module sensor_bridge(out, inp, inn);\n  output out;\n  input inp, inn;\n",
+    );
     let report = compiler()
-        .compile_runtime(SENSOR_BRIDGE_SOURCE, Some("sensor_bridge"))
+        .compile_runtime(&source, Some("sensor_bridge"))
         .expect("the exact workbench source must compile");
 
     assert!(report.diagnostics.is_empty());

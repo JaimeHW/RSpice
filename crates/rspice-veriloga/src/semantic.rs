@@ -396,6 +396,15 @@ impl ConstantValue {
 /// Diagnostic code for a system task that parses and is then discarded.
 const NO_EFFECT_SYSTEM_TASK_CODE: &str = "VA-SEM-NO-EFFECT-SYSTEM-TASK";
 
+/// Analysis names other simulators answer and RSpice's models are not asked
+/// (Spectre's periodic, harmonic-balance and S-parameter families among
+/// them). A model written for those simulators asks with these, so they
+/// compile, and `analysis()` is false for each.
+const FOREIGN_ANALYSIS_NAMES: [&str; 22] = [
+    "acmatch", "dcmatch", "envlp", "hb", "hbac", "hbnoise", "hbsp", "hbstb", "hbxf", "pac",
+    "pdisto", "pnoise", "psp", "pss", "pstb", "pxf", "qpac", "qpnoise", "qpss", "sp", "stb", "xf",
+];
+
 /// Diagnostic code for `posedge`/`negedge` lowered to an analog `cross`.
 const EDGE_EVENT_AS_CROSS_CODE: &str = "VA-SEM-EDGE-EVENT-AS-CROSS";
 
@@ -403,6 +412,18 @@ const EDGE_EVENT_AS_CROSS_CODE: &str = "VA-SEM-EDGE-EVENT-AS-CROSS";
 /// assigning, which therefore carry their values from the last accepted
 /// point. One finding per module lists them all.
 const RETAINED_VARIABLE_CODE: &str = "VA-SEM-RETAINED-VARIABLE";
+
+/// Diagnostic code for a variable read and never assigned.
+const NEVER_ASSIGNED_CODE: &str = "VA-SEM-NEVER-ASSIGNED";
+
+/// Diagnostic code for a function that never assigns its result.
+const NO_FUNCTION_RESULT_CODE: &str = "VA-SEM-NO-FUNCTION-RESULT";
+
+/// Diagnostic code for a port declared with no direction.
+const PORT_WITHOUT_DIRECTION_CODE: &str = "VA-SEM-PORT-NO-DIRECTION";
+
+/// Diagnostic code for a parameter whose default is outside its range.
+const DEFAULT_OUTSIDE_RANGE_CODE: &str = "VA-SEM-DEFAULT-OUTSIDE-RANGE";
 
 /// Widest packed vector this front end will resolve.
 ///
@@ -413,6 +434,7 @@ pub(crate) const MAX_DIGITAL_VECTOR_WIDTH: u32 = 65_536;
 
 mod analog_events;
 mod analyzed;
+mod source_warnings;
 pub use analog_events::AnalogEventBinding;
 mod array_coordinates;
 mod bounded_loop;
@@ -595,6 +617,9 @@ pub struct SemanticAnalyzer {
     task_resets: Vec<AnalyzedAssignment>,
     /// Snapshotted guards for enclosing unfiltered `initial_step` events.
     unfiltered_initial_step_guards: Vec<SmolStr>,
+    /// The `reg` variables of the module under analysis, which its analog
+    /// code cannot contribute to.
+    module_regs: HashSet<SmolStr>,
     /// Non-fatal findings for the whole file under analysis, deduplicated by
     /// code and span so a construct inside a statically unrolled loop is
     /// reported once per source site rather than once per iteration.
@@ -689,6 +714,7 @@ impl SemanticAnalyzer {
             task_vars: HashMap::new(),
             task_resets: Vec::new(),
             unfiltered_initial_step_guards: Vec::new(),
+            module_regs: HashSet::new(),
             warnings: Vec::new(),
             digital_scopes: Vec::new(),
             digital_routines: HashMap::new(),
@@ -1319,6 +1345,14 @@ impl SemanticAnalyzer {
         self.task_vars.clear();
         self.task_resets.clear();
 
+        self.module_regs = module
+            .digital_variables
+            .iter()
+            .filter(|declaration| matches!(declaration.kind, crate::ast::DigitalVariableKind::Reg))
+            .flat_map(|declaration| &declaration.items)
+            .map(|item| item.name.clone())
+            .collect();
+
         // Phase 1: Collect port names from module header
         let port_names: Vec<SmolStr> = module.ports.iter().map(|p| p.name.clone()).collect();
 
@@ -1435,6 +1469,21 @@ impl SemanticAnalyzer {
 
         // Phase 4: Define ports in symbol table FIRST
         for port_name in &port_names {
+            if !port_info.contains_key(port_name) {
+                let span = module
+                    .ports
+                    .iter()
+                    .find(|port| &port.name == port_name)
+                    .map_or(module.span, |port| port.span);
+                self.warn(
+                    PORT_WITHOUT_DIRECTION_CODE,
+                    format!(
+                        "Port '{port_name}' has no direction, so it is read as inout; declare \
+                         it input, output or inout"
+                    ),
+                    span,
+                );
+            }
             let (direction, discipline) = port_info
                 .get(port_name)
                 .cloned()
@@ -2153,6 +2202,30 @@ impl SemanticAnalyzer {
                     *excluded = self.normalize_integer_expression(excluded)?;
                 }
                 let range = self.parse_range(&range, &param_names);
+                if let (Some(min), Some(max)) = (range.min, range.max)
+                    && (min > max || (min == max && (range.min_exclusive || range.max_exclusive)))
+                {
+                    self.record_error_at(
+                        SemanticErrorKind::InvalidExpression(format!(
+                            "the range of parameter '{}' holds no value: it runs from {min} \
+                             to {max}; write the lower bound first",
+                            parameter.name
+                        )),
+                        parameter.span,
+                    );
+                } else if let Some(default) = analyzed_parameter.default
+                    && !range.contains(default)
+                {
+                    self.warn(
+                        DEFAULT_OUTSIDE_RANGE_CODE,
+                        format!(
+                            "The default of parameter '{}', {default}, is outside its range, so \
+                             every instance must set it",
+                            parameter.name
+                        ),
+                        parameter.span,
+                    );
+                }
                 analyzed_parameter.range = Some(range.clone());
                 if let Some(symbol) = self.symbols.lookup_mut(&parameter.name) {
                     symbol.attrs.range = Some(range);
@@ -2667,6 +2740,27 @@ impl SemanticAnalyzer {
                 })
                 .collect();
             self.warn_listing(RETAINED_VARIABLE_CODE, message, span, sites);
+        }
+        for (name, span) in source_warnings::never_assigned_variables(module) {
+            self.warn(
+                NEVER_ASSIGNED_CODE,
+                format!(
+                    "Variable '{name}' is read but never assigned, so it is 0 throughout the run"
+                ),
+                span,
+            );
+        }
+        for function in &module.functions {
+            if !source_warnings::assigns_its_result(function) {
+                self.warn(
+                    NO_FUNCTION_RESULT_CODE,
+                    format!(
+                        "Function '{}' never assigns its result, so every call returns 0",
+                        function.name
+                    ),
+                    function.span,
+                );
+            }
         }
         self.assignment_events.finish(&mut analyzed)?;
         for (item, _) in &parameter_arrays {
@@ -3537,6 +3631,22 @@ impl SemanticAnalyzer {
                 result?;
             }
             AnalogStatement::Block(block) => {
+                let mut declared: HashMap<&SmolStr, Span> = HashMap::new();
+                for item in block
+                    .variables
+                    .iter()
+                    .flat_map(|declaration| &declaration.items)
+                {
+                    if let Some(first_defined) = declared.insert(&item.name, item.span) {
+                        return Err(CompileError::Semantic(SemanticError::new(
+                            SemanticErrorKind::DuplicateSymbol {
+                                name: item.name.clone(),
+                                first_defined,
+                            },
+                            item.span,
+                        )));
+                    }
+                }
                 self.symbols.enter_scope();
                 self.subst_stack.push(HashMap::new());
                 self.array_bound_shadows.push(
@@ -5041,7 +5151,12 @@ impl SemanticAnalyzer {
                     })],
                     span: *span,
                 });
-                EventLowering::Guard(Self::filter_step_event(phase, analyses, *span))
+                EventLowering::Guard(Self::filter_step_event(
+                    phase,
+                    analyses,
+                    "initial_step",
+                    *span,
+                )?)
             }
             EventExpr::FinalStep { analyses, span } => {
                 let phase = Expression::Call(CallExpr {
@@ -5053,7 +5168,12 @@ impl SemanticAnalyzer {
                     })],
                     span: *span,
                 });
-                EventLowering::Guard(Self::filter_step_event(phase, analyses, *span))
+                EventLowering::Guard(Self::filter_step_event(
+                    phase,
+                    analyses,
+                    "final_step",
+                    *span,
+                )?)
             }
             EventExpr::Cross {
                 signal,
@@ -5071,6 +5191,16 @@ impl SemanticAnalyzer {
                     })
                     .transpose()?
                     .unwrap_or_else(|| Self::number_expr(0.0, *span));
+                if let Some(value) = self.eval_const_invariant(&direction)
+                    && !matches!(value, -1.0 | 0.0 | 1.0)
+                {
+                    return Err(CompileError::Semantic(SemanticError::new(
+                        SemanticErrorKind::InvalidAnalogOperator(format!(
+                            "the direction of cross must be -1, 0 or +1, not {value}"
+                        )),
+                        direction.span(),
+                    )));
+                }
                 let mut args = vec![signal, direction];
                 if let Some(time_tol) = time_tol {
                     args.push(self.lower_expression_with_side_effects(time_tol, module, sink)?);
@@ -5480,26 +5610,67 @@ impl SemanticAnalyzer {
             .is_some_and(|discipline| discipline.domain == Domain::Discrete)
     }
 
-    fn filter_step_event(phase: Expression, analyses: &[StringLit], span: Span) -> Expression {
+    /// `phase`, the step `event` (`initial_step` or `final_step`) marks,
+    /// filtered to `analyses`.
+    fn filter_step_event(
+        phase: Expression,
+        analyses: &[StringLit],
+        event: &str,
+        span: Span,
+    ) -> CompileResult<Expression> {
         if analyses.is_empty() {
-            return phase;
+            return Ok(phase);
         }
-
+        let args = analyses
+            .iter()
+            .map(|analysis| {
+                Self::check_analysis_name(&analysis.value, event, analysis.span)?;
+                // The physical analysis, not its solver phase, where the name
+                // has one; "static", "nodeset" and the small-signal names
+                // hold wherever `analysis()` holds them.
+                let scoped = format!("__rspice_scope_{}", analysis.value);
+                let value = if rspice_veriloga_runtime::analysis_query_id(&scoped).is_some() {
+                    scoped.into()
+                } else {
+                    analysis.value.clone()
+                };
+                Ok(Expression::StringLit(StringLit {
+                    value,
+                    span: analysis.span,
+                }))
+            })
+            .collect::<CompileResult<Vec<_>>>()?;
         let analysis_filter = Expression::Call(CallExpr {
             resolved_builtin: false,
             name: "analysis".into(),
-            args: analyses
-                .iter()
-                .cloned()
-                .map(|mut analysis| {
-                    analysis.value = format!("__rspice_scope_{}", analysis.value).into();
-                    analysis
-                })
-                .map(Expression::StringLit)
-                .collect(),
+            args,
             span,
         });
-        Self::binary_expr(BinaryOp::And, phase, analysis_filter)
+        Ok(Self::binary_expr(BinaryOp::And, phase, analysis_filter))
+    }
+
+    /// Refuse `name` unless it names an analysis that `context` knows.
+    fn check_analysis_name(name: &str, context: &str, span: Span) -> CompileResult<()> {
+        if rspice_veriloga_runtime::analysis_query_id(name).is_some()
+            || FOREIGN_ANALYSIS_NAMES
+                .iter()
+                .any(|foreign| foreign.eq_ignore_ascii_case(name))
+        {
+            return Ok(());
+        }
+        let mut known = rspice_veriloga_runtime::active_analysis_query_names(u32::MAX)
+            .filter(|known| !known.starts_with("__rspice"))
+            .map(|known| format!("\"{known}\""))
+            .collect::<Vec<_>>();
+        known.sort();
+        let last = known.pop().unwrap_or_default();
+        Err(CompileError::Semantic(SemanticError::new(
+            SemanticErrorKind::InvalidExpression(format!(
+                "\"{name}\" names no analysis; {context} accepts {} and {last}",
+                known.join(", ")
+            )),
+            span,
+        )))
     }
 
     fn analyze_contribution(
@@ -5508,6 +5679,31 @@ impl SemanticAnalyzer {
         module: &mut AnalyzedModule,
         sink: &mut Vec<AnalyzedStatement>,
     ) -> CompileResult<()> {
+        // VAMS-2023 section 5.10: an event statement holds no contribution.
+        if self.assignment_events.event_depth > 0 {
+            return Err(CompileError::Semantic(SemanticError::new(
+                SemanticErrorKind::InvalidContribution(
+                    "a contribution cannot be inside an event statement such as \
+                     @(cross(...)) or @(initial_step), where it would add to the branch only \
+                     at the event; assign a variable in the event and contribute it outside"
+                        .into(),
+                ),
+                contrib.span,
+            )));
+        }
+        if let crate::ast::BranchAccess::Nodes { pos, neg, .. } = &contrib.target
+            && let Some(reg) = std::iter::once(pos)
+                .chain(neg)
+                .find(|node| self.module_regs.contains(*node))
+        {
+            return Err(CompileError::Semantic(SemanticError::new(
+                SemanticErrorKind::InvalidContribution(format!(
+                    "'{reg}' is declared reg, a variable digital code drives, so the analog \
+                     block cannot contribute to it; declare it electrical instead"
+                )),
+                contrib.span,
+            )));
+        }
         // Contributions accumulate into fixed stamp programs; a contribution
         // executed a runtime-dependent number of times is not representable
         if self.runtime_loop_depth > 0 {
@@ -7691,6 +7887,17 @@ impl SemanticAnalyzer {
         expression: &Expression,
         module: &Module,
     ) -> CompileResult<Expression> {
+        if parameter.param_type != ParamType::String
+            && let Some(span) = self.integer_division_by_zero(expression)
+        {
+            return Err(CompileError::Semantic(SemanticError::new(
+                SemanticErrorKind::InvalidExpression(format!(
+                    "the default of parameter '{}' divides an integer by zero, which has no value",
+                    parameter.name
+                )),
+                span,
+            )));
+        }
         let closed = parameter.param_type != ParamType::String
             && self.parameter_operand_is_closed(expression);
         // Operators, concatenations, replications and selectors share an
@@ -7730,6 +7937,26 @@ impl SemanticAnalyzer {
             let folded = self.fold_real_parameter_operands(parameter, expression, module);
             self.normalize_integer_expression(folded.as_ref().unwrap_or(expression))
         }
+    }
+
+    /// The first integer division or remainder by a constant zero in
+    /// `expression`.
+    fn integer_division_by_zero(&self, expression: &Expression) -> Option<Span> {
+        let mut found = None;
+        crate::ast::visit_expression(expression, &mut |expression| {
+            if found.is_none()
+                && let Expression::Binary(binary) = expression
+                && matches!(binary.op, BinaryOp::Div | BinaryOp::Mod)
+                && matches!(
+                    self.eval_const_invariant_value(&binary.right),
+                    Some(ConstantValue::Integer(0))
+                )
+                && matches!(self.infer_type(&binary.left), Ok(ValueType::Integer))
+            {
+                found = Some(binary.span);
+            }
+        });
+        found
     }
 
     /// The real value an explicitly `integer` parameter's closed default
@@ -9187,6 +9414,13 @@ impl SemanticAnalyzer {
     }
 
     fn validate_builtin_call_arity(&self, call: &CallExpr) -> CompileResult<()> {
+        if call.name == "analysis" {
+            for argument in &call.args {
+                if let Expression::StringLit(name) = argument {
+                    Self::check_analysis_name(&name.value, "analysis()", name.span)?;
+                }
+            }
+        }
         let Some(signature) = self.functions.get(&call.name) else {
             return Ok(());
         };

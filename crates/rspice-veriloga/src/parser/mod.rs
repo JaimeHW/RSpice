@@ -2247,7 +2247,7 @@ impl<'a> Parser<'a> {
         let mut items = Vec::new();
         loop {
             let item_span = self.current_span();
-            let name = self.expect_identifier("variable name")?;
+            let name = self.expect_variable_name()?;
 
             // Optional array dimensions: name[lo:hi] (possibly several)
             let mut dimensions = Vec::new();
@@ -4222,6 +4222,41 @@ impl<'a> Parser<'a> {
                 self.current_span(),
             ))
         }
+    }
+
+    /// A variable's name: an identifier, or a keyword this compiler reads as
+    /// a name, but not a word that declares a module, a port or a type.
+    fn expect_variable_name(&mut self) -> Result<String, ParseError> {
+        let token = self.current();
+        let declares = matches!(
+            token.kind,
+            TokenKind::Module
+                | TokenKind::Macromodule
+                | TokenKind::Endmodule
+                | TokenKind::Input
+                | TokenKind::Output
+                | TokenKind::Inout
+                | TokenKind::Real
+                | TokenKind::Integer
+                | TokenKind::String
+                | TokenKind::Genvar
+                | TokenKind::Parameter
+                | TokenKind::Localparam
+                | TokenKind::Aliasparam
+                | TokenKind::Discipline
+                | TokenKind::Enddiscipline
+                | TokenKind::Nature
+                | TokenKind::Endnature
+        );
+        if declares {
+            let word = token.text.clone().unwrap_or_default();
+            return Err(ParseError::expected(
+                "variable name".to_string(),
+                format!("reserved word `{word}`"),
+                self.current_span(),
+            ));
+        }
+        self.expect_identifier("variable name")
     }
 
     fn expect_identifier(&mut self, context: &str) -> Result<String, ParseError> {
