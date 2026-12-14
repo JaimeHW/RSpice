@@ -299,6 +299,25 @@ impl ModelLibraryManager {
         }
     }
 
+    /// The library `name`, which the project holds as `held`, read again
+    /// from its file `path`, as [`Self::read_library_file_as`] reads it. A
+    /// reader off the interface thread is handed the one library, never a
+    /// copy of every model file of the project.
+    pub fn library_read_again(
+        held: Option<ModelLibrary>,
+        name: &str,
+        path: &std::path::Path,
+    ) -> Result<ModelLibrary, String> {
+        let mut scratch = Self::new();
+        if let Some(held) = held {
+            scratch.add_library(held);
+        }
+        scratch.read_library_file_as(name, path, None)?;
+        scratch
+            .remove_library(name)
+            .ok_or_else(|| format!("its library {name} did not load"))
+    }
+
     /// Keep the linked library `name` in the project: the bytes of every
     /// file it read, under their paths from the folder that holds them all.
     /// A run reads the copy wherever the files go later. The library keeps

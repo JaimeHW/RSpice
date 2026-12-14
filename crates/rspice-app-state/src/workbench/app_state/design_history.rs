@@ -316,6 +316,51 @@ pub(crate) fn publish_model_definition_candidate(
     Ok(committed_revision)
 }
 
+/// [`publish_model_library_candidate`] for a candidate that is the one
+/// library `library`: it takes the place of the library of its name, and no
+/// other model file of the project is copied to make it.
+pub fn publish_model_library(
+    state: &mut Model,
+    library: ModelLibrary,
+    description: impl Into<String>,
+) -> Result<ObjectRevision, String> {
+    if !state.project_open.is_open() {
+        return Err("Open a project before changing its model files.".to_owned());
+    }
+    if state.safe_mode.project_read_only() {
+        return Err("The project is open read-only, so its model files cannot change.".to_owned());
+    }
+    let library_name = library.name.clone();
+    let before = state
+        .model_library_manager
+        .get_library(&library_name)
+        .cloned();
+    if model_library_semantics_match(before.as_ref(), Some(&library)) {
+        return Err("The model file is as it was, so nothing changed.".to_owned());
+    }
+    let committed_revision = state
+        .workspace
+        .content
+        .project
+        .advance_revision()
+        .map_err(|error| error.to_string())?;
+    let after = Some(library.clone());
+    state.model_library_manager.add_library(library);
+    state.workspace.content.project_metadata_dirty = true;
+    state.design_execution_epoch = state.design_execution_epoch.wrapping_add(1);
+    state.netlist_artifacts.current_generation_input_digest = None;
+    state.record_model_definition_transaction(ModelDefinitionRecord {
+        description: description.into(),
+        library: library_name,
+        model: "*".to_owned(),
+        before,
+        after,
+        undo_guard_revision: committed_revision,
+        redo_guard_revision: None,
+    });
+    Ok(committed_revision)
+}
+
 /// Publish one validated model-library attach, detach, or refresh as a guarded
 /// project transaction. Unlike a model-definition edit, the affected library
 /// may be externally sourced; its authenticated retained bytes and authority

@@ -38,8 +38,8 @@ struct NativeModelReload {
 struct NativeModelImport {
     authority: NativeModelImportAuthority,
     reload: NativeModelReload,
-    /// The project's model files with the one read again, or why it was not.
-    result: Result<Box<crate::state::model_library::ModelLibraryManager>, String>,
+    /// The model file read again, or why it was not.
+    result: Result<Box<crate::state::model_library::ModelLibrary>, String>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -118,14 +118,16 @@ impl ModelsFeature {
         reload: NativeModelReload,
     ) {
         let authority = capture_native_model_import_authority(cx.model, cx.platform);
-        let candidate = cx.model.model_library_manager.clone();
+        let held = (cx.model.model_library_manager)
+            .get_library(&reload.library)
+            .cloned();
         cx.state.models_view.model_import_in_progress = true;
         let repaint = ctx.clone();
         let spawn = std::thread::Builder::new()
             .name("rspice-model-import".to_owned())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    read_again(candidate, &reload)
+                    read_again(held, &reload)
                 }))
                 .unwrap_or_else(|_| {
                     Err(format!(
@@ -185,16 +187,20 @@ fn native_model_import_authority_is_current(
 #[cfg(not(target_arch = "wasm32"))]
 const NOT_RELOADED: &str = "Model file not reloaded";
 
-/// `candidate` with the model file `reload` names read again. A library
-/// keeps its name, whatever its file is called: a located file need not be
-/// named as the library is.
+/// The model file `reload` names, held by the project as `held`, read
+/// again. A library keeps its name, whatever its file is called: a located
+/// file need not be named as the library is.
 #[cfg(not(target_arch = "wasm32"))]
 fn read_again(
-    mut candidate: crate::state::model_library::ModelLibraryManager,
+    held: Option<crate::state::model_library::ModelLibrary>,
     reload: &NativeModelReload,
-) -> Result<Box<crate::state::model_library::ModelLibraryManager>, String> {
-    candidate.read_library_file_as(&reload.library, &reload.root, None)?;
-    Ok(Box::new(candidate))
+) -> Result<Box<crate::state::model_library::ModelLibrary>, String> {
+    crate::state::model_library::ModelLibraryManager::library_read_again(
+        held,
+        &reload.library,
+        &reload.root,
+    )
+    .map(Box::new)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -219,10 +225,10 @@ fn poll_native_model_imports(cx: &mut Cx<'_, ModelsFeature>) {
             || completion.reload.root.display().to_string(),
             |file| file.to_string_lossy().into_owned(),
         );
-        match completion.result.and_then(|candidate| {
-            cx.model
-                .take_reloaded_model_file(*candidate, library, &file)
-        }) {
+        match completion
+            .result
+            .and_then(|read| cx.model.take_reloaded_model_file(*read, &file))
+        {
             Ok(message) => {
                 cx.wb.prompt(message.clone());
                 cx.model
@@ -259,20 +265,22 @@ mod tests {
         ));
 
         let read = read_again(
-            state.model.model_library_manager.clone(),
+            state
+                .model
+                .model_library_manager
+                .get_library("background")
+                .cloned(),
             &NativeModelReload {
                 library: "background".to_owned(),
                 root: path,
             },
         )
         .expect("the file reads again");
-        let holds = |manager: &crate::state::model_library::ModelLibraryManager| {
-            manager
-                .get_library("background")
+        assert!(read.models.contains_key("background_b"));
+        assert!(
+            !(state.model.model_library_manager.get_library("background"))
                 .is_some_and(|library| library.models.contains_key("background_b"))
-        };
-        assert!(holds(&read));
-        assert!(!holds(&state.model.model_library_manager));
+        );
 
         state.model.model_library_manager.add_library(
             crate::state::model_library::ModelLibrary::new("concurrent-change"),

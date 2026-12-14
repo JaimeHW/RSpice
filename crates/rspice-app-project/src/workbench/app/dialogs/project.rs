@@ -133,7 +133,7 @@ pub(crate) struct ModelLibraryRead {
 
 #[cfg(not(target_arch = "wasm32"))]
 type ModelLibraryAnswer = std::sync::Arc<
-    std::sync::Mutex<Option<Result<crate::state::model_library::ModelLibraryManager, String>>>,
+    std::sync::Mutex<Option<Result<crate::state::model_library::ModelLibrary, String>>>,
 >;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -145,7 +145,7 @@ impl ModelLibraryRead {
         library: String,
         file: String,
         project_revision: u64,
-        work: impl FnOnce() -> Result<crate::state::model_library::ModelLibraryManager, String>
+        work: impl FnOnce() -> Result<crate::state::model_library::ModelLibrary, String>
         + Send
         + 'static,
     ) -> Self {
@@ -170,7 +170,7 @@ impl ModelLibraryRead {
     /// The answer, once, if it is in.
     pub(crate) fn take_answer(
         &self,
-    ) -> Option<Result<crate::state::model_library::ModelLibraryManager, String>> {
+    ) -> Option<Result<crate::state::model_library::ModelLibrary, String>> {
         self.answer.lock().ok()?.take()
     }
 }

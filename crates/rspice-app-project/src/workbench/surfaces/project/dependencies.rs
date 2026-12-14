@@ -1244,7 +1244,7 @@ fn start_model_library_read(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, name
     let Some(root) = library.root_path.clone() else {
         return;
     };
-    let mut candidate = cx.model.model_library_manager.clone();
+    let held = library.clone();
     let expected = name.to_owned();
     let file = root.file_name().map_or_else(
         || root.display().to_string(),
@@ -1256,8 +1256,11 @@ fn start_model_library_read(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, name
         file,
         cx.model.workspace.content.project.revision().get(),
         move || {
-            candidate.read_library_file_as(&expected, &root, None)?;
-            Ok(candidate)
+            crate::state::model_library::ModelLibraryManager::library_read_again(
+                Some(held),
+                &expected,
+                &root,
+            )
         },
     );
     cx.state.dependencies.read = Some(reading);
@@ -1288,10 +1291,7 @@ pub(super) fn take_model_library_read(cx: &mut Cx<'_, ProjectFeature>) {
         );
         return;
     }
-    let result = answer.and_then(|candidate| {
-        cx.model
-            .take_reloaded_model_file(candidate, &name, &read.file)
-    });
+    let result = answer.and_then(|library| cx.model.take_reloaded_model_file(library, &read.file));
     match result {
         Ok(message) => {
             cx.model

@@ -2,7 +2,7 @@
 //! place that offers them does them: the Models workspace and Project >
 //! Dependencies. Each is one step of Undo, and says what it did.
 
-use crate::state::model_library::{ModelLibraryManager, ModelSourceAuthority};
+use crate::state::model_library::{ModelLibrary, ModelSourceAuthority};
 use crate::workbench::app_state::design_history::{
     publish_model_library_candidate, publish_model_library_set_candidate,
 };
@@ -125,33 +125,31 @@ impl Model {
         ))
     }
 
-    /// Take the linked model file `library` as `candidate` read it again from
-    /// `file`, as one step of Undo, and say so; a file that reads as it did
-    /// changes nothing.
+    /// Take the linked model file `read`, as it was read again from `file`,
+    /// as one step of Undo, and say so; a file that reads as it did changes
+    /// nothing.
     pub fn take_reloaded_model_file(
         &mut self,
-        candidate: ModelLibraryManager,
-        library: &str,
+        read: ModelLibrary,
         file: &str,
     ) -> Result<String, String> {
+        let library = read.name.clone();
         let unchanged = self
             .model_library_manager
-            .get_library(library)
-            .zip(candidate.get_library(library))
-            .is_some_and(|(before, after)| {
-                before.root_path == after.root_path
-                    && before.source_closure == after.source_closure
-                    && before.source_authority == after.source_authority
+            .get_library(&library)
+            .is_some_and(|before| {
+                before.root_path == read.root_path
+                    && before.source_closure == read.source_closure
+                    && before.source_authority == read.source_authority
             });
         if unchanged {
             return Ok(format!(
                 "The model file '{library}' has not changed on disk since it was read."
             ));
         }
-        publish_model_library_candidate(
+        crate::workbench::app_state::design_history::publish_model_library(
             self,
-            candidate,
-            library,
+            read,
             format!("reload the model file {library}"),
         )?;
         Ok(format!("Reloaded the model file '{library}' from {file}."))
