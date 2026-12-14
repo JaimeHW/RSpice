@@ -2726,7 +2726,7 @@ impl<'a> Parser<'a> {
                     for pname in names {
                         if params.iter().any(|parameter| parameter.name == pname) {
                             return Err(self.error(ParseErrorKind::InvalidParameter(format!(
-                                "duplicate analog function argument '{pname}'"
+                                "Analog function argument '{pname}' is declared twice; remove one."
                             ))));
                         }
                         explicit_types.push(explicit.then_some(param_type));
@@ -2775,13 +2775,17 @@ impl<'a> Parser<'a> {
                 {
                     if explicit_types[index].is_some_and(|value| value != declaration.var_type) {
                         return Err(self.error(ParseErrorKind::InvalidParameter(format!(
-                            "conflicting types for analog function argument '{}'",
+                            "Analog function argument '{}' is declared with two different types; \
+                             keep one.",
                             item.name
                         ))));
                     }
                     if !item.dimensions.is_empty() || item.init.is_some() {
                         return Err(self.error(ParseErrorKind::InvalidParameter(format!(
-                            "analog function argument '{}' must be scalar and cannot have an initializer", item.name
+                            "Analog function argument '{}' must be a single value with no \
+                             initializer; arrays and initial values are not supported for \
+                             arguments.",
+                            item.name
                         ))));
                     }
                     params[index].param_type = declaration.var_type;

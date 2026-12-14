@@ -5177,7 +5177,7 @@ fn a_concatenation_takes_sized_operands_that_are_not_real() {
     for (source, expected) in [
         (
             "module m; parameter p = 1; initial $display(\"%d\", {p, 2}); endmodule",
-            "the unsized constant `2`",
+            "The unsized constant `2`",
         ),
         (
             "module m; reg [7:0] r; initial r = {4{'b1}}; endmodule",

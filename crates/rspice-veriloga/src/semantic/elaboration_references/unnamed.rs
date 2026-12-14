@@ -190,12 +190,16 @@ impl UnnamedReferences {
     }
 
     pub(super) fn resolve(&self) -> CompileResult<BTreeMap<SmolStr, (SmolStr, i8)>> {
-        self.aliases.iter().map(|(alias, (key, sign, span))| {
-            let (name, target_sign) = self.targets.get(key).ok_or_else(|| semantic_error(
+        self.aliases
+            .iter()
+            .map(|(alias, (key, sign, span))| {
+                let (name, target_sign) = self.targets.get(key).ok_or_else(|| semantic_error(
                 SemanticErrorKind::InvalidExpression(format!(
-                    "hierarchical branch() reference has no existing unnamed branch in instance '{}' between '{}.{}' and '{}.{}'",
+                    "There is no unnamed branch in instance '{}' between '{}.{}' and '{}.{}' for \
+                     this branch() reference.",
                     key.0, key.1.path, key.1.name, key.2.path, key.2.name)), *span))?;
-            Ok((alias.clone(), (name.clone(), sign * target_sign)))
-        }).collect()
+                Ok((alias.clone(), (name.clone(), sign * target_sign)))
+            })
+            .collect()
     }
 }

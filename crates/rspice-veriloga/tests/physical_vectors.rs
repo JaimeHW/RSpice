@@ -106,7 +106,7 @@ fn continuous_wire_declarations_reject_conflicting_shapes_and_digital_drivers() 
         ),
         (
             "wire a; wire a; electrical a;",
-            "duplicate net type declaration",
+            "Duplicate net type declaration",
         ),
         (
             "wreal electrical [1:0] a;",
@@ -1918,7 +1918,7 @@ fn discrete_port_compatibility_checks_authored_net_operands_before_preparation()
                     .unwrap_or_else(|| panic!("accepted {declaration} / {actual}"))
                     .to_string();
                 assert!(
-                    error.contains("instance 'nested'")
+                    error.contains("Instance 'nested'")
                         && error.contains("incompatible disciplines"),
                     "{declaration} / {actual}: {error}"
                 );
@@ -2905,7 +2905,7 @@ connectrules selected; connect drive #(.N(2),.GAIN(3)); endconnectrules
         .expect_err("missing insertion ancestor must be diagnosed")
         .to_string();
     assert!(
-        error.contains("group") && error.contains("scope"),
+        error.contains("group") && error.contains("Scope"),
         "{error}"
     );
 }

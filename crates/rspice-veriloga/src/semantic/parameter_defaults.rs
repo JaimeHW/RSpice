@@ -291,10 +291,12 @@ impl LocalDefaults {
                 {
                     return Err(SemanticError::new(
                         SemanticErrorKind::UnsupportedFeature(format!(
-                            "default depends on string localparam '{name}'; typed string parameter evaluation is not implemented"
+                            "A default cannot depend on the string localparam '{name}' yet; give \
+                             the default a literal value."
                         )),
                         value.span(),
-                    ).into());
+                    )
+                    .into());
                 }
                 let Expression::Identifier(identifier) = value else {
                     break;

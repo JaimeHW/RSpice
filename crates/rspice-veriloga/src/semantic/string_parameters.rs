@@ -56,7 +56,7 @@ pub(super) fn closed_values(module: &Module) -> CompileResult<HashMap<SmolStr, S
         let value = close(default, &definitions).map_err(|message| -> CompileError {
             SemanticError::new(
                 SemanticErrorKind::UnsupportedFeature(format!(
-                    "string parameter '{}': {message}",
+                    "String parameter '{}': {message}",
                     declaration.name
                 )),
                 default.span(),
@@ -103,7 +103,8 @@ fn validate_value_sets(module: &Module, values: &HashMap<SmolStr, SmolStr>) -> C
         if let Some(bound) = range.bounds.first() {
             return Err(SemanticError::new(
                 SemanticErrorKind::UnsupportedFeature(format!(
-                    "string parameter '{}' takes a value set such as `from '{{\"a\", \"b\"}}`, not a numeric interval",
+                    "String parameter '{}' takes a set of values such as `from '{{\\\"a\\\", \
+                     \\\"b\\\"}}`, not a numeric interval.",
                     declaration.name
                 )),
                 bound.span,
@@ -135,7 +136,7 @@ fn validate_value_sets(module: &Module, values: &HashMap<SmolStr, SmolStr>) -> C
                 close(excluded, &definitions).map_err(|message| -> CompileError {
                     SemanticError::new(
                         SemanticErrorKind::UnsupportedFeature(format!(
-                            "excluded value of string parameter '{}': {message}",
+                            "The excluded value of string parameter '{}' is not valid: {message}",
                             declaration.name
                         )),
                         excluded.span(),

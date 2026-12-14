@@ -1069,7 +1069,7 @@ fn unsupported_analog_control_tasks_cannot_be_erased_by_folding_or_inlining() {
                 .iter()
                 .find(|diagnostic| {
                     diagnostic.message.contains(name)
-                        && diagnostic.message.contains("pre-simulation initialization")
+                        && diagnostic.message.contains("before simulation starts")
                 })
                 .unwrap_or_else(|| panic!("missing control-task refusal: {diagnostics:?}"));
             assert_eq!(diagnostic.severity, CompileDiagnosticSeverity::Error);
@@ -1108,7 +1108,7 @@ fn initialization_errors_cannot_be_discarded_or_hidden_in_function_calls() {
                 diagnostics.iter().any(|diagnostic| {
                     diagnostic.severity == CompileDiagnosticSeverity::Error
                         && diagnostic.message.contains(name)
-                        && diagnostic.message.contains("pre-simulation initialization")
+                        && diagnostic.message.contains("before simulation starts")
                         && diagnostic.span.as_ref().is_some_and(|span| {
                             span.byte_start as usize == source.find(task).unwrap()
                         })

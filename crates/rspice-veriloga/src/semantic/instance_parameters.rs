@@ -73,7 +73,7 @@ pub(super) fn validate_array_replacements(
             else {
                 return Err(SemanticError::new(
                     SemanticErrorKind::InvalidExpression(format!(
-                        "array '{}' at instance '{path}' requires finite integer bounds",
+                        "Array '{}' at instance '{path}' needs finite whole-number bounds.",
                         parameter.name
                     )),
                     dimension.span,
@@ -85,7 +85,8 @@ pub(super) fn validate_array_replacements(
         if changed {
             return Err(SemanticError::new(
                 SemanticErrorKind::InvalidExpression(format!(
-                    "instance '{path}' changes the size of parameter array '{}' without an explicit replacement array value (VAMS-2023 3.4.4)",
+                    "Instance '{path}' changes the size of parameter array '{}' without giving a \
+                     new array value; give the whole array (VAMS-2023 section 3.4.4).",
                     parameter.name
                 )),
                 parameter.span,
@@ -279,7 +280,8 @@ pub(super) fn bind_overrides(
     if has_named && has_ordered {
         return Err(SemanticError::new(
             SemanticErrorKind::UnsupportedFeature(format!(
-                "instance '{path}' mixes named and ordered parameter overrides"
+                "Instance '{path}' overrides parameters both by name and by position; use one \
+                 form."
             )),
             instance.span,
         )

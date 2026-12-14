@@ -79,14 +79,14 @@ fn invalid_nature_attributes_are_diagnostics_instead_of_fallback_values() {
             "nature Bad : Voltage; ddt_nature=Current; endnature",
             "ddt_nature",
         ),
-        ("nature Voltage : Voltage; endnature", "cyclic inheritance"),
+        ("nature Voltage : Voltage; endnature", "derives from itself"),
         (
             "nature Alias : Voltage; endnature nature Voltage : Alias; endnature",
-            "cyclic inheritance",
+            "derives from itself",
         ),
         (
             "nature Alias : Voltage; endnature nature Alias : Current; endnature",
-            "duplicate nature",
+            "is declared twice",
         ),
         ("nature Bad; units=\"\"; access=B; endnature", "abstol"),
         (
@@ -903,12 +903,9 @@ fn filter_assignment_pattern_replication_materializes_nested_and_zero_counts() {
 #[test]
 fn filter_replication_counts_and_operand_budgets_fail_before_allocation() {
     for (count, expected) in [
-        ("2.0", "integer constant expression"),
-        ("-1", "must be non-negative"),
-        (
-            "4611686018427387904",
-            "replication element count overflows u64",
-        ),
+        ("2.0", "must be an integer constant"),
+        ("-1", "cannot be negative"),
+        ("4611686018427387904", "this computer can count"),
         ("1021", "holds at most 1020"),
     ] {
         let source = module_src(&format!(
@@ -1325,7 +1322,7 @@ fn parameter_default_composites_may_reference_only_earlier_parameters() {
     .expect_err("composite forward reference must be rejected")
     .to_string();
     assert!(
-        error.contains("references later parameter 'later'"),
+        error.contains("reads parameter 'later', which is declared later"),
         "{error}"
     );
 
@@ -1411,15 +1408,15 @@ fn parameter_arrays_require_explicit_numeric_type_and_default() {
     for (declaration, expected) in [
         (
             "parameter taps[0:1] = '{1.0, 2.0};",
-            "requires an explicit integer or real element type",
+            "needs an explicit element type",
         ),
         (
             "parameter real taps[0:1];",
-            "parameter array 'taps' requires a default value",
+            "Parameter array 'taps' needs a default value",
         ),
         (
             "parameter string taps[0:1] = '{\"a\", \"b\"};",
-            "string parameter array 'taps' is not supported",
+            "Parameter array 'taps' holds strings",
         ),
         (
             "parameter real taps[0:1] = 1.0;",
@@ -1522,12 +1519,9 @@ fn parameter_array_zero_and_unsafe_replication_counts_are_diagnostic() {
     .expect("zero replication contributes no initializer elements");
 
     for (count, expected) in [
-        ("2.0", "integer constant expression"),
-        ("-1", "must be non-negative"),
-        (
-            "4611686018427387904",
-            "replication element count overflows u64",
-        ),
+        ("2.0", "must be an integer constant"),
+        ("-1", "cannot be negative"),
+        ("4611686018427387904", "this computer can count"),
         (
             (crate::semantic::max_array_elements() / 5 + 1)
                 .to_string()
@@ -1596,7 +1590,7 @@ fn parameter_array_bound_shifts_and_storage_limits_fail_closed() {
     )))
     .expect_err("excessive rank must fail")
     .to_string();
-    assert!(error.contains("supported safety limit is 16"), "{error}");
+    assert!(error.contains("at most 16 dimensions"), "{error}");
 }
 
 #[test]
@@ -1632,7 +1626,7 @@ fn parameter_array_uses_do_not_acquire_scalar_semantics() {
     .expect_err("a whole parameter array is not a scalar operand")
     .to_string();
     assert!(
-        error.contains("parameter array 'taps' cannot be used as a scalar expression"),
+        error.contains("Parameter array 'taps' cannot be used as a single value"),
         "unexpected diagnostic: {error}"
     );
 
@@ -1668,7 +1662,7 @@ fn model_parameter_array_shape_cannot_read_instance_only_storage() {
     .expect_err("shared model shape cannot depend on instance-only storage")
     .to_string();
     assert!(
-        error.contains("cannot have dimensions that depend on an instance parameter"),
+        error.contains("cannot depend on an instance parameter that has no model storage"),
         "{error}"
     );
 }
@@ -1705,15 +1699,15 @@ fn parameter_array_bounds_reject_invalid_parameter_dependencies() {
         ),
         (
             "parameter real taps[later:1] = '{1.0}; parameter integer later = 1;",
-            "references later parameter 'later'",
+            "reads parameter 'later', which is declared later",
         ),
         (
             "parameter real first[0:1] = '{1.0, 2.0}; parameter real second[first:1] = '{1.0};",
-            "references parameter array 'first'",
+            "reads parameter array 'first'",
         ),
         (
             "parameter real taps[missing:1] = '{1.0};",
-            "references unknown identifier 'missing'",
+            "reads 'missing', which is not declared",
         ),
         (
             "parameter string label = \"x\"; parameter real taps[label:1] = '{1.0};",
@@ -1733,9 +1727,9 @@ fn parameter_array_bounds_reject_invalid_parameter_dependencies() {
 fn parameter_array_bounds_reject_nonnumeric_nonfinite_and_nonintegral_values() {
     for (bound, expected) in [
         ("\"x\"", "expected numeric constant expression"),
-        ("V(p, n)", "reads non-constant branch access"),
-        ("1.0 / 0.0", "resolves to non-finite value"),
-        ("0.25 + 0.5", "resolves to non-integral value"),
+        ("V(p, n)", "reads a branch, which has no constant value"),
+        ("1.0 / 0.0", "which is not a finite number"),
+        ("0.25 + 0.5", "which is not a whole number"),
     ] {
         let error = analyze(&module_src(&format!(
             "parameter real taps[{bound}:1] = '{{1.0}};\nanalog I(p, n) <+ V(p, n);"
@@ -1759,7 +1753,7 @@ fn parameter_default_forward_reference_through_param_given_alias_is_rejected() {
     .expect_err("$param_given alias must not hide a forward dependency")
     .to_string();
     assert!(
-        error.contains("references later parameter 'later'"),
+        error.contains("reads parameter 'later', which is declared later"),
         "{error}"
     );
 }
@@ -1843,7 +1837,7 @@ fn model_parameter_arrays_reject_instance_dependencies() {
             parameter real table[0:1] = '{geometry, 1.0};
             analog I(p, n) <+ table[0] * V(p, n);
             "#,
-            "model parameter array 'table' cannot depend on an instance parameter that lacks model storage",
+            "Model parameter array 'table' cannot depend on an instance parameter that has no model storage",
         ),
         (
             r#"
@@ -1852,7 +1846,7 @@ fn model_parameter_arrays_reject_instance_dependencies() {
             parameter real table[0:width] = '{1.0, 1.0, 1.0};
             analog I(p, n) <+ table[0] * V(p, n);
             "#,
-            "model parameter array 'table' cannot have dimensions that depend on an instance parameter lacking model storage",
+            "The dimensions of model parameter array 'table' cannot depend on an instance parameter that has no model storage",
         ),
     ] {
         let error = analyze(&module_src(body))
@@ -1896,7 +1890,10 @@ fn xyce_also_model_is_presence_gated_and_ignores_its_value() {
     ))
     .expect_err("attribute presence is invalid on an already model-scope parameter")
     .to_string();
-    assert!(error.contains("only with type=\"instance\""), "{error}");
+    assert!(
+        error.contains("only together with type=\"instance\""),
+        "{error}"
+    );
 }
 
 #[test]
@@ -2300,7 +2297,7 @@ fn ground_declarations_reject_discrete_nets_conflicts_and_unimplemented_port_bin
         ("module dut; ground missing g; endmodule", "missing"),
         (
             "module dut(p); inout p; electrical p; ground p; endmodule",
-            "ground declaration on module port",
+            "is declared ground, which a module port cannot be",
         ),
     ] {
         let error = analyze(source).unwrap_err().to_string();
@@ -3582,7 +3579,7 @@ fn system_names_are_unsupported_when_standard_and_unknown_otherwise() {
     for (body, expected) in [
         (
             "analog begin $fflush(1); I(p, n) <+ V(p, n); end",
-            "Unsupported feature: system task '$fflush' is not supported in analog code",
+            "System task '$fflush' cannot be used in analog code",
         ),
         (
             "analog begin $foobar(1); I(p, n) <+ V(p, n); end",
@@ -3594,7 +3591,7 @@ fn system_names_are_unsupported_when_standard_and_unknown_otherwise() {
         ),
         (
             "integer c;\nanalog begin c = $fgetc(1); I(p, n) <+ V(p, n); end",
-            "Unsupported feature: system function '$fgetc' is not supported in analog code",
+            "System function '$fgetc' cannot be used in analog code",
         ),
     ] {
         let diagnostic = analyze(&module_src(body)).expect_err(body).to_string();

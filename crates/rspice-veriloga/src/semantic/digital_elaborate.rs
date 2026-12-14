@@ -492,7 +492,7 @@ pub(super) fn check_hierarchy_capacity(
         return Ok(());
     };
     Err(semantic_error(
-        SemanticErrorKind::UnsupportedFeature(format!("instance `{path}` {detail}")),
+        SemanticErrorKind::UnsupportedFeature(format!("Instance `{path}` {detail}")),
         span,
     ))
 }
@@ -1382,7 +1382,7 @@ pub(super) fn specialize_module(
                 .unwrap_or_else(|| {
                     semantic_error(
                         SemanticErrorKind::UnsupportedFeature(format!(
-                            "parameter `{}` of instance `{path}`: {message}",
+                            "Parameter `{}` of instance `{path}`: {message}",
                             declaration.name
                         )),
                         span,
@@ -1586,14 +1586,15 @@ impl SelectBounds {
         };
         let Some((msb, lsb)) = bounds else {
             return Err(semantic_error(SemanticErrorKind::UnsupportedFeature(
-                "a part-select or bidirectional connection requires integer coordinates at elaboration".into()
+                "A part-select or bidirectional connection needs integer positions when the design \
+                 is elaborated.".into()
             ), span));
         };
         let bounds = super::VectorBounds { msb, lsb };
         if bounds.width() > super::MAX_DIGITAL_VECTOR_WIDTH {
             return Err(semantic_error(
                 SemanticErrorKind::UnsupportedFeature(
-                    "port selection exceeds the supported width".into(),
+                    "The port selection is wider than a vector can be.".into(),
                 ),
                 span,
             ));

@@ -21,7 +21,8 @@ pub(super) fn protect(
             let value = value.ok_or_else(|| {
                 SemanticError::new(
                     SemanticErrorKind::UnsupportedFeature(format!(
-                        "parameter '{}' requires an exact finite numeric elaboration value",
+                        "Parameter '{}' needs a finite number for its value when the design is \
+                         elaborated.",
                         parameter.name
                     )),
                     span,

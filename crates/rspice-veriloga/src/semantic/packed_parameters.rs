@@ -5,7 +5,7 @@ use std::borrow::Cow;
 
 fn refusal(name: &str, detail: &str, span: Span) -> CompileError {
     SemanticError::new(
-        SemanticErrorKind::UnsupportedFeature(format!("packed parameter '{name}' {detail}")),
+        SemanticErrorKind::UnsupportedFeature(format!("Packed parameter '{name}' {detail}")),
         span,
     )
     .into()

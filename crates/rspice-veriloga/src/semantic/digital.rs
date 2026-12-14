@@ -1223,7 +1223,8 @@ impl SemanticAnalyzer {
                         .push((variable, signal.name.clone())),
                     None => self.record_error_at(
                         SemanticErrorKind::InvalidExpression(format!(
-                            "analog-owned integer port `{}` has no analog variable",
+                            "The integer port `{}` is owned by the analog body, but it has no \
+                             analog variable; declare it `integer` in the module.",
                             signal.name
                         )),
                         signal.span,
@@ -1234,7 +1235,8 @@ impl SemanticAnalyzer {
             if writes.contains(&signal.name) {
                 self.record_error_at(
                     SemanticErrorKind::InvalidExpression(format!(
-                        "discrete signal `{}` cannot be written by the analog body",
+                        "The discrete signal `{}` cannot be written by the analog body; write it \
+                         from a digital process instead.",
                         signal.name
                     )),
                     signal.span,
@@ -1766,7 +1768,8 @@ impl SemanticAnalyzer {
                     {
                         self.record_error_at(
                             SemanticErrorKind::InvalidExpression(format!(
-                                "integer port `{}` cannot also declare an analog net or discipline",
+                                "Integer port `{}` cannot also be declared an analog net or given \
+                                 a discipline; keep one declaration.",
                                 item.name
                             )),
                             item.span,
@@ -1779,7 +1782,8 @@ impl SemanticAnalyzer {
                         {
                             self.record_error_at(
                                 SemanticErrorKind::InvalidExpression(format!(
-                                    "integer port `{}` requires the fixed range [31:0]",
+                                    "Integer port `{}` must have the range [31:0], as an integer \
+                                     does.",
                                     item.name
                                 )),
                                 port_range.span,
@@ -2356,9 +2360,14 @@ impl SemanticAnalyzer {
                             .find(|signal| signal.name == *name)
                             .is_some_and(|signal| signal.range != bounds)
                     {
-                        self.record_error_at(SemanticErrorKind::InvalidExpression(format!(
-                            "discrete net '{name}' has inconsistent vector ranges between its discipline and storage/port declarations"
-                        )), net.span);
+                        self.record_error_at(
+                            SemanticErrorKind::InvalidExpression(format!(
+                                "Discrete net '{name}' is given different vector ranges by its \
+                             discipline and by its storage or port declaration; make them the \
+                             same."
+                            )),
+                            net.span,
+                        );
                     }
                     continue;
                 }
@@ -2603,7 +2612,8 @@ impl SemanticAnalyzer {
         let (Some(msb), Some(lsb)) = (bound(&range.msb), bound(&range.lsb)) else {
             self.record_error_at(
                 SemanticErrorKind::UnsupportedFeature(format!(
-                    "`{keyword}` vector bounds must be compile-time constants within the supported signed 64-bit index range"
+                    "The bounds of `{keyword}` vector must be constants that fit a signed 64-bit \
+                     integer."
                 )),
                 range.span,
             );
@@ -2626,7 +2636,7 @@ impl SemanticAnalyzer {
         let (Some(msb), Some(lsb)) = (msb.as_exact_i64(), lsb.as_exact_i64()) else {
             self.record_error_at(
                 SemanticErrorKind::UnsupportedFeature(format!(
-                    "`{keyword}` vector bounds must fit the supported signed 64-bit index range"
+                    "The bounds of `{keyword}` vector must fit a signed 64-bit integer."
                 )),
                 range.span,
             );
@@ -3091,9 +3101,13 @@ impl SemanticAnalyzer {
                     _ => false,
                 };
                 if unpacked && !procedural {
-                    self.record_error_at(SemanticErrorKind::UnsupportedFeature(format!(
-                        "continuous whole-array assignment to `{name}` requires array connection elaboration"
-                    )), *span);
+                    self.record_error_at(
+                        SemanticErrorKind::UnsupportedFeature(format!(
+                            "A continuous assignment to the whole array `{name}` is not supported; \
+                         assign each element."
+                        )),
+                        *span,
+                    );
                 }
             }
             DigitalLValue::BitSelect {
@@ -3262,9 +3276,13 @@ impl SemanticAnalyzer {
     ) {
         let rank = self.unpacked_rank(&select.name, signals, index);
         let Some((_, packed)) = select.split(rank) else {
-            self.record_error_at(SemanticErrorKind::InvalidExpression(format!(
-                "array `{}` requires {rank} unpacked indices before an optional packed selection", select.name
-            )), select.span);
+            self.record_error_at(
+                SemanticErrorKind::InvalidExpression(format!(
+                    "Array `{}` needs {rank} unpacked indices before any packed selection.",
+                    select.name
+                )),
+                select.span,
+            );
             return;
         };
         if packed.is_none() {
@@ -3280,9 +3298,11 @@ impl SemanticAnalyzer {
                 let Some(range) = range else {
                     self.record_error_at(
                         SemanticErrorKind::InvalidExpression(format!(
-                            "packed selection of `{}` requires vector or integer elements; scalar elements have no selectable bits",
+                            "A packed selection of `{}` needs vector or integer elements; a scalar \
+                             element has no bits to select.",
                             select.name
-                        )), select.span,
+                        )),
+                        select.span,
                     );
                     return;
                 };
@@ -3294,7 +3314,8 @@ impl SemanticAnalyzer {
                 let Some(range) = signals[position].range else {
                     self.record_error_at(
                         SemanticErrorKind::InvalidExpression(format!(
-                            "packed selection of `{}` requires vector or integer elements; scalar elements have no selectable bits",
+                            "A packed selection of `{}` needs vector or integer elements; a scalar \
+                             element has no bits to select.",
                             select.name
                         )),
                         select.span,
@@ -3314,7 +3335,8 @@ impl SemanticAnalyzer {
             _ => {
                 self.record_error_at(
                     SemanticErrorKind::InvalidExpression(format!(
-                        "packed selection of `{}` requires an unpacked array of four-state or integer elements",
+                        "A packed selection of `{}` needs an unpacked array of four-state or \
+                         integer elements.",
                         select.name
                     )),
                     select.span,
@@ -3332,7 +3354,8 @@ impl SemanticAnalyzer {
             let (Some(high), Some(low)) = (high, low) else {
                 self.record_error_at(
                     SemanticErrorKind::InvalidExpression(
-                        "packed array part-select bounds must be constant signed 64-bit integers"
+                        "The bounds of a packed array part-select must be constants that fit a \
+                         signed 64-bit integer."
                             .into(),
                     ),
                     select.span,
@@ -3343,7 +3366,7 @@ impl SemanticAnalyzer {
             if width.is_none_or(|width| width > u64::from(MAX_DIGITAL_VECTOR_WIDTH)) {
                 self.record_error_at(
                     SemanticErrorKind::InvalidExpression(
-                        "packed array part-select width exceeds the supported vector width".into(),
+                        "The packed array part-select is wider than a vector can be.".into(),
                     ),
                     select.span,
                 );
@@ -3458,9 +3481,13 @@ impl SemanticAnalyzer {
     ) -> Option<(VectorBounds, i64)> {
         let rank = self.unpacked_rank(name, signals, index);
         if rank > 1 {
-            self.record_error_at(SemanticErrorKind::InvalidExpression(format!(
-                "array `{name}` requires {rank} unpacked indices; a partial array is not a scalar value"
-            )), expression.span());
+            self.record_error_at(
+                SemanticErrorKind::InvalidExpression(format!(
+                    "Array `{name}` needs {rank} unpacked indices here; part of an array is not a \
+                 single value."
+                )),
+                expression.span(),
+            );
             return None;
         }
         let unpacked = match self.resolve_digital_name(name, index) {
@@ -3478,7 +3505,8 @@ impl SemanticAnalyzer {
             if matches!(bound, SelectBound::Part) {
                 self.record_error_at(
                     SemanticErrorKind::UnsupportedFeature(format!(
-                        "slice of unpacked array `{name}` requires whole-array value lowering"
+                        "A slice of the unpacked array `{name}` cannot be used as a value yet; \
+                         read the elements one at a time."
                     )),
                     expression.span(),
                 );
@@ -3507,7 +3535,7 @@ impl SemanticAnalyzer {
                 if !local.kind.is_selectable() {
                     self.record_error_at(
                         SemanticErrorKind::InvalidExpression(format!(
-                            "`{name}` is a process-local `{}`, which has no bits to select",
+                            "`{name}` is a `{}` local to its process, which has no bits to select.",
                             local.kind.keyword()
                         )),
                         expression.span(),
@@ -3529,7 +3557,8 @@ impl SemanticAnalyzer {
                 {
                     self.record_error_at(
                         SemanticErrorKind::InvalidExpression(format!(
-                            "analog variable `{name}` has no bits to select; packed selection requires integer storage"
+                            "Analog variable `{name}` has no bits to select; a packed selection \
+                             needs integer storage."
                         )),
                         expression.span(),
                     );
@@ -3542,7 +3571,8 @@ impl SemanticAnalyzer {
         let Some(range) = range else {
             self.record_error_at(
                 SemanticErrorKind::InvalidExpression(format!(
-                    "packed selection of `{name}` requires a vector or integer; a scalar has no selectable bits"
+                    "A packed selection of `{name}` needs a vector or an integer; a scalar has no \
+                     bits to select."
                 )),
                 expression.span(),
             );
@@ -3626,7 +3656,7 @@ impl SemanticAnalyzer {
         {
             self.record_error_at(
                 SemanticErrorKind::InvalidExpression(
-                    "packed part-select width exceeds the supported vector width".into(),
+                    "The packed part-select is wider than a vector can be.".into(),
                 ),
                 span,
             );
@@ -3724,7 +3754,7 @@ impl SemanticAnalyzer {
         if !scalar_port {
             self.record_error_at(
                 SemanticErrorKind::InvalidExpression(format!(
-                    "`{name}` names a scalar discrete port of its connect module"
+                    "`{name}` must name a scalar discrete port of its connect module."
                 )),
                 function.args[0].span(),
             );
@@ -3944,7 +3974,8 @@ impl SemanticAnalyzer {
                     )
                 } else {
                     SemanticErrorKind::UnsupportedFeature(format!(
-                        "call to `{}` inside a discrete-domain expression is not supported yet",
+                        "A call to `{}` inside a discrete-domain expression is not supported yet; \
+                         assign the call's value to a variable first.",
                         call.name
                     ))
                 };
@@ -3981,7 +4012,7 @@ impl SemanticAnalyzer {
                     if !function.args.is_empty() {
                         self.record_error_at(
                             SemanticErrorKind::InvalidExpression(format!(
-                                "{} expects no arguments",
+                                "{} takes no arguments.",
                                 function.name
                             )),
                             function.span,
@@ -3996,7 +4027,7 @@ impl SemanticAnalyzer {
                     if !(1..=2).contains(&function.args.len()) {
                         self.record_error_at(
                             SemanticErrorKind::InvalidExpression(
-                                "$simparam expects a query name and at most one numeric fallback"
+                                "$simparam takes a query name and at most one numeric default."
                                     .into(),
                             ),
                             function.span,
@@ -4022,7 +4053,7 @@ impl SemanticAnalyzer {
                     if function.args.len() != 1 {
                         self.record_error_at(
                             SemanticErrorKind::InvalidExpression(format!(
-                                "`{}` takes exactly one argument, and was given {}",
+                                "`{}` takes exactly one argument, but was given {}.",
                                 function.name,
                                 function.args.len()
                             )),
@@ -4130,7 +4161,7 @@ impl SemanticAnalyzer {
             } else if call.args.len() != arity {
                 self.record_error_at(
                     SemanticErrorKind::InvalidExpression(format!(
-                        "`{name}` takes {arity} argument(s), and was given {}",
+                        "`{name}` takes {arity} argument(s), but was given {}.",
                         call.args.len()
                     )),
                     call.span,
@@ -4196,7 +4227,8 @@ impl SemanticAnalyzer {
         if !task && !kind.is_function() {
             self.record_error_at(
                 SemanticErrorKind::InvalidExpression(format!(
-                    "`{name}` is a system task and returns no value; enable it as a statement"
+                    "`{name}` is a system task and gives no value; write it as a statement of its \
+                     own."
                 )),
                 call.span,
             );
@@ -4211,7 +4243,7 @@ impl SemanticAnalyzer {
             };
             self.record_error_at(
                 SemanticErrorKind::InvalidExpression(format!(
-                    "`{name}` takes {expected} argument(s), and was given {count}"
+                    "`{name}` takes {expected} argument(s), but was given {count}."
                 )),
                 call.span,
             );
@@ -4323,8 +4355,13 @@ impl SemanticAnalyzer {
                 .iter()
                 .any(|scope| scope.iter().any(|local| &local.name == *name))
         }) {
-            self.record_error_at(SemanticErrorKind::InvalidExpression(
-                format!("analog access names process-local storage `{name}`, not a continuous net or branch")), access.span());
+            self.record_error_at(
+                SemanticErrorKind::InvalidExpression(format!(
+                    "`{name}` is a variable local to a process, not a net or a branch, so an \
+                     access function cannot read it; name a net or a branch"
+                )),
+                access.span(),
+            );
             return;
         }
         match access {
@@ -4376,8 +4413,13 @@ impl SemanticAnalyzer {
                             .lookup(name)
                             .is_some_and(|s| s.kind == SymbolKind::Port))
                 {
-                    self.record_error_at(SemanticErrorKind::InvalidExpression(
-                        format!("`{function}(<{name}>)` must name a declared branch or a flow-probed port")), access.span());
+                    self.record_error_at(
+                        SemanticErrorKind::InvalidExpression(format!(
+                            "`{function}(<{name}>)` must name a declared branch or a port \
+                                 whose flow is probed."
+                        )),
+                        access.span(),
+                    );
                 }
             }
             Err(error) => self.record_error_at(
@@ -4487,7 +4529,7 @@ impl SemanticAnalyzer {
         if !matches!(kind, SymbolKind::Port | SymbolKind::Node) {
             self.record_error_at(
                 SemanticErrorKind::InvalidExpression(format!(
-                    "`{function}({net})` probes `{net}`, which is not a net"
+                    "`{function}({net})` probes `{net}`, which is not a net."
                 )),
                 span,
             );

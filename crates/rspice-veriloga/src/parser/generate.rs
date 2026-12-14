@@ -677,7 +677,8 @@ impl Unroller<'_> {
             if !visited.insert(index) {
                 return Err(ParseError::new(
                     ParseErrorKind::InvalidParameter(format!(
-                        "generate loop repeats genvar value {index}"
+                        "The generate loop gives genvar the value {index} twice; each pass must \
+                         give it a new value."
                     )),
                     loop_.span,
                 ));
@@ -704,7 +705,8 @@ impl Unroller<'_> {
             if body.items.declared_names().contains(&loop_.genvar) {
                 return Err(ParseError::new(
                     ParseErrorKind::InvalidParameter(format!(
-                        "generated scope redeclares its implicit loop localparam `{}`",
+                        "The generated scope declares `{}` again, which its loop already declares; \
+                         rename it.",
                         loop_.genvar
                     )),
                     body.span,

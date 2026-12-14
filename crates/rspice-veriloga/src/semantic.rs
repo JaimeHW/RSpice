@@ -305,7 +305,9 @@ fn resolve_integer_operator_tree<S>(
                     else {
                         return Err(CompileError::Semantic(SemanticError::new(
                             SemanticErrorKind::UnsupportedFeature(
-                                "runtime analog integer arithmetic wider than 32 bits".into(),
+                                "Integer arithmetic in analog code works on 32-bit integers; this \
+                                 value needs more bits, so compute it as a real instead."
+                                    .into(),
                             ),
                             expression.span(),
                         )));
@@ -354,7 +356,9 @@ fn resolve_integer_operator_tree<S>(
                     else {
                         return Err(CompileError::Semantic(SemanticError::new(
                             SemanticErrorKind::UnsupportedFeature(
-                                "runtime analog integer arithmetic wider than 32 bits".into(),
+                                "Integer arithmetic in analog code works on 32-bit integers; this \
+                                 value needs more bits, so compute it as a real instead."
+                                    .into(),
                             ),
                             expression.span(),
                         )));
@@ -1212,7 +1216,7 @@ impl SemanticAnalyzer {
                 if !declared.insert(nature.name.as_str()) {
                     return Err(CompileError::Semantic(SemanticError::new(
                         SemanticErrorKind::UnsupportedFeature(format!(
-                            "duplicate nature declaration '{}'",
+                            "Nature '{}' is declared twice; remove one declaration or rename it.",
                             nature.name
                         )),
                         nature.span,
@@ -1235,7 +1239,8 @@ impl SemanticAnalyzer {
                     {
                         return Err(CompileError::Semantic(SemanticError::new(
                             SemanticErrorKind::UnsupportedFeature(format!(
-                                "nature '{}' {attribute} references undefined nature '{target}'",
+                                "The {attribute} of nature '{}' names nature '{target}', which is \
+                                 not declared; declare it first.",
                                 definition.name
                             )),
                             definition.span,
@@ -1258,7 +1263,8 @@ impl SemanticAnalyzer {
                         {
                             return Err(CompileError::Semantic(SemanticError::new(
                                 SemanticErrorKind::UnsupportedFeature(format!(
-                                    "derived nature '{}' {attribute} must share the base nature of '{inherited}'",
+                                    "The {attribute} of derived nature '{}' must have the same \
+                                     base nature as '{inherited}'.",
                                     definition.name
                                 )),
                                 definition.span,
@@ -1283,7 +1289,8 @@ impl SemanticAnalyzer {
             if name == nature.name || depth >= self.disciplines.natures.len() {
                 return Err(CompileError::Semantic(SemanticError::new(
                     SemanticErrorKind::UnsupportedFeature(format!(
-                        "nature '{}' has cyclic inheritance",
+                        "Nature '{}' derives from itself through its base natures; break the \
+                         cycle.",
                         nature.name
                     )),
                     nature.span,
@@ -1302,7 +1309,8 @@ impl SemanticAnalyzer {
                 self.disciplines.get_nature(base).ok_or_else(|| {
                     CompileError::Semantic(SemanticError::new(
                         SemanticErrorKind::UnsupportedFeature(format!(
-                            "nature '{}' extends unknown base nature '{}'",
+                            "Nature '{}' derives from '{}', which is not declared; declare the \
+                             base nature first.",
                             nature.name, base
                         )),
                         nature.span,
@@ -1330,7 +1338,8 @@ impl SemanticAnalyzer {
         {
             return Err(CompileError::Semantic(SemanticError::new(
                 SemanticErrorKind::UnsupportedFeature(format!(
-                    "derived nature '{}' cannot change the inherited access function '{}'",
+                    "Derived nature '{}' cannot change the access function '{}' it inherits; \
+                     declare a new nature instead.",
                     nature.name, base.access
                 )),
                 nature.span,
@@ -1339,7 +1348,8 @@ impl SemanticAnalyzer {
         if base.is_some() && nature.units.is_some() {
             return Err(CompileError::Semantic(SemanticError::new(
                 SemanticErrorKind::UnsupportedFeature(format!(
-                    "derived nature '{}' cannot redeclare inherited units",
+                    "Derived nature '{}' cannot change the units it inherits; declare a new nature \
+                     instead.",
                     nature.name
                 )),
                 nature.span,
@@ -1365,7 +1375,7 @@ impl SemanticAnalyzer {
                 .ok_or_else(|| {
                     CompileError::Semantic(SemanticError::new(
                         SemanticErrorKind::UnsupportedFeature(format!(
-                            "nature '{}' abstol must be a finite, non-negative real constant",
+                            "The abstol of nature '{}' must be a real constant of zero or more.",
                             nature.name
                         )),
                         expression.span(),
@@ -1851,7 +1861,9 @@ impl SemanticAnalyzer {
                 {
                     return Err(SemanticError::new(
                         SemanticErrorKind::InvalidExpression(format!(
-                            "real net '{}' requires a discrete discipline; '{}' is continuous",
+                            "Real net '{}' needs a discrete discipline, but '{}' is continuous; \
+                             use a discrete discipline such as `logic`, or declare the net \
+                             `wreal`.",
                             item.name, discipline
                         )),
                         item.span,
@@ -1887,7 +1899,8 @@ impl SemanticAnalyzer {
                 if port_names.contains(name) {
                     return Err(CompileError::Semantic(SemanticError::new(
                         SemanticErrorKind::UnsupportedFeature(format!(
-                            "ground declaration on module port '{name}'; connect this port to ground in the containing circuit"
+                            "Port '{name}' is declared ground, which a module port cannot be; \
+                             connect the port to ground where the module is instantiated."
                         )),
                         net.span,
                     )));
@@ -2407,7 +2420,8 @@ impl SemanticAnalyzer {
                     };
                     self.record_error_at(
                         SemanticErrorKind::UnsupportedFeature(format!(
-                            "{storage} '{}' cannot depend on an instance parameter that lacks model storage",
+                            "{storage} '{}' cannot depend on an instance parameter that has no \
+                             model storage; give that parameter model storage or use a constant.",
                             param.name,
                         )),
                         param.span,
@@ -2421,7 +2435,8 @@ impl SemanticAnalyzer {
                     };
                     self.record_error_at(
                         SemanticErrorKind::UnsupportedFeature(format!(
-                            "{storage} '{}' cannot have dimensions that depend on an instance parameter lacking model storage",
+                            "The dimensions of {storage} '{}' cannot depend on an instance \
+                             parameter that has no model storage; use a constant.",
                             param.name,
                         )),
                         param.span,
@@ -2524,7 +2539,8 @@ impl SemanticAnalyzer {
                 if has_unresolved_constraint {
                     self.record_error_at(
                         SemanticErrorKind::UnsupportedFeature(
-                            "parameter range expressions must be constant or depend only on parameters"
+                            "The ends of a parameter range must be constants or expressions of \
+                             other parameters."
                                 .into(),
                         ),
                         declared_range.span,
@@ -2908,7 +2924,8 @@ impl SemanticAnalyzer {
                 if localparam.range.is_some() {
                     return Err(SemanticError::new(
                         SemanticErrorKind::UnsupportedFeature(format!(
-                            "packed localparam '{}' requires typed range validation",
+                            "Packed localparam '{}' cannot be checked against a typed range; \
+                             declare it without the packed range.",
                             localparam.name
                         )),
                         localparam.span,
@@ -3101,8 +3118,8 @@ impl SemanticAnalyzer {
         if let Some(block) = &module.analog_final {
             self.record_error_at(
                 SemanticErrorKind::UnsupportedFeature(
-                    "`analog final` is parsed but never executed by this compiler; remove the \
-                     block or move its work into the analog block"
+                    "`analog final` blocks are not run by RSpice; remove the block or move its work \
+                     into the analog block"
                         .to_owned(),
                 ),
                 block.span,
@@ -3388,8 +3405,8 @@ impl SemanticAnalyzer {
             let Some(Expression::StringLit(value)) = &attribute.value else {
                 self.record_error_at(
                     SemanticErrorKind::UnsupportedFeature(format!(
-                        "parameter '{}' attribute 'type' must be the string \"model\" or \
-                         \"instance\"",
+                        "Parameter '{}' gives its type attribute a value that is not a string; \
+                         write (* type=\"model\" *) or (* type=\"instance\" *)",
                         parameter.name
                     )),
                     attribute.span,
@@ -3406,8 +3423,8 @@ impl SemanticAnalyzer {
             let Some(parsed) = parsed else {
                 self.record_error_at(
                     SemanticErrorKind::UnsupportedFeature(format!(
-                        "parameter '{}' has unsupported type attribute {:?}; expected \"model\" \
-                         or \"instance\"",
+                        "Parameter '{}' has the type attribute \"{}\"; write \"model\" or \
+                         \"instance\"",
                         parameter.name, value.value
                     )),
                     attribute.span,
@@ -3417,7 +3434,8 @@ impl SemanticAnalyzer {
             if declared && scope != parsed {
                 self.record_error_at(
                     SemanticErrorKind::UnsupportedFeature(format!(
-                        "parameter '{}' has conflicting model/instance type attributes",
+                        "Parameter '{}' is given both the model and the instance type attribute; \
+                         keep one.",
                         parameter.name
                     )),
                     attribute.span,
@@ -3443,7 +3461,7 @@ impl SemanticAnalyzer {
         if present && scope != ParameterScope::Instance {
             self.record_error_at(
                 SemanticErrorKind::UnsupportedFeature(format!(
-                    "parameter '{}' may use 'xyceAlsoModel' only with type=\"instance\"",
+                    "Parameter '{}' may use 'xyceAlsoModel' only together with type=\"instance\".",
                     parameter.name
                 )),
                 parameter.span,
@@ -3503,7 +3521,8 @@ impl SemanticAnalyzer {
             let (Some(start), Some(end)) = (evaluate(bounds[0]), evaluate(bounds[1])) else {
                 self.record_error_at(
                     SemanticErrorKind::UnsupportedFeature(format!(
-                        "array '{}' bounds must be compile-time constants",
+                        "The bounds of array '{}' must be constants fixed when the module \
+                         compiles.",
                         item.name
                     )),
                     dim.span,
@@ -3511,9 +3530,14 @@ impl SemanticAnalyzer {
                 return None;
             };
             let (Some(start), Some(end)) = (start.as_exact_i64(), end.as_exact_i64()) else {
-                self.record_error_at(SemanticErrorKind::InvalidExpression(format!(
-                    "array '{}' bounds must be finite integers in the signed 64-bit index range", item.name
-                )), dim.span);
+                self.record_error_at(
+                    SemanticErrorKind::InvalidExpression(format!(
+                        "The bounds of array '{}' must be whole numbers that fit a signed 64-bit \
+                     integer.",
+                        item.name
+                    )),
+                    dim.span,
+                );
                 return None;
             };
             let dependencies = crate::canonical_ir::digital_lower::expression_dependencies(
@@ -4722,7 +4746,7 @@ impl SemanticAnalyzer {
                 _ if control || kind.writes_file() => {
                     return Err(CompileError::Semantic(SemanticError::new(
                         SemanticErrorKind::UnsupportedFeature(format!(
-                            "system task '{}' takes string literals and numbers only",
+                            "System task '{}' takes only string literals and numbers here.",
                             call.name
                         )),
                         call.span,
@@ -7005,7 +7029,8 @@ impl SemanticAnalyzer {
                 let Some(layout) = self.arrays.get(&array_name).cloned() else {
                     self.record_error_at(
                         SemanticErrorKind::UnsupportedFeature(format!(
-                            "'{}' is indexed but is not a declared array variable",
+                            "'{}' is indexed, but it is not an array; declare it as an array or \
+                             drop the index.",
                             name
                         )),
                         *span,
@@ -7282,7 +7307,8 @@ impl SemanticAnalyzer {
                 .map_err(|_| {
                     CompileError::Semantic(SemanticError::new(
                         SemanticErrorKind::IndexOutOfBounds(format!(
-                            "index {value} of '{name}' must round to a finite signed 64-bit integer"
+                            "Index {value} of '{name}' must be a finite whole number that fits a \
+                             signed 64-bit integer."
                         )),
                         expression.span(),
                     ))
@@ -7302,7 +7328,7 @@ impl SemanticAnalyzer {
         if offset < 0 || offset >= layout.len as i128 {
             return Err(CompileError::Semantic(SemanticError::new(
                 SemanticErrorKind::IndexOutOfBounds(format!(
-                    "index {k} outside '{name}[{}:{}]'",
+                    "Index {k} is outside the bounds of '{name}[{}:{}]'.",
                     layout.lower,
                     i128::from(layout.lower) + layout.len as i128 - 1
                 )),
@@ -8406,7 +8432,7 @@ impl SemanticAnalyzer {
         {
             return Err(CompileError::Semantic(SemanticError::new(
                 SemanticErrorKind::InvalidExpression(format!(
-                    "the default of parameter '{}' {detail}",
+                    "The default of parameter '{}' {detail}",
                     parameter.name
                 )),
                 span,
@@ -8702,7 +8728,7 @@ impl SemanticAnalyzer {
             };
             return Err(CompileError::Semantic(SemanticError::new(
                 SemanticErrorKind::UnsupportedFeature(format!(
-                    "$simparam$str(\"{}\") is not supported: {reason}",
+                    "$simparam$str(\"{}\") cannot be answered: {reason}",
                     query.value
                 )),
                 function.span,
@@ -9008,7 +9034,7 @@ impl SemanticAnalyzer {
             {
                 return Err(CompileError::Semantic(SemanticError::new(
                     SemanticErrorKind::InvalidExpression(format!(
-                        "array '{}' requires all unpacked indices",
+                        "Array '{}' must be indexed in every unpacked dimension here.",
                         access.array
                     )),
                     access.span,
@@ -9073,7 +9099,8 @@ impl SemanticAnalyzer {
                 if self.parameter_arrays.contains(&id.name) {
                     return Err(CompileError::Semantic(SemanticError::new(
                         SemanticErrorKind::UnsupportedFeature(format!(
-                            "parameter array '{}' cannot be used as a scalar expression",
+                            "Parameter array '{}' cannot be used as a single value; index one \
+                             element.",
                             id.name
                         )),
                         id.span,
@@ -9407,7 +9434,8 @@ impl SemanticAnalyzer {
                 let Some(layout) = self.arrays.get(&array_name).cloned() else {
                     return Err(CompileError::Semantic(SemanticError::new(
                         SemanticErrorKind::UnsupportedFeature(format!(
-                            "'{}' is indexed but is not a declared array variable",
+                            "'{}' is indexed, but it is not an array; declare it as an array or \
+                             drop the index.",
                             a.array
                         )),
                         a.span,
@@ -9437,7 +9465,8 @@ impl SemanticAnalyzer {
                 if let Some(replication) = a.first_replication() {
                     return Err(CompileError::Semantic(SemanticError::new(
                         SemanticErrorKind::UnsupportedFeature(
-                            "replication in executable expressions is parsed but not yet supported; write the elements explicitly"
+                            "A replication cannot stand in an analog expression; write the \
+                             elements out."
                                 .into(),
                         ),
                         replication.span,
@@ -9471,7 +9500,8 @@ impl SemanticAnalyzer {
         if self.runtime_loop_depth != 0 {
             return Err(CompileError::Semantic(SemanticError::new(
                 SemanticErrorKind::UnsupportedFeature(
-                    "noise sources in runtime-bounded loops do not have a defined finite process set; use a compile-time-bounded loop"
+                    "A noise source inside a loop whose count is known only during the run is not \
+                     allowed; use a loop with a count fixed when the module compiles."
                         .into(),
                 ),
                 span,
@@ -9481,7 +9511,9 @@ impl SemanticAnalyzer {
         self.next_noise_process = self.next_noise_process.checked_add(1).ok_or_else(|| {
             CompileError::Semantic(SemanticError::new(
                 SemanticErrorKind::UnsupportedFeature(
-                    "module contains more than u32::MAX noise processes".into(),
+                    "The module has more than 4294967295 noise sources, which is more than RSpice \
+                     can number."
+                        .into(),
                 ),
                 span,
             ))
@@ -9597,15 +9629,16 @@ impl SemanticAnalyzer {
                         .iter()
                         .map(|element| match element {
                             ArrayLiteralElement::Value(value) => Ok(value.clone()),
-                            ArrayLiteralElement::Replication(replication) => Err(
-                                CompileError::Semantic(SemanticError::new(
+                            ArrayLiteralElement::Replication(replication) => {
+                                Err(CompileError::Semantic(SemanticError::new(
                                     SemanticErrorKind::UnsupportedFeature(
-                                        "replication in a noise table is not supported; write each frequency/power pair explicitly"
+                                        "A replication cannot stand in a noise table; write each \
+                                         frequency and power pair out."
                                             .into(),
                                     ),
                                     replication.span,
-                                )),
-                            ),
+                                )))
+                            }
                         })
                         .collect::<CompileResult<Vec<_>>>()?,
                     value => vec![value.clone()],
@@ -10316,7 +10349,9 @@ impl SemanticAnalyzer {
                 {
                     return Err(CompileError::Semantic(SemanticError::new(
                         SemanticErrorKind::UnsupportedFeature(format!(
-                            "{} {role} array identifier '{}' is valid Verilog-AMS syntax, but executable filter array operands are not implemented yet",
+                            "The {role} of {} names array '{}', which is valid Verilog-AMS, but \
+                             RSpice cannot yet run a filter whose coefficients come from an array \
+                             variable; write the coefficients as `'{{...}}`.",
                             call.name, identifier.name
                         )),
                         identifier.span,
@@ -10611,7 +10646,8 @@ impl SemanticAnalyzer {
                 if !item.dimensions.is_empty() {
                     return Err(CompileError::Semantic(SemanticError::new(
                         SemanticErrorKind::UnsupportedFeature(format!(
-                            "array local '{}' in analog function '{}'",
+                            "Array local '{}' in analog function '{}' is not supported; declare \
+                             the array in the module and pass its elements.",
                             item.name, name
                         )),
                         item.span,
@@ -10901,7 +10937,9 @@ impl SemanticAnalyzer {
                             if !item.dimensions.is_empty() {
                                 return Err(CompileError::Semantic(SemanticError::new(
                                     SemanticErrorKind::UnsupportedFeature(format!(
-                                        "array local '{}' in analog function",
+                                        "Array local '{}' in an analog function is not \
+                                         supported; declare the array in the module and pass its \
+                                         elements.",
                                         item.name
                                     )),
                                     item.span,
@@ -11220,7 +11258,8 @@ impl SemanticAnalyzer {
             ))),
             Expression::Digital(digital) => Err(CompileError::Semantic(SemanticError::new(
                 SemanticErrorKind::UnsupportedFeature(format!(
-                    "{} has no continuous-domain type",
+                    "{} has no value in analog code; read it in a digital or event context \
+                     instead.",
                     digital.described()
                 )),
                 digital.span(),
@@ -11233,7 +11272,8 @@ impl SemanticAnalyzer {
             Expression::StringLit(_) => Ok(ValueType::String),
             Expression::NullArgument(span) => Err(CompileError::Semantic(SemanticError::new(
                 SemanticErrorKind::InvalidExpression(
-                    "a null argument is legal only in the zero-vector position of zi_zp, zi_zd, laplace_zp, or laplace_zd"
+                    "An empty argument is allowed only as the zero list of zi_zp, zi_zd, \
+                     laplace_zp or laplace_zd."
                         .into(),
                 ),
                 *span,
@@ -11242,7 +11282,8 @@ impl SemanticAnalyzer {
                 if self.parameter_arrays.contains(&ident.name) {
                     return Err(CompileError::Semantic(SemanticError::new(
                         SemanticErrorKind::UnsupportedFeature(format!(
-                            "parameter array '{}' cannot be used as a scalar expression",
+                            "Parameter array '{}' cannot be used as a single value; index one \
+                             element.",
                             ident.name
                         )),
                         ident.span,
@@ -11932,7 +11973,8 @@ impl SemanticAnalyzer {
             Some(ConstantValue::Real(value)) => {
                 return Err(CompileError::Semantic(SemanticError::new(
                     SemanticErrorKind::InvalidExpression(format!(
-                        "{owner} replication count must be an integer constant expression; found real value {value}"
+                        "The replication count of {owner} must be an integer constant, but it is \
+                         the real value {value}."
                     )),
                     replication.count.span(),
                 )));
@@ -11945,7 +11987,7 @@ impl SemanticAnalyzer {
                 };
                 return Err(CompileError::Semantic(SemanticError::new(
                     SemanticErrorKind::InvalidExpression(format!(
-                        "{owner} replication count must be {requirement}"
+                        "The replication count of {owner} must be {requirement}."
                     )),
                     replication.count.span(),
                 )));
@@ -11954,7 +11996,7 @@ impl SemanticAnalyzer {
         if count < 0 {
             return Err(CompileError::Semantic(SemanticError::new(
                 SemanticErrorKind::InvalidExpression(format!(
-                    "{owner} replication count must be non-negative; found {count}"
+                    "The replication count of {owner} cannot be negative, but it is {count}."
                 )),
                 replication.count.span(),
             )));
@@ -11962,7 +12004,7 @@ impl SemanticAnalyzer {
         u64::try_from(count).map_err(|_| {
             CompileError::Semantic(SemanticError::new(
                 SemanticErrorKind::InvalidExpression(format!(
-                    "{owner} replication count {count} is not representable by the materialization contract"
+                    "The replication count {count} of {owner} is too large for this computer."
                 )),
                 replication.count.span(),
             ))
@@ -12056,7 +12098,7 @@ impl SemanticAnalyzer {
                     if replication.elements.is_empty() {
                         return Err(CompileError::Semantic(SemanticError::new(
                             SemanticErrorKind::InvalidExpression(format!(
-                                "{owner} replication body must contain at least one element"
+                                "A replication in {owner} must hold at least one element."
                             )),
                             replication.span,
                         )));
@@ -12078,7 +12120,8 @@ impl SemanticAnalyzer {
                         .checked_mul(u64::try_from(body_len).map_err(|_| {
                             CompileError::Semantic(SemanticError::new(
                                 SemanticErrorKind::InvalidExpression(format!(
-                                    "{owner} replication body length is not representable as u64"
+                                    "The replication in {owner} is too long for this computer to \
+                                     count."
                                 )),
                                 replication.span,
                             ))
@@ -12086,7 +12129,8 @@ impl SemanticAnalyzer {
                         .ok_or_else(|| {
                             CompileError::Semantic(SemanticError::new(
                                 SemanticErrorKind::InvalidExpression(format!(
-                                    "{owner} replication element count overflows u64"
+                                    "The replication in {owner} gives more elements than this \
+                                     computer can count."
                                 )),
                                 replication.span,
                             ))
@@ -12095,7 +12139,8 @@ impl SemanticAnalyzer {
                         .checked_mul(u64::try_from(body_work).map_err(|_| {
                             CompileError::Semantic(SemanticError::new(
                                 SemanticErrorKind::InvalidExpression(format!(
-                                    "{owner} replication body work is not representable as u64"
+                                    "The replication in {owner} is too large for this computer to \
+                                     expand."
                                 )),
                                 replication.span,
                             ))
@@ -12103,7 +12148,8 @@ impl SemanticAnalyzer {
                         .ok_or_else(|| {
                             CompileError::Semantic(SemanticError::new(
                                 SemanticErrorKind::InvalidExpression(format!(
-                                    "{owner} replication work count overflows u64"
+                                    "The replication in {owner} is too large for this computer to \
+                                     expand."
                                 )),
                                 replication.span,
                             ))
@@ -12128,7 +12174,8 @@ impl SemanticAnalyzer {
                         usize::try_from(expanded_len).map_err(|_| {
                             CompileError::Semantic(SemanticError::new(
                                 SemanticErrorKind::InvalidExpression(format!(
-                                    "{owner} replication element count {expanded_len} is not representable on this platform"
+                                    "The replication in {owner} gives {expanded_len} elements, \
+                                     more than this computer can hold."
                                 )),
                                 replication.span,
                             ))
@@ -12141,7 +12188,7 @@ impl SemanticAnalyzer {
             let element_work = element_work.ok_or_else(|| {
                 CompileError::Semantic(SemanticError::new(
                     SemanticErrorKind::InvalidExpression(format!(
-                        "{owner} replication work count overflows usize"
+                        "The replication in {owner} is too large for this computer to expand."
                     )),
                     span,
                 ))
@@ -12149,7 +12196,8 @@ impl SemanticAnalyzer {
             output_len = output_len.checked_add(element_len).ok_or_else(|| {
                 CompileError::Semantic(SemanticError::new(
                     SemanticErrorKind::InvalidExpression(format!(
-                        "{owner} replication element count overflows usize"
+                        "The replication in {owner} gives more elements than this computer can \
+                         count."
                     )),
                     span,
                 ))
@@ -12157,7 +12205,7 @@ impl SemanticAnalyzer {
             work = work.checked_add(element_work).ok_or_else(|| {
                 CompileError::Semantic(SemanticError::new(
                     SemanticErrorKind::InvalidExpression(format!(
-                        "{owner} replication work count overflows usize"
+                        "The replication in {owner} is too large for this computer to expand."
                     )),
                     span,
                 ))
@@ -12230,7 +12278,7 @@ impl SemanticAnalyzer {
                     let count = usize::try_from(count).map_err(|_| {
                         CompileError::Semantic(SemanticError::new(
                             SemanticErrorKind::InvalidExpression(format!(
-                                "{owner} replication count is not representable on this platform during materialization"
+                                "The replication count of {owner} is too large for this computer."
                             )),
                             replication.span,
                         ))
@@ -12243,7 +12291,8 @@ impl SemanticAnalyzer {
                     let additional = count.checked_mul(body.len()).ok_or_else(|| {
                         CompileError::Semantic(SemanticError::new(
                             SemanticErrorKind::InvalidExpression(format!(
-                                "{owner} replication element count overflows usize during materialization"
+                                "The replication in {owner} gives more elements than this computer \
+                                 can count."
                             )),
                             replication.span,
                         ))
@@ -12251,7 +12300,8 @@ impl SemanticAnalyzer {
                     materialized.try_reserve(additional).map_err(|_| {
                         CompileError::Semantic(SemanticError::new(
                             SemanticErrorKind::UnsupportedFeature(format!(
-                                "{owner} replication materialization could not reserve storage for {additional} elements"
+                                "The replication in {owner} needs storage for {additional} \
+                                 elements, which could not be found; use a smaller count."
                             )),
                             replication.span,
                         ))
@@ -12334,7 +12384,8 @@ impl SemanticAnalyzer {
         if !parameter.type_is_explicit {
             self.record_error_at(
                 SemanticErrorKind::UnsupportedFeature(format!(
-                    "parameter array '{}' requires an explicit integer or real element type",
+                    "Parameter array '{}' needs an explicit element type; declare it `integer` or \
+                     `real`.",
                     parameter.name
                 )),
                 parameter.span,
@@ -12343,7 +12394,7 @@ impl SemanticAnalyzer {
         if parameter.default.is_none() {
             self.record_error_at(
                 SemanticErrorKind::InvalidExpression(format!(
-                    "parameter array '{}' requires a default value",
+                    "Parameter array '{}' needs a default value.",
                     parameter.name
                 )),
                 parameter.span,
@@ -12352,7 +12403,8 @@ impl SemanticAnalyzer {
         if parameter.param_type == ParamType::String {
             self.record_error_at(
                 SemanticErrorKind::UnsupportedFeature(format!(
-                    "string parameter array '{}' is not supported; parameter arrays must have integer or real elements",
+                    "Parameter array '{}' holds strings, which is not supported; a parameter array \
+                     holds integers or reals.",
                     parameter.name
                 )),
                 parameter.span,
@@ -12361,7 +12413,8 @@ impl SemanticAnalyzer {
         if parameter.dimensions.len() > MAX_PARAMETER_ARRAY_RANK {
             self.record_error_at(
                 SemanticErrorKind::UnsupportedFeature(format!(
-                    "parameter array '{}' has rank {}; the supported safety limit is {}",
+                    "Parameter array '{}' has {} dimensions; RSpice reads parameter arrays of at \
+                     most {} dimensions.",
                     parameter.name,
                     parameter.dimensions.len(),
                     MAX_PARAMETER_ARRAY_RANK
@@ -12423,7 +12476,7 @@ impl SemanticAnalyzer {
                     Some(value) if !value.is_finite() => {
                         self.record_error_at(
                             SemanticErrorKind::InvalidExpression(format!(
-                                "{owner} resolves to non-finite value {value}"
+                                "{owner} has the value {value}, which is not a finite number."
                             )),
                             bound.span(),
                         );
@@ -12431,7 +12484,7 @@ impl SemanticAnalyzer {
                     Some(value) if value.fract() != 0.0 => {
                         self.record_error_at(
                             SemanticErrorKind::InvalidExpression(format!(
-                                "{owner} resolves to non-integral value {value}"
+                                "{owner} has the value {value}, which is not a whole number."
                             )),
                             bound.span(),
                         );
@@ -12442,7 +12495,8 @@ impl SemanticAnalyzer {
                     {
                         self.record_error_at(
                             SemanticErrorKind::InvalidExpression(format!(
-                                "{owner} resolves outside the signed 64-bit index range: {value}"
+                                "{owner} has the value {value}, which does not fit a signed 64-bit \
+                                 integer."
                             )),
                             bound.span(),
                         );
@@ -12450,7 +12504,8 @@ impl SemanticAnalyzer {
                     Some(_) => {}
                     None => self.record_error_at(
                         SemanticErrorKind::InvalidExpression(format!(
-                            "{owner} does not resolve to a valid integer using declared parameter defaults"
+                            "{owner} cannot be computed from the parameter defaults as a whole \
+                             number."
                         )),
                         bound.span(),
                     ),
@@ -12477,7 +12532,8 @@ impl SemanticAnalyzer {
                         ArrayLiteralElement::Replication(replication) => {
                             self.record_error_at(
                                 SemanticErrorKind::InvalidExpression(format!(
-                                    "{owner} retained replication reached parameter-array validation without bounded materialization"
+                                    "{owner} holds a replication that did not expand; this is a \
+                                     fault in RSpice, please report it with this file."
                                 )),
                                 replication.span,
                             );
@@ -12518,7 +12574,7 @@ impl SemanticAnalyzer {
             let Some(extent) = left.abs_diff(right).checked_add(1) else {
                 self.record_error_at(
                     SemanticErrorKind::InvalidExpression(format!(
-                        "dimension {} of parameter array '{}' has an unrepresentable extent",
+                        "Dimension {} of parameter array '{}' is too large for this computer.",
                         dimension_index + 1,
                         parameter.name
                     )),
@@ -12529,7 +12585,7 @@ impl SemanticAnalyzer {
             let Some(next_total) = total_elements.checked_mul(extent) else {
                 self.record_error_at(
                     SemanticErrorKind::InvalidExpression(format!(
-                        "parameter array '{}' element count overflows the canonical shape representation",
+                        "Parameter array '{}' has more elements than this computer can count.",
                         parameter.name
                     )),
                     parameter.span,
@@ -12564,20 +12620,20 @@ impl SemanticAnalyzer {
         if let Expression::ArrayLiteral(array) = expression {
             return array.elements.iter().fold(true, |valid, element| {
                 let element_valid = match element {
-                    ArrayLiteralElement::Value(expression) => {
-                        self.validate_parameter_array_initializer_elements(
+                    ArrayLiteralElement::Value(expression) => self
+                        .validate_parameter_array_initializer_elements(
                             expression,
                             parameter,
                             owner,
                             parameter_index,
                             parameters,
                             parameter_indices,
-                        )
-                    }
+                        ),
                     ArrayLiteralElement::Replication(replication) => {
                         self.record_error_at(
                             SemanticErrorKind::InvalidExpression(format!(
-                                "{owner} retained replication reached parameter-array validation without bounded materialization"
+                                "{owner} holds a replication that did not expand; this is a fault \
+                                 in RSpice, please report it with this file."
                             )),
                             replication.span,
                         );
@@ -12602,7 +12658,7 @@ impl SemanticAnalyzer {
         let Some(value) = self.eval_const(expression) else {
             self.record_error_at(
                 SemanticErrorKind::InvalidExpression(format!(
-                    "{owner} element does not resolve using declared parameter defaults"
+                    "An element of {owner} cannot be computed from the parameter defaults."
                 )),
                 expression.span(),
             );
@@ -12611,7 +12667,7 @@ impl SemanticAnalyzer {
         if !value.is_finite() {
             self.record_error_at(
                 SemanticErrorKind::InvalidExpression(format!(
-                    "{owner} element resolves to non-finite value {value}"
+                    "An element of {owner} has the value {value}, which is not a finite number."
                 )),
                 expression.span(),
             );
@@ -12732,7 +12788,7 @@ impl SemanticAnalyzer {
             Expression::Digital(digital) => {
                 self.record_error_at(
                     SemanticErrorKind::InvalidExpression(format!(
-                        "{owner} uses {}, which has no continuous-domain value",
+                        "{owner} reads {}, which has no value in analog code.",
                         digital.described()
                     )),
                     digital.span(),
@@ -12744,7 +12800,7 @@ impl SemanticAnalyzer {
                 let Some(&referenced_index) = parameter_indices.get(&identifier.name) else {
                     self.record_error_at(
                         SemanticErrorKind::InvalidExpression(format!(
-                            "{owner} references unknown identifier '{}'",
+                            "{owner} reads '{}', which is not declared.",
                             identifier.name
                         )),
                         identifier.span,
@@ -12764,7 +12820,8 @@ impl SemanticAnalyzer {
                 } else if referenced_index > parameter_index {
                     self.record_error_at(
                         SemanticErrorKind::UnsupportedFeature(format!(
-                            "{owner} references later parameter '{}'; parameter-array bounds may reference only previously declared scalar parameters",
+                            "{owner} reads parameter '{}', which is declared later; the bounds of \
+                             a parameter array may read only scalar parameters declared before it.",
                             referenced.name
                         )),
                         identifier.span,
@@ -12773,7 +12830,8 @@ impl SemanticAnalyzer {
                 } else if !referenced.dimensions.is_empty() {
                     self.record_error_at(
                         SemanticErrorKind::UnsupportedFeature(format!(
-                            "{owner} references parameter array '{}'; parameter-array bounds may reference only previously declared scalar parameters",
+                            "{owner} reads parameter array '{}'; the bounds of a parameter array \
+                             may read only scalar parameters declared before it.",
                             referenced.name
                         )),
                         identifier.span,
@@ -12844,7 +12902,7 @@ impl SemanticAnalyzer {
                 let Some(expected_arity) = expected_arity else {
                     self.record_error_at(
                         SemanticErrorKind::InvalidExpression(format!(
-                            "{owner} calls non-constant function '{}'",
+                            "{owner} calls function '{}', which is not a constant function.",
                             call.name
                         )),
                         call.span,
@@ -12882,7 +12940,8 @@ impl SemanticAnalyzer {
             Expression::ArrayAccess(access) => {
                 self.record_error_at(
                     SemanticErrorKind::InvalidExpression(format!(
-                        "{owner} indexes array '{}'; parameter-array bounds may reference only previously declared scalar parameters",
+                        "{owner} indexes array '{}'; the bounds of a parameter array may read only \
+                         scalar parameters declared before it.",
                         access.array
                     )),
                     access.span,
@@ -12903,7 +12962,7 @@ impl SemanticAnalyzer {
             Expression::SystemFunction(function) => {
                 self.record_error_at(
                     SemanticErrorKind::InvalidExpression(format!(
-                        "{owner} calls non-constant system function '{}'",
+                        "{owner} calls system function '{}', which does not give a constant.",
                         function.name
                     )),
                     function.span,
@@ -12912,9 +12971,7 @@ impl SemanticAnalyzer {
             }
             Expression::NullArgument(span) => {
                 self.record_error_at(
-                    SemanticErrorKind::InvalidExpression(format!(
-                        "{owner} contains a null argument"
-                    )),
+                    SemanticErrorKind::InvalidExpression(format!("{owner} has an empty argument.")),
                     *span,
                 );
                 false
@@ -12922,7 +12979,7 @@ impl SemanticAnalyzer {
             Expression::BranchAccess(access) => {
                 self.record_error_at(
                     SemanticErrorKind::InvalidExpression(format!(
-                        "{owner} reads non-constant branch access"
+                        "{owner} reads a branch, which has no constant value."
                     )),
                     access.span(),
                 );
@@ -12931,7 +12988,7 @@ impl SemanticAnalyzer {
             Expression::AnalogOperator(operator) => {
                 self.record_error_at(
                     SemanticErrorKind::InvalidExpression(format!(
-                        "{owner} contains non-constant analog operator"
+                        "{owner} holds an analog operator, which has no constant value."
                     )),
                     operator.span(),
                 );
@@ -12940,7 +12997,7 @@ impl SemanticAnalyzer {
             Expression::NoiseSource(noise) => {
                 self.record_error_at(
                     SemanticErrorKind::InvalidExpression(format!(
-                        "{owner} contains non-constant noise source"
+                        "{owner} holds a noise source, which has no constant value."
                     )),
                     noise.span(),
                 );
@@ -13056,7 +13113,9 @@ impl SemanticAnalyzer {
                 } else if referenced_index > index {
                     self.record_error_at(
                         SemanticErrorKind::UnsupportedFeature(format!(
-                            "default of parameter '{}' references later parameter '{}'; Verilog-AMS parameter defaults may reference only previously declared parameters",
+                            "The default of parameter '{}' reads parameter '{}', which is declared \
+                             later; a default may read only parameters declared before it, so move \
+                             the declaration.",
                             parameter.name, referenced
                         )),
                         span,

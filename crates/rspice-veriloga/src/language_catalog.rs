@@ -370,9 +370,16 @@ mod tests {
                     // asking for simulation control the engine lacks.
                     let message = error.to_string();
                     message.contains(name)
-                        && ["not supported", "Unknown system task", "not implemented"]
-                            .iter()
-                            .any(|refusal| message.contains(refusal))
+                        && [
+                            "not supported",
+                            "Unknown system task",
+                            "not implemented",
+                            "cannot be used in analog code",
+                            "is a digital system function",
+                            "cannot read another instance's value",
+                        ]
+                        .iter()
+                        .any(|refusal| message.contains(refusal))
                 }
             };
             assert_eq!(

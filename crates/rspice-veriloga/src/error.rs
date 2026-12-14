@@ -118,6 +118,29 @@ fn nesting_too_deep(levels: usize, limit: &NestingLimit) -> String {
     }
 }
 
+/// A message as the sentence it is shown as: a capital first letter and a
+/// closing full stop. Messages are written as sentences; this keeps one that
+/// begins with a placeholder or ends with a quoted name a sentence too. A
+/// first word that is code (`ddx()`, `noise_table`) keeps its case.
+pub(crate) fn sentence(text: &str) -> String {
+    let mut sentence = String::with_capacity(text.len() + 1);
+    let first_word = text.split(' ').next().unwrap_or_default();
+    let prose = first_word.chars().all(|c| c.is_ascii_lowercase());
+    let mut chars = text.chars();
+    if let Some(first) = chars.next() {
+        if prose {
+            sentence.extend(first.to_uppercase());
+        } else {
+            sentence.push(first);
+        }
+        sentence.push_str(chars.as_str());
+    }
+    if !sentence.ends_with(['.', '?', '!']) {
+        sentence.push('.');
+    }
+    sentence
+}
+
 /// One collected diagnostic per line, in the order the analyzer recorded them.
 fn join_collected_errors(errors: &[CompileError]) -> String {
     errors
@@ -263,7 +286,7 @@ pub enum ParseErrorKind {
     )]
     UnpackedPortArray { name: String },
 
-    #[error("Invalid parameter declaration: {0}")]
+    #[error("{}", sentence(.0))]
     InvalidParameter(String),
 
     #[error("Invalid analog statement")]
@@ -506,7 +529,7 @@ pub enum SemanticErrorKind {
 
     /// A configuration or library map that binds no cell, or binds one two
     /// ways (IEEE 1364-2005 clause 13).
-    #[error("Library binding error: {0}")]
+    #[error("{}", sentence(.0))]
     LibraryBinding(String),
 
     /// The message is a whole clause: either "cannot contribute to …" naming
@@ -549,7 +572,7 @@ pub enum SemanticErrorKind {
     #[error("{0}")]
     InvalidAnalogOperator(String),
 
-    #[error("Invalid expression: {0}")]
+    #[error("{}", sentence(.0))]
     InvalidExpression(String),
 
     #[error("Circular dependency in {0}")]
@@ -572,10 +595,10 @@ pub enum SemanticErrorKind {
     #[error("Unknown system {role}: '{name}'")]
     UnknownSystemName { role: &'static str, name: String },
 
-    #[error("Unsupported feature: {0}")]
+    #[error("{}", sentence(.0))]
     UnsupportedFeature(String),
 
-    #[error("Array index out of bounds: {0}")]
+    #[error("{}", sentence(.0))]
     IndexOutOfBounds(String),
 
     /// A `connectmodule` or `connectrules` block that does not hold together.
@@ -650,13 +673,13 @@ impl CodeGenError {
 /// Types of code generation errors
 #[derive(Debug, Error)]
 pub enum CodeGenErrorKind {
-    #[error("Unsupported feature: {0}")]
+    #[error("{}", sentence(.0))]
     UnsupportedFeature(String),
 
     #[error("Internal error: {0}")]
     Internal(String),
 
-    #[error("Cannot compile expression: {0}")]
+    #[error("{}", sentence(.0))]
     InvalidExpression(String),
 
     /// A module that parsed and passed semantic analysis, but carries

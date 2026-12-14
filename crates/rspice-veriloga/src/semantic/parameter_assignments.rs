@@ -276,7 +276,7 @@ impl ParameterAssignments {
         value.map(Some).ok_or_else(|| {
             SemanticError::new(
                 SemanticErrorKind::UnsupportedFeature(format!(
-                    "parameter '{}' requires an exact numeric elaboration dependency value",
+                    "Parameter '{}' must be a number fixed when the design is elaborated.",
                     parameter.name
                 )),
                 parameter.span,

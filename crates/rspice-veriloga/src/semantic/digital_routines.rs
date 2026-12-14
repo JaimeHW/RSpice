@@ -476,7 +476,7 @@ impl SemanticAnalyzer {
             _ => {
                 self.record_error_at(
                     SemanticErrorKind::InvalidExpression(
-                        "`->` triggers a named event; write `-> name`".to_string(),
+                        "`->` triggers a named event; write `-> name`.".to_string(),
                     ),
                     trigger.span,
                 );

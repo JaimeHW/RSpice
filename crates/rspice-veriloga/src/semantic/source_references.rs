@@ -17,10 +17,7 @@ type Sources = Arc<ReferenceSourceCatalog>;
 
 fn error(message: impl Into<String>, span: Span) -> CompileError {
     SemanticError::new(
-        SemanticErrorKind::UnsupportedFeature(format!(
-            "hierarchical reference: {}",
-            message.into()
-        )),
+        SemanticErrorKind::UnsupportedFeature(message.into()),
         span,
     )
     .into()
@@ -30,7 +27,7 @@ fn error(message: impl Into<String>, span: Span) -> CompileError {
 /// not a refusal.
 fn invalid(message: impl Into<String>, span: Span) -> CompileError {
     SemanticError::new(
-        SemanticErrorKind::InvalidExpression(format!("hierarchical reference: {}", message.into())),
+        SemanticErrorKind::InvalidExpression(message.into()),
         span,
     )
     .into()

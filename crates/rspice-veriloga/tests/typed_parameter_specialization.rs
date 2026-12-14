@@ -510,7 +510,7 @@ fn packed_values_never_fall_through_to_numeric_slots_or_builtins() {
             .compile_runtime(&source, None)
             .unwrap_err()
             .to_string();
-        assert!(error.contains("packed parameter 'P'"), "{error}");
+        assert!(error.contains("Packed parameter 'P'"), "{error}");
     }
     let source = "module builtin(p,q); inout p; electrical p; parameter M_PI=64'h20000000000001; \
                   output reg q=0; analog I(p)<+M_PI; endmodule";

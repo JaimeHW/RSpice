@@ -571,7 +571,7 @@ module test;
 endmodule
 ");
     assert!(
-        constant.contains("constant function `f2` contains a hierarchical reference")
+        constant.contains("Constant function `f2` contains a hierarchical reference")
             && constant.contains("section 10.4.5"),
         "{constant}"
     );

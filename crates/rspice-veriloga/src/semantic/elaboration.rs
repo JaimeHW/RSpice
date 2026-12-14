@@ -1498,7 +1498,7 @@ impl<'a> HierarchyElaborator<'a> {
                     .unwrap_or_else(|| {
                         semantic_error(
                             SemanticErrorKind::InvalidExpression(format!(
-                                "parameter '{}' of instance '{path}': {message}",
+                                "Parameter '{}' of instance '{path}': {message}",
                                 parameter.name
                             )),
                             override_expression.span(),
@@ -1551,7 +1551,8 @@ impl<'a> HierarchyElaborator<'a> {
             if declared.extents != effective.extents && replacement.is_none() {
                 return Err(semantic_error(
                     SemanticErrorKind::UnsupportedFeature(format!(
-                        "instance '{path}' changes parameter array '{}' bounds from {} to {}; the array must be replaced in the same instance parameter override list",
+                        "Instance '{path}' changes the bounds of parameter array '{}' from {} to \
+                         {}; give the new array value in the same override list.",
                         parameter.name,
                         parameter_bounds_label(&declared.bounds),
                         parameter_bounds_label(&effective.bounds),
@@ -1592,7 +1593,8 @@ impl<'a> HierarchyElaborator<'a> {
             .map_err(|message| {
                 semantic_error(
                     SemanticErrorKind::InvalidExpression(format!(
-                        "override of parameter array '{}' at instance '{path}': {message}",
+                        "The override of parameter array '{}' at instance '{path}' is not valid: \
+                         {message}",
                         parameter.name
                     )),
                     replacement.span(),
@@ -1757,7 +1759,8 @@ fn resolve_parameter_array_shape(
     if parameter.dimensions.len() > MAX_PARAMETER_ARRAY_RANK {
         return Err(semantic_error(
             SemanticErrorKind::UnsupportedFeature(format!(
-                "parameter array '{}' at instance '{path}' has rank {}; the supported safety limit is {MAX_PARAMETER_ARRAY_RANK}",
+                "Parameter array '{}' at instance '{path}' has {} dimensions; RSpice reads \
+                 parameter arrays of at most {MAX_PARAMETER_ARRAY_RANK} dimensions.",
                 parameter.name,
                 parameter.dimensions.len(),
             )),
@@ -1775,7 +1778,8 @@ fn resolve_parameter_array_shape(
                 .ok_or_else(|| {
                     semantic_error(
                         SemanticErrorKind::InvalidExpression(format!(
-                            "{value_kind} {side} bound of dimension {} of parameter array '{}' at instance '{path}' does not resolve to a finite signed integer",
+                            "The {value_kind} {side} bound of dimension {} of parameter array '{}' \
+                             at instance '{path}' is not a finite whole number.",
                             dimension_index + 1,
                             parameter.name,
                         )),
@@ -1788,7 +1792,8 @@ fn resolve_parameter_array_shape(
         let extent = left.abs_diff(right).checked_add(1).ok_or_else(|| {
             semantic_error(
                 SemanticErrorKind::InvalidExpression(format!(
-                    "{value_kind} dimension {} of parameter array '{}' at instance '{path}' has an unrepresentable extent",
+                    "The {value_kind} dimension {} of parameter array '{}' at instance '{path}' is \
+                     too large for this computer.",
                     dimension_index + 1,
                     parameter.name,
                 )),
@@ -1798,7 +1803,8 @@ fn resolve_parameter_array_shape(
         total_elements = total_elements.checked_mul(extent).ok_or_else(|| {
             semantic_error(
                 SemanticErrorKind::InvalidExpression(format!(
-                    "{value_kind} element count of parameter array '{}' at instance '{path}' overflows the canonical shape representation",
+                    "The {value_kind} parameter array '{}' at instance '{path}' has more elements \
+                     than this computer can count.",
                     parameter.name,
                 )),
                 dimension.span,
@@ -1859,7 +1865,8 @@ fn resolve_connection(
         _ => {
             return Err(semantic_error(
                 SemanticErrorKind::UnsupportedFeature(format!(
-                    "analog port '{}' of instance '{path}' must connect to a net identifier or ground",
+                    "Analog port '{}' of instance '{path}' must connect to a net name or to \
+                     ground.",
                     child_port.name
                 )),
                 expression.span(),
@@ -1890,7 +1897,7 @@ fn resolve_connection(
             .map_err(|cause| {
                 semantic_error(
                     SemanticErrorKind::UnsupportedFeature(format!(
-                        "discipline mismatch on instance '{path}' port '{}': {cause}",
+                        "The disciplines of instance '{path}' port '{}' do not match: {cause}",
                         child_port.name,
                     )),
                     expression.span(),
@@ -2188,7 +2195,7 @@ fn rewrite_expression(expression: &Expression, scope: &ScopeMap) -> CompileResul
         Expression::Digital(digital) => {
             return Err(semantic_error(
                 SemanticErrorKind::UnsupportedFeature(format!(
-                    "{} cannot be elaborated into a continuous-domain module body",
+                    "{} cannot be part of an analog module body.",
                     digital.described()
                 )),
                 digital.span(),
@@ -2310,7 +2317,8 @@ fn rewrite_expression(expression: &Expression, scope: &ScopeMap) -> CompileResul
             if let Some(replication) = array.first_replication() {
                 return Err(semantic_error(
                     SemanticErrorKind::UnsupportedFeature(
-                        "replication is retained by the parser but hierarchical elaboration does not yet support it; write the elements explicitly"
+                        "A replication cannot stand in an instance's connections yet; write the \
+                         elements out."
                             .into(),
                     ),
                     replication.span,

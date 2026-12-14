@@ -1037,11 +1037,11 @@ endmodule
         )
         .expect_err("an infinite real parameter has no discrete-domain form");
         assert!(
-            refused.contains("parameter 'big'"),
+            refused.contains("Parameter 'big'"),
             "the refusal must name the parameter: {refused}"
         );
         assert!(
-            refused.contains("requires an exact finite numeric elaboration value"),
+            refused.contains("needs a finite number for its value"),
             "the refusal must say what is wrong with the value: {refused}"
         );
         assert!(

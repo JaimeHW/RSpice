@@ -209,7 +209,8 @@ impl SemanticAnalyzer {
         if !shape.selectable {
             return Err(CompileError::Semantic(SemanticError::new(
                 SemanticErrorKind::InvalidExpression(format!(
-                    "packed analog read of `{name}` requires a vector or integer; scalar storage has no selectable bits"
+                    "A packed analog read of `{name}` needs a vector or an integer; scalar storage \
+                     has no bits to select."
                 )),
                 span,
             )));
@@ -329,7 +330,8 @@ impl SemanticAnalyzer {
                 let Some(value) = parse_integer_literal(&literal.value.raw).ok().flatten() else {
                     return Err(CompileError::Semantic(SemanticError::new(
                         SemanticErrorKind::UnsupportedFeature(
-                            "packed analog selector literals must be known signed 64-bit integers"
+                            "The selector of a packed analog read must be a known integer that \
+                             fits a signed 64-bit integer."
                                 .into(),
                         ),
                         literal.span,

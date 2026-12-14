@@ -845,7 +845,8 @@ impl DeviceIR {
                 if !Self::is_static_param_expr(&ir.exprs, converted) {
                     return Err(crate::error::CodeGenError::new(
                         crate::error::CodeGenErrorKind::InvalidExpression(format!(
-                            "default of parameter '{}' must depend only on parameters",
+                            "The default of parameter '{}' may read only parameters, not variables \
+                             or probes.",
                             param.name
                         )),
                     )
@@ -863,7 +864,8 @@ impl DeviceIR {
                     if !Self::is_range_parameter_expr(arena, converted) {
                         return Err(crate::error::CodeGenError::new(
                             crate::error::CodeGenErrorKind::InvalidExpression(format!(
-                                "{label} of parameter '{}' must depend only on parameters",
+                                "The {label} of parameter '{}' may read only parameters, not \
+                                 variables or probes.",
                                 param.name
                             )),
                         )
@@ -953,7 +955,10 @@ impl DeviceIR {
         for contrib in &module.contributions {
             let branch_ref = Self::parse_branch_name(&contrib.branch, &ctx).ok_or_else(|| {
                 crate::error::CodeGenError::new(crate::error::CodeGenErrorKind::InvalidExpression(
-                    format!("Unknown contribution branch '{}'", contrib.branch),
+                    format!(
+                        "'{}' is not a branch this module can contribute to.",
+                        contrib.branch
+                    ),
                 ))
             })?;
 
@@ -982,7 +987,8 @@ impl DeviceIR {
                                     if !Self::is_range_parameter_expr(&ir.exprs, converted) {
                                         return Err(crate::error::CodeGenError::new(
                                             crate::error::CodeGenErrorKind::InvalidExpression(
-                                                "equation tolerance must depend only on parameters"
+                                                "The tolerance of an equation may read only \
+                                                 parameters, not variables or probes."
                                                     .into(),
                                             ),
                                         )
@@ -3230,9 +3236,12 @@ pub mod autodiff {
                         if !converged {
                             return Err(crate::error::CodeGenError::new(
                                 crate::error::CodeGenErrorKind::InvalidExpression(
-                                    "ddx through a recursive loop dependency requires an unbounded derivative order".into(),
+                                    "ddx() cannot follow a value that depends on itself through a \
+                                     loop; compute the derivative another way."
+                                        .into(),
                                 ),
-                            ).into());
+                            )
+                            .into());
                         }
                     }
                 }

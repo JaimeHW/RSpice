@@ -227,7 +227,11 @@ pub(super) fn lower(
         prefix.and_then(|prefix| module.analog_site_count.checked_mul(2)?.checked_add(prefix));
     let (Some(prefix), Some(count)) = (prefix, count) else {
         return Err(CompileError::Semantic(SemanticError::new(
-            SemanticErrorKind::UnsupportedFeature("too many analog equation sites".into()),
+            SemanticErrorKind::UnsupportedFeature(
+                "The module has more analog equations than \
+                                                   RSpice can number."
+                    .into(),
+            ),
             Span::dummy(),
         )));
     };

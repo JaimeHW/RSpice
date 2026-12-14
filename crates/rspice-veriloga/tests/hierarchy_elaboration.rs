@@ -1166,7 +1166,7 @@ fn foreign_functions_reject_recursion_and_illegal_caller_capture() {
         ..Default::default()
     });
     for (expression, diagnostic) in [
-        ("f(x)", "recursive analog function binding"),
+        ("f(x)", "Recursive analog function binding"),
         ("v+x", "cannot capture"),
         ("missing(x)", "not declared in the target occurrence"),
         ("ddt(x)", "analog operators are not permitted"),

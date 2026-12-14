@@ -157,10 +157,19 @@ pub(crate) fn system_name_refusal(name: &str, role: &str) -> String {
              code, bind a local node to the deck node with `$analog_node_alias` in `analog \
              initial` and read it with V()"
         )
+    } else if matches!(name, "$time" | "$stime" | "$realtime") {
+        format!(
+            "'{name}' is a digital system function (Verilog-AMS LRM 2.4 table 9-7); analog \
+             code reads the time with $abstime"
+        )
+    } else if name == "$simprobe" {
+        "RSpice cannot read another instance's value with $simprobe yet; bring the value in \
+         through a port instead"
+            .to_owned()
     } else if STANDARD_SYSTEM_NAMES.contains(&name) {
-        format!("system {role} '{name}' is not supported in analog code")
+        format!("System {role} '{name}' cannot be used in analog code")
     } else {
-        format!("unknown system {role} '{name}'")
+        format!("Unknown system {role} '{name}'")
     }
 }
 

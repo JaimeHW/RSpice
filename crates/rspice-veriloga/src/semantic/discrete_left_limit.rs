@@ -216,7 +216,8 @@ impl SemanticAnalyzer {
             let Some((layout, validity_base)) = storage else {
                 self.record_error_at(
                     SemanticErrorKind::InvalidExpression(format!(
-                        "the discrete read `{}` in an analog event body has no storage",
+                        "The discrete value `{}` read in an analog event body has no storage; this \
+                         is a fault in RSpice, please report it with this file.",
                         read.original
                     )),
                     read.span,
@@ -232,7 +233,7 @@ impl SemanticAnalyzer {
             {
                 self.record_error_at(
                     SemanticErrorKind::InvalidExpression(format!(
-                        "`{}` is not a discrete input",
+                        "`{}` is not a discrete input.",
                         module.variables[*value].name
                     )),
                     read.span,

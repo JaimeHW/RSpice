@@ -844,7 +844,7 @@ pub(crate) fn lower<'a>(
                 target.analog_site_count.checked_add(1).ok_or_else(|| {
                     CompileError::Semantic(SemanticError::new(
                         SemanticErrorKind::UnsupportedFeature(
-                            "too many analog equation sites".into(),
+                            "The module has more analog equations than RSpice can number.".into(),
                         ),
                         branch.span,
                     ))

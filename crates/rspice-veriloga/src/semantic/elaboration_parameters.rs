@@ -203,7 +203,8 @@ impl ParameterHierarchy {
             {
                 return Err(semantic_error(
                     SemanticErrorKind::UnsupportedFeature(format!(
-                        "ambiguous hierarchical parameter identity '{source_name}'"
+                        "Parameter '{source_name}' names more than one parameter in the hierarchy; \
+                         name it by its full path."
                     )),
                     source.span,
                 ));
@@ -372,7 +373,8 @@ impl ParameterHierarchy {
             self.source_names.get(name).cloned().ok_or_else(|| {
                 semantic_error(
                     SemanticErrorKind::UnsupportedFeature(format!(
-                        "hierarchical parameter dependency '{name}' has no elaborated declaration"
+                        "The hierarchical parameter '{name}' that this value reads has no \
+                         declaration; check its path."
                     )),
                     span,
                 )
@@ -405,11 +407,21 @@ impl ParameterHierarchy {
             {
                 continue;
             }
-            let value = self.values.get(&parameter.name).copied()
+            let value = self
+                .values
+                .get(&parameter.name)
+                .copied()
                 .or(parameter.elaboration_value)
-                .ok_or_else(|| semantic_error(SemanticErrorKind::UnsupportedFeature(format!(
-                    "hierarchical elaboration dependency '{}' requires an exact numeric value", parameter.name
-                )), span))?;
+                .ok_or_else(|| {
+                    semantic_error(
+                        SemanticErrorKind::UnsupportedFeature(format!(
+                            "The hierarchical value '{}' must be a number fixed when the design is \
+                     elaborated.",
+                            parameter.name
+                        )),
+                        span,
+                    )
+                })?;
             parameter.elaboration_value = Some(value);
         }
         Ok(())

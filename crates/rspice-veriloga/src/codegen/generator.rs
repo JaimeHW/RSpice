@@ -1174,12 +1174,16 @@ impl CodeGenerator {
         let denominator_layout = polynomial_layout(denominator);
         let numerator_scalars = numerator_layout.checked_value_count().ok_or_else(|| {
             CodeGenError::new(CodeGenErrorKind::InvalidExpression(
-                "Zi numerator root scalar count overflows usize".into(),
+                "The numerator of this z-domain filter has more roots than this computer can \
+                 count."
+                    .into(),
             ))
         })?;
         let denominator_scalars = denominator_layout.checked_value_count().ok_or_else(|| {
             CodeGenError::new(CodeGenErrorKind::InvalidExpression(
-                "Zi denominator root scalar count overflows usize".into(),
+                "The denominator of this z-domain filter has more roots than this computer can \
+                 count."
+                    .into(),
             ))
         })?;
         crate::zfilter::validate_zi_runtime_operand_budget(
@@ -1263,7 +1267,9 @@ impl CodeGenerator {
             IrFunction::SumProductsDiv => {
                 if argc < 3 || argc.is_multiple_of(2) {
                     return Err(CodeGenError::new(CodeGenErrorKind::InvalidExpression(
-                        "sum-products quotient requires product pairs and one divisor".into(),
+                        "A quotient of sums of products needs product pairs and one divisor; this \
+                         is a fault in RSpice, please report it with this file."
+                            .into(),
                     ))
                     .into());
                 }
@@ -1673,7 +1679,9 @@ impl CodeGenerator {
                     let Some(state_id) = self.named_limiter_slots.borrow().last().copied() else {
                         return Err(CompileError::CodeGen(CodeGenError::new(
                             CodeGenErrorKind::InvalidExpression(
-                                "named $limit implicit previous argument escaped its limiter body"
+                                "An implicit argument of $limit was read outside its limiting \
+                                 function; this is a fault in RSpice, please report it with this \
+                                 file."
                                     .into(),
                             ),
                         )));
@@ -1824,7 +1832,9 @@ impl CodeGenerator {
             } => {
                 if !matches!(derivative_order, 1 | 2) {
                     return Err(CodeGenError::new(CodeGenErrorKind::UnsupportedFeature(
-                        "invalid absdelay local derivative action".into(),
+                        "The derivative of an absdelay() could not be formed; this is a fault in \
+                         RSpice, please report it with this file."
+                            .into(),
                     ))
                     .into());
                 }
@@ -1930,7 +1940,9 @@ impl CodeGenerator {
                 self.emit_expr(arena, *expr, emit_ctx, program)?;
                 let positive = max_pos_slew.ok_or_else(|| {
                     CodeGenError::new(CodeGenErrorKind::InvalidExpression(
-                        "slew negative rate cannot be authored without a positive rate".into(),
+                        "slew() was given a negative rate without a positive rate; give the \
+                         positive rate first."
+                            .into(),
                     ))
                 })?;
                 self.emit_expr(arena, positive, emit_ctx, program)?;
@@ -1958,12 +1970,16 @@ impl CodeGenerator {
                 }
                 let positive = max_pos_slew.ok_or_else(|| {
                     CodeGenError::new(CodeGenErrorKind::InvalidExpression(
-                        "slew negative rate cannot be authored without a positive rate".into(),
+                        "slew() was given a negative rate without a positive rate; give the \
+                         positive rate first."
+                            .into(),
                     ))
                 })?;
                 let positive_derivative = max_pos_slew_derivative.ok_or_else(|| {
                     CodeGenError::new(CodeGenErrorKind::InvalidExpression(
-                        "slew positive-rate derivative is missing".into(),
+                        "The derivative of slew()'s positive rate is missing; this is a fault in \
+                         RSpice, please report it with this file."
+                            .into(),
                     ))
                 })?;
                 self.emit_expr(arena, *input, emit_ctx, program)?;
@@ -2113,7 +2129,7 @@ impl CodeGenerator {
                     StateSpaceFilter::from_poles_zeros(&p_complex, &z_complex, *gain).map_err(
                         |error| {
                             CodeGenError::new(CodeGenErrorKind::InvalidExpression(format!(
-                                "laplace_zp: {error}"
+                                "The poles and zeros of laplace_zp are not valid: {error}"
                             )))
                             .into()
                         },
@@ -2143,7 +2159,7 @@ impl CodeGenerator {
                     StateSpaceFilter::from_transfer_function(&num_desc, &den_desc).map_err(
                         |error| {
                             CodeGenError::new(CodeGenErrorKind::InvalidExpression(format!(
-                                "laplace coefficient form: {error}"
+                                "The coefficients of the laplace filter are not valid: {error}"
                             )))
                             .into()
                         },
@@ -2176,7 +2192,7 @@ impl CodeGenerator {
                     StateSpaceFilter::from_poles_zeros(&p_complex, &z_complex, *gain).map_err(
                         |error| {
                             CodeGenError::new(CodeGenErrorKind::InvalidExpression(format!(
-                                "laplace_zp derivative: {error}"
+                                "The derivative of laplace_zp could not be formed: {error}"
                             )))
                             .into()
                         },
@@ -2203,7 +2219,8 @@ impl CodeGenerator {
                     StateSpaceFilter::from_transfer_function(&num_desc, &den_desc).map_err(
                         |error| {
                             CodeGenError::new(CodeGenErrorKind::InvalidExpression(format!(
-                                "laplace coefficient derivative: {error}"
+                                "The derivative of the laplace filter's coefficients could not be \
+                                 formed: {error}"
                             )))
                             .into()
                         },
@@ -2293,13 +2310,13 @@ impl CodeGenerator {
         let (x_data, y_data) = (&data.x, &data.y);
         if x_data.len() != y_data.len() {
             return Err(CodeGenError::new(CodeGenErrorKind::InvalidExpression(
-                "$table_model x/y table length mismatch".into(),
+                "The x and y data of $table_model must have the same number of values.".into(),
             ))
             .into());
         }
         if x_data.len() < 2 && data.grid.is_none() {
             return Err(CodeGenError::new(CodeGenErrorKind::InvalidExpression(
-                "$table_model requires at least two table points".into(),
+                "$table_model needs at least two points.".into(),
             ))
             .into());
         }

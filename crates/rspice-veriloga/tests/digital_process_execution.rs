@@ -2962,7 +2962,7 @@ fn the_remaining_process_refusals_name_themselves() {
 /// refused program quietly started compiling.
 #[test]
 fn no_digital_lowering_refusal_reaches_the_author_as_an_internal_error() {
-    // (source, what the message must name, the error kind it is reported under)
+    // (source, what the message must name, the code it is reported under)
     let cases = [
         // Verilog-AMS LRM 2.4 section 6.5.3: one driver of a `wreal`. The only
         // row here that is an illegal program rather than an unbuilt one.
@@ -2971,21 +2971,21 @@ fn no_digital_lowering_refusal_reaches_the_author_as_an_internal_error() {
              \x20   assign bus = a;\n\
              \x20   assign bus = b;",
             "section 6.5.3",
-            "cannot contribute to ",
+            "VA-SEM-INVALID-CONTRIBUTION",
         ),
         // A process-local declaration this lowering has no storage for.
         (
             "    reg q;\n\
              \x20   initial begin : work string s; q = 1'b0; end",
             "process-local `string`",
-            "Unsupported feature: ",
+            "VA-SEM-UNSUPPORTED-FEATURE",
         ),
         // A partial multidimensional array is not a scalar expression.
         (
             "    reg q;\n\
              \x20   initial begin : work reg [1:0] m [0:3][0:1]; q = m[0]; end",
-            "requires 2 unpacked indices",
-            "Invalid expression: ",
+            "needs 2 unpacked indices",
+            "VA-SEM-INVALID-EXPRESSION",
         ),
         // No row for `sized`'s "a real value has no four-state form here": an
         // assignment and a `repeat` count both reach a real through VAMS-2023
@@ -3011,10 +3011,7 @@ fn no_digital_lowering_refusal_reaches_the_author_as_an_internal_error() {
             matches!(&error, rspice_veriloga::CompileError::Semantic(_)),
             "a refused construct is reported where it is written: {rendered}"
         );
-        assert!(
-            rendered.contains(kind),
-            "expected the `{kind}` error kind in: {rendered}"
-        );
+        assert_eq!(error.diagnostic_code(), kind, "{rendered}");
     }
 }
 
@@ -5939,8 +5936,8 @@ fn packed_parameter_selections_validate_bounds_before_sizing() {
         ("P[0:7]", "direction"),
         ("P[select:0]", "constant"),
         ("P[3.5:0]", "constant"),
-        ("R[0]", "packed"),
-        ("R[3:0]", "packed"),
+        ("R[0]", "Packed"),
+        ("R[3:0]", "Packed"),
     ] {
         let source = format!(
             "module invalid; parameter P=8'ha6; parameter real R=2.5; integer select; reg [7:0] q; initial begin select=3; q={selection}; end endmodule"
@@ -7677,7 +7674,7 @@ fn integer_output_ports_reject_invalid_declarations_and_keep_ownership_diagnosti
             "analog q=1; initial q=2;",
             "written by both the analog body and a discrete process",
         ),
-        ("electrical q; initial q=2;", "integer port"),
+        ("electrical q; initial q=2;", "Integer port"),
     ] {
         let source = format!("module invalid(output integer q); {body} endmodule");
         let error = VerilogACompiler::default()

@@ -350,12 +350,8 @@ fn validate_effects(
             if initialization && matches!(name.as_str(), "$error" | "$stop") {
                 return Err(CompileError::Semantic(SemanticError::new(
                     SemanticErrorKind::UnsupportedFeature(format!(
-                        "analog system task '{name}' requires simulation control that is not implemented{}",
-                        if initialization {
-                            " during pre-simulation initialization"
-                        } else {
-                            ""
-                        }
+                        "'{name}' in `analog initial` must stop the run before simulation \
+                         starts, which RSpice cannot do yet; call it from the analog block instead"
                     )),
                     span,
                 )));

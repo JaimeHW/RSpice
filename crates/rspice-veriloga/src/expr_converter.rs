@@ -130,19 +130,19 @@ fn validate_wholly_constant_zi_definition(
     }
     let numerator = expand_constant_zi_polynomial(arena, numerator).map_err(|error| {
         CodeGenError::new(CodeGenErrorKind::InvalidExpression(format!(
-            "{operator} numerator: {error}"
+            "The numerator of {operator} is not a valid coefficient list: {error}"
         )))
     })?;
     let denominator = expand_constant_zi_polynomial(arena, denominator).map_err(|error| {
         CodeGenError::new(CodeGenErrorKind::InvalidExpression(format!(
-            "{operator} denominator: {error}"
+            "The denominator of {operator} is not a valid coefficient list: {error}"
         )))
     })?;
     crate::zfilter::ZiFilter::new_with_timing(numerator, denominator, period, first_transition)
         .map(|_| ())
         .map_err(|error| {
             CodeGenError::new(CodeGenErrorKind::InvalidExpression(format!(
-                "{operator}: {error}"
+                "The coefficients of {operator} are not valid: {error}"
             )))
             .into()
         })
@@ -153,7 +153,7 @@ fn laplace_error(
     error: crate::laplace::LaplaceError,
 ) -> crate::error::CompileError {
     CodeGenError::new(CodeGenErrorKind::InvalidExpression(format!(
-        "{operator}: {error}"
+        "The coefficients of {operator} are not valid: {error}"
     )))
     .into()
 }
@@ -216,7 +216,7 @@ fn validate_arg_range(
         };
         return Err(
             CodeGenError::new(CodeGenErrorKind::InvalidExpression(format!(
-                "{name} expects {expected} argument(s), got {actual}"
+                "{name} takes {expected} argument(s), but this call gives {actual}."
             )))
             .into(),
         );
@@ -233,20 +233,26 @@ fn validate_event_argument_dependencies(name: &str, args: &[Expression]) -> Comp
         "cross" => {
             if (defined(2) || defined(3)) && !defined(1) {
                 return Err(CodeGenError::new(CodeGenErrorKind::InvalidExpression(
-                    "cross tolerances require a defined direction".into(),
+                    "A tolerance of cross() needs a direction; give -1, 0 or +1 before the \
+                     tolerances."
+                        .into(),
                 ))
                 .into());
             }
             if defined(3) && !defined(2) {
                 return Err(CodeGenError::new(CodeGenErrorKind::InvalidExpression(
-                    "cross expr_tol requires time_tol".into(),
+                    "cross() takes an expression tolerance only together with a time tolerance; \
+                     give both."
+                        .into(),
                 ))
                 .into());
             }
         }
         "above" if defined(2) && !defined(1) => {
             return Err(CodeGenError::new(CodeGenErrorKind::InvalidExpression(
-                "above expr_tol requires time_tol".into(),
+                "above() takes an expression tolerance only together with a time tolerance; give \
+                 both."
+                    .into(),
             ))
             .into());
         }
@@ -270,7 +276,7 @@ fn analysis_expression(
     let query = |arena: &mut ExprArena, arg: &Expression| -> CompileResult<NodeId> {
         let Expression::StringLit(value) = arg else {
             return Err(CodeGenError::new(CodeGenErrorKind::InvalidExpression(
-                "analysis() requires string arguments".into(),
+                "Each argument of analysis() must be a string literal, such as \"tran\".".into(),
             ))
             .into());
         };
@@ -284,7 +290,7 @@ fn analysis_expression(
     };
     let Some(first) = args.first() else {
         return Err(CodeGenError::new(CodeGenErrorKind::InvalidExpression(
-            "analysis() requires at least one string argument".into(),
+            "analysis() needs at least one analysis name, such as \"tran\".".into(),
         ))
         .into());
     };
@@ -306,7 +312,7 @@ fn optional_string_arg(
         Some(Expression::StringLit(s)) => Ok(Some(s.value.to_string())),
         Some(_) => Err(
             CodeGenError::new(CodeGenErrorKind::InvalidExpression(format!(
-                "{function_name} {role} argument must be a string literal"
+                "The {role} argument of {function_name} must be a string literal."
             )))
             .into(),
         ),
@@ -435,7 +441,7 @@ fn system_site(func: &SystemFunction) -> CompileResult<(u32, &[Expression])> {
 
 /// The refusal for a call [`ExprConverter`] has no lowering for. Semantic
 /// analysis reports unknown functions first, so reaching it is a bug.
-const UNLOWERED_CALL: &str = "no lowering for function";
+const UNLOWERED_CALL: &str = "RSpice cannot compute a call to";
 
 /// Context for expression conversion
 ///
@@ -676,7 +682,7 @@ impl<'a> ExprConverter<'a> {
             Some(v) if matches!(v, -1.0 | 0.0 | 1.0) => Ok(folded),
             Some(v) => Err(
                 CodeGenError::new(CodeGenErrorKind::InvalidExpression(format!(
-                    "{name} direction must be -1, 0, or 1, got {v}"
+                    "The direction of {name} must be -1, 0 or 1, but it is {v}."
                 )))
                 .into(),
             ),
@@ -703,12 +709,12 @@ impl<'a> ExprConverter<'a> {
         let kind = Self::resolved_access_kind(probe)?;
         let unknown_node = |name: &str| {
             CodeGenError::new(CodeGenErrorKind::InvalidExpression(format!(
-                "Unknown node: {name}"
+                "'{name}' is not a node of this module."
             )))
         };
         let unknown_branch_or_node = |name: &str| {
             CodeGenError::new(CodeGenErrorKind::InvalidExpression(format!(
-                "Unknown branch or node: {name}"
+                "'{name}' is not a branch or a node of this module."
             )))
         };
         match probe {
@@ -733,7 +739,10 @@ impl<'a> ExprConverter<'a> {
                         neg_node,
                     ) else {
                         return Err(CodeGenError::new(CodeGenErrorKind::UnsupportedFeature(
-                            "ddx flow probe requires a solver-owned branch-current unknown from a potential or indirect contribution".into(),
+                            "ddx() can differentiate by a flow only where a potential or indirect \
+                             contribution gives the branch its own current; contribute to the \
+                             branch with V(...) <+ first."
+                                .into(),
                         ))
                         .into());
                     };
@@ -764,7 +773,9 @@ impl<'a> ExprConverter<'a> {
                     ) else {
                         return Err(CodeGenError::new(CodeGenErrorKind::UnsupportedFeature(
                             format!(
-                                "ddx flow probe I(<{name}>) requires a solver-owned branch-current unknown from a potential or indirect contribution"
+                                "ddx() can differentiate by I(<{name}>) only where a potential or \
+                                 indirect contribution gives the branch its own current; \
+                                 contribute to it with V(...) <+ first."
                             ),
                         ))
                         .into());
@@ -798,17 +809,23 @@ impl<'a> ExprConverter<'a> {
     fn convert_inner(&self, arena: &mut ExprArena, expr: &Expression) -> CompileResult<NodeId> {
         match expr {
             Expression::Number(num) => self.convert_number(arena, num),
-            Expression::StringLit(_) => Err(CodeGenError::new(
-                CodeGenErrorKind::UnsupportedFeature("String literals in expressions".into()),
-            )
-            .into()),
+            Expression::StringLit(_) => {
+                Err(CodeGenError::new(CodeGenErrorKind::UnsupportedFeature(
+                    "A string literal has no numeric value; \
+                                                      compare it with a string, or pass it to a \
+                                                      function that takes one."
+                        .into(),
+                ))
+                .into())
+            }
             // Semantic analysis refuses a discrete-domain expression in a
             // continuous-domain position, so this arm is unreachable through
             // the compiler's own pipeline and exists so that no other route
             // can turn one into a number.
             Expression::Digital(digital) => Err(CodeGenError::new(
                 CodeGenErrorKind::UnsupportedFeature(format!(
-                    "{} has no continuous-domain value",
+                    "{} has no value in analog code; read it in a digital or event context \
+                     instead.",
                     digital.described()
                 )),
             )
@@ -821,7 +838,8 @@ impl<'a> ExprConverter<'a> {
             Expression::Call(call) => self.convert_call(arena, call),
             Expression::NullArgument(_) => {
                 Err(CodeGenError::new(CodeGenErrorKind::InvalidExpression(
-                    "null positional argument is not legal in this expression position".into(),
+                    "An empty argument (two commas in a row) is not allowed here; give a value."
+                        .into(),
                 ))
                 .into())
             }
@@ -830,7 +848,7 @@ impl<'a> ExprConverter<'a> {
                 let Some((base, lower, len)) = self.ctx.array(&access.array) else {
                     return Err(
                         CodeGenError::new(CodeGenErrorKind::InvalidExpression(format!(
-                            "'{}' is not a declared array variable",
+                            "'{}' is not an array variable of this module.",
                             access.array
                         )))
                         .into(),
@@ -845,12 +863,14 @@ impl<'a> ExprConverter<'a> {
                         let (validity_base, validity_lower, validity_len) =
                             self.ctx.array(name).ok_or_else(|| {
                                 CodeGenError::new(CodeGenErrorKind::InvalidExpression(format!(
-                                    "missing discrete validity array '{name}'"
+                                    "The discrete array '{name}' has no record of which elements \
+                                     hold a value."
                                 )))
                             })?;
                         if (lower, len) != (validity_lower, validity_len) {
                             return Err(CodeGenError::new(CodeGenErrorKind::InvalidExpression(
-                                "discrete value and validity array shapes differ".into(),
+                                "The discrete array's values and its record of valid elements have \
+                                 different shapes.".into(),
                             )));
                         }
                         Ok((arena.intern(name), validity_base))
@@ -880,7 +900,9 @@ impl<'a> ExprConverter<'a> {
             }
             Expression::ArrayLiteral(_) => {
                 Err(CodeGenError::new(CodeGenErrorKind::UnsupportedFeature(
-                    "Array literals are only supported as analog filter coefficient lists".into(),
+                    "An array literal can stand only as the coefficient list of an analog filter \
+                     such as laplace_nd(); use separate variables elsewhere."
+                        .into(),
                 ))
                 .into())
             }
@@ -926,7 +948,7 @@ impl<'a> ExprConverter<'a> {
             "inf" => Ok(arena.push(Node::Const(f64::INFINITY))),
             _ => Err(
                 CodeGenError::new(CodeGenErrorKind::InvalidExpression(format!(
-                    "Unknown identifier: {}",
+                    "'{}' is not declared in this module.",
                     name
                 )))
                 .into(),
@@ -1004,7 +1026,9 @@ impl<'a> ExprConverter<'a> {
                     Some(Expression::StringLit(s)) => s.value.as_str(),
                     _ => {
                         return Err(CodeGenError::new(CodeGenErrorKind::InvalidExpression(
-                            "$simparam requires a string parameter name".into(),
+                            "The first argument of $simparam must be a string literal or string \
+                             parameter naming the simulator value, such as \"gmin\"."
+                                .into(),
                         ))
                         .into());
                     }
@@ -1016,7 +1040,8 @@ impl<'a> ExprConverter<'a> {
                     }
                     return Err(
                         CodeGenError::new(CodeGenErrorKind::InvalidExpression(format!(
-                            "unsupported simulation parameter '{name}' has no fallback"
+                            "The simulator has no value named '{name}'; give $simparam a default \
+                             as its second argument."
                         )))
                         .into(),
                     );
@@ -1042,7 +1067,7 @@ impl<'a> ExprConverter<'a> {
                         Ok(arena.push(Node::ParamGiven(name)))
                     }
                     _ => Err(CodeGenError::new(CodeGenErrorKind::InvalidExpression(
-                        "$param_given requires a parameter name argument".into(),
+                        "$param_given takes the name of a parameter of this module.".into(),
                     ))
                     .into()),
                 }
@@ -1053,7 +1078,7 @@ impl<'a> ExprConverter<'a> {
                     Some(Expression::Identifier(id)) => id.name.as_str(),
                     _ => {
                         return Err(CodeGenError::new(CodeGenErrorKind::InvalidExpression(
-                            "$port_connected requires a terminal name".into(),
+                            "$port_connected takes the name of a port of this module.".into(),
                         ))
                         .into());
                     }
@@ -1061,14 +1086,16 @@ impl<'a> ExprConverter<'a> {
                 let Some(index) = self.ctx.node_index(port_name) else {
                     return Err(
                         CodeGenError::new(CodeGenErrorKind::InvalidExpression(format!(
-                            "$port_connected unknown terminal: {port_name}"
+                            "'{port_name}' is not a port of this module, so $port_connected cannot \
+                             ask about it."
                         )))
                         .into(),
                     );
                 };
                 if index >= self.ctx.num_terminals() {
                     return Err(CodeGenError::new(CodeGenErrorKind::InvalidExpression(format!(
-                        "$port_connected requires an external terminal, got internal node: {port_name}"
+                        "'{port_name}' is an internal node, not a port; $port_connected asks only \
+                         about ports."
                     )))
                     .into());
                 }
@@ -1109,7 +1136,7 @@ impl<'a> ExprConverter<'a> {
                 // transition(expr, delay, rise_time, fall_time)
                 if func.args.is_empty() {
                     return Err(CodeGenError::new(CodeGenErrorKind::InvalidExpression(
-                        "transition requires at least one argument".into(),
+                        "transition() needs at least the value to follow as its argument.".into(),
                     ))
                     .into());
                 }
@@ -1142,7 +1169,7 @@ impl<'a> ExprConverter<'a> {
                 // slew(expr, max_pos_slew, max_neg_slew)
                 if func.args.is_empty() {
                     return Err(CodeGenError::new(CodeGenErrorKind::InvalidExpression(
-                        "slew requires at least one argument".into(),
+                        "slew() needs at least the value to follow as its argument.".into(),
                     ))
                     .into());
                 }
@@ -1272,7 +1299,8 @@ impl<'a> ExprConverter<'a> {
             }
             _ => Err(
                 CodeGenError::new(CodeGenErrorKind::InvalidExpression(format!(
-                    "{UNLOWERED_CALL} '{}'",
+                    "{UNLOWERED_CALL} '{}' in compiled code; this is a fault in RSpice, \
+                     please report it with this file",
                     func.name
                 )))
                 .into(),
@@ -1376,7 +1404,7 @@ impl<'a> ExprConverter<'a> {
                 // limexp is a special analog operator
                 if call.args.is_empty() {
                     return Err(CodeGenError::new(CodeGenErrorKind::InvalidExpression(
-                        "limexp requires an argument".into(),
+                        "limexp() needs the exponent as its argument.".into(),
                     ))
                     .into());
                 }
@@ -1401,7 +1429,7 @@ impl<'a> ExprConverter<'a> {
         let require_arg = |n: usize| -> CompileResult<&Expression> {
             call.args.get(n).ok_or_else(|| {
                 CodeGenError::new(CodeGenErrorKind::InvalidExpression(format!(
-                    "{} requires at least {} argument(s)",
+                    "{} needs at least {} argument(s).",
                     call.name,
                     n + 1
                 )))
@@ -1458,7 +1486,9 @@ impl<'a> ExprConverter<'a> {
                     Expression::BranchAccess(probe) => self.convert_ddx_probe(probe)?,
                     _ => {
                         return Err(CodeGenError::new(CodeGenErrorKind::InvalidExpression(
-                            "ddx probe must be a branch access like V(node), V(a,b), V(<branch>), or I(<solver-owned-branch>)"
+                            "ddx() differentiates by a branch access such as V(node), V(a, b), \
+                             V(<branch>) or I(<branch>) of a branch with its own current; give one \
+                             of those as its second argument."
                                 .into(),
                         ))
                         .into());
@@ -1673,7 +1703,7 @@ impl<'a> ExprConverter<'a> {
                 let numerator =
                     crate::laplace::laplace_roots_to_polynomial(&zeros).map_err(|e| {
                         CodeGenError::new(CodeGenErrorKind::InvalidExpression(format!(
-                            "laplace_zd zeros: {}",
+                            "The zeros of laplace_zd are not valid: {}",
                             e
                         )))
                     })?;
@@ -1702,7 +1732,7 @@ impl<'a> ExprConverter<'a> {
                 let denominator =
                     crate::laplace::laplace_roots_to_polynomial(&poles).map_err(|e| {
                         CodeGenError::new(CodeGenErrorKind::InvalidExpression(format!(
-                            "laplace_np poles: {}",
+                            "The poles of laplace_np are not valid: {}",
                             e
                         )))
                     })?;
@@ -1793,7 +1823,11 @@ impl<'a> ExprConverter<'a> {
                 let transition = match call.args.get(4) {
                     Some(Expression::NullArgument(_)) => {
                         return Err(CodeGenError::new(CodeGenErrorKind::InvalidExpression(
-                            format!("{} transition-time argument may not be null", call.name),
+                            format!(
+                                "The transition-time argument of {} cannot be left empty; give \
+                                     a value or leave the argument out.",
+                                call.name
+                            ),
                         ))
                         .into());
                     }
@@ -1827,7 +1861,8 @@ impl<'a> ExprConverter<'a> {
             }
             _ => Err(
                 CodeGenError::new(CodeGenErrorKind::InvalidExpression(format!(
-                    "{UNLOWERED_CALL} '{}'",
+                    "{UNLOWERED_CALL} '{}' in compiled code; this is a fault in RSpice, \
+                     please report it with this file",
                     call.name
                 )))
                 .into(),
@@ -1862,7 +1897,8 @@ impl<'a> ExprConverter<'a> {
                     ArrayLiteralElement::Value(expression) => Ok(expression),
                     ArrayLiteralElement::Replication(replication) => Err(CodeGenError::with_span(
                         CodeGenErrorKind::UnsupportedFeature(
-                            "replication in analog filter coefficient lists is not yet supported; write coefficients explicitly within the operand limit"
+                            "A replication cannot stand in an analog filter's coefficient list; \
+                             write the coefficients out."
                                 .into(),
                         ),
                         replication.span,
@@ -1881,8 +1917,8 @@ impl<'a> ExprConverter<'a> {
                 match constant(arena, converted) {
                     Some(v) => Ok(v),
                     None => Err(CodeGenError::new(CodeGenErrorKind::UnsupportedFeature(
-                        "filter coefficients must be compile-time constants \
-                         (parameter-dependent coefficients are not supported yet)"
+                        "The coefficients of an analog filter must be fixed when the module compiles; a \
+                         coefficient that reads a parameter is not supported yet, so write its value"
                             .into(),
                     ))
                     .into()),
@@ -1905,7 +1941,7 @@ impl<'a> ExprConverter<'a> {
             Expression::NullArgument(_) if allow_null => Ok(Vec::new()),
             Expression::NullArgument(span) => Err(CodeGenError::with_span(
                 CodeGenErrorKind::InvalidExpression(format!(
-                    "{operator} {role} operand may not be null"
+                    "The {role} of {operator} cannot be left empty; give a coefficient list."
                 )),
                 *span,
             )
@@ -1913,7 +1949,9 @@ impl<'a> ExprConverter<'a> {
             Expression::ArrayLiteral(array) if !array.assignment_pattern => {
                 Err(CodeGenError::with_span(
                     CodeGenErrorKind::InvalidExpression(format!(
-                        "{operator} {role} vector must be an assignment pattern opened with `'{{` or an array identifier; ordinary concatenation `{{...}}` is not a Verilog-AMS array value"
+                        "The {role} of {operator} must be an assignment pattern opened with `'{{` \
+                         or the name of an array; a plain `{{...}}` is a concatenation, not an \
+                         array value."
                     )),
                     array.span,
                 )
@@ -1934,7 +1972,9 @@ impl<'a> ExprConverter<'a> {
             Expression::Identifier(identifier) if self.ctx.array(&identifier.name).is_some() => {
                 Err(CodeGenError::with_span(
                     CodeGenErrorKind::UnsupportedFeature(format!(
-                        "{operator} {role} array identifier '{}' is valid Verilog-AMS syntax, but executable filter array operands are not implemented yet",
+                        "The {role} of {operator} names array '{}', which is valid Verilog-AMS, \
+                         but RSpice cannot yet run a filter whose coefficients come from an array \
+                         variable; write the coefficients as `'{{...}}`.",
                         identifier.name
                     )),
                     identifier.span,
@@ -1943,7 +1983,8 @@ impl<'a> ExprConverter<'a> {
             }
             other => Err(CodeGenError::with_span(
                 CodeGenErrorKind::InvalidExpression(format!(
-                    "{operator} {role} operand must be an assignment pattern opened with `'{{` or an array identifier; a scalar expression is not a filter vector"
+                    "The {role} of {operator} must be an assignment pattern opened with `'{{` or \
+                     the name of an array, not a single value."
                 )),
                 other.span(),
             )
@@ -1970,7 +2011,8 @@ impl<'a> ExprConverter<'a> {
             };
             return Err(CodeGenError::with_span(
                 CodeGenErrorKind::UnsupportedFeature(format!(
-                    "{operator} {role} replication nesting exceeds the safety limit of {MAX_DEPTH}"
+                    "The {role} of {operator} nests replications more than {MAX_DEPTH} deep; write \
+                     the coefficients out."
                 )),
                 first.span(),
             )
@@ -1983,7 +2025,8 @@ impl<'a> ExprConverter<'a> {
                     if output.len() == MAX_ELEMENTS {
                         return Err(CodeGenError::with_span(
                             CodeGenErrorKind::InvalidExpression(format!(
-                                "{operator} {role} vector exceeds the materialization limit of {MAX_ELEMENTS} elements"
+                                "The {role} of {operator} has more than {MAX_ELEMENTS} \
+                                 coefficients; use a lower-order filter."
                             )),
                             expression.span(),
                         )
@@ -1995,7 +2038,8 @@ impl<'a> ExprConverter<'a> {
                     if replication.elements.is_empty() {
                         return Err(CodeGenError::with_span(
                             CodeGenErrorKind::InvalidExpression(format!(
-                                "{operator} {role} replication body must contain at least one element"
+                                "A replication in the {role} of {operator} must hold at least one \
+                                 element."
                             )),
                             replication.span,
                         )
@@ -2015,7 +2059,8 @@ impl<'a> ExprConverter<'a> {
                     let additional = count.checked_mul(body.len()).ok_or_else(|| {
                         CodeGenError::with_span(
                             CodeGenErrorKind::InvalidExpression(format!(
-                                "{operator} {role} replication element count overflows usize"
+                                "The replication in the {role} of {operator} gives more elements \
+                                 than this computer can count; use a smaller count."
                             )),
                             replication.span,
                         )
@@ -2023,7 +2068,8 @@ impl<'a> ExprConverter<'a> {
                     let projected = output.len().checked_add(additional).ok_or_else(|| {
                         CodeGenError::with_span(
                             CodeGenErrorKind::InvalidExpression(format!(
-                                "{operator} {role} vector length overflows usize"
+                                "The {role} of {operator} has more elements than this computer can \
+                                 count; use fewer."
                             )),
                             replication.span,
                         )
@@ -2031,7 +2077,9 @@ impl<'a> ExprConverter<'a> {
                     if projected > MAX_ELEMENTS {
                         return Err(CodeGenError::with_span(
                             CodeGenErrorKind::InvalidExpression(format!(
-                                "{operator} {role} replication materializes {projected} elements; the supported limit is {MAX_ELEMENTS}"
+                                "The replication in the {role} of {operator} gives {projected} \
+                                 coefficients, more than the {MAX_ELEMENTS} allowed; use a smaller \
+                                 count."
                             )),
                             replication.span,
                         )
@@ -2040,7 +2088,9 @@ impl<'a> ExprConverter<'a> {
                     output.try_reserve(additional).map_err(|_| {
                         CodeGenError::with_span(
                             CodeGenErrorKind::UnsupportedFeature(format!(
-                                "{operator} {role} replication could not reserve storage for {additional} elements"
+                                "The replication in the {role} of {operator} needs storage for \
+                                 {additional} elements, which could not be found; use a smaller \
+                                 count."
                             )),
                             replication.span,
                         )
@@ -2068,7 +2118,8 @@ impl<'a> ExprConverter<'a> {
             None => {
                 return Err(CodeGenError::with_span(
                     CodeGenErrorKind::InvalidExpression(format!(
-                        "{operator} {role} replication count must be an instance-invariant integer constant expression"
+                        "The replication count in the {role} of {operator} must be an integer \
+                         constant that is the same for every instance."
                     )),
                     replication.count.span(),
                 )
@@ -2078,7 +2129,8 @@ impl<'a> ExprConverter<'a> {
         if !value.is_finite() || value.fract() != 0.0 {
             return Err(CodeGenError::with_span(
                 CodeGenErrorKind::InvalidExpression(format!(
-                    "{operator} {role} replication count must be a finite integer; found {value}"
+                    "The replication count in the {role} of {operator} must be a whole number, but \
+                     it is {value}."
                 )),
                 replication.count.span(),
             )
@@ -2087,7 +2139,8 @@ impl<'a> ExprConverter<'a> {
         if value < 0.0 {
             return Err(CodeGenError::with_span(
                 CodeGenErrorKind::InvalidExpression(format!(
-                    "{operator} {role} replication count must be non-negative; found {value}"
+                    "The replication count in the {role} of {operator} cannot be negative, but it \
+                     is {value}."
                 )),
                 replication.count.span(),
             )
@@ -2096,7 +2149,8 @@ impl<'a> ExprConverter<'a> {
         if value > usize::MAX as f64 {
             return Err(CodeGenError::with_span(
                 CodeGenErrorKind::InvalidExpression(format!(
-                    "{operator} {role} replication count {value} is not representable on this platform"
+                    "The replication count {value} in the {role} of {operator} is too large for \
+                     this computer."
                 )),
                 replication.count.span(),
             )
@@ -2124,7 +2178,9 @@ impl<'a> ExprConverter<'a> {
                 None => {
                     return Err(CodeGenError::with_span(
                         CodeGenErrorKind::UnsupportedFeature(format!(
-                            "{operator} {role} values must be fixed for the instance: literals, parameters, localparams, parameter arrays, or a variable assigned from those alone on every evaluation before the filter; not other variables or probes"
+                            "The {role} of {operator} must be fixed for each instance: literals, \
+                             parameters, localparams, parameter arrays, or a variable assigned \
+                             only from those before the filter, not other variables or probes."
                         )),
                         element.span(),
                     )
@@ -2145,7 +2201,7 @@ impl<'a> ExprConverter<'a> {
         if matches!(expression, Expression::NullArgument(_)) {
             return Err(
                 CodeGenError::new(CodeGenErrorKind::InvalidExpression(format!(
-                    "{operator} {role} argument may not be null"
+                    "The {role} argument of {operator} cannot be left empty."
                 )))
                 .into(),
             );
@@ -2207,7 +2263,9 @@ impl<'a> ExprConverter<'a> {
         let values = self.zi_real_array(arena, expression, operator, role, allow_null)?;
         if !values.len().is_multiple_of(2) {
             return Err(CodeGenError::new(CodeGenErrorKind::InvalidExpression(
-                "zi pole/zero vectors must contain (real, imaginary) pairs".into(),
+                "The pole and zero lists of a zi_ filter must hold (real, imaginary) pairs, so \
+                 each needs an even number of entries."
+                    .into(),
             ))
             .into());
         }
@@ -2229,7 +2287,8 @@ impl<'a> ExprConverter<'a> {
         let values = self.const_filter_real_array(arena, expression, operator, role, allow_null)?;
         if !values.len().is_multiple_of(2) {
             return Err(CodeGenError::new(CodeGenErrorKind::InvalidExpression(
-                "pole/zero vectors must contain (real, imaginary) pairs".into(),
+                "A pole or zero list must hold (real, imaginary) pairs, so it needs an even number \
+                 of entries.".into(),
             ))
             .into());
         }
@@ -2254,7 +2313,7 @@ impl<'a> ExprConverter<'a> {
 
                 let pos_idx = self.ctx.node_index(pos).ok_or_else(|| {
                     CodeGenError::new(CodeGenErrorKind::InvalidExpression(format!(
-                        "Unknown node: {}",
+                        "'{}' is not a node of this module.",
                         pos
                     )))
                 })?;
@@ -2264,7 +2323,7 @@ impl<'a> ExprConverter<'a> {
                     .map(|n| {
                         self.ctx.node_index(n).ok_or_else(|| {
                             CodeGenError::new(CodeGenErrorKind::InvalidExpression(format!(
-                                "Unknown node: {}",
+                                "'{}' is not a node of this module.",
                                 n
                             )))
                         })
@@ -2280,7 +2339,7 @@ impl<'a> ExprConverter<'a> {
                 } else {
                     let pos_idx = self.ctx.node_index(name).ok_or_else(|| {
                         CodeGenError::new(CodeGenErrorKind::InvalidExpression(format!(
-                            "Unknown branch or node: {}",
+                            "'{}' is not a branch or a node of this module.",
                             name
                         )))
                     })?;
@@ -2331,7 +2390,9 @@ impl<'a> ExprConverter<'a> {
     fn resolved_access_kind(access: &BranchAccess) -> CompileResult<AccessKind> {
         access.kind().ok_or_else(|| {
             CodeGenError::new(CodeGenErrorKind::InvalidExpression(
-                "unresolved branch access role".into(),
+                "A branch access could not be resolved to a branch; this is a fault in RSpice, \
+                 please report it with this file."
+                    .into(),
             ))
             .into()
         })
@@ -2381,7 +2442,9 @@ impl<'a> ExprConverter<'a> {
             AnalogOperator::LimiterArgument { argument, .. } => {
                 let Some((proposed, initial)) = self.limiters.borrow().last().copied() else {
                     return Err(CodeGenError::new(CodeGenErrorKind::InvalidExpression(
-                        "named $limit implicit argument escaped its limiter body".into(),
+                        "An implicit argument of $limit was read outside its limiting function; \
+                         this is a fault in RSpice, please report it with this file."
+                            .into(),
                     ))
                     .into());
                 };
@@ -2461,7 +2524,9 @@ impl<'a> ExprConverter<'a> {
                         None => {
                             return Err(CodeGenError::with_span(
                                 CodeGenErrorKind::UnsupportedFeature(
-                                    "noise_table entries must be compile-time constants".into(),
+                                    "Every noise_table entry must be a constant fixed when the \
+                                     module compiles."
+                                        .into(),
                                 ),
                                 *span,
                             )
@@ -2524,8 +2589,8 @@ mod tests {
                 .map(|error| error.to_string())
                 .is_some_and(|message| {
                     message.contains(UNLOWERED_CALL)
-                        || message.contains("unknown system function")
-                        || message.contains("is not supported in analog code")
+                        || message.contains("Unknown system function")
+                        || message.contains("cannot be used in analog code")
                 })
         };
         let call = |name: &str, arity: usize| {
@@ -2724,7 +2789,7 @@ mod tests {
                     .expect_err("nonfinite noise-table point must fail")
                     .to_string();
                 assert!(
-                    error.contains("frequencies and powers must be finite"),
+                    error.contains("must be a finite number"),
                     "unexpected {name} diagnostic: {error}"
                 );
             }
@@ -2744,7 +2809,7 @@ mod tests {
                     .expect_err("negative linear noise-table point must fail")
                     .to_string();
                 assert!(
-                    error.contains("requires non-negative frequencies and powers"),
+                    error.contains("needs frequencies and powers of zero or more"),
                     "unexpected {name} diagnostic: {error}"
                 );
             }
@@ -2757,7 +2822,7 @@ mod tests {
                     .expect_err("nonpositive log noise-table point must fail")
                     .to_string();
                 assert!(
-                    error.contains("requires strictly positive frequencies and powers"),
+                    error.contains("needs every frequency and power above zero"),
                     "unexpected {name} diagnostic: {error}"
                 );
             }
@@ -2784,8 +2849,7 @@ mod tests {
                 .expect_err("duplicate noise-table frequencies must fail")
                 .to_string();
             assert!(
-                error.contains("frequency points must be unique")
-                    && error.contains("duplicate frequency 10"),
+                error.contains("must appear once") && error.contains("but 10 appears twice"),
                 "unexpected {name} diagnostic: {error}"
             );
         }
@@ -2796,7 +2860,7 @@ mod tests {
                 .expect_err("signed zero frequencies are the same linear knot")
                 .to_string();
             assert!(
-                error.contains("frequency points must be unique"),
+                error.contains("must appear once"),
                 "unexpected {name} signed-zero diagnostic: {error}"
             );
         }
@@ -2881,14 +2945,17 @@ mod tests {
             .convert(arena, &call(vector(&[1.0], false)))
             .expect_err("concatenation is not a coefficient vector")
             .to_string();
-        assert!(error.contains("ordinary concatenation"), "got: {error}");
+        assert!(
+            error.contains("a plain `{...}` is a concatenation"),
+            "got: {error}"
+        );
         assert!(error.contains("assignment pattern"), "got: {error}");
 
         let error = converter
             .convert(arena, &call(number(1.0)))
             .expect_err("scalar is not a coefficient vector")
             .to_string();
-        assert!(error.contains("scalar expression"), "got: {error}");
+        assert!(error.contains("not a single value"), "got: {error}");
 
         let id = converter
             .convert(arena, &call(vector(&[1.0], true)))
@@ -2938,7 +3005,7 @@ mod tests {
             .convert(arena, &oversized)
             .expect_err("oversized replication fails before allocation")
             .to_string();
-        assert!(error.contains("supported limit is 1020"), "{error}");
+        assert!(error.contains("more than the 1020 allowed"), "{error}");
     }
 
     #[test]
@@ -3054,7 +3121,7 @@ mod tests {
             .expect_err("dependent flow must not become a ddx axis")
             .to_string();
         assert!(
-            error.contains("requires a solver-owned branch-current unknown"),
+            error.contains("can differentiate by a flow only where"),
             "{error}"
         );
         assert!(!error.contains("Unknown node"), "{error}");

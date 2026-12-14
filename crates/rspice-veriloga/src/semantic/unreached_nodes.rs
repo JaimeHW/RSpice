@@ -302,7 +302,11 @@ pub(crate) fn lower(mut module: Cow<'_, AnalyzedModule>) -> CompileResult<Cow<'_
         let site = AnalogSiteId(target.analog_site_count);
         target.analog_site_count = target.analog_site_count.checked_add(1).ok_or_else(|| {
             CompileError::Semantic(SemanticError::new(
-                SemanticErrorKind::UnsupportedFeature("too many analog equation sites".into()),
+                SemanticErrorKind::UnsupportedFeature(
+                    "The module has more analog equations than \
+                                                       RSpice can number."
+                        .into(),
+                ),
                 span,
             ))
         })?;

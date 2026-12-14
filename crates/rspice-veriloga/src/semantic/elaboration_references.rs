@@ -538,7 +538,7 @@ pub(super) fn repair_derivative_axes(expression: &mut Expression) {
 fn missing(key: &Key, span: Span) -> CompileError {
     semantic_error(
         SemanticErrorKind::InvalidExpression(format!(
-            "hierarchical physical reference '{}.{}' has no matching elaborated storage",
+            "The hierarchical reference '{}.{}' names nothing in that instance; check its path.",
             key.0, key.1,
         )),
         span,
