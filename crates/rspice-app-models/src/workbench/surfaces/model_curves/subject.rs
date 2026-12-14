@@ -148,7 +148,7 @@ pub fn curve_model_of_part(
                         library.name
                     ))
                 })?;
-            // An op-amp by its pins, or a vendor's power MOSFET by its body.
+            // An op-amp by its pins, or a MOSFET by its body.
             let (device, pins) = op_amp_pins(&interface.ports, interface.description.as_deref())
                 .map(|pins| (CurveDevice::OpAmp, pins))
                 .or_else(|| {
@@ -162,8 +162,8 @@ pub fn curve_model_of_part(
                 })
                 .ok_or_else(|| {
                     NoBench(format!(
-                        "RSpice draws curves for op-amp and power MOSFET subcircuits, and it \
-                         does not read {} as either.",
+                        "RSpice draws curves for op-amp and MOSFET subcircuits, and it does \
+                         not read {} as either.",
                         interface.name
                     ))
                 })?;
@@ -337,8 +337,9 @@ pub(super) fn op_amp_pins(
     .then_some(pins)
 }
 
-/// The terminal each pin of a power MOSFET is, by its role: the drain, the
-/// gate and the source, and none for any other pin.
+/// The terminal each pin of a MOSFET subcircuit is, by its role: the drain,
+/// the gate, the source and the bulk, which the bench ties to the source,
+/// and none for any other pin.
 fn mosfet_pins(roles: &[PinRole]) -> Vec<Option<Terminal>> {
     roles
         .iter()
@@ -346,6 +347,7 @@ fn mosfet_pins(roles: &[PinRole]) -> Vec<Option<Terminal>> {
             PinRole::Drain => Some(Terminal::Drain),
             PinRole::Gate => Some(Terminal::Gate),
             PinRole::Source => Some(Terminal::Source),
+            PinRole::Bulk => Some(Terminal::Bulk),
             _ => None,
         })
         .collect()

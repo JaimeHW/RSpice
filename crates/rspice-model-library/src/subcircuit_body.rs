@@ -1,13 +1,15 @@
 //! What a subcircuit's body says of it: the subcircuits it calls, and, when
-//! it is a vendor's power MOSFET, which of its pins are the drain, the gate
-//! and the source.
+//! it is one MOSFET, which of its pins are the drain, the gate, the source
+//! and the bulk.
 //!
 //! A vendor writes a power MOSFET as a subcircuit around one MOSFET: the
 //! package's resistances and inductances in series with the three leads, a
 //! body diode, and helper subcircuits for the capacitances. Its pins are
 //! often numbered (`FDMS86101 2 1 3`) with nothing saying which is which,
 //! so the roles are read from where the MOSFET's own drain, gate and source
-//! reach the pins through those series parts.
+//! reach the pins through those series parts. A process kit writes each
+//! transistor as a subcircuit around one MOSFET too, its bulk on a pin of
+//! its own: an ordinary four-terminal MOSFET.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -16,14 +18,25 @@ use serde::{Deserialize, Serialize};
 
 /// A subcircuit whose body is one MOSFET with its drain, gate and source on
 /// three of the subcircuit's pins: a power MOSFET a vendor writes as a
-/// subcircuit.
+/// subcircuit, or, where its bulk has a pin of its own, a kit's
+/// four-terminal transistor.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubcircuitMosfet {
     /// Each pin's role, in the subcircuit's own order: the drain, the gate
-    /// and the source once each, any other pin bidirectional.
+    /// and the source once each, the bulk where it has a pin of its own, any
+    /// other pin bidirectional.
     pub roles: Vec<PinRole>,
     /// Whether the MOSFET is a P-channel one, as its card says.
     pub p_channel: bool,
+}
+
+impl SubcircuitMosfet {
+    /// Whether it is a power MOSFET, its bulk tied inside: no pin is its
+    /// bulk.
+    #[must_use]
+    pub fn is_power(&self) -> bool {
+        !self.roles.contains(&PinRole::Bulk)
+    }
 }
 
 /// The cards of a subcircuit's body, each split into its words, without the
@@ -137,11 +150,13 @@ pub(crate) fn mos_channel(kind: &str, flags: &str) -> Option<bool> {
     }
 }
 
-/// The power MOSFET `content`, the body of a subcircuit with `ports`, is:
-/// one `M` card and no other transistor, whose drain, gate and source each
-/// reach one pin of their own through the resistors, inductors and
-/// zero-volt sources in series with them. `outer` says of a card the body
-/// does not define whether it is a P-channel MOSFET's.
+/// The MOSFET `content`, the body of a subcircuit with `ports`, is: one `M`
+/// card and no other transistor, whose drain, gate and source each reach
+/// one pin of their own through the resistors, inductors and zero-volt
+/// sources in series with them. Where its bulk reaches a pin none of them
+/// does, that pin is its bulk and it is an ordinary four-terminal MOSFET;
+/// otherwise its bulk is tied inside and it is a power MOSFET. `outer` says
+/// of a card the body does not define whether it is a P-channel MOSFET's.
 pub(crate) fn lone_mosfet(
     content: &str,
     ports: &[String],
@@ -193,6 +208,17 @@ pub(crate) fn lone_mosfet(
     roles[drain] = PinRole::Drain;
     roles[gate] = PinRole::Gate;
     roles[source] = PinRole::Source;
+    // Four nodes: the fourth is the bulk, where a card, not a parameter,
+    // follows it.
+    let bulk = mosfet
+        .get(5)
+        .is_some_and(|word| !word.contains('='))
+        .then(|| port_of(mosfet[4]))
+        .flatten()
+        .filter(|bulk| ![drain, gate, source].contains(bulk));
+    if let Some(bulk) = bulk {
+        roles[bulk] = PinRole::Bulk;
+    }
     Some(SubcircuitMosfet { roles, p_channel })
 }
 
@@ -381,5 +407,48 @@ mod tests {
         // A lead that reaches no pin.
         let open = ".subckt O 1 2 3\nM1 1 2 9 9 n\nC1 9 3 1p\n.ends";
         assert_eq!(lone_mosfet(open, &ports("1 2 3"), |_| None), None);
+    }
+
+    /// A kit's transistor, its bulk on a pin of its own, is an ordinary
+    /// four-terminal MOSFET, whatever order its pins are in; one whose bulk
+    /// is tied to its source inside is a power MOSFET.
+    #[test]
+    fn a_bulk_on_a_pin_of_its_own_makes_a_four_terminal_mosfet() {
+        let kit = ".subckt sky130_fd_pr__nfet_01v8 d g s b mult=1\n\
+                   msky130_fd_pr__nfet_01v8 d g s b nfet_core l=0.15 w=1\n\
+                   .model nfet_core nmos level=1\n\
+                   .ends";
+        let part = lone_mosfet(kit, &ports("d g s b"), |_| None).expect("a MOSFET");
+        assert_eq!(
+            part.roles,
+            [
+                PinRole::Drain,
+                PinRole::Gate,
+                PinRole::Source,
+                PinRole::Bulk
+            ]
+        );
+        assert!(!part.is_power());
+        assert!(!part.p_channel);
+        let pfet = ".subckt pfet_01v8 S B D G\nm0 D G S B pfet_core\n\
+                    .model pfet_core pmos level=1\n.ends";
+        let part = lone_mosfet(pfet, &ports("S B D G"), |_| None).expect("a MOSFET");
+        assert_eq!(
+            part.roles,
+            [
+                PinRole::Source,
+                PinRole::Bulk,
+                PinRole::Drain,
+                PinRole::Gate
+            ]
+        );
+        assert!(part.p_channel);
+        let tied = ".subckt Q D G S\nM1 D G S S ncard\n.model ncard nmos\n.ends";
+        let part = lone_mosfet(tied, &ports("D G S"), |_| None).expect("a MOSFET");
+        assert!(part.is_power());
+        // A pin the bulk reaches with the source is the source's.
+        let shared = ".subckt Q D G S X\nM1 D G 7 7 ncard\nR1 7 S 1m\n.ends";
+        let part = lone_mosfet(shared, &ports("D G S X"), |_| None).expect("a MOSFET");
+        assert!(part.is_power());
     }
 }

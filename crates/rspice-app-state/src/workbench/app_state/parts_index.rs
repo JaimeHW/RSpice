@@ -1530,7 +1530,8 @@ fn library_parts(
             continue;
         }
         let op_amp = is_op_amp(&interface.ports, interface.description.as_deref());
-        // A vendor's power MOSFET: one MOSFET, its leads on the pins.
+        // One MOSFET, its leads on the pins: a vendor's power MOSFET, or a
+        // kit's transistor with its bulk on a pin of its own.
         let mosfet = interface.power_mosfet.as_ref().filter(|_| !op_amp);
         let (text, site) = text_of(
             interface.file_path.as_ref(),
@@ -1557,8 +1558,11 @@ fn library_parts(
             },
             kind: match mosfet {
                 _ if op_amp => "Op-amp subcircuit".to_owned(),
-                Some(mosfet) if mosfet.p_channel => "P-channel power MOSFET".to_owned(),
-                Some(_) => "N-channel power MOSFET".to_owned(),
+                Some(mosfet) => format!(
+                    "{}-channel {}MOSFET",
+                    if mosfet.p_channel { 'P' } else { 'N' },
+                    if mosfet.is_power() { "power " } else { "" }
+                ),
                 None => format!("Subcircuit, {} pins", interface.ports.len()),
             },
             description: text
@@ -2481,6 +2485,72 @@ e1 out vss in vss 1
                 binding.terminal_roles,
                 [PinRole::Drain, PinRole::Gate, PinRole::Source]
             );
+            let ports = binding.interface().expect("the interface is bound");
+            let symbol = binding.generated_block(&ports);
+            assert_eq!(symbol.body, GeneratedBody::Mosfet(channel), "{name}");
+        }
+    }
+
+    /// A kit's transistor, a subcircuit around one MOSFET whose bulk has a
+    /// pin of its own, is an ordinary MOSFET part of its card's channel: it
+    /// is placed as the four-terminal MOSFET, its bulk on the bulk pin.
+    #[test]
+    fn a_kits_transistor_is_a_four_terminal_mosfet_part() {
+        use crate::state::part_placement::PinRole;
+        use rspice_design::symbol_generation::{Channel, GeneratedBody};
+        let model = kit_project();
+        let catalog = build(&model);
+        for (name, kind, channel, roles) in [
+            (
+                "nfet_01v8",
+                "N-channel MOSFET",
+                Channel::N,
+                [
+                    PinRole::Drain,
+                    PinRole::Gate,
+                    PinRole::Source,
+                    PinRole::Bulk,
+                ],
+            ),
+            (
+                "pfet_01v8",
+                "P-channel MOSFET",
+                Channel::P,
+                [
+                    PinRole::Drain,
+                    PinRole::Gate,
+                    PinRole::Source,
+                    PinRole::Bulk,
+                ],
+            ),
+            (
+                "quad",
+                "N-channel MOSFET",
+                Channel::N,
+                [
+                    PinRole::Source,
+                    PinRole::Bulk,
+                    PinRole::Drain,
+                    PinRole::Gate,
+                ],
+            ),
+        ] {
+            let part = catalog
+                .parts
+                .iter()
+                .find(|part| part.name == name)
+                .expect("the kit lists its transistors");
+            assert_eq!(
+                (part.class, part.kind.as_str()),
+                (DeviceClass::Mosfet, kind),
+                "{name}"
+            );
+            let Some(Ok(PartPlacement::CellInstance(binding))) =
+                part.placement(&model.model_library_manager)
+            else {
+                panic!("a subcircuit is placed as an instance");
+            };
+            assert_eq!(binding.terminal_roles, roles, "{name}");
             let ports = binding.interface().expect("the interface is bound");
             let symbol = binding.generated_block(&ports);
             assert_eq!(symbol.body, GeneratedBody::Mosfet(channel), "{name}");
