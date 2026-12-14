@@ -120,9 +120,12 @@ impl ComponentType {
                 Native,
             ),
             CurrentSource => ("rspice.native.current_source.dc", Some("i_src.svg"), Native),
+            // The AC source drives only the AC analysis (it is a DC source
+            // in a transient), so it is lettered AC rather than wearing the
+            // sine of the SIN source, which is the waveform a transient sees.
             VoltageSourceAc => (
                 "rspice.native.voltage_source.ac",
-                Some("v_src_ac_vertical.svg"),
+                Some("v_src_ac_small_signal.svg"),
                 Native,
             ),
             VoltageSourcePulse => (
@@ -197,7 +200,7 @@ impl ComponentType {
             ),
             CurrentSourceAc => (
                 "rspice.native.current_source.ac",
-                Some("i_src_ac.svg"),
+                Some("i_src_ac_small_signal.svg"),
                 Native,
             ),
             CurrentSourcePulse => (
@@ -417,40 +420,16 @@ mod tests {
         }
     }
 
-    /// Two devices share a symbol only when they draw the same waveform.
+    /// No two devices share a symbol.
     ///
     /// A symbol is what lets a sheet be read at a glance, so two devices
     /// wearing one mark are two the reader cannot tell apart without stopping
     /// to read a label. TRRANDOM shipped wearing TRNOISE's, which is exactly
     /// that: a drawn-and-held staircase and a continuous perturbation are not
-    /// the same waveform.
-    ///
-    /// The one pair left is deliberate and is named here rather than allowed
-    /// by a count: an AC source and a SIN source are the same sinusoid — the
-    /// small-signal magnitude and the transient shape of one SPICE card — and
-    /// the sine mark is the honest drawing of both.
+    /// the same waveform. The AC source wore the SIN source's sine, though it
+    /// drives only the AC analysis and is a DC source in a transient.
     #[test]
-    fn two_devices_share_a_symbol_only_when_they_draw_the_same_waveform() {
-        // Asset order, because the walk below is a `BTreeMap` over the file
-        // name: a listing sorted by anything else would make the pin depend on
-        // the order the descriptors happen to be declared in.
-        const SHARED_BY_DESIGN: [(&str, [ComponentType; 2]); 2] = [
-            (
-                "i_src_ac.svg",
-                [
-                    ComponentType::CurrentSourceAc,
-                    ComponentType::CurrentSourceSin,
-                ],
-            ),
-            (
-                "v_src_ac_vertical.svg",
-                [
-                    ComponentType::VoltageSourceAc,
-                    ComponentType::VoltageSourceSin,
-                ],
-            ),
-        ];
-
+    fn no_two_devices_share_a_symbol() {
         let mut owners: std::collections::BTreeMap<&'static str, Vec<ComponentType>> =
             std::collections::BTreeMap::new();
         for kind in ComponentType::ALL {
@@ -462,17 +441,10 @@ mod tests {
             .into_iter()
             .filter(|(_, kinds)| kinds.len() > 1)
             .collect();
-        assert_eq!(
-            shared.len(),
-            SHARED_BY_DESIGN.len(),
-            "a symbol is shared by devices that do not draw the same waveform: {shared:?}"
+        assert!(
+            shared.is_empty(),
+            "a symbol is shared by devices the reader must tell apart: {shared:?}"
         );
-        for ((asset, kinds), (expected_asset, expected_kinds)) in
-            shared.iter().zip(SHARED_BY_DESIGN)
-        {
-            assert_eq!(*asset, expected_asset);
-            assert_eq!(kinds.as_slice(), expected_kinds.as_slice());
-        }
     }
 
     #[test]

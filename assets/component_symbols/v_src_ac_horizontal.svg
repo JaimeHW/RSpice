@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- AC voltage source, horizontal orientation (used at 90/270 rotation so the
+<!-- SIN voltage source, horizontal orientation (used at 90/270 rotation so the
      sine stays readable). Box 40x28, pins (0,14) and (40,14). -->
 <svg viewBox="0 0 40 28" xmlns="http://www.w3.org/2000/svg">
   <path d="M 0,14 H 10" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>

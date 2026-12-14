@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AC (small-signal) current source, lettered AC above its arrow: it
+     drives only the AC analysis, so it does not wear the SIN source's
+     sine. Box 28x40, pins +(14,0), -(14,40). -->
+<svg viewBox="0 0 28 40" xmlns="http://www.w3.org/2000/svg">
+  <path d="M 14,0 V 10" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 14,10 A 10,10 0 0 1 14,30 A 10,10 0 0 1 14,10" fill="none" stroke="#000000" stroke-width="1"/>
+  <path d="M 14,30 V 40" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 9.61,17.6 L 11.37,12.8 L 13.13,17.6 M 10.25,16.02 H 12.5" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
+  <path d="M 18.05,13.56 A 2.32,2.32 0 1 0 18.05,16.84" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 14,19.8 V 24.2" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 14,27.4 L 11.8,22.8 H 16.2 Z" fill="#000000" stroke="none"/>
+</svg>

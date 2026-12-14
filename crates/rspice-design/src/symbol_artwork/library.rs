@@ -199,19 +199,15 @@ impl SymbolLibrary {
                 .insert((*variant_id).to_string(), symbol);
         }
 
-        // Load horizontal variants for components that have separate horizontal SVGs
-        let horizontal_mappings: &[(ComponentType, &str, &str)] = &[
-            (
-                ComponentType::VoltageSourceAc,
-                "v_src_ac_horizontal.svg",
-                "AC Voltage Source",
-            ),
-            (
-                ComponentType::VoltageSourceSin,
-                "v_src_ac_horizontal.svg",
-                "Sinusoidal Voltage Source",
-            ),
-        ];
+        // Load horizontal variants for components that have separate horizontal
+        // SVGs. The AC source has none: its mark is lettering, which turns with
+        // the part like the AC current source's, where a horizontal drawing
+        // would set it upside down at 270 degrees.
+        let horizontal_mappings: &[(ComponentType, &str, &str)] = &[(
+            ComponentType::VoltageSourceSin,
+            "v_src_ac_horizontal.svg",
+            "Sinusoidal Voltage Source",
+        )];
 
         for (component_type, filename, name) in horizontal_mappings {
             let symbol = library.prepare_symbol(*component_type, filename, name, true)?;
@@ -367,7 +363,7 @@ impl SymbolLibrary {
     }
 
     /// Get a symbol with rotation awareness.
-    /// For components with horizontal variants (like AC voltage source),
+    /// For components with horizontal variants (the SIN voltage source),
     /// returns the horizontal SVG when rotated 90° or 270°, along with the
     /// adjusted rotation to apply to the symbol.
     /// Returns (symbol, adjusted_rotation_degrees).
@@ -761,7 +757,7 @@ mod parse_sanity {
     #[test]
     fn no_embedded_asset_letters_text() {
         let assets = self::embedded_symbols::EMBEDDED_SYMBOLS;
-        assert_eq!(assets.len(), 202);
+        assert_eq!(assets.len(), 204);
         for &(filename, svg_data) in assets {
             if let Err(error) = parse_asset(filename, svg_data) {
                 panic!("{error}");
