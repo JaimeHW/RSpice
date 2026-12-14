@@ -25,7 +25,7 @@ use rspice_design_model::{
 };
 use rspice_ui_kit::{palette::Palette, tokens::Tokens};
 
-use super::super::symbols::{PinLeads, SymbolLibrary, draw_baked};
+use super::super::symbols::{PinLeads, SymbolLibrary, bake_polylines, draw_baked};
 use super::lod::{self, Emphasis, StrokeRole, TextClass, TextLod};
 use super::resolved_symbol_render::{
     draw_resolved_symbol_with_visibility, resolved_symbol_world_bounds,
@@ -1263,7 +1263,8 @@ pub fn compatible_builtin_xspice_asset<'a>(
 
 /// Carry artwork leads out to terminals the drawing itself does not reach,
 /// which happens when a long interface widens the block past the size the
-/// artwork was authored for, draw a device glyph's extras, and letter the
+/// artwork was authored for, draw a device glyph's extras and the box, leads
+/// and marks a code model's grown box draws round its icon, and letter the
 /// terminals the artwork names.
 pub fn draw_artwork_lead_extensions(
     painter: &Painter,
@@ -1286,6 +1287,26 @@ pub fn draw_artwork_lead_extensions(
             painter.line_segment(points, stroke);
         }
     }
+    let strokes = component.artwork_strokes();
+    if !strokes.is_empty() {
+        let baked = bake_polylines(strokes.into_iter().map(|line| {
+            let mut points = line
+                .points
+                .iter()
+                .map(|&point| {
+                    let (x, y) = component.transform_offset(point);
+                    Vec2::new(x, y)
+                })
+                .collect::<Vec<_>>();
+            if line.closed
+                && let Some(&first) = points.first()
+            {
+                points.push(first);
+            }
+            points
+        }));
+        draw_baked(painter, &baked, pos, scale, stroke, leads);
+    }
     let Some(size) = lod::annotation_size(
         rspice_design::symbol_generation::GENERATED_PIN_LABEL_SIZE,
         scale,
@@ -1293,14 +1314,34 @@ pub fn draw_artwork_lead_extensions(
     ) else {
         return;
     };
+    let font = rspice_ui_kit::theme::mono(size, rspice_ui_kit::theme::FontWeight::Regular);
+    let color = stroke.color.gamma_multiply(0.75);
     for name in component.artwork_terminal_names() {
-        painter.text(
-            to_screen(name.at),
-            artwork_name_align(component, name.reach),
-            &name.text,
-            rspice_ui_kit::theme::mono(size, rspice_ui_kit::theme::FontWeight::Regular),
-            stroke.color.gamma_multiply(0.75),
-        );
+        let reach = component.transform_point(name.reach);
+        if reach.x == 0 && reach.y != 0 {
+            // A name reaching straight up or down reads along its lead.
+            let start = if reach.y > 0 {
+                egui::Align::Max
+            } else {
+                egui::Align::Min
+            };
+            paint_upward_text(
+                painter,
+                to_screen(name.at),
+                egui::Align2([start, egui::Align::Center]),
+                &name.text,
+                font.clone(),
+                color,
+            );
+        } else {
+            painter.text(
+                to_screen(name.at),
+                artwork_name_align(component, name.reach),
+                &name.text,
+                font.clone(),
+                color,
+            );
+        }
     }
 }
 
@@ -1944,13 +1985,16 @@ mod tests {
 
     /// Every code model the Component shelf offers draws its own artwork at
     /// every width it takes: each of its leads ends on a terminal, every
-    /// terminal is on the grid, and none is left without a lead.
+    /// terminal is on the grid, and none is left without a lead. Past the
+    /// widths its artwork was drawn for, a part draws its icon in a box that
+    /// holds every terminal one lead length off its edge.
     #[test]
     fn every_shelf_code_model_draws_its_artwork_at_every_width_it_takes() {
         use rspice_design::schematic::device_catalog::{
             builtin_xspice_library_binding_with_vector_widths, builtin_xspice_vector_ports,
             engine_only_xspice_devices,
         };
+        use rspice_design_model::symbol_pin::SymbolPinSide;
         use std::collections::BTreeMap;
 
         let library = SymbolLibrary::load_embedded().expect("symbol library");
@@ -1970,6 +2014,9 @@ mod tests {
                 let widths = (port.minimum..=most.min(port.minimum + 8)).chain([most]);
                 placements.extend(widths.map(|width| BTreeMap::from([(port.name.clone(), width)])));
             }
+            let grows = vectors
+                .iter()
+                .any(|port| port.maximum != Some(port.minimum));
             for widths in placements {
                 let binding =
                     builtin_xspice_library_binding_with_vector_widths(descriptor, &widths)
@@ -1989,11 +2036,43 @@ mod tests {
                         .as_ref()
                         .map_or(0, |cell| cell.terminal_order.len())
                 );
-                for pin in pins {
+                for pin in &pins {
                     assert_eq!(
                         (pin.offset.x % 10, pin.offset.y % 10),
                         (0, 0),
                         "{name}: {pin:?} is off the grid"
+                    );
+                }
+                let grown = component
+                    .catalog_artwork()
+                    .and_then(|artwork| artwork.grown_box());
+                let at_catalog_widths = widths.iter().all(|(port, &width)| {
+                    vectors
+                        .iter()
+                        .any(|vector| vector.name == *port && vector.default_width == width)
+                });
+                assert!(
+                    grown.is_some() || !grows || at_catalog_widths,
+                    "{name}: past its drawn widths a part draws its icon in a box"
+                );
+                let Some(((low, high), [left, right, top, bottom])) = grown else {
+                    continue;
+                };
+                for pin in &pins {
+                    let (x, y) = (pin.offset.x, pin.offset.y);
+                    let on_box = match pin.side {
+                        SymbolPinSide::Left => x == low.x - left && (low.y..=high.y).contains(&y),
+                        SymbolPinSide::Right => {
+                            x == high.x + right && (low.y..=high.y).contains(&y)
+                        }
+                        SymbolPinSide::Top => y == low.y - top && (low.x..=high.x).contains(&x),
+                        SymbolPinSide::Bottom => {
+                            y == high.y + bottom && (low.x..=high.x).contains(&x)
+                        }
+                    };
+                    assert!(
+                        on_box,
+                        "{name}: {pin:?} must stand one lead off the box {low:?}-{high:?}"
                     );
                 }
             }

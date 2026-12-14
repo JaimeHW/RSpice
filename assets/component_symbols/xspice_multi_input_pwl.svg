@@ -1,12 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Multi-input PWL gate (multi_input_pwl): PWL transfer polyline; the
-     vector input port is drawn as its first lead, each further terminal
-     carried below it. Box 40x20, pins in[0](0,10), out(40,10). -->
+<!-- Multi-input PWL gate (multi_input_pwl): PWL transfer polyline. Icon
+     only, drawn at 40x20 centred in the body box; the box, every lead and
+     the pin names are drawn in code (device_catalog/artwork_layout.rs), so
+     the box grows with the differential input vector. No pins. -->
 <svg viewBox="0 0 40 20" xmlns="http://www.w3.org/2000/svg">
-  <path d="M 0,10 H 8" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
-  <path d="M 8,2 H 32 V 18 H 8 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
   <path d="M 11,15 L 16.5,10.5 L 22,12 L 29,5" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
   <path d="M 15.4,10.5 a 1.1,1.1 0 1 0 2.2,0 a 1.1,1.1 0 1 0 -2.2,0 Z" fill="#000000" stroke="none"/>
   <path d="M 20.9,12 a 1.1,1.1 0 1 0 2.2,0 a 1.1,1.1 0 1 0 -2.2,0 Z" fill="#000000" stroke="none"/>
-  <path d="M 32,10 H 40" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
 </svg>

@@ -1194,19 +1194,32 @@ impl Component {
     }
 
     /// The authored artwork this instance of a compiled built-in draws: its
-    /// catalog artwork, or a compact model's device glyph in the polarity
-    /// its parameters give it.
+    /// catalog artwork, the icon a code model's grown box holds, or a
+    /// compact model's device glyph in the polarity its parameters give it.
     pub fn builtin_artwork(&self) -> Option<&str> {
         let binding = self.library_cell.as_ref()?;
+        if let Some(icon) = self.catalog_artwork().and_then(|artwork| artwork.icon()) {
+            return Some(icon);
+        }
         binding.builtin_symbol_asset().or_else(|| {
             self.device_glyph()
                 .map(|glyph| glyph.asset(binding, &self.params))
         })
     }
 
+    /// The lines a code model's grown box draws in code round its icon:
+    /// the box, every lead and their marks, in unrotated symbol
+    /// coordinates.
+    pub fn artwork_strokes(&self) -> Vec<super::device_catalog::ArtworkStroke> {
+        self.catalog_artwork()
+            .map(|artwork| artwork.strokes().to_vec())
+            .unwrap_or_default()
+    }
+
     /// The terminal names the artwork letters beside its terminals: a
     /// device glyph's back gates, thermal nodes and extras; the terminals a
-    /// code model's artwork does not draw.
+    /// code model's artwork does not draw, and inside a grown box every
+    /// terminal of a port with more than one.
     pub fn artwork_terminal_names(&self) -> Vec<super::generated_veriloga_catalog::GlyphName> {
         let Some(ports) = self
             .library_cell
@@ -1219,14 +1232,14 @@ impl Component {
             return glyph.names(&ports);
         }
         self.catalog_artwork()
-            .map(|artwork| artwork.names(&ports))
+            .map(|artwork| artwork.names())
             .unwrap_or_default()
     }
 
     /// Terminal offsets as authored artwork draws them, in interface order;
     /// for a device glyph, the terminals its core artwork reaches; for a code
     /// model whose terminals the catalog places, the points its artwork's
-    /// leads reach, each once.
+    /// leads reach, each once: none for the icon a grown box holds.
     pub fn artwork_pin_offsets(&self) -> Vec<Point> {
         if let Some(glyph) = self.device_glyph() {
             return glyph.core_offsets();
@@ -1253,8 +1266,8 @@ impl Component {
     /// Leads that carry authored artwork out to terminals it does not reach,
     /// as `(artwork edge, terminal)` pairs in unrotated symbol coordinates;
     /// for a device glyph, the extras drawn beside its core artwork; for a
-    /// code model whose terminals the catalog places, the leads, body edges
-    /// and contact bars drawn beside its artwork.
+    /// code model whose terminals the catalog places, the leads run to the
+    /// body for the terminals its artwork leaves out.
     pub fn artwork_lead_extensions(&self) -> Vec<(Point, Point)> {
         if let Some(glyph) = self.device_glyph() {
             return glyph.extra_segments();
@@ -1322,6 +1335,19 @@ impl Component {
             Rotation::R90 => Point::new(mirrored.y.saturating_neg(), mirrored.x),
             Rotation::R180 => Point::new(mirrored.x.saturating_neg(), mirrored.y.saturating_neg()),
             Rotation::R270 => Point::new(mirrored.y, mirrored.x.saturating_neg()),
+        }
+    }
+
+    /// [`transform_point`](Self::transform_point) for an offset off the
+    /// grid, such as a point of drawn artwork.
+    pub fn transform_offset(&self, (x, y): (f32, f32)) -> (f32, f32) {
+        let x = if self.mirror_h { -x } else { x };
+        let y = if self.mirror_v { -y } else { y };
+        match self.rotation {
+            Rotation::R0 => (x, y),
+            Rotation::R90 => (-y, x),
+            Rotation::R180 => (-x, -y),
+            Rotation::R270 => (y, -x),
         }
     }
 

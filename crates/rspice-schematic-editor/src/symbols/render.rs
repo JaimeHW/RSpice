@@ -55,6 +55,17 @@ pub fn bake_symbol_with_dimensions(
     baked
 }
 
+/// Bake lines drawn in code, already placed and turned, as artwork is
+/// baked: their corners filled, their leads painted as wire ends.
+pub fn bake_polylines(polylines: impl IntoIterator<Item = Vec<Vec2>>) -> BakedSymbol {
+    let mut baked = BakedSymbol::default();
+    for points in polylines {
+        collect_corner_dots(&points, &mut baked.corner_dots);
+        baked.polylines.push(points);
+    }
+    baked
+}
+
 /// Record corner-fill dot positions at sharp direction changes — these fill
 /// the joint gaps that separate line segments would otherwise show.
 fn collect_corner_dots(points: &[Vec2], dots: &mut Vec<Vec2>) {

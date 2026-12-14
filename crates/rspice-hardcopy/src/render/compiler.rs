@@ -878,7 +878,12 @@ impl<'a> SemanticSceneCompiler<'a> {
                 binding
                     .builtin_xspice
                     .as_ref()
-                    .map(|contract| contract.symbol_asset.as_str())
+                    .map(|contract| {
+                        component
+                            .catalog_artwork()
+                            .and_then(|artwork| artwork.icon())
+                            .unwrap_or(contract.symbol_asset.as_str())
+                    })
                     .or_else(|| {
                         component
                             .device_glyph()
@@ -1082,8 +1087,9 @@ impl<'a> SemanticSceneCompiler<'a> {
     }
 
     /// Carry artwork leads out to terminals the drawing itself does not
-    /// reach, draw a device glyph's extras, and letter the terminals the
-    /// artwork names.
+    /// reach, draw a device glyph's extras and the box, leads and marks a
+    /// code model's grown box draws round its icon, and letter the terminals
+    /// the artwork names.
     fn artwork_lead_extensions(
         &mut self,
         component: &Component,
@@ -1103,11 +1109,34 @@ impl<'a> SemanticSceneCompiler<'a> {
                 stroke,
             });
         }
+        let unit = SCHEMATIC_UNIT_UM as f64;
+        for line in component.artwork_strokes() {
+            let points = line
+                .points
+                .iter()
+                .map(|&point| {
+                    let (x, y) = component.transform_offset(point);
+                    self.signed_micrometre_point(
+                        ((f64::from(component.pos.x) + f64::from(x)) * unit).round() as i64,
+                        ((f64::from(component.pos.y) + f64::from(y)) * unit).round() as i64,
+                    )
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            self.primitives.push(ScenePrimitive::Polyline {
+                points,
+                closed: line.closed,
+                stroke,
+                fill: None,
+            });
+        }
         for name in component.artwork_terminal_names() {
-            let anchor = if component.transform_point(name.reach).x < 0 {
-                TextAnchor::End
-            } else {
-                TextAnchor::Start
+            let reach = component.transform_point(name.reach);
+            // A name reaching straight up or down reads along its lead.
+            let placement = match (reach.x.signum(), reach.y.signum()) {
+                (0, 1) => (TextAnchor::End, SceneTextRotation::CounterClockwise90),
+                (0, -1) => (TextAnchor::Start, SceneTextRotation::CounterClockwise90),
+                (-1, _) => (TextAnchor::End, SceneTextRotation::Upright),
+                _ => (TextAnchor::Start, SceneTextRotation::Upright),
             };
             self.add_text_placed(
                 self.schematic_point(world(name.at))?,
@@ -1115,7 +1144,7 @@ impl<'a> SemanticSceneCompiler<'a> {
                 SceneFont::Sans,
                 1_900,
                 stroke.color,
-                (anchor, SceneTextRotation::Upright),
+                placement,
             )?;
         }
         Ok(())

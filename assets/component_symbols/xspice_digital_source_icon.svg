@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Digital stimulus wave of xspice_digital_source.svg (d_source past its
+     one drawn output), drawn at 60x40 as that artwork is, centred in a
+     document body whose outline, leads and output names are drawn in code
+     (device_catalog/artwork_layout.rs). No pins. -->
+<svg viewBox="0 0 40 20" xmlns="http://www.w3.org/2000/svg">
+  <path d="M 11,13.5 H 13.5 V 8 H 16.5 V 13.5 H 19.5 V 8 H 22.5 V 13.5 H 24.5" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
