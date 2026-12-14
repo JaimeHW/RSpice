@@ -1626,34 +1626,37 @@ const NPORT_TIME_DOMAIN: &str = "analysis.nport.time_domain";
 /// An N-port in an analysis that needs its time-domain model but runs
 /// without it. Frequency-domain analyses read its file directly: the
 /// small-signal ones, harmonic balance and its multi-tone form, and periodic
-/// small-signal analyses on a harmonic-balance carrier. The time-domain ones
-/// build the realisation of its rational model, except an envelope, whose
-/// harmonic balance would need the model inside it.
+/// small-signal analyses, which read it at every sideband of a
+/// harmonic-balance carrier or of a shooting orbit projected onto one.
+/// Around a switch-event orbit those run the realisation the orbit's own
+/// circuit carries. The time-domain ones build the realisation of its
+/// rational model, except an envelope, whose harmonic balance would need the
+/// model inside it.
 fn nport_time_domain_refusal(
     circuit: &CircuitData,
     analysis: CapabilityAnalysis,
-    carrier: Option<PeriodicCarrier>,
 ) -> Option<UnsupportedCapabilityError> {
     use CapabilityAnalysis as A;
     let first = circuit.nports.first()?;
-    let reads_file = match analysis {
+    let reads_file = matches!(
+        analysis,
         A::Op
-        | A::Dc
-        | A::Ac
-        | A::Noise
-        | A::Tf
-        | A::Sp
-        | A::Stb
-        | A::Sens
-        | A::Disto
-        | A::Sweep
-        | A::Hb
-        | A::QuasiPeriodic => true,
-        A::Pac | A::Pnoise | A::Pxf | A::Pstb => {
-            matches!(carrier, Some(PeriodicCarrier::HarmonicBalance))
-        }
-        _ => false,
-    };
+            | A::Dc
+            | A::Ac
+            | A::Noise
+            | A::Tf
+            | A::Sp
+            | A::Stb
+            | A::Sens
+            | A::Disto
+            | A::Sweep
+            | A::Hb
+            | A::QuasiPeriodic
+            | A::Pac
+            | A::Pnoise
+            | A::Pxf
+            | A::Pstb
+    );
     if reads_file {
         return None;
     }
@@ -1812,7 +1815,7 @@ impl Engine {
     ) -> Result<(), SimulationError> {
         if let Some(refusal) = retained_state_refusal(circuit, analysis)
             .or_else(|| non_rational_transfer_refusal(circuit, analysis))
-            .or_else(|| nport_time_domain_refusal(circuit, analysis, carrier))
+            .or_else(|| nport_time_domain_refusal(circuit, analysis))
             .or_else(|| bit_sequence_refusal(circuit, analysis))
         {
             return Err(refusal.into());

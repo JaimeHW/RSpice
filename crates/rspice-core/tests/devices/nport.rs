@@ -757,3 +757,97 @@ fn switch_event_pnoise_refuses_a_noisy_block_by_name() {
     );
     assert!(error.contains("isnoisy=no"), "{error}");
 }
+/// PAC and PNOISE on a shooting orbit read the block's file at every
+/// sideband, as on a harmonic-balance carrier. Two clipping diodes ahead of
+/// a resistive pad mix the input onto the even sidebands; the pad's file is
+/// exact at every frequency, so the block's transfers and noise are the
+/// pad's to rounding.
+#[test]
+fn periodic_small_signal_on_a_shooting_orbit_reads_the_file_at_every_sideband() {
+    use rspice_core::analysis::{PacConfig, PacSweepType, PssConfig};
+    let file = DataFile::new(
+        "nport-shooting-pi.s2p",
+        &touchstone(&[1e6, 1e8], pi_pad, ""),
+    );
+    let deck = |network: &str| {
+        Netlist::parse(&format!(
+            "clipped sine\nV1 in 0 SIN(0 5 1meg) AC 1\nRs in p1 50\nD1 p1 0 dclip\n\
+             D2 0 p1 dclip\n{network}RL p2 0 50\n.model dclip D IS=1e-14 N=1\n.end\n"
+        ))
+        .expect("deck parses")
+    };
+    let run = |netlist: &Netlist| {
+        let engine = engine();
+        let point = engine
+            .run_pss_operating_point_with_abort(
+                netlist,
+                PssConfig::new(1e6).with_tstab_periods(20),
+                &NoAbort,
+            )
+            .expect("the orbit certifies");
+        let pac = engine
+            .run_pac_from_pss_with_abort(
+                netlist,
+                PacConfig::new()
+                    .with_sweep(0.5e6, 1.5e6, 2)
+                    .with_sweep_type(PacSweepType::Linear)
+                    .with_sidebands(-2, 2)
+                    .with_input_source("V1")
+                    .with_output_node("p2"),
+                &point,
+                &NoAbort,
+            )
+            .expect("PAC runs on the orbit");
+        let out = pac.result.node_index("p2").expect("v(p2) is solved");
+        let transfers: Vec<Complex64> = (0..2)
+            .flat_map(|index| (-2..=2).map(move |sideband| (index, sideband)))
+            .map(|(index, sideband)| {
+                pac.result
+                    .get_sideband_data(index, sideband)
+                    .expect("the sideband is published")
+                    .node_voltages[out]
+            })
+            .collect();
+        let noise = engine
+            .run_pnoise_from_pss_with_abort(
+                netlist,
+                &[0.5e6],
+                "p2",
+                None,
+                None,
+                3,
+                &point,
+                &NoAbort,
+            )
+            .expect("PNOISE runs on the orbit")
+            .output_noise[0];
+        (transfers, noise)
+    };
+    let (want, want_noise) = run(&deck(PI_PAD));
+    let (got, got_noise) = run(&deck(&format!(
+        "S1 p1 p2 0 pi\n.model pi S TSTONEFILE={}\n",
+        file.0
+    )));
+    let scale = want
+        .iter()
+        .fold(0.0_f64, |largest, value| largest.max(value.norm()));
+    let mixed = want
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| index % 5 != 2)
+        .fold(0.0_f64, |largest, (_, value)| largest.max(value.norm()));
+    assert!(
+        mixed > 1e-3 * scale,
+        "the diodes mix the input onto other sidebands: {mixed:e} against {scale:e}"
+    );
+    for (index, (got, want)) in got.iter().zip(&want).enumerate() {
+        assert!(
+            (got - want).norm() <= 1e-9 * scale,
+            "transfer {index}: block {got}, pad {want}"
+        );
+    }
+    assert!(
+        (got_noise - want_noise).abs() <= 1e-9 * want_noise,
+        "output noise: block {got_noise:e}, pad {want_noise:e}"
+    );
+}
