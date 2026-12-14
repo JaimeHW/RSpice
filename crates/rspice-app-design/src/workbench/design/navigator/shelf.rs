@@ -63,7 +63,7 @@ use crate::workbench::design_system::{WorkbenchIcon, section_header as shelf_sec
 use crate::workbench::docks::navigator::rail::{self, RailDisclosure, RailFold};
 use crate::workbench::docks::navigator::{
     PanelSearchKeys, SCHEMATIC_NAV_LABEL_SIZE, SCHEMATIC_NAV_META_SIZE, SCHEMATIC_NAV_ROW_HEIGHT,
-    empty_navigator_row, panel_search_keys, row_context_menu,
+    empty_navigator_row, panel_search_keys, row_context_menu, schematic_nav_row_fitted_response,
     schematic_nav_row_indented_drag_response, schematic_nav_row_indented_response,
     search_focus_requested,
 };
@@ -350,6 +350,24 @@ fn nav_row_indented_response(
     level: usize,
 ) -> Response {
     schematic_nav_row_indented_response(ui, icon, label, selected, meta, level, false, false, false)
+}
+
+/// A library `part`'s row at `level`, its meta given way as
+/// [`LibraryPartRow::meta_in`] says.
+fn library_part_nav_row(ui: &mut Ui, part: &LibraryPartRow, level: usize) -> Response {
+    let fit = |ui: &Ui, font: &egui::FontId, room: f32| {
+        part.meta_in(ui, font, room).unwrap_or_else(|| {
+            crate::workbench::design_system::elide_text(ui, &part.meta, font, room)
+        })
+    };
+    schematic_nav_row_fitted_response(
+        ui,
+        WorkbenchIcon::Models,
+        &part.part_id,
+        &part.meta,
+        &fit,
+        level,
+    )
 }
 
 pub(super) fn component_shelf(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
@@ -1071,13 +1089,18 @@ fn shelf_entry_rows(
 ) -> Option<ShelfArm> {
     let mut armed = None;
     for row in rows {
+        let part = match &row.arm {
+            ShelfArm::Part(part) => Some(part.as_ref()),
+            _ => None,
+        };
         let response = built_in_hover(
-            shelf_part_row(
+            shelf_row(
                 ui,
                 row.glyph,
                 &row.label,
                 row.selected,
                 row.meta.as_deref(),
+                part,
                 0,
             ),
             &row.arm,
@@ -1248,6 +1271,20 @@ pub(super) fn shelf_part_row(
     meta: Option<&str>,
     level: usize,
 ) -> Response {
+    shelf_row(ui, glyph, label, selected, meta, None, level)
+}
+
+/// [`shelf_part_row`] for a row that is a library `part`'s where it is one:
+/// its meta gives way as [`LibraryPartRow::meta_in`] says.
+fn shelf_row(
+    ui: &mut Ui,
+    glyph: ShelfGlyph,
+    label: &str,
+    selected: bool,
+    meta: Option<&str>,
+    part: Option<&LibraryPartRow>,
+    level: usize,
+) -> Response {
     let t = Tokens::get(ui.ctx());
     // On touch the row senses taps only, so a finger drawn along the list
     // scrolls it.
@@ -1312,12 +1349,9 @@ pub(super) fn shelf_part_row(
         .x;
     let meta = meta
         .map(|meta| {
-            shelf_meta_in(
-                ui,
-                meta,
-                &meta_font,
-                rect.right() - 14.0 - label_left - label_width,
-            )
+            let room = rect.right() - 14.0 - label_left - label_width;
+            part.and_then(|part| part.meta_in(ui, &meta_font, room))
+                .unwrap_or_else(|| shelf_meta_in(ui, meta, &meta_font, room))
         })
         .filter(|meta| !meta.is_empty());
     let meta_width = meta.as_ref().map_or(0.0, |meta| {
@@ -2532,12 +2566,17 @@ fn shelf_results(
         let response = ui
             .add_enabled_ui(placeable, |ui| {
                 let fill = ui.painter().add(egui::Shape::Noop);
-                let response = shelf_part_row(
+                let part = match &hit.arm {
+                    ShelfArm::Part(part) => Some(part.as_ref()),
+                    _ => None,
+                };
+                let response = shelf_row(
                     ui,
                     hit.glyph,
                     &hit.label,
                     hit.selected,
                     hit.meta.as_deref(),
+                    part,
                     0,
                 );
                 if top == Some(index) && !hit.selected {

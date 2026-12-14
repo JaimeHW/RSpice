@@ -60,10 +60,14 @@ pub struct LibraryPartRow {
     /// The library holding the part; empty for a library folder's, which
     /// the project has no copy of.
     pub library: String,
-    /// The meta column: what the part is, as the Models page says it, and
-    /// the file holding it where another file defines a part of the same
-    /// name.
+    /// The meta column: what the part is, as the Models page says it, its
+    /// key ratings, and the file holding it where another file defines a
+    /// part of the same name.
     pub meta: String,
+    /// The key ratings `meta` states, each as it reads there.
+    pub ratings: Vec<String>,
+    /// The file `meta` ends with, where it names one.
+    pub file: Option<String>,
     pub action: LibraryPartAction,
 }
 
@@ -76,6 +80,47 @@ impl LibraryPartRow {
             library: self.library.clone(),
             part: self.part_id.clone(),
         }
+    }
+
+    /// Its meta in `room`, in `font`, for a part that states a rating:
+    /// whole, else without what it is, else with its ratings given up from
+    /// the last, so a rating reads whole or not at all and no ellipsis
+    /// stands for what went. The file, where it names one, goes last of all
+    /// and is cut only where it outruns the room alone. `None` for a part
+    /// that states no rating, whose meta gives way as any row's does.
+    pub(in crate::workbench::design::navigator) fn meta_in(
+        &self,
+        ui: &Ui,
+        font: &egui::FontId,
+        room: f32,
+    ) -> Option<String> {
+        if self.ratings.is_empty() {
+            return None;
+        }
+        let fits = |text: &str| {
+            ui.painter()
+                .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
+                .size()
+                .x
+                <= room
+        };
+        if fits(&self.meta) {
+            return Some(self.meta.clone());
+        }
+        for kept in (0..=self.ratings.len()).rev() {
+            let line = self.ratings[..kept]
+                .iter()
+                .map(String::as_str)
+                .chain(self.file.as_deref())
+                .collect::<Vec<_>>()
+                .join(" \u{00b7} ");
+            if !line.is_empty() && fits(&line) {
+                return Some(line);
+            }
+        }
+        Some(self.file.as_deref().map_or_else(String::new, |file| {
+            crate::workbench::design_system::elide_text(ui, file, font, room)
+        }))
     }
 }
 
@@ -345,14 +390,14 @@ fn library_part_row(manager: &ModelLibraryManager, part: &PartRow) -> Option<Lib
         Ok(placement) => LibraryPartAction::Arm(Box::new(placement)),
         Err(reason) => LibraryPartAction::Refused(refusal_sentence(reason)),
     };
+    let file = (!part.also_in.is_empty()).then(|| part.source_name.clone());
+    let ratings = part.key_ratings();
     Some(LibraryPartRow {
         part_id: part.name.clone(),
         library: part.library.clone()?,
-        meta: if part.also_in.is_empty() {
-            part.kind.clone()
-        } else {
-            format!("{} \u{00b7} {}", part.kind, part.source_name)
-        },
+        meta: meta_of(&part.kind, &ratings, file.as_deref()),
+        ratings,
+        file,
         action,
     })
 }
@@ -378,12 +423,25 @@ fn folder_part_row(
             placement: Box::new(placement.clone()),
         },
     };
+    let ratings = part.key_ratings();
     LibraryPartRow {
         part_id: part.name.clone(),
         library: String::new(),
-        meta: format!("{} \u{00b7} {file}", part.kind),
+        meta: meta_of(&part.kind, &ratings, Some(file.as_str())),
+        ratings,
+        file: Some(file.clone()),
         action,
     }
+}
+
+/// A part's meta: what it is, as the Models page says it, its key
+/// `ratings`, and `file`, where it names one.
+fn meta_of(kind: &str, ratings: &[String], file: Option<&str>) -> String {
+    std::iter::once(kind)
+        .chain(ratings.iter().map(String::as_str))
+        .chain(file)
+        .collect::<Vec<_>>()
+        .join(" \u{00b7} ")
 }
 
 /// What a drag of a library part carries to the sheet.
@@ -441,14 +499,7 @@ pub(super) fn library_parts_section(
         let placeable = !matches!(row.action, LibraryPartAction::Refused(_));
         let (drawn, offered) = ui
             .add_enabled_ui(placeable, |ui| {
-                let response = nav_row_indented_response(
-                    ui,
-                    WorkbenchIcon::Models,
-                    &row.part_id,
-                    false,
-                    Some(&row.meta),
-                    2,
-                );
+                let response = library_part_nav_row(ui, row, 2);
                 let drawn = response.clone();
                 match &row.action {
                     // The row stays searchable and stays readable; only the

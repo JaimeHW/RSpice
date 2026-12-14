@@ -419,6 +419,46 @@ pub fn nav_row_indented_styled_with_metrics(
     child_guide: bool,
     sense: egui::Sense,
 ) -> Response {
+    nav_row_fitted(
+        ui,
+        icon,
+        label,
+        selected,
+        meta,
+        None,
+        level,
+        mono,
+        height,
+        label_size,
+        meta_size,
+        expanded,
+        child_guide,
+        sense,
+    )
+}
+
+/// How a row's meta is fitted to the room the row leaves it: the meta, the
+/// font it is drawn in, and that room give what the row shows.
+pub type MetaFit<'a> = &'a dyn Fn(&Ui, &egui::FontId, f32) -> String;
+
+/// [`nav_row_indented_styled_with_metrics`] whose meta `fit`, where given,
+/// fits to the room in place of cutting it at its end.
+fn nav_row_fitted(
+    ui: &mut Ui,
+    icon: WorkbenchIcon,
+    label: &str,
+    selected: bool,
+    meta: Option<&str>,
+    fit: Option<MetaFit<'_>>,
+    level: usize,
+    mono: bool,
+    height: f32,
+    label_size: f32,
+    meta_size: f32,
+    expanded: bool,
+    child_guide: bool,
+    sense: egui::Sense,
+) -> Response {
     let t = Tokens::get(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), sense);
     // The meta column is half of what the row says. `bridge_drive  SIN · r1`
@@ -525,7 +565,11 @@ pub fn nav_row_indented_styled_with_metrics(
     let room = (rect.right() - 8.0 - label_left).max(0.0);
     let meta = meta.map(|meta| {
         let left = room - 6.0 - width_of(label, &label_font);
-        crate::ui::panels::elide_text(ui, meta, &meta_font, left.max(room * 0.4))
+        let room = left.max(room * 0.4);
+        match fit {
+            Some(fit) => fit(ui, &meta_font, room),
+            None => crate::ui::panels::elide_text(ui, meta, &meta_font, room),
+        }
     });
     let meta = meta.as_deref();
     let meta_width = meta.map_or(0.0, |meta| width_of(meta, &meta_font));
@@ -646,6 +690,40 @@ pub fn schematic_nav_row_indented_response(
     );
     // One level deeper than the row draws itself: the rail's own level 0 is
     // the section band above it, which is what Left climbs out to.
+    rail::row(ui, &response, level + 1, None);
+    response
+}
+
+/// [`schematic_nav_row_indented_response`] at `level` whose `meta` `fit`
+/// fits to the room the row leaves it, where cutting it at its end would cut
+/// a value in two.
+pub fn schematic_nav_row_fitted_response(
+    ui: &mut Ui,
+    icon: WorkbenchIcon,
+    label: &str,
+    meta: &str,
+    fit: MetaFit<'_>,
+    level: usize,
+) -> Response {
+    let response = nav_row_fitted(
+        ui,
+        icon,
+        label,
+        false,
+        Some(meta),
+        Some(fit),
+        level,
+        false,
+        SCHEMATIC_NAV_ROW_HEIGHT,
+        SCHEMATIC_NAV_LABEL_SIZE,
+        SCHEMATIC_NAV_META_SIZE,
+        false,
+        false,
+        // accessibility-pointer-shim: the sense is forwarded to
+        // `nav_row_fitted`, which allocates the row and owns both its
+        // WidgetInfo and its focus ring.
+        egui::Sense::click(),
+    );
     rail::row(ui, &response, level + 1, None);
     response
 }
