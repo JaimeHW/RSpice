@@ -30,6 +30,8 @@ fn run_set_app(
     let mut harness = SimulateTestHost::harness();
     seed_run_set(&mut harness.model, processes, supplies, temperatures);
     harness.open(VerificationPage::Corners);
+    // These tests start from a point a row, as Transpose arranges the table.
+    harness.state.verification.corners_by_point = true;
     harness
 }
 
@@ -38,6 +40,8 @@ fn corner_app() -> FeatureHarness<SimulateFeature> {
     let mut harness = SimulateTestHost::harness();
     seed_corner(&mut harness.model);
     harness.open(VerificationPage::Corners);
+    // These tests start from a point a row, as Transpose arranges the table.
+    harness.state.verification.corners_by_point = true;
     harness
 }
 
@@ -162,7 +166,7 @@ fn a_run_set_sweep_with_no_corner_analysis_fills_corners() {
     );
 
     // Transposed: a specification a row, the points across.
-    harness.state.verification.corners_transposed = true;
+    harness.state.verification.corners_by_point = false;
     let ctx = context();
     let (output, geometry) = settled(&ctx, &mut harness);
     assert_eq!(
@@ -228,7 +232,7 @@ fn a_corner_family_fills_corners_too() {
         Summary::failing("7 points \u{00b7} 1 fails at SS 1.62 V 125 \u{00b0}C")
     );
     // Transposed: a specification a row, the points across.
-    harness.state.verification.corners_transposed = true;
+    harness.state.verification.corners_by_point = false;
     let ctx = context();
     let (_, geometry) = settled(&ctx, &mut harness);
     assert_eq!(geometry.all("table.row").len(), 4);
@@ -293,7 +297,7 @@ fn one_varying_axis_has_no_band() {
         ]
     );
     // Transposed: a specification a row, the points across.
-    harness.state.verification.corners_transposed = true;
+    harness.state.verification.corners_by_point = false;
     let ctx = context();
     let (_, geometry) = settled(&ctx, &mut harness);
     assert!(geometry.one("table.band").is_none());
@@ -321,8 +325,8 @@ fn transpose_and_failing_only_rearrange_the_same_cells() {
     assert_eq!(nominal, Some(0));
 
     let ctx = context();
-    let rows = |harness: &mut FeatureHarness<SimulateFeature>, transposed, failing_only| {
-        harness.state.verification.corners_transposed = transposed;
+    let rows = |harness: &mut FeatureHarness<SimulateFeature>, transposed: bool, failing_only| {
+        harness.state.verification.corners_by_point = !transposed;
         harness.state.verification.corners_failing_only = failing_only;
         let (_, geometry) = settled(&ctx, harness);
         (
@@ -346,11 +350,11 @@ fn transpose_and_failing_only_rearrange_the_same_cells() {
 fn transposing_keeps_the_selected_cell() {
     let mut harness = run_set_app(&["TT", "SS"], &[1.62, 1.8], &[27.0, 125.0]);
     assert!(
-        !harness.state.verification.corners_transposed,
+        harness.state.verification.corners_by_point,
         "Corners opens with a point a row"
     );
     // Transposed: a specification a row, the points across.
-    harness.state.verification.corners_transposed = true;
+    harness.state.verification.corners_by_point = false;
     let point = sheet(&harness)
         .points
         .iter()
@@ -378,7 +382,7 @@ fn transposing_keeps_the_selected_cell() {
         .expect("Transpose stands on the row");
     let _ = frame(&ctx, &mut harness, click(transpose.center()));
     assert!(
-        !harness.state.verification.corners_transposed,
+        harness.state.verification.corners_by_point,
         "Transpose turns the table back to a point a row"
     );
     let selection = harness
@@ -487,7 +491,7 @@ fn every_colour_is_the_sheets_status() {
     );
 
     // Transposed: a specification a row, the points across.
-    harness.state.verification.corners_transposed = true;
+    harness.state.verification.corners_by_point = false;
     let ctx = context();
     let (output, _) = settled(&ctx, &mut harness);
     let t = crate::ui::tokens::Tokens::get(&ctx);
@@ -548,7 +552,7 @@ fn a_point_outside_the_scope_reads_not_applicable() {
             .all(|cell| cell.status == CellStatus::Excluded)
     );
     // Transposed: a specification a row, the points across.
-    harness.state.verification.corners_transposed = true;
+    harness.state.verification.corners_by_point = false;
     let ctx = context();
     let (output, _) = settled(&ctx, &mut harness);
     let t = crate::ui::tokens::Tokens::get(&ctx);
@@ -628,7 +632,7 @@ fn a_cell_opens_its_analysis_and_point_in_results() {
 fn the_selected_cell_states_its_point_value_margin_and_analysis() {
     let mut harness = run_set_app(&["TT", "SS"], &[1.62, 1.8], &[27.0, 125.0]);
     // Transposed: a specification a row, the points across.
-    harness.state.verification.corners_transposed = true;
+    harness.state.verification.corners_by_point = false;
     let point = sheet(&harness)
         .points
         .iter()

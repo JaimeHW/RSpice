@@ -302,7 +302,7 @@ fn populate_workbench(
     state.project.project_library_filter = "afe".to_owned();
     state.simulate.verification_page = VerificationPage::Reference;
     state.simulate.simulation_page = SimulationPage::Outputs;
-    state.simulate.verification.corners_transposed = true;
+    state.simulate.verification.corners_by_point = true;
     state.simulate.verification.corners_failing_only = true;
     state.simulate.verification.regression_baseline_run =
         Some(rspice_app_state::product::RunId::new());

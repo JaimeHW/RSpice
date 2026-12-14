@@ -75,7 +75,7 @@ fn corners_keeps_its_summary_in_view_on_a_wide_run() {
     );
     app.state.workbench.activate(Workspace::Verify);
     app.state.simulate.verification_page = VerificationPage::Corners;
-    app.state.simulate.verification.corners_transposed = true;
+    app.state.simulate.verification.corners_by_point = false;
     let points = app
         .state
         .model

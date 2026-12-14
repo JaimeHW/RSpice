@@ -642,7 +642,7 @@ fn show_in_corners(cx: &mut Cx<'_, SimulateFeature>, measurement: &str) {
         .or_else(|| sheet.points.iter().position(|point| point.nominal))
         .unwrap_or(0);
     let session = &mut cx.state.verification;
-    let hidden = if session.corners_transposed {
+    let hidden = if !session.corners_by_point {
         !shown_specifications(sheet, true).contains(&spec)
     } else {
         !shown_points(sheet, true).contains(&point)
@@ -656,7 +656,7 @@ fn show_in_corners(cx: &mut Cx<'_, SimulateFeature>, measurement: &str) {
             point,
             row: Some(spec),
         },
-        session.corners_transposed,
+        !session.corners_by_point,
     );
     record_action(session, Ok(()));
     cx.state.verification_page = VerificationPage::Corners;

@@ -814,10 +814,11 @@ fn a_rows_menu_shows_corners_opens_the_worst_point_duplicates_and_deletes() {
         .selection
         .clone()
         .expect("a cell selected in Corners");
-    assert_eq!(selection.key, Some(RowKey::Number(point as u64)));
+    // Corners opens with a specification a row and a point a column.
+    assert_eq!(selection.key, Some(RowKey::Number(row as u64)));
     assert_eq!(
         selection.column,
-        Some(super::super::corners::point_leading(sheet(&harness)) + row)
+        Some(super::super::corners::LEADING + point)
     );
 
     take_from_menu(&ctx, &mut harness, "Open worst point in Results");

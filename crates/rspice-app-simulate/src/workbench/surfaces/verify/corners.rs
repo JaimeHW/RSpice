@@ -1,14 +1,14 @@
 //! Corners: every specification at every point the run solved.
 //!
-//! Corners opens with a point a row, under section bands, the nominal point
-//! first, as the ADE Assembler Detail-Transpose view lays a corner run out:
+//! Corners opens with a specification a row and a point a column, as ADE
+//! Assembler's Detail view lays a corner run out; the head names each point
+//! without a legend: one band row for each coordinate that varies across the
+//! run but the last, a run of equal neighbours under one span, and the head
+//! row itself stating the last coordinate. Transposed, as the Detail-Transpose
+//! view, a point is a row, under section bands, the nominal point first:
 //! each point's mark and coordinates lead its row, every specification is a
 //! column to sort by, and each one's limit, worst, least and greatest value
-//! are pinned under the rows. Transposed, a specification is a row and a
-//! point a column; the head names each point without a legend: one band row
-//! for each coordinate that varies across the run but the last, a run of
-//! equal neighbours under one span, and the head row itself stating the last
-//! coordinate.
+//! are pinned under the rows.
 //!
 //! Nothing here judges a value. Every cell is the verification sheet's, and
 //! its colour is the sheet's status for it: a failure, an error and a value
@@ -611,7 +611,7 @@ pub(crate) fn selected_point(
         return None;
     };
     let key = usize::try_from(key).ok()?;
-    if !session.corners_transposed {
+    if session.corners_by_point {
         let row = selection
             .column
             .and_then(|column| column.checked_sub(point_leading(sheet)))
@@ -649,7 +649,7 @@ pub(super) fn turned_selection(
     }
 }
 
-/// Arrange Corners `transposed`, a specification a row, or as it opens, a
+/// Arrange Corners `transposed`, a specification a row as it opens, or a
 /// point a row, the selected cell carried across;
 /// the sort and the sideways scroll belong to the arrangement left.
 fn arrange(cx: &mut Cx<'_, SimulateFeature>, transposed: bool) {
@@ -658,7 +658,7 @@ fn arrange(cx: &mut Cx<'_, SimulateFeature>, transposed: bool) {
         turned_selection(sheet, selected, transposed)
     });
     let session = &mut cx.state.verification;
-    session.corners_transposed = transposed;
+    session.corners_by_point = !transposed;
     session.corners_table.selection = turned;
     session.corners_table.sort = None;
     session.corners_table.scroll_x = 0.0;
@@ -668,7 +668,7 @@ fn arrange(cx: &mut Cx<'_, SimulateFeature>, transposed: bool) {
 /// reader left it transposed, so a sweep's many points scroll down the
 /// screen and its few specifications across it.
 pub(super) fn open_by_point(cx: &mut Cx<'_, SimulateFeature>) {
-    if cx.state.verification.corners_transposed {
+    if !cx.state.verification.corners_by_point {
         arrange(cx, false);
     }
 }
@@ -1161,13 +1161,13 @@ fn cell_menu(
 
 pub(super) fn corners(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     let session = &cx.state.verification;
-    let (transposed, failing_only) = (session.corners_transposed, session.corners_failing_only);
+    let (transposed, failing_only) = (!session.corners_by_point, session.corners_failing_only);
     let sheet = cx.model.simulation.verification_sheet();
     let points = sheet.map_or(0, |sheet| sheet.points.len());
     let has_rows = sheet.is_some_and(|sheet| points > 1 && !sheet.rows.is_empty());
     let actions = if has_rows {
         vec![
-            ToolbarAction::new("Transpose").toggled(transposed),
+            ToolbarAction::new("Transpose").toggled(!transposed),
             ToolbarAction::new("Failing only").toggled(failing_only),
             ToolbarAction::new("Export CSV"),
         ]
@@ -1209,7 +1209,7 @@ pub(super) fn corners(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     // The table is drawn as the reader just left it arranged, so a turned
     // selection meets the rows it names.
     let session = &cx.state.verification;
-    let (transposed, failing_only) = (session.corners_transposed, session.corners_failing_only);
+    let (transposed, failing_only) = (!session.corners_by_point, session.corners_failing_only);
 
     let Some(sheet) = cx
         .model

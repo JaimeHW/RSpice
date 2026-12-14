@@ -278,10 +278,12 @@ pub struct VerificationSessionState {
     /// The Corners table's selected cell, sort and sideways scroll.
     #[serde(skip)]
     pub corners_table: crate::ui::widgets::table::TableState,
-    /// Corners is transposed, as Transpose shows pressed: the specifications
-    /// as rows and the points as columns. It opens with the points as rows.
+    /// Corners is transposed, as Transpose shows pressed: the points as rows
+    /// and the specifications as columns. It opens with the specifications as
+    /// rows and a column for each point, as ADE Assembler's Detail view shows
+    /// corners.
     #[serde(default)]
-    pub corners_transposed: bool,
+    pub corners_by_point: bool,
     /// Corners hides the points with no failing cell; transposed, the
     /// specifications with none.
     #[serde(default)]
