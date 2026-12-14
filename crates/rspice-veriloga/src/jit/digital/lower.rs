@@ -687,7 +687,6 @@ impl<'p> Lowering<'p> {
                             match ops.operand(*arg) {
                                 Ok(value) => arguments.push(value.into_owned()),
                                 Err(error) => {
-                                    drop(ops);
                                     cx.recycle_resume(arguments);
                                     return Err(error);
                                 }

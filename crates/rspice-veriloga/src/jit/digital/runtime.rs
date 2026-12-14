@@ -530,7 +530,6 @@ impl<'r> KernelContext<'r> {
                 match ops.operand(*arg) {
                     Ok(value) => edge.push(value.into_owned()),
                     Err(error) => {
-                        drop(ops);
                         edge.clear();
                         self.scratch.edge = edge;
                         return Err(error);
@@ -1321,7 +1320,6 @@ fn suspend_analog_read(
             match ops.operand(*id) {
                 Ok(value) => arguments.push(value.into_owned()),
                 Err(error) => {
-                    drop(ops);
                     context.recycle_resume(arguments);
                     return Err(error);
                 }
