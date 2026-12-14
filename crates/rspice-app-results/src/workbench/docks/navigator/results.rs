@@ -2609,6 +2609,8 @@ pub(super) struct ResultSignal {
     pub(super) value: Option<String>,
     /// The row's typed metadata, empty when there is nothing to say.
     pub(super) meta: String,
+    /// The unit the run gives it, which a module's variable states.
+    pub(super) unit: String,
     pub(super) kind: SignalKind,
 }
 

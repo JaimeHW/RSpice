@@ -1,8 +1,8 @@
 //! Hierarchical names, the glob, and the instance tree they build.
 
 use super::super::results_tree::{
-    BrowserQuery, SignalKind, TreeItem, build_tree, hierarchical_path, is_generated_node,
-    split_hierarchy,
+    BrowserQuery, ModuleLeaf, SignalKind, TreeItem, build_tree, hierarchical_path,
+    is_generated_node, leaf_inside, module_leaf, split_hierarchy,
 };
 
 #[test]
@@ -24,6 +24,26 @@ fn a_hierarchical_name_splits_at_its_instances() {
     assert_eq!(split.leaf, "bits[7:0]");
     assert_eq!(hierarchical_path("D(xsar.q)"), "xsar.q");
     assert_eq!(hierarchical_path("V(a,b)"), "V(a,b)");
+}
+
+/// A name inside an instance says what it is by the separator before its
+/// last segment and the function around it, as the engine spells them: a
+/// port's current `I(X1:out)`, a module's variable `X1:vdiff`, a node
+/// `V(X1.mid)`. A device's current inside a subcircuit, a top-level name and
+/// a device parameter are none of these.
+#[test]
+fn a_name_inside_an_instance_says_what_it_is() {
+    assert_eq!(module_leaf("I(X1:out)"), Some(ModuleLeaf::PortCurrent));
+    assert_eq!(module_leaf("X1:vdiff"), Some(ModuleLeaf::Variable));
+    assert_eq!(module_leaf("x1.x2:gm"), Some(ModuleLeaf::Variable));
+    assert_eq!(module_leaf("V(X1.mid)"), Some(ModuleLeaf::Node));
+    for none in ["V(out)", "I(V1)", "I(X1.V1)", "X1.mid", "@x1[ip]", "time", "b[7:0]"] {
+        assert_eq!(module_leaf(none), None, "{none}");
+    }
+    assert_eq!(leaf_inside(&split_hierarchy("I(X1:out)").leaf), "out");
+    assert_eq!(leaf_inside(&split_hierarchy("V(X1.mid)").leaf), "mid");
+    assert_eq!(leaf_inside(&split_hierarchy("X1:vdiff").leaf), "vdiff");
+    assert_eq!(leaf_inside(&split_hierarchy("D(xtb.clk)").leaf), "clk");
 }
 
 /// A node the simulator generated has a path segment beginning `__`, as the

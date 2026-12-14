@@ -81,15 +81,17 @@ pub fn retained_result_artifacts(
         // How much is in it and what it is in. The kind word used to be
         // printed twice over — "Array / array[12] / V" — and the row's own
         // glyph column already says which kind it is.
-        // A bus row counts its width; its members are the rows beside it.
+        // A bus row says it is one; its members are the rows beside it.
         let noun = match kind {
-            _ if canonical.starts_with(BUS_ROW_PREFIX) => "bit",
+            _ if canonical.starts_with(BUS_ROW_PREFIX) => "",
             ResultArtifactKind::Scalar => "",
             ResultArtifactKind::Array => "value",
             ResultArtifactKind::EventStream => "event",
             ResultArtifactKind::Contribution => "contribution",
         };
-        let shape = if noun.is_empty() {
+        let shape = if canonical.starts_with(BUS_ROW_PREFIX) {
+            "bus".to_owned()
+        } else if noun.is_empty() {
             String::new()
         } else {
             format!("{} {noun}{}", grouped_count(count), plural_suffix(count))
@@ -442,31 +444,32 @@ pub fn retained_result_artifacts(
                 // carries them: a bus is a node of the browser in its own
                 // right — it is what the Events sheet lists and what a dump
                 // writes as one vector — and its members are the traces
-                // already listed beside it, so the row states the range and
-                // the width rather than repeating them.
+                // already listed beside it, so the row states its range and
+                // that it is a bus rather than repeating them.
                 for bus in digital_buses {
                     let label = format!("{}[{}:{}]", bus.name, bus.msb, bus.lsb);
                     push(
                         &format!("{BUS_ROW_PREFIX}{label}"),
-                        format!("Digital bus {label}"),
+                        format!("{} [{}:{}]", bus.name, bus.msb, bus.lsb),
                         ResultArtifactKind::EventStream,
                         bus.members.len(),
                         "",
-                        Some(bus.members.join(" ")),
+                        None,
                         ResultViewer::Events,
                     );
                 }
                 // A net with no column of its own is plotted from its row
-                // here, as a column is from its row among the signals.
+                // here, as a column is from its row among the signals. The
+                // row is named by the net alone: its mark says what it is.
                 let nets = digital_traces
                     .iter()
-                    .map(|trace| ("D", "Digital net", &trace.node_name, trace.points.len()))
+                    .map(|trace| ("D", &trace.node_name, trace.points.len()))
                     .chain(
                         real_traces
                             .iter()
-                            .map(|trace| ("E", "Real net", &trace.node_name, trace.points.len())),
+                            .map(|trace| ("E", &trace.node_name, trace.points.len())),
                     );
-                for (prefix, noun, net, points) in nets {
+                for (prefix, net, points) in nets {
                     let column = format!("{prefix}({net})");
                     if analysis
                         .waveforms
@@ -477,7 +480,7 @@ pub fn retained_result_artifacts(
                     }
                     push(
                         &format!("{EVENT_NET_ROW_PREFIX}{column}"),
-                        format!("{noun} {net}"),
+                        net.clone(),
                         ResultArtifactKind::EventStream,
                         points,
                         "",
@@ -1235,12 +1238,43 @@ pub(super) fn show_virtualized_result_signals(
                                 // Under an instance a row names the signal inside
                                 // it; the instance rows above it carry the path. A
                                 // form of a signal reads in the legend's words.
+                                // A module's port current and internal node
+                                // read by the name inside the module; the
+                                // mark and the right column say what each is.
+                                let inside = in_tree
+                                    .then(|| module_quantity(ui.ctx(), state.model, signal))
+                                    .flatten();
                                 let label = if in_tree {
-                                    signal_words(&split_hierarchy(&shown).leaf).into_owned()
+                                    let leaf = split_hierarchy(&shown).leaf;
+                                    match inside {
+                                        Some(_) => {
+                                            super::results_tree::leaf_inside(&leaf).to_owned()
+                                        }
+                                        None => signal_words(&leaf).into_owned(),
+                                    }
                                 } else {
                                     signal_words(&shown).into_owned()
                                 };
                                 let shown = signal_words(&shown);
+                                // A current inside a module, named by its
+                                // port alone, states the name a plot or a
+                                // measure reads; a variable says it is one,
+                                // in its units.
+                                let meta = match inside {
+                                    Some(super::results_tree::ModuleLeaf::Node) => {
+                                        "internal node".to_owned()
+                                    }
+                                    Some(super::results_tree::ModuleLeaf::PortCurrent) => {
+                                        shown.clone().into_owned()
+                                    }
+                                    Some(super::results_tree::ModuleLeaf::Variable) => {
+                                        match signal.unit.as_str() {
+                                            "" | "1" => "variable".to_owned(),
+                                            unit => format!("variable, {unit}"),
+                                        }
+                                    }
+                                    None => signal.meta.clone(),
+                                };
                                 // A row reads in its curve's colour, or in none
                                 // on a sheet that draws it as no curve of its
                                 // own: the Nyquist locus is drawn of the loop
@@ -1277,10 +1311,15 @@ pub(super) fn show_virtualized_result_signals(
                                         name: &label,
                                         // Spoken and explained as it is shown.
                                         full_name: &shown,
-                                        kind: signal.kind,
+                                        kind: match inside {
+                                            Some(super::results_tree::ModuleLeaf::Variable) => {
+                                                SignalKind::Variable
+                                            }
+                                            _ => signal.kind,
+                                        },
                                         indent: depth,
                                     },
-                                    &signal.meta,
+                                    &meta,
                                     signal.value.as_deref(),
                                     color,
                                     signal_selected,
@@ -1358,10 +1397,14 @@ pub(super) fn show_virtualized_result_signals(
                                     .canonical_name()
                                     .starts_with(MEASUREMENT_ROW_PREFIX);
                                 let label = if in_tree && depth > 0 && !measurement {
-                                    split_hierarchy(
+                                    let leaf = split_hierarchy(
                                         &notations.display(artifact_hierarchical_name(artifact)),
                                     )
-                                    .leaf
+                                    .leaf;
+                                    // A net under its instance reads by its
+                                    // name, a bus with its range apart, as the
+                                    // top level names them.
+                                    spaced_range(super::results_tree::leaf_inside(&leaf))
                                 } else {
                                     full_name.clone()
                                 };
@@ -1511,7 +1554,7 @@ pub(super) fn sheet_drawn_payload(canonical: &str) -> bool {
 }
 
 /// An event net's row name with its net spelled as the drawing spells it
-/// (`Digital net csn` for the engine's `CSN`), and a measurement's as its
+/// (`csn` for the engine's `CSN`), and a measurement's as its
 /// plan spells it (`.MEAS okt` for the engine's `OKT`); any other row keeps
 /// its name.
 pub(super) fn drawn_artifact_name(artifact: &ResultArtifact, notations: &BusNotations) -> String {
@@ -1532,6 +1575,75 @@ pub(super) fn drawn_artifact_name(artifact: &ResultArtifact, notations: &BusNota
     match artifact.name.strip_suffix(net) {
         Some(noun) => format!("{noun}{}", notations.display(net)),
         None => artifact.name.clone(),
+    }
+}
+
+/// What `signal` is inside a module's instance: a port's current, an
+/// internal node or a variable of the module. Only where the design binds a
+/// Verilog-family view at its instance, so a subcircuit's rows, and a
+/// result read from a file whose names are spelled alike, keep theirs. A
+/// name in amperes read bare inside an instance is a branch's current and
+/// keeps its row too.
+fn module_quantity(
+    ctx: &egui::Context,
+    model: &crate::workbench::app_state::Model,
+    signal: &super::results::ResultSignal,
+) -> Option<super::results_tree::ModuleLeaf> {
+    use super::results_tree::ModuleLeaf;
+    let leaf = super::results_tree::module_leaf(&signal.name)?;
+    if leaf == ModuleLeaf::Variable && signal.kind == SignalKind::Current {
+        return None;
+    }
+    let path = split_hierarchy(&signal.name)
+        .instances
+        .join(".")
+        .to_ascii_lowercase();
+    occurrence_cells(ctx, model)
+        .get(&path)
+        .is_some_and(|(_, module)| *module)
+        .then_some(leaf)
+}
+
+/// The cells the design places at its instances, as
+/// [`Model::occurrence_cells`](crate::workbench::app_state::Model::occurrence_cells)
+/// reads them: read once a frame, and again only when the design changes.
+fn occurrence_cells(
+    ctx: &egui::Context,
+    model: &crate::workbench::app_state::Model,
+) -> std::sync::Arc<std::collections::HashMap<String, (String, bool)>> {
+    type Held = (
+        u64,
+        Option<crate::product::ContentDigest>,
+        std::sync::Arc<std::collections::HashMap<String, (String, bool)>>,
+    );
+    let id = egui::Id::new("results-browser-occurrence-cells");
+    let pass = ctx.cumulative_pass_nr();
+    let held = ctx.data(|data| data.get_temp::<Held>(id));
+    if let Some((at, _, cells)) = &held
+        && *at == pass
+    {
+        return std::sync::Arc::clone(cells);
+    }
+    let digest = model
+        .plan_inspect_design_projection()
+        .ok()
+        .and_then(|projection| projection.design_digest());
+    let cells = match held {
+        Some((_, Some(read), cells)) if Some(read) == digest => cells,
+        _ => std::sync::Arc::new(model.occurrence_cells().1),
+    };
+    ctx.data_mut(|data| data.insert_temp(id, (pass, digest, std::sync::Arc::clone(&cells))));
+    cells
+}
+
+/// `cnt [3:0]` for `cnt[3:0]`: a bus's name with its range set apart, as its
+/// row names it. Any other name stands as it is.
+fn spaced_range(name: &str) -> String {
+    match name.strip_suffix(']').and_then(|rest| rest.rsplit_once('[')) {
+        Some((bus, range)) if !bus.is_empty() && !bus.ends_with(' ') && range.contains(':') => {
+            format!("{bus} [{range}]")
+        }
+        _ => name.to_owned(),
     }
 }
 
@@ -1665,21 +1777,39 @@ fn instance_row(
         );
         let name_left = caret_left + KIND_GLYPH_WIDTH;
         let font = theme::mono(tokens::FS_0, FontWeight::Medium);
+        let room = rect.right() - 8.0 - count_width - 8.0 - name_left;
         // The engine names an instance in upper case; the tree names it as
-        // the drawing places it.
+        // the drawing places it, and then the cell the design places there.
         let name = super::super::super::design_system::elide_text(
             ui,
             &notations.display_element(&node.name),
             &font,
-            rect.right() - 8.0 - count_width - 8.0 - name_left,
+            room,
         );
-        ui.painter().text(
+        let drawn = ui.painter().text(
             egui::pos2(name_left, rect.center().y),
             egui::Align2::LEFT_CENTER,
             name,
             font,
             c.text,
         );
+        if let Some((cell, _)) = occurrence_cells(ui.ctx(), state.model).get(&node.key) {
+            let cell_font = theme::mono(tokens::FS_0, FontWeight::Regular);
+            let cell_left = drawn.right() + 6.0;
+            let cell = super::super::super::design_system::elide_text(
+                ui,
+                cell,
+                &cell_font,
+                room - (cell_left - name_left),
+            );
+            ui.painter().text(
+                egui::pos2(cell_left, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                cell,
+                cell_font,
+                c.text_faint,
+            );
+        }
         theme::paint_focus_ring(ui, &response, rect);
     }
     if response.clicked() {
@@ -2564,12 +2694,30 @@ const KIND_GLYPH_WIDTH: f32 = 18.0;
 fn paint_kind_glyph(ui: &Ui, left: f32, center_y: f32, label: &RowLabel<'_>) -> f32 {
     let t = Tokens::get(ui.ctx());
     let glyph_left = left + label.indent as f32 * TREE_INDENT;
-    ui.painter().text(
-        egui::pos2(glyph_left + KIND_GLYPH_WIDTH * 0.5 - 2.0, center_y),
-        egui::Align2::CENTER_CENTER,
-        label.kind.glyph(),
-        theme::mono(tokens::FS_MICRO, FontWeight::SemiBold),
-        t.color.text_faint,
+    let center = egui::pos2(glyph_left + KIND_GLYPH_WIDTH * 0.5 - 2.0, center_y);
+    let galley = ui.painter().layout_no_wrap(
+        label.kind.glyph().to_owned(),
+        theme::mono(tokens::FS_MICRO, FontWeight::Regular),
+        t.color.text_dim,
+    );
+    // The mark sits in a small outlined badge, as wide as what it says.
+    let badge = egui::Rect::from_center_size(
+        center,
+        egui::vec2(
+            (galley.size().x + 6.0).clamp(12.0, KIND_GLYPH_WIDTH - 2.0),
+            galley.size().y + 1.0,
+        ),
+    );
+    ui.painter().rect_stroke(
+        badge,
+        3.0,
+        egui::Stroke::new(1.0, t.color.border_strong),
+        egui::StrokeKind::Inside,
+    );
+    ui.painter().galley(
+        center - galley.size() * 0.5,
+        galley,
+        t.color.text_dim,
     );
     glyph_left + KIND_GLYPH_WIDTH
 }

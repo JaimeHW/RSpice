@@ -314,6 +314,46 @@ pub(super) fn is_generated_node(name: &str) -> bool {
     false
 }
 
+/// What a quantity inside a module's instance is, by the spelling the
+/// engine gives it: `I(X1:out)` the current into a port, `X1:vdiff` a
+/// variable of the module, `V(X1.mid)` a node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ModuleLeaf {
+    PortCurrent,
+    Variable,
+    Node,
+}
+
+/// [`ModuleLeaf`] of `name`, by the separator its last segment follows and
+/// the access function around it; `None` for a name at the top.
+pub(super) fn module_leaf(name: &str) -> Option<ModuleLeaf> {
+    let path = hierarchical_path(name);
+    if path.starts_with('@') {
+        return None;
+    }
+    let mut depth = 0_usize;
+    let mut last = None;
+    for character in path.chars() {
+        match character {
+            '[' | '(' => depth += 1,
+            ']' | ')' => depth = depth.saturating_sub(1),
+            '.' | ':' if depth == 0 => last = Some(character),
+            _ => {}
+        }
+    }
+    match (access_function(name).map(|(function, _)| function), last?) {
+        (Some("I" | "i"), ':') => Some(ModuleLeaf::PortCurrent),
+        (None, ':') if path.len() == name.len() => Some(ModuleLeaf::Variable),
+        (Some("V" | "v"), '.') => Some(ModuleLeaf::Node),
+        _ => None,
+    }
+}
+
+/// `out` for `I(out)`: a leaf's name inside its access function.
+pub(super) fn leaf_inside(leaf: &str) -> &str {
+    access_function(leaf).map_or(leaf, |(_, inner)| inner)
+}
+
 /// What kind of quantity a browser row is, by the mark its row wears.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SignalKind {
@@ -322,6 +362,8 @@ pub(super) enum SignalKind {
     Digital,
     Real,
     Bus,
+    /// A variable of a module: `X1:vdiff`.
+    Variable,
     /// Any other quantity, by its own short mark: `°` for a phase, `dB` for
     /// a magnitude, `÷` for a dimensionless ratio such as a loop gain, `P`
     /// for a power, `N` for a noise density.
@@ -355,9 +397,10 @@ impl SignalKind {
         match self {
             Self::Voltage => "V",
             Self::Current => "I",
-            Self::Digital => "D",
+            // A bus is digital as its nets are; its row says it is a bus.
+            Self::Digital | Self::Bus => "D",
             Self::Real => "R",
-            Self::Bus => "B",
+            Self::Variable => "=",
             Self::Other(glyph) => glyph,
         }
     }
@@ -371,7 +414,8 @@ impl SignalKind {
             Self::Bus => 2,
             Self::Digital => 3,
             Self::Real => 4,
-            Self::Other(_) => 5,
+            Self::Variable => 5,
+            Self::Other(_) => 6,
         }
     }
 
@@ -383,6 +427,7 @@ impl SignalKind {
             Self::Digital => "Digital net",
             Self::Real => "Real net",
             Self::Bus => "Digital bus",
+            Self::Variable => "Variable",
             Self::Other("°") => "Phase",
             Self::Other("P") => "Power",
             Self::Other("dB") => "Magnitude",

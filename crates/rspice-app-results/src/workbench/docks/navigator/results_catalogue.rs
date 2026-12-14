@@ -399,6 +399,7 @@ impl ListedSignals {
             // rides the value, and the sample count is not something a
             // reader acts on from here.
             meta: String::new(),
+            unit: unit.to_owned(),
             // A swept quantity has no one value: the last sample is the end
             // of the sweep, and read against the row's name it passes for
             // "the value of V(out)". A solved scalar does have one, and

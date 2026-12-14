@@ -306,7 +306,8 @@ fn the_roots_the_pole_zero_plane_draws_are_a_ticked_row() {
 }
 
 /// The engine folds every node name to upper case; an event net's row reads
-/// as the drawing spells the net.
+/// as the drawing spells the net, by its name alone: its mark says it is a
+/// digital net.
 #[test]
 fn an_event_net_row_reads_as_drawn() {
     let mut host = ResultsTestHost::default();
@@ -321,17 +322,15 @@ fn an_event_net_row_reads_as_drawn() {
     browser.frame(Vec::new());
     let nodes = browser.frame(Vec::new());
     assert!(
-        find(&nodes, "Digital net Clk").is_some()
-            || nodes
-                .iter()
-                .any(|node| node.label.starts_with("Select Digital net Clk")),
+        nodes
+            .iter()
+            .any(|node| node.label.starts_with("Clk, Digital net, ")),
         "{:?}",
         labels(&nodes)
     );
     assert!(
-        !nodes
-            .iter()
-            .any(|node| node.label.contains("Digital net clk")),
+        !nodes.iter().any(|node| node.label.starts_with("clk")
+            || node.label.contains("Digital net Clk")),
         "{:?}",
         labels(&nodes)
     );
