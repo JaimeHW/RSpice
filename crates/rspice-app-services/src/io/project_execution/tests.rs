@@ -820,8 +820,9 @@ fn unavailable_or_changed_model_source_is_retained_warned_and_run_blocked() {
     std::fs::remove_file(&path).expect("remove source");
     let (_, retained, warnings) = crate::io::restore_execution_context(context.clone())
         .expect("missing source is retained for repair");
-    assert_eq!(warnings.len(), 1);
-    assert!(warnings[0].contains("was not found"));
+    // A file not found is said once for the whole project, with Locate…, by
+    // the notice the project raises on open; restoring warns of nothing.
+    assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(
         retained
             .get_library("foundry")

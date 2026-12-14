@@ -546,14 +546,16 @@ mod tests {
             });
             update = output.platform_output.accesskit_update;
         }
-        let fields = update
+        // The update lists its nodes in no set order.
+        let mut fields = update
             .expect("AccessKit tree update")
             .nodes
             .into_iter()
             .filter(|(_, node)| node.role() == egui::accesskit::Role::TextInput)
             .filter_map(|(_, node)| node.label().map(str::to_owned))
             .collect::<Vec<_>>();
-        assert_eq!(fields, ["Root name", "Root folder"]);
+        fields.sort();
+        assert_eq!(fields, ["Root folder", "Root name"]);
     }
 
     #[test]
