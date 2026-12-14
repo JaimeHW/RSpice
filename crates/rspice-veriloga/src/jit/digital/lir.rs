@@ -39,6 +39,7 @@ pub(crate) enum Half {
 }
 
 impl Half {
+    #[cfg_attr(not(feature = "native"), allow(dead_code))]
     pub(crate) const fn offset(self) -> u32 {
         match self {
             Self::A => 0,
@@ -206,9 +207,12 @@ pub(crate) struct Function {
 }
 
 /// Bytes between two cells.
+// Read by the machine-code emitters, which a browser build has none of yet.
+#[cfg_attr(not(feature = "native"), allow(dead_code))]
 pub(crate) const CELL_BYTES: u32 = 16;
 
 /// Byte offset of `cell.half` from the frame base.
+#[cfg_attr(not(feature = "native"), allow(dead_code))]
 pub(crate) const fn cell_offset(cell: u32, half: Half) -> u32 {
     cell * CELL_BYTES + half.offset()
 }
