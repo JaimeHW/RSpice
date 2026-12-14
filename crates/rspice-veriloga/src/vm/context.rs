@@ -698,19 +698,26 @@ impl Clone for VmContext {
         self.internal_voltages.clone_from(internal_voltages);
         self.currents.clone_from(currents);
         self.branch_current_values.clone_from(branch_current_values);
-        self.terminal_pair_currents.clone_from(terminal_pair_currents);
+        self.terminal_pair_currents
+            .clone_from(terminal_pair_currents);
         self.port_connected.clone_from(port_connected);
         self.parameters.clone_from(parameters);
         self.param_given.clone_from(param_given);
         self.variables.clone_from(variables);
         self.analysis_initialized.clone_from(analysis_initialized);
-        self.numerical_evaluation_valid.clone_from(numerical_evaluation_valid);
+        self.numerical_evaluation_valid
+            .clone_from(numerical_evaluation_valid);
         self.event_state_indices.clone_from(event_state_indices);
-        self.evaluation_input_slots.clone_from(evaluation_input_slots);
-        self.evaluation_input_derivatives.clone_from(evaluation_input_derivatives);
-        self.event_state_derivatives.clone_from(event_state_derivatives);
-        self.accepted_event_variables.clone_from(accepted_event_variables);
-        self.evaluation_state_inputs.clone_from(evaluation_state_inputs);
+        self.evaluation_input_slots
+            .clone_from(evaluation_input_slots);
+        self.evaluation_input_derivatives
+            .clone_from(evaluation_input_derivatives);
+        self.event_state_derivatives
+            .clone_from(event_state_derivatives);
+        self.accepted_event_variables
+            .clone_from(accepted_event_variables);
+        self.evaluation_state_inputs
+            .clone_from(evaluation_state_inputs);
         self.analog_effects.clone_from(analog_effects);
         self.analog_occurrences.clone_from(analog_occurrences);
         self.analog_files.clone_from(analog_files);
@@ -718,13 +725,15 @@ impl Clone for VmContext {
         self.record_task_effects.clone_from(record_task_effects);
         self.time.clone_from(time);
         self.temperature.clone_from(temperature);
-        self.thermal_voltage_per_kelvin.clone_from(thermal_voltage_per_kelvin);
+        self.thermal_voltage_per_kelvin
+            .clone_from(thermal_voltage_per_kelvin);
         self.simulation_parameters.clone_from(simulation_parameters);
         self.state_values.clone_from(state_values);
         self.state_values_prev.clone_from(state_values_prev);
         self.state_values_older.clone_from(state_values_older);
         self.state_derivatives.clone_from(state_derivatives);
-        self.state_derivatives_prev.clone_from(state_derivatives_prev);
+        self.state_derivatives_prev
+            .clone_from(state_derivatives_prev);
         self.state_initialized.clone_from(state_initialized);
         self.state_candidate_valid.clone_from(state_candidate_valid);
         self.state_older_candidate.clone_from(state_older_candidate);
@@ -755,7 +764,8 @@ impl Clone for VmContext {
         self.event_lane_after.clone_from(event_lane_after);
         self.event_lane_stepped.clone_from(event_lane_stepped);
         self.accepted_event_step.clone_from(accepted_event_step);
-        self.host_input_step_origin.clone_from(host_input_step_origin);
+        self.host_input_step_origin
+            .clone_from(host_input_step_origin);
     }
 }
 
