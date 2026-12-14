@@ -1,13 +1,15 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- CCVS (H): current-controlled voltage source. Box 40x40,
-     pins O+(0,10), O-(0,30), C+(40,10), C-(40,30). Sense arrow on the control stub. -->
-<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
-  <path d="M 0,10 H 10" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
-  <path d="M 0,30 H 10" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
-  <path d="M 10,10 L 17,20 L 10,30 L 3,20 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
-  <path d="M 8.2,15.8 H 11.8 M 10,14 V 17.6" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
-  <path d="M 8.2,24.2 H 11.8" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
-  <path d="M 40,10 H 27" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
-  <path d="M 27,10 L 32,7.8 V 12.2 Z" fill="#000000" stroke="none"/>
-  <path d="M 40,30 H 27" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+<!-- CCVS (H): current-controlled voltage source, drawn as a two-port frame.
+     Box 60x40, pins C+(0,10), C-(0,30) on the left and O+(60,10),
+     O-(60,30) on the right. The through-wire on the control side, with its
+     arrow, senses a current. The diamond is the output voltage source. -->
+<svg viewBox="0 0 60 40" xmlns="http://www.w3.org/2000/svg">
+  <path d="M 10,3 H 50 V 37 H 10 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
+  <path d="M 60,10 H 38 V 11" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
+  <path d="M 60,30 H 38 V 29" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
+  <path d="M 38,11 L 46,20 L 38,29 L 30,20 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
+  <path d="M 35.8,16.6 H 40.2 M 38,14.4 V 18.8" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 35.8,24.2 H 40.2" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 0,10 H 19 V 30 H 0" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
+  <path d="M 19,23.2 L 16.8,18.2 H 21.2 Z" fill="#000000" stroke="none"/>
 </svg>

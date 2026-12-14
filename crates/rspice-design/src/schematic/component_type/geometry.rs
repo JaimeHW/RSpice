@@ -197,15 +197,17 @@ impl ComponentType {
                 ("N+", Point { x: -20, y: 10 }),
                 ("N-", Point { x: 20, y: 10 }),
             ],
-            // (40, 40): hw 20, hh/2 10
+            // (60, 40): hw 30, hh/2 10 — a two-port frame, the control port
+            // on the left and the output on the right. Listed in card order
+            // (output then control), which is not the drawing's left to right.
             ComponentType::Vcvs
             | ComponentType::Vccs
             | ComponentType::Ccvs
             | ComponentType::Cccs => &[
-                ("O+", Point { x: -20, y: -10 }),
-                ("O-", Point { x: -20, y: 10 }),
-                ("C+", Point { x: 20, y: -10 }),
-                ("C-", Point { x: 20, y: 10 }),
+                ("O+", Point { x: 30, y: -10 }),
+                ("O-", Point { x: 30, y: 10 }),
+                ("C+", Point { x: -30, y: -10 }),
+                ("C-", Point { x: -30, y: 10 }),
             ],
             // (40, 40): hw 20, inputs at ±10, output centered
             ComponentType::OpAmp => &[
@@ -396,7 +398,7 @@ impl ComponentType {
             ComponentType::Vcvs
             | ComponentType::Vccs
             | ComponentType::Ccvs
-            | ComponentType::Cccs => (40, 40),
+            | ComponentType::Cccs => (60, 40),
             ComponentType::OpAmp => (40, 40),
             ComponentType::VSwitch => (40, 40),
             ComponentType::GenericSwitch => (40, 40),

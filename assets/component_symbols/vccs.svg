@@ -1,14 +1,17 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- VCCS (G): voltage-controlled current source. Box 40x40,
-     pins O+(0,10), O-(0,30), C+(40,10), C-(40,30). Diamond is the output. -->
-<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
-  <path d="M 0,10 H 10" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
-  <path d="M 0,30 H 10" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
-  <path d="M 10,10 L 17,20 L 10,30 L 3,20 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
-  <path d="M 10,13.5 V 22" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
-  <path d="M 10,26 L 8,21.5 H 12 Z" fill="#000000" stroke="none"/>
-  <path d="M 40,10 H 30" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
-  <path d="M 40,30 H 30" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
-  <path d="M 23.6,10 H 28.4 M 26,7.6 V 12.4" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
-  <path d="M 23.6,30 H 28.4" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+<!-- VCCS (G): voltage-controlled current source, drawn as a two-port frame.
+     Box 60x40, pins C+(0,10), C-(0,30) on the left and O+(60,10),
+     O-(60,30) on the right. The open +/- pair on the control side senses
+     a voltage. The diamond is the output current source. -->
+<svg viewBox="0 0 60 40" xmlns="http://www.w3.org/2000/svg">
+  <path d="M 10,3 H 50 V 37 H 10 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
+  <path d="M 60,10 H 38 V 11" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
+  <path d="M 60,30 H 38 V 29" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
+  <path d="M 38,11 L 46,20 L 38,29 L 30,20 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
+  <path d="M 38,14.2 V 21" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 38,25.8 L 36,21 H 40 Z" fill="#000000" stroke="none"/>
+  <path d="M 0,10 H 17" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 0,30 H 17" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 18.6,15 H 23 M 20.8,12.8 V 17.2" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 18.6,25 H 23" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
 </svg>

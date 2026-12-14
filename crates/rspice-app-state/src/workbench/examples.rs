@@ -32,9 +32,9 @@
 //!   `mirror_h` flips C/E/B to the left/right respectively.
 //! - NMOS/PMOS: D `(x+20, y−40)`, G `(x−20, y)`, S `(x+20, y+40)`,
 //!   bulk `(x+20, y)`; `mirror_v` swaps D and S (used for PMOS pull-ups).
-//! - VCVS: O± on the left at `(x−20, y∓10)`, C± on the right at
-//!   `(x+20, y∓10)`; netlists as `E out+ out− in+ in−`. `mirror_h` puts the
-//!   output on the right.
+//! - VCVS: C± on the left at `(x−30, y∓10)`, O± on the right at
+//!   `(x+30, y∓10)`; netlists as `E out+ out− in+ in−`. `mirror_h` puts the
+//!   output on the left.
 
 use rspice_design::schematic::document::SchematicDocument;
 
