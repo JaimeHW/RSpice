@@ -3402,3 +3402,42 @@ fn an_analysis_native_shooting_alone_feeds_says_why_and_what_runs() {
          the source with INPUT= in place of SOURCES=."
     );
 }
+
+/// The transient noise a `.TRAN` card asks for belongs to that transient,
+/// and a PSS is deterministic: a BJT stage, which native shooting solves,
+/// and the switched-capacitor filter, which only event shooting solves,
+/// each solve to the same orbit bit for bit with the card's noise keywords
+/// as without them, rather than refusing.
+#[test]
+fn a_pss_ignores_the_transient_noise_a_tran_card_asks_for() {
+    const STAGE: &str = "bjt stage
+vcc vcc 0 5
+vin b 0 sin(0.65 10m 1meg)
+rc vcc c 1k
+cc c 0 10p
+q1 c b 0 qn
+.model qn npn(is=1e-14 bf=100 cje=1p cjc=1p tf=0.1n)
+";
+    let engine = Engine::new(SimulationConfig::default());
+    let filter = SC_PULSE.trim_end().trim_end_matches(".end");
+    for (body, node, event) in [(STAGE, "c", false), (filter, "out", true)] {
+        let orbit = |tran: &str| {
+            let netlist = Netlist::parse(&format!("{body}\n{tran}.end\n")).expect("it parses");
+            assert_eq!(netlist.options.transient_noise.is_some(), !tran.is_empty());
+            let point = engine
+                .run_pss_operating_point_with_abort(
+                    &netlist,
+                    PssConfig::new(1.0e6).with_tstab(5.0e-6),
+                    &NoAbort,
+                )
+                .expect("the PSS solves");
+            assert_eq!(point.is_event_orbit(), event, "{body}");
+            waveform(&point.analysis().result, node).to_vec()
+        };
+        assert_eq!(
+            orbit(".tran 1n 10u NOISEFMAX=1G NOISESCALE=1e6\n"),
+            orbit(""),
+            "{body}"
+        );
+    }
+}

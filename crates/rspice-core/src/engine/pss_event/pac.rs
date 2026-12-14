@@ -255,6 +255,8 @@ impl Engine {
             &self.config,
             operating_point.config(),
         )?;
+        let orbit_netlist = super::orbit_netlist(netlist);
+        let netlist = orbit_netlist.as_ref();
         let input_name = config
             .input_source
             .clone()

@@ -584,17 +584,6 @@ pub(in crate::engine) fn admission_refusal(
             ),
         ));
     }
-    if netlist.options.transient_noise.is_some() {
-        return Some(Refusal::refusal(
-            OPAQUE_MODEL_STATE,
-            format!(
-                "PSS cannot find this steady state with transient noise on: {}, so PSS follows \
-                 the circuit through the period in time, where the noise differs from one \
-                 period to the next. Turn transient noise off to run this PSS.",
-                EventCause::why(EventCause::in_circuit(circuit).as_ref())
-            ),
-        ));
-    }
     if config.is_autonomous() {
         return Some(Refusal::refusal(
             EVENT_AUTONOMOUS,
@@ -607,6 +596,27 @@ pub(in crate::engine) fn admission_refusal(
         ));
     }
     unrepeated_source(circuit, config).or_else(|| opaque_veriloga_refusal(circuit))
+}
+
+/// `netlist` as event shooting integrates it: without the transient noise a
+/// `.TRAN` card asks for, nor the times `.OPTIONS OUTPUT` reports a transient
+/// at, which belong to that transient alone. Native shooting integrates
+/// without them too, and a PSS reports at those times only once its orbit
+/// is found. A PSS is deterministic, as Spectre's `pss` takes none of its
+/// `tran`'s noise parameters.
+pub(in crate::engine) fn orbit_netlist(netlist: &Netlist) -> std::borrow::Cow<'_, Netlist> {
+    let options = &netlist.options;
+    if options.transient_noise.is_none()
+        && options.output_interval_schedule.is_none()
+        && options.output_time_points.is_empty()
+    {
+        return std::borrow::Cow::Borrowed(netlist);
+    }
+    let mut orbit = netlist.clone();
+    orbit.options.transient_noise = None;
+    orbit.options.output_interval_schedule = None;
+    orbit.options.output_time_points = Vec::new();
+    std::borrow::Cow::Owned(orbit)
 }
 
 /// The first source that does not repeat with the period from the earliest
@@ -839,6 +849,8 @@ impl Engine {
         dc_seed: Option<&crate::engine::PssDcOperatingPointSeed>,
         abort: &dyn AbortSignal,
     ) -> Result<EventPss, SimulationError> {
+        let orbit_netlist = orbit_netlist(netlist);
+        let netlist = orbit_netlist.as_ref();
         let prepared = self.prepare_event_orbit(netlist, built, config, dc_seed, abort)?;
         let orbit = prepared.orbit(netlist, config, abort);
         let (image, adapted, discrete_iterations) = orbit.solve_discrete(

@@ -70,6 +70,8 @@ impl Engine {
             &self.config,
             operating_point.config(),
         )?;
+        let orbit_netlist = super::orbit_netlist(netlist);
+        let netlist = orbit_netlist.as_ref();
         let progress = StudyProgress::new(abort)?;
         let setup = progress.stage(0.0, 0.3);
         let StbSweep {

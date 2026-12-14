@@ -1141,6 +1141,8 @@ impl Engine {
     ) -> Result<PnoiseAnalysisResult, SimulationError> {
         let pss_config = operating_point.config();
         operating_point.authenticate_event_orbit_for_reuse(netlist, &self.config, pss_config)?;
+        let orbit_netlist = super::orbit_netlist(netlist);
+        let netlist = orbit_netlist.as_ref();
         let PeriodicNoiseRequest {
             sampling,
             offsets,
