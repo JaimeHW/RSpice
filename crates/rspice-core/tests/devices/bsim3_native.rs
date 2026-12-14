@@ -1,4 +1,4 @@
-//! Engine-level validation of the native BSIM3v3.3 (MOS LEVEL=8/9/49) wiring.
+//! Engine-level validation of the native BSIM3v3.3 (MOS LEVEL=7/8/9/49) wiring.
 //!
 //! The model module (`device/mosfet/bsim3v3`) is pinned against ngspice-46
 //! standalone; these tests prove the *engine* reproduces those values
@@ -482,11 +482,9 @@ fn level49_version324_fails_closed_until_native_bsim3v32_port_exists() {
         .expect_err("LEVEL=49 VERSION=3.24 must not masquerade as BSIM3v3.3")
         .to_string();
     assert!(
-        message.contains("BSIM3v32")
-            && message.contains("LEVEL=49")
-            && message.contains("VERSION=3.24")
-            && message.contains("distinct native BSIM3v32 port"),
-        "BSIM3v32 fail-closed error should identify the unsupported native port: {message}"
+        message.contains("BSIM3 card (LEVEL=49) that asks for version 3.24")
+            && message.contains("set VERSION=3.3 on the card"),
+        "BSIM3v32 refusal should name the version asked for and what to do: {message}"
     );
     // Future native BSIM3v32 port target for this deck:
     // ngspice 46 reports id=2.36367e-04, gm=4.87393e-04,
@@ -542,12 +540,124 @@ fn level49_version31_without_xyce_dialect_fails_closed_until_bsim3v1_port_exists
             .expect_err("generic BSIM3 VERSION=3.1 must fail closed until BSIM3v1 exists")
             .to_string();
         assert!(
-            message.contains("BSIM3 VERSION=3.1")
-                && message.contains("native BSIM3v1 port")
-                && message.contains("Xyce B3 compatibility"),
-            "generic VERSION=3.1 diagnostic should identify the missing native port: {message}"
+            message.contains("BSIM3 card (LEVEL=49) that asks for version 3.1")
+                && message.contains("RSpice has BSIM3 version 3.3, not 3.1"),
+            "generic VERSION=3.1 refusal should name the version asked for: {message}"
         );
     }
+}
+
+/// A PSpice BSIM3 card at LEVEL=7 with these parameters: two in parallel.
+fn pspice_level7_pair_deck(card: &str) -> String {
+    format!(
+        "* PSpice BSIM3 LEVEL=7 card\n\
+         VD d 0 1\n\
+         VG g 0 5\n\
+         M1 d g 0 0 NM W=10u L=1u\n\
+         M2 d g 0 0 NM W=10u L=1u\n\
+         .model NM NMOS ({card})\n\
+         .op\n\
+         .end\n"
+    )
+}
+
+fn drain_supply_current(deck: &str, dialect: SpiceDialect) -> Result<f64, String> {
+    let netlist = Netlist::parse(deck).map_err(|err| err.to_string())?;
+    let result = engine_with_dialect(dialect)
+        .run_dc_op(&netlist)
+        .map_err(|err| err.to_string())?;
+    result
+        .branch_current_named("vd")
+        .ok_or_else(|| format!("missing VD branch in {:?}", result.branch_names))
+}
+
+/// PSpice numbers BSIM3 LEVEL=7, and QSPICE runs this card as BSIM3v3.3
+/// whatever VERSION it names, saying once "QSPICE is BSIM3v3.3.0. You
+/// specified "3.1"": its I(VD) is -3.352328739019434e-03 A. The default
+/// dialect runs it on the same BSIM3v3.3 device as a LEVEL=8 VERSION=3.3 card
+/// and says so once for the card, however many instances use it, and once in
+/// a run that builds the circuit twice.
+#[test]
+fn pspice_level7_card_runs_as_bsim3v33_as_qspice_does_and_says_so_once() {
+    let card = "LEVEL=7 VERSION=3.1 TOX=1e-8 VTH0=0.7 U0=400 NCH=1.7e17 MOBMOD=1";
+    let note = "Model 'NM' asks for BSIM3 version 3.1. RSpice runs it as BSIM3 version 3.3, \
+                as QSPICE does for a PSpice LEVEL=7 card.";
+    let (level7, warnings) = super::log_capture::lines_logged(log::LevelFilter::Warn, || {
+        drain_supply_current(&pspice_level7_pair_deck(card), SpiceDialect::BestAvailable)
+    });
+    let level7 = level7.expect("a PSpice LEVEL=7 BSIM3 card runs in the default dialect");
+    assert_eq!(
+        warnings.iter().filter(|line| *line == note).count(),
+        1,
+        "{warnings:?}"
+    );
+    let (_, warnings) = super::log_capture::lines_logged(log::LevelFilter::Warn, || {
+        let _run = rspice_core::log_scope::enter(Some(rspice_core::log_scope::LogScope::new(
+            std::sync::Arc::new(()),
+        )));
+        for _ in 0..2 {
+            drain_supply_current(&pspice_level7_pair_deck(card), SpiceDialect::BestAvailable)
+                .expect("the card runs again");
+        }
+    });
+    assert_eq!(
+        warnings.iter().filter(|line| *line == note).count(),
+        1,
+        "{warnings:?}"
+    );
+    let qspice = -3.352328739019434e-03;
+    assert!(
+        ((level7 - qspice) / qspice).abs() < 1e-6,
+        "I(VD) {level7:e} against QSPICE {qspice:e}"
+    );
+    let level8 = drain_supply_current(
+        &pspice_level7_pair_deck(&card.replace("LEVEL=7 VERSION=3.1", "LEVEL=8 VERSION=3.3")),
+        SpiceDialect::BestAvailable,
+    )
+    .expect("the LEVEL=8 VERSION=3.3 card runs");
+    assert_eq!(level7.to_bits(), level8.to_bits());
+
+    let (_, warnings) = super::log_capture::lines_logged(log::LevelFilter::Warn, || {
+        drain_supply_current(
+            &pspice_level7_pair_deck(&card.replace("VERSION=3.1", "VERSION=3.3")),
+            SpiceDialect::BestAvailable,
+        )
+    });
+    assert!(
+        !warnings
+            .iter()
+            .any(|line| line.contains("asks for BSIM3 version")),
+        "a card asking for 3.3 runs as it asks: {warnings:?}"
+    );
+}
+
+/// ngspice has no LEVEL=7 (its PSpice compatibility mode rewrites the card
+/// to BSIM3 3.2.4) and Xyce none at all, and HSPICE's LEVEL=7 is another
+/// model, so those dialects, and a LEVEL=7 card without BSIM3 parameters,
+/// are refused rather than run on BSIM3.
+#[test]
+fn level7_cards_other_simulators_do_not_read_as_bsim3_are_refused() {
+    let bsim3 =
+        pspice_level7_pair_deck("LEVEL=7 VERSION=3.1 TOX=1e-8 VTH0=0.7 U0=400 NCH=1.7e17 MOBMOD=1");
+    for (dialect, says) in [
+        (SpiceDialect::Ngspice, "ngspice has no LEVEL=7 model"),
+        (SpiceDialect::Xyce, "Xyce has no LEVEL=7 model"),
+    ] {
+        let message = drain_supply_current(&bsim3, dialect)
+            .expect_err("only the default dialect runs a LEVEL=7 card");
+        assert!(
+            message.contains(says) && message.contains("runs the card as BSIM3 version 3.3"),
+            "{message}"
+        );
+    }
+    let hspice = pspice_level7_pair_deck("LEVEL=7 VTO=0.7 KP=50u LAMBDA=0.02 GAMMA=0.4 ACM=2");
+    let message = drain_supply_current(&hspice, SpiceDialect::BestAvailable)
+        .expect_err("a LEVEL=7 card with no BSIM3 parameter is not run as BSIM3");
+    assert!(
+        message.contains("LEVEL=7 card that names no BSIM3 parameter")
+            && message.contains("HSPICE gives LEVEL=7 to a different model"),
+        "{message}"
+    );
 }
 
 #[test]
@@ -565,10 +675,8 @@ fn unsupported_pre33_bsim3_version_still_fails_closed() {
         .expect_err("unsupported pre-3.3 BSIM3 version fails closed")
         .to_string();
     assert!(
-        message.contains("unsupported BSIM3 pre-3.3")
-            && message.contains("LEVEL=49")
-            && message.contains("VERSION=3"),
-        "unsupported version diagnostic should identify the rejected card: {message}"
+        message.contains("BSIM3 card (LEVEL=49) that asks for version 3.0"),
+        "unsupported version refusal should identify the rejected card: {message}"
     );
 }
 

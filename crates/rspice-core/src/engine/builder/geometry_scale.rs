@@ -111,6 +111,9 @@ fn mos_card_takes_scale(cards: &ModelResolution<'_>, model: &str, dialect: Spice
     }
     matches!(level, 0..=3 | 8 | 49 | 14 | 54 | 10 | 58 | 68 | 73)
         || level == 9 && level9_selects_bsim3(&params, expr_params, string_params, dialect)
+        || level == 7
+            && dialect == SpiceDialect::BestAvailable
+            && level7_selects_pspice_bsim3(&params, expr_params, string_params)
 }
 
 #[cfg(test)]

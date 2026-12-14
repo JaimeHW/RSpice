@@ -235,9 +235,9 @@ pub(super) fn native_bulk_mos_level(level: i32) -> bool {
 pub(super) fn native_mos_levels(spice_dialect: SpiceDialect) -> &'static str {
     match spice_dialect {
         SpiceDialect::BestAvailable => {
-            "1, 2, 3 and 6 (Berkeley MOS1, MOS2, MOS3 and MOS6), 4 (BSIM1), 9 (MOS9, or \
-             BSIM3v3.3 for a Xyce-style card), 8 and 49 (BSIM3v3.3), 14 and 54 (BSIM4 v4.8), \
-             10, 56 and 57 (BSIM-SOI) and 18 (VDMOS)"
+            "1, 2, 3 and 6 (Berkeley MOS1, MOS2, MOS3 and MOS6), 4 (BSIM1), 7 (PSpice's \
+             BSIM3, run as BSIM3v3.3), 9 (MOS9, or BSIM3v3.3 for a Xyce-style card), 8 and 49 \
+             (BSIM3v3.3), 14 and 54 (BSIM4 v4.8), 10, 56 and 57 (BSIM-SOI) and 18 (VDMOS)"
         }
         SpiceDialect::Ngspice | SpiceDialect::Xyce => {
             "1, 2, 3 and 6 (Berkeley MOS1, MOS2, MOS3 and MOS6), 4 and 5 (BSIM1 and BSIM2), \
@@ -313,6 +313,87 @@ pub(super) fn level9_selects_bsim3(
     }
 }
 
+/// Whether a LEVEL=7 card is PSpice's BSIM3.
+///
+/// PSpice numbers BSIM3 LEVEL=7, and QSPICE and LTspice read every LEVEL=7
+/// card as BSIM3v3.3. HSPICE gives LEVEL=7 to another model (Lattin-Jenkins-
+/// Grove with SPICE-style parasitics), so a card counts only when it names
+/// VERSION or a parameter BSIM3 has and that model lacks. ACM and CALCACM,
+/// which every HSPICE MOS level reads, do not count.
+pub(super) fn level7_selects_pspice_bsim3(
+    params: &HashMap<String, f64>,
+    expr_params: &[(String, String)],
+    string_params: &[(String, String)],
+) -> bool {
+    has_any_model_param(
+        params,
+        expr_params,
+        string_params,
+        LEVEL9_BSIM3_VERSION_PARAM,
+    ) || LEVEL9_BSIM3_STRONG_SIGNATURE_PARAMS
+        .iter()
+        .filter(|name| !matches!(**name, "ACM" | "CALCACM"))
+        .any(|name| has_any_model_param(params, expr_params, string_params, &[name]))
+}
+
+/// The refusal for a LEVEL=7 card the deck's dialect does not run.
+pub(super) fn level7_refusal(
+    element_name: &str,
+    model_name: &str,
+    spice_dialect: SpiceDialect,
+) -> SimulationError {
+    let why = match spice_dialect {
+        SpiceDialect::BestAvailable => {
+            return SimulationError::Circuit(format!(
+                "MOSFET '{element_name}': model '{model_name}' is a LEVEL=7 card that names no \
+                 BSIM3 parameter, so it is not run. RSpice runs LEVEL=7 as PSpice's BSIM3, \
+                 version 3.3, when the card names VERSION or another BSIM3 parameter; HSPICE \
+                 gives LEVEL=7 to a different model, which RSpice does not have."
+            ));
+        }
+        SpiceDialect::Ngspice => {
+            "ngspice has no LEVEL=7 model, and its PSpice compatibility mode runs such a card as \
+             BSIM3 version 3.2.4, which RSpice does not have, so ngspice compatibility does not \
+             run it"
+        }
+        SpiceDialect::Xyce => "Xyce has no LEVEL=7 model, so Xyce compatibility does not run it",
+    };
+    SimulationError::Circuit(format!(
+        "MOSFET '{element_name}': model '{model_name}' is a LEVEL=7 card. {why}. LEVEL=7 is \
+         PSpice's number for BSIM3, and the RSpice setting runs the card as BSIM3 version 3.3, \
+         as QSPICE does."
+    ))
+}
+
+/// Say once per model card that a PSpice BSIM3 card asking for an earlier
+/// BSIM3 version runs as version 3.3, as QSPICE runs it.
+pub(super) fn note_pspice_bsim3_version(model_name: &str, requested: &str) {
+    let line = format!(
+        "Model '{model_name}' asks for BSIM3 version {requested}. RSpice runs it as BSIM3 version \
+         3.3, as QSPICE does for a PSpice LEVEL=7 card."
+    );
+    if crate::log_scope::first_saying(&line) {
+        log::warn!("{line}");
+    }
+}
+
+/// The refusal for a LEVEL=8 or 49 card that asks for a BSIM3 version before
+/// 3.3. ngspice runs those on separate BSIM3v3.1 and v3.2 ports with other
+/// equations, which RSpice does not carry.
+pub(super) fn bsim3_version_refusal(
+    element_name: &str,
+    model_name: &str,
+    level: i32,
+    requested: &str,
+) -> SimulationError {
+    SimulationError::Circuit(format!(
+        "MOSFET '{element_name}': model '{model_name}' is a BSIM3 card (LEVEL={level}) that asks \
+         for version {requested}. RSpice has BSIM3 version 3.3, not {requested}, and the two give \
+         different currents, so the card is not run. To run it as version 3.3, set VERSION=3.3 \
+         on the card."
+    ))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Bsim3VersionFamily {
     LegacyV31Metadata(String),
@@ -321,7 +402,20 @@ pub(super) enum Bsim3VersionFamily {
     UnsupportedPre33(String),
 }
 
-pub(super) fn bsim3_level8_49_version_family(
+impl Bsim3VersionFamily {
+    /// The version the card asks for, when it is earlier than 3.3.
+    pub(super) fn before_33(&self) -> Option<&str> {
+        match self {
+            Self::LegacyV31Metadata(version)
+            | Self::V32(version)
+            | Self::UnsupportedPre33(version) => Some(version),
+            Self::V33OrLater => None,
+        }
+    }
+}
+
+/// The BSIM3 version family a card's VERSION names, if it names one.
+pub(super) fn bsim3_version_family(
     params: &HashMap<String, f64>,
     string_params: &[(String, String)],
 ) -> Option<Bsim3VersionFamily> {
@@ -330,7 +424,11 @@ pub(super) fn bsim3_level8_49_version_family(
         .find(|(name, _)| name.eq_ignore_ascii_case("VERSION"))
         .map(|(_, value)| *value)
     {
-        let requested = format!("{version}");
+        let requested = if version.fract() == 0.0 {
+            format!("{version:.1}")
+        } else {
+            format!("{version}")
+        };
         return Some(if approx_any(version, &[3.2, 3.22, 3.23, 3.24]) {
             Bsim3VersionFamily::V32(requested)
         } else if approx_any(version, &[3.1]) {

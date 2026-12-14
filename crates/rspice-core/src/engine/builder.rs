@@ -9320,45 +9320,36 @@ impl Engine {
                             element.name
                         )));
                     }
+                    // ngspice runs a LEVEL=8/49 card that asks for BSIM3 3.0,
+                    // 3.1 or 3.2 on separate ports with other equations. Xyce
+                    // reads VERSION as a label and runs its one BSIM3.
                     if self.config.spice_dialect != SpiceDialect::Xyce
                         && matches!(level, 8 | 49)
                         && let (Some(params_map), Some(device_model)) =
                             (params_map.as_ref(), model_def)
                         && let Some(version_family) =
-                            bsim3_level8_49_version_family(params_map, &device_model.string_params)
+                            bsim3_version_family(params_map, &device_model.string_params)
+                        && let Some(requested) = version_family.before_33()
                     {
-                        match version_family {
-                            Bsim3VersionFamily::LegacyV31Metadata(version) => {
-                                return Err(SimulationError::Circuit(format!(
-                                    "MOSFET '{}': BSIM3 VERSION={version} LEVEL={level} \
-                                     requires a distinct native BSIM3v1 port outside Xyce \
-                                     B3 compatibility mode; RSpice's BSIM3v3.3 native \
-                                     evaluator must not be used as a generic VERSION={version} \
-                                     compatibility fallback",
-                                    element.name
-                                )));
-                            }
-                            Bsim3VersionFamily::V32(version) => {
-                                return Err(SimulationError::Circuit(format!(
-                                    "MOSFET '{}': BSIM3v32 LEVEL={level} VERSION={version} \
-                                     requires a distinct native BSIM3v32 port; RSpice's \
-                                     BSIM3v3.3 native evaluator must not be used as a \
-                                     VERSION={version} compatibility fallback",
-                                    element.name
-                                )));
-                            }
-                            Bsim3VersionFamily::UnsupportedPre33(version) => {
-                                return Err(SimulationError::Circuit(format!(
-                                    "MOSFET '{}': unsupported BSIM3 pre-3.3 LEVEL={level} \
-                                     VERSION={version}; supported native BSIM3v3.3 cards use \
-                                     VERSION>=3.3, while BSIM3v32 VERSION=3.2/3.22/3.23/3.24 \
-                                     requires a distinct native port",
-                                    element.name
-                                )));
-                            }
-                            Bsim3VersionFamily::V33OrLater => {}
-                        }
+                        return Err(bsim3_version_refusal(
+                            &element.name,
+                            model,
+                            level,
+                            requested,
+                        ));
                     }
+                    // PSpice numbers BSIM3 LEVEL=7, and QSPICE runs such a
+                    // card on BSIM3v3.3 whatever VERSION it names. Only the
+                    // default dialect reads it so: ngspice and Xyce have no
+                    // LEVEL=7, and HSPICE's LEVEL=7 is another model.
+                    let level7_is_bsim3 = level == 7
+                        && self.config.spice_dialect == SpiceDialect::BestAvailable
+                        && matches!((params_map.as_ref(), model_def), (Some(params), Some(device_model))
+                        if level7_selects_pspice_bsim3(
+                            params,
+                            &device_model.expr_params,
+                            &device_model.string_params,
+                        ));
                     // One shared model card + temperature block per .model;
                     // size knots are memoized across instances exactly as
                     // ngspice reuses pSizeDependParamKnot.
@@ -9369,7 +9360,7 @@ impl Engine {
                         &device_model.string_params,
                         self.config.spice_dialect,
                     ));
-                    if (matches!(level, 8 | 49) || level9_is_bsim3)
+                    if (matches!(level, 8 | 49) || level9_is_bsim3 || level7_is_bsim3)
                         && let Some(params_map) = params_map.as_ref()
                     {
                         let bsim3_params = native_bsim3_model_params_upper_map(
@@ -9390,6 +9381,22 @@ impl Engine {
                         } else {
                             crate::device::Bsim3v3EquationSet::NgspiceV330
                         };
+                        // Said once per card: its first instance builds the
+                        // card's shared model.
+                        if level7_is_bsim3
+                            && !bsim3v3_models.contains_key(&Bsim3v3SharedModelKey {
+                                model_name: model_key.clone(),
+                                equation_set: bsim3_equation_set,
+                            })
+                            && let Some(requested) = model_def
+                                .and_then(|device_model| {
+                                    bsim3_version_family(params_map, &device_model.string_params)
+                                })
+                                .as_ref()
+                                .and_then(Bsim3VersionFamily::before_33)
+                        {
+                            note_pspice_bsim3_version(model, requested);
+                        }
                         Self::build_bsim3v3(
                             &mut circuit,
                             element,
@@ -9503,6 +9510,13 @@ impl Engine {
                     // parameters yields plausible-looking but wrong currents,
                     // which is strictly worse than an error.
                     if !native_bulk_mos_level(level) {
+                        if level == 7 {
+                            return Err(level7_refusal(
+                                &element.name,
+                                model,
+                                self.config.spice_dialect,
+                            ));
+                        }
                         if known_advanced_mos_level_without_native(level) {
                             return Err(missing_advanced_mos_builtin_error(
                                 &element.name,

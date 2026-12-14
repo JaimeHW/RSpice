@@ -1319,8 +1319,8 @@ pub(super) struct Bsim3v3SharedModel {
 /// size-dependent state prepared for another canonical model revision.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct Bsim3v3SharedModelKey {
-    model_name: String,
-    equation_set: crate::device::Bsim3v3EquationSet,
+    pub(super) model_name: String,
+    pub(super) equation_set: crate::device::Bsim3v3EquationSet,
 }
 
 /// Per-`.model` shared BSIM4 v4.8 state: the parsed card, its temperature
