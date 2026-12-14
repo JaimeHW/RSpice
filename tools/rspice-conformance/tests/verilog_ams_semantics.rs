@@ -435,12 +435,12 @@ fn an_analog_timepoint_is_floored_onto_the_tick_grid() {
 }
 
 // ===========================================================================
-// LRM 2.4 section 7.3.6.2 — an activation is an exact analog timepoint
+// LRM 2.4 section 8.5 — a change the analog side reads is an exact analog timepoint
 // ===========================================================================
 
 #[test]
-fn a_digital_activation_is_an_exact_analog_timepoint() {
-    let case = ams::case("a_digital_activation_is_an_exact_analog_timepoint");
+fn a_digital_change_the_analog_side_reads_is_an_exact_analog_timepoint() {
+    let case = ams::case("a_digital_change_the_analog_side_reads_is_an_exact_analog_timepoint");
     assert_eq!(case.verdict, Verdict::Conforms);
 
     const TSTOP_NS: u32 = 1000;
@@ -461,14 +461,20 @@ fn a_digital_activation_is_an_exact_analog_timepoint() {
     let result = ams::run_deck(&deck, f64::from(TSTOP_NS) / 1.0e9, 1.0e-9)
         .expect("the self-clocked design runs");
 
-    let activations = TSTOP_NS / ACTIVATION_NS;
-    assert!(activations >= 200, "the run must cover many activations");
+    // The clock rises at 5 ns and every 10 ns after, and each rise toggles
+    // `qdiv`, which the converter reads: those are the changes the analog side
+    // sees. The falls in between change nothing it reads.
+    let changes: Vec<u32> = (0..)
+        .map(|index| ACTIVATION_NS + index * 2 * ACTIVATION_NS)
+        .take_while(|tick| *tick < TSTOP_NS)
+        .collect();
+    assert!(changes.len() >= 100, "the run must cover many changes");
     let mut missing = Vec::new();
-    for index in 1..=activations {
+    for tick in &changes {
         // The tick's seconds, formed the way the conversion forms them: the
         // tick count over the exact ticks per second, one correctly rounded
         // division.
-        let expected = f64::from(index * ACTIVATION_NS) / 1.0e9;
+        let expected = f64::from(*tick) / 1.0e9;
         if !result
             .time
             .iter()
@@ -479,9 +485,10 @@ fn a_digital_activation_is_an_exact_analog_timepoint() {
     }
     assert!(
         missing.is_empty(),
-        "{} of {activations} activations were not accepted timepoints with their own bits; \
-         first few: {:?}",
+        "{} of {} changes of the converted output were not accepted timepoints with their \
+         own bits; first few: {:?}",
         missing.len(),
+        changes.len(),
         &missing[..missing.len().min(5)]
     );
 }

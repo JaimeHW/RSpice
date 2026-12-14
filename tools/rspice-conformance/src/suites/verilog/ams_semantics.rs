@@ -228,17 +228,20 @@ pub const CASES: &[ClauseCase] = &[
         verdict: Verdict::Conforms,
     },
     ClauseCase {
-        clause: "LRM 2.4 7.3.6.2",
-        name: "a_digital_activation_is_an_exact_analog_timepoint",
-        requirement: "an event scheduled in the discrete domain is synchronised with the \
-                      analog solver, which must not step past it",
-        derivation: "The activation's time is a tick, and a tick's seconds are exact for every \
-                     tick this range admits. Synchronisation therefore means the analog \
-                     stepper accepts a timepoint whose `f64` is that value bit for bit — not \
-                     one within tolerance of it, because 'within tolerance' of an event time \
-                     is a different instant and the design's next state is decided there. A \
-                     module toggling every five ticks over a microsecond gives two hundred \
-                     consecutive chances to be off by one ulp.",
+        clause: "LRM 2.4 8.5",
+        name: "a_digital_change_the_analog_side_reads_is_an_exact_analog_timepoint",
+        requirement: "a change of a digital value the analog side reads is a D2A event, which \
+                      forces a digital-analog synchronisation at its time; a discrete event \
+                      the analog side does not read forces none",
+        derivation: "The change's time is a tick, and a tick's seconds are exact for every tick \
+                     this range admits. Synchronisation therefore means the analog stepper \
+                     accepts a timepoint whose `f64` is that value bit for bit — not one within \
+                     tolerance of it, because 'within tolerance' of an event time is a \
+                     different instant and the design's next state is decided there. A module \
+                     whose clock toggles every five ticks changes its converted output on every \
+                     rising edge, which over a microsecond gives a hundred consecutive chances \
+                     to be off by one ulp. The falling edges change nothing the analog side \
+                     reads, so they ask for no timepoint.",
         verdict: Verdict::Conforms,
     },
     ClauseCase {
@@ -282,8 +285,8 @@ pub const REQUIRED_CLAUSES: &[&str] = &[
     "LRM 2.4 7.3.1",
     "LRM 2.4 7.3.3",
     "LRM 2.4 7.3.6.1",
-    "LRM 2.4 7.3.6.2",
     "LRM 2.4 7.7.3",
+    "LRM 2.4 8.5",
 ];
 
 // ===========================================================================
@@ -536,7 +539,8 @@ module delayed_reaction(p, n, c, y);
 endmodule
 "#;
 
-/// LRM 2.4 section 7.3.6.2: a module scheduling its own activations.
+/// LRM 2.4 section 8.5: a module scheduling its own activations, half of which
+/// change the output the analog side reads.
 pub const SELF_CLOCKED_DIVIDER: &str = r#"
 `include "disciplines.vams"
 module self_clocked_divider(p, n, qdiv);
