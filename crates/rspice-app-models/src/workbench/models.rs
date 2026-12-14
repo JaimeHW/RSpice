@@ -411,9 +411,15 @@ impl CommandSet for ModelsCommand {
                 workspace::edit_part_in_hand(cx, false);
             }
             Self::ModelSaveRevision => {
-                let said = workspace::save_edit(&mut cx.state.workspace, cx.model, cx.platform)
-                    .unwrap_or_else(|refusal| format!("The model was not saved. {refusal}"));
-                cx.wb.prompt(said);
+                match workspace::save_edit(&mut cx.state.workspace, cx.model, cx.platform) {
+                    Ok(said) => cx.wb.prompt(said),
+                    // A refusal stays in the corner, with why, until it is
+                    // dismissed, as any failure of something asked for does.
+                    Err(refusal) => {
+                        cx.wb.prompt("The model was not saved.");
+                        cx.model.report_failure("Model not saved", refusal);
+                    }
+                }
             }
         }
     }

@@ -105,7 +105,8 @@ fn save_first(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog) 
                 // The changes stay, and so does the model, until it can be
                 // saved or its changes are let go.
                 Err(refusal) => {
-                    cx.wb.prompt(format!("The model was not saved. {refusal}"));
+                    cx.wb.prompt("The model was not saved.");
+                    cx.model.report_failure("Model not saved", refusal);
                     cx.state.workspace.switching = None;
                 }
             }

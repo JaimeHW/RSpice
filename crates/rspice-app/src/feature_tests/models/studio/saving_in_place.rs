@@ -236,10 +236,16 @@ fn a_linked_file_changed_on_disk_is_not_written_over() {
     let elsewhere = "* alpha process, revised by the vendor\n.model nch NMOS (LEVEL=1 VTO=0.65)\n";
     std::fs::write(folder.0.join("alpha.lib"), elsewhere).expect("the file is written");
     studio.click(|label| label == "Save");
+    assert_eq!(said(&studio), "The model was not saved.");
     assert_eq!(
-        said(&studio),
-        "The model was not saved. alpha.lib changed on disk after the project read it. Read it \
-         again with Reload model file, then save the model."
+        studio.app.state.raised_notices(),
+        [(
+            "Model not saved".to_owned(),
+            "alpha.lib changed on disk after the project read it. Read it again with Reload \
+             model file, then save the model."
+                .to_owned()
+        )],
+        "the refusal stays in the corner, with why, until it is dismissed"
     );
     assert_eq!(
         std::fs::read_to_string(folder.0.join("alpha.lib")).expect("the file reads"),
