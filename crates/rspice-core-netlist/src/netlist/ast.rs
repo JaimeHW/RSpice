@@ -688,6 +688,26 @@ pub enum ElementKind {
         deferred_params: Vec<(String, String)>,
     },
 
+    /// A linear N-port whose behaviour is a Touchstone file: HSPICE's
+    /// `S n1 .. nN [nref] mname`, Xyce's `YLIN name p1 n1 .. pN nN mname`
+    /// and Spectre's `nport`, which lowers to the Xyce form.
+    ///
+    /// The file and the defaults come from the model card, whose type is `S`
+    /// or `LIN`; an instance may name its file itself (`file=`), as a
+    /// Spectre `nport` instance does. Parameters are kept under Spectre's
+    /// names (`file`, `m`, `interp`, ...), whatever spelling the deck used.
+    NPort {
+        model: Option<String>,
+        /// How the nodes pair with the file's ports.
+        terminals: NPortTerminals,
+        /// Numeric instance parameters resolved while parsing the scope.
+        instance_params: Vec<(String, Value)>,
+        /// Numeric instance parameters resolved during flattening.
+        deferred_params: Vec<(String, String)>,
+        /// Word and file instance parameters (`file`, `interp`, ...).
+        string_params: Vec<(String, String)>,
+    },
+
     //-------------------------------------------------------------------------
     // Controlled Sources
     //-------------------------------------------------------------------------
@@ -6857,6 +6877,16 @@ pub struct ModelDef {
     pub real_vector_params: Vec<(String, Vec<Value>)>,
     pub real_vector_expr_params: Vec<(String, Vec<String>)>,
     pub integer_vector_params: Vec<(String, Vec<i64>)>,
+}
+
+/// How an N-port's nodes pair with its file's ports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NPortTerminals {
+    /// HSPICE's `S` line: N nodes, each port returning to ground, or N+1,
+    /// the last node the return every port shares.
+    GroundOrShared,
+    /// Xyce's `YLIN` and Spectre's `nport`: 2N nodes, each port a pair.
+    Pairs,
 }
 
 /// Subcircuit definition: .SUBCKT name ports [PARAMS: ...]

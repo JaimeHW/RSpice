@@ -244,6 +244,7 @@ fn element_kind_and_model(kind: &ElementKind) -> (&'static str, Option<&str>) {
         ElementKind::Jfet { model, .. } => ("jfet", Some(model)),
         ElementKind::Mesfet { model, .. } => ("mesfet", Some(model)),
         ElementKind::XyceMemristor { model, .. } => ("xyce-memristor", Some(model)),
+        ElementKind::NPort { model, .. } => ("nport", model.as_deref()),
         ElementKind::Vcvs { .. } => ("vcvs", None),
         ElementKind::Cccs { .. } => ("cccs", None),
         ElementKind::Vccs { .. } => ("vccs", None),

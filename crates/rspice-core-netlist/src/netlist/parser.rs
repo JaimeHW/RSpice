@@ -179,6 +179,7 @@ mod machine;
 mod model_references;
 #[doc(hidden)]
 pub mod monte_carlo_identity;
+mod nport;
 mod periodic_cards;
 mod psp_card;
 mod pspice_hdl;
@@ -211,6 +212,8 @@ use laplace_synthesis::*;
 pub(in crate::netlist) use line::spice_comment_start;
 use line::*;
 pub use line::{SourceKind, comment_ranges, comment_start};
+pub(crate) use nport::is_nport_model_type;
+pub use nport::{NPortParameterKind, check_nport_model_card, nport_parameter, nport_word_value};
 use pspice_interface::*;
 use pspice_stim::*;
 pub(in crate::netlist) use root_scans::RootScansCell;

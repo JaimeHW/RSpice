@@ -215,6 +215,9 @@ fn model_reference(kind: &ElementKind) -> Option<(FamilyRule, &str)> {
             Some((with_fallback("MESFET", MESFET_FALLBACK), model.as_str()))
         }
         ElementKind::XyceMemristor { model, .. } => Some((card_only("Xyce memristor"), model)),
+        ElementKind::NPort {
+            model: Some(model), ..
+        } => Some((card_only("N-port"), model)),
         ElementKind::VSwitch { model, .. } => Some((card_only("Voltage-controlled switch"), model)),
         ElementKind::ISwitch { model, .. } => Some((card_only("Current-controlled switch"), model)),
         ElementKind::GenericSwitch { model, .. } => Some((card_only("Generic switch"), model)),

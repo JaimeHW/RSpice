@@ -1422,6 +1422,7 @@ spectre_constructs! {
         ["cccs"],
     ),
     MasterPort => (SpectreNamespace::Master, SpectreSupport::Lowered, ["port"]),
+    MasterNport => (SpectreNamespace::Master, SpectreSupport::Lowered, ["nport"]),
     MasterIprobe => (SpectreNamespace::Master, SpectreSupport::Lowered, ["iprobe"]),
     MasterSp => (SpectreNamespace::Master, SpectreSupport::Lowered, ["sp"]),
     MasterStb => (SpectreNamespace::Master, SpectreSupport::Lowered, ["stb"]),
@@ -1913,6 +1914,7 @@ fn lower_spectre_instance(
         "vccs" => lower_voltage_controlled_source(instance, "G", "gm", line),
         "bsource" => lower_behavioral_source(instance, line),
         "port" => ports::lower_spectre_port(instance, symbols, line),
+        "nport" => Ok(lower_nport_instance(instance)),
         "iprobe" => ports::lower_spectre_iprobe(instance, line),
         analysis if LOWERED_ANALYSES.contains(&analysis) => {
             lower_spectre_analysis(instance, symbols, line)
@@ -2636,6 +2638,21 @@ fn render_model_or_subcircuit_instance(instance: &SpectreInstance, prefix: &str)
 /// or a Verilog-A module as a device parameter of that name and be refused, or
 /// worse, silently absorbed — so the long spelling is folded into the short one
 /// here, where every model, subcircuit and module instance is rendered.
+/// A Spectre `nport` instance as Xyce's `YLIN` line, which takes the same
+/// 2N terminals, each port a pair; the instance names its file itself.
+fn lower_nport_instance(instance: &SpectreInstance) -> String {
+    let mut lowered = format!("YLIN {} {}", instance.name, instance.nodes.join(" "));
+    for assignment in &instance.parameters {
+        lowered.push(' ');
+        lowered.push_str(&format!(
+            "{}={}",
+            canonical_instance_parameter_name(&assignment.name),
+            card_value(&assignment.value)
+        ));
+    }
+    lowered
+}
+
 fn canonical_instance_parameter_name(name: &str) -> &str {
     if name.eq_ignore_ascii_case("mfactor") {
         "m"
@@ -2653,6 +2670,8 @@ fn canonical_instance_prefix(canonical_type: &str) -> Option<&'static str> {
         "NPN" | "PNP" => Some("Q"),
         "NMOS" | "PMOS" => Some("M"),
         "NJF" | "PJF" => Some("J"),
+        // An `nport` model's instance is Xyce's `YLIN name ...`.
+        "LIN" => Some("YLIN "),
         _ => None,
     }
 }
@@ -3144,6 +3163,7 @@ fn canonical_model_type(
         "pjf" | "pjfet" => Some("PJF"),
         "r" | "res" | "resistor" => Some("R"),
         "c" | "capacitor" => Some("C"),
+        "nport" => Some("LIN"),
         _ => None,
     };
     if let Some(direct) = direct {

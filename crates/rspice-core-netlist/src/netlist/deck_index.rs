@@ -3129,8 +3129,21 @@ impl<'a> FileReader<'a> {
                 instances.extend((0..positional.len()).filter(|at| name_at(*at).is_some()));
             }
             'S' => {
-                nodes = 4;
-                target = name_at(4).map(|_| (ReadKind::Known(DeckSymbolKind::Model), 4));
+                // A switch is `S n+ n- nc+ nc- model [ON|OFF]`; any other
+                // shape is an N-port, `S n1 .. nN [nref] model`, whose model
+                // is its last positional field.
+                let switch = positional.len() == 5
+                    || positional.len() == 6
+                        && ["on", "off"]
+                            .iter()
+                            .any(|state| positional[5].0.eq_ignore_ascii_case(state));
+                let model = if switch {
+                    4
+                } else {
+                    positional.len().saturating_sub(1)
+                };
+                nodes = model;
+                target = name_at(model).map(|_| (ReadKind::Known(DeckSymbolKind::Model), model));
             }
             'W' => {
                 nodes = 2;

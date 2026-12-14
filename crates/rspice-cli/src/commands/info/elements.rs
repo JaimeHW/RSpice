@@ -176,6 +176,20 @@ impl<'a> ElementDetails<'a> {
                 }
                 report
             }
+            NPort {
+                model,
+                terminals,
+                instance_params,
+                deferred_params,
+                string_params,
+            } => {
+                let parameters = scalar_parameters(instance_params, deferred_params, string_params);
+                let terminals = match terminals {
+                    NPortTerminals::GroundOrShared => "shared_return",
+                    NPortTerminals::Pairs => "pairs",
+                };
+                record!("nport", model, terminals, parameters)
+            }
             Vcvs {
                 gain,
                 gain_expr,

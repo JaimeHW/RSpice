@@ -2896,6 +2896,33 @@ impl<'a> Flattener<'a> {
                 )?,
                 deferred_params: Vec::new(),
             },
+            ElementKind::NPort {
+                model,
+                terminals,
+                instance_params,
+                deferred_params,
+                string_params,
+            } => ElementKind::NPort {
+                model: match model {
+                    Some(model) => Some(self.resolve_native_scoped_model(
+                        model,
+                        scope,
+                        element_path,
+                        model_scope_path,
+                        abort,
+                    )?),
+                    None => None,
+                },
+                terminals: *terminals,
+                instance_params: self.merge_deferred_params(
+                    instance_params,
+                    deferred_params,
+                    scope,
+                    abort,
+                )?,
+                deferred_params: Vec::new(),
+                string_params: string_params.clone(),
+            },
             ElementKind::XyceMemristor {
                 model,
                 instance_params,
@@ -3488,6 +3515,10 @@ impl<'a> Flattener<'a> {
                 | ElementKind::XyceMemristor {
                     deferred_params: authored_deferred,
                     ..
+                }
+                | ElementKind::NPort {
+                    deferred_params: authored_deferred,
+                    ..
                 },
                 ElementKind::Diode {
                     instance_params,
@@ -3515,6 +3546,11 @@ impl<'a> Flattener<'a> {
                     ..
                 }
                 | ElementKind::XyceMemristor {
+                    instance_params,
+                    deferred_params,
+                    ..
+                }
+                | ElementKind::NPort {
                     instance_params,
                     deferred_params,
                     ..
@@ -4086,6 +4122,9 @@ impl<'a> Flattener<'a> {
             }
             | ElementKind::ElectronicLoad {
                 deferred_params, ..
+            }
+            | ElementKind::NPort {
+                deferred_params, ..
             } => deferred_params,
             _ => return Ok(None),
         };
@@ -4139,6 +4178,11 @@ impl<'a> Flattener<'a> {
             ..
         }
         | ElementKind::ElectronicLoad {
+            instance_params,
+            deferred_params,
+            ..
+        }
+        | ElementKind::NPort {
             instance_params,
             deferred_params,
             ..
@@ -5422,6 +5466,7 @@ fn device_initial_condition_element_type(kind: &ElementKind) -> &'static str {
         ElementKind::Jfet { .. } => "JFET",
         ElementKind::Mesfet { .. } => "MESFET",
         ElementKind::XyceMemristor { .. } => "Xyce memristor",
+        ElementKind::NPort { .. } => "N-port",
         ElementKind::Vcvs { .. }
         | ElementKind::Cccs { .. }
         | ElementKind::Vccs { .. }

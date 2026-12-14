@@ -815,7 +815,9 @@ pub(super) fn rewrite_scoped_references(
             | ElementKind::Coupling {
                 model: Some(model), ..
             } => Some(model),
-            ElementKind::TransmissionLine { model, .. } => model.as_mut(),
+            ElementKind::TransmissionLine { model, .. } | ElementKind::NPort { model, .. } => {
+                model.as_mut()
+            }
             _ => None,
         };
 

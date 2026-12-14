@@ -2058,6 +2058,7 @@ fn validate_manual_fourier_current_capability(
                 | ElementKind::ISwitch { .. }
                 | ElementKind::GenericSwitch { .. }
                 | ElementKind::XyceMemristor { .. }
+                | ElementKind::NPort { .. }
                 | ElementKind::TransmissionLine { .. }
         ) {
             return Err(format!(

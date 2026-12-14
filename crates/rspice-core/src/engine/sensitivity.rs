@@ -1428,6 +1428,7 @@ impl Engine {
             ElementKind::Jfet { .. } => ElementType::Jfet,
             ElementKind::Mesfet { .. } => ElementType::Mesfet,
             ElementKind::XyceMemristor { .. }
+            | ElementKind::NPort { .. }
             | ElementKind::SpecialFunction { .. }
             | ElementKind::ElectronicLoad { .. }
             | ElementKind::StateMachine(_) => ElementType::Other,

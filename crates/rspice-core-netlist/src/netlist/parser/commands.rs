@@ -138,6 +138,8 @@ pub(super) fn parse_command(
                     enclosing_scopes: &[],
                 },
             )?;
+            let mut model = model;
+            crate::netlist::resolve_model_files_beside_owner(&mut model, origin.path.as_deref());
             models.push(model);
         }
         ".RSPICE_AUTO_BRIDGE_TEMPLATE" => {

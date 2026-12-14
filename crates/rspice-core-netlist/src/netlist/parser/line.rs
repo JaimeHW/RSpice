@@ -382,7 +382,11 @@ pub(super) fn process_line_with_abort(
     if super::machine::process_machine_line(line, line_num, origin, state)? {
         return Ok(());
     }
-    if let Some((model_card, switch_card)) = super::tlines::inline_switch_model(line) {
+    // An HSPICE N-port line `S1 n1 n2 0 model m=2` has a switch card's shape
+    // with parameters after its model, so it is told apart by its card.
+    if !state.urc_lines.names_nport_model(line, &state.models)
+        && let Some((model_card, switch_card)) = super::tlines::inline_switch_model(line)
+    {
         process_line_with_abort(&model_card, line_num, origin, state, abort)?;
         return process_line_with_abort(&switch_card, line_num, origin, state, abort);
     }
@@ -581,6 +585,7 @@ pub(super) fn process_line_with_abort(
                     enclosing_scopes: &enclosing_scopes,
                 },
             )?;
+            crate::netlist::resolve_model_files_beside_owner(&mut model, origin.path.as_deref());
             let local_name = model.name.clone();
             let mut qualified_name = qualify_local_model_name(&frame.qualified_name, &local_name);
             let local_key = local_name.to_ascii_uppercase();
@@ -707,6 +712,9 @@ pub(super) fn process_line_with_abort(
                 &scope,
                 line_num,
             )?;
+            for element in &mut subckt_elements {
+                crate::netlist::resolve_element_files_beside_owner(element, origin.path.as_deref());
+            }
             for element in &subckt_elements {
                 state.element_origins.insert(
                     crate::netlist::element_origin_key(Some(&frame.qualified_name), &element.name),
@@ -790,6 +798,9 @@ pub(super) fn process_line_with_abort(
         "TOP_LEVEL",
         line_num,
     )?;
+    for element in &mut state.elements[first_new_element..] {
+        crate::netlist::resolve_element_files_beside_owner(element, origin.path.as_deref());
+    }
     for element in &state.elements[first_new_element..] {
         state.element_origins.insert(
             crate::netlist::element_origin_key(None, &element.name),
@@ -1115,6 +1126,11 @@ pub(super) fn parse_line(
             params,
             defer_simple_param_refs,
         ),
+        // HSPICE's N-port when its model card has type S, otherwise a
+        // voltage-controlled switch.
+        'S' if urc_lines.names_nport_model(line, models) => {
+            nport::parse_s_line(line, &mut stream, line_num, elements)
+        }
         'S' => parse_vswitch(&mut stream, line_num, elements),
         'W' => parse_iswitch(&mut stream, line_num, elements),
         // Transmission lines

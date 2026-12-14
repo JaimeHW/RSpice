@@ -43,6 +43,24 @@ impl UrcLines {
             self.declared.declares_urc_model(name) || urc_model(models, name).is_some()
         })
     }
+
+    /// Whether an `S` card names an N-port model card (type `S` or `LIN`):
+    /// one the deck declares anywhere, or one already read. The model is the
+    /// last field before the first `name=value`.
+    pub(super) fn names_nport_model(&self, line: &str, models: &[ModelDef]) -> bool {
+        let model = line
+            .split_whitespace()
+            .skip(1)
+            .take_while(|field| !field.contains('='))
+            .last();
+        model.is_some_and(|name| {
+            self.declared.declares_nport_model(name)
+                || models.iter().rev().any(|model| {
+                    model.name.eq_ignore_ascii_case(name)
+                        && super::nport::is_nport_model_type(&model.model_type)
+                })
+        })
+    }
 }
 
 /// The name a `U` card gives in its model field.

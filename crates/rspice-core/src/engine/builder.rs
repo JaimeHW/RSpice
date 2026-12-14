@@ -1145,6 +1145,11 @@ fn materialize_statistical_element(
             instance_params,
             deferred_params,
             ..
+        }
+        | ElementKind::NPort {
+            instance_params,
+            deferred_params,
+            ..
         } => resolve_statistical_deferred_parameters(
             instance_params,
             deferred_params,
@@ -1373,6 +1378,9 @@ fn element_statistical_expressions(kind: &ElementKind) -> Vec<&str> {
         }
         | ElementKind::XyceMemristor {
             deferred_params, ..
+        }
+        | ElementKind::NPort {
+            deferred_params, ..
         } => deferred(deferred_params),
         ElementKind::Vcvs { gain_expr, .. } | ElementKind::Cccs { gain_expr, .. } => {
             gain_expr.as_deref().into_iter().collect()
@@ -1474,6 +1482,7 @@ pub(super) fn element_model_name(kind: &ElementKind) -> Option<&str> {
         | ElementKind::Capacitor { model, .. }
         | ElementKind::Inductor { model, .. }
         | ElementKind::TransmissionLine { model, .. }
+        | ElementKind::NPort { model, .. }
         | ElementKind::Coupling { model, .. } => model.as_deref(),
         ElementKind::JilesAthertonInductor { model, .. }
         | ElementKind::Diode { model, .. }
@@ -1495,6 +1504,7 @@ fn element_model_name_mut(kind: &mut ElementKind) -> Option<&mut String> {
         | ElementKind::Capacitor { model, .. }
         | ElementKind::Inductor { model, .. }
         | ElementKind::TransmissionLine { model, .. }
+        | ElementKind::NPort { model, .. }
         | ElementKind::Coupling { model, .. } => model.as_mut(),
         ElementKind::JilesAthertonInductor { model, .. }
         | ElementKind::Diode { model, .. }
@@ -10467,6 +10477,12 @@ impl Engine {
                     }
 
                     circuit.jfets.push(jfet);
+                }
+                ElementKind::NPort { .. } => {
+                    return Err(SimulationError::Circuit(format!(
+                        "N-port '{}' is read, but this build of RSpice cannot simulate it yet",
+                        element.name
+                    )));
                 }
                 ElementKind::XyceMemristor {
                     model,

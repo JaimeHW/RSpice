@@ -1650,6 +1650,42 @@ impl Netlist {
         Ok(())
     }
 
+    /// The Touchstone file of every N-port model card and every N-port that
+    /// names its own, as the parse resolved it along the include chain.
+    pub fn nport_files(&self) -> Vec<&str> {
+        let mut files = Vec::new();
+        for model in &self.models {
+            if parser::is_nport_model_type(&model.model_type) {
+                files.extend(
+                    model
+                        .string_params
+                        .iter()
+                        .filter(|(name, _)| {
+                            matches!(parser::nport_parameter(name), Ok(("file", _)))
+                        })
+                        .map(|(_, file)| file.as_str()),
+                );
+            }
+        }
+        let mut definitions: Vec<&SubcircuitDef> = self.subcircuits.iter().collect();
+        let mut lists = vec![self.elements.as_slice()];
+        while let Some(definition) = definitions.pop() {
+            lists.push(&definition.elements);
+            definitions.extend(&definition.nested_subcircuits);
+        }
+        for element in lists.into_iter().flatten() {
+            if let ElementKind::NPort { string_params, .. } = &element.kind {
+                files.extend(
+                    string_params
+                        .iter()
+                        .filter(|(name, _)| name == "file")
+                        .map(|(_, file)| file.as_str()),
+                );
+            }
+        }
+        files
+    }
+
     /// Every `.INCLUDE`/`.LIB` edge the parser resolved, in the order it read
     /// them: one per line that names a file, so a file two lines name is two
     /// edges. Files loaded later by device elaboration are not listed.
@@ -2613,6 +2649,7 @@ impl Netlist {
             abort,
         )?;
         let mut netlist = Self::parse_read_source_with_abort(&source, options, overrides, abort)?;
+        netlist.resolve_nport_files_with_abort(&include_processor, file_path, abort)?;
         Self::normalize_model_string_paths_with_abort(&mut netlist, file_path, abort)?;
         Self::normalize_source_file_paths_with_abort(&mut netlist, file_path, abort)?;
         Self::normalize_measure_file_paths_with_abort(&mut netlist, file_path, abort)?;
@@ -3084,6 +3121,7 @@ impl Netlist {
             abort,
         )?;
         let mut netlist = Self::parse_read_source_with_abort(&source, options, overrides, abort)?;
+        netlist.resolve_nport_files_with_abort(&processor, path, abort)?;
         Self::normalize_model_string_paths_with_abort(&mut netlist, path, abort)?;
         Self::normalize_source_file_paths_with_abort(&mut netlist, path, abort)?;
         Self::normalize_measure_file_paths_with_abort(&mut netlist, path, abort)?;
@@ -3610,6 +3648,66 @@ impl Netlist {
         (!promoted.is_empty()).then(|| format!(".options {}", promoted.join(" ")))
     }
 
+    /// Check every N-port model card, and find every N-port's file along the
+    /// include chain from the top-level deck: a file the card's own source
+    /// did not hold, beside the deck, in the execution directory or on the
+    /// search paths. A file found nowhere is refused, naming each folder.
+    fn resolve_nport_files_with_abort(
+        &mut self,
+        include_processor: &IncludeProcessor,
+        file_path: &std::path::Path,
+        abort: &dyn AbortSignal,
+    ) -> Result<(), ParseWithAbortError> {
+        let sealed = include_processor.is_sealed();
+        for (index, model) in self.models.iter_mut().enumerate() {
+            poll_parse_abort(abort, index)?;
+            if !parser::is_nport_model_type(&model.model_type) {
+                continue;
+            }
+            parser::check_nport_model_card(model)
+                .map_err(|message| ParseError::Syntax { line: 0, message })?;
+            if sealed {
+                continue;
+            }
+            let owner = format!(".model {}", model.name);
+            for (name, value) in model.string_params.iter_mut() {
+                if matches!(parser::nport_parameter(name), Ok(("file", _))) {
+                    *value =
+                        resolve_nport_file(include_processor, file_path, value, &owner, abort)?;
+                }
+            }
+        }
+        if sealed {
+            return ensure_parse_not_aborted(abort);
+        }
+        let mut lists: Vec<&mut Vec<Element>> = vec![&mut self.elements];
+        let mut definitions: Vec<&mut SubcircuitDef> = self.subcircuits.iter_mut().collect();
+        while let Some(definition) = definitions.pop() {
+            lists.push(&mut definition.elements);
+            definitions.extend(&mut definition.nested_subcircuits);
+        }
+        for elements in lists {
+            for (index, element) in elements.iter_mut().enumerate() {
+                poll_parse_abort(abort, index)?;
+                let ElementKind::NPort { string_params, .. } = &mut element.kind else {
+                    continue;
+                };
+                for (name, value) in string_params.iter_mut() {
+                    if name == "file" {
+                        *value = resolve_nport_file(
+                            include_processor,
+                            file_path,
+                            value,
+                            &element.name,
+                            abort,
+                        )?;
+                    }
+                }
+            }
+        }
+        ensure_parse_not_aborted(abort)
+    }
+
     fn normalize_model_string_paths_with_abort(
         &mut self,
         file_path: &std::path::Path,
@@ -3791,6 +3889,117 @@ fn is_registered_virtual_source_key(spelling: &str) -> bool {
         root.eq_ignore_ascii_case("__rspice_project__")
             || root.eq_ignore_ascii_case("__rspice_model_library__")
     })
+}
+
+/// An N-port's Touchstone file, resolved along the include chain from the
+/// top-level deck; `owner` names the card in the sentence that refuses a file
+/// found nowhere.
+fn resolve_nport_file(
+    include_processor: &IncludeProcessor,
+    file_path: &Path,
+    spelling: &str,
+    owner: &str,
+    abort: &dyn AbortSignal,
+) -> Result<String, ParseWithAbortError> {
+    let candidate = source_path_literal_to_host_path(spelling);
+    if candidate.is_absolute() {
+        if candidate.is_file() {
+            return Ok(spelling.to_owned());
+        }
+        return Err(ParseError::Syntax {
+            line: 0,
+            message: format!("{owner}: there is no Touchstone file '{spelling}'"),
+        }
+        .into());
+    }
+    match include_processor.resolve_verilog_source_from_with_abort(file_path, spelling, abort) {
+        Ok(resolution) => Ok(resolution.resolved().to_string_lossy().into_owned()),
+        Err(ParseWithAbortError::Parse(missing @ ParseError::SourceNotFound { .. })) => {
+            Err(ParseError::Syntax {
+                line: 0,
+                message: format!("{owner}: {missing}"),
+            }
+            .into())
+        }
+        Err(other) => Err(other),
+    }
+}
+
+/// The file a relative `spelling` names beside `owner`, the source whose
+/// card names it, when a file stands there.
+///
+/// A relative file follows the include chain, as `.include` and `.va` do: a
+/// library in a subfolder finds the data beside it first. This is that first
+/// step, taken while the card is read and its source is known; a spelling not
+/// found beside its owner is resolved afterwards from the top-level deck, as
+/// before. Only an absolute owner directory is used, so a deck read under a
+/// relative path keeps resolving from the deck's own directory.
+pub(crate) fn path_beside_owner(owner: Option<&Path>, spelling: &str) -> Option<String> {
+    let owner_dir = owner?.parent()?;
+    if !owner_dir.is_absolute() {
+        return None;
+    }
+    let trimmed = spelling.trim();
+    if trimmed.is_empty() || trimmed.contains("://") {
+        return None;
+    }
+    let candidate = source_path_literal_to_host_path(trimmed);
+    if candidate.is_absolute() {
+        return None;
+    }
+    let joined = owner_dir.join(candidate);
+    joined
+        .is_file()
+        .then(|| joined.to_string_lossy().into_owned())
+}
+
+/// Resolve the files a model card names beside `owner`, the source that
+/// wrote it: every file-valued string parameter (`file=`, `TSTONEFILE=`, a
+/// code model's data file).
+pub(crate) fn resolve_model_files_beside_owner(model: &mut ModelDef, owner: Option<&Path>) {
+    for (name, value) in model.string_params.iter_mut() {
+        if model_string_param_resolves_relative(name)
+            && let Some(found) = path_beside_owner(owner, value)
+        {
+            *value = found;
+        }
+    }
+}
+
+/// Resolve the files `element` names beside `owner`, the source that wrote
+/// it: a PWL source's `file=` and an N-port's own `file=`.
+pub(crate) fn resolve_element_files_beside_owner(element: &mut Element, owner: Option<&Path>) {
+    fn in_spec(spec: &mut SourceSpec, owner: Option<&Path>) {
+        match spec {
+            SourceSpec::RfPort { inner, .. } | SourceSpec::Distortion { inner, .. } => {
+                in_spec(inner, owner);
+            }
+            SourceSpec::PwlFile { path, .. } => {
+                if let Some(found) = path_beside_owner(owner, path) {
+                    *path = found;
+                }
+            }
+            SourceSpec::DcTransient { transient, .. }
+            | SourceSpec::AcTransient { transient, .. }
+            | SourceSpec::DcAcTransient { transient, .. } => in_spec(transient, owner),
+            _ => {}
+        }
+    }
+    match &mut element.kind {
+        ElementKind::VoltageSource(spec) | ElementKind::CurrentSource(spec) => {
+            in_spec(spec, owner);
+        }
+        ElementKind::NPort { string_params, .. } => {
+            for (name, value) in string_params.iter_mut() {
+                if name == "file"
+                    && let Some(found) = path_beside_owner(owner, value)
+                {
+                    *value = found;
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 fn normalize_source_spec_file_paths(spec: &mut SourceSpec, source_base_dir: &Path) {
@@ -4541,6 +4750,9 @@ fn decode_utf16_be(bytes: &[u8]) -> Result<String, std::io::Error> {
 
     String::from_utf16(&utf16).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
 }
+
+#[cfg(test)]
+mod nport_tests;
 
 #[cfg(test)]
 mod tests {

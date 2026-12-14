@@ -81,6 +81,12 @@ impl Engine {
 
         // Avoid hierarchy work for decks with no data-consuming element kinds.
         let other_kinds = other_inputs.is_some();
+        // An N-port's Touchstone file is read when the circuit is built.
+        if let Some(paths) = other_inputs.as_deref_mut() {
+            for file in netlist.nport_files() {
+                paths.extend(crate::xspice::data_file_input_candidates(file));
+            }
+        }
         let substituted_lookups = lookups_may_arrive_by_substitution(netlist);
         let mut definitions: Vec<_> = netlist.subcircuits.iter().collect();
         let mut elements = netlist.elements.as_slice();

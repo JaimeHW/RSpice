@@ -6677,6 +6677,8 @@ pub(super) enum XyceYDeviceOwnership {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum XyceYDeviceLowering {
     Memristor,
+    /// `YLIN`, the linear N-port read from a Touchstone file.
+    LinearNPort,
     /// A DIG device: the U-device it is the deprecated form of, with its
     /// rails from the line's rail nodes or its card's VLO and VHI.
     Digital,
@@ -6879,6 +6881,7 @@ impl XyceYDeviceFamily {
         use XyceYDeviceOwnership as Ownership;
         match self {
             Self::Memristor => Ownership::AnalogNative(Lowering::Memristor),
+            Self::LinearNPort => Ownership::AnalogNative(Lowering::LinearNPort),
 
             Self::GateAnd
             | Self::GateNand
@@ -6916,7 +6919,6 @@ impl XyceYDeviceFamily {
             | Self::Battery
             | Self::Delay
             | Self::Ibis
-            | Self::LinearNPort
             | Self::Neuron
             | Self::NeuronPopulation
             | Self::OpAmp
@@ -6959,6 +6961,9 @@ fn lower_xyce_ydevice(
         | XyceYDeviceOwnership::DigitalXspiceBridge(lowering) => match lowering {
             XyceYDeviceLowering::Memristor => {
                 parse_xyce_memristor(stream, line_num, elements, params, defer_simple_param_refs)
+            }
+            XyceYDeviceLowering::LinearNPort => {
+                super::nport::parse_ylin(stream, line_num, elements)
             }
             XyceYDeviceLowering::Digital => parse_xyce_y_digital(
                 stream,

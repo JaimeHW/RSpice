@@ -24,6 +24,9 @@ pub(super) struct ForwardParameterNames {
     /// subcircuit, which make a `U` card naming one a distributed RC line
     /// wherever either card sits.
     urc_models: rustc_hash::FxHashSet<String>,
+    /// The N-port model cards (type `S` or `LIN`) the deck declares, which
+    /// make an `S` card naming one an N-port rather than a switch.
+    nport_models: rustc_hash::FxHashSet<String>,
 }
 
 #[derive(Debug)]
@@ -58,6 +61,7 @@ impl ForwardParameterNames {
     ) -> Result<Self, ParseWithAbortError> {
         let mut declared = rustc_hash::FxHashSet::default();
         let mut urc_models = rustc_hash::FxHashSet::default();
+        let mut nport_models = rustc_hash::FxHashSet::default();
         let mut depth = 0usize;
         let mut card = String::new();
         let mut finish = |card: &mut String, depth: &mut usize| {
@@ -76,6 +80,8 @@ impl ForwardParameterNames {
                 declared.extend(declared_parameter_names(&card[head.len()..]));
             } else if let Some(name) = urc::is_urc_model_card(card) {
                 urc_models.insert(name);
+            } else if let Some(name) = super::nport::nport_model_card_name(card) {
+                nport_models.insert(name);
             }
             card.clear();
         };
@@ -104,12 +110,18 @@ impl ForwardParameterNames {
         Ok(Self {
             declared,
             urc_models,
+            nport_models,
         })
     }
 
     /// Whether the deck declares a URC model card named `name` anywhere.
     pub(super) fn declares_urc_model(&self, name: &str) -> bool {
         self.urc_models.contains(&name.to_ascii_uppercase())
+    }
+
+    /// Whether the deck declares an N-port model card named `name` anywhere.
+    pub(super) fn declares_nport_model(&self, name: &str) -> bool {
+        self.nport_models.contains(&name.to_ascii_uppercase())
     }
 }
 

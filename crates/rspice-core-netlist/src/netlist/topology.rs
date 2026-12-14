@@ -944,6 +944,9 @@ fn dc_conduction_groups(
         | ElementKind::VoltageSource(_)
         | ElementKind::Diode { .. }
         | ElementKind::XyceMemristor { .. }
+        // An N-port's DC behaviour is in its file, read when the circuit is
+        // built; its leads are taken as joined, so no lead is called floating.
+        | ElementKind::NPort { .. }
         | ElementKind::Ccvs { .. }
         | ElementKind::BehavioralVoltage { .. }
         | ElementKind::ISwitch { .. }
@@ -1053,6 +1056,7 @@ fn xyce_dc_lead_groups(element: &Element) -> Result<LeadGroups<'_>, Connectivity
         | ElementKind::CurrentSource(_)
         | ElementKind::Diode { .. }
         | ElementKind::XyceMemristor { .. }
+        | ElementKind::NPort { .. }
         | ElementKind::Cccs { .. }
         | ElementKind::Ccvs { .. }
         | ElementKind::BehavioralVoltage { .. }
