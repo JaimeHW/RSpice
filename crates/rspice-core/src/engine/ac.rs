@@ -2517,19 +2517,25 @@ impl Engine {
             Self::stamp_line_waves(ac_matrix, tline, br1, br2, y0, propagation);
         }
 
-        // N-ports: their file's scattering matrix at this frequency.
+        // N-ports. A block built with its rational model's realisation, as
+        // a time-domain analysis builds it, runs that realisation: its
+        // constant entries here, its states' capacitors with the
+        // capacitors. Pole-zero and the analyses around a PSS orbit split
+        // this matrix into G and C, which a file's data at one frequency
+        // cannot be. Every other block reads its file's scattering matrix at
+        // this frequency.
         for port in &circuit.nports {
+            if let Some(time_domain) = &port.time_domain {
+                circuit.nport_realisation_entries(port, time_domain, |row, col, value| {
+                    ac_matrix.add_real(row, col, value);
+                });
+                continue;
+            }
             let scattering = port.scattering(omega / std::f64::consts::TAU);
             let (dv, di) = port.branch_rows(&scattering);
             circuit.nport_entries(port, &dv, &di, |row, col, value| {
                 ac_matrix.add(row, col, value);
             });
-            // A realised block reads its file here; its states rest.
-            if let Some(time_domain) = &port.time_domain {
-                circuit.nport_rest_entries(time_domain, |row, col, value| {
-                    ac_matrix.add(row, col, crate::Complex64::new(value, 0.0));
-                });
-            }
         }
 
         // Nonlinear device Jacobian (real part) evaluated at DC operating point.

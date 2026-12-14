@@ -316,29 +316,6 @@ impl CircuitData {
         }
     }
 
-    /// The entries that hold N-port `port`'s realisation at rest while a
-    /// frequency-domain analysis reads its file: every state, and every
-    /// delay line's launching node, at zero.
-    pub(crate) fn nport_rest_entries(
-        &self,
-        time_domain: &crate::device::nport::TimeDomain,
-        mut add: impl FnMut(usize, usize, Value),
-    ) {
-        for &node in &time_domain.states {
-            add(node - 1, node - 1, 1.0);
-        }
-        for delayed in &time_domain.delayed {
-            let row = self.num_nodes + delayed.branch - 1;
-            add(delayed.launch - 1, row, 1.0);
-            add(row, delayed.launch - 1, 1.0);
-            add(
-                delayed.far - 1,
-                delayed.far - 1,
-                1.0 / crate::device::nport::DELAY_LINE_OHMS,
-            );
-        }
-    }
-
     /// The N-ports at DC and in time: a realised block's realisation, and
     /// otherwise its branch rows at the file's DC matrix.
     fn stamp_nports_dc_with(&self, mut add: impl FnMut(usize, usize, Value)) {

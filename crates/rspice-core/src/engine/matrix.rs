@@ -1005,9 +1005,6 @@ impl Engine {
                 circuit.nport_realisation_entries(port, time_domain, |row, col, _| {
                     triplets.push((row, col, 0.0));
                 });
-                circuit.nport_rest_entries(time_domain, |row, col, _| {
-                    triplets.push((row, col, 0.0));
-                });
             }
         }
 

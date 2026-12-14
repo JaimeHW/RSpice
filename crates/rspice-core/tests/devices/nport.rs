@@ -3,7 +3,8 @@
 //! AC, is as noisy as a passive network, gives back a file's noise
 //! parameters from an S-parameter analysis, and in a transient runs its
 //! file's rational model, a delay line's included, from the operating point
-//! `.op` gives.
+//! `.op` gives. Pole-zero analysis and the small-signal analyses around a
+//! switch-event orbit run that model too.
 
 use rspice_core::abort_signal::NoAbort;
 use rspice_core::netlist::AnalysisCommand;
@@ -428,6 +429,12 @@ fn the_time_domain_model_in_ac_is_within_the_fit_tolerance() {
 const BUTTERWORTH: &str = "C1 a 0 1.0610330e-9\nL1 a b 5.3051648e-6\nC2 b 0 1.0610330e-9\n";
 
 fn butterworth(f: f64) -> [Complex64; 4] {
+    let [a, b, cc, d] = butterworth_chain(f);
+    from_chain(a, b, cc, d)
+}
+
+/// The low-pass's chain matrix `[A, B, C, D]`.
+fn butterworth_chain(f: f64) -> [Complex64; 4] {
     let w = std::f64::consts::TAU * f;
     let (one, zero) = (c(1.0, 0.0), c(0.0, 0.0));
     let shunt = |y: Complex64| [one, zero, y, one];
@@ -440,14 +447,13 @@ fn butterworth(f: f64) -> [Complex64; 4] {
             p[2] * q[1] + p[3] * q[3],
         ]
     };
-    let chain = product(
+    product(
         product(
             shunt(c(0.0, w * 1.0610330e-9)),
             series(c(0.0, w * 5.3051648e-6)),
         ),
         shunt(c(0.0, w * 1.0610330e-9)),
-    );
-    from_chain(chain[0], chain[1], chain[2], chain[3])
+    )
 }
 
 /// The steady state of a clipped sine through the block of a low-pass is
@@ -502,6 +508,222 @@ fn a_steady_state_through_the_block_of_a_filter_is_the_filters() {
         assert!(
             (got - want).abs() < 1e-4 * amplitude,
             "v(b) at {time:e} s: block {got}, filter {want}"
+        );
+    }
+}
+/// Pole-zero analysis runs the block's rational model. Through terminations
+/// other than the file's 50 Ω, which make every entry of the file count, the
+/// poles, zeros and DC gain it finds give back the transfer of the low-pass
+/// the file was taken from at every point of the file, within what the fit's
+/// tolerance allows that transfer: each entry's tolerance times the
+/// transfer's sensitivity to that entry, to first order, and a hundredth
+/// more for the second-order term, which is smaller by the tolerance times
+/// |Γ|·|N|, under 1e-4 here.
+#[test]
+fn pole_zero_through_the_block_of_a_filter_gives_the_filters_transfer() {
+    let frequencies: Vec<f64> = (0..=200).map(|k| k as f64 * 0.5e6).collect();
+    let file = DataFile::new(
+        "nport-pz-filter.s2p",
+        &touchstone(&frequencies, butterworth, ""),
+    );
+    let (relerr, abserr) = (1e-4, 1e-6);
+    let (source, load) = (25.0, 100.0);
+    let netlist = Netlist::parse(&format!(
+        "pole-zero\nV1 in 0 AC 1\nRs in a {source}\n\
+         S1 a b 0 filter relerr={relerr} abserr={abserr}\n.model filter S TSTONEFILE={}\n\
+         RL b 0 {load}\n.pz in 0 b 0 vol pz\n.end\n",
+        file.0
+    ))
+    .expect("deck parses");
+    let pz = engine()
+        .run_pz_from_card_with_abort(&netlist, &netlist.analyses[0], &NoAbort)
+        .expect(".PZ runs");
+    let gain = pz.dc_gain.expect("the transfer has a DC value");
+    let z0 = 50.0_f64;
+    let reflection = |r: f64| (r - z0) / (r + z0);
+    let (gs, gl) = (reflection(source), reflection(load));
+    for &f in &frequencies {
+        let s = c(0.0, std::f64::consts::TAU * f);
+        let got = pz.zeros.iter().fold(c(gain, 0.0), |h, z| h * (1.0 - s / z))
+            / pz.poles.iter().fold(c(1.0, 0.0), |h, p| h * (1.0 - s / p));
+        let [a, b, cc, d] = butterworth_chain(f);
+        let want = load / (a * load + b + cc * source * load + d * source);
+        // The file's waves for a unit source: reflected b = N·S·e and
+        // incident a = Γ·b + e, with N = (I − S·Γ)⁻¹ and e = (√50/(Rs + 50),
+        // 0); V(b) = √50·(1 + Γ_L)·b₂. A change δS moves b by N·δS·a.
+        let file = butterworth(f);
+        let [s11, s12, s21, s22] = file;
+        let e1 = z0.sqrt() / (source + z0);
+        let det = (1.0 - s11 * gs) * (1.0 - s22 * gl) - s12 * gl * s21 * gs;
+        let row = [s21 * gs / det, (1.0 - s11 * gs) / det];
+        let reflected = [
+            ((1.0 - s22 * gl) * s11 + s12 * gl * s21) * e1 / det,
+            s21 * e1 / det,
+        ];
+        let incident = [gs * reflected[0] + e1, gl * reflected[1]];
+        let mut bound = 0.0;
+        for (index, entry) in file.iter().enumerate() {
+            let (i, j) = (index / 2, index % 2);
+            bound += row[i].norm() * incident[j].norm() * (relerr * entry.norm() + abserr);
+        }
+        bound *= z0.sqrt() * (1.0 + gl) * 1.01;
+        assert!(
+            (got - want).norm() <= bound,
+            "V(b)/V(in) at {f:e} Hz: poles and zeros give {got}, the filter {want}, \
+             bound {bound:e}"
+        );
+    }
+}
+
+/// The output filter of a buck converter, 22 µH then 22 µF, with 20 mΩ in
+/// series with each.
+fn buck_filter(f: f64) -> [Complex64; 4] {
+    let w = std::f64::consts::TAU * f;
+    let z = c(0.02, w * 22e-6);
+    let y = c(0.0, w * 22e-6) / (1.0 + c(0.0, w * 22e-6) * 0.02);
+    from_chain(1.0 + z * y, z, y, c(1.0, 0.0))
+}
+
+/// A closed-loop buck converter, 12 V to 5 V into 2 Ω at 100 kHz, with its
+/// output filter given by `filter` between `sw` and `out`.
+fn closed_loop_buck(filter: &str) -> Netlist {
+    Netlist::parse(&format!(
+        "closed-loop buck\nVin in 0 12\nVramp ramp 0 PULSE(0 1 0 9.99u 10n 0 10u)\n\
+         Vref ref 0 PWL(0 0 200u 2.5)\nVprobe out outp 0\nRf1 outp fb 10k\nRf2 fb 0 10k\n\
+         G1 0 comp ref fb 0.1m\nCcomp comp 0 100n\nRo comp 0 10Meg\nS1 in sw comp ramp swm\n\
+         D1 0 sw dfw\n{filter}Rload out 0 2\nRsn sw z 100\nCsn z 0 1n\n\
+         .model swm SW(Ron=20m Roff=1Meg Vt=0 Vh=1m)\n.model dfw D(Is=1e-6 N=1.05 Rs=10m)\n\
+         .options reltol=1e-3\n.end\n"
+    ))
+    .expect("the buck parses")
+}
+
+/// The file of the buck's filter: DC, then 10 Hz to 1 GHz at 20 points a
+/// decade.
+fn buck_filter_file(name: &str) -> DataFile {
+    let frequencies: Vec<f64> = std::iter::once(0.0)
+        .chain((0..=160).map(|k| 10f64.powf(1.0 + f64::from(k) / 20.0)))
+        .collect();
+    DataFile::new(name, &touchstone(&frequencies, buck_filter, ""))
+}
+
+/// The answers of the periodic small-signal analyses on a converter's
+/// switch-event orbit: PAC's line transfer to V(out) at 1 kHz and 40 kHz,
+/// STB's loop gain at the probe, and PNOISE's output noise at 1 kHz and
+/// 10 kHz.
+struct SwitchedSmallSignal {
+    line: Vec<Complex64>,
+    loop_frequencies: Vec<f64>,
+    loop_gains: Vec<Complex64>,
+    noise: Vec<f64>,
+}
+
+fn switched_small_signal(netlist: &Netlist) -> SwitchedSmallSignal {
+    use rspice_core::analysis::stb::{StbConfig, StbSweepType};
+    use rspice_core::analysis::{PacConfig, PacSweepType, PssConfig};
+    let engine = engine();
+    let point = engine
+        .run_pss_operating_point_with_abort(
+            netlist,
+            PssConfig::new(100.0e3).with_tstab(300.0e-6),
+            &NoAbort,
+        )
+        .expect("the converter's orbit certifies");
+    let pac = engine
+        .run_pac_from_pss_with_abort(
+            netlist,
+            PacConfig::new()
+                .with_sweep(1.0e3, 40.0e3, 2)
+                .with_sweep_type(PacSweepType::Linear)
+                .with_sidebands(0, 0)
+                .with_input_source("Vin")
+                .with_output_node("out"),
+            &point,
+            &NoAbort,
+        )
+        .expect("PAC runs on the converter's orbit");
+    let out = pac.result.node_index("out").expect("v(out) is solved");
+    let line = (0..2)
+        .map(|index| {
+            pac.result
+                .get_sideband_data(index, 0)
+                .expect("sideband 0 is published")
+                .node_voltages[out]
+        })
+        .collect();
+    let mut config = StbConfig::new()
+        .with_sweep(625.0, 40.0e3, 2)
+        .with_sweep_type(StbSweepType::Octave)
+        .with_probe("Vprobe");
+    config.carrier = rspice_core::netlist::StbCarrier::Shooting;
+    let stb = engine
+        .run_stb_from_pss_with_abort(netlist, config, &point, &NoAbort)
+        .expect("STB runs on the converter's orbit");
+    let noise = engine
+        .run_pnoise_from_pss_with_abort(
+            netlist,
+            &[1.0e3, 10.0e3],
+            "out",
+            None,
+            None,
+            7,
+            &point,
+            &NoAbort,
+        )
+        .expect("PNOISE runs on the converter's orbit");
+    SwitchedSmallSignal {
+        line,
+        loop_frequencies: stb.frequencies.clone(),
+        loop_gains: stb.loop_gains.clone(),
+        noise: noise.output_noise.clone(),
+    }
+}
+
+/// PAC, STB and PNOISE on a converter's switch-event orbit run the block's
+/// rational model where its output filter stands, and answer as the filter
+/// does. The block's file is the filter's, a second-order network its model
+/// meets to 1e-6; each run certifies its answer to the decks' relative
+/// tolerance, 1e-3, so the two transfers may differ by twice that, the loop
+/// gains, each a ratio of two such answers, by four times, and the noise
+/// powers, squares of such answers, by four times. The filter's 20 mΩ are
+/// quiet on both sides, its noise being the block's own.
+#[test]
+fn switch_event_small_signal_through_the_block_of_a_filter_is_the_filters() {
+    let file = buck_filter_file("nport-buck-filter.s2p");
+    let lumped = switched_small_signal(&closed_loop_buck(
+        "L1 sw x 22u\nRL x out 20m noisy=0\nC1 out y 22u\nRESR y 0 20m noisy=0\n",
+    ));
+    let block = switched_small_signal(&closed_loop_buck(&format!(
+        "Sfilter sw out 0 filter relerr=1e-6 abserr=1e-9 isnoisy=no\n\
+         .model filter S TSTONEFILE={}\n",
+        file.0
+    )));
+    let reltol = 1e-3;
+    for (index, (got, want)) in block.line.iter().zip(&lumped.line).enumerate() {
+        eprintln!("line transfer {index}: block {got}, filter {want}");
+        assert!(
+            (got - want).norm() <= 2.0 * reltol * want.norm(),
+            "line transfer {index}: block {got}, filter {want}"
+        );
+    }
+    assert_eq!(block.loop_frequencies, lumped.loop_frequencies);
+    for ((frequency, got), want) in block
+        .loop_frequencies
+        .iter()
+        .zip(&block.loop_gains)
+        .zip(&lumped.loop_gains)
+    {
+        eprintln!("loop gain at {frequency} Hz: block {got}, filter {want}");
+        assert!(
+            (got - want).norm() <= 4.0 * reltol * want.norm(),
+            "loop gain at {frequency} Hz: block {got}, filter {want}"
+        );
+    }
+    for (index, (got, want)) in block.noise.iter().zip(&lumped.noise).enumerate() {
+        eprintln!("output noise {index}: block {got:e}, filter {want:e}");
+        assert!(
+            (got - want).abs() <= 4.0 * reltol * want,
+            "output noise {index}: block {got:e}, filter {want:e}"
         );
     }
 }
