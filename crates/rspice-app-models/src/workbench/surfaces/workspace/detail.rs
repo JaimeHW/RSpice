@@ -118,6 +118,21 @@ pub(super) fn head(
     line: &str,
     commands: impl FnOnce(&mut Ui),
 ) {
+    rated_head(ui, name, mono, line, &[], "", commands);
+}
+
+/// [`head`] for a part: what it is, then its `ratings` that fit whole, given
+/// up from the last, so a rating reads whole or not at all; then `rest`, cut
+/// at its end, or left out where no more of it than an ellipsis would fit.
+fn rated_head(
+    ui: &mut Ui,
+    name: &str,
+    mono: bool,
+    what: &str,
+    ratings: &[String],
+    rest: &str,
+    commands: impl FnOnce(&mut Ui),
+) {
     let t = Tokens::get(ui.ctx());
     let pad = panel_inset(ui);
     // As tall as the bar over the parts, on the ground that bar stands on,
@@ -152,44 +167,67 @@ pub(super) fn head(
             inner.bottom(),
         ),
     );
-    let mut job = LayoutJob::default();
-    let mut put = |text: &str, font: egui::FontId, color| {
-        job.append(
-            text,
-            0.0,
-            TextFormat {
-                font_id: font,
-                color,
-                valign: Align::Center,
-                ..Default::default()
-            },
-        );
-    };
     let name_font = if mono {
         theme::mono(tokens::FS_3, FontWeight::SemiBold)
     } else {
         theme::sans(tokens::FS_3, FontWeight::SemiBold)
     };
-    put(name, name_font, t.color.text);
-    if !line.is_empty() {
-        put(
-            "  \u{b7}  ",
-            theme::sans(tokens::FS_1, FontWeight::Regular),
-            t.color.text_faint,
-        );
-        put(
-            line,
-            theme::sans(tokens::FS_1, FontWeight::Regular),
-            t.color.text_dim,
-        );
+    let line_font = theme::sans(tokens::FS_1, FontWeight::Regular);
+    let job_of = |line: &str| {
+        let mut job = LayoutJob::default();
+        let mut put = |text: &str, font: &egui::FontId, color| {
+            job.append(
+                text,
+                0.0,
+                TextFormat {
+                    font_id: font.clone(),
+                    color,
+                    valign: Align::Center,
+                    ..Default::default()
+                },
+            );
+        };
+        put(name, &name_font, t.color.text);
+        if !line.is_empty() {
+            put("  \u{b7}  ", &line_font, t.color.text_faint);
+            put(line, &line_font, t.color.text_dim);
+        }
+        job
+    };
+    let width_of = |line: &str| ui.painter().layout_job(job_of(line)).size().x;
+    let mut line = what.to_owned();
+    for rating in ratings {
+        let longer = format!("{line} \u{b7} {rating}");
+        if width_of(&longer) > words.width() {
+            break;
+        }
+        line = longer;
     }
+    if !rest.is_empty() {
+        let lead = format!("{line} \u{b7} ");
+        let room = words.width() - width_of(&lead);
+        let cut = crate::ui::panels::elide_text(ui, rest, &line_font, room);
+        if cut.chars().any(|c| c != '\u{2026}') {
+            line = lead + &cut;
+        }
+    }
+    let whole = std::iter::once(what)
+        .chain(ratings.iter().map(String::as_str))
+        .chain((!rest.is_empty()).then_some(rest))
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ");
+    let job = job_of(&line);
     let mut text = ui.new_child(
         UiBuilder::new()
             .max_rect(words)
             .layout(Layout::left_to_right(Align::Center)),
     );
     text.set_clip_rect(words.intersect(ui.clip_rect()));
-    text.add(egui::Label::new(job).truncate());
+    let shown = text.add(egui::Label::new(job).truncate());
+    // What the row left out reads in full on hover.
+    if line != whole {
+        shown.on_hover_text(whole);
+    }
 }
 
 /// `path` as a reader writes it: a file inside the project's folder from
@@ -257,15 +295,14 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
         _ => None,
     };
     let placement = super::in_hand::placement(part, catalog, cx.model);
-    let line = match part.bins {
-        1 => format!("{} \u{b7} {}", part.kind, written_at(part)),
-        bins => format!(
-            "{} \u{b7} {bins} size bins \u{b7} {}",
-            part.kind,
-            written_at(part)
-        ),
+    // What it is and its key ratings, then where it is written.
+    let rest = match part.bins {
+        1 => written_at(part),
+        bins => format!("{bins} size bins \u{b7} {}", written_at(part)),
     };
-    head(ui, &part.name, part.functional.is_none(), &line, |ui| {
+    let ratings = part.key_ratings();
+    let mono = part.functional.is_none();
+    rated_head(ui, &part.name, mono, &part.kind, &ratings, &rest, |ui| {
         if part.in_folder.is_some() {
             copy = Button::new("Copy into project")
                 .unavailable(cx.model.folder_file_copy_refusal())

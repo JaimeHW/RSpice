@@ -247,6 +247,18 @@ impl PartRow {
         self.ratings.iter().find(|rating| rating.head == head)
     }
 
+    /// The key ratings the part states, in its type's column order, each
+    /// under its column's name: `Vceo 40 V`, `Ic 200 mA`. Empty when it
+    /// states none.
+    #[must_use]
+    pub fn key_ratings(&self) -> Vec<String> {
+        rating_heads(Some(self.class))
+            .iter()
+            .filter_map(|head| self.rating(head))
+            .map(|rating| format!("{} {}", rating.head, rating.shown()))
+            .collect()
+    }
+
     /// Whether its name is the Component shelf's, in words, and not one a
     /// deck could give.
     #[must_use]
