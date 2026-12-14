@@ -59,8 +59,9 @@ pub struct ModelEdit {
     pub source_name: String,
     pub path: Option<PathBuf>,
     pub subcircuit: bool,
-    /// A part RSpice may not write where it is kept, one RSpice ships: its
-    /// text is shown, and editing it starts a copy in the project.
+    /// A part RSpice may not write where it is kept, one RSpice ships or
+    /// one of a library folder: its text is shown, and editing it starts a
+    /// copy in the project.
     pub read_only: bool,
     /// Written here and never saved.
     pub new: bool,
