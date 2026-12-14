@@ -1264,9 +1264,28 @@ fn subckt_body_param_names(fields: &[String]) -> Vec<String> {
             continue;
         }
 
+        // `name value`, with no '=', as LTspice, QSPICE and PSpice read it and
+        // the token parser takes it: TI's power MOSFET files write
+        // `.PARAM pwidthP 5.878`.
+        if is_param_name(field) && fields.get(idx + 1).is_some_and(|next| !next.contains('=')) {
+            names.push(field.clone());
+            idx += 2;
+            continue;
+        }
+
         idx += 1;
     }
     names
+}
+
+/// Whether `field` can name a parameter: a letter or `_`, then letters,
+/// digits and `_`.
+fn is_param_name(field: &str) -> bool {
+    let mut characters = field.chars();
+    characters
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && characters.all(|rest| rest.is_ascii_alphanumeric() || rest == '_')
 }
 
 fn upsert_case_insensitive<T>(items: &mut Vec<(String, T)>, name: String, value: T) {
@@ -1405,6 +1424,8 @@ mod tests {
     fn subcircuit_body_parameter_names_cover_every_equals_spacing() {
         let fields = split_spice_fields(".param A=1 B =2 C= 3 D = 4");
         assert_eq!(subckt_body_param_names(&fields), ["A", "B", "C", "D"]);
+        let fields = split_spice_fields(".PARAM  pwidthP  5.878 perim {2.1*pwidthP} E=5");
+        assert_eq!(subckt_body_param_names(&fields), ["pwidthP", "perim", "E"]);
     }
 
     #[test]

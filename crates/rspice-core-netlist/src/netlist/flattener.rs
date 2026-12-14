@@ -7137,6 +7137,35 @@ E1 3 0 1 2 5
         }
     }
 
+    /// TI's power MOSFET files write a subcircuit's parameters with no '=':
+    /// `.PARAM pwidthP 5.878`, then `.PARAM pwidth {pwidthP*1e6}`.
+    #[test]
+    fn subcircuit_body_parameters_with_no_equals_survive_flattening() {
+        let netlist = Netlist::parse(
+            "subcircuit parameters with no equals\n\
+             .subckt CELL a b\n\
+             .PARAM  widthP  5.878\n\
+             .PARAM  width   {widthP*2}\n\
+             L1 a n1 {widthP}\n\
+             L2 n1 b {width}\n\
+             .ends\n\
+             X1 in 0 CELL\n\
+             .end\n",
+        )
+        .expect("parameters with no equals parse");
+        let flattened = flatten_netlist(&netlist).expect("the subcircuit flattens");
+        for (name, expected) in [("X1.L1", 5.878f64), ("X1.L2", 11.756f64)] {
+            assert!(
+                flattened.iter().any(|element| {
+                    element.name.eq_ignore_ascii_case(name)
+                        && matches!(&element.kind, ElementKind::Inductor { value, .. }
+                            if (value - expected).abs() <= 1e-12 * expected)
+                }),
+                "{name} = {expected}: {flattened:?}"
+            );
+        }
+    }
+
     #[test]
     fn subcircuit_body_parameter_assignment_spacing_survives_flattening() {
         let netlist = Netlist::parse(
