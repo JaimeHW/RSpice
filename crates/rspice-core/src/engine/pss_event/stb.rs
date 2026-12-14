@@ -23,10 +23,7 @@
 //!   every swept point valid.
 
 use super::forced::ForcedPeriod;
-use super::pac::{
-    Reading, SMALL_SIGNAL_MESH_UNCERTIFIED, probe_frequencies, reproduce_boundary,
-    small_signal_refusal,
-};
+use super::pac::{Reading, SMALL_SIGNAL_MESH_UNCERTIFIED, probe_frequencies, small_signal_refusal};
 use super::{EVENT_CARRIER, hertz};
 use crate::abort_signal::AbortSignal;
 use crate::analysis::stb::StbConfig;
@@ -82,7 +79,7 @@ impl Engine {
             retained_result_values,
         } = self.prepare_stb_sweep(&config, &setup)?;
         let pss_config = operating_point.config();
-        let prepared = self.prepare_event_orbit(netlist, None, pss_config, None, &setup)?;
+        let prepared = self.shared_prepared(netlist, operating_point, &setup)?;
         if prepared.basis.names() != operating_point.shooting_state_basis() {
             return Err(small_signal_refusal(
                 AnalysisKind::Stb,
@@ -121,13 +118,7 @@ impl Engine {
         );
         let orbit = prepared.orbit(netlist, pss_config, abort);
         let z = operating_point.shooting_state();
-        let rebuilt = reproduce_boundary(
-            &orbit,
-            &prepared.image,
-            z,
-            &operating_point.analysis().mesh,
-            AnalysisKind::Stb,
-        )?;
+        let rebuilt = super::shared_rebuilt(operating_point, &orbit, &prepared, AnalysisKind::Stb)?;
         let start = &rebuilt.start;
         if !orbit.admits_variational(start) {
             return Err(small_signal_refusal(

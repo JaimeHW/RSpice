@@ -56,7 +56,9 @@ use crate::engine::{Engine, PssAnalysisResult, SimulationError, UnsupportedCapab
 use crate::identity::AnalysisKind;
 use crate::{CircuitData, Netlist, Value};
 use basis::ShootingBasis;
+use certify::RebuiltPeriod;
 use newton::Orbit;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 const DISCRETE_STATE_NOT_PERIODIC: &str = "analysis.pss.discrete_state_not_periodic";
 const NO_QUIET_BOUNDARY: &str = "analysis.pss.no_quiet_boundary";
@@ -96,6 +98,78 @@ pub(in crate::engine) struct EventPss {
     /// The converged coordinates at the boundary.
     pub(in crate::engine) state: Vec<Value>,
     pub(in crate::engine) certification: EventCertification,
+    /// What the small-signal analyses on this orbit share, where the PSS
+    /// formed it as they would.
+    pub(in crate::engine) orbit: EventOrbitCache,
+}
+
+/// What every small-signal analysis on one event-shooting PSS reads alike:
+/// the stabilized boundary its orbit is laid out at, and the period the
+/// retained coordinates rebuild from there. The PSS, or else the first
+/// analysis, forms each once; every analysis after it takes a copy of its
+/// own rather than stabilizing the circuit again from its DC point.
+#[derive(Clone, Default)]
+pub(in crate::engine) struct EventOrbitCache(Arc<Mutex<Option<SharedOrbit>>>);
+
+#[derive(Clone)]
+struct SharedOrbit {
+    prepared: Prepared,
+    rebuilt: Option<RebuiltPeriod>,
+}
+
+impl EventOrbitCache {
+    fn holding(prepared: Prepared) -> Self {
+        Self(Arc::new(Mutex::new(Some(SharedOrbit {
+            prepared,
+            rebuilt: None,
+        }))))
+    }
+
+    fn kept(&self) -> MutexGuard<'_, Option<SharedOrbit>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl std::fmt::Debug for EventOrbitCache {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("EventOrbitCache")
+    }
+}
+
+/// A copy of what a point's analyses would form again is no part of the
+/// point: two points are equal whatever either has kept.
+impl PartialEq for EventOrbitCache {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// The period `operating_point`'s retained coordinates rebuild at
+/// `prepared`'s boundary: a copy of the one an earlier analysis on the point
+/// rebuilt, else rebuilt here ([`pac::reproduce_boundary`]) and kept.
+fn shared_rebuilt(
+    operating_point: &crate::engine::PssOperatingPoint,
+    orbit: &Orbit<'_>,
+    prepared: &Prepared,
+    analysis: AnalysisKind,
+) -> Result<RebuiltPeriod, SimulationError> {
+    let cache = operating_point.event_orbit();
+    if let Some(rebuilt) = cache.kept().as_ref().and_then(|kept| kept.rebuilt.clone()) {
+        return Ok(rebuilt);
+    }
+    let rebuilt = pac::reproduce_boundary(
+        orbit,
+        &prepared.image,
+        operating_point.shooting_state(),
+        &operating_point.analysis().mesh,
+        analysis,
+    )?;
+    if let Some(kept) = cache.kept().as_mut()
+        && kept.rebuilt.is_none()
+    {
+        kept.rebuilt = Some(rebuilt.clone());
+    }
+    Ok(rebuilt)
 }
 
 /// What certified an event orbit.
@@ -849,9 +923,10 @@ fn opaque_veriloga_refusal(_circuit: &CircuitData) -> Option<SimulationError> {
 
 /// A stabilized circuit at its quiet boundary: everything the solve and a
 /// small-signal analysis that reproduces a retained orbit share.
+#[derive(Clone)]
 struct Prepared {
     /// The engine every traversal runs on, with tightened Newton tolerances.
-    traversals: Engine,
+    traversals: Arc<Engine>,
     /// The relative tolerance and the absolute ones of a node voltage and of
     /// a branch current, by the rule native shooting certifies its mesh by.
     mesh_tolerance: (Value, Value, Value),
@@ -923,7 +998,34 @@ impl Engine {
             discrete_iterations,
         )?;
         Self::publish_label_currents(&mut event.analysis.result, &image.circuit, netlist);
+        // An analysis on the orbit would stabilize the circuit again just as
+        // here, unless a DC point the caller gave started this run.
+        if dc_seed.is_none() {
+            event.orbit = EventOrbitCache::holding(prepared);
+        }
         Ok(event)
+    }
+
+    /// The prepared orbit a small-signal analysis on `operating_point`
+    /// reads: a copy of the one its PSS or an earlier analysis on it formed,
+    /// else formed here and kept for the analyses after this one.
+    fn shared_prepared(
+        &self,
+        netlist: &Netlist,
+        operating_point: &crate::engine::PssOperatingPoint,
+        abort: &dyn AbortSignal,
+    ) -> Result<Prepared, SimulationError> {
+        let cache = operating_point.event_orbit();
+        if let Some(kept) = cache.kept().as_ref() {
+            return Ok(kept.prepared.clone());
+        }
+        let prepared =
+            self.prepare_event_orbit(netlist, None, operating_point.config(), None, abort)?;
+        cache.kept().get_or_insert_with(|| SharedOrbit {
+            prepared: prepared.clone(),
+            rebuilt: None,
+        });
+        Ok(prepared)
     }
 
     /// Stabilize the circuit, choose its quiet boundary and lay out the
@@ -947,7 +1049,7 @@ impl Engine {
             newton.voltage_reltol = newton.voltage_reltol.min(TRAVERSAL_RELTOL);
             newton.voltage_abstol = resolved.voltage_abstol() * TRAVERSAL_ABSTOL_FRACTION;
             newton.current_abstol = resolved.current_abstol() * TRAVERSAL_ABSTOL_FRACTION;
-            Engine::new_with_resolved_config(config)
+            Arc::new(Engine::new_with_resolved_config(config))
         };
         let period = config.period();
         let points = config.points_per_period.max(2);
@@ -1584,6 +1686,7 @@ impl Certified {
             basis: basis.names().to_vec(),
             state: solved.z,
             certification,
+            orbit: EventOrbitCache::default(),
         })
     }
 }

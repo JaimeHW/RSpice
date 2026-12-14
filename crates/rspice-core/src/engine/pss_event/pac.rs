@@ -278,7 +278,7 @@ impl Engine {
             ));
         }
         let pss_config = operating_point.config();
-        let prepared = self.prepare_event_orbit(netlist, None, pss_config, None, abort)?;
+        let prepared = self.shared_prepared(netlist, operating_point, abort)?;
         if prepared.basis.names() != operating_point.shooting_state_basis() {
             return Err(carrier_refusal(
                 "PAC cannot use the PSS result: the circuit rebuilt for this PAC has different \
@@ -320,13 +320,7 @@ impl Engine {
         let structure = self.build_matrix(circuit)?;
         let orbit = prepared.orbit(netlist, pss_config, abort);
         let z = operating_point.shooting_state();
-        let rebuilt = reproduce_boundary(
-            &orbit,
-            &prepared.image,
-            z,
-            &operating_point.analysis().mesh,
-            AnalysisKind::Pac,
-        )?;
+        let rebuilt = super::shared_rebuilt(operating_point, &orbit, &prepared, AnalysisKind::Pac)?;
         let start = &rebuilt.start;
         let reltol = config.reltol;
         let abstol = prepared.mesh_tolerance.1;

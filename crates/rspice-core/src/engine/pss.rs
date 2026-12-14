@@ -1251,6 +1251,12 @@ pub struct PssOperatingPoint {
     /// solves must reject.
     #[cfg_attr(feature = "veriloga", serde(default))]
     producer_identity: Option<PssOperatingPointIdentity>,
+    /// For an orbit event shooting solved, what its small-signal analyses
+    /// share, kept as the PSS or the first of them formed it. No part of the
+    /// point's state: a copy of what its analyses would form again, which a
+    /// point read back from storage forms afresh.
+    #[cfg_attr(feature = "veriloga", serde(skip))]
+    event_orbit: super::pss_event::EventOrbitCache,
 }
 
 /// A [`PssOperatingPoint`]'s serialized fields, read before its
@@ -1346,6 +1352,11 @@ impl PssOperatingPoint {
         self.shooting_state_basis
             .first()
             .is_some_and(|name| name.starts_with(super::pss_event::EVENT_BASIS_PREFIX))
+    }
+
+    /// What the small-signal analyses on an event orbit share.
+    pub(in crate::engine) fn event_orbit(&self) -> &super::pss_event::EventOrbitCache {
+        &self.event_orbit
     }
 
     /// Highest Fourier harmonic that can be projected without exceeding the
@@ -1471,6 +1482,7 @@ impl PssOperatingPoint {
             shooting_state_basis,
             shooting_state,
             producer_identity,
+            event_orbit: Default::default(),
         })
     }
 
@@ -2462,7 +2474,15 @@ impl Engine {
                 "PSS semantic producer inputs changed during the periodic solve".to_owned(),
             ));
         }
-        PssOperatingPoint::produced(producer, config, event.analysis, event.basis, event.state)
+        let mut point = PssOperatingPoint::produced(
+            producer,
+            config,
+            event.analysis,
+            event.basis,
+            event.state,
+        )?;
+        point.event_orbit = event.orbit;
+        Ok(point)
     }
 
     /// Refuse any orbit whose state the shooting period map cannot carry.

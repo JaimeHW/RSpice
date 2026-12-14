@@ -66,7 +66,7 @@
 use super::forced::{ForcedPeriod, Functional, HeldBecause};
 use super::pac::{
     LinearPeriod, RESPONSES_PER_BLOCK, SMALL_SIGNAL_MESH_UNCERTIFIED, input_excitation,
-    output_selection, probe_frequencies, reproduce_boundary, seconds, small_signal_refusal,
+    output_selection, probe_frequencies, seconds, small_signal_refusal,
 };
 use super::{EVENT_CARRIER, halvings, hertz, significant, three_figures};
 use crate::abort_signal::AbortSignal;
@@ -1190,7 +1190,7 @@ impl Engine {
                 )));
             }
         }
-        let prepared = self.prepare_event_orbit(netlist, None, pss_config, None, abort)?;
+        let prepared = self.shared_prepared(netlist, operating_point, abort)?;
         if prepared.basis.names() != operating_point.shooting_state_basis() {
             return Err(refusal(
                 EVENT_CARRIER,
@@ -1295,13 +1295,8 @@ impl Engine {
         let structure = self.build_matrix(circuit)?;
         let orbit = prepared.orbit(netlist, pss_config, abort);
         let z = operating_point.shooting_state();
-        let rebuilt = reproduce_boundary(
-            &orbit,
-            &prepared.image,
-            z,
-            &operating_point.analysis().mesh,
-            AnalysisKind::PNoise,
-        )?;
+        let rebuilt =
+            super::shared_rebuilt(operating_point, &orbit, &prepared, AnalysisKind::PNoise)?;
         let start = &rebuilt.start;
         let reltol = prepared.mesh_tolerance.0;
         let catalog = NoiseCatalog::new(self.config.spice_dialect, self.config.temperature);

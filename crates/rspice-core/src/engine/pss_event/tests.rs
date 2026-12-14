@@ -3441,3 +3441,72 @@ q1 c b 0 qn
         );
     }
 }
+
+/// The analyses on one event orbit share what its PSS stabilized. A PAC and
+/// a PNOISE on the PSS's own point, which keeps the boundary it laid the
+/// orbit out at, read bit for bit what they read on it again, from the
+/// period the first of them rebuilt, and on the same point carried through
+/// transport, which keeps neither and forms its own.
+#[test]
+fn analyses_on_an_event_orbit_read_alike_from_a_kept_boundary_and_a_fresh_one() {
+    use crate::analysis::{PacConfig, PacSweepType};
+    let deck = SC_PULSE.replace(
+        "sin(0.5 0.2 1meg 0 0 -83)",
+        "sin(0.5 0.2 1meg 0 0 -83) ac 1",
+    );
+    let netlist = Netlist::parse(&deck).expect("the filter parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let point = engine
+        .run_pss_operating_point_with_abort(
+            &netlist,
+            PssConfig::new(1.0e6).with_tstab(10.0e-6),
+            &NoAbort,
+        )
+        .expect("event shooting solves the switched-capacitor orbit");
+    assert!(
+        point.event_orbit().kept().is_some(),
+        "the PSS keeps the boundary it stabilized"
+    );
+    let carried = crate::engine::PssOperatingPoint::try_from_authenticated_parts(
+        point
+            .producer_identity()
+            .expect("the PSS names its producer")
+            .clone(),
+        point.config().clone(),
+        point.analysis().clone(),
+        point.shooting_state_basis().to_vec(),
+        point.shooting_state().to_vec(),
+    )
+    .expect("the point is carried");
+    assert!(
+        carried.event_orbit().kept().is_none(),
+        "a carried point keeps nothing"
+    );
+    let readings = |point: &crate::engine::PssOperatingPoint| {
+        let config = PacConfig::new()
+            .with_sweep(1.0e3, 1.0e5, 1)
+            .with_sweep_type(PacSweepType::Decade)
+            .with_sidebands(-1, 1)
+            .with_input_source("vin")
+            .with_output_node("out");
+        let pac = engine
+            .run_pac_from_pss_with_abort(&netlist, config, point, &NoAbort)
+            .expect("PAC runs on the event orbit");
+        let noise = event_pnoise(&netlist, point, &[1.0e3, 1.0e5], Some(356.4));
+        format!("{:?}\n{noise:?}", pac.result)
+    };
+    let first = readings(&point);
+    assert!(
+        point
+            .event_orbit()
+            .kept()
+            .as_ref()
+            .is_some_and(|kept| kept.rebuilt.is_some()),
+        "the first analysis keeps the period it rebuilt"
+    );
+    assert!(readings(&point) == first, "the kept period reads alike");
+    assert!(
+        readings(&carried) == first,
+        "a boundary formed afresh reads alike"
+    );
+}

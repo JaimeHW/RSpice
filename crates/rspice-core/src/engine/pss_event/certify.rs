@@ -202,6 +202,7 @@ impl<'a> Window<'a> {
 }
 
 /// One period of a solved orbit, rebuilt for a small-signal analysis.
+#[derive(Clone)]
 pub(super) struct RebuiltPeriod {
     /// The boundary image with the retained coordinates written in.
     pub(super) start: CapturedTransientState,
