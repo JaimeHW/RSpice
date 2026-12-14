@@ -838,13 +838,13 @@ fn the_waiver_toggle_counts_what_it_would_list() {
     publish(&mut state, vec![waived, open]);
 
     let listed = render(&mut state, sized(egui::RawInput::default()));
-    assert!(listed.exact("Waived 1").is_some(), "{:?}", listed.texts);
+    assert!(listed.exact("1 Waived").is_some(), "{:?}", listed.texts);
     assert!(listed.has("a waived finding"));
 
     state.workbench.problems_view.waived = false;
     let hidden = render(&mut state, sized(egui::RawInput::default()));
     assert!(
-        hidden.exact("Waived 1").is_some(),
+        hidden.exact("1 Waived").is_some(),
         "hiding waived findings leaves the toggle saying what it would list",
     );
     assert!(!hidden.has("a waived finding"));
@@ -856,7 +856,7 @@ fn the_waiver_toggle_counts_what_it_would_list() {
         .toggle(DiagnosticLevel::Error);
     let narrowed = render(&mut state, sized(egui::RawInput::default()));
     assert!(
-        narrowed.exact("Waived 0").is_some(),
+        narrowed.exact("0 Waived").is_some(),
         "with errors hidden too, the toggle would list nothing: {:?}",
         narrowed.texts,
     );

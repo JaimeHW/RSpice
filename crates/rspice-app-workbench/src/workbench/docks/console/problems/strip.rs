@@ -18,7 +18,9 @@
 //!
 //! The line is one height and one size of type: every control stands at the
 //! kit's compact control height, centred on the line, and prints in the
-//! chips' face, so a choice, the filter's hint and a toggle read alike.
+//! chips' face, so a choice, the filter's hint and a toggle read alike. The
+//! toggles stand in one group, each led by its severity's mark, so the marks
+//! are the only colour on the line.
 
 use egui::{Align, Layout, PopupCloseBehavior, Ui};
 
@@ -27,8 +29,8 @@ use super::arrange::Tally;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::{
-    Button, chip_width, compact_chip, compact_height, compact_select_mono_width,
-    compact_select_mono_with_response, menu_button,
+    Button, GroupToggle, StatusMark, compact_height, compact_select_mono_width,
+    compact_select_mono_with_response, menu_button, toggle_group, toggle_group_width,
 };
 use crate::workbench::app_state::diagnostic_store::DiagnosticLevel;
 use crate::workbench::state::problems_view::{ProblemGrouping, ProblemsView};
@@ -52,14 +54,6 @@ const CONTROL_GAP: f32 = 6.0;
 /// The space between the strip's line and the line under it.
 const LINE_GAP: f32 = 4.0;
 
-/// A toggle on the strip: what it says, whether what it names is listed, and
-/// what pressing it switches.
-struct Toggle {
-    label: String,
-    on: bool,
-    switches: Switch,
-}
-
 #[derive(Clone, Copy)]
 enum Switch {
     Severity(DiagnosticLevel),
@@ -77,13 +71,14 @@ impl Switch {
 
 /// Every control of the strip, what it says, and how wide it stands.
 ///
-/// Siblings stand at one width: every toggle at the widest toggle's, both
-/// choices at the width of the longest thing either can say. A choice is
-/// measured in the face it prints in, so none prints a cut word and picking
-/// one never moves the controls beside it.
+/// Both choices stand at the width of the longest thing either can say. A
+/// choice is measured in the face it prints in, so none prints a cut word and
+/// picking one never moves the controls beside it.
 struct Controls {
-    toggles: Vec<Toggle>,
-    toggle_width: f32,
+    /// The toggles, each with what pressing it switches.
+    toggles: Vec<GroupToggle>,
+    switches: Vec<Switch>,
+    toggles_width: f32,
     /// Every producer choice: none first, then each producer present.
     producers: Vec<String>,
     /// The producer choice standing, spelled the way the list spells it.
@@ -97,29 +92,39 @@ struct Controls {
 
 impl Controls {
     fn measure(ui: &Ui, view: &ProblemsView, tally: &Tally) -> Self {
-        let mut toggles: Vec<Toggle> = DiagnosticLevel::ALL
+        let color = Tokens::get(ui.ctx()).color;
+        let (mut toggles, mut switches): (Vec<GroupToggle>, Vec<Switch>) = DiagnosticLevel::ALL
             .into_iter()
             .filter_map(|level| {
                 let count = tally.severity(level);
                 let listed = view.severities.lists(level);
-                (count > 0 || !listed).then(|| Toggle {
-                    label: format!("{} {count}", level.display_name()),
-                    on: listed,
-                    switches: Switch::Severity(level),
+                let mark = match level {
+                    DiagnosticLevel::Critical | DiagnosticLevel::Error => {
+                        (StatusMark::Failure, color.err)
+                    }
+                    DiagnosticLevel::Warning => (StatusMark::Warning, color.warn),
+                    DiagnosticLevel::Info => (StatusMark::Info, color.info),
+                    DiagnosticLevel::Hint => (StatusMark::Info, color.text_dim),
+                };
+                (count > 0 || !listed).then(|| {
+                    let toggle = GroupToggle {
+                        mark: Some(mark),
+                        label: format!("{count} {}", severity_word(level, count)),
+                        on: listed,
+                    };
+                    (toggle, Switch::Severity(level))
                 })
             })
-            .collect();
+            .unzip();
         if tally.waived > 0 || !view.waived {
-            toggles.push(Toggle {
-                label: format!("Waived {}", tally.waived),
+            toggles.push(GroupToggle {
+                mark: None,
+                label: format!("{} Waived", tally.waived),
                 on: view.waived,
-                switches: Switch::Waived,
             });
+            switches.push(Switch::Waived);
         }
-        let toggle_width = toggles
-            .iter()
-            .map(|toggle| chip_width(ui, &toggle.label))
-            .fold(0.0, f32::max);
+        let toggles_width = toggle_group_width(ui, &toggles);
 
         let mut producers = Vec::with_capacity(tally.producers.len() + 1);
         producers.push(EVERY_PRODUCER.to_owned());
@@ -166,7 +171,8 @@ impl Controls {
             .x;
         Self {
             toggles,
-            toggle_width,
+            switches,
+            toggles_width,
             producers,
             producer,
             groupings,
@@ -177,12 +183,8 @@ impl Controls {
 
     /// How wide the strip's line is with every control standing on it.
     fn line_width(&self) -> f32 {
-        let toggles = self.toggles.len() as f32;
-        let gaps = toggles + 2.0;
-        self.toggle_width * toggles
-            + 2.0 * self.choice_width
-            + self.field_width
-            + CONTROL_GAP * gaps
+        let gaps = if self.toggles.is_empty() { 2.0 } else { 3.0 };
+        self.toggles_width + 2.0 * self.choice_width + self.field_width + CONTROL_GAP * gaps
     }
 }
 
@@ -207,10 +209,19 @@ pub(super) fn filter_strip(ui: &mut Ui, view: &mut ProblemsView, tally: &Tally) 
 }
 
 fn toggles(ui: &mut Ui, view: &mut ProblemsView, controls: &Controls) {
-    for toggle in &controls.toggles {
-        if compact_chip(ui, &toggle.label, toggle.on, controls.toggle_width).clicked() {
-            toggle.switches.flip(view);
-        }
+    if let Some(pressed) = toggle_group(ui, "workbench.problems.severity", &controls.toggles) {
+        controls.switches[pressed].flip(view);
+    }
+}
+
+/// What a toggle calls `count` findings at `level`: "1 Error", "2 Errors".
+fn severity_word(level: DiagnosticLevel, count: usize) -> &'static str {
+    match (level, count) {
+        (_, 1) => level.display_name(),
+        (DiagnosticLevel::Error, _) => "Errors",
+        (DiagnosticLevel::Warning, _) => "Warnings",
+        (DiagnosticLevel::Hint, _) => "Hints",
+        (DiagnosticLevel::Critical | DiagnosticLevel::Info, _) => level.display_name(),
     }
 }
 
@@ -423,7 +434,7 @@ mod tests {
     #[test]
     fn every_control_on_the_line_prints_whole() {
         let drawn = drawn(1400.0);
-        for whole in ["All producers", "No grouping", FILTER_HINT, "Warning 30"] {
+        for whole in ["All producers", "No grouping", FILTER_HINT, "30 Warnings"] {
             assert!(drawn.prints(whole), "{whole} is cut: {:?}", drawn.texts);
         }
         assert!(
@@ -442,7 +453,7 @@ mod tests {
         let drawn = drawn(560.0);
         assert!(drawn.prints(FILTERS), "{:?}", drawn.texts);
         assert!(drawn.prints(FILTER_HINT), "{:?}", drawn.texts);
-        for folded in ["All producers", "No grouping", "Warning 30"] {
+        for folded in ["All producers", "No grouping", "30 Warnings"] {
             assert!(!drawn.prints(folded), "{folded} is on the line");
         }
         assert!(

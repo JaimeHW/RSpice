@@ -1,5 +1,5 @@
 //! The Console page's controls, on the page's toolbar band: the three
-//! severity toggles, the channel and the find field — the controls the
+//! severity toggles in one group, the channel and the find field — the controls the
 //! Problems page sets for its own list, in the same order and the same kit:
 //! one line, every control at the kit's compact control height and printing
 //! in the chips' face.
@@ -12,8 +12,8 @@ use crate::state::SimulationRun;
 use crate::ui::theme;
 use crate::ui::tokens::Tokens;
 use crate::ui::widgets::{
-    chip_width, compact_chip, compact_height, compact_select_mono_width,
-    compact_select_mono_with_response,
+    GroupToggle, StatusMark, compact_height, compact_select_mono_width,
+    compact_select_mono_with_response, toggle_group,
 };
 use crate::workbench::app_state::session::shortcuts::report_escape_owner;
 use crate::workbench::framework::workbench_host::ConsoleHost;
@@ -47,17 +47,28 @@ pub fn toolbar(ui: &mut Ui, state: &mut impl ConsoleHost) {
     };
     let advance = character_width(ui);
     ui.spacing_mut().item_spacing.x = 6.0;
-    let labels = ConsoleSeverity::ALL
-        .map(|severity| format!("{} {}", severity.label(), counts[severity.index()]));
-    // The toggles stand at one width, the widest one's.
-    let toggle_width = labels
-        .iter()
-        .map(|label| chip_width(ui, label))
-        .fold(0.0, f32::max);
-    for (severity, label) in ConsoleSeverity::ALL.into_iter().zip(&labels) {
-        if compact_chip(ui, label, view.shows(severity), toggle_width).clicked() {
-            view.toggle(severity);
+    let color = Tokens::get(ui.ctx()).color;
+    let toggles = ConsoleSeverity::ALL.map(|severity| {
+        let count = counts[severity.index()];
+        let (mark, word) = match severity {
+            ConsoleSeverity::Errors => (
+                (StatusMark::Failure, color.err),
+                if count == 1 { "Error" } else { "Errors" },
+            ),
+            ConsoleSeverity::Warnings => (
+                (StatusMark::Warning, color.warn),
+                if count == 1 { "Warning" } else { "Warnings" },
+            ),
+            ConsoleSeverity::Info => ((StatusMark::Info, color.info), "Info"),
+        };
+        GroupToggle {
+            mark: Some(mark),
+            label: format!("{count} {word}"),
+            on: view.shows(severity),
         }
+    });
+    if let Some(pressed) = toggle_group(ui, "workbench.console.severity", &toggles) {
+        view.toggle(ConsoleSeverity::ALL[pressed]);
     }
     let model = state.model();
     channel(
