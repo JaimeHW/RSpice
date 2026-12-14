@@ -1,7 +1,9 @@
-//! The N-port block in the frequency-domain analyses: it scatters as its
-//! Touchstone file does, stands in for the network the file describes at DC
-//! and in AC, is as noisy as a passive network, and gives back a file's noise
-//! parameters from an S-parameter analysis.
+//! The N-port block: it scatters as its Touchstone file does, renormalised
+//! to other ports, stands in for the network the file describes at DC and in
+//! AC, is as noisy as a passive network, gives back a file's noise
+//! parameters from an S-parameter analysis, and in a transient runs its
+//! file's rational model, a delay line's included, from the operating point
+//! `.op` gives.
 
 use rspice_core::abort_signal::NoAbort;
 use rspice_core::netlist::AnalysisCommand;
@@ -299,18 +301,207 @@ fn an_sp_analysis_gives_back_the_files_noise_parameters() {
     }
 }
 
+/// A file of a matched lossless line of 5 ns at 50 Ω, from DC to 1 GHz: no
+/// reflection, and a transmission that only turns.
+fn line_file() -> String {
+    let frequencies: Vec<f64> = (0..=200).map(|k| k as f64 * 5e6).collect();
+    touchstone(
+        &frequencies,
+        |f| {
+            let turn = Complex64::from_polar(1.0, -std::f64::consts::TAU * f * 5e-9);
+            [c(0.0, 0.0), turn, turn, c(0.0, 0.0)]
+        },
+        "",
+    )
+}
+
+/// The time points of a transient of `netlist` and the voltage of `node` at
+/// each.
+fn waveform(netlist: &Netlist, node: &str, stop: f64, step: f64) -> (Vec<f64>, Vec<f64>) {
+    let run = engine()
+        .run_tran(netlist, stop, step)
+        .expect("the transient runs");
+    let index = run
+        .node_names
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case(node))
+        .unwrap_or_else(|| panic!("no node {node} in {:?}", run.node_names));
+    (run.time.clone(), run.voltages[index].clone())
+}
+
+/// `values` at `time`, linearly between the points of `times`.
+fn at(times: &[f64], values: &[f64], time: f64) -> f64 {
+    let after = times
+        .partition_point(|&t| t < time)
+        .clamp(1, times.len() - 1);
+    let (t0, t1) = (times[after - 1], times[after]);
+    let share = if t1 > t0 {
+        (time - t0) / (t1 - t0)
+    } else {
+        0.0
+    };
+    values[after - 1] + share * (values[after] - values[after - 1])
+}
+
+/// The line's transmission is a delay and nothing else, so the block's
+/// rational model is a constant behind a delay line, and its transient is
+/// the line's.
 #[test]
-fn time_domain_analyses_refuse_the_block_by_name() {
-    let file = DataFile::new("nport-tran-pad.s2p", &touchstone(&megahertz(10), pad, ""));
+fn a_transient_through_the_block_of_a_line_is_the_lines() {
+    let file = DataFile::new("nport-tran-line.s2p", &line_file());
+    let deck = |network: &str| {
+        Netlist::parse(&format!(
+            "line\nV1 src 0 PULSE(0 1 1n 0.5n 0.5n 3n 40n)\nRs src p1 50\n{network}\
+             RL p2 0 50\n.end\n"
+        ))
+        .expect("deck parses")
+    };
+    let line = deck("T1 p1 0 p2 0 Z0=50 TD=5n\n");
+    let block = deck(&format!(
+        "S1 p1 p2 0 line\n.model line S TSTONEFILE={}\n",
+        file.0
+    ));
+    let (times, want) = waveform(&line, "p2", 20e-9, 0.05e-9);
+    let (block_times, got) = waveform(&block, "p2", 20e-9, 0.05e-9);
+    for (&time, &want) in times.iter().zip(&want) {
+        let got = at(&block_times, &got, time);
+        assert!(
+            (got - want).abs() < 1e-6,
+            "v(p2) at {time:e} s: block {got}, line {want}"
+        );
+    }
+}
+
+/// The operating point of a transient, which the block's rational model
+/// gives, is the one `.op` takes from its file.
+#[test]
+fn the_transient_starts_where_the_operating_point_is() {
+    let file = DataFile::new("nport-tran-op.s2p", &touchstone(&megahertz(100), pad, ""));
+    let netlist = driven(&format!(
+        "S1 p1 p2 0 pad\n.model pad S TSTONEFILE={}\n",
+        file.0
+    ));
+    let op = engine().run_dc_op(&netlist).expect(".OP runs");
+    let (_, values) = waveform(&netlist, "p2", 10e-9, 1e-9);
+    let want = op.try_voltage_named("p2").expect("p2 has a voltage");
+    assert!(
+        (values[0] - want).abs() < 1e-12 * want.abs().max(1.0),
+        "transient starts at {}, .op gives {want}",
+        values[0]
+    );
+}
+
+/// With acmodel=timedomain an S-parameter analysis reads the model the
+/// transient runs, which is within the fit's tolerance of the file at the
+/// file's own frequencies.
+#[test]
+fn the_time_domain_model_in_ac_is_within_the_fit_tolerance() {
+    let frequencies: Vec<f64> = (0..=100).map(|k| k as f64 * 10e6).collect();
+    let file = DataFile::new("nport-acmodel-pad.s2p", &touchstone(&frequencies, pad, ""));
+    let (relerr, abserr) = (1e-4, 1e-6);
     let deck = format!(
-        "transient\nV1 src 0 PULSE(0 1 0 1n 1n 10n 20n)\nRs src p1 50\nS1 p1 p2 0 pad\n\
-         .model pad S TSTONEFILE={}\nRL p2 0 75\n.tran 1n 40n\n.end\n",
+        "time-domain model\nS1 p1 p2 0 pad acmodel=timedomain relerr={relerr} abserr={abserr}\n\
+         .model pad S TSTONEFILE={}\n.SP LIN 100 10meg 1g PORT1=(p1) PORT2=(p2)\n.end\n",
         file.0
     );
     let netlist = Netlist::parse(&deck).expect("deck parses");
-    let error = engine()
-        .run_tran(&netlist, 40e-9, 1e-9)
-        .expect_err("the block has no time-domain model yet")
-        .to_string();
-    assert!(error.contains("N-port 'S1'"), "{error}");
+    let run = engine()
+        .run_sp_with_abort(&netlist, &sp_card(&netlist), &NoAbort)
+        .expect(".SP runs");
+    for matrix in &run.scattering.data {
+        let file = pad(matrix.frequency);
+        for (index, (row, column)) in [(1, 1), (1, 2), (2, 1), (2, 2)].into_iter().enumerate() {
+            let got = matrix.get(row, column);
+            let tolerance = relerr * file[index].norm() + abserr;
+            assert!(
+                (got - file[index]).norm() <= tolerance * (1.0 + 1e-9),
+                "S{row}{column} at {:e} Hz: model {got}, file {}",
+                matrix.frequency,
+                file[index]
+            );
+        }
+    }
+}
+
+/// A third-order Butterworth low-pass of 3 MHz between 50 Ω ports: shunt
+/// C, series L, shunt C.
+const BUTTERWORTH: &str = "C1 a 0 1.0610330e-9\nL1 a b 5.3051648e-6\nC2 b 0 1.0610330e-9\n";
+
+fn butterworth(f: f64) -> [Complex64; 4] {
+    let w = std::f64::consts::TAU * f;
+    let (one, zero) = (c(1.0, 0.0), c(0.0, 0.0));
+    let shunt = |y: Complex64| [one, zero, y, one];
+    let series = |z: Complex64| [one, z, zero, one];
+    let product = |p: [Complex64; 4], q: [Complex64; 4]| {
+        [
+            p[0] * q[0] + p[1] * q[2],
+            p[0] * q[1] + p[1] * q[3],
+            p[2] * q[0] + p[3] * q[2],
+            p[2] * q[1] + p[3] * q[3],
+        ]
+    };
+    let chain = product(
+        product(
+            shunt(c(0.0, w * 1.0610330e-9)),
+            series(c(0.0, w * 5.3051648e-6)),
+        ),
+        shunt(c(0.0, w * 1.0610330e-9)),
+    );
+    from_chain(chain[0], chain[1], chain[2], chain[3])
+}
+
+/// The steady state of a clipped sine through the block of a low-pass is
+/// the one through the low-pass itself. The file is a third-order network
+/// sampled from DC, so its rational model is exact to the fit tolerance
+/// asked of it, 1e-6; both orbits integrate at a relative tolerance of 1e-6,
+/// and the bound allows that tolerance a hundredfold for its accumulation
+/// over the settling periods.
+#[test]
+fn a_steady_state_through_the_block_of_a_filter_is_the_filters() {
+    let frequencies: Vec<f64> = (0..=200).map(|k| k as f64 * 0.5e6).collect();
+    let file = DataFile::new(
+        "nport-pss-filter.s2p",
+        &touchstone(&frequencies, butterworth, ""),
+    );
+    let deck = |network: &str| {
+        Netlist::parse(&format!(
+            "clipped sine\nV1 in 0 SIN(0 2 1meg)\nRs in a 50\nD1 a 0 dclip\nD2 0 a dclip\n\
+             {network}RL b 0 50\n.model dclip D IS=1e-14 N=1\n.options reltol=1e-6\n.end\n"
+        ))
+        .expect("deck parses")
+    };
+    let lumped = deck(BUTTERWORTH);
+    let block = deck(&format!(
+        "S1 a b 0 filter relerr=1e-6 abserr=1e-9\n.model filter S TSTONEFILE={}\n",
+        file.0
+    ));
+    let config = || {
+        rspice_core::analysis::PssConfig::new(1e6)
+            .with_tstab_periods(20)
+            .with_tolerance(1e-9)
+    };
+    let orbit = |netlist: &Netlist| {
+        let result = engine().run_pss(netlist, config()).expect("PSS converges");
+        let pss = result.result;
+        let index = pss
+            .node_names
+            .iter()
+            .position(|name| name.eq_ignore_ascii_case("b"))
+            .expect("node b");
+        (pss.time.clone(), pss.waveforms[index].values.clone())
+    };
+    let (times, want) = orbit(&lumped);
+    let (block_times, got) = orbit(&block);
+    let amplitude = want.iter().fold(0.0_f64, |peak, v| peak.max(v.abs()));
+    assert!(
+        amplitude > 0.1,
+        "the filter passes the fundamental: {amplitude}"
+    );
+    for (&time, &want) in times.iter().zip(&want) {
+        let got = at(&block_times, &got, time);
+        assert!(
+            (got - want).abs() < 1e-4 * amplitude,
+            "v(b) at {time:e} s: block {got}, filter {want}"
+        );
+    }
 }

@@ -227,9 +227,126 @@ impl CircuitData {
         }
     }
 
-    /// The N-ports at DC: their branch rows at the file's DC matrix.
+    /// Every constant entry of N-port `port`'s realisation `time_domain`,
+    /// handed to `add` by 0-based row and column: each port's current in the
+    /// KCL rows of its terminals, the branch rows that read the states and
+    /// the waves, the state rows, and each delayed entry's launching branch
+    /// and line termination.
+    pub(crate) fn nport_realisation_entries(
+        &self,
+        port: &crate::device::nport::NPort,
+        time_domain: &crate::device::nport::TimeDomain,
+        mut add: impl FnMut(usize, usize, Value),
+    ) {
+        let n = port.ports();
+        let order = time_domain.order();
+        let reference = port.data.reference_ohms();
+        let realisation = &time_domain.realisation;
+        let branch = |ordinal: usize| self.num_nodes + ordinal - 1;
+        // `weight` times port `j`'s incident wave, (V_j + R_j·I_j)/(2√R_j),
+        // in `row`; the branch unknown is the current of all the copies.
+        let wave =
+            |add: &mut dyn FnMut(usize, usize, Value), row: usize, j: usize, weight: Value| {
+                let scale = weight / (2.0 * reference[j].sqrt());
+                let (pos, neg) = port.terminals[j];
+                if pos > 0 {
+                    add(row, pos - 1, scale);
+                }
+                if neg > 0 {
+                    add(row, neg - 1, -scale);
+                }
+                add(
+                    row,
+                    branch(port.branches[j]),
+                    scale * reference[j] / port.multiplicity,
+                );
+            };
+        let state = |j: usize, index: usize| time_domain.states[j * order + index] - 1;
+        for (k, &ohms) in reference.iter().enumerate() {
+            let row = branch(port.branches[k]);
+            let (pos, neg) = port.terminals[k];
+            if pos > 0 {
+                add(pos - 1, row, 1.0);
+                add(row, pos - 1, 1.0);
+            }
+            if neg > 0 {
+                add(neg - 1, row, -1.0);
+                add(row, neg - 1, -1.0);
+            }
+            add(row, row, -ohms / port.multiplicity);
+            let gain = 2.0 * ohms.sqrt();
+            for j in 0..n {
+                let entry = k * n + j;
+                if let Some(delayed) = time_domain.delayed_entry(entry) {
+                    add(row, delayed.far - 1, -gain);
+                    continue;
+                }
+                for (index, &c) in realisation.c[entry].iter().enumerate() {
+                    add(row, state(j, index), -gain * c);
+                }
+                wave(&mut add, row, j, -gain * realisation.d[entry]);
+            }
+        }
+        for j in 0..n {
+            for index in 0..order {
+                let row = state(j, index);
+                for (other, &a) in realisation.a[index].iter().enumerate() {
+                    if a != 0.0 {
+                        add(row, state(j, other), -a);
+                    }
+                }
+                wave(&mut add, row, j, -realisation.b[index]);
+            }
+        }
+        for delayed in &time_domain.delayed {
+            let j = delayed.entry % n;
+            let row = branch(delayed.branch);
+            let launch = delayed.launch - 1;
+            add(launch, row, 1.0);
+            add(row, launch, 1.0);
+            for (index, &c) in realisation.c[delayed.entry].iter().enumerate() {
+                add(row, state(j, index), -c);
+            }
+            wave(&mut add, row, j, -realisation.d[delayed.entry]);
+            add(
+                delayed.far - 1,
+                delayed.far - 1,
+                1.0 / crate::device::nport::DELAY_LINE_OHMS,
+            );
+        }
+    }
+
+    /// The entries that hold N-port `port`'s realisation at rest while a
+    /// frequency-domain analysis reads its file: every state, and every
+    /// delay line's launching node, at zero.
+    pub(crate) fn nport_rest_entries(
+        &self,
+        time_domain: &crate::device::nport::TimeDomain,
+        mut add: impl FnMut(usize, usize, Value),
+    ) {
+        for &node in &time_domain.states {
+            add(node - 1, node - 1, 1.0);
+        }
+        for delayed in &time_domain.delayed {
+            let row = self.num_nodes + delayed.branch - 1;
+            add(delayed.launch - 1, row, 1.0);
+            add(row, delayed.launch - 1, 1.0);
+            add(
+                delayed.far - 1,
+                delayed.far - 1,
+                1.0 / crate::device::nport::DELAY_LINE_OHMS,
+            );
+        }
+    }
+
+    /// The N-ports at DC and in time: a realised block's realisation, and
+    /// otherwise its branch rows at the file's DC matrix.
     fn stamp_nports_dc_with(&self, mut add: impl FnMut(usize, usize, Value)) {
         for port in &self.nports {
+            if let Some(time_domain) = &port.time_domain {
+                self.nport_realisation_entries(port, time_domain, &mut add);
+                continue;
+            }
             let dc: Vec<Complex64> = port
                 .data
                 .dc()
@@ -1015,6 +1132,9 @@ impl CircuitData {
             .stamp_all_direct(matrix, |br_ordinal| num_nodes + br_ordinal);
         self.ccvs
             .stamp_all_direct(matrix, |br_ordinal| num_nodes + br_ordinal);
+        // An N-port's realisation is constant stamps; its states integrate
+        // as capacitors and its delays as lines, by their own companions.
+        self.stamp_nports_dc_with(|row, col, value| matrix.add(row, col, value));
     }
 
     /// Stamp the time-independent transient base. The caller must then update
@@ -1058,7 +1178,6 @@ impl CircuitData {
         self.stamp_multi_winding_transformers_dc_direct(matrix, rhs);
         self.stamp_tlines_dc_direct(matrix);
         self.stamp_coupled_tlines_dc_direct(matrix);
-        self.stamp_nports_dc_with(|row, col, value| matrix.add(row, col, value));
         self.stamp_xyce_core_hidden_state_identity_direct(matrix, rhs);
     }
 
@@ -1153,7 +1272,6 @@ impl CircuitData {
         self.stamp_multi_winding_transformers_dc_direct(matrix, rhs);
         self.stamp_tlines_dc_direct(matrix);
         self.stamp_coupled_tlines_dc_direct(matrix);
-        self.stamp_nports_dc_with(|row, col, value| matrix.add(row, col, value));
         self.stamp_xyce_core_hidden_state_identity_direct(matrix, rhs);
     }
 

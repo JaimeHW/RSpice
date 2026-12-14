@@ -418,9 +418,8 @@ const MIXED_SIGNAL_INTERLEAVE: &str = "periodic steady state with running discre
      event queue, process resumptions and drivers require the driven event-shooting map; \
      small-signal analyses linearize it around its held equilibrium instead";
 
-/// What an N-port lacks in a time-domain or state-carrying analysis.
-const NPORT_TIME_DOMAIN: &str =
-    "the rational model of the block's file that time-domain analyses need";
+/// What an N-port lacks in an envelope.
+const NPORT_ENVELOPE: &str = "the block's rational model inside harmonic balance";
 
 /// The declaration table.
 ///
@@ -657,13 +656,15 @@ pub(crate) const fn periodic_capability_descriptor(
             pss_state: Absent("coupled transmission-line convolution history"),
             envelope: Absent(ENVELOPE_LINEAR_SUBSET),
         },
+        // A realised block's states are its realisation's capacitors and
+        // delay lines, which those families carry.
         F::NPort => PeriodicCapabilityDescriptor {
             residual_jacobian: Inapplicable,
-            dynamic_state: Absent(NPORT_TIME_DOMAIN),
+            dynamic_state: Inapplicable,
             small_signal: Complete,
             noise: Complete,
-            pss_state: Absent(NPORT_TIME_DOMAIN),
-            envelope: Absent(NPORT_TIME_DOMAIN),
+            pss_state: Complete,
+            envelope: Absent(NPORT_ENVELOPE),
         },
         F::InductorCoupling | F::CoupledInductorPair => PeriodicCapabilityDescriptor {
             residual_jacobian: Inapplicable,

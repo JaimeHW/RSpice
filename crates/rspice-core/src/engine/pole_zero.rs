@@ -773,7 +773,7 @@ impl Engine {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
-        let circuit = self.build_circuit_with_abort(netlist, abort)?;
+        let circuit = self.build_time_domain_circuit_with_abort(netlist, abort)?;
         Self::warn_xspice_mif_analysis_boundary(
             &circuit,
             "Pole-zero",

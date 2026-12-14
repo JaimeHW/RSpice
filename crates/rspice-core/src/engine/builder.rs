@@ -496,6 +496,9 @@ fn stop_time_reshapes(circuit: &CircuitData) -> bool {
 /// over the run.
 fn stop_time_changes(circuit: &CircuitData) -> bool {
     stop_time_reshapes(circuit)
+        // A transient runs an N-port's realisation, which a circuit built
+        // for another analysis does not carry.
+        || circuit.nports.iter().any(|port| port.time_domain.is_none())
         || circuit
             .voltage_sources
             .source_specs
@@ -7144,6 +7147,17 @@ impl Engine {
             .map(|built| built.circuit)
     }
 
+    /// The circuit a time-domain analysis other than a transient builds of
+    /// `netlist`: an N-port in it carries its rational model's realisation.
+    pub(super) fn build_time_domain_circuit_with_abort(
+        &self,
+        netlist: &Netlist,
+        abort: &dyn AbortSignal,
+    ) -> Result<CircuitData, SimulationError> {
+        let _time_domain = nport::TimeDomainBuild::start();
+        self.build_circuit_with_abort(netlist, abort)
+    }
+
     pub(super) fn build_transient_circuit_with_abort(
         &self,
         netlist: &Netlist,
@@ -10480,12 +10494,27 @@ impl Engine {
                     circuit.jfets.push(jfet);
                 }
                 ElementKind::NPort { .. } => {
+                    let lines_before = circuit.tlines.len();
                     nport::build_nport(
                         &mut circuit,
                         netlist,
                         element,
                         &self.config.resource_limits,
+                        transient_stop_time.is_some() || nport::TimeDomainBuild::active(),
+                        abort,
                     )?;
+                    // The delay lines of its realisation take arrivals as
+                    // any lossless line does, and no step past their delay.
+                    for index in lines_before..circuit.tlines.len() {
+                        if circuit.tlines[index].supports_sided_history_events() {
+                            circuit.tlines[index].set_arrival_tolerances(
+                                self.voltage_reltol(),
+                                self.voltage_abstol(),
+                            );
+                            let delay = circuit.tlines[index].delay();
+                            circuit.tighten_transient_max_step_hint(delay);
+                        }
+                    }
                 }
                 ElementKind::XyceMemristor {
                     model,

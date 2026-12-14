@@ -2524,6 +2524,12 @@ impl Engine {
             circuit.nport_entries(port, &dv, &di, |row, col, value| {
                 ac_matrix.add(row, col, value);
             });
+            // A realised block reads its file here; its states rest.
+            if let Some(time_domain) = &port.time_domain {
+                circuit.nport_rest_entries(time_domain, |row, col, value| {
+                    ac_matrix.add(row, col, crate::Complex64::new(value, 0.0));
+                });
+            }
         }
 
         // Nonlinear device Jacobian (real part) evaluated at DC operating point.

@@ -20,14 +20,22 @@
 //! With `m` parallel copies the branch unknown is the current all of them
 //! draw, `m·I_k`, so each port is a plain branch in KCL and the row's
 //! current coefficients are divided by `m`.
+//!
+//! The frequency-domain analyses read the file, or, with `interp=rational`
+//! or `acmodel=timedomain`, its rational model; the time-domain analyses run
+//! the model's realisation ([`time_domain`]).
 
 pub mod data;
 pub mod noise;
+pub mod time_domain;
 
 use crate::NodeId;
 use num_complex::Complex64;
+use rspice_core_base::numerics::vector_fitting::RationalModel;
+use std::sync::Arc;
 
 pub use data::{DataPassivity, DcExtrapolation, HfExtrapolation, Interpolation, NetworkData};
+pub use time_domain::{DELAY_LINE_OHMS, DelayedEntry, TimeDomain};
 
 /// What an N-port's noise is made from.
 #[derive(Debug, Clone, PartialEq)]
@@ -54,6 +62,12 @@ pub struct NPort {
     pub multiplicity: f64,
     pub data: NetworkData,
     pub noise: NPortNoise,
+    /// The rational model the frequency-domain analyses read instead of the
+    /// file, with `interp=rational` or `acmodel=timedomain`.
+    pub fitted: Option<Arc<RationalModel>>,
+    /// The model's realisation, in a circuit built for a time-domain
+    /// analysis.
+    pub time_domain: Option<TimeDomain>,
 }
 
 impl NPort {
@@ -62,17 +76,17 @@ impl NPort {
     }
 
     /// The scattering matrix at `frequency_hz`, by rows (the real DC matrix
-    /// at 0 Hz). A negative frequency gives the conjugate, as a real network
-    /// does.
+    /// at 0 Hz), from the file or its rational model. A negative frequency
+    /// gives the conjugate, as a real network does.
     pub fn scattering(&self, frequency_hz: f64) -> Vec<Complex64> {
+        let positive = match &self.fitted {
+            Some(model) => model.at_frequency(frequency_hz.abs()),
+            None => self.data.at(frequency_hz.abs()),
+        };
         if frequency_hz < 0.0 {
-            self.data
-                .at(-frequency_hz)
-                .iter()
-                .map(|s| s.conj())
-                .collect()
+            positive.iter().map(|s| s.conj()).collect()
         } else {
-            self.data.at(frequency_hz)
+            positive
         }
     }
 
@@ -191,6 +205,8 @@ mod tests {
             )
             .unwrap(),
             noise: NPortNoise::Off,
+            fitted: None,
+            time_domain: None,
         };
         let (dv, di) = port.branch_rows(&[gamma]);
         // Source: e = V + 50·I. Row: dv·V + di·I = 0.

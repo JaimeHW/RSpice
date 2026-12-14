@@ -1001,6 +1001,14 @@ impl Engine {
             circuit.nport_entries(port, &zero, &zero, |row, col, _| {
                 triplets.push((row, col, 0.0));
             });
+            if let Some(time_domain) = &port.time_domain {
+                circuit.nport_realisation_entries(port, time_domain, |row, col, _| {
+                    triplets.push((row, col, 0.0));
+                });
+                circuit.nport_rest_entries(time_domain, |row, col, _| {
+                    triplets.push((row, col, 0.0));
+                });
+            }
         }
 
         for tl in &circuit.coupled_tlines {

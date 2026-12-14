@@ -2461,7 +2461,7 @@ impl Engine {
         config: &PssConfig,
         abort: &dyn AbortSignal,
     ) -> Result<PssRoute, SimulationError> {
-        let circuit = self.build_circuit_with_abort(netlist, abort)?;
+        let circuit = self.build_time_domain_circuit_with_abort(netlist, abort)?;
         if !super::pss_event::takes_event_shooting(&circuit) {
             return Ok(PssRoute::Native(Box::new(circuit)));
         }
@@ -2603,7 +2603,7 @@ impl Engine {
         // Build and prepare circuit
         let mut circuit = match built {
             Some(circuit) => circuit,
-            None => self.build_circuit_with_abort(netlist, abort)?,
+            None => self.build_time_domain_circuit_with_abort(netlist, abort)?,
         };
         let source_basis = crate::circuit::SourceTimeBasis {
             tstep: config.period() / config.points_per_period as Value,

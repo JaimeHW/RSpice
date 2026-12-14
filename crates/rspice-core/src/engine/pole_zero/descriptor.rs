@@ -222,7 +222,7 @@ impl Engine {
         let progress = StudyProgress::new(abort)?;
         let setup = progress.stage(0.0, 0.2);
         let engine = self.resolved_for_netlist(netlist);
-        let circuit = engine.build_circuit_with_abort(netlist, &setup)?;
+        let circuit = engine.build_time_domain_circuit_with_abort(netlist, &setup)?;
         Self::ensure_pz_circuit(
             &circuit,
             crate::engine::small_signal_bias::BiasSource::OperatingPoint,

@@ -1623,17 +1623,19 @@ fn non_rational_transfer_refusal(
 /// The token of [`nport_time_domain_refusal`].
 const NPORT_TIME_DOMAIN: &str = "analysis.nport.time_domain";
 
-/// An N-port in an analysis that needs its time-domain model. Frequency-
-/// domain analyses read its file directly: the small-signal ones, harmonic
-/// balance and its multi-tone form, and periodic small-signal analyses on a
-/// harmonic-balance carrier.
+/// An N-port in an analysis that needs its time-domain model but runs
+/// without it. Frequency-domain analyses read its file directly: the
+/// small-signal ones, harmonic balance and its multi-tone form, and periodic
+/// small-signal analyses on a harmonic-balance carrier. The time-domain ones
+/// build the realisation of its rational model, except an envelope, whose
+/// harmonic balance would need the model inside it.
 fn nport_time_domain_refusal(
     circuit: &CircuitData,
     analysis: CapabilityAnalysis,
     carrier: Option<PeriodicCarrier>,
 ) -> Option<UnsupportedCapabilityError> {
     use CapabilityAnalysis as A;
-    let port = circuit.nports.first()?;
+    let first = circuit.nports.first()?;
     let reads_file = match analysis {
         A::Op
         | A::Dc
@@ -1655,13 +1657,27 @@ fn nport_time_domain_refusal(
     if reads_file {
         return None;
     }
+    let (port, reason) = if analysis == A::Envelope {
+        (
+            first,
+            "an envelope would need the block's rational model inside harmonic balance, which \
+             RSpice does not build",
+        )
+    } else {
+        (
+            circuit
+                .nports
+                .iter()
+                .find(|port| port.time_domain.is_none())?,
+            "this run built the block from its file without the rational model a time-domain \
+             analysis needs",
+        )
+    };
     Some(
         UnsupportedCapabilityError::new(
             NPORT_TIME_DOMAIN,
             format!(
-                "N-port '{}' cannot take part in {}: that analysis needs a rational model of its \
-                 file, which this build does not make; frequency-domain analyses read the file \
-                 itself",
+                "N-port '{}' cannot take part in {}: {reason}",
                 port.name,
                 analysis.label()
             ),

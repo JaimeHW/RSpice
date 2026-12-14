@@ -2,15 +2,50 @@
 
 use super::SimulationError;
 use super::model_resolution::find_model_def;
+use crate::abort_signal::AbortSignal;
 use crate::device::nport::{
-    DcExtrapolation, HfExtrapolation, Interpolation, NPort, NPortNoise, NetworkData,
-    noise::TwoPortNoise,
+    DELAY_LINE_OHMS, DcExtrapolation, DelayedEntry, HfExtrapolation, Interpolation, NPort,
+    NPortNoise, NetworkData, TimeDomain, noise::TwoPortNoise,
 };
 use crate::netlist::{
     Element, ElementKind, NPortParameterKind, NPortTerminals, nport_parameter, nport_word_value,
 };
 use crate::resource::ResourceLimits;
 use crate::{CircuitData, Netlist, Value};
+use rspice_core_base::numerics::vector_fitting::{
+    self, FitError, FitOptions, FitReport, ModelPassivity, RationalModel, Samples,
+};
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+
+thread_local! {
+    static TIME_DOMAIN_BUILD: Cell<bool> = const { Cell::new(false) };
+}
+
+/// While it lives, the circuits this thread builds are for a time-domain
+/// analysis, so their N-ports carry their rational model's realisation.
+pub(crate) struct TimeDomainBuild {
+    before: bool,
+}
+
+impl TimeDomainBuild {
+    pub(crate) fn start() -> Self {
+        Self {
+            before: TIME_DOMAIN_BUILD.with(|flag| flag.replace(true)),
+        }
+    }
+
+    pub(crate) fn active() -> bool {
+        TIME_DOMAIN_BUILD.with(Cell::get)
+    }
+}
+
+impl Drop for TimeDomainBuild {
+    fn drop(&mut self) {
+        TIME_DOMAIN_BUILD.with(|flag| flag.set(self.before));
+    }
+}
 
 /// Every setting an N-port reads, at Spectre's defaults.
 #[derive(Debug, Clone, PartialEq)]
@@ -163,11 +198,18 @@ impl NPortSettings {
 }
 
 /// Read `element`'s file and add it to `circuit`.
+///
+/// A circuit built for a time-domain analysis (`time_domain`) takes the
+/// file's rational model and its realisation; so does any circuit whose
+/// frequency-domain analyses read the model (`interp=rational` or
+/// `acmodel=timedomain`).
 pub(crate) fn build_nport(
     circuit: &mut CircuitData,
     netlist: &Netlist,
     element: &Element,
     limits: &ResourceLimits,
+    time_domain: bool,
+    abort: &dyn AbortSignal,
 ) -> Result<(), SimulationError> {
     let ElementKind::NPort { terminals, .. } = &element.kind else {
         return Ok(());
@@ -182,12 +224,6 @@ pub(crate) fn build_nport(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| file.clone());
-    if settings.interp == "rational" || settings.time_domain_ac {
-        return Err(refuse(
-            "the rational model (interp=rational or acmodel=timedomain) is not available in this build"
-                .into(),
-        ));
-    }
     let text =
         crate::xspice::read_data_file_to_string_limited(&file, limits.max_external_data_bytes)
             .map_err(|error| refuse(format!("'{shown}' could not be read: {error}")))?;
@@ -333,15 +369,215 @@ pub(crate) fn build_nport(
     let branches = (1..=ports)
         .map(|k| circuit.allocate_branch_named(&format!("{name}#p{k}")))
         .collect();
-    circuit.nports.push(NPort {
+    let mut port = NPort {
         name: name.clone(),
         terminals,
         branches,
         multiplicity: settings.multiplicity,
         data,
         noise,
-    });
+        fitted: None,
+        time_domain: None,
+    };
+    let frequency_model = settings.interp == "rational" || settings.time_domain_ac;
+    if frequency_model || time_domain {
+        let model = fitted_model(name, &shown, &port.data, &settings, abort)?;
+        if frequency_model {
+            port.fitted = Some(Arc::clone(&model));
+        }
+        if time_domain {
+            realise(circuit, &mut port, model);
+        }
+    }
+    circuit.nports.push(port);
     Ok(())
+}
+
+/// A fit of an N-port's data, with what it achieved.
+struct Fit {
+    model: Arc<RationalModel>,
+    report: FitReport,
+    /// Whether the model meets the tolerance.
+    reached: bool,
+}
+
+/// The fits made in this process, by their data and settings: instances,
+/// sweep points, Monte Carlo trials and corners that read one file share
+/// one fit.
+fn fits() -> &'static Mutex<HashMap<[u8; 32], Arc<Fit>>> {
+    static FITS: OnceLock<Mutex<HashMap<[u8; 32], Arc<Fit>>>> = OnceLock::new();
+    FITS.get_or_init(Default::default)
+}
+
+/// What a fit of `data` under `options` is keyed by.
+fn fit_key(data: &NetworkData, options: &FitOptions) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    let mut number = |value: f64| {
+        hasher.update(&value.to_bits().to_le_bytes());
+    };
+    let (frequencies, matrices) = data.points();
+    number(data.ports() as f64);
+    for (&frequency, matrix) in frequencies.iter().zip(matrices) {
+        number(frequency);
+        for value in matrix {
+            number(value.re);
+            number(value.im);
+        }
+    }
+    data.dc().iter().copied().for_each(&mut number);
+    data.reference_ohms().iter().copied().for_each(&mut number);
+    number(options.relative_tolerance);
+    number(options.absolute_tolerance);
+    number(options.order.map_or(-1.0, |order| order as f64));
+    number(f64::from(u8::from(options.extract_delay)));
+    number(f64::from(u8::from(options.enforce_passivity)));
+    *hasher.finalize().as_bytes()
+}
+
+/// The rational model of `data`, fitted once per process for its data and
+/// settings, with its notes said each time a circuit takes it.
+fn fitted_model(
+    name: &str,
+    shown: &str,
+    data: &NetworkData,
+    settings: &NPortSettings,
+    abort: &dyn AbortSignal,
+) -> Result<Arc<RationalModel>, SimulationError> {
+    let options = FitOptions {
+        relative_tolerance: settings.relerr,
+        absolute_tolerance: settings.abserr,
+        order: settings.ratorder,
+        ..FitOptions::default()
+    };
+    let key = fit_key(data, &options);
+    let cached = fits()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&key)
+        .cloned();
+    let fit = match cached {
+        Some(fit) => fit,
+        None => {
+            let (frequencies, matrices) = data.points();
+            // The DC matrix is held exactly, so a 0 Hz point adds nothing.
+            let first = usize::from(frequencies.first() == Some(&0.0));
+            let samples = Samples {
+                ports: data.ports(),
+                frequencies_hz: &frequencies[first..],
+                matrices: &matrices[first..],
+                dc: Some(data.dc()),
+            };
+            let fit = match vector_fitting::fit(&samples, &options, abort) {
+                Ok((model, report)) => Fit {
+                    model: Arc::new(model),
+                    report,
+                    reached: true,
+                },
+                Err(FitError::NotReached { model, report }) => Fit {
+                    model: Arc::new(*model),
+                    report: *report,
+                    reached: false,
+                },
+                Err(FitError::Aborted) => return Err(SimulationError::Aborted),
+                Err(error) => {
+                    return Err(SimulationError::Circuit(format!(
+                        "{name}: '{shown}' has no rational model: {error}"
+                    )));
+                }
+            };
+            let fit = Arc::new(fit);
+            fits()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(key, Arc::clone(&fit));
+            fit
+        }
+    };
+    let report = &fit.report;
+    let entry = |(k, j): (usize, usize)| format!("S{}{}", k + 1, j + 1);
+    if !fit.reached {
+        log::warn!(
+            "{name}: the closest rational model of '{shown}' has {} poles and misses \
+             the fit tolerance by a factor of {:.3}, worst in {} at {}; time-domain \
+             results carry that error. Raise ratorder or relerr to change it.",
+            report.order,
+            report.worst_error,
+            entry(report.worst_entry),
+            engineering_hz(report.worst_frequency_hz),
+        );
+    }
+    match report.passivity {
+        ModelPassivity::Passive => {}
+        ModelPassivity::Enforced { change } if change > 1.0 => log::warn!(
+            "{name}: the rational model of '{shown}' was made passive at a cost of {change:.3} \
+             times the fit tolerance."
+        ),
+        ModelPassivity::Enforced { .. } => {}
+        ModelPassivity::NotPassive {
+            worst_singular_value,
+            frequency_hz,
+            ..
+        } => log::warn!(
+            "{name}: the rational model of '{shown}' gains {worst_singular_value:.4} at {}, \
+             so a time-domain run that it closes a loop around may grow without bound.",
+            engineering_hz(frequency_hz),
+        ),
+    }
+    Ok(Arc::clone(&fit.model))
+}
+
+/// Add `port`'s realisation of `model` to `circuit`: its state nodes and their
+/// capacitors, and each delayed entry's launching branch and line.
+fn realise(circuit: &mut CircuitData, port: &mut NPort, model: Arc<RationalModel>) {
+    let n = port.ports();
+    let name = port.name.clone();
+    let realisation = model.state_space();
+    let order = realisation.b.len();
+    let capacitance = 1.0 / realisation.time_scale;
+    let mut states = Vec::with_capacity(n * order);
+    for j in 1..=n {
+        for state in 1..=order {
+            let node = circuit.get_or_create_node(&format!("{name}.__x{j}_{state}"));
+            circuit.capacitors.add_internal(
+                format!("{name}.__cx{j}_{state}"),
+                node,
+                0,
+                capacitance,
+            );
+            states.push(node);
+        }
+    }
+    let mut delayed = Vec::new();
+    for (entry, &delay) in realisation.delays_s.iter().enumerate() {
+        if delay <= 0.0 {
+            continue;
+        }
+        let (k, j) = (entry / n + 1, entry % n + 1);
+        let launch = circuit.get_or_create_node(&format!("{name}.__dly{k}_{j}"));
+        let far = circuit.get_or_create_node(&format!("{name}.__dlo{k}_{j}"));
+        let branch = circuit.allocate_branch_named(&format!("{name}#d{k}_{j}"));
+        circuit.tlines.push(crate::device::TransmissionLine::new(
+            format!("{name}.__t{k}_{j}"),
+            launch,
+            0,
+            far,
+            0,
+            DELAY_LINE_OHMS,
+            delay,
+        ));
+        delayed.push(DelayedEntry {
+            entry,
+            launch,
+            branch,
+            far,
+        });
+    }
+    port.time_domain = Some(TimeDomain {
+        model,
+        realisation,
+        states,
+        delayed,
+    });
 }
 
 /// A frequency as a sentence writes it: `300 kHz`, `6 GHz`.
