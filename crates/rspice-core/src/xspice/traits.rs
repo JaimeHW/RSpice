@@ -861,6 +861,20 @@ pub trait CodeModel: Send + Sync {
         Vec::new()
     }
 
+    /// The model's operating-point entry: its family and the quantities a
+    /// bias shows, in display order. `current_output` says whether an output
+    /// port is connected as a current. The default is a model with none.
+    fn op_report(
+        &self,
+        _ctx: &super::CmContext,
+        _current_output: &dyn Fn(&str) -> bool,
+    ) -> Option<(
+        crate::op_label::OpLabel,
+        Vec<(crate::op_label::OpLabel, Value)>,
+    )> {
+        None
+    }
+
     /// The model's device noise at its present state: currents between the
     /// terminals of its ports. The default is a model without device noise.
     fn port_noise_currents(&self, _ctx: &super::CmContext) -> Vec<PortNoiseCurrent> {

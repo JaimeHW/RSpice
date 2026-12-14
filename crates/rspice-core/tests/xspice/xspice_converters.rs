@@ -516,6 +516,53 @@ rl out 0 1k
 }
 
 #[test]
+fn a_bias_point_reports_each_converter_word_and_level() {
+    // 0.3 V of 1 V reads 76.8 LSB of 8 bits: code 77, or -51 in two's
+    // complement, which the DAC reads back the same way.
+    let deck = "\
+* converters at the bias
+vin in 0 dc 0.3
+aadc in null null null [b0 b1 b2 b3 b4 b5 b6 b7] ovr null adc8
+.model adc8 adc(coding=\"twos_complement\")
+adac [b0 b1 b2 b3 b4 b5 b6 b7] null null null out dac8
+.model dac8 dac(coding=\"twos_complement\")
+aidac [b0 b1 b2 b3 b4 b5 b6 b7] null null null %id(0 iout) idac8
+.model idac8 dac(coding=\"twos_complement\" vmax=1m)
+rl out 0 1k
+ri iout 0 1k
+.end
+";
+    let netlist = Netlist::parse(deck).expect("deck parses");
+    let (_, report) = Engine::default()
+        .run_dc_op_with_report(&netlist)
+        .expect("the operating point solves");
+    let entry = |name: &str| {
+        report
+            .entries
+            .iter()
+            .find(|entry| entry.name.eq_ignore_ascii_case(name))
+            .unwrap_or_else(|| panic!("no entry for {name} in {report:?}"))
+    };
+    let adc = entry("aadc");
+    assert_eq!(adc.device_kind, "adc");
+    assert_eq!(adc.params[0], ("code", -51.0));
+    assert_eq!(adc.params[1], ("ovr", 0.0));
+    assert_eq!(adc.params[2].0, "in");
+    assert!((adc.params[2].1 - 0.3).abs() < 1e-12, "{adc:?}");
+    let dac = entry("adac");
+    assert_eq!(dac.device_kind, "dac");
+    assert_eq!(dac.params[0], ("code", -51.0));
+    assert_eq!(dac.params[1].0, "out");
+    assert!((dac.params[1].1 - 77.0 / 256.0).abs() < 1e-12, "{dac:?}");
+    let current = entry("aidac");
+    assert_eq!(current.params[1].0, "iout");
+    assert!(
+        (current.params[1].1 - 77e-3 / 256.0).abs() < 1e-15,
+        "{current:?}"
+    );
+}
+
+#[test]
 fn a_clocked_adc_biases_from_its_solved_reference_pins() {
     // The first iterations of the bias read REF+ and REF- at zero; the word
     // a run starts from is the one the solved references give: 0.35 V of

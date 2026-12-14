@@ -211,6 +211,16 @@ impl Transfer {
     fn msb(self) -> i64 {
         1i64 << (self.width - 1)
     }
+
+    /// The number a word's bit pattern stands for: signed in two's
+    /// complement.
+    fn signed(self, word: i64) -> i64 {
+        if self.coding == Coding::TwosComplement && word & self.msb() != 0 {
+            word - (1i64 << self.width)
+        } else {
+            word
+        }
+    }
 }
 
 fn read_transfer(ctx: &CmContext, model: &str, word_port: &str) -> CmResult<Transfer> {
@@ -428,6 +438,29 @@ impl CodeModel for MultiBitAdc {
         "adc"
     }
 
+    fn op_report(
+        &self,
+        ctx: &CmContext,
+        _current_output: &dyn Fn(&str) -> bool,
+    ) -> Option<(
+        crate::op_label::OpLabel,
+        Vec<(crate::op_label::OpLabel, Value)>,
+    )> {
+        use crate::op_label::OpLabel;
+        let reading = adc_reading(ctx).ok()?;
+        let word = ctx.int_state(ADC_WORD);
+        (word != ADC_NO_WORD).then(|| {
+            (
+                OpLabel::ADC,
+                vec![
+                    (OpLabel::CODE, reading.transfer.signed(word) as Value),
+                    (OpLabel::OVR, ctx.int_state(ADC_OVR) as Value),
+                    (OpLabel::IN, ctx.input("in")),
+                ],
+            )
+        })
+    }
+
     fn description(&self) -> &str {
         "Multi-bit analog-to-digital converter"
     }
@@ -637,6 +670,39 @@ fn settling_value(
 impl CodeModel for MultiBitDac {
     fn name(&self) -> &str {
         "dac"
+    }
+
+    /// The word and the output, a voltage or, connected as one, a current.
+    fn op_report(
+        &self,
+        ctx: &CmContext,
+        current_output: &dyn Fn(&str) -> bool,
+    ) -> Option<(
+        crate::op_label::OpLabel,
+        Vec<(crate::op_label::OpLabel, Value)>,
+    )> {
+        use crate::op_label::OpLabel;
+        let reading = dac_reading(ctx).ok()?;
+        let mut params = Vec::with_capacity(2);
+        if let Some(bits) = ctx.input_digital_vector_values("in") {
+            let known = bits
+                .iter()
+                .map(|bit| level(*bit))
+                .enumerate()
+                .try_fold(0i64, |word, (index, bit)| {
+                    bit.map(|high| word | (i64::from(high) << index))
+                });
+            if let Some(word) = known {
+                params.push((OpLabel::CODE, reading.transfer.signed(word) as Value));
+            }
+        }
+        let output = if current_output("out") {
+            OpLabel::IOUT
+        } else {
+            OpLabel::OUT
+        };
+        params.push((output, ctx.state(DAC_OUT)));
+        Some((OpLabel::DAC, params))
     }
 
     fn description(&self) -> &str {

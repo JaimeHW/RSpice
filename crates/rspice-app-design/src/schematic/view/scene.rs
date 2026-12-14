@@ -768,8 +768,8 @@ fn device_op_param_unit(name: &str) -> &'static str {
         return "V";
     }
     match name {
-        "id" | "ic" | "ib" => "A",
-        "vgs" | "vds" | "vbs" | "vth" | "vbe" | "vce" | "vd" => "V",
+        "id" | "ic" | "ib" | "iout" => "A",
+        "vgs" | "vds" | "vbs" | "vth" | "vbe" | "vce" | "vd" | "in" | "out" => "V",
         "gm" | "gds" | "gmb" | "gd" => "S",
         _ => "",
     }

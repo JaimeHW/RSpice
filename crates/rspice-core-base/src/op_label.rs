@@ -151,6 +151,9 @@ op_labels! {
     NONLINEAR_CORE = "NONLINEAR_CORE",
     /// A runtime-compiled Verilog-A module, whose own names label its report.
     VERILOGA = "VERILOGA",
+    /// The multi-bit converters, by their code models.
+    ADC = "adc",
+    DAC = "dac",
 
     // Operating regions.
     CUTOFF = "cutoff",
@@ -165,6 +168,16 @@ op_labels! {
     FORWARD = "forward",
 
     // Reported quantities.
+    /// A converter's word as a number: signed in two's complement.
+    CODE = "code",
+    /// An ADC's over-range flag, 1 while high.
+    OVR = "ovr",
+    /// An ADC's analog input, in volts.
+    IN = "in",
+    /// A DAC's voltage output, in volts.
+    OUT = "out",
+    /// A DAC's current output, in amperes.
+    IOUT = "iout",
     ID = "id",
     IG = "ig",
     IS = "is",
