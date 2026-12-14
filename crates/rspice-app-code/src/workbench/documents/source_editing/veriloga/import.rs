@@ -10,6 +10,7 @@ use crate::state::workspace::{
 };
 use crate::state::{LibraryManager, MAX_PROJECT_CODE_SOURCE_BYTES};
 use crate::workbench::MessageId;
+#[cfg(any(test, feature = "test-support"))]
 use crate::workbench::documents::source_editing::SourceEditingParts;
 use rspice_app_state::workbench::app_state::model::Model;
 
