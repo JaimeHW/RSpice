@@ -33,6 +33,10 @@ use runtime::Kernel;
 pub fn compile(plan: &CanonicalDigitalPlan) -> JitResult<Arc<DigitalProgram>> {
     static COMPILED: Mutex<Option<HashMap<[u8; 32], Weak<DigitalProgram>>>> = Mutex::new(None);
     let identity = plan.content_identity;
+    if identity == [0; 32] {
+        // An unsealed plan has no identity to share a program by.
+        return build(plan).map(Arc::new);
+    }
     {
         let compiled = COMPILED.lock().unwrap_or_else(|poison| poison.into_inner());
         if let Some(program) = compiled
