@@ -26,6 +26,12 @@ use crate::ui::widgets::table::{
     fitted_standard_width, group_band_width, scroll_room,
 };
 
+/// A revision apart from every other list's.
+fn next_revision() -> u64 {
+    static LISTS: AtomicU64 = AtomicU64::new(0);
+    LISTS.fetch_add(1, Ordering::Relaxed)
+}
+
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
     /// Times this thread worked out a list of parts.
@@ -74,7 +80,6 @@ impl PartsList {
         class: Option<DeviceClass>,
         keep: impl Fn(&PartRow) -> bool,
     ) -> Self {
-        static LISTS: AtomicU64 = AtomicU64::new(0);
         #[cfg(any(test, feature = "test-support"))]
         PARTS_LISTED.with(|listed| listed.set(listed.get() + 1));
         let places = index
@@ -120,7 +125,7 @@ impl PartsList {
             groups,
             ratings,
             index: Arc::clone(index),
-            revision: LISTS.fetch_add(1, Ordering::Relaxed),
+            revision: next_revision(),
             places,
             found,
             sources,
@@ -132,8 +137,46 @@ impl PartsList {
         Arc::ptr_eq(&self.index, index)
     }
 
+    /// Read the same rows from `index`, an index of the same parts whose
+    /// users alone changed, as an edit to a drawing leaves it, rather than
+    /// searching again: false where the rows may differ, as they do under
+    /// `scope` Used in this design. Where a row's count of users or its
+    /// kind's note changed, the table arranges its rows again.
+    pub fn follow(&mut self, index: &Arc<Catalog>, scope: &SourceKey) -> bool {
+        if self.is_of(index) {
+            return true;
+        }
+        if *scope == SourceKey::UsedInDesign || !index.lists_as(&self.index) {
+            return false;
+        }
+        let changed =
+            self.places
+                .iter()
+                .any(|place| match (self.index.at(*place), index.at(*place)) {
+                    (Some(was), Some(now)) => {
+                        was.used_by.len() != now.used_by.len() || was.older.len() != now.older.len()
+                    }
+                    _ => true,
+                });
+        self.index = Arc::clone(index);
+        if changed {
+            self.used = self.places.iter().any(|place| {
+                index
+                    .at(*place)
+                    .is_some_and(|part| !part.used_by.is_empty())
+            });
+            self.revision = next_revision();
+        }
+        true
+    }
+
     pub fn len(&self) -> usize {
         self.places.len()
+    }
+
+    /// Whether some row shows the design uses it, in a column of its own.
+    pub fn shows_used(&self) -> bool {
+        self.used
     }
 
     /// Whether the list shows the part `key` names.

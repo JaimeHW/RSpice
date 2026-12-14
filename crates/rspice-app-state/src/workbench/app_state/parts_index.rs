@@ -366,6 +366,15 @@ impl Catalog {
         self.parts.len() - self.unlisted.len() + in_folders.sum::<usize>()
     }
 
+    /// Whether `other` lists the same parts in the same places, outside
+    /// what the design uses: built on the same listing, with the same
+    /// library folders, so that only the parts' users can differ.
+    pub fn lists_as(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.places, &other.places)
+            && Arc::ptr_eq(&self.folders.parts, &other.folders.parts)
+            && self.unlisted == other.unlisted
+    }
+
     /// How many parts the design uses, with the names it gives that no
     /// source defines.
     pub const fn parts_in_design(&self) -> usize {

@@ -224,10 +224,18 @@ fn shown(workspace: &mut ModelsWorkspace, catalog: &Arc<Catalog>) -> Shown {
                 || shown.filter != workspace.filter
                 || shown.ranges != workspace.ratings)
     });
-    let held = last.filter(|shown| {
-        shown.list.is_of(catalog)
-            && shown.scope == workspace.scope
-            && shown.class == workspace.class
+    // A list of the same parts whose users alone changed is read again from
+    // the index as it stands, not searched again.
+    let held =
+        last.filter(|shown| shown.scope == workspace.scope && shown.class == workspace.class);
+    let held = held.and_then(|mut shown| {
+        let used = shown.list.shows_used();
+        let follows = shown.list.is_of(catalog)
+            || Arc::get_mut(&mut shown.list).is_some_and(|list| list.follow(catalog, &shown.scope));
+        if shown.list.shows_used() != used {
+            shown.wanted = None;
+        }
+        follows.then_some(shown)
     });
     if let Some(shown) = &held
         && shown.filter == workspace.filter

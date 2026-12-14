@@ -81,6 +81,54 @@ fn an_idle_frame_lists_no_part_again_and_a_change_shows_at_once() {
     assert_eq!(listed(), 0, "an idle frame after a change lists no part");
 }
 
+/// A part of the design renamed gives the parts their users again and
+/// lists no part again: the list reads its rows from the index as it
+/// stands, and shows what the design uses of them.
+#[test]
+fn a_rename_in_the_drawing_lists_no_part_again() {
+    let mut replay = Replay::new().sized(egui::vec2(1600.0, 900.0));
+    let model = &mut replay.app.state.model;
+    model.model_library_manager.clear();
+    model.model_library_manager.add_library(vendor());
+    let mut part = rspice_app_state::state::Component::new(
+        1,
+        ComponentType::Diode,
+        rspice_app_state::state::Point::new(0, 0),
+    )
+    .with_name_value("D1", "D0001");
+    part.params = "model_library=vendor".to_owned();
+    model.schematic.document_mut_for_test().components = vec![part];
+    replay.app.state.workbench.activate(Workspace::Models);
+    assert!(lists(&replay.frames(Vec::new()), "D0000"));
+    listed();
+
+    let document = replay.app.state.model.schematic.document_mut_for_test();
+    document.components[0].name = "D2".to_owned();
+    replay.frames(Vec::new());
+    assert_eq!(listed(), 0, "a rename lists no part again");
+    let index = replay.app.state.model.parts_index();
+    let users = index
+        .parts
+        .iter()
+        .find(|part| part.name == "D0001")
+        .map(|part| part.used_by.len());
+    assert_eq!(users, Some(1));
+
+    // A second user changes a count the table sorts by: the rows stand,
+    // and the count changes.
+    let mut second = rspice_app_state::state::Component::new(
+        2,
+        ComponentType::Diode,
+        rspice_app_state::state::Point::new(80, 0),
+    )
+    .with_name_value("D3", "D0001");
+    second.params = "model_library=vendor".to_owned();
+    let document = replay.app.state.model.schematic.document_mut_for_test();
+    document.components.push(second);
+    replay.frames(Vec::new());
+    assert_eq!(listed(), 0, "a part placed lists no part again");
+}
+
 /// Choose model… lists the cards the part can take once, for as long as it
 /// is open and nothing is typed.
 #[test]
