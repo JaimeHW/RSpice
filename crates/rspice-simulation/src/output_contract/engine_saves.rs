@@ -327,7 +327,7 @@ impl EngineSaveList {
         // A terminal current is a name the engine reports, which the
         // calculator does not read: the list names it as the deck spells it.
         if let Some((device, quantity)) =
-            rspice_results::saved_output::device_current_probe(&output.source_expression)
+            rspice_results::saved_output::device_trace_probe(&output.source_expression)
         {
             self.push(format!("@{}[{quantity}]", engine_name(device)));
             return Ok(());

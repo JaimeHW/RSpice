@@ -632,6 +632,80 @@ fn ground_and_spaced_probes_evaluate_after_project_reload() {
     }
 }
 
+/// A run keeps a module's variable by the name a deck reads it by, `X1:vin`,
+/// never as a node's voltage: Save all keeps it beside the nodes, and an
+/// output of `@x1[vin]` reads it in a transient as in an operating point.
+#[test]
+fn a_run_keeps_a_module_variable_by_its_own_name() {
+    let directory = std::env::temp_dir().join(format!(
+        "rspice_app_runs_module_variable_{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&directory).expect("create the model directory");
+    let model = directory.join("follower.va");
+    std::fs::write(
+        &model,
+        "`include \"disciplines.vams\"\n\
+         module follower(inp, out);\n\
+         \x20 inout inp, out;\n\
+         \x20 electrical inp, out;\n\
+         \x20 (* units=\"V\", desc=\"Input voltage.\" *) real vin;\n\
+         \x20 analog begin\n\
+         \x20   vin = V(inp);\n\
+         \x20   I(out) <+ (V(out) - 2.0 * vin) / 1000.0;\n\
+         \x20 end\n\
+         endmodule\n",
+    )
+    .expect("write the model");
+    let deck = format!(
+        "Module variable\nV1 in 0 DC 0.5 SIN(0.5 0.25 100meg)\nX1 in out follower\n\
+         R1 out 0 1k\n.va \"{}\" follower\n.end\n",
+        model.display().to_string().replace('\\', "/")
+    );
+    let transient = AnalysisSpec::Transient {
+        stop_time: 1e-8,
+        step_time: 1e-10,
+        start_time: 0.0,
+        max_timestep: Some(1e-10),
+        uic: false,
+    };
+    let everything = run(&deck, transient.clone(), &[], OutputSelectionMode::SaveAll);
+    let asked = [output("Input", "@x1[vin]"), output("Node", "V(in)")];
+    let transient = run(&deck, transient, &asked, OutputSelectionMode::ExplicitOnly);
+    let point = run(
+        &deck,
+        AnalysisSpec::dc_op(),
+        &asked,
+        OutputSelectionMode::ExplicitOnly,
+    );
+    let _ = std::fs::remove_dir_all(&directory);
+
+    let kept = everything.analyses[0]
+        .waveforms
+        .iter()
+        .map(|wave| (wave.name.as_str(), wave.unit.as_deref()))
+        .collect::<Vec<_>>();
+    assert!(kept.contains(&("X1:vin", Some("V"))), "{kept:?}");
+    assert!(
+        !kept.iter().any(|(name, _)| name.starts_with("V(X1:")),
+        "{kept:?}"
+    );
+    for run in [&transient, &point] {
+        let samples = |name: &str| {
+            materialized(run, name, 1)[0]
+                .y
+                .read_whole()
+                .unwrap()
+                .to_vec()
+        };
+        let (input, node) = (samples("Input"), samples("Node"));
+        assert_eq!(input.len(), node.len());
+        for (input, node) in input.iter().zip(&node) {
+            assert_close(*input, *node);
+        }
+    }
+}
+
 /// Save all keeps the transient's own waveforms, whose engine names a node's
 /// voltage by the node alone. It names each `V(<node>)` as the engine spells
 /// the node, an instance's `V(X1.N1)` too, as the plan's outputs and every

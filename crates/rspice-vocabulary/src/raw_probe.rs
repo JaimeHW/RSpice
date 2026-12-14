@@ -19,8 +19,8 @@ pub fn raw_probe_unit(expression: &str) -> Option<&'static str> {
 pub fn validate_raw_probe(expression: &str) -> Result<(), String> {
     let expression = expression.trim();
     if expression.starts_with('@') {
-        return device_current_probe(expression).map(|_| ()).ok_or_else(|| {
-            "device current must use @device[i], @device[id], @device[ig], or another terminal current".to_owned()
+        return device_trace_probe(expression).map(|_| ()).ok_or_else(|| {
+            "device probe must be a terminal current, as @m1[id] is, or a variable of a module instance, as @x1[vdiff] is".to_owned()
         });
     }
     let open = expression
@@ -59,6 +59,40 @@ pub fn device_current_probe(expression: &str) -> Option<(&str, &str)> {
     terminal.then_some((device, quantity))
 }
 
+/// A device value the engine records as a trace over a run: a terminal
+/// current ([`device_current_probe`]), or a variable of a module instance,
+/// `@x1[vdiff]`, which every analysis with an operating state keeps as it
+/// keeps the instance's nodes. An instance is an X card, so `@x1.m1[gm]`
+/// stays the transistor's operating-point report.
+pub fn device_trace_probe(expression: &str) -> Option<(&str, &str)> {
+    if let Some(current) = device_current_probe(expression) {
+        return Some(current);
+    }
+    let body = expression.trim().strip_prefix('@')?;
+    let (device, quantity) = body.strip_suffix(']')?.split_once('[')?;
+    module_variable(device, quantity)
+}
+
+/// The name a run gives a module instance's variable, `X1:vdiff`, split into
+/// the instance and the variable; `None` for any other name, a node's
+/// included.
+pub fn module_variable_name(name: &str) -> Option<(&str, &str)> {
+    let (instance, variable) = name.trim().rsplit_once(':')?;
+    module_variable(instance, variable)
+}
+
+/// `instance` is an X card's path and `variable` an identifier.
+fn module_variable<'a>(instance: &'a str, variable: &'a str) -> Option<(&'a str, &'a str)> {
+    parse_probe_target(instance).ok()?;
+    let leaf = instance.rsplit(['.', ':', '/']).next().unwrap_or(instance);
+    let mut characters = variable.chars();
+    let named = characters
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && characters.all(|rest| rest.is_ascii_alphanumeric() || rest == '_');
+    (leaf.starts_with(['x', 'X']) && named).then_some((instance, variable))
+}
+
 /// Resolve one probe token — a node, device, or noise-source name, optionally
 /// scoped — against the one instance-path grammar.
 ///
@@ -95,6 +129,29 @@ mod tests {
             "@x1[]",
         ] {
             assert!(device_current_probe(other).is_none(), "{other}");
+        }
+    }
+
+    /// A module instance's variable is a trace the run keeps, as its pin
+    /// meter is, though no current; a transistor's report stays a report.
+    #[test]
+    fn a_module_variable_is_a_trace_but_no_current() {
+        for variable in ["@x1[vdiff]", "@X1[Vdiff]", "@x1.x2[gm_eff]", "@x1[iout]"] {
+            assert!(device_trace_probe(variable).is_some(), "{variable}");
+            assert!(validate_raw_probe(variable).is_ok(), "{variable}");
+        }
+        assert_eq!(raw_probe_unit("@x1[vdiff]"), None);
+        for other in ["@m1[gm]", "@x1.m1[gm]", "@x1[]", "@x1[2v]", "@x1[v-diff]"] {
+            assert!(device_trace_probe(other).is_none(), "{other}");
+            assert!(validate_raw_probe(other).is_err(), "{other}");
+        }
+        assert_eq!(module_variable_name("X1:vdiff"), Some(("X1", "vdiff")));
+        assert_eq!(
+            module_variable_name("x1.x2:gm_eff"),
+            Some(("x1.x2", "gm_eff"))
+        );
+        for node in ["out", "X1.mid", "m1:gm", "X1:"] {
+            assert_eq!(module_variable_name(node), None, "{node}");
         }
     }
 }

@@ -196,10 +196,19 @@ fn find_waveform<'a, W: OutputWaveform>(waveforms: &'a [W], requested: &str) -> 
     let requested = requested.trim();
     find_literal_waveform(waveforms, requested).or_else(|| {
         if let Some((device, quantity)) =
-            rspice_results::saved_output::device_current_probe(requested)
+            rspice_results::saved_output::device_trace_probe(requested)
         {
-            let engine = rspice_vocabulary::hierarchy_path::ProbeTarget::engine_alias(device)?;
-            return find_literal_waveform(waveforms, &format!("@{engine}[{quantity}]"));
+            let engine = rspice_vocabulary::hierarchy_path::ProbeTarget::engine_alias(device);
+            let instance = engine.as_deref().unwrap_or(device);
+            // A module's variable is kept under the name a deck reads it by,
+            // `X1:vdiff`, of which `@X1[vdiff]` is another spelling.
+            let variable = rspice_results::saved_output::device_current_probe(requested)
+                .is_none()
+                .then(|| find_literal_waveform(waveforms, &format!("{instance}:{quantity}")))
+                .flatten();
+            return variable.or_else(|| {
+                find_literal_waveform(waveforms, &format!("@{}[{quantity}]", engine.as_deref()?))
+            });
         }
         let (current, node) = probe_identity(requested);
         let engine = rspice_vocabulary::hierarchy_path::ProbeTarget::engine_alias(node)?;

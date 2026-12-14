@@ -68,7 +68,14 @@ fn in_memory(
         &NoAbort,
     )
     .unwrap();
-    let converted = convert_transient_result(&netlist, run, config.start_time, &NoAbort).unwrap();
+    let converted = convert_transient_result(
+        &netlist,
+        &Default::default(),
+        run,
+        config.start_time,
+        &NoAbort,
+    )
+    .unwrap();
     (converted, convergence, full_time)
 }
 

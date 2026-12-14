@@ -136,12 +136,21 @@ where
                         }
                         if receipt.output_kind == SavedOutputKind::RawVoltageOrCurrent {
                             let waveform = &waveforms[member.waveform_name.as_str()];
-                            let unit =
-                                raw_probe_unit(&receipt.source_expression).ok_or_else(|| {
+                            // A module's variable is in the units its module
+                            // states; every other raw probe is a voltage or a
+                            // current.
+                            let unit = raw_probe_unit(&receipt.source_expression);
+                            if unit.is_none()
+                                && device_trace_probe(&receipt.source_expression).is_none()
+                            {
+                                return Err(
                                     "saved-output DC raw probe has no voltage/current identity"
-                                        .to_owned()
-                                })?;
-                            if waveform.unit != Some(unit) || waveform.complex {
+                                        .to_owned(),
+                                );
+                            }
+                            if unit.is_some_and(|unit| waveform.unit != Some(unit))
+                                || waveform.complex
+                            {
                                 return Err(
                                     "saved-output DC raw member has an inconsistent quantity"
                                         .to_owned(),

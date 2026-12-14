@@ -2740,7 +2740,7 @@ fn reads_one_column(contract: &PreparedSavedOutput) -> bool {
         return false;
     }
     let expression = contract.source_expression().trim();
-    if rspice_results::saved_output::device_current_probe(expression).is_some() {
+    if rspice_results::saved_output::device_trace_probe(expression).is_some() {
         return true;
     }
     let Some((function, rest)) = expression.split_once('(') else {

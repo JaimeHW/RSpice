@@ -2,7 +2,7 @@
 
 use super::SavedOutputKind;
 use crate::calculator::{ast::CalculatorExpr, parser::Parser};
-use rspice_vocabulary::raw_probe::{device_current_probe, validate_raw_probe};
+use rspice_vocabulary::raw_probe::{device_trace_probe, validate_raw_probe};
 use std::collections::BTreeSet;
 use std::ops::Range;
 
@@ -17,7 +17,7 @@ pub fn saved_output_references(
         SavedOutputKind::RawVoltageOrCurrent => {
             let expression = expression.trim();
             validate_raw_probe(expression)?;
-            if device_current_probe(expression).is_some() {
+            if device_trace_probe(expression).is_some() {
                 references.insert(expression.to_ascii_lowercase());
                 return Ok(Some(references));
             }
@@ -107,7 +107,7 @@ pub fn respell_saved_output_nodes(
 fn raw_probe_nodes(expression: &str) -> Result<Vec<(Range<usize>, String)>, String> {
     validate_raw_probe(expression)?;
     let trimmed = expression.trim();
-    if device_current_probe(trimmed).is_some() {
+    if device_trace_probe(trimmed).is_some() {
         return Ok(Vec::new());
     }
     let open = trimmed.find('(').expect("validated probe");

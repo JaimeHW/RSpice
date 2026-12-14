@@ -19,7 +19,7 @@ use rspice_simulation_contract::plan_model::SimulationPlan;
 use rspice_simulation_contract::run_set::{AxisTarget, RunSetState};
 use rspice_simulation_contract::setup_state::SimulationSetup;
 use rspice_vocabulary::hierarchy_path::ProbeTarget;
-use rspice_vocabulary::raw_probe::{device_current_probe, validate_raw_probe};
+use rspice_vocabulary::raw_probe::{device_trace_probe, validate_raw_probe};
 
 use super::*;
 use crate::simulation::plan::OptionsDialogState;
@@ -306,7 +306,7 @@ fn moved_name(name: &str, current: bool, paths: &PathMappings) -> Result<Option<
 /// written in, and any other expression's probes as the outputs' own rename
 /// writes them.
 fn moved_signal(expression: &str, paths: &PathMappings) -> Result<Option<String>, String> {
-    if let Some((device, quantity)) = device_current_probe(expression) {
+    if let Some((device, quantity)) = device_trace_probe(expression) {
         return Ok(moved_name(device, true, paths)?.map(|device| format!("@{device}[{quantity}]")));
     }
     if validate_raw_probe(expression).is_ok()

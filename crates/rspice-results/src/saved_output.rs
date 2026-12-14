@@ -11,7 +11,8 @@ mod expressions;
 pub use expressions::{respell_saved_output_nodes, saved_output_references};
 #[cfg(feature = "engine-evidence")]
 pub use rspice_vocabulary::raw_probe::{
-    device_current_probe, parse_probe_target, raw_probe_unit, validate_raw_probe,
+    device_current_probe, device_trace_probe, parse_probe_target, raw_probe_unit,
+    validate_raw_probe,
 };
 
 /// Initial presentation intent, independent from whether and how the full
@@ -65,8 +66,9 @@ impl SavedOutputKind {
     }
 
     /// The kind `expression` is, read from how it is written, never chosen: a
-    /// node voltage, a branch current or a terminal current (`V(out)`,
-    /// `V(a, b)`, `I(V1)`, `@m1[id]`); any other device operating-point
+    /// node voltage, a branch current, a terminal current or a module
+    /// instance's variable, each a trace a run keeps (`V(out)`, `V(a, b)`,
+    /// `I(V1)`, `@m1[id]`, `@x1[vdiff]`); any other device operating-point
     /// quantity (`@m1[gm]`); an S-parameter (`S(2,1)`); one noise
     /// contributor (`noise(r1)`). Anything else is an expression in the
     /// calculator's language, whether it is a waveform or a single number.
@@ -300,6 +302,7 @@ mod tests {
             ("V(/X1/n)", RawVoltageOrCurrent),
             ("I(V1)", RawVoltageOrCurrent),
             ("@m1[id]", RawVoltageOrCurrent),
+            ("@x1[vdiff]", RawVoltageOrCurrent),
             ("@x1.m1[gm]", DeviceOperatingPointQuantity),
             ("@m1", DeviceOperatingPointQuantity),
             ("S(2,1)", RfPortQuantity),

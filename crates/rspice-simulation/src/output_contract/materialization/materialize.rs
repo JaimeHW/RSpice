@@ -349,8 +349,12 @@ fn name_transient_node_voltages<W: OutputWaveform>(
     }
     for waveform in &mut analysis.waveforms {
         let name = &waveform.as_ref().name;
-        // A branch current is `I(V1)` already; a device quantity is `@M1[id]`.
-        if name.contains(['(', ')', '|', '@']) || name.trim().is_empty() {
+        // A branch current is `I(V1)` already; a device quantity is `@M1[id]`,
+        // and a module's variable `X1:vdiff`.
+        if name.contains(['(', ')', '|', '@'])
+            || name.trim().is_empty()
+            || rspice_vocabulary::raw_probe::module_variable_name(name).is_some()
+        {
             continue;
         }
         let voltage = format!("V({name})");

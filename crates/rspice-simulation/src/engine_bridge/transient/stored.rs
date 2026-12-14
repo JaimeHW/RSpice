@@ -625,6 +625,7 @@ impl StoredTransient {
         &self,
         window: &OutputWindow,
         saves: &rspice_core::netlist::SaveSet,
+        modules: &rspice_core::execution::ModuleVariableUnits,
         abort: &dyn AbortSignal,
     ) -> Result<
         (
@@ -673,18 +674,17 @@ impl StoredTransient {
                     let Some(trace) = self.shell.device_op_traces.get(index) else {
                         continue;
                     };
-                    // A lead power the rows summed is the device's `P(dev)`.
-                    let power = trace.parameter.eq_ignore_ascii_case("P")
-                        && saves.selects_power(&trace.device_name);
-                    if power {
-                        (format!("P({})", trace.device_name), "W".to_owned())
-                    } else if saves.selects_device_param(&trace.device_name, &trace.parameter) {
-                        let (name, unit) =
-                            super::device_value_waveform(&trace.device_name, &trace.parameter);
-                        (name, unit.to_owned())
-                    } else {
+                    // A lead power the rows summed is the device's `P(dev)`, and a
+                    // module's variable is `X1:vdiff`, as in a run held in memory.
+                    let Some(saved) = super::saved_device_waveform(
+                        saves,
+                        modules,
+                        &trace.device_name,
+                        &trace.parameter,
+                    ) else {
                         continue;
-                    }
+                    };
+                    saved
                 }
                 _ => continue,
             };

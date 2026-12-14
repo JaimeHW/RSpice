@@ -19,7 +19,7 @@ pub use crate::output_policy::OutputSelectionMode;
 use rspice_results::saved_output::parse_probe_target;
 pub use rspice_results::saved_output::{
     ComplexExpressionPolicy, SavedOutputDisplayIntent, SavedOutputKind, device_current_probe,
-    raw_probe_unit, saved_output_references, validate_raw_probe,
+    device_trace_probe, raw_probe_unit, saved_output_references, validate_raw_probe,
 };
 
 /// Authored authority for a saved output. Probe-owned rows remain in the plan
@@ -200,6 +200,9 @@ impl SavedOutput {
             SavedOutputKind::RawVoltageOrCurrent => match raw_probe_unit(&self.source_expression) {
                 Some("V") => "volts",
                 Some("A") => "amperes",
+                None if device_trace_probe(&self.source_expression).is_some() => {
+                    "from device quantity"
+                }
                 _ => "invalid probe",
             },
             SavedOutputKind::DerivedExpression => "resolved from expression",

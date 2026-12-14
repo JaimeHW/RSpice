@@ -39,7 +39,7 @@ pub(super) fn resolve_bound_raw_probe<'a, W: OutputWaveform + 'a>(
     complex_domain: bool,
     resolve: impl Fn(&str) -> Result<Source<'a, W>, String>,
 ) -> Result<W, String> {
-    if rspice_results::saved_output::device_current_probe(expression).is_some() {
+    if rspice_results::saved_output::device_trace_probe(expression).is_some() {
         return match resolve(expression.trim())? {
             Source::Waveform(source) => Ok(clone_with_name(source, output_name)),
             Source::Ground => Err("device current cannot bind to voltage ground".to_owned()),

@@ -348,8 +348,13 @@ impl EngineBridge {
                 .try_into_transient()
                 .map_err(SimulationError::SolverError)?;
         }
-        let mut converted =
-            convert_transient_result(netlist, tran_result, config.start_time, abort)?;
+        let mut converted = convert_transient_result(
+            netlist,
+            &engine.module_variable_units(),
+            tran_result,
+            config.start_time,
+            abort,
+        )?;
         finish_transient(
             &mut converted,
             convergence,
@@ -531,6 +536,7 @@ fn filtered_transient_values(
 
 fn convert_transient_result(
     netlist: &rspice_core::Netlist,
+    modules: &rspice_core::execution::ModuleVariableUnits,
     tran_result: rspice_core::engine::TransientResult,
     start_time: f64,
     abort: &dyn AbortSignal,
@@ -623,20 +629,16 @@ fn convert_transient_result(
 
     for trace in &tran_result.device_op_traces {
         ensure_not_aborted(abort)?;
-        let power = trace.parameter.eq_ignore_ascii_case("P")
-            && netlist.saves.selects_power(&trace.device_name);
-        if trace.values.is_empty()
-            || !(power
-                || netlist
-                    .saves
-                    .selects_device_param(&trace.device_name, &trace.parameter))
-        {
+        if trace.values.is_empty() {
             continue;
         }
-        let (name, unit) = if power {
-            (format!("P({})", trace.device_name), "W")
-        } else {
-            device_value_waveform(&trace.device_name, &trace.parameter)
+        let Some((name, unit)) = saved_device_waveform(
+            &netlist.saves,
+            modules,
+            &trace.device_name,
+            &trace.parameter,
+        ) else {
+            continue;
         };
         waveforms.insert(
             name.clone(),
@@ -651,7 +653,7 @@ fn convert_transient_result(
                     start_time,
                     interpolate_start,
                 )?,
-                unit,
+                &unit,
             ),
         );
     }
@@ -707,6 +709,30 @@ fn node_waveform(
         Some(InstanceUnknown::BranchCurrent) => Some((format!("I({node})"), "A")),
         Some(InstanceUnknown::Private) => None,
     }
+}
+
+/// The waveform a value a device recorded over the run becomes, or `None` when the deck does
+/// not save it: a lead power, `P(m1)`; a variable of a module instance under the name a deck
+/// reads it by, `X1:vdiff`, in the units its module states, whether the deck names it so, as
+/// `@X1[vdiff]`, or keeps everything; any other value as `@m1[gm]`.
+fn saved_device_waveform(
+    saves: &rspice_core::netlist::SaveSet,
+    modules: &rspice_core::execution::ModuleVariableUnits,
+    device: &str,
+    parameter: &str,
+) -> Option<(String, String)> {
+    if parameter.eq_ignore_ascii_case("P") && saves.selects_power(device) {
+        return Some((format!("P({device})"), "W".to_owned()));
+    }
+    if let Some(units) = modules.units_of(device, parameter) {
+        let name = format!("{device}:{parameter}");
+        return (saves.selects_raw_name(&name) || saves.selects_device_param(device, parameter))
+            .then(|| (name, units.to_owned()));
+    }
+    saves.selects_device_param(device, parameter).then(|| {
+        let (name, unit) = device_value_waveform(device, parameter);
+        (name, unit.to_owned())
+    })
 }
 
 /// The waveform a device's operating-point value becomes when the deck saves it: `@m1[gm]`, in
@@ -910,14 +936,25 @@ fn convert_stored_transient(
                 .map_err(translate)?
                 .try_into_transient()
                 .map_err(SimulationError::SolverError)?;
-            match convert_transient_result(netlist, thinned, start_time, abort)? {
+            match convert_transient_result(
+                netlist,
+                &engine.module_variable_units(),
+                thinned,
+                start_time,
+                abort,
+            )? {
                 SimulationResult::Transient {
                     time, waveforms, ..
                 } => (time, waveforms),
                 _ => unreachable!("a transient converts to a transient result"),
             }
         }
-        None => stored.waveforms(&window, &netlist.saves, abort)?,
+        None => stored.waveforms(
+            &window,
+            &netlist.saves,
+            &engine.module_variable_units(),
+            abort,
+        )?,
     };
     let result = SimulationResult::Transient {
         time,
@@ -1564,6 +1601,75 @@ mod tests {
         );
     }
 
+    /// A run keeps a module's variable under the name a deck reads it by,
+    /// `X1:vdiff`, in the units its module states: when the deck names it
+    /// so, when it names it `@X1[vdiff]`, and when it keeps everything, as
+    /// a deck with no save list does. A deck that names other signals alone
+    /// keeps none.
+    #[test]
+    fn a_transient_keeps_a_module_variable_by_the_name_a_deck_reads_it_by() {
+        let directory = std::env::temp_dir().join(format!(
+            "rspice_simulation_module_variable_{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&directory).expect("create the model directory");
+        let model = directory.join("follower.va");
+        std::fs::write(
+            &model,
+            "`include \"disciplines.vams\"\n\
+             module follower(inp, out);\n\
+             \x20 inout inp, out;\n\
+             \x20 electrical inp, out;\n\
+             \x20 (* units=\"V\", desc=\"Input voltage.\" *) real vin;\n\
+             \x20 analog begin\n\
+             \x20   vin = V(inp);\n\
+             \x20   I(out) <+ (V(out) - 2.0 * vin) / 1000.0;\n\
+             \x20 end\n\
+             endmodule\n",
+        )
+        .expect("write the model");
+        let path = model.display().to_string().replace('\\', "/");
+        let kept = |save: &str| {
+            let netlist = parse_netlist(&format!(
+                "* module variable\nV1 in 0 SIN(0 1 100meg)\nX1 in out follower\n\
+                 R1 out 0 1k\n.va \"{path}\" follower\n{save}\n.end\n"
+            ));
+            let result = EngineBridge::new()
+                .run_transient(
+                    &netlist,
+                    &TransientAnalysisConfig {
+                        stop_time: 10e-9,
+                        step_time: 0.1e-9,
+                        ..TransientAnalysisConfig::default()
+                    },
+                    &rspice_core::NoAbort,
+                )
+                .expect("the transient runs");
+            let SimulationResult::Transient { waveforms, .. } = result else {
+                panic!("a transient result");
+            };
+            let mut variables = waveforms
+                .values()
+                .filter(|waveform| waveform.name.to_ascii_lowercase().contains("vin"))
+                .map(|waveform| (waveform.name.clone(), waveform.y_unit.clone()))
+                .collect::<Vec<_>>();
+            variables.sort();
+            variables
+        };
+        let variable = vec![("X1:vin".to_owned(), "V".to_owned())];
+        let named = kept(".SAVE V(out) X1:vin");
+        let at = kept(".SAVE V(out) @x1[vin]");
+        let all = kept(".SAVE ALL");
+        let default = kept("");
+        let other = kept(".SAVE V(out)");
+        let _ = std::fs::remove_dir_all(&directory);
+        assert_eq!(named, variable, "named");
+        assert_eq!(at, variable, "named with @");
+        assert_eq!(all, variable, "save all");
+        assert_eq!(default, variable, "no save list");
+        assert_eq!(other, [], "another signal alone");
+    }
+
     #[test]
     fn current_impulse_history_conversion_preserves_exact_charge_and_window_coverage() {
         use rspice_core::{CurrentImpulseOwner, CurrentImpulsePoint, CurrentImpulseTrace};
@@ -1977,9 +2083,14 @@ mod tests {
             fft_results: Vec::new(),
         };
 
-        let converted =
-            convert_transient_result(&netlist, result, 0.0, &rspice_core::abort_signal::NoAbort)
-                .expect("transient conversion");
+        let converted = convert_transient_result(
+            &netlist,
+            &Default::default(),
+            result,
+            0.0,
+            &rspice_core::abort_signal::NoAbort,
+        )
+        .expect("transient conversion");
         let SimulationResult::Transient { waveforms, .. } = converted else {
             panic!("expected transient result");
         };
@@ -2027,9 +2138,14 @@ mod tests {
             fft_results: Vec::new(),
         };
 
-        let converted =
-            convert_transient_result(&netlist, result, 0.0, &rspice_core::abort_signal::NoAbort)
-                .expect("output-pruned transient conversion");
+        let converted = convert_transient_result(
+            &netlist,
+            &Default::default(),
+            result,
+            0.0,
+            &rspice_core::abort_signal::NoAbort,
+        )
+        .expect("output-pruned transient conversion");
         let SimulationResult::Transient { waveforms, .. } = converted else {
             panic!("expected transient result");
         };
@@ -2119,9 +2235,14 @@ mod tests {
             fft_results: Vec::new(),
         };
 
-        let converted =
-            convert_transient_result(&netlist, result, 0.125, &rspice_core::abort_signal::NoAbort)
-                .expect("adaptive transient conversion");
+        let converted = convert_transient_result(
+            &netlist,
+            &Default::default(),
+            result,
+            0.125,
+            &rspice_core::abort_signal::NoAbort,
+        )
+        .expect("adaptive transient conversion");
         let SimulationResult::Transient {
             time, waveforms, ..
         } = converted
@@ -2231,6 +2352,7 @@ mod tests {
 
         let converted = convert_transient_result(
             &netlist,
+            &Default::default(),
             tran_result,
             0.0,
             &rspice_core::abort_signal::NoAbort,

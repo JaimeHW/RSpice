@@ -373,7 +373,7 @@ impl DesignNames {
     /// missing name.
     fn stale_signal(&self, expression: &str) -> Option<String> {
         let expression = expression.trim();
-        if let Some((device, _)) = rspice_vocabulary::raw_probe::device_current_probe(expression) {
+        if let Some((device, _)) = rspice_vocabulary::raw_probe::device_trace_probe(expression) {
             return self.stale_argument(false, device);
         }
         if rspice_vocabulary::raw_probe::validate_raw_probe(expression).is_ok() {

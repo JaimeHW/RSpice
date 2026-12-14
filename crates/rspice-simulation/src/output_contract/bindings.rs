@@ -68,13 +68,20 @@ fn candidates(
     ground: GroundPolicy,
     aliases: Option<&rspice_core::netlist::InterfaceNodeAliases>,
 ) -> Vec<SourceCandidate> {
-    if let Some((device, quantity)) = rspice_results::saved_output::device_current_probe(signal) {
+    if let Some((device, quantity)) = rspice_results::saved_output::device_trace_probe(signal) {
         let mut result = vec![SourceCandidate::Trace(signal.to_owned())];
-        if let Some(engine) = rspice_vocabulary::hierarchy_path::ProbeTarget::engine_alias(device) {
+        let engine = rspice_vocabulary::hierarchy_path::ProbeTarget::engine_alias(device);
+        if let Some(engine) = &engine {
             let candidate = SourceCandidate::Trace(format!("@{engine}[{quantity}]"));
             if !result.contains(&candidate) {
                 result.push(candidate);
             }
+        }
+        // A module's variable is kept under the name a deck reads it by,
+        // `X1:vdiff`, of which `@X1[vdiff]` is another spelling.
+        if rspice_results::saved_output::device_current_probe(signal).is_none() {
+            let instance = engine.as_deref().unwrap_or(device);
+            result.push(SourceCandidate::Trace(format!("{instance}:{quantity}")));
         }
         return result;
     }
