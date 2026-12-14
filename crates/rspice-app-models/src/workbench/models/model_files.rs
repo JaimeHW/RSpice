@@ -1187,7 +1187,9 @@ fn keep_choice(ui: &mut Ui, grid: &SettingGrid, copy: &mut bool, several: bool) 
     for (index, (name, meaning, galley)) in options.into_iter().enumerate() {
         let copies = index == 0;
         let chosen = copies == *copy;
-        let right = words_left + text_width(ui, name, &font).max(galley.size().x);
+        // The option spans the column to the right inset, where its words
+        // wrap, so the hover lies on it as on a row.
+        let right = left + width - DIALOG_BODY_INSET;
         let height = name_h + REASON_GAP + galley.size().y;
         let target = Rect::from_min_max(pos2(mark_left, top), pos2(right, top + height))
             .expand2(OPTION_REACH);
@@ -1259,7 +1261,8 @@ fn paint_keep_mark(painter: &egui::Painter, rect: Rect, chosen: bool, hovered: b
 
 /// One choice under the list, on the Preferences grid without its rule:
 /// `label`, whose hover says `help`, and what `control` draws from the
-/// grid's control column, as wide as its controls.
+/// grid's control column to the body's right inset, where the options
+/// above it wrap.
 fn choice_row(
     ui: &mut Ui,
     grid: &SettingGrid,
@@ -1270,7 +1273,6 @@ fn choice_row(
     let t = Tokens::get(ui.ctx());
     let pad = t.metrics.bar_pad;
     let control_height = t.metrics.ctl_h;
-    let control_width = grid.control_width(ui);
     let (rect, response) = ui.allocate_exact_size(
         vec2(ui.available_width(), control_height + 2.0 * pad),
         Sense::hover(),
@@ -1285,9 +1287,12 @@ fn choice_row(
     );
     ui.interact(words, response.id.with("label"), Sense::hover())
         .on_hover_text(help);
-    let value = Rect::from_min_size(
+    let value = Rect::from_min_max(
         pos2(rect.left() + grid.control_left(), rect.top() + pad),
-        vec2(control_width, control_height),
+        pos2(
+            rect.right() - DIALOG_BODY_INSET,
+            rect.top() + pad + control_height,
+        ),
     );
     let mut child = ui.new_child(
         egui::UiBuilder::new()
