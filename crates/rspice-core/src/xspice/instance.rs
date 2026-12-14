@@ -1577,21 +1577,21 @@ impl XspiceInstance {
         self.model.digital_word(&self.context, port)
     }
 
-    /// This instance's operating-point entry, where its model reports one.
-    pub fn op_entry(&self) -> Option<crate::circuit::DeviceOpEntry> {
+    /// This instance's operating-point report, where its model gives one:
+    /// its family and the quantities its bias shows, in display order.
+    pub fn op_report(
+        &self,
+    ) -> Option<(
+        crate::op_label::OpLabel,
+        Vec<(crate::op_label::OpLabel, Value)>,
+    )> {
         let current_output = |port: &str| {
             matches!(
                 self.connection(port),
                 Some(PortConnection::CurrentOutput { .. })
             )
         };
-        let (kind, params) = self.model.op_report(&self.context, &current_output)?;
-        Some(crate::circuit::DeviceOpEntry::new(
-            self.name.clone(),
-            kind,
-            None,
-            params,
-        ))
+        self.model.op_report(&self.context, &current_output)
     }
 
     /// The model's converter output conductances at this instance's present

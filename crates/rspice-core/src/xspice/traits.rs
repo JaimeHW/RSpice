@@ -155,6 +155,27 @@ pub enum PortDirection {
     InOut,
 }
 
+/// How a bus's words read as numbers. A converter knows its word is a
+/// binary code, straight or two's complement; most declarers do not say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WordCoding {
+    /// The declarer does not say.
+    #[default]
+    Unstated,
+    /// An unsigned binary number.
+    Unsigned,
+    /// A signed number in two's complement.
+    TwosComplement,
+}
+
+impl WordCoding {
+    /// Whether the declarer said nothing.
+    pub fn is_unstated(&self) -> bool {
+        *self == Self::Unstated
+    }
+}
+
 /// How a code model's digital vector port reads as one word: the bus a run
 /// declares over its bits.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -164,7 +185,7 @@ pub struct DigitalWord {
     /// Whether element 0 is the most significant bit.
     pub msb_first: bool,
     /// How the word reads as a number, where the model knows.
-    pub coding: crate::engine::WordCoding,
+    pub coding: WordCoding,
 }
 
 /// Port specification for a code model
@@ -881,7 +902,7 @@ pub trait CodeModel: Send + Sync {
         Some(DigitalWord {
             label: port.to_owned(),
             msb_first: false,
-            coding: crate::engine::WordCoding::Unstated,
+            coding: WordCoding::Unstated,
         })
     }
 

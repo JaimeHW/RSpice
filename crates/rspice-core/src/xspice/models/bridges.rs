@@ -155,7 +155,7 @@ impl CodeModel for AdcBridge {
         Some(crate::xspice::DigitalWord {
             label: port.to_owned(),
             msb_first: port == "out" && multi_bit_word(ctx, "in", "out"),
-            coding: crate::engine::WordCoding::Unstated,
+            coding: crate::xspice::WordCoding::Unstated,
         })
     }
 
@@ -1611,7 +1611,7 @@ impl CodeModel for DacBridge {
         Some(crate::xspice::DigitalWord {
             label: port.to_owned(),
             msb_first: port == "in" && multi_bit_word(ctx, "out", "in"),
-            coding: crate::engine::WordCoding::Unstated,
+            coding: crate::xspice::WordCoding::Unstated,
         })
     }
 

@@ -1100,26 +1100,9 @@ pub struct DigitalBusDeclaration {
     pub coding: WordCoding,
 }
 
-/// How a bus's words read as numbers. A converter knows its word is a
-/// binary code, straight or two's complement; most declarers do not say.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WordCoding {
-    /// The declarer does not say.
-    #[default]
-    Unstated,
-    /// An unsigned binary number.
-    Unsigned,
-    /// A signed number in two's complement.
-    TwosComplement,
-}
-
-impl WordCoding {
-    /// Whether the declarer said nothing.
-    pub fn is_unstated(&self) -> bool {
-        *self == Self::Unstated
-    }
-}
+/// How a bus's words read as numbers. The code models that state a word's
+/// coding own the type, so it lives beside them.
+pub use crate::xspice::WordCoding;
 
 impl DigitalBusDeclaration {
     /// This declaration, stating how its words read as numbers.

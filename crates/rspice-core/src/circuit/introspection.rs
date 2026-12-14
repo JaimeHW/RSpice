@@ -1060,11 +1060,15 @@ impl CircuitData {
         }
 
         // The code models that report a bias, the multi-bit converters.
-        entries.extend(
-            self.xspice_instances
-                .iter()
-                .filter_map(|instance| instance.op_entry()),
-        );
+        entries.extend(self.xspice_instances.iter().filter_map(|instance| {
+            let (kind, params) = instance.op_report()?;
+            Some(DeviceOpEntry::new(
+                instance.name.clone(),
+                kind,
+                None,
+                params,
+            ))
+        }));
 
         let report = DeviceOpReport { entries };
         debug_assert!(

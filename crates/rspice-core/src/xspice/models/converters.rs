@@ -313,11 +313,11 @@ fn converter_word(
 ) -> Option<crate::xspice::DigitalWord> {
     let coding = if is_word {
         match coding_param(ctx, model).ok()? {
-            Coding::Binary => crate::engine::WordCoding::Unsigned,
-            Coding::TwosComplement => crate::engine::WordCoding::TwosComplement,
+            Coding::Binary => crate::xspice::WordCoding::Unsigned,
+            Coding::TwosComplement => crate::xspice::WordCoding::TwosComplement,
         }
     } else {
-        crate::engine::WordCoding::Unstated
+        crate::xspice::WordCoding::Unstated
     };
     Some(crate::xspice::DigitalWord {
         label: if is_word {
