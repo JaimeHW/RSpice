@@ -85,3 +85,26 @@ fn each_semantic_mistake_is_reported_once() {
     unique.dedup();
     assert_eq!(unique, ["7", "8", "9"], "{found:?}");
 }
+
+#[test]
+fn a_mistake_inside_a_block_is_read_past_with_the_block() {
+    let source = format!(
+        "{HEAD}  analog begin\n    if (x > 0) begin\n      x = (1 + ;\n      x = 2;\n    end else\n      x = 3;\n    I(a, b) <+ x;\n  end\nendmodule\n"
+    );
+    let found = findings(&source);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].starts_with("8:VA-PARSE"), "{found:?}");
+}
+
+#[test]
+fn a_mistake_inside_a_task_or_a_process_is_read_past_with_it() {
+    let source = "\nmodule d;\n  reg r;\n  task t(a, b);\n    r = a;\n  endtask\n  initial fork\n    r = 1 + ;\n    r = 0;\n  join\n  initial begin\n    r = 1 + ;\n    r = 2;\n  end\nendmodule\n";
+    let found = findings(source);
+    assert_eq!(found.len(), 3, "{found:?}");
+    for (finding, line) in found
+        .iter()
+        .zip(["4:VA-PARSE", "8:VA-PARSE", "12:VA-PARSE"])
+    {
+        assert!(finding.starts_with(line), "{found:?}");
+    }
+}

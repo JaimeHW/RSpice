@@ -164,10 +164,9 @@ impl<'a> Parser<'a> {
     }
 
     /// Parse a complete source file and find every mistake in it: after a
-    /// mistake in a statement or a module item, the reading resumes at the
-    /// next `;`, or at the `end`, `endcase`, `endfunction` or `endmodule` that
-    /// closes the construct the mistake is in. The mistakes are in source
-    /// order.
+    /// mistake in a statement or a module item, the reading resumes past the
+    /// statement or item, as [`Self::recover`] finds its end. The mistakes are
+    /// in source order.
     pub fn parse_all(&mut self) -> Result<SourceFile, Vec<ParseError>> {
         let parsed = self.parse_items();
         let mut errors = std::mem::take(&mut self.recovered);
@@ -191,11 +190,16 @@ impl<'a> Parser<'a> {
             .collect())
     }
 
-    /// Note `error` and read past the mistake it reports: to the end of its
-    /// statement (`;`), or to the `end`, `endcase`, `endfunction` or
-    /// `endmodule` that closes the construct it is in. `start` is the token
-    /// the statement or item began at, of which at least one is read past.
-    /// A construct left unclosed, or a mistake at the end of the text, cannot
+    /// Note `error` and read past the statement or module item it is in.
+    /// `start` is the token that statement or item began at, of which at
+    /// least one is read past. The constructs it opened before the mistake
+    /// (`begin`, `case`, `fork`, `task`, `function`, `generate`, `specify`)
+    /// are read to their closers, so a closer inside one is never taken for
+    /// the item's end, nor what follows it for items of their own; with all
+    /// of them closed, the reading stops after the next `;`, or after the
+    /// closer of the last construct when no `else` follows it. A closer of a
+    /// construct the item is inside, and `endmodule`, are left to it. A
+    /// construct left unclosed, or a mistake at the end of the text, cannot
     /// be read past and is returned.
     fn recover(&mut self, error: ParseError, start: usize) -> Result<(), ParseError> {
         if matches!(error.kind, ParseErrorKind::Unclosed { .. }) || self.at_end() {
@@ -205,22 +209,40 @@ impl<'a> Parser<'a> {
         if self.pos == start {
             self.advance();
         }
-        let mut depth = 0_usize;
+        let mut depth = self.tokens[start..self.pos]
+            .iter()
+            .fold(0_usize, |depth, token| {
+                if opens_construct(token.kind) {
+                    depth + 1
+                } else if closes_construct(token.kind) {
+                    depth.saturating_sub(1)
+                } else {
+                    depth
+                }
+            });
         while !self.at_end() {
-            match self.current().kind {
-                TokenKind::Semicolon if depth == 0 => {
-                    self.advance();
+            let kind = self.current().kind;
+            if kind == TokenKind::Endmodule {
+                return Ok(());
+            }
+            if kind == TokenKind::Semicolon && depth == 0 {
+                self.advance();
+                return Ok(());
+            }
+            if opens_construct(kind) {
+                depth += 1;
+            } else if closes_construct(kind) {
+                if depth == 0 {
                     return Ok(());
                 }
-                TokenKind::Begin | TokenKind::Case | TokenKind::Casex | TokenKind::Casez => {
-                    depth += 1;
+                depth -= 1;
+                if depth == 0 {
+                    self.advance();
+                    if self.check(TokenKind::Else) {
+                        continue;
+                    }
+                    return Ok(());
                 }
-                TokenKind::End | TokenKind::Endcase if depth > 0 => depth -= 1,
-                TokenKind::End
-                | TokenKind::Endcase
-                | TokenKind::Endfunction
-                | TokenKind::Endmodule => return Ok(()),
-                _ => {}
             }
             self.advance();
         }
@@ -4742,6 +4764,37 @@ fn ignored_directive(directive: &str) -> Option<&str> {
 /// Parse a number literal with scale factors
 fn parse_number(s: &str) -> Result<f64, String> {
     parse_numeric_literal(s)?.as_exact_f64(s)
+}
+
+/// A word that opens a construct closed by a word of its own, which error
+/// recovery reads to (see [`Parser::recover`]).
+fn opens_construct(kind: TokenKind) -> bool {
+    matches!(
+        kind,
+        TokenKind::Begin
+            | TokenKind::Case
+            | TokenKind::Casex
+            | TokenKind::Casez
+            | TokenKind::Fork
+            | TokenKind::Task
+            | TokenKind::Function
+            | TokenKind::Generate
+            | TokenKind::Specify
+    )
+}
+
+/// A word that closes what [`opens_construct`] opens.
+fn closes_construct(kind: TokenKind) -> bool {
+    matches!(
+        kind,
+        TokenKind::End
+            | TokenKind::Endcase
+            | TokenKind::Join
+            | TokenKind::Endtask
+            | TokenKind::Endfunction
+            | TokenKind::Endgenerate
+            | TokenKind::Endspecify
+    )
 }
 
 #[cfg(test)]
