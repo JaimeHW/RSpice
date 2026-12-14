@@ -1274,52 +1274,6 @@ fn part_selects_of_analog_owned_arrays_are_refused() {
     );
 }
 
-/// The discrete-domain operators the continuous domain has no form for are
-/// refused there by name rather than by token.
-///
-/// Before they lexed at all, `a ~^ b` died as an unexpected `~` — a diagnostic
-/// that blamed a character rather than the construct. What the analog half
-/// must say now is which operator it is and that the discrete half is where it
-/// belongs. `===` and `!==` are not among them: Verilog-AMS LRM 2.4 section
-/// 7.3.2 makes them how analog code compares bits, which the next test pins.
-#[test]
-fn the_new_discrete_operators_are_refused_in_the_continuous_domain() {
-    for (expression, construct) in [
-        ("(a ~^ b)", "bitwise XNOR operator"),
-        ("(a ^~ b)", "bitwise XNOR operator"),
-        ("(&a)", "reduction operator"),
-        ("(~&a)", "reduction operator"),
-        ("(|a)", "reduction operator"),
-        ("(~|a)", "reduction operator"),
-        ("(^a)", "reduction operator"),
-        ("(~^a)", "reduction operator"),
-        // `>>>` joined them for the same reason: its fill rule is IEEE
-        // 1364-2005 section 4.1.12's, and the continuous domain shifts machine
-        // integers through a bytecode instruction, a native encoding and a
-        // WebAssembly opcode, none of which has one. `<<<` is absent because
-        // the standard makes it `<<`, which the analog half already has.
-        ("(a >>> b)", "arithmetic right shift operator"),
-    ] {
-        let message = analyze_error(&format!(
-            "module analog_operator(p, n);\n\
-             \x20   inout p, n;\n\
-             \x20   electrical p, n;\n\
-             \x20   integer a, b;\n\
-             \x20   real gain;\n\
-             \x20   analog begin\n\
-             \x20       a = 1; b = 2;\n\
-             \x20       gain = {expression};\n\
-             \x20       I(p, n) <+ gain * V(p, n);\n\
-             \x20   end\n\
-             endmodule\n"
-        ));
-        assert!(
-            message.contains(construct) && message.contains("continuous (analog) domain"),
-            "expected `{expression}` to be refused as a {construct}, got {message:?}"
-        );
-    }
-}
-
 /// `===` and `!==` compile in analog code (Verilog-AMS LRM 2.4 section
 /// 7.3.2). Between two analog integers, which have no `x` or `z` bit, they
 /// are `==` and `!=`; a real operand is refused, as section 4.2.1 makes both

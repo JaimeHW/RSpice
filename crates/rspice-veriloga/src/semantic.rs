@@ -561,6 +561,7 @@ const DEFAULT_OUTSIDE_RANGE_CODE: &str = "VA-SEM-DEFAULT-OUTSIDE-RANGE";
 pub(crate) const MAX_DIGITAL_VECTOR_WIDTH: u32 = crate::four_state::MAX_FOUR_STATE_WIDTH;
 
 pub(crate) mod ac_stimulus;
+mod analog_bitwise;
 mod analog_events;
 mod analyzed;
 mod inline_noise;
@@ -8439,6 +8440,20 @@ impl SemanticAnalyzer {
                 span: function.span,
             })));
         }
+        // The hierarchical system parameters of an instance's placement (LRM
+        // 2.4 section 6.3.6). A deck places no instance, so each reads the
+        // default the standard gives it.
+        let placement = match function.name.to_ascii_lowercase().as_str() {
+            "$xposition" | "$yposition" | "$angle" => Some(0.0),
+            "$hflip" | "$vflip" => Some(1.0),
+            _ => None,
+        };
+        if let Some(value) = placement {
+            if !function.args.is_empty() {
+                return Err(invalid(format!("{} takes no arguments.", function.name)));
+            }
+            return Ok(Some(real(value)));
+        }
         if function.name.eq_ignore_ascii_case("$simparam$str") {
             // Module names closed before analysis. The instance query is
             // handled where a string operand is expected.
@@ -8735,8 +8750,9 @@ impl SemanticAnalyzer {
         Some(exact_integer_expression(value, expression.span()))
     }
 
-    /// A math function of IEEE 1364-2005 section 17.11.2 in a declaration's
-    /// constant expression, as the analog math function of the same meaning.
+    /// A math function of IEEE 1364-2005 section 17.11.2 (LRM 2.4 table 9-11
+    /// admits each in analog code), as the analog math function of the same
+    /// meaning.
     fn analog_math_call(function: &SystemFunction) -> Option<Expression> {
         let name = match function.name.as_str() {
             "$log10" => "log10",
@@ -8804,8 +8820,12 @@ impl SemanticAnalyzer {
             Expression::Digital(DigitalExpr::CaseEquality(equality)) => {
                 self.lower_analog_case_equality(equality)?
             }
-            // Other discrete syntax still requires its own continuous-domain contract.
             Expression::Digital(digital) => {
+                if let Some(equivalent) = self.analog_integer_operator(digital)? {
+                    return self.lower_expression(&equivalent);
+                }
+                // Other discrete syntax still requires its own
+                // continuous-domain contract.
                 return Err(CompileError::Semantic(SemanticError::new(
                     SemanticErrorKind::UnsupportedFeature(format!(
                         "{} has no value in the continuous (analog) domain on this backend; \
@@ -8895,9 +8915,7 @@ impl SemanticAnalyzer {
                 if let Some(limit) = self.lower_custom_limit_call(f)? {
                     return Ok(limit);
                 }
-                if self.lowering_declaration_constant
-                    && let Some(call) = Self::analog_math_call(f)
-                {
+                if let Some(call) = Self::analog_math_call(f) {
                     return self.lower_expression(&call);
                 }
                 let args = f
