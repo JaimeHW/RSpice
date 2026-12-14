@@ -342,6 +342,7 @@ fn every_shelf_entry_kind_round_trips_through_its_stored_key() {
             part: "1N4148".to_owned(),
         },
         ShelfEntry::BuiltinXspice("gain".to_owned()),
+        ShelfEntry::Converter("rspice.converter.adc".to_owned()),
         ShelfEntry::GeneratedVerilogA("bsimcmg".to_owned()),
         ShelfEntry::Supply("VDD".to_owned()),
         ShelfEntry::Cell {
