@@ -552,6 +552,7 @@ const CONTROLLED: &[ComponentPaletteEntry] = &[
             "voltage controlled voltage source",
             "controlled source",
             "dependent source",
+            "gain block",
         ],
     ),
     entry(
