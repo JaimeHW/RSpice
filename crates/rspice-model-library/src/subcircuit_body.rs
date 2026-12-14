@@ -40,7 +40,9 @@ impl SubcircuitMosfet {
 }
 
 /// The cards of a subcircuit's body, each split into its words, without the
-/// `.subckt` line, the `.ends` line and any comment after a card.
+/// `.subckt` line, the `.ends` line and any comment after a card: one after
+/// a `;`, or after a `$` standing alone, as ngspice reads `$`; a `$` that
+/// begins a word is a PSpice global node's name, `$G_DPWR`.
 fn cards(content: &str) -> Vec<Vec<&str>> {
     let mut lines = content.lines();
     // The first line is the `.subckt` line the parser keeps with the body.
@@ -48,8 +50,14 @@ fn cards(content: &str) -> Vec<Vec<&str>> {
     lines
         .map(|line| {
             let line = line.split(';').next().unwrap_or_default();
-            let line = match line.find(" $") {
-                Some(at) => &line[..at],
+            let comment = line.match_indices(" $").find(|(at, _)| {
+                line[at + 2..]
+                    .chars()
+                    .next()
+                    .is_none_or(char::is_whitespace)
+            });
+            let line = match comment {
+                Some((at, _)) => &line[..at],
                 None => line,
             };
             line.split_whitespace().collect::<Vec<_>>()
@@ -459,5 +467,16 @@ mod tests {
         let body = ".subckt Q D G S\nV1 a\nM1 D G S S ncard\n.ends";
         let part = lone_mosfet(body, &ports("D G S"), |_| None).expect("a MOSFET");
         assert!(part.is_power());
+    }
+
+    /// A `$` standing alone starts a comment; one that begins a word is a
+    /// PSpice global node, and the card goes on past it.
+    #[test]
+    fn a_global_node_is_no_comment() {
+        let body = ".subckt Q A B\n\
+                    X1 A B $G_DPWR $G_DGND SUB\n\
+                    X2 A B HALF $ the other half\n\
+                    .ends";
+        assert_eq!(calls(body), ["SUB", "HALF"]);
     }
 }
