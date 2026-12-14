@@ -428,6 +428,8 @@ initial begin a=4'bz01x; b=4'b1z1z; left=2; right=3; state=0; @(a ^ b) a=0; end
 endmodule
 "#,
         );
+        // The test reads the queue itself, as a host with a monitor would.
+        original.queue_every_change();
         let plan = Arc::clone(&original.plan);
         let process = plan
             .processes

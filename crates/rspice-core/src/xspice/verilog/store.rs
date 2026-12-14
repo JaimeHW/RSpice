@@ -2409,6 +2409,8 @@ mod tests {
             ..CanonicalDigitalPlan::default()
         };
         let mut store = DigitalSignalStore::new(&plan);
+        // The test reads the queue itself, as a host with a monitor would.
+        store.queue_every_change();
         assert_eq!(
             store
                 .value(DigitalSignalId::from(0usize))
@@ -2576,6 +2578,8 @@ mod tests {
             ..CanonicalDigitalPlan::default()
         };
         let mut store = DigitalSignalStore::new(&plan);
+        // The test reads the queue itself, as a host with a monitor would.
+        store.queue_every_change();
         store.write_signal(DigitalSignalId::from(0usize), value("01"));
         assert_eq!(store.take_transitions().len(), 1);
         store.write_signal(DigitalSignalId::from(0usize), value("01"));
@@ -2748,6 +2752,8 @@ mod tests {
     fn a_real_transition_is_recorded_on_an_exact_change() {
         let plan = real_plan(DigitalRealResolution::Single, 1);
         let mut store = DigitalSignalStore::new(&plan);
+        // The test reads the queue itself, as a host with a monitor would.
+        store.queue_every_change();
         drive_real(&mut store, 0, 1.0);
         assert_eq!(store.take_transitions().len(), 1);
         drive_real(&mut store, 0, 1.0);
