@@ -314,9 +314,9 @@ fn table(
     shown: &PartsList,
     width: f32,
 ) {
-    let workspace = &mut cx.state.workspace;
     if shown.is_empty() {
-        no_parts(ui, workspace, catalog);
+        let parameters = super::parameters_of(&mut cx.state.workspace, cx.model);
+        no_parts(ui, &mut cx.state.workspace, catalog, &parameters);
         return;
     }
     // The head is a section band's grey, which lets its ground through: on
@@ -331,6 +331,7 @@ fn table(
         0.0,
         t.color.bg_panel,
     );
+    let workspace = &mut cx.state.workspace;
     // The part being edited marks its row while its changes are not saved.
     let held = workspace
         .editing
@@ -370,8 +371,20 @@ fn table(
 }
 
 /// The table's place when nothing is left to show: why, and the way back.
-fn no_parts(ui: &mut Ui, workspace: &mut ModelsWorkspace, catalog: &Catalog) {
+/// A model file that holds no parts but sets parameters, `parameters` by
+/// its library, says so rather than that no part is of the type.
+fn no_parts(
+    ui: &mut Ui,
+    workspace: &mut ModelsWorkspace,
+    catalog: &Catalog,
+    parameters: &super::FileParameters,
+) {
     let typed = workspace.filter.trim().to_owned();
+    let narrowed = !typed.is_empty() || workspace.class.is_some() || workspace.ratings.is_set();
+    let set = match &workspace.scope {
+        SourceKey::File(library) if !narrowed => parameters.get(library).map_or(0, Vec::len),
+        _ => 0,
+    };
     // A library folder with nothing filtered away says why it lists nothing.
     let folder = catalog
         .source(&workspace.scope)
@@ -407,6 +420,17 @@ fn no_parts(ui: &mut Ui, workspace: &mut ModelsWorkspace, catalog: &Catalog) {
                 None => "No part here has that name, rating or description.".to_owned(),
             },
         )
+    } else if set > 0 {
+        let name = catalog
+            .source(&workspace.scope)
+            .map_or_else(String::new, |source| source.name.clone());
+        (
+            format!("{name} holds no parts"),
+            format!(
+                "It sets {}, which a run reads; its pane names them.",
+                super::detail::counted(set, "parameter")
+            ),
+        )
     } else if workspace.scope == SourceKey::UsedInDesign {
         (
             "The design uses no models yet".to_owned(),
@@ -420,7 +444,6 @@ fn no_parts(ui: &mut Ui, workspace: &mut ModelsWorkspace, catalog: &Catalog) {
     };
     let mut clear = false;
     empty_state_with_actions(ui, WorkbenchIcon::Search, &title, &words, |ui| {
-        let narrowed = !typed.is_empty() || workspace.class.is_some() || workspace.ratings.is_set();
         if folder.is_none() && narrowed {
             clear = crate::ui::widgets::Button::new("Clear the filter")
                 .show(ui)
