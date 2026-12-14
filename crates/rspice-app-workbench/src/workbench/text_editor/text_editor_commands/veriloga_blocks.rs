@@ -164,14 +164,14 @@ struct BlockReader {
     open: Vec<(BlockKind, usize)>,
     conditionals: Vec<OpenConditional>,
     regions: Vec<(usize, usize)>,
-    state: LineState,
+    line_state: LineState,
 }
 
 impl BlockReader {
     /// Read zero-based `line`, whose text is `text`.
     fn read(&mut self, line: usize, text: &str) {
-        let (words, exit) = block_words(text, self.state);
-        self.state = exit;
+        let (words, exit) = block_words(text, self.line_state);
+        self.line_state = exit;
         let mut closed = Vec::new();
         let mut opens_after_close = false;
         for word in words {
