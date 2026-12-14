@@ -498,8 +498,9 @@ impl PartRow {
 
     /// Whether a component of `kind` can take the part as its model: a card,
     /// or every bin of a family of size bins, of a device family `kind`
-    /// accepts; or, for an NMOS or a PMOS, a subcircuit that is a transistor
-    /// of its channel, as a foundry kit's are. Any other subcircuit, and a
+    /// accepts; for an NMOS or a PMOS, a subcircuit that is a transistor of
+    /// its channel, as a foundry kit's are; and for the ideal op-amp, an
+    /// op-amp subcircuit, which takes its place. Any other subcircuit, and a
     /// bare device of the RSpice library, is no model a component binds.
     pub fn fits(&self, kind: ComponentType, manager: &ModelLibraryManager) -> bool {
         let Some(library) = self.file(manager) else {
@@ -514,9 +515,9 @@ impl PartRow {
                     .bin_family(&self.name)
                     .is_some_and(|family| family.bins.into_iter().all(accepts)),
             },
-            PartForm::Subcircuit => self
-                .interface(library)
-                .is_some_and(|interface| is_transistor_of(interface, kind)),
+            PartForm::Subcircuit => self.interface(library).is_some_and(|interface| {
+                is_transistor_of(interface, kind) || replaces_op_amp(interface, kind)
+            }),
             PartForm::Generic | PartForm::VerilogA => false,
         }
     }
@@ -578,6 +579,15 @@ impl PartRow {
             }),
         )
     }
+}
+
+/// Whether `interface` can take the place of an ideal op-amp of `kind`: an
+/// op-amp of five pins, read as placing it reads them, whose inputs and
+/// output take the ideal op-amp's three connections.
+fn replaces_op_amp(interface: &ModelSubcircuitInterface, kind: ComponentType) -> bool {
+    kind == ComponentType::OpAmp
+        && interface.ports.len() == 5
+        && is_op_amp(&interface.ports, interface.description.as_deref())
 }
 
 /// Whether `interface` is a transistor a built-in NMOS or PMOS of `kind` can

@@ -207,21 +207,6 @@ fn measured(e: &mut Engineer, name: &str) -> f64 {
 /// at its input.
 #[test]
 fn an_op_amp_placed_from_the_models_page_follows_its_input() {
-    let folder = std::env::temp_dir().join(format!("rspice-op-amp-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&folder).expect("the fixture folder is made");
-    let file = folder.join("opa_vendor.lib");
-    std::fs::write(
-        &file,
-        "* Vendor op-amp macromodels\n\
-         .subckt OPA_FAST INP INN VCC VEE OUT\n\
-         RIN INP INN 10MEG\n\
-         E1 N1 0 INP INN 100k\n\
-         R1 N1 OUT 75\n\
-         RS VCC VEE 1MEG\n\
-         .ends OPA_FAST\n",
-    )
-    .expect("the vendor's file is written");
-
     let mut e = Engineer::new_project("follower");
     let input = e.place(
         "voltage source",
@@ -231,29 +216,7 @@ fn an_op_amp_placed_from_the_models_page_follows_its_input() {
     );
     e.connect(&input, &["in", "0"]);
 
-    e.replay.app.state.workbench.activate(Workspace::Models);
-    e.step(Vec::new());
-    script_next_choice(ScriptedChoice::ChoseSeveral(vec![file]));
-    let add = e
-        .step(Vec::new())
-        .iter()
-        .find(|control| control.role == Role::Button && control.label == "Add model file\u{2026}")
-        .expect("Add model file is on the toolbar")
-        .center;
-    e.replay.press_at(add);
-    let started = Instant::now();
-    while !e.replay.app.state.models.model_files.is_read() {
-        assert!(
-            started.elapsed() < Duration::from_secs(60),
-            "the file is read"
-        );
-        e.step(Vec::new());
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    e.press("Add file", Role::Button);
-    e.step(Vec::new());
-    // The project keeps the text, so the part needs no file on disk.
-    std::fs::remove_dir_all(&folder).expect("the vendor's folder is removed");
+    op_amp_file_added(&mut e);
     if e.replay.app.state.models.workspace.selected.is_none() {
         let row = e
             .step(Vec::new())
@@ -289,6 +252,153 @@ fn an_op_amp_placed_from_the_models_page_follows_its_input() {
     e.plan_measurement("vout", ".meas tran vout find v(out) at=1m");
     let vout = measured(&mut e, "vout");
     assert!((vout - 1.5).abs() < 1e-3, "{vout} V");
+}
+
+/// The ideal op-amp offers Choose model…, which lists an op-amp
+/// subcircuit; the one chosen takes the ideal op-amp's place, where it
+/// stood, its inputs and its output keeping their connections, in one
+/// undo step. With its supplies connected, it runs.
+#[test]
+fn an_op_amp_subcircuit_chosen_for_the_ideal_op_amp_takes_its_place() {
+    let mut e = Engineer::new_project("swap");
+    let input = e.place(
+        "voltage source",
+        "Voltage Source",
+        (100, 100),
+        &[("Name", "vin"), ("DC voltage, V", "1.5")],
+    );
+    e.connect(&input, &["in", "0"]);
+    let ideal = e.place("op-amp", "Ideal Op-Amp", (500, 300), &[]);
+    let nets = ideal
+        .iter()
+        .map(|(pin, _)| if pin == "in+" { "in" } else { "out" })
+        .collect::<Vec<_>>();
+    e.connect(&ideal, &nets);
+    let ideal = e.last_part();
+    assert_eq!(ideal.kind, ComponentType::OpAmp);
+    op_amp_file_added(&mut e);
+
+    e.replay.app.state.workbench.activate(Workspace::Design);
+    e.top_sheet();
+    e.tap(Point::new(500, 300));
+    e.press("More", Role::Button);
+    e.press("Choose model\u{2026}", Role::Button);
+    let row = e
+        .step(Vec::new())
+        .iter()
+        .find(|control| control.role == Role::Row && control.label.starts_with("Name: OPA_FAST,"))
+        .map(|control| control.label.clone())
+        .expect("Choose model\u{2026} lists the op-amp subcircuit");
+    e.press(&row, Role::Row);
+    e.press("Choose", Role::Button);
+
+    let document = e.replay.app.state.model.schematic.document();
+    assert!(
+        !(document.components.iter()).any(|part| part.kind == ComponentType::OpAmp),
+        "the ideal op-amp is gone"
+    );
+    let swapped = (document.components.iter())
+        .find(|part| part.kind == ComponentType::CellInstance)
+        .cloned()
+        .expect("the subcircuit takes the op-amp's place");
+    assert_eq!(
+        swapped.library_cell.as_ref().map(|cell| cell.cell.as_str()),
+        Some("OPA_FAST")
+    );
+    assert_eq!((swapped.pos, swapped.rotation), (ideal.pos, ideal.rotation));
+    let pins = e.pins_of(&swapped);
+    let labelled = |pin: &str| {
+        let at = pins
+            .iter()
+            .find(|(name, _)| name == pin)
+            .expect("the pin")
+            .1;
+        let labels = &e.replay.app.state.model.schematic.document().net_labels;
+        (labels.iter())
+            .find(|label| label.pos == at)
+            .map(|label| label.name.clone())
+    };
+    assert_eq!(
+        ["INP", "INN", "OUT", "VCC", "VEE"].map(labelled),
+        [
+            Some("in".to_owned()),
+            Some("out".to_owned()),
+            Some("out".to_owned()),
+            None,
+            None
+        ],
+        "the inputs and the output keep their nets; the supplies are left open"
+    );
+
+    assert!(e.replay.app.state.model.schematic.undo(), "one undo step");
+    let document = e.replay.app.state.model.schematic.document();
+    assert_eq!(
+        (document.components.iter())
+            .filter(|part| part.kind == ComponentType::OpAmp)
+            .count(),
+        1,
+        "undo brings the ideal op-amp back"
+    );
+    assert!(
+        e.replay.app.state.model.schematic.redo(),
+        "and redo the swap"
+    );
+    e.replay.app.state.sync_active_schematic_to_workspace();
+
+    let supplies = pins
+        .iter()
+        .filter(|(pin, _)| pin == "VCC" || pin == "VEE")
+        .cloned()
+        .collect::<Vec<_>>();
+    e.connect(&supplies, &["0", "0"]);
+    e.transient("1u", "1m");
+    e.plan_measurement("vout", ".meas tran vout find v(out) at=1m");
+    let vout = measured(&mut e, "vout");
+    assert!((vout - 1.5).abs() < 1e-3, "{vout} V");
+}
+
+/// The vendor's op-amp `OPA_FAST` added to the project from the Models
+/// page, whose file is then removed: the project keeps the text. Leaves
+/// the Models page in front.
+fn op_amp_file_added(e: &mut Engineer) {
+    let folder = std::env::temp_dir().join(format!("rspice-op-amp-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&folder).expect("the fixture folder is made");
+    let file = folder.join("opa_vendor.lib");
+    std::fs::write(
+        &file,
+        "* Vendor op-amp macromodels\n\
+         .subckt OPA_FAST INP INN VCC VEE OUT\n\
+         RIN INP INN 10MEG\n\
+         E1 N1 0 INP INN 100k\n\
+         R1 N1 OUT 75\n\
+         RS VCC VEE 1MEG\n\
+         .ends OPA_FAST\n",
+    )
+    .expect("the vendor's file is written");
+
+    e.replay.app.state.workbench.activate(Workspace::Models);
+    e.step(Vec::new());
+    script_next_choice(ScriptedChoice::ChoseSeveral(vec![file]));
+    let add = e
+        .step(Vec::new())
+        .iter()
+        .find(|control| control.role == Role::Button && control.label == "Add model file\u{2026}")
+        .expect("Add model file is on the toolbar")
+        .center;
+    e.replay.press_at(add);
+    let started = Instant::now();
+    while !e.replay.app.state.models.model_files.is_read() {
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "the file is read"
+        );
+        e.step(Vec::new());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    e.press("Add file", Role::Button);
+    e.step(Vec::new());
+    // The project keeps the text, so the part needs no file on disk.
+    std::fs::remove_dir_all(&folder).expect("the vendor's folder is removed");
 }
 
 /// Its property sheet offers its multiplicity and the parameters its

@@ -545,6 +545,28 @@ pub(in crate::workbench) fn render_selection_model_browser(
             }
             ChooseModelResult::Cancelled | ChooseModelResult::None => return,
         };
+    if opened_for_op_amps(state, model) {
+        match swap_op_amps(state, registry, model, workbench, &library, &chosen) {
+            Ok(swapped) => {
+                let done = match swapped {
+                    1 if state.count() == 1 => format!(
+                        "{chosen} took the place of {}. Its supply pins are not connected yet.",
+                        state.named
+                    ),
+                    count => format!(
+                        "{chosen} took the place of {count} op-amps. Their supply pins are not \
+                         connected yet."
+                    ),
+                };
+                workbench.prompt(match receipt {
+                    Some(receipt) => format!("{receipt} {done}"),
+                    None => done,
+                });
+            }
+            Err(error) => state.picker.refuse(error),
+        }
+        return;
+    }
     match apply_model_to_instances(state, registry, model, workbench, &library, &chosen) {
         Ok(changed) => {
             let done = match changed {
@@ -562,6 +584,119 @@ pub(in crate::workbench) fn render_selection_model_browser(
         // chosen, with why in its footer.
         Err(error) => state.picker.refuse(error),
     }
+}
+
+/// Whether Choose model… was opened for ideal op-amps alone, which take no
+/// model: a subcircuit chosen for them takes their place.
+fn opened_for_op_amps(state: &SelectionModelState, model: &Model) -> bool {
+    state.count() > 0
+        && state.parts.iter().all(|drawn| {
+            model.drawing(&drawn.cell_view).is_some_and(|drawing| {
+                drawn.ids.iter().all(|id| {
+                    drawing.document.components.iter().any(|component| {
+                        component.id == *id && component.kind == ComponentType::OpAmp
+                    })
+                })
+            })
+        })
+}
+
+/// Put the op-amp subcircuit `chosen` from `library` in the place of every
+/// ideal op-amp `state` was opened for, as one undo step, and count them.
+///
+/// The ideal op-amp writes an `E` card, which cannot run a subcircuit. Each
+/// becomes an instance of the subcircuit's own cell, drawn as RSpice's
+/// amplifier, where it stood and turned as it was turned; its inputs and its
+/// output keep their wires, and the supply pins are left for the engineer to
+/// connect, which the floating-pin check names until they are.
+fn swap_op_amps(
+    state: &SelectionModelState,
+    registry: &PropertyEditorSchema,
+    model: &mut Model,
+    workbench: &mut WorkbenchSession,
+    library: &str,
+    chosen: &str,
+) -> Result<usize, String> {
+    const CHANGED: &str =
+        "The drawing changed while Choose model was open, so no op-amp was replaced.";
+    let [drawn] = state.parts.as_slice() else {
+        return Err(CHANGED.to_owned());
+    };
+    if drawn.cell_view != model.workspace.content.active_schematic_reference()
+        || model
+            .drawing(&drawn.cell_view)
+            .is_none_or(|drawing| drawing.stamp != drawn.stamp)
+    {
+        return Err(CHANGED.to_owned());
+    }
+    let placement = model
+        .parts_index()
+        .part_named(library, chosen)
+        .and_then(|part| part.placement(&model.model_library_manager));
+    let Some(Ok(crate::state::part_placement::PartPlacement::CellInstance(binding))) = placement
+    else {
+        return Err(format!(
+            "{chosen} is not a subcircuit RSpice can place, so no op-amp was replaced."
+        ));
+    };
+    let target = in_place_of_op_amp(*binding, chosen);
+    let mut authorities = Vec::with_capacity(drawn.ids.len());
+    for id in &drawn.ids {
+        let part = (model.schematic.document().components.iter())
+            .find(|component| component.id == *id)
+            .ok_or("A selected instance no longer exists.")?;
+        let authority = crate::workbench::app::dialogs::replace_instance::authored_source_spec(
+            registry, model, part,
+        )
+        .and_then(|spec| {
+            (model.schematic.replacement_authority_for(*id, spec))
+                .map_err(|error| error.to_string())
+        })
+        .map_err(|error| format!("{}: {error}", part.name))?;
+        authorities.push(authority);
+    }
+    let swapped = model
+        .schematic
+        .replace_instances(&authorities, &target)
+        .map_err(|error| error.to_string())?;
+    sync_active_schematic(model, workbench);
+    Ok(swapped.len())
+}
+
+/// The cell `binding` of the op-amp subcircuit `chosen`, as what an ideal
+/// op-amp is replaced with: its inputs and its output answer to the names of
+/// the ideal op-amp's pins, so their wires follow them.
+fn in_place_of_op_amp(
+    binding: crate::state::LibraryCellInstance,
+    chosen: &str,
+) -> crate::state::SchematicReplacementTargetSpec {
+    use crate::state::part_placement::PinRole;
+    let ideal = ComponentType::OpAmp.terminal_offsets().iter().zip([
+        PinRole::NonInvertingInput,
+        PinRole::InvertingInput,
+        PinRole::Output,
+    ]);
+    let role_of = |name: &str| {
+        let index = (binding.terminal_order.iter())
+            .position(|terminal| terminal.eq_ignore_ascii_case(name))?;
+        binding.terminal_roles.get(index).copied()
+    };
+    let target = crate::state::SchematicReplacementTargetSpec::library_cell(binding.clone())
+        .with_value(chosen);
+    let terminals = (target.terminals().iter().cloned())
+        .map(|terminal| {
+            let alias = ideal
+                .clone()
+                .find(|(_, role)| role_of(terminal.name()) == Some(*role))
+                .map(|((name, _), _)| *name)
+                .filter(|name| !name.eq_ignore_ascii_case(terminal.name()));
+            match alias {
+                Some(alias) => terminal.with_aliases([alias]),
+                None => terminal,
+            }
+        })
+        .collect();
+    target.with_terminals(terminals)
 }
 
 /// Copy the file of the library folder's part `key` names into the project:

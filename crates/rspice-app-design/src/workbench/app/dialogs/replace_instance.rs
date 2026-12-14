@@ -753,7 +753,7 @@ fn driving(
     authority.driving_as(kind)
 }
 
-fn authored_source_spec(
+pub(crate) fn authored_source_spec(
     registry: &PropertyEditorSchema,
     model: &Model,
     component: &Component,

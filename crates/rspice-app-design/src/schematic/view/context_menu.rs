@@ -392,8 +392,12 @@ fn model_taking_parts<'a>(state: &CanvasFacts<'a>) -> Vec<&'a crate::state::Comp
         .collect::<Vec<_>>();
     // A part whose value is its model: a diode, a transistor. A resistor
     // or an inductor may name a model card too, but its value is its size.
-    let takes_model =
-        |kind| crate::properties::property_bridge::get_primary_property_name(kind) == "model";
+    // The ideal op-amp takes none, and an op-amp subcircuit chosen for it
+    // takes its place.
+    let takes_model = |kind| {
+        kind == crate::state::ComponentType::OpAmp
+            || crate::properties::property_bridge::get_primary_property_name(kind) == "model"
+    };
     match parts.first() {
         Some(first)
             if takes_model(first.kind) && parts.iter().all(|part| part.kind == first.kind) =>

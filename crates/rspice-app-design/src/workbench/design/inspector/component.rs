@@ -288,6 +288,8 @@ pub(super) enum ComponentAction {
         library: String,
         model: String,
     },
+    /// Choose an op-amp subcircuit to take the ideal op-amp's place.
+    ChooseModel,
 }
 
 /// The routes the design can take from one instance, for the title band's
@@ -344,6 +346,11 @@ pub(super) fn component_routes(
     // generates the deck first and says so when it states no card.
     if cx.foreign_available(ids::SHOW_IN_NETLIST) {
         routes.push(("Show in netlist".to_owned(), ComponentAction::ShowInNetlist));
+    }
+    // The ideal op-amp has no Model row to put Choose model… beside: a
+    // subcircuit chosen for it takes its place.
+    if component.kind == ComponentType::OpAmp && !cx.model.schematic_edit_read_only() {
+        routes.push((CHOOSE_MODEL.to_owned(), ComponentAction::ChooseModel));
     }
     if let Some(target) = model_source {
         // A card a model file holds is edited in the Models workspace.
@@ -439,6 +446,7 @@ fn take_component_action(
                 cx.wb.outbox.push(EditModel { library, model });
             }
         }
+        ComponentAction::ChooseModel => choose_component_model(cx, component),
     }
 }
 
