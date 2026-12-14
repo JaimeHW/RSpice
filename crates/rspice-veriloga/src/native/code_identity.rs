@@ -195,6 +195,20 @@ const SHIPPED_CENSUS_MODELS: usize = 60;
 /// length and its helper calls, a load from the context standing where the
 /// load of the literal stood, so the corpus is still 104,024,273 bytes.
 ///
+/// `b6284be6…` is the census of `50e55e900d`, read from nightly 49163044221.
+/// Nightly 49029841304 (`9c30330a18`) still measured `f5726f54…`. Fifty-eight
+/// modules moved, at `a4c89a32ec` (with `5111e0b7ba` and `e6d4a837f4`), in
+/// which a module's noise is measured by entries compiled into its image: the
+/// noise replay, an assignment pass over what the gains read, and each
+/// injection gain. They are exactly the modules whose source has a noise
+/// source; the two that stayed identical, `EPFL_HEMT_10a` and `vbic_4T_et_cf`,
+/// have none. Not one shrank. The corpus went from 104,024,273 bytes to
+/// 178,880,337 and its helper calls from 216,538 to 315,385; the largest
+/// factors are `bsimsoi_va` (950,039 to 5,356,967) and the `BSIM-SOI_4.7.0`
+/// `bsimsoi` (1,030,423 to 5,480,023), the smallest `bsimimg` at 20 per cent,
+/// and the largest image is `hisimhv_va`'s, 11,877,895 to 21,659,207. The
+/// entries run only in a noise analysis.
+///
 /// # How it is re-baselined
 ///
 /// Only with evidence that names the modules that moved and why. The census
@@ -491,7 +505,7 @@ const SHIPPED_CENSUS_MODELS: usize = 60;
 /// `hicumL2va` `flicker_Pwr`, `r3_cmc` `gc`) — and the other thirty-five were
 /// digest identical (measured 2026-09-03 on `1ba20f27c`, peers idle, 893 s).
 const SHIPPED_CENSUS_DIGEST: &str =
-    "f5726f5481e4a8ebe70b3d60e6349bd1df0d55fbb0187367be88c468a17e7931";
+    "b6284be6f7dffdbd8bedeb8bd981fd07421487d5a8bb6f9a795468672006cddc";
 
 /// One shipped module's compiled machine-code digest.
 struct ModelImageDigest {
