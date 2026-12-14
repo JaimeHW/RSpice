@@ -684,7 +684,6 @@ const BEHAVIORAL: &[ComponentPaletteEntry] = &[
             "behavioral current",
         ],
     ),
-    entry(T::XspiceGain, "Gain", &["scale", "gain block"]),
     entry(
         T::XspiceSummer,
         "Summer",
