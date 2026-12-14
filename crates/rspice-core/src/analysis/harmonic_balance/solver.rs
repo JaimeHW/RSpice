@@ -85,7 +85,9 @@ pub(crate) use periodic_ac::{
 
 #[cfg(test)]
 pub(crate) use periodic_ac::small_signal_spectra_builds;
-pub use periodic_ac::{PeriodicAcExcitation, PeriodicFlickerNoise, PeriodicNoiseSource};
+pub use periodic_ac::{
+    PeriodicAcExcitation, PeriodicFlickerNoise, PeriodicNPortNoise, PeriodicNoiseSource,
+};
 
 /// What one harmonic-balance Newton inner loop is allowed to do: the gmin it
 /// stamps with, the iteration ceiling, the relative and absolute convergence
@@ -1073,6 +1075,14 @@ pub(crate) enum ExactPeriodicNetwork {
         current_transform: Vec<Vec<Value>>,
         modal_impedances: Vec<Value>,
         modal_delays: Vec<Value>,
+    },
+    /// An N-port read from a Touchstone file: each port's branch row holds
+    /// `b = S(jω)·a` in its voltages and currents, with `S` read from the
+    /// data at every harmonic.
+    NPort {
+        port: std::sync::Arc<crate::device::nport::NPort>,
+        /// Each port's branch row, as a solution index.
+        branches: Vec<usize>,
     },
 }
 

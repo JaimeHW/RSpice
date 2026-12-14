@@ -34,6 +34,7 @@ mod hb_mos_caps;
 mod hb_multi_tone;
 mod hb_mutual_inductance;
 mod hb_nonlinear_mna;
+mod hb_nport;
 mod hb_periodic_state;
 mod hb_physical_jacobian;
 mod hb_retained_identity;

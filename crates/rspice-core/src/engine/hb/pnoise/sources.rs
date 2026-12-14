@@ -30,10 +30,11 @@ impl Engine {
         // either orbit: quasi-periodic noise samples it at each point of its
         // lattice as periodic noise does at each collocation sample.
         let mut gaps = periodic_capability::cyclostationary_noise_gaps(circuit);
-        // Quasi-periodic noise samples no code model's port noise; it would
-        // be left out of its catalog.
+        // Quasi-periodic noise samples no code model's port noise and no
+        // N-port's correlated noise; either would be left out of its catalog.
         if analysis != "pnoise" {
             gaps.extend(periodic_capability::code_model_port_noise_gaps(circuit));
+            gaps.extend(periodic_capability::nport_noise_gaps(circuit));
         }
         if let Some(summary) = periodic_capability::summarize(&gaps) {
             return Err(SimulationError::unsupported_capability(
@@ -135,6 +136,7 @@ impl Engine {
                     further_rows: Vec::new(),
                     psd: vec![Complex64::new(shunt_density.mantissa, 0.0)],
                     binary_scale_exponent: shunt_density.exponent,
+                    nport: None,
                     flicker: None,
                 });
             }
@@ -188,6 +190,7 @@ impl Engine {
                 further_rows: Vec::new(),
                 psd: vec![Complex64::new(thermal_density.mantissa, 0.0)],
                 binary_scale_exponent: thermal_density.exponent,
+                nport: None,
                 flicker: None,
             });
 
@@ -243,6 +246,7 @@ impl Engine {
                     binary_scale_exponent: density.exponent.checked_add(binary_scale).ok_or_else(|| {
                         SimulationError::Circuit(format!("pnoise resistor '{name}' coefficient exceeds the retained binary exponent range"))
                     })?,
+                    nport: None,
                     flicker: Some(PeriodicFlickerNoise {
                         coefficient: density.mantissa,
                         exponent,
@@ -300,6 +304,7 @@ impl Engine {
                 further_rows: Vec::new(),
                 psd: vec![Complex64::new(thermal_density.mantissa, 0.0)],
                 binary_scale_exponent: thermal_density.exponent,
+                nport: None,
                 flicker: None,
             });
             if let Some(crate::circuit::ResistorFlickerNoise {
@@ -350,6 +355,7 @@ impl Engine {
                     further_rows: Vec::new(),
                     psd: vec![Complex64::default()],
                     binary_scale_exponent: binary_scale,
+                    nport: None,
                     flicker: Some(PeriodicFlickerNoise {
                         coefficient,
                         exponent,
@@ -382,6 +388,32 @@ impl Engine {
         sources.extend(Self::code_model_periodic_noise_sources(
             solver, state, abort,
         )?);
+        // An N-port's noise is stationary: its file's correlation at each
+        // sideband, on the rows of its port branches.
+        for port in &circuit.nports {
+            if matches!(port.noise, crate::device::nport::NPortNoise::Off) {
+                continue;
+            }
+            sources.push(PeriodicNoiseSource {
+                name: port.name.clone(),
+                node_pos: usize::MAX,
+                node_neg: usize::MAX,
+                further_rows: Vec::new(),
+                psd: Vec::new(),
+                binary_scale_exponent: 0,
+                flicker: None,
+                correlated: None,
+                nport: Some(crate::analysis::harmonic_balance::PeriodicNPortNoise {
+                    port: std::sync::Arc::new(port.clone()),
+                    rows: port
+                        .branches
+                        .iter()
+                        .map(|&ordinal| num_nodes + ordinal - 1)
+                        .collect(),
+                    temperature,
+                }),
+            });
+        }
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }

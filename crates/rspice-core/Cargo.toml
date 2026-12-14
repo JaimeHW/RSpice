@@ -617,6 +617,7 @@ rspice-core-netlist = { workspace = true, default-features = false }
 rspice-core-devices = { workspace = true, default-features = false }
 rspice-matrix.workspace = true
 rspice-output.workspace = true
+rspice-touchstone.workspace = true
 rspice-units.workspace = true
 rspice-veriloga-runtime.workspace = true
 rspice-veriloga-models = { workspace = true, optional = true }

@@ -120,6 +120,7 @@ impl CircuitData {
             generic_switches: Vec::new(),
             tlines: Vec::new(),
             coupled_tlines: Vec::new(),
+            nports: Vec::new(),
             couplings: Vec::new(),
             coupled_inductor_pairs: Vec::new(),
             multi_winding_transformers: Vec::new(),

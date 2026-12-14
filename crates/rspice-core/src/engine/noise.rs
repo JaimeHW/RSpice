@@ -3712,6 +3712,7 @@ impl Engine {
                     .saturating_add(
                         maximum_elementary_sources
                             .saturating_add(correlated_noise_sources.len())
+                            .saturating_add(circuit.nports.len())
                             .saturating_mul(3),
                     ),
             )?;
@@ -3729,6 +3730,13 @@ impl Engine {
                     .extend(final_sources.iter().map(|source| source.identity.clone()));
             }
             contribution_catalog.extend(process_catalog);
+            contribution_catalog.extend(
+                circuit
+                    .nports
+                    .iter()
+                    .filter(|port| !matches!(port.noise, crate::device::nport::NPortNoise::Off))
+                    .map(|port| NoiseSourceIdentity::device(port.name.clone())),
+            );
             for mos in &circuit.mosfets.devices {
                 contribution_catalog.extend(["RD", "RS", "ID", "FN"].map(|mechanism| {
                     crate::analysis::NoiseSourceIdentity::mechanism(&mos.name, mechanism)
@@ -3972,6 +3980,60 @@ impl Engine {
                 contributions.push(NoiseContribution {
                     identity: source.identity.clone(),
                     noise_type: source.noise_type,
+                    output_contribution: output_v2,
+                    input_contribution: 0.0,
+                    percentage: 0.0,
+                });
+            }
+
+            // N-ports: noise sources on their branch rows, correlated
+            // across ports, taken as independent factors. With t the adjoint
+            // transfer to each branch row, each factor l adds |Σ t_k·l_k|².
+            for port in &circuit.nports {
+                if abort.is_aborted() {
+                    return Err(SimulationError::Aborted);
+                }
+                if matches!(port.noise, crate::device::nport::NPortNoise::Off) {
+                    continue;
+                }
+                let factors = port.noise_factors(freq, temperature);
+                let transfer: Vec<Complex64> = port
+                    .branches
+                    .iter()
+                    .map(|&branch| {
+                        transfer_solution
+                            .get(num_nodes + branch - 1)
+                            .copied()
+                            .unwrap_or_default()
+                    })
+                    .collect();
+                let output_v2: Value = factors
+                    .iter()
+                    .map(|factor| {
+                        transfer
+                            .iter()
+                            .zip(factor)
+                            .map(|(t, l)| t * l)
+                            .sum::<Complex64>()
+                            .norm_sqr()
+                    })
+                    .sum();
+                if output_v2 > 0.0 {
+                    Self::add_noise_density(
+                        &mut total_noise_v2_hz,
+                        &mut total_noise_compensation,
+                        output_v2,
+                        freq,
+                    )?;
+                }
+                let identity = NoiseSourceIdentity::device(port.name.clone());
+                if spectra_only {
+                    Self::referred_noise_density(&identity, output_v2, input_gain_sq, freq)?;
+                    continue;
+                }
+                contributions.push(NoiseContribution {
+                    identity,
+                    noise_type: crate::analysis::noise::NoiseSourceType::Thermal,
                     output_contribution: output_v2,
                     input_contribution: 0.0,
                     percentage: 0.0,

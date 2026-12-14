@@ -582,6 +582,37 @@ impl PortNoiseLinearization {
             Engine::add_port_noise_outer_product(&mut covariance, &mut compensation, &amplitude)?;
         }
 
+        // N-ports: each independent factor of their branch-row noise.
+        let num_nodes = circuit.num_nodes();
+        for port in &circuit.nports {
+            if abort.is_aborted() {
+                return Err(SimulationError::Aborted);
+            }
+            for factor in port.noise_factors(frequency, self.temperature) {
+                let amplitude = (0..self.num_ports)
+                    .map(|slot| {
+                        let adjoint = &workspace.port_adjoint[slot * stride..(slot + 1) * stride];
+                        port.branches
+                            .iter()
+                            .zip(&factor)
+                            .map(|(&branch, l)| {
+                                adjoint
+                                    .get(num_nodes + branch - 1)
+                                    .copied()
+                                    .unwrap_or_default()
+                                    * l
+                            })
+                            .sum()
+                    })
+                    .collect::<Vec<Complex64>>();
+                Engine::add_port_noise_outer_product(
+                    &mut covariance,
+                    &mut compensation,
+                    &amplitude,
+                )?;
+            }
+        }
+
         for source in point_correlated_noise_sources {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);

@@ -1620,6 +1620,57 @@ fn non_rational_transfer_refusal(
     })
 }
 
+/// The token of [`nport_time_domain_refusal`].
+const NPORT_TIME_DOMAIN: &str = "analysis.nport.time_domain";
+
+/// An N-port in an analysis that needs its time-domain model. Frequency-
+/// domain analyses read its file directly: the small-signal ones, harmonic
+/// balance and its multi-tone form, and periodic small-signal analyses on a
+/// harmonic-balance carrier.
+fn nport_time_domain_refusal(
+    circuit: &CircuitData,
+    analysis: CapabilityAnalysis,
+    carrier: Option<PeriodicCarrier>,
+) -> Option<UnsupportedCapabilityError> {
+    use CapabilityAnalysis as A;
+    let port = circuit.nports.first()?;
+    let reads_file = match analysis {
+        A::Op
+        | A::Dc
+        | A::Ac
+        | A::Noise
+        | A::Tf
+        | A::Sp
+        | A::Stb
+        | A::Sens
+        | A::Disto
+        | A::Sweep
+        | A::Hb
+        | A::QuasiPeriodic => true,
+        A::Pac | A::Pnoise | A::Pxf | A::Pstb => {
+            matches!(carrier, Some(PeriodicCarrier::HarmonicBalance))
+        }
+        _ => false,
+    };
+    if reads_file {
+        return None;
+    }
+    Some(
+        UnsupportedCapabilityError::new(
+            NPORT_TIME_DOMAIN,
+            format!(
+                "N-port '{}' cannot take part in {}: that analysis needs a rational model of its \
+                 file, which this build does not make; frequency-domain analyses read the file \
+                 itself",
+                port.name,
+                analysis.label()
+            ),
+        )
+        .for_analysis_kind(analysis.kind())
+        .for_instance(port.name.clone()),
+    )
+}
+
 /// The token of [`bit_sequence_refusal`].
 const PERIODIC_BIT_SEQUENCE: &str = "analysis.periodic.bit_sequence";
 
@@ -1745,6 +1796,7 @@ impl Engine {
     ) -> Result<(), SimulationError> {
         if let Some(refusal) = retained_state_refusal(circuit, analysis)
             .or_else(|| non_rational_transfer_refusal(circuit, analysis))
+            .or_else(|| nport_time_domain_refusal(circuit, analysis, carrier))
             .or_else(|| bit_sequence_refusal(circuit, analysis))
         {
             return Err(refusal.into());

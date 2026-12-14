@@ -42,6 +42,7 @@ fn source() -> PeriodicNoiseSource {
         further_rows: Vec::new(),
         psd: vec![Complex64::new(2.0, 0.0), Complex64::new(0.2, 0.3)],
         binary_scale_exponent: 0,
+        nport: None,
         flicker: None,
     }
 }
@@ -79,6 +80,7 @@ fn bsim4_correlated_periodic_noise_retains_port_and_signed_sideband_covariance()
         further_rows: Vec::new(),
         psd: vec![],
         binary_scale_exponent: 0,
+        nport: None,
         flicker: None,
         correlated: Some(Bsim4CorrelatedNoiseWaveform {
             samples,

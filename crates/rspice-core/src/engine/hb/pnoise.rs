@@ -1310,6 +1310,7 @@ mod publication_tests {
             further_rows: Vec::new(),
             psd: vec![Complex64::new(0.0, 0.0)],
             binary_scale_exponent: 0,
+            nport: None,
             flicker: None,
         };
 

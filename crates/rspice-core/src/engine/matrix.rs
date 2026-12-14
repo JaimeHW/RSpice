@@ -994,6 +994,15 @@ impl Engine {
             }
         }
 
+        // N-port KCL columns and branch rows, which every analysis fills.
+        for port in &circuit.nports {
+            let n = port.ports();
+            let zero = vec![num_complex::Complex64::new(0.0, 0.0); n * n];
+            circuit.nport_entries(port, &zero, &zero, |row, col, _| {
+                triplets.push((row, col, 0.0));
+            });
+        }
+
         for tl in &circuit.coupled_tlines {
             if tl.native_branch_ordinals().is_some() {
                 Self::stamp_grounded_cpl_branch_topology(&mut triplets, circuit, tl);

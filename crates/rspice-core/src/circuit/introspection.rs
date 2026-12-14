@@ -1712,6 +1712,7 @@ impl CircuitData {
             ("switch", self.generic_switches.len()),
             ("tline", self.tlines.len()),
             ("coupled line", self.coupled_tlines.len()),
+            ("nport", self.nports.len()),
             ("coupling", self.couplings.len()),
             ("core", cores),
             ("xspice", self.xspice_instances.len()),

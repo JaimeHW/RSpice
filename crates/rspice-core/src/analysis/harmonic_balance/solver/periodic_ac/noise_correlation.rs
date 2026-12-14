@@ -307,6 +307,20 @@ impl HbSolver {
                 }
                 continue;
             }
+            if let Some(block) = &source.nport {
+                if block.rows.len() != block.port.ports()
+                    || block.rows.iter().any(|&row| row >= num_unknowns)
+                    || !block.temperature.is_finite()
+                    || block.temperature <= 0.0
+                {
+                    return Err(HbError::InvalidCircuit(format!(
+                        "pnoise source '{}' reaches a row outside the periodic state or has \
+                         an invalid temperature",
+                        source.name
+                    )));
+                }
+                continue;
+            }
             let normalized_pos = (source.node_pos < n).then_some(source.node_pos);
             let normalized_neg = (source.node_neg < n).then_some(source.node_neg);
             if source.further_rows.is_empty() && normalized_pos == normalized_neg {
@@ -452,6 +466,46 @@ impl HbSolver {
                         covariance[row * channels + column] = value;
                         covariance[column * channels + row] = value.conj();
                     }
+                }
+                consume(source_index, &covariance)?;
+                continue;
+            }
+            if let Some(block) = &source.nport {
+                // Stationary noise is independent between sidebands, so each
+                // sideband adds its own correlation, carried to the outputs
+                // through the branch rows' adjoints.
+                covariance.fill(Complex64::ZERO);
+                let mut amplitudes = vec![Complex64::ZERO; channels];
+                for band in 0..s {
+                    if abort.is_aborted() {
+                        return Err(HbError::Aborted);
+                    }
+                    let sideband = (i64::from(sideband_min) + band as i64) as Value;
+                    let frequency =
+                        sideband.mul_add(self.config.fundamental_freq, window.offset_hz);
+                    for factor in block.port.noise_factors(frequency, block.temperature) {
+                        for (channel, amplitude) in amplitudes.iter_mut().enumerate() {
+                            let adjoint = &adjoints[channel * size..(channel + 1) * size];
+                            *amplitude = block
+                                .rows
+                                .iter()
+                                .zip(&factor)
+                                .map(|(&row, &weight)| adjoint[row * s + band] * weight)
+                                .sum();
+                        }
+                        for row in 0..channels {
+                            for column in 0..channels {
+                                covariance[row * channels + column] +=
+                                    amplitudes[row] * amplitudes[column].conj();
+                            }
+                        }
+                    }
+                }
+                if covariance.iter().any(|value| !complex_is_finite(*value)) {
+                    return Err(HbError::InvalidCircuit(format!(
+                        "pnoise source '{}' has a non-finite covariance",
+                        source.name
+                    )));
                 }
                 consume(source_index, &covariance)?;
                 continue;

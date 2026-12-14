@@ -2517,6 +2517,15 @@ impl Engine {
             Self::stamp_line_waves(ac_matrix, tline, br1, br2, y0, propagation);
         }
 
+        // N-ports: their file's scattering matrix at this frequency.
+        for port in &circuit.nports {
+            let scattering = port.scattering(omega / std::f64::consts::TAU);
+            let (dv, di) = port.branch_rows(&scattering);
+            circuit.nport_entries(port, &dv, &di, |row, col, value| {
+                ac_matrix.add(row, col, value);
+            });
+        }
+
         // Nonlinear device Jacobian (real part) evaluated at DC operating point.
         if has_nonlinear {
             Self::stamp_nonlinear_small_signal_real(

@@ -1,0 +1,203 @@
+//! The N-port block: a linear network whose scattering matrix is read from a
+//! Touchstone file.
+//!
+//! # Unknowns and equations
+//!
+//! Port k has terminals `(p_k, n_k)` and one branch-current unknown `I_k`,
+//! the current into `p_k` and out of `n_k`. With `V_k = v(p_k) - v(n_k)` and
+//! `R_k` the port's reference resistance, its branch row is the scattering
+//! relation in voltages and currents:
+//!
+//! ```text
+//! V_k - R_k·I_k - Σ_j S_kj·√(R_k/R_j)·(V_j + R_j·I_j) = 0
+//! ```
+//!
+//! which is `b = S·a` for the power waves `a_j = (V_j + R_j·I_j)/(2√R_j)`
+//! and `b_k = (V_k - R_k·I_k)/(2√R_k)`. It holds for every `S`, a thru, a
+//! short and an open included, where Y or Z does not exist, and needs no
+//! inversion at any frequency.
+//!
+//! With `m` parallel copies the branch unknown is the current all of them
+//! draw, `m·I_k`, so each port is a plain branch in KCL and the row's
+//! current coefficients are divided by `m`.
+
+pub mod data;
+pub mod noise;
+
+use crate::NodeId;
+use num_complex::Complex64;
+
+pub use data::{DataPassivity, DcExtrapolation, HfExtrapolation, Interpolation, NetworkData};
+
+/// What an N-port's noise is made from.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NPortNoise {
+    /// `isnoisy=no`, or a file with gain and no noise data.
+    Off,
+    /// Bosma's thermal noise waves of a passive network, at the circuit
+    /// temperature plus `trise`.
+    Thermal { trise: f64 },
+    /// A two-port's noise parameters from the file, read at their nearest
+    /// point outside their band.
+    Parameters(Vec<noise::TwoPortNoise>),
+}
+
+/// One N-port block in the circuit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NPort {
+    pub name: String,
+    /// Each port's terminals, positive then negative (0 is ground).
+    pub terminals: Vec<(NodeId, NodeId)>,
+    /// Each port's branch ordinal, from 1.
+    pub branches: Vec<NodeId>,
+    /// Parallel copies.
+    pub multiplicity: f64,
+    pub data: NetworkData,
+    pub noise: NPortNoise,
+}
+
+impl NPort {
+    pub fn ports(&self) -> usize {
+        self.terminals.len()
+    }
+
+    /// The scattering matrix at `frequency_hz`, by rows (the real DC matrix
+    /// at 0 Hz). A negative frequency gives the conjugate, as a real network
+    /// does.
+    pub fn scattering(&self, frequency_hz: f64) -> Vec<Complex64> {
+        if frequency_hz < 0.0 {
+            self.data
+                .at(-frequency_hz)
+                .iter()
+                .map(|s| s.conj())
+                .collect()
+        } else {
+            self.data.at(frequency_hz)
+        }
+    }
+
+    /// The correlation of the noise sources on the branch rows at
+    /// `frequency_hz` (V²/Hz, by rows) with the circuit at `temperature_k`,
+    /// or `None` when the block adds no noise. It is one copy's; `m`
+    /// independent copies average to `1/m` of it on the rows. At a negative
+    /// frequency it is the conjugate of the positive one's, as the noise is
+    /// real.
+    pub fn noise_correlation(
+        &self,
+        frequency_hz: f64,
+        temperature_k: f64,
+    ) -> Option<Vec<Complex64>> {
+        if frequency_hz < 0.0 {
+            let positive = self.noise_correlation(-frequency_hz, temperature_k)?;
+            return Some(positive.into_iter().map(|value| value.conj()).collect());
+        }
+        match &self.noise {
+            NPortNoise::Off => None,
+            NPortNoise::Thermal { trise } => Some(noise::thermal(
+                &self.scattering(frequency_hz),
+                self.data.reference_ohms(),
+                temperature_k + trise,
+            )),
+            NPortNoise::Parameters(table) => {
+                let parameters = noise::parameters_at(table, frequency_hz)?;
+                Some(noise::from_parameters(
+                    &self.scattering(frequency_hz),
+                    self.data.reference_ohms(),
+                    &parameters,
+                ))
+            }
+        }
+    }
+
+    /// Columns `l` whose `Σ l·lᴴ` is the noise correlation on the branch
+    /// rows of all `m` copies, by a pivoted Cholesky factorisation that
+    /// drops what rounding leaves at or below zero; none when the block
+    /// adds no noise. Each column is one independent source's amplitudes.
+    pub fn noise_factors(&self, frequency_hz: f64, temperature_k: f64) -> Vec<Vec<Complex64>> {
+        let Some(mut a) = self.noise_correlation(frequency_hz, temperature_k) else {
+            return Vec::new();
+        };
+        let n = self.ports();
+        for value in &mut a {
+            *value /= self.multiplicity;
+        }
+        let largest = (0..n).map(|i| a[i * n + i].re).fold(0.0, f64::max);
+        let mut factors = Vec::with_capacity(n);
+        for _ in 0..n {
+            let Some(pivot) = (0..n).max_by(|&i, &j| a[i * n + i].re.total_cmp(&a[j * n + j].re))
+            else {
+                break;
+            };
+            let diagonal = a[pivot * n + pivot].re;
+            // A NaN diagonal stops the factorisation too.
+            if diagonal.partial_cmp(&(1e-12 * largest)) != Some(std::cmp::Ordering::Greater) {
+                break;
+            }
+            let root = diagonal.sqrt();
+            let column: Vec<Complex64> = (0..n).map(|i| a[i * n + pivot] / root).collect();
+            for i in 0..n {
+                for j in 0..n {
+                    a[i * n + j] -= column[i] * column[j].conj();
+                }
+            }
+            factors.push(column);
+        }
+        factors
+    }
+
+    /// The branch-row coefficients for scattering matrix `s`: for row `k`,
+    /// the coefficient on each port voltage `V_j` and on each branch
+    /// unknown (the current of all `m` copies), both by rows.
+    pub fn branch_rows(&self, s: &[Complex64]) -> (Vec<Complex64>, Vec<Complex64>) {
+        let n = self.ports();
+        let r = self.data.reference_ohms();
+        let copies = self.multiplicity;
+        let mut on_voltage = vec![Complex64::new(0.0, 0.0); n * n];
+        let mut on_current = vec![Complex64::new(0.0, 0.0); n * n];
+        for k in 0..n {
+            for j in 0..n {
+                let entry = s[k * n + j];
+                let identity = if k == j { 1.0 } else { 0.0 };
+                on_voltage[k * n + j] = identity - entry * (r[k] / r[j]).sqrt();
+                on_current[k * n + j] = (-r[k] * identity - entry * (r[k] * r[j]).sqrt()) / copies;
+            }
+        }
+        (on_voltage, on_current)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A one-port of reflection `gamma` driven by a source `e` behind the
+    /// reference resistance: the port voltage is `e·(1 + Γ)/2`.
+    #[test]
+    fn the_branch_row_is_the_reflection() {
+        let gamma = Complex64::new(0.3, -0.4);
+        let port = NPort {
+            name: "S1".into(),
+            terminals: vec![(1, 0)],
+            branches: vec![1],
+            multiplicity: 1.0,
+            data: NetworkData::new(
+                1,
+                vec![1e6],
+                vec![vec![gamma]],
+                vec![50.0],
+                Interpolation::Linear,
+                DcExtrapolation::Constant,
+                HfExtrapolation::Constant,
+            )
+            .unwrap(),
+            noise: NPortNoise::Off,
+        };
+        let (dv, di) = port.branch_rows(&[gamma]);
+        // Source: e = V + 50·I. Row: dv·V + di·I = 0.
+        let e = Complex64::new(1.0, 0.0);
+        // V = e - 50·I  =>  dv·(e - 50 I) + di·I = 0.
+        let current = -dv[0] * e / (di[0] - dv[0] * 50.0);
+        let voltage = e - current * 50.0;
+        assert!((voltage - e * (1.0 + gamma) / 2.0).norm() < 1e-12);
+    }
+}

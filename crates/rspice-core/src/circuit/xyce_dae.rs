@@ -135,6 +135,7 @@ impl CircuitData {
             || !self.generic_switches.is_empty()
             || !self.tlines.is_empty()
             || !self.coupled_tlines.is_empty()
+            || !self.nports.is_empty()
             || !self.couplings.is_empty()
             || !self.coupled_inductor_pairs.is_empty()
             || !self.multi_winding_transformers.is_empty()

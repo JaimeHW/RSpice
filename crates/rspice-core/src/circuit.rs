@@ -826,6 +826,8 @@ pub struct CircuitData {
     pub(crate) generic_switches: Vec<crate::device::GenericSwitch>,
     pub(crate) tlines: Vec<crate::device::TransmissionLine>,
     pub(crate) coupled_tlines: Vec<crate::device::CoupledTransmissionLine>,
+    /// N-port blocks read from Touchstone files.
+    pub(crate) nports: Vec<crate::device::nport::NPort>,
     pub(crate) couplings: Vec<crate::device::InductorCoupling>,
     pub(crate) coupled_inductor_pairs: Vec<CoupledInductorPairBinding>,
     pub(crate) multi_winding_transformers: Vec<MultiWindingTransformerBinding>,

@@ -45,6 +45,7 @@ mod mos3_native;
 mod mos9_native;
 mod mos_level_policy;
 mod multiplicity;
+mod nport;
 mod passive_model_errors;
 mod resistor_model_policy;
 mod resistor_model_sampling;

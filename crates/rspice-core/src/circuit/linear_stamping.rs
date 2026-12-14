@@ -8,6 +8,7 @@
 //! makes repeated stamping in the Newton loop cheap.
 
 use super::*;
+use crate::Complex64;
 
 /// A controlled branch's KVL row: the two node pairs it reads and the
 /// coefficient each pair contributes.
@@ -186,6 +187,57 @@ impl CircuitData {
                 matrix.push(node_neg - 1, node_pos - 1, -g);
             }
             matrix.push(node_neg - 1, node_neg - 1, g);
+        }
+    }
+
+    /// Every matrix entry of N-port `port` with branch-row coefficients `dv`
+    /// (on each port voltage) and `di` (on each branch unknown), handed to
+    /// `add` by 0-based row and column: each port's current in the KCL rows
+    /// of its terminals, and its branch row.
+    pub(crate) fn nport_entries(
+        &self,
+        port: &crate::device::nport::NPort,
+        dv: &[Complex64],
+        di: &[Complex64],
+        mut add: impl FnMut(usize, usize, Complex64),
+    ) {
+        let n = port.ports();
+        let one = Complex64::new(1.0, 0.0);
+        let branch = |k: usize| self.num_nodes + port.branches[k] - 1;
+        for k in 0..n {
+            let row = branch(k);
+            let (pos, neg) = port.terminals[k];
+            if pos > 0 {
+                add(pos - 1, row, one);
+            }
+            if neg > 0 {
+                add(neg - 1, row, -one);
+            }
+            for j in 0..n {
+                let (pos, neg) = port.terminals[j];
+                let on_voltage = dv[k * n + j];
+                if pos > 0 {
+                    add(row, pos - 1, on_voltage);
+                }
+                if neg > 0 {
+                    add(row, neg - 1, -on_voltage);
+                }
+                add(row, branch(j), di[k * n + j]);
+            }
+        }
+    }
+
+    /// The N-ports at DC: their branch rows at the file's DC matrix.
+    fn stamp_nports_dc_with(&self, mut add: impl FnMut(usize, usize, Value)) {
+        for port in &self.nports {
+            let dc: Vec<Complex64> = port
+                .data
+                .dc()
+                .iter()
+                .map(|&d| Complex64::new(d, 0.0))
+                .collect();
+            let (dv, di) = port.branch_rows(&dc);
+            self.nport_entries(port, &dv, &di, |row, col, value| add(row, col, value.re));
         }
     }
 
@@ -930,6 +982,7 @@ impl CircuitData {
         // Transmission-line DC fallback: couple near/far conductors via series path.
         self.stamp_tlines_dc_direct(matrix);
         self.stamp_coupled_tlines_dc_direct(matrix);
+        self.stamp_nports_dc_with(|row, col, value| matrix.add(row, col, value));
         self.stamp_xyce_core_hidden_state_identity_direct(matrix, rhs);
         self.stamp_dc_initial_condition_ties_direct(matrix, rhs);
     }
@@ -1005,6 +1058,7 @@ impl CircuitData {
         self.stamp_multi_winding_transformers_dc_direct(matrix, rhs);
         self.stamp_tlines_dc_direct(matrix);
         self.stamp_coupled_tlines_dc_direct(matrix);
+        self.stamp_nports_dc_with(|row, col, value| matrix.add(row, col, value));
         self.stamp_xyce_core_hidden_state_identity_direct(matrix, rhs);
     }
 
@@ -1099,6 +1153,7 @@ impl CircuitData {
         self.stamp_multi_winding_transformers_dc_direct(matrix, rhs);
         self.stamp_tlines_dc_direct(matrix);
         self.stamp_coupled_tlines_dc_direct(matrix);
+        self.stamp_nports_dc_with(|row, col, value| matrix.add(row, col, value));
         self.stamp_xyce_core_hidden_state_identity_direct(matrix, rhs);
     }
 
@@ -1130,6 +1185,7 @@ impl CircuitData {
             .stamp_all_direct(matrix, |br_ordinal| num_nodes + br_ordinal);
         self.stamp_tlines_dc_direct(matrix);
         self.stamp_coupled_tlines_dc_direct(matrix);
+        self.stamp_nports_dc_with(|row, col, value| matrix.add(row, col, value));
         self.stamp_xyce_core_hidden_state_identity_direct(matrix, rhs);
         self.stamp_dc_initial_condition_ties_direct(matrix, rhs);
     }
@@ -1153,6 +1209,7 @@ impl CircuitData {
         self.ccvs.stamp_all(matrix, num_nodes);
         self.stamp_tlines_dc(matrix);
         self.stamp_coupled_tlines_dc(matrix);
+        self.stamp_nports_dc_with(|row, col, value| matrix.push(row, col, value));
         self.stamp_xyce_core_hidden_state_identity(matrix, rhs);
     }
 }

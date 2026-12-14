@@ -472,6 +472,7 @@ pub(in crate::engine::hb) fn sampled_noise_sources(
                 .collect(),
             psd: spectrum,
             binary_scale_exponent: exponent,
+            nport: None,
             flicker: None,
         };
         if let Some(frequency_exponent) = waveform.frequency_exponent {
@@ -535,6 +536,7 @@ impl Engine {
                 further_rows: Vec::new(),
                 psd: vec![],
                 binary_scale_exponent: 0,
+                nport: None,
                 flicker: None,
                 correlated: Some(waveform),
             });

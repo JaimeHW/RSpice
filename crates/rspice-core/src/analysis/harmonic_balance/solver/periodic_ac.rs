@@ -2409,6 +2409,7 @@ impl HbSolver {
                 further_rows: Vec::new(),
                 psd,
                 binary_scale_exponent,
+                nport: None,
                 flicker: None,
             });
         }
@@ -2656,6 +2657,21 @@ pub struct PeriodicNoiseSource {
     /// One shared channel/gate process whose ports and frequency shape vary
     /// over the orbit. Mutually exclusive with the scalar mechanisms above.
     pub correlated: Option<crate::analysis::noise::Bsim4CorrelatedNoiseWaveform>,
+    /// An N-port block's stationary noise, correlated across its ports and
+    /// shaped by its file. Mutually exclusive with every mechanism above.
+    pub nport: Option<PeriodicNPortNoise>,
+}
+
+/// The stationary noise of an N-port block: at each sideband frequency the
+/// block's own correlation, on its branch rows, of sources independent
+/// between sidebands.
+#[derive(Debug, Clone)]
+pub struct PeriodicNPortNoise {
+    pub port: std::sync::Arc<crate::device::nport::NPort>,
+    /// The zero-based periodic-state row of each port's branch, in port order.
+    pub rows: Vec<usize>,
+    /// The circuit temperature in kelvin.
+    pub temperature: Value,
 }
 
 /// Modulated stationary colored-noise model: i(t) = u(t) n(t), where n has
@@ -3068,6 +3084,7 @@ mod matrix_free_tests {
             further_rows: Vec::new(),
             psd: vec![Complex64::new(density, 0.0)],
             binary_scale_exponent: 0,
+            nport: None,
             flicker: None,
         };
 
@@ -3111,6 +3128,7 @@ mod matrix_free_tests {
                     further_rows: Vec::new(),
                     psd: vec![Complex64::new(Value::INFINITY, 0.0)],
                     binary_scale_exponent: 0,
+                    nport: None,
                     flicker: None,
                 },
                 "non-finite",
@@ -3124,6 +3142,7 @@ mod matrix_free_tests {
                     further_rows: Vec::new(),
                     psd: vec![Complex64::new(1.0, 1.0)],
                     binary_scale_exponent: 0,
+                    nport: None,
                     flicker: None,
                 },
                 "invalid DC",
@@ -3137,6 +3156,7 @@ mod matrix_free_tests {
                     further_rows: Vec::new(),
                     psd: Vec::new(),
                     binary_scale_exponent: 0,
+                    nport: None,
                     flicker: None,
                 },
                 "no periodic PSD",
@@ -3150,6 +3170,7 @@ mod matrix_free_tests {
                     further_rows: Vec::new(),
                     psd: vec![Complex64::new(0.0, 0.0)],
                     binary_scale_exponent: 0,
+                    nport: None,
                     flicker: Some(PeriodicFlickerNoise {
                         coefficient: Value::NAN,
                         exponent: 1.0,
@@ -3203,6 +3224,7 @@ mod matrix_free_tests {
             further_rows: Vec::new(),
             psd: vec![Complex64::new(0.0, 0.0)],
             binary_scale_exponent: 0,
+            nport: None,
             flicker: Some(PeriodicFlickerNoise {
                 coefficient: 1.0,
                 exponent: 1.0,
@@ -3279,6 +3301,7 @@ mod matrix_free_tests {
                     further_rows: Vec::new(),
                     psd: vec![Complex64::default()],
                     binary_scale_exponent: 0,
+                    nport: None,
                     flicker: Some(PeriodicFlickerNoise {
                         coefficient: 1.0,
                         exponent,
@@ -3429,6 +3452,7 @@ mod matrix_free_tests {
                 further_rows: Vec::new(),
                 psd: vec![Complex64::default()],
                 binary_scale_exponent: i32::MAX,
+                nport: None,
                 flicker: Some(PeriodicFlickerNoise {
                     coefficient: 1.0,
                     exponent,
@@ -3560,6 +3584,7 @@ mod matrix_free_tests {
             further_rows: Vec::new(),
             psd: vec![Complex64::new(1.0, 0.0)],
             binary_scale_exponent: -1073,
+            nport: None,
             flicker: Some(PeriodicFlickerNoise {
                 coefficient: 1.0,
                 exponent: 0.0,

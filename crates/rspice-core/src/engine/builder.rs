@@ -54,6 +54,7 @@ mod machine;
 mod model_defaults_drift;
 mod model_resolution;
 mod model_safety;
+mod nport;
 mod parameter_reference;
 #[cfg(test)]
 mod resistor_conditioning;
@@ -10479,10 +10480,12 @@ impl Engine {
                     circuit.jfets.push(jfet);
                 }
                 ElementKind::NPort { .. } => {
-                    return Err(SimulationError::Circuit(format!(
-                        "N-port '{}' is read, but this build of RSpice cannot simulate it yet",
-                        element.name
-                    )));
+                    nport::build_nport(
+                        &mut circuit,
+                        netlist,
+                        element,
+                        &self.config.resource_limits,
+                    )?;
                 }
                 ElementKind::XyceMemristor {
                     model,

@@ -13,6 +13,8 @@ enum PeriodicMnaRegistration {
     TransformerWinding(usize, usize),
     TlinePort(usize, usize),
     CplPort(usize, bool, usize),
+    /// An N-port's port, by N-port and port.
+    NPortPort(usize, usize),
     Resistor(usize),
     Vcvs(usize),
     Ccvs(usize),
@@ -828,6 +830,31 @@ impl Engine {
             cpl_branches[line_index] = Some((near, far));
         }
 
+        for (nport_index, nport) in circuit.nports.iter().enumerate() {
+            for (port, &ordinal) in nport.branches.iter().enumerate() {
+                let slot = ordinal
+                    .checked_sub(1)
+                    .and_then(|index| registrations.get_mut(index))
+                    .ok_or_else(|| {
+                        SimulationError::Circuit(format!(
+                            "periodic MNA N-port '{}' port {} has branch ordinal {ordinal}, outside 1..={branch_count}",
+                            nport.name,
+                            port + 1
+                        ))
+                    })?;
+                if slot
+                    .replace(PeriodicMnaRegistration::NPortPort(nport_index, port))
+                    .is_some()
+                {
+                    return Err(SimulationError::Circuit(format!(
+                        "periodic MNA N-port '{}' port {} duplicates canonical branch ordinal {ordinal}",
+                        nport.name,
+                        port + 1
+                    )));
+                }
+            }
+        }
+
         for (index, bjt) in circuit.bjts.devices.iter().enumerate() {
             if let Some(matrix_node) = bjt.mna_rbi_branch_matrix_node(circuit.num_nodes()) {
                 let ordinal = matrix_node - circuit.num_nodes();
@@ -1006,6 +1033,17 @@ impl Engine {
                     } else {
                         (line.node2_pos, line.node2_neg)
                     };
+                    solver
+                        .try_add_periodic_constitutive_port_branch(
+                            node_pos,
+                            node_neg,
+                            branch_ordinal,
+                            &canonical_branch_names[slot_index],
+                        )
+                        .map_err(super::hb_kernel_error)?;
+                }
+                PeriodicMnaRegistration::NPortPort(nport_index, port) => {
+                    let (node_pos, node_neg) = circuit.nports[nport_index].terminals[port];
                     solver
                         .try_add_periodic_constitutive_port_branch(
                             node_pos,
@@ -1256,6 +1294,18 @@ impl Engine {
                     current_transform: data.current_transform,
                     modal_impedances: data.modal_impedances,
                     modal_delays: data.modal_delays,
+                })
+                .map_err(super::hb_kernel_error)?;
+        }
+        for nport in &circuit.nports {
+            solver
+                .try_add_exact_periodic_network(ExactPeriodicNetwork::NPort {
+                    port: std::sync::Arc::new(nport.clone()),
+                    branches: nport
+                        .branches
+                        .iter()
+                        .map(|ordinal| branch_index(*ordinal))
+                        .collect(),
                 })
                 .map_err(super::hb_kernel_error)?;
         }

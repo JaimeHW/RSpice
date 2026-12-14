@@ -411,6 +411,44 @@ impl ExactPeriodicNetwork {
                     }
                 }
             }
+            Self::NPort { port, branches } => {
+                let n = port.ports();
+                if n == 0 || branches.len() != n || port.terminals.len() != n {
+                    return Err(HbError::InvalidCircuit(format!(
+                        "periodic N-port '{}' has malformed ports",
+                        port.name
+                    )));
+                }
+                let rows = |omega: Value| port.branch_rows(&port.scattering(omega / (2.0 * PI)));
+                // The data are samples, so a derivative is a difference of
+                // the interpolated rows: a central one for the zero-increment
+                // limit, over a step a millionth of the frequency.
+                let (voltage, current) = match difference {
+                    None => rows(omega),
+                    Some(delta) => {
+                        let (low, high, step) = if delta == 0.0 {
+                            let h = 1e-6 * omega.abs().max(2.0 * PI * port.data.band_hz().0);
+                            (omega - h, omega + h, 2.0 * h)
+                        } else {
+                            (omega, omega + delta, delta)
+                        };
+                        let (v0, i0) = rows(low);
+                        let (v1, i1) = rows(high);
+                        let scale = Complex64::new(0.0, step).inv();
+                        let divide = |a: Vec<Complex64>, b: Vec<Complex64>| -> Vec<Complex64> {
+                            a.iter().zip(&b).map(|(x, y)| (y - x) * scale).collect()
+                        };
+                        (divide(v0, v1), divide(i0, i1))
+                    }
+                };
+                for k in 0..n {
+                    for j in 0..n {
+                        let (pos, neg) = port.terminals[j];
+                        add_diff(branches[k], pos, neg, voltage[k * n + j])?;
+                        add(branches[k], branches[j], current[k * n + j])?;
+                    }
+                }
+            }
         }
         Ok(())
     }

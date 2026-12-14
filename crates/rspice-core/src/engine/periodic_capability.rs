@@ -101,6 +101,7 @@ pub(crate) enum PeriodicDeviceFamily {
     GenericSwitch,
     TransmissionLine,
     CoupledTransmissionLine,
+    NPort,
     InductorCoupling,
     CoupledInductorPair,
     MultiWindingTransformer,
@@ -114,7 +115,7 @@ pub(crate) enum PeriodicDeviceFamily {
 }
 
 impl PeriodicDeviceFamily {
-    pub(crate) const ALL: [Self; 36] = [
+    pub(crate) const ALL: [Self; 37] = [
         Self::Resistor,
         Self::ResistorBranch,
         Self::Capacitor,
@@ -141,6 +142,7 @@ impl PeriodicDeviceFamily {
         Self::GenericSwitch,
         Self::TransmissionLine,
         Self::CoupledTransmissionLine,
+        Self::NPort,
         Self::InductorCoupling,
         Self::CoupledInductorPair,
         Self::MultiWindingTransformer,
@@ -182,6 +184,7 @@ impl PeriodicDeviceFamily {
             Self::GenericSwitch => "generic SWITCH CONTROL devices",
             Self::TransmissionLine => "scalar transmission lines",
             Self::CoupledTransmissionLine => "coupled transmission lines",
+            Self::NPort => "N-port blocks",
             Self::InductorCoupling => "coupled inductors",
             Self::CoupledInductorPair => "coupled inductor pairs",
             Self::MultiWindingTransformer => "multi-winding transformers",
@@ -227,6 +230,7 @@ impl PeriodicDeviceFamily {
             Self::GenericSwitch => circuit.generic_switches.len(),
             Self::TransmissionLine => circuit.tlines.len(),
             Self::CoupledTransmissionLine => circuit.coupled_tlines.len(),
+            Self::NPort => circuit.nports.len(),
             Self::InductorCoupling => circuit.couplings.len(),
             Self::CoupledInductorPair => circuit.coupled_inductor_pairs.len(),
             Self::MultiWindingTransformer => circuit.multi_winding_transformers.len(),
@@ -413,6 +417,10 @@ const XSPICE_NOISE: &str = "a code model the collocation sampler reads whose por
 const MIXED_SIGNAL_INTERLEAVE: &str = "periodic steady state with running discrete state: a mixed Verilog-AMS module's \
      event queue, process resumptions and drivers require the driven event-shooting map; \
      small-signal analyses linearize it around its held equilibrium instead";
+
+/// What an N-port lacks in a time-domain or state-carrying analysis.
+const NPORT_TIME_DOMAIN: &str =
+    "the rational model of the block's file that time-domain analyses need";
 
 /// The declaration table.
 ///
@@ -648,6 +656,14 @@ pub(crate) const fn periodic_capability_descriptor(
             noise: Inapplicable,
             pss_state: Absent("coupled transmission-line convolution history"),
             envelope: Absent(ENVELOPE_LINEAR_SUBSET),
+        },
+        F::NPort => PeriodicCapabilityDescriptor {
+            residual_jacobian: Inapplicable,
+            dynamic_state: Absent(NPORT_TIME_DOMAIN),
+            small_signal: Complete,
+            noise: Complete,
+            pss_state: Absent(NPORT_TIME_DOMAIN),
+            envelope: Absent(NPORT_TIME_DOMAIN),
         },
         F::InductorCoupling | F::CoupledInductorPair => PeriodicCapabilityDescriptor {
             residual_jacobian: Inapplicable,
@@ -1402,6 +1418,11 @@ fn every_branch_has_a_periodic_owner(circuit: &CircuitData) -> bool {
     for source in &circuit.behavioral_sources.voltage_sources {
         mark(source.branch_ordinal, &mut represented);
     }
+    for port in &circuit.nports {
+        for &ordinal in &port.branches {
+            mark(ordinal, &mut represented);
+        }
+    }
     for line in &circuit.coupled_tlines {
         if let Some(branches) = line.native_branch_ordinals() {
             for conductor in 0..line.conductors() {
@@ -1792,6 +1813,25 @@ pub(in crate::engine) fn dynamic_state_descriptor_gaps(
     }
 
     gaps
+}
+
+/// N-port blocks that add noise, for an analysis whose noise catalog does
+/// not take a source correlated across several rows.
+pub(in crate::engine) fn nport_noise_gaps(circuit: &CircuitData) -> Vec<CapabilityGap> {
+    circuit
+        .nports
+        .iter()
+        .filter(|port| !matches!(port.noise, crate::device::nport::NPortNoise::Off))
+        .map(|port| {
+            CapabilityGap::new(
+                PeriodicDeviceFamily::NPort,
+                format!(
+                    "N-port '{}': its file's noise, correlated across its ports",
+                    port.name
+                ),
+            )
+        })
+        .collect()
 }
 
 /// Code models that state port noise, for an analysis whose noise catalog
