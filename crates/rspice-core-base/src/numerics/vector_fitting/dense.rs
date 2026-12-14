@@ -125,6 +125,40 @@ pub(super) fn least_squares(mut a: Matrix, mut b: Matrix) -> Matrix {
     x
 }
 
+/// The least-squares solution of `a·x = b` with the columns of `a` scaled to
+/// unit length and every scaled coefficient also asked to be zero with weight
+/// `damping`: directions `a` barely determines get small coefficients, not
+/// large ones that cancel.
+pub(super) fn damped_least_squares(a: Matrix, b: Matrix, damping: f64) -> Matrix {
+    let n = a.cols;
+    let scales: Vec<f64> = (0..n)
+        .map(|col| {
+            let norm = a.column(col).iter().map(|x| x * x).sum::<f64>().sqrt();
+            if norm > 0.0 { norm } else { 1.0 }
+        })
+        .collect();
+    let mut stacked = Matrix::zeros(a.rows + n, n);
+    let mut rhs = Matrix::zeros(a.rows + n, b.cols);
+    for (col, scale) in scales.iter().enumerate() {
+        for row in 0..a.rows {
+            stacked.set(row, col, a.at(row, col) / scale);
+        }
+        stacked.set(a.rows + col, col, damping);
+    }
+    for col in 0..b.cols {
+        for row in 0..a.rows {
+            rhs.set(row, col, b.at(row, col));
+        }
+    }
+    let mut x = least_squares(stacked, rhs);
+    for (i, scale) in scales.iter().enumerate() {
+        for col in 0..b.cols {
+            x.set(i, col, x.at(i, col) / scale);
+        }
+    }
+    x
+}
+
 /// The solution of the square system `a·x = b` by Gaussian elimination with
 /// partial pivoting, or `None` when `a` is singular to working precision.
 /// `a` is stored by rows.
@@ -172,6 +206,45 @@ pub(super) fn solve_square(mut a: Vec<Vec<f64>>, mut b: Vec<Vec<f64>>) -> Option
     Some(b)
 }
 
+/// Whether every singular value of the `n`×`n` complex `matrix` (stored by
+/// rows) is under `limit`: whether `limit²·I − matrixᴴ·matrix` has a
+/// Cholesky factor. A test, far cheaper than finding the largest value.
+pub(super) fn all_under(matrix: &[Complex64], n: usize, limit: f64) -> bool {
+    let mut a = vec![Complex64::new(0.0, 0.0); n * n];
+    for i in 0..n {
+        for j in 0..=i {
+            let gram: Complex64 = (0..n)
+                .map(|k| matrix[k * n + i].conj() * matrix[k * n + j])
+                .sum();
+            a[i * n + j] = if i == j {
+                Complex64::new(limit * limit, 0.0) - gram
+            } else {
+                -gram
+            };
+        }
+    }
+    // The lower factor in place, `a = L·Lᴴ`.
+    for j in 0..n {
+        let mut pivot = a[j * n + j].re;
+        for k in 0..j {
+            pivot -= a[j * n + k].norm_sqr();
+        }
+        if pivot.is_nan() || pivot <= 0.0 {
+            return false;
+        }
+        let root = pivot.sqrt();
+        a[j * n + j] = Complex64::new(root, 0.0);
+        for i in j + 1..n {
+            let mut value = a[i * n + j];
+            for k in 0..j {
+                value -= a[i * n + k] * a[j * n + k].conj();
+            }
+            a[i * n + j] = value / root;
+        }
+    }
+    true
+}
+
 /// The largest singular value of a square complex matrix and its singular
 /// vectors: `matrix·right = value·left`.
 #[derive(Debug, Clone, PartialEq)]
@@ -179,6 +252,75 @@ pub(super) struct TopSingular {
     pub value: f64,
     pub left: Vec<Complex64>,
     pub right: Vec<Complex64>,
+}
+
+/// Every singular value of the `n`×`n` complex `matrix` (stored by rows)
+/// above `floor`, largest first, with its singular vectors, from the same
+/// eigen-decomposition as [`top_singular`]. Each value appears twice in the
+/// real form, as `v` and `i·v`; the second is dropped.
+pub(super) fn singular_triplets(matrix: &[Complex64], n: usize, floor: f64) -> Vec<TopSingular> {
+    let mut gram = vec![Complex64::new(0.0, 0.0); n * n];
+    for i in 0..n {
+        for j in 0..n {
+            gram[i * n + j] = (0..n)
+                .map(|k| matrix[k * n + i].conj() * matrix[k * n + j])
+                .sum();
+        }
+    }
+    let size = 2 * n;
+    let mut a = vec![vec![0.0; size]; size];
+    for i in 0..n {
+        for j in 0..n {
+            let h = gram[i * n + j];
+            a[i][j] = h.re;
+            a[i + n][j + n] = h.re;
+            a[i][j + n] = -h.im;
+            a[i + n][j] = h.im;
+        }
+    }
+    let (values, vectors) = symmetric_eigen(a);
+    let mut order: Vec<usize> = (0..size).collect();
+    order.sort_by(|&i, &j| values[j].total_cmp(&values[i]));
+    let mut found: Vec<TopSingular> = Vec::new();
+    for index in order {
+        if values[index] <= floor * floor.abs() {
+            break;
+        }
+        let mut right: Vec<Complex64> = (0..n)
+            .map(|i| Complex64::new(vectors[i][index], vectors[i + n][index]))
+            .collect();
+        // Take out the directions already found; a duplicate leaves nothing.
+        for earlier in &found {
+            let overlap: Complex64 = earlier
+                .right
+                .iter()
+                .zip(&right)
+                .map(|(e, r)| e.conj() * r)
+                .sum();
+            for (r, e) in right.iter_mut().zip(&earlier.right) {
+                *r -= overlap * e;
+            }
+        }
+        let norm = right.iter().map(|x| x.norm_sqr()).sum::<f64>().sqrt();
+        if norm < 0.5 {
+            continue;
+        }
+        for x in &mut right {
+            *x /= norm;
+        }
+        let mut left: Vec<Complex64> = (0..n)
+            .map(|i| (0..n).map(|k| matrix[i * n + k] * right[k]).sum())
+            .collect();
+        let value = left.iter().map(|x| x.norm_sqr()).sum::<f64>().sqrt();
+        if value <= floor {
+            continue;
+        }
+        for x in &mut left {
+            *x /= value;
+        }
+        found.push(TopSingular { value, left, right });
+    }
+    found
 }
 
 /// The largest singular value of the `n`×`n` complex `matrix` (stored by
@@ -244,14 +386,18 @@ fn symmetric_eigen(mut a: Vec<Vec<f64>>) -> (Vec<f64>, Vec<Vec<f64>>) {
         .flat_map(|row| row.iter())
         .map(|x| x * x)
         .sum::<f64>();
+    // Each sweep of rotations shrinks what is off the diagonal; one that
+    // does not has reached rounding.
+    let mut previous = f64::INFINITY;
     loop {
         let off = (0..n)
             .flat_map(|p| (0..n).filter(move |&q| q != p).map(move |q| (p, q)))
             .map(|(p, q)| a[p][q] * a[p][q])
             .sum::<f64>();
-        if off <= total * f64::EPSILON * f64::EPSILON || total == 0.0 {
+        if !(off > total * f64::EPSILON * f64::EPSILON && off < previous) {
             break;
         }
+        previous = off;
         let mut rotated = false;
         for p in 0..n {
             for q in p + 1..n {

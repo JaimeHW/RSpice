@@ -160,17 +160,18 @@ fn fit_within(
         let fitted = model.at_frequency(*f);
         for (a, b) in fitted.iter().zip(data) {
             let tolerance = options.relative_tolerance * b.norm() + options.absolute_tolerance;
-            // Passivity enforcement may move a sample by up to its tolerance
-            // again.
             assert!(
-                (a - b).norm() <= 2.0 * tolerance * (1.0 + 1e-9),
+                (a - b).norm() <= tolerance * (1.0 + 1e-9),
                 "{f} Hz: {a} vs {b}"
             );
         }
     }
+    // The fit keeps a given DC value exactly; making the model passive may
+    // move it, as any sample, within its tolerance.
     if let Some(dc) = dc {
         for (a, b) in model.dc().iter().zip(dc) {
-            assert!((a - b).abs() <= 1e-9 * b.abs().max(1.0), "DC {a} vs {b}");
+            let tolerance = options.relative_tolerance * b.abs() + options.absolute_tolerance;
+            assert!((a - b).abs() <= tolerance * (1.0 + 1e-9), "DC {a} vs {b}");
         }
     }
     (model, report)
@@ -336,34 +337,39 @@ fn circuit_3_a_thru_a_short_and_an_open_need_no_poles() {
     }
 }
 
+/// One metre of 50 Ω line at 2e8 m/s (5 ns) with `r` Ω/m of series loss and
+/// `g` S/m of shunt loss: its S matrix in 50 Ω at `f`, by its chain matrix.
+fn line(r: f64, g: f64, f: f64) -> Vec<Complex64> {
+    let (l, cap, length, z0) = (250e-9, 100e-12, 1.0, 50.0);
+    let s = c(0.0, std::f64::consts::TAU * f);
+    let series = c(r, 0.0) + s * l;
+    let shunt = c(g, 0.0) + s * cap;
+    let gamma = (series * shunt).sqrt();
+    let zc = (series / shunt).sqrt();
+    let (a, b, cc, d) = (
+        (gamma * length).cosh(),
+        zc * (gamma * length).sinh(),
+        (gamma * length).sinh() / zc,
+        (gamma * length).cosh(),
+    );
+    let delta = a + b / z0 + cc * z0 + d;
+    vec![
+        (a + b / z0 - cc * z0 - d) / delta,
+        2.0 * (a * d - b * cc) / delta,
+        2.0 / delta,
+        (-a + b / z0 - cc * z0 + d) / delta,
+    ]
+}
+
 #[test]
-fn circuit_4_a_long_lossy_line_has_its_delay_taken_out() {
-    // 1 m of 50 Ω line at 2e8 m/s (5 ns) with 2 Ω/m, up to 1 GHz: five
-    // wavelengths.
-    let (r, l, cap, length, z0) = (2.0, 250e-9, 100e-12, 1.0, 50.0);
+fn circuit_4_a_distortionless_line_has_its_delay_taken_out() {
+    // With g/c = r/l the line is matched at every frequency and carries a
+    // pure 5 ns delay, five wavelengths at 1 GHz: taken out, it leaves a
+    // constant.
+    let (r, g) = (2.0, 2.0 * 100e-12 / 250e-9);
     let frequencies = linear_grid(1e6, 1e9, 250);
-    let line = |f: f64| -> Vec<Complex64> {
-        let s = c(0.0, std::f64::consts::TAU * f);
-        let series = c(r, 0.0) + s * l;
-        let shunt = s * cap;
-        let gamma = (series * shunt).sqrt();
-        let zc = (series / shunt).sqrt();
-        let (a, b, cc, d) = (
-            (gamma * length).cosh(),
-            zc * (gamma * length).sinh(),
-            (gamma * length).sinh() / zc,
-            (gamma * length).cosh(),
-        );
-        let delta = a + b / z0 + cc * z0 + d;
-        vec![
-            (a + b / z0 - cc * z0 - d) / delta,
-            2.0 * (a * d - b * cc) / delta,
-            2.0 / delta,
-            (-a + b / z0 - cc * z0 + d) / delta,
-        ]
-    };
-    let matrices: Vec<_> = frequencies.iter().map(|&f| line(f)).collect();
-    let dc = [2.0 / 102.0, 100.0 / 102.0, 100.0 / 102.0, 2.0 / 102.0];
+    let matrices: Vec<_> = frequencies.iter().map(|&f| line(r, g, f)).collect();
+    let dc: Vec<f64> = line(r, g, 0.0).iter().map(|v| v.re).collect();
     let (model, report) = fit_within(
         &frequencies,
         &matrices,
@@ -372,9 +378,10 @@ fn circuit_4_a_long_lossy_line_has_its_delay_taken_out() {
         &FitOptions::default(),
     );
     assert!(report.delay_extracted, "{report:?}");
+    // Every reading of a pure delay is the delay itself, to rounding.
     let transmission_delay = model.delays_s[1];
     assert!(
-        (4.5e-9..=5.0e-9).contains(&transmission_delay),
+        (transmission_delay - 5e-9).abs() <= 5e-9 * 1e-9,
         "{transmission_delay}"
     );
 }
@@ -543,4 +550,135 @@ fn clipping_brings_every_singular_value_to_the_limit() {
     // A matrix already under the limit is left as it is.
     let small: Vec<Complex64> = matrix.iter().map(|v| v * 0.3).collect();
     assert_eq!(clip_singular_values(&small, 2, 1.0), small);
+}
+
+/// `lines` coupled lines of `sections` lumped sections each, every line
+/// coupled to the next along its length: the parts, the node count, and the
+/// ports, each line's two ends in turn.
+fn coupled_lines(lines: usize, sections: usize) -> (Vec<Part>, usize, Vec<usize>) {
+    let per = sections + 1;
+    let mut parts = Vec::new();
+    let mut next = lines * per + 1;
+    for line in 0..lines {
+        let base = 1 + line * per;
+        for k in 0..sections {
+            parts.push(Part::L(base + k, next, 2.5e-9));
+            parts.push(Part::R(next, base + k + 1, 0.2));
+            next += 1;
+            parts.push(Part::C(base + k + 1, 0, 0.8e-12));
+        }
+        parts.push(Part::C(base, 0, 0.4e-12));
+        if line + 1 < lines {
+            for k in 0..per {
+                parts.push(Part::C(base + k, base + per + k, 0.15e-12));
+            }
+        }
+    }
+    let ports = (0..lines)
+        .flat_map(|line| [1 + line * per, (line + 1) * per])
+        .collect();
+    (parts, next - 1, ports)
+}
+
+/// Whether `model` stays under 1, to rounding, everywhere between and
+/// beyond the frequencies where the Hamiltonian finds a singular value at 1:
+/// a network lossless at some frequency touches 1 there without crossing.
+fn only_touches_one(model: &RationalModel) -> bool {
+    let mut crossings = passivity::tests_support::crossings(model);
+    crossings.sort_by(f64::total_cmp);
+    let mut probes: Vec<f64> = crossings.windows(2).map(|w| 0.5 * (w[0] + w[1])).collect();
+    if let (Some(first), Some(last)) = (crossings.first(), crossings.last()) {
+        probes.push(0.5 * first);
+        probes.push(1.5 * last + 1e-3);
+    }
+    probes.iter().all(|omega| {
+        let f = omega * model.omega_scale / std::f64::consts::TAU;
+        largest_singular_value(&model.at_frequency(f), model.ports) <= 1.0 + 1e-9
+    })
+}
+
+/// The largest singular value of `model` over a log grid from a thousandth
+/// of `top_hz` to a thousand times it, and at DC.
+fn largest_gain(model: &RationalModel, top_hz: f64) -> f64 {
+    let ports = model.ports;
+    let mut gain = largest_singular_value(&model.at_frequency(0.0), ports);
+    for f in log_grid(top_hz * 1e-3, top_hz * 1e3, 6001) {
+        gain = gain.max(largest_singular_value(&model.at_frequency(f), ports));
+    }
+    gain
+}
+
+#[test]
+fn a_lossy_lines_model_is_passive_within_its_tolerance() {
+    // The line's reflection ripples with its round trip across the band, so
+    // the order follows it whether or not the transmission's delay is taken
+    // out, and none is.
+    let frequencies = linear_grid(1e6, 1e9, 400);
+    let matrices: Vec<_> = frequencies.iter().map(|&f| line(2.0, 0.0, f)).collect();
+    let dc = [2.0 / 102.0, 100.0 / 102.0, 100.0 / 102.0, 2.0 / 102.0];
+    for relative in [1e-2, 1e-3] {
+        let options = FitOptions {
+            relative_tolerance: relative,
+            absolute_tolerance: relative * 1e-2,
+            ..FitOptions::default()
+        };
+        let (model, report) = fit_within(&frequencies, &matrices, 2, Some(&dc), &options);
+        assert!(!report.delay_extracted, "{report:?}");
+        assert!(
+            !matches!(report.passivity, ModelPassivity::NotPassive { .. }),
+            "{report:?}"
+        );
+        // Passive: no gain anywhere, to rounding. At DC the line is
+        // lossless to a signal at both ends at once, so its model touches 1
+        // there.
+        let gain = largest_gain(&model, 1e9);
+        assert!(gain <= 1.0 + 1e-9, "{relative}: {gain}");
+        assert!(only_touches_one(&model));
+    }
+}
+
+#[test]
+fn coupled_lines_are_made_passive_within_their_tolerance() {
+    let (parts, nodes, ports) = coupled_lines(2, 8);
+    let frequencies = linear_grid(10e6, 4e9, 300);
+    let matrices: Vec<_> = frequencies
+        .iter()
+        .map(|&f| network_s(&parts, nodes, &ports, 50.0, f))
+        .collect();
+    // Inductors short and capacitors open at DC; 1 Hz is DC to rounding.
+    let dc: Vec<f64> = network_s(&parts, nodes, &ports, 50.0, 1.0)
+        .iter()
+        .map(|v| v.re)
+        .collect();
+    let (model, report) = fit_within(
+        &frequencies,
+        &matrices,
+        4,
+        Some(&dc),
+        &FitOptions::default(),
+    );
+    assert!(
+        !matches!(report.passivity, ModelPassivity::NotPassive { .. }),
+        "{report:?}"
+    );
+    let gain = largest_gain(&model, 4e9);
+    assert!(gain <= 1.0 + 1e-9, "{gain}");
+}
+
+#[test]
+fn the_cholesky_test_agrees_with_the_largest_singular_value() {
+    let matrix = [
+        c(0.6, 0.1),
+        c(0.3, -0.2),
+        c(-0.1, 0.25),
+        c(0.1, 0.4),
+        c(0.5, 0.0),
+        c(0.2, 0.1),
+        c(0.05, -0.3),
+        c(-0.2, 0.1),
+        c(0.7, -0.2),
+    ];
+    let largest = dense::top_singular(&matrix, 3).value;
+    assert!(dense::all_under(&matrix, 3, largest * (1.0 + 1e-9)));
+    assert!(!dense::all_under(&matrix, 3, largest * (1.0 - 1e-9)));
 }

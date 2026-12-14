@@ -170,10 +170,11 @@ impl RationalModel {
 pub enum ModelPassivity {
     /// No singular value of the model reaches 1 at any frequency.
     Passive,
-    /// The fit was not passive, and small residue changes made it so;
-    /// `change` is the largest change at a sample, as a share of that
-    /// sample's tolerance. It exceeds 1 only for passive data: a model of a
-    /// passive network is made passive whatever the cost.
+    /// The fit was not passive, and residue changes made it so; `change`
+    /// is the passive model's worst error at a sample, as a share of that
+    /// sample's tolerance. It exceeds 1 only for passive data, whose model
+    /// is always made passive, when no passive model the fit could find
+    /// follows the data within the tolerance.
     Enforced { change: f64 },
     /// The model is not passive: its largest singular value is
     /// `worst_singular_value` at `frequency_hz`. `kept_out` says enforcement
@@ -256,6 +257,12 @@ pub fn clip_singular_values(matrix: &[Complex64], n: usize, limit: f64) -> Vec<C
     clipped
 }
 
+/// How strongly the residues are asked to be small, against columns of
+/// unit length: enough that a direction the data barely determines gets a
+/// small residue rather than two large ones that cancel in the band and gain
+/// outside it, too little to move a fit the data does determine.
+const RESIDUE_DAMPING: f64 = 1e-8;
+
 /// Fit `samples` within `options`.
 ///
 /// A fixed order that does not meet the tolerance still returns its model;
@@ -267,22 +274,187 @@ pub fn fit(
     options: &FitOptions,
     abort: &dyn AbortSignal,
 ) -> Result<(RationalModel, FitReport), FitError> {
-    let problem = Problem::new(samples, options)?;
-    match problem.fit_order(options, abort) {
-        Ok((mut model, mut report)) => {
-            report.passivity = passivity::settle(&problem, &mut model, options, abort)?;
-            Ok((model, report))
-        }
+    let first = attempt(samples, options, abort)?;
+    // A delay taken out leaves a response a rational model only follows in
+    // the band, and outside it the model can gain where the network cannot.
+    // A model of passive data that its delays keep from being passive within
+    // the tolerance is fitted again without them, and the better one kept.
+    let outcome =
+        if first.delayed && options.enforce_passivity && first.passive_data && !first.sound() {
+            let plain = FitOptions {
+                extract_delay: false,
+                ..*options
+            };
+            let second = attempt(samples, &plain, abort)?;
+            if second.better_than(&first) {
+                second
+            } else {
+                first
+            }
+        } else {
+            first
+        };
+    let Attempt {
+        model,
+        report,
+        reached,
+        ..
+    } = outcome;
+    if reached {
+        Ok((model, report))
+    } else {
         Err(FitError::NotReached {
-            mut model,
-            mut report,
-        }) => {
-            report.passivity = passivity::settle(&problem, &mut model, options, abort)?;
-            Err(FitError::NotReached { model, report })
-        }
-        Err(error) => Err(error),
+            model: Box::new(model),
+            report: Box::new(report),
+        })
     }
 }
+
+/// One fit of the samples, its passivity settled.
+struct Attempt {
+    model: RationalModel,
+    /// The final model's errors and passivity.
+    report: FitReport,
+    /// Whether the final model is within the tolerance, or the fixed order
+    /// asked for was used.
+    reached: bool,
+    /// Whether a delay was taken out of any entry.
+    delayed: bool,
+    passive_data: bool,
+    /// Whether the fit, before passivity was settled, met the tolerance it
+    /// was asked for.
+    fitted: bool,
+}
+
+impl Attempt {
+    /// Passive, or made so, and within the tolerance.
+    fn sound(&self) -> bool {
+        self.report.worst_error <= 1.0
+            && !matches!(self.report.passivity, ModelPassivity::NotPassive { .. })
+    }
+
+    /// Whether this attempt's model is the better: sound before not, then
+    /// passive before not, then the fewer poles, then the closer.
+    fn better_than(&self, other: &Self) -> bool {
+        let rank = |attempt: &Self| {
+            (
+                !attempt.sound(),
+                matches!(attempt.report.passivity, ModelPassivity::NotPassive { .. }),
+            )
+        };
+        let (mine, theirs) = (rank(self), rank(other));
+        if mine != theirs {
+            return mine < theirs;
+        }
+        if self.sound() {
+            self.report.order < other.report.order
+        } else {
+            self.report.worst_error < other.report.worst_error
+        }
+    }
+}
+
+/// Fit the samples as `options` asks and settle the model's passivity. A
+/// model of passive data that enforcement moves past the tolerance is
+/// fitted again at half the tolerance, which leaves enforcement more room
+/// and usually less to do, for as long as the final model comes closer.
+fn attempt(
+    samples: &Samples<'_>,
+    options: &FitOptions,
+    abort: &dyn AbortSignal,
+) -> Result<Attempt, FitError> {
+    let mut best = attempt_at(samples, options, options, abort)?;
+    if options.order.is_some() || !options.enforce_passivity || !best.passive_data {
+        return Ok(best);
+    }
+    // A model made passive only beyond the tolerance is fitted again more
+    // tightly. The data hold more of the network than the looser fit
+    // needed, often resonances just past the band whose poles the looser
+    // fit placed by guess, and a model that follows the data more closely
+    // is closer to a passive one. The tightening goes on while the data can
+    // be followed more closely; once a fit cannot meet its tolerance, a
+    // tighter one cannot either.
+    let mut scale = 1.0;
+    while !best.sound() {
+        scale *= 0.5;
+        let tighter = FitOptions {
+            relative_tolerance: options.relative_tolerance * scale,
+            absolute_tolerance: options.absolute_tolerance * scale,
+            ..*options
+        };
+        let candidate = attempt_at(samples, &tighter, options, abort)?;
+        let fitted = candidate.fitted;
+        if candidate.better_than(&best) {
+            best = candidate;
+        }
+        if !fitted {
+            break;
+        }
+    }
+    Ok(best)
+}
+
+/// Fit the samples within `fitted`'s tolerance, settle the model's
+/// passivity, and measure the final model against `measured`'s.
+fn attempt_at(
+    samples: &Samples<'_>,
+    fitted: &FitOptions,
+    measured: &FitOptions,
+    abort: &dyn AbortSignal,
+) -> Result<Attempt, FitError> {
+    let options = fitted;
+    let mut problem = Problem::new(samples, options)?;
+    let mut outcome = problem.fit_order(options, abort);
+    // Far above the band a model is its constant term. A model of passive
+    // data whose constant could gain there is fitted again around one that
+    // cannot.
+    if options.enforce_passivity && problem.passive_data {
+        let model = match &outcome {
+            Ok((model, _)) => Some(model),
+            Err(FitError::NotReached { model, .. }) => Some(model.as_ref()),
+            Err(_) => None,
+        };
+        if let Some(constant) =
+            model.and_then(|model| passivity::bounded_constant(model, problem.margin))
+        {
+            problem.fixed_constant = Some(constant);
+            outcome = problem.fit_order(options, abort);
+        }
+    }
+    let fitted = outcome.is_ok();
+    let mut model = match outcome {
+        Ok((model, _)) => model,
+        Err(FitError::NotReached { model, .. }) => *model,
+        Err(error) => return Err(error),
+    };
+    let passivity = passivity::settle(&problem, &mut model, options, abort)?;
+    let report = FitReport {
+        passivity,
+        ..measure(samples, measured, &model)
+    };
+    let report = match report.passivity {
+        ModelPassivity::Enforced { .. } => FitReport {
+            passivity: ModelPassivity::Enforced {
+                change: report.worst_error,
+            },
+            ..report
+        },
+        _ => report,
+    };
+    let reached = options.order.is_some() || report.worst_error <= 1.0;
+    Ok(Attempt {
+        model,
+        delayed: report.delay_extracted,
+        report,
+        reached,
+        passive_data: problem.passive_data,
+        fitted,
+    })
+}
+
+/// How far under 1 passivity enforcement brings a singular value, as a
+/// share of the tolerance of a unit response.
+const MARGIN: f64 = 0.1;
 
 /// The scaled data the fit works on.
 struct Problem {
@@ -295,11 +467,21 @@ struct Problem {
     /// Each sample's least-squares weight, the reciprocal of its tolerance.
     weights: Vec<Vec<f64>>,
     dc: Option<Vec<f64>>,
+    /// Each entry's DC weight, the reciprocal of its tolerance; empty
+    /// without a DC value.
+    dc_weights: Vec<f64>,
     /// Each entry's delay in scaled time.
     delays: Vec<f64>,
     /// Whether no sample's largest singular value exceeds 1 by more than
     /// the relative tolerance.
     passive_data: bool,
+    /// A constant term every model takes as given, poles and residues
+    /// fitted around it; `None` fits it with them.
+    fixed_constant: Option<Vec<f64>>,
+    /// How far under 1 passivity enforcement brings a singular value: a
+    /// tenth of the tolerance of a unit response, so the room it leaves
+    /// above rounding costs a tenth of the accuracy at most.
+    margin: f64,
 }
 
 impl Problem {
@@ -380,6 +562,18 @@ impl Problem {
             );
             delays.push(tau);
         }
+        // The poles are common to every entry, so the order follows the
+        // entry that turns most. Delays are taken out only when that lowers
+        // it: one entry's delay is no help while another turns as often.
+        if delays.iter().any(|&tau| tau > 0.0) {
+            let plain: Vec<Vec<Complex64>> = (0..entries)
+                .map(|entry| samples.matrices.iter().map(|m| m[entry]).collect())
+                .collect();
+            if turns(&responses, &weights) >= turns(&plain, &weights) {
+                responses = plain;
+                delays.iter_mut().for_each(|tau| *tau = 0.0);
+            }
+        }
         let limit = 1.0 + options.relative_tolerance;
         let passive_data = samples
             .matrices
@@ -389,15 +583,41 @@ impl Problem {
                 let dc: Vec<Complex64> = dc.iter().map(|&d| Complex64::new(d, 0.0)).collect();
                 dense::top_singular(&dc, ports).value <= limit
             });
+        let margin = MARGIN * total;
+        // The model keeps a given DC value exactly, so one that gains, by
+        // rounding or within the tolerance, is brought to 1 first: no change
+        // elsewhere could. Data that gains beyond its tolerance is kept as
+        // it is.
+        let dc = samples.dc.map(|dc| {
+            let matrix: Vec<Complex64> = dc.iter().map(|&d| Complex64::new(d, 0.0)).collect();
+            if passive_data && dense::top_singular(&matrix, ports).value > 1.0 {
+                // A real matrix's singular vectors share one phase, so the
+                // clipped matrix is real.
+                clip_singular_values(&matrix, ports, 1.0)
+                    .into_iter()
+                    .map(|value| value.re)
+                    .collect()
+            } else {
+                dc.to_vec()
+            }
+        });
+        let dc_weights = dc
+            .iter()
+            .flatten()
+            .map(|d| 1.0 / (options.relative_tolerance * d.abs() + options.absolute_tolerance))
+            .collect();
         Ok(Self {
             ports,
             omega_scale,
             s,
             responses,
             weights,
-            dc: samples.dc.map(<[f64]>::to_vec),
+            dc,
+            dc_weights,
             delays,
             passive_data,
+            fixed_constant: None,
+            margin,
         })
     }
 
@@ -459,9 +679,13 @@ impl Problem {
                 report: Box::new(best_report),
             });
         }
-        let mut poles = self.starting_poles(largest.min(2));
+        // The search starts with a pole for each turn the data makes: a
+        // response that ripples across the band gains little from fewer.
+        let mut poles = self.starting_poles(self.turns().clamp(2, largest.max(2)).min(largest));
         // Each round's worst and root-mean-square errors.
         let mut history: Vec<(f64, f64)> = Vec::new();
+        // The largest order known to miss the tolerance.
+        let mut short = 0;
         loop {
             let iterations = if history.is_empty() { 10 } else { 5 };
             let (model, report) = self.settle_poles(&mut poles, iterations, abort)?;
@@ -471,10 +695,11 @@ impl Problem {
                 best_report = report;
             }
             if best_report.worst_error <= 1.0 {
-                return Ok((best_model, best_report));
+                return self.back_off(best_model, best_report, short, abort);
             }
             history.push((best_report.worst_error, rms));
             let order = basis::order(&poles);
+            short = short.max(order);
             // Stop when the order is the data's limit, or when four more
             // rounds of poles improved neither the worst error nor the
             // overall one by a tenth. A response that ripples over the whole
@@ -504,6 +729,63 @@ impl Problem {
         }
     }
 
+    /// The smallest model within tolerance between `short`, an order known
+    /// to miss it, and `model`'s: the order grows by half again each round,
+    /// so the round that reaches the tolerance can overshoot it by many
+    /// poles, which the data then barely determines. The pole whose terms
+    /// weigh least over the samples goes, and the rest are relocated, while
+    /// the model stays within tolerance.
+    fn back_off(
+        &self,
+        model: RationalModel,
+        report: FitReport,
+        short: usize,
+        abort: &dyn AbortSignal,
+    ) -> Result<(RationalModel, FitReport), FitError> {
+        let mut best = (model, report);
+        loop {
+            let poles = &best.0.poles;
+            let width = |pole: &Pole| match pole {
+                Pole::Real(_) => 1,
+                Pole::Pair(_) => 2,
+            };
+            let Some(weakest) = poles.iter().map(width).min() else {
+                break;
+            };
+            if basis::order(poles) - weakest <= short {
+                break;
+            }
+            poll(abort)?;
+            let rows = self.basis_rows(poles);
+            let mut column = 0;
+            let mut energies = Vec::with_capacity(poles.len());
+            for pole in poles {
+                let span = column..column + width(pole);
+                let mut energy = 0.0;
+                for (coefficients, weights) in best.0.coefficients.iter().zip(&self.weights) {
+                    for (row, w) in rows.iter().zip(weights) {
+                        let term: Complex64 = span.clone().map(|n| row[n] * coefficients[n]).sum();
+                        energy += (term * w).norm_sqr();
+                    }
+                }
+                energies.push(energy);
+                column += width(pole);
+            }
+            let Some(drop) = (0..poles.len()).min_by(|&a, &b| energies[a].total_cmp(&energies[b]))
+            else {
+                break;
+            };
+            let mut fewer: Vec<Pole> = poles.clone();
+            fewer.remove(drop);
+            let (model, report) = self.settle_poles(&mut fewer, 5, abort)?;
+            if report.worst_error > 1.0 {
+                break;
+            }
+            best = (model, report);
+        }
+        Ok(best)
+    }
+
     /// Relocate `poles` up to `iterations` times, keeping the best model seen.
     fn settle_poles(
         &self,
@@ -526,6 +808,11 @@ impl Problem {
         }
         *poles = best.0.poles.clone();
         Ok(best)
+    }
+
+    /// [`turns`] of the problem's responses.
+    fn turns(&self) -> usize {
+        turns(&self.responses, &self.weights)
     }
 
     /// The smallest positive scaled frequency sampled, or a thousandth of
@@ -612,40 +899,49 @@ impl Problem {
 
     /// One relocation: fit the scaling function `σ(s) = Σ c̃_n·φ_n(s) + d̃`
     /// with every entry, in the fast form, and return its zeros as the new
-    /// poles.
+    /// poles. A fixed constant term is taken out of each entry first and the
+    /// rest fitted without one, so the model tends to it far above the band.
     fn relocate(&self, poles: &[Pole], abort: &dyn AbortSignal) -> Result<Vec<Pole>, FitError> {
         use dense::Matrix;
         let order = basis::order(poles);
         let samples = self.sample_count();
         let width = order + 1;
+        // The numerator's columns: the basis, and its constant when free.
+        let numerator = order + usize::from(self.fixed_constant.is_none());
         let rows = self.responses.len() * width + 1;
         let basis_rows = self.basis_rows(poles);
         let mut stacked = Matrix::zeros(rows, width);
         let mut energy = 0.0;
         for (entry, (response, weights)) in self.responses.iter().zip(&self.weights).enumerate() {
             poll(abort)?;
-            let mut a = Matrix::zeros(2 * samples, 2 * width);
+            let offset = self
+                .fixed_constant
+                .as_ref()
+                .map_or(0.0, |constant| constant[entry]);
+            let mut a = Matrix::zeros(2 * samples, numerator + width);
             for i in 0..samples {
                 let w = weights[i];
-                let f = response[i];
+                let f = response[i] - offset;
                 for (n, phi) in basis_rows[i].iter().enumerate() {
                     let phi = phi * w;
                     a.set(i, n, phi.re);
                     a.set(samples + i, n, phi.im);
                     let g = -(f * phi);
-                    a.set(i, width + n, g.re);
-                    a.set(samples + i, width + n, g.im);
+                    a.set(i, numerator + n, g.re);
+                    a.set(samples + i, numerator + n, g.im);
                 }
-                a.set(i, order, w);
+                if numerator > order {
+                    a.set(i, order, w);
+                }
                 let g = -(f * w);
-                a.set(i, width + order, g.re);
-                a.set(samples + i, width + order, g.im);
+                a.set(i, numerator + order, g.re);
+                a.set(samples + i, numerator + order, g.im);
                 energy += (f * w).norm_sqr();
             }
             dense::householder(&mut a, None);
             for r in 0..width {
                 for c in r..width {
-                    stacked.set(entry * width + r, c, a.at(width + r, width + c));
+                    stacked.set(entry * width + r, c, a.at(numerator + r, numerator + c));
                 }
             }
         }
@@ -714,6 +1010,20 @@ impl Problem {
         poles: &[Pole],
         abort: &dyn AbortSignal,
     ) -> Result<(RationalModel, FitReport), FitError> {
+        match &self.fixed_constant {
+            Some(constant) => self.identify_with_constant(poles, constant, abort),
+            None => self.identify_damped(poles, RESIDUE_DAMPING, abort),
+        }
+    }
+
+    /// [`Self::identify`] with the residues asked to be small with weight
+    /// `damping` against columns of unit length.
+    fn identify_damped(
+        &self,
+        poles: &[Pole],
+        damping: f64,
+        abort: &dyn AbortSignal,
+    ) -> Result<(RationalModel, FitReport), FitError> {
         use dense::Matrix;
         let order = basis::order(poles);
         let samples = self.sample_count();
@@ -751,7 +1061,7 @@ impl Problem {
                 b.set(i, 0, f.re);
                 b.set(samples + i, 0, f.im);
             }
-            let x = dense::least_squares(a, b);
+            let x = dense::damped_least_squares(a, b, damping);
             let row: Vec<f64> = (0..order).map(|n| x.at(n, 0)).collect();
             let d = match target_dc {
                 Some(dc) => {
@@ -767,6 +1077,80 @@ impl Problem {
             constant.push(d);
         }
         let model = self.model(poles.to_vec(), coefficients, constant);
+        let report = self.assess(&model, &basis_rows);
+        Ok((model, report))
+    }
+
+    /// The residues for fixed `poles` and a fixed constant term `constant`,
+    /// by weighted least squares per entry, with the DC value held exactly
+    /// when it is given; and how close the model comes.
+    fn identify_with_constant(
+        &self,
+        poles: &[Pole],
+        constant: &[f64],
+        abort: &dyn AbortSignal,
+    ) -> Result<(RationalModel, FitReport), FitError> {
+        use dense::Matrix;
+        let order = basis::order(poles);
+        let samples = self.sample_count();
+        let basis_rows = self.basis_rows(poles);
+        let mut at_dc = Vec::new();
+        basis::evaluate(poles, Complex64::new(0.0, 0.0), &mut at_dc);
+        let h: Vec<f64> = at_dc.iter().map(|value| value.re).collect();
+        // With a DC value, the residue whose basis weighs most at DC is
+        // eliminated by `Σ c·φ(0) = dc - d`.
+        let pivot = (0..order).max_by(|&a, &b| h[a].abs().total_cmp(&h[b].abs()));
+        let mut coefficients = Vec::with_capacity(self.responses.len());
+        for (entry, (response, weights)) in self.responses.iter().zip(&self.weights).enumerate() {
+            poll(abort)?;
+            let d = constant[entry];
+            let held = self.dc.as_ref().map(|dc| dc[entry] - d);
+            let eliminated = match (held, pivot) {
+                (Some(_), Some(p)) if h[p] != 0.0 => Some(p),
+                _ => None,
+            };
+            let free: Vec<usize> = (0..order).filter(|&n| Some(n) != eliminated).collect();
+            if free.is_empty() {
+                let mut row = vec![0.0; order];
+                if let (Some(p), Some(r)) = (eliminated, held) {
+                    row[p] = r / h[p];
+                }
+                coefficients.push(row);
+                continue;
+            }
+            let mut a = Matrix::zeros(2 * samples, free.len());
+            let mut b = Matrix::zeros(2 * samples, 1);
+            for i in 0..samples {
+                let w = weights[i];
+                let mut f = response[i] - d;
+                if let (Some(p), Some(r)) = (eliminated, held) {
+                    f -= basis_rows[i][p] * (r / h[p]);
+                }
+                for (column, &n) in free.iter().enumerate() {
+                    let mut phi = basis_rows[i][n];
+                    if let Some(p) = eliminated {
+                        phi -= basis_rows[i][p] * (h[n] / h[p]);
+                    }
+                    let phi = phi * w;
+                    a.set(i, column, phi.re);
+                    a.set(samples + i, column, phi.im);
+                }
+                let f = f * w;
+                b.set(i, 0, f.re);
+                b.set(samples + i, 0, f.im);
+            }
+            let x = dense::damped_least_squares(a, b, RESIDUE_DAMPING);
+            let mut row = vec![0.0; order];
+            for (column, &n) in free.iter().enumerate() {
+                row[n] = x.at(column, 0);
+            }
+            if let (Some(p), Some(r)) = (eliminated, held) {
+                let rest: f64 = free.iter().map(|&n| h[n] * row[n]).sum();
+                row[p] = (r - rest) / h[p];
+            }
+            coefficients.push(row);
+        }
+        let model = self.model(poles.to_vec(), coefficients, constant.to_vec());
         let report = self.assess(&model, &basis_rows);
         Ok((model, report))
     }
@@ -810,6 +1194,78 @@ impl Problem {
         report.rms_error = (squares / count as f64).sqrt();
         report
     }
+}
+
+/// How far `model` is from `samples`, as a share of each sample's tolerance
+/// in `options`.
+fn measure(samples: &Samples<'_>, options: &FitOptions, model: &RationalModel) -> FitReport {
+    let mut report = FitReport {
+        order: model.order(),
+        worst_error: 0.0,
+        worst_frequency_hz: 0.0,
+        worst_entry: (0, 0),
+        rms_error: 0.0,
+        passivity: ModelPassivity::Passive,
+        delay_extracted: model.delays_s.iter().any(|&tau| tau > 0.0),
+    };
+    let mut squares = 0.0;
+    for (&frequency, data) in samples.frequencies_hz.iter().zip(samples.matrices) {
+        for (entry, (value, target)) in model.at_frequency(frequency).iter().zip(data).enumerate() {
+            let error = (value - target).norm()
+                / (options.relative_tolerance * target.norm() + options.absolute_tolerance);
+            squares += error * error;
+            if error > report.worst_error || !error.is_finite() {
+                report.worst_error = if error.is_finite() {
+                    error
+                } else {
+                    f64::INFINITY
+                };
+                report.worst_frequency_hz = frequency;
+                report.worst_entry = (entry / model.ports, entry % model.ports);
+            }
+        }
+    }
+    let count = (samples.matrices.len() * model.ports * model.ports).max(1);
+    report.rms_error = (squares / count as f64).sqrt();
+    report
+}
+
+/// The most turns any of `responses` makes across the band: the number of
+/// times its real or imaginary part turns back by more than its tolerance,
+/// each needing about one pole to follow.
+fn turns(responses: &[Vec<Complex64>], weights: &[Vec<f64>]) -> usize {
+    let mut most = 0;
+    for (response, weights) in responses.iter().zip(weights) {
+        for part in [|v: Complex64| v.re, |v: Complex64| v.im] {
+            let mut count = 0;
+            // The last extreme and whether the part was rising to it.
+            let mut extreme = part(response[0]);
+            let mut rising: Option<bool> = None;
+            for (value, w) in response.iter().zip(weights).skip(1) {
+                let x = part(*value);
+                let tolerance = 1.0 / w;
+                match rising {
+                    None => {
+                        if (x - extreme).abs() > tolerance {
+                            rising = Some(x > extreme);
+                            extreme = x;
+                        }
+                    }
+                    Some(up) => {
+                        if (up && x > extreme) || (!up && x < extreme) {
+                            extreme = x;
+                        } else if (x - extreme).abs() > tolerance {
+                            count += 1;
+                            rising = Some(!up);
+                            extreme = x;
+                        }
+                    }
+                }
+            }
+            most = most.max(count);
+        }
+    }
+    most
 }
 
 /// The largest relative move between two pole lists, or infinity when they
