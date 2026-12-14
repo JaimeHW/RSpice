@@ -229,7 +229,7 @@ fn series_graph(cards: &[Vec<&str>]) -> BTreeMap<String, BTreeSet<String>> {
     for words in cards {
         let joins = match letter(words) {
             Some('r' | 'l') => words.len() >= 3,
-            Some('v') => zero_volts(&words[3.min(words.len())..]),
+            Some('v') => words.len() >= 3 && zero_volts(&words[3..]),
             _ => false,
         };
         if !joins {
@@ -449,6 +449,15 @@ mod tests {
         // A pin the bulk reaches with the source is the source's.
         let shared = ".subckt Q D G S X\nM1 D G 7 7 ncard\nR1 7 S 1m\n.ends";
         let part = lone_mosfet(shared, &ports("D G S X"), |_| None).expect("a MOSFET");
+        assert!(part.is_power());
+    }
+
+    /// A malformed card is read past, never a reason to stop: a voltage
+    /// source with one node joins nothing.
+    #[test]
+    fn a_source_with_one_node_joins_nothing() {
+        let body = ".subckt Q D G S\nV1 a\nM1 D G S S ncard\n.ends";
+        let part = lone_mosfet(body, &ports("D G S"), |_| None).expect("a MOSFET");
         assert!(part.is_power());
     }
 }
