@@ -2573,12 +2573,13 @@ enum ComponentProbe {
     /// gives it and asked for by the name the engine knows it by.
     Current { drawn: String, engine: String },
     /// The current into one pin of a part whose pins each carry their own:
-    /// shown `I(M1:d)`, asked for as the engine's `@m1[id]`.
+    /// shown `I(M1:d)`, asked for as the engine's `@m1[id]`; a module's pin
+    /// `I(X1:out)`, asked for as `@x1[iout]`.
     PinCurrent {
         drawn: String,
         engine: String,
         pin: String,
-        quantity: &'static str,
+        quantity: String,
     },
 }
 
@@ -2605,6 +2606,27 @@ fn pin_current_quantity(kind: ComponentType, pin: &str) -> Option<&'static str> 
     pins.iter()
         .find(|(name, _)| name.eq_ignore_ascii_case(pin))
         .map(|(_, quantity)| *quantity)
+}
+
+/// The engine's name for the current into pin `pin` of a cell instance
+/// whose engine device is a Verilog-A module, a project module's or a
+/// compact model's from the shelf: `i` and the port, as `@x1[iout]` reads
+/// the module's meter on that port. `None` for a block drawn as a
+/// schematic, whose pins carry no meter of their own.
+fn module_pin_current_quantity(
+    model: &Model,
+    component: &crate::state::Component,
+    pin: &str,
+) -> Option<String> {
+    if component.kind != ComponentType::CellInstance {
+        return None;
+    }
+    let generated = component
+        .library_cell
+        .as_ref()
+        .is_some_and(|binding| binding.is_generated_veriloga());
+    (generated || model.instantiates_veriloga_view(component))
+        .then(|| format!("i{}", pin.to_ascii_lowercase()))
 }
 
 /// The pin of `component` that ends exactly at `grid_pos`, by the name and
@@ -2679,7 +2701,10 @@ fn component_probe_expression(
     // into its first pin, which either pin shows, as KiCad shows it. A body
     // click must never silently turn into whichever pin is nearest.
     if let Some(pin) = exact_pin(component, grid_pos, symbol_context) {
-        if let Some(quantity) = pin_current_quantity(component.kind, &pin) {
+        if let Some(quantity) = pin_current_quantity(component.kind, &pin)
+            .map(str::to_owned)
+            .or_else(|| module_pin_current_quantity(state.model, component, &pin))
+        {
             return Some(ComponentProbe::PinCurrent {
                 drawn: component.spice_instance_name(),
                 engine: component.engine_element_name(),

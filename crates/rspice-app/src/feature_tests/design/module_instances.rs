@@ -1,0 +1,127 @@
+//! A Verilog-A module's instance through the whole application: a module
+//! compiled, placed, wired and run, probed on its pin.
+
+use crate::workbench::app::veriloga_flow_tests::{CELL, run_plan, wired_device};
+use rspice_app_state::state::Tool;
+
+/// A Probe-tool click on a module's pin asks for the current into that pin,
+/// shown `I(X1:out)` and asked of the engine as the module's own meter on
+/// the port, `@x1[iout]`, as a click on a transistor's pin asks for its own;
+/// the next run's transient keeps it as a trace.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_probe_click_on_a_module_pin_asks_for_the_current_into_it() {
+    let (mut user, device) = wired_device();
+    // The first Run gives the new project's test the operating point a
+    // probe is saved for.
+    run_plan(&mut user, &device);
+    let instance = user
+        .app
+        .state
+        .model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .find(|component| {
+            component
+                .library_cell
+                .as_ref()
+                .is_some_and(|binding| binding.cell == CELL)
+        })
+        .cloned()
+        .expect("the placed instance");
+    let symbols = rspice_app_design::schematic::view::schematic_symbol_context(&user.app.state);
+    let (_, out) = symbols
+        .named_terminal_points(&instance)
+        .into_iter()
+        .find(|(pin, _)| pin == "out")
+        .expect("the instance's out pin");
+    user.app.state.model.schematic.arm_tool(Tool::Probe);
+    user.settle();
+    let canvas = user.expect("Schematic canvas");
+    let editor = &user.app.state.model.schematic.session.editor;
+    let at = egui::pos2(
+        canvas.left() + (editor.pan.0 + f64::from(out.x) * editor.zoom) as f32,
+        canvas.top() + (editor.pan.1 + f64::from(out.y) * editor.zoom) as f32,
+    );
+    user.frame(vec![egui::Event::PointerMoved(at)]);
+    user.press(at, egui::PointerButton::Primary);
+    user.settle();
+
+    let name = instance.name.clone();
+    let shown = format!("I({name}:out)");
+    let asked = format!("@{}[iout]", name.to_ascii_lowercase());
+    let probes = user
+        .app
+        .state
+        .model
+        .schematic
+        .document()
+        .probes
+        .iter()
+        .map(|probe| {
+            (
+                probe.reference.clone(),
+                probe.source_expression.clone().unwrap_or_default(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        probes,
+        [(shown.clone(), asked.clone())],
+        "{:?} at {at:?} on {canvas:?}",
+        user.app.state.prompt_text()
+    );
+
+    // A transient keeps a terminal current as a trace; an operating point
+    // keeps its nodes' voltages alone, for a transistor's pin as well.
+    {
+        use rspice_app_state::simulation::plan::{AnalysisDraft, AnalysisKind};
+        let plan = user
+            .app
+            .state
+            .model
+            .sim_setup
+            .analysis_plan
+            .as_mut()
+            .expect("the test's plan");
+        let (id, _) = plan.insert(AnalysisKind::Transient).expect("a transient");
+        plan.edit(id, |draft| {
+            let AnalysisDraft::Transient(draft) = draft else {
+                unreachable!("a transient's draft")
+            };
+            draft.stop = "10n".into();
+            draft.step = "0.1n".into();
+        })
+        .expect("the transient's times");
+    }
+    let outcome = run_plan(&mut user, &device);
+    let run = user
+        .app
+        .state
+        .model
+        .simulation
+        .retained
+        .runs
+        .iter()
+        .max_by_key(|run| run.id)
+        .expect("the run");
+    let receipts = run
+        .analyses
+        .iter()
+        .filter(|analysis| analysis.analysis_type == rspice_app_state::state::AnalysisType::Transient)
+        .flat_map(|analysis| analysis.saved_output_receipts.iter())
+        .filter(|receipt| receipt.source_expression.eq_ignore_ascii_case(&asked))
+        .map(|receipt| receipt.status.clone())
+        .collect::<Vec<_>>();
+    assert!(
+        matches!(
+            receipts.as_slice(),
+            [rspice_results::saved_output::SavedOutputMaterializationStatus::Materialized { .. }]
+        ),
+        "the transient keeps the pin's current: {receipts:?}\n{}",
+        outcome.deck
+    );
+}
+

@@ -46,18 +46,17 @@ pub fn validate_raw_probe(expression: &str) -> Result<(), String> {
     }
 }
 
-/// A terminal-current trace, distinct from a scalar operating-point parameter.
+/// A terminal-current trace, distinct from a scalar operating-point parameter:
+/// a device's terminal current, `@m1[id]`, `@q1[ic]`, and a Verilog-A
+/// module's meter on one of its ports, `i` and the port's name, `@x1[iout]`.
 pub fn device_current_probe(expression: &str) -> Option<(&str, &str)> {
     let body = expression.trim().strip_prefix('@')?;
     let (device, quantity) = body.strip_suffix(']')?.split_once('[')?;
     parse_probe_target(device).ok()?;
-    if !matches!(
-        quantity.to_ascii_lowercase().as_str(),
-        "i" | "id" | "ig" | "is" | "ib" | "ic" | "ie" | "isub" | "ik" | "ip" | "in" | "icp" | "icn"
-    ) {
-        return None;
-    }
-    Some((device, quantity))
+    let terminal = quantity
+        .strip_prefix(['i', 'I'])
+        .is_some_and(|port| port.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+    terminal.then_some((device, quantity))
 }
 
 /// Resolve one probe token — a node, device, or noise-source name, optionally
@@ -73,4 +72,23 @@ pub fn device_current_probe(expression: &str) -> Option<(&str, &str)> {
 /// to the empty instance name it actually spells.
 pub fn parse_probe_target(value: &str) -> Result<ProbeTarget, String> {
     ProbeTarget::parse(value).map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A module's port meter is a terminal current as a transistor's pin is;
+    /// a device's other reports are not.
+    #[test]
+    fn a_module_port_meter_is_a_terminal_current() {
+        for current in ["@m1[id]", "@q1[ic]", "@x1[iout]", "@x1.x2[ip]", "@X1[IOUT]"] {
+            assert!(device_current_probe(current).is_some(), "{current}");
+            assert!(validate_raw_probe(current).is_ok(), "{current}");
+            assert_eq!(raw_probe_unit(current), Some("A"), "{current}");
+        }
+        for other in ["@m1[gm]", "@x1[vdiff]", "@x1[i-out]", "@m1[ig]garbage", "@x1[]"] {
+            assert!(device_current_probe(other).is_none(), "{other}");
+        }
+    }
 }
