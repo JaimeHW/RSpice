@@ -1,0 +1,367 @@
+//! Save writes a model where it is kept. A subcircuit copied into the
+//! project is kept there as its text. A part of a model file the project
+//! links is written into that file on disk, and a part of a file copied into
+//! the project into the project's copy: only the part's own lines change,
+//! every other byte of the file staying as it was. A linked file that
+//! changed on disk after the project read it is not written over.
+
+#![cfg(not(target_arch = "wasm32"))]
+
+use super::saving::Folder;
+use super::*;
+use rspice_app_state::state::TextSnapshot;
+use rspice_app_state::state::model_library::ModelSourceAuthority;
+use rspice_app_state::workbench::app_state::model::UnsavedModelEdit;
+use rspice_app_workbench::workbench::framework::command_registry::ids;
+
+/// A project linking the model file `name` in `folder`, written as `bytes`,
+/// with a transistor `M1` reading the card `nch`. Returns the app and the
+/// name the project gives the file.
+fn linked_project(folder: &std::path::Path, name: &str, bytes: &[u8]) -> (RSpiceApp, String) {
+    let path = folder.join(name);
+    std::fs::write(&path, bytes).expect("the model file is written");
+    let mut app = RSpiceApp::test_instance();
+    let manager = &mut app.state.model.model_library_manager;
+    manager.clear();
+    let library = manager
+        .load_library_file(&path, None)
+        .expect("the model file reads");
+    let mut component = Component::new(1, ComponentType::Nmos, Point::origin());
+    component.name = "M1".to_owned();
+    component.params = "model=nch".to_owned();
+    app.state
+        .model
+        .schematic
+        .document_mut_for_test()
+        .components
+        .push(component);
+    app.state.open_project_session();
+    (app, library)
+}
+
+/// Type `text` over the model being edited.
+fn type_text(studio: &mut ModelsStudio, text: &str) {
+    studio
+        .app
+        .state
+        .models
+        .workspace
+        .editing
+        .as_mut()
+        .expect("a model is being edited")
+        .text = TextSnapshot::from(text.to_owned());
+    studio.pass(Vec::new());
+}
+
+/// What the status line says.
+fn said(studio: &ModelsStudio) -> String {
+    studio
+        .app
+        .state
+        .workbench
+        .prompt
+        .as_ref()
+        .map(|prompt| prompt.text.trim_end_matches('\u{a0}').to_owned())
+        .unwrap_or_default()
+}
+
+fn saved_cleanly(studio: &ModelsStudio) -> bool {
+    studio
+        .app
+        .state
+        .models
+        .workspace
+        .editing
+        .as_ref()
+        .is_some_and(|edit| !edit.new && !edit.unsaved())
+}
+
+/// A subcircuit of a model file, copied into the project and saved, is one
+/// of the project's own models, kept as the text it was saved as; saved
+/// again it is the next revision of the same model; Undo takes each save
+/// back; and the project opened again has it as saved. The file it was
+/// copied from is as it was.
+#[test]
+fn a_subcircuit_copied_into_the_project_is_kept_there_as_its_text() {
+    let folder = Folder::new();
+    let amps = "* amps\n.subckt amp in out\nR1 in out 1k\n.ends amp\n";
+    let (app, _) = linked_project(&folder.0, "amps.lib", amps.as_bytes());
+    let mut studio = ModelsStudio::open(app);
+    studio.click(|label| label.starts_with("Name: amp,"));
+    studio.click(|label| label == "Edit a copy in this project");
+    type_text(&mut studio, ".subckt amp in out\nR1 in out 2k\n.ends amp");
+    studio.click(|label| label == "Save");
+    assert_eq!(
+        said(&studio),
+        "Saved amp in the project's own models. Undo takes the save back."
+    );
+    assert!(saved_cleanly(&studio), "the subcircuit is saved");
+    let kept = |studio: &ModelsStudio| {
+        let library = studio
+            .app
+            .state
+            .model
+            .model_library_manager
+            .get_library("amp project")?;
+        assert!(library.source_authority.is_project_owned());
+        assert!(library.subcircuits.contains_key("amp"));
+        assert!(library.models.is_empty(), "a subcircuit is no card");
+        Some(String::from_utf8_lossy(&library.source_contents[0].bytes).into_owned())
+    };
+    assert_eq!(
+        kept(&studio).as_deref(),
+        Some(".subckt amp in out\nR1 in out 2k\n.ends amp\n"),
+        "the project keeps the text as saved"
+    );
+    studio.app.execute_command_key(ids::UNDO);
+    assert_eq!(kept(&studio), None, "Undo takes the save back");
+    studio.app.execute_command_key(ids::REDO);
+    assert_eq!(
+        kept(&studio).as_deref(),
+        Some(".subckt amp in out\nR1 in out 2k\n.ends amp\n"),
+        "and Redo puts it back"
+    );
+
+    type_text(
+        &mut studio,
+        "* a lighter load\n.subckt amp in out\nR1 in out 3k\n.ends amp",
+    );
+    studio.click(|label| label == "Save");
+    assert!(saved_cleanly(&studio), "the second save: {}", said(&studio));
+    assert_eq!(
+        kept(&studio).as_deref(),
+        Some("* a lighter load\n.subckt amp in out\nR1 in out 3k\n.ends amp\n")
+    );
+    let revision = |studio: &ModelsStudio| {
+        studio
+            .app
+            .state
+            .model
+            .model_library_manager
+            .get_library("amp project")
+            .and_then(|library| library.project_source_revision())
+            .map(|revision| revision.get())
+    };
+    assert_eq!(revision(&studio), Some(2), "one model, revised");
+    assert_eq!(
+        std::fs::read_to_string(folder.0.join("amps.lib")).expect("the file copied from"),
+        amps,
+        "the file copied from is as it was"
+    );
+
+    studio.app.execute_command_key(ids::UNDO);
+    assert_eq!(
+        revision(&studio),
+        Some(1),
+        "Undo takes the second save back"
+    );
+    studio.app.execute_command_key(ids::REDO);
+    assert_eq!(revision(&studio), Some(2), "and Redo puts it back");
+
+    let path = folder.0.join("amps.rspiceproj");
+    assert!(studio.app.state.save_project_to_path(&path));
+    let mut opened = RSpiceApp::test_instance();
+    assert!(opened.state.load_project_from_path(&path));
+    let reopened = ModelsStudio::open(opened);
+    assert_eq!(
+        kept(&reopened).as_deref(),
+        Some("* a lighter load\n.subckt amp in out\nR1 in out 3k\n.ends amp\n"),
+        "the project opened again keeps the subcircuit as saved"
+    );
+}
+
+/// Edit on a part of a model file the project links, then Save, writes the
+/// part into that file: its own lines take the new text, with the line
+/// ending they had, and every other byte of the file stays as it was. The
+/// run reads the part as saved, and a second Save goes on from the first.
+#[test]
+fn a_part_saved_in_a_linked_file_changes_only_its_own_lines() {
+    let folder = Folder::new();
+    let file = b"* alpha process\r\n.model nch NMOS (LEVEL=1 VTO=0.7)\r\n\n.model pch PMOS (LEVEL=1 VTO=-0.7)";
+    let (app, _) = linked_project(&folder.0, "alpha.lib", file);
+    let mut studio = ModelsStudio::open(app);
+    studio.click(|label| label.starts_with("Name: nch,"));
+    studio.click(|label| label == "Edit");
+    let edit = studio.app.state.models.workspace.editing.as_ref();
+    assert!(
+        edit.is_some_and(|edit| !edit.new && !edit.read_only),
+        "the part opens where it is, to be written there"
+    );
+    type_text(&mut studio, ".model nch NMOS (LEVEL=1\n+ VTO=0.55)");
+    studio.click(|label| label == "Save");
+    assert_eq!(said(&studio), "Saved nch in alpha.lib.");
+    assert!(saved_cleanly(&studio), "nothing is left to save");
+    assert_eq!(
+        std::fs::read(folder.0.join("alpha.lib")).expect("the file reads"),
+        b"* alpha process\r\n.model nch NMOS (LEVEL=1\r\n+ VTO=0.55)\r\n\n.model pch PMOS (LEVEL=1 VTO=-0.7)",
+        "only the part's own lines changed"
+    );
+    let cards = studio
+        .app
+        .state
+        .model
+        .run_reference_model_cards()
+        .expect("the project runs")
+        .join("\n");
+    assert!(
+        cards.contains("0.55"),
+        "the run reads nch as saved: {cards}"
+    );
+
+    type_text(&mut studio, ".model nch NMOS (LEVEL=1 VTO=0.5)");
+    studio.click(|label| label == "Save");
+    assert_eq!(said(&studio), "Saved nch in alpha.lib.");
+    assert_eq!(
+        std::fs::read(folder.0.join("alpha.lib")).expect("the file reads"),
+        b"* alpha process\r\n.model nch NMOS (LEVEL=1 VTO=0.5)\r\n\n.model pch PMOS (LEVEL=1 VTO=-0.7)",
+        "the second save writes over the first"
+    );
+}
+
+/// A linked file written after the project read it is not written over:
+/// Save says so, the file keeps what was written there, and the edit keeps
+/// its changes.
+#[test]
+fn a_linked_file_changed_on_disk_is_not_written_over() {
+    let folder = Folder::new();
+    let (app, _) = linked_project(
+        &folder.0,
+        "alpha.lib",
+        b"* alpha process\n.model nch NMOS (LEVEL=1 VTO=0.7)\n",
+    );
+    let mut studio = ModelsStudio::open(app);
+    studio.click(|label| label.starts_with("Name: nch,"));
+    studio.click(|label| label == "Edit");
+    type_text(&mut studio, ".model nch NMOS (LEVEL=1 VTO=0.55)");
+    let elsewhere = "* alpha process, revised by the vendor\n.model nch NMOS (LEVEL=1 VTO=0.65)\n";
+    std::fs::write(folder.0.join("alpha.lib"), elsewhere).expect("the file is written");
+    studio.click(|label| label == "Save");
+    assert_eq!(
+        said(&studio),
+        "The model was not saved. alpha.lib changed on disk after the project read it. Read it \
+         again with Reload model file, then save the model."
+    );
+    assert_eq!(
+        std::fs::read_to_string(folder.0.join("alpha.lib")).expect("the file reads"),
+        elsewhere,
+        "the file keeps what was written there"
+    );
+    let edit = studio.app.state.models.workspace.editing.as_ref();
+    assert!(
+        edit.is_some_and(
+            |edit| edit.unsaved() && edit.text.equals_str(".model nch NMOS (LEVEL=1 VTO=0.55)")
+        ),
+        "the edit keeps its changes"
+    );
+}
+
+/// A part of a model file copied into the project is saved into the
+/// project's copy, never into the file it was copied from, and Undo takes
+/// the save back.
+#[test]
+fn a_part_of_a_copied_file_is_saved_into_the_copy_and_undo_takes_it_back() {
+    let folder = Folder::new();
+    let file =
+        "* alpha process\n.model nch NMOS (LEVEL=1 VTO=0.7)\n.model pch PMOS (LEVEL=1 VTO=-0.7)\n";
+    let (mut app, library) = linked_project(&folder.0, "alpha.lib", file.as_bytes());
+    app.state
+        .model
+        .copy_model_file_into_project(&library)
+        .expect("the file is copied into the project");
+    let mut studio = ModelsStudio::open(app);
+    studio.click(|label| label.starts_with("Name: nch,"));
+    studio.click(|label| label == "Edit");
+    type_text(&mut studio, ".model nch NMOS (LEVEL=1 VTO=0.55)");
+    studio.click(|label| label == "Save");
+    assert_eq!(
+        said(&studio),
+        "Saved nch in the project's copy of alpha.lib. Undo takes the save back."
+    );
+    let copy = |studio: &ModelsStudio| {
+        let copy = studio
+            .app
+            .state
+            .model
+            .model_library_manager
+            .get_library(&library)
+            .expect("the copy is the project's")
+            .clone();
+        assert!(matches!(
+            copy.source_authority,
+            ModelSourceAuthority::RetainedImport { .. }
+        ));
+        copy
+    };
+    let kept = copy(&studio);
+    assert_eq!(
+        String::from_utf8_lossy(&kept.source_contents[0].bytes),
+        "* alpha process\n.model nch NMOS (LEVEL=1 VTO=0.55)\n.model pch PMOS (LEVEL=1 VTO=-0.7)\n"
+    );
+    assert_eq!(
+        kept.models
+            .get("nch")
+            .and_then(|card| card.parameters.get("vto")),
+        Some(&0.55)
+    );
+    assert_eq!(
+        std::fs::read_to_string(folder.0.join("alpha.lib")).expect("the file reads"),
+        file,
+        "the file copied from is as it was"
+    );
+
+    studio.app.execute_command_key(ids::UNDO);
+    assert_eq!(
+        copy(&studio)
+            .models
+            .get("nch")
+            .and_then(|card| card.parameters.get("vto")),
+        Some(&0.7),
+        "Undo takes the save back"
+    );
+}
+
+/// An edit of a linked file's part a recovered autosave brings back opens
+/// where it was, still to be written into the file, and Save writes it.
+#[test]
+fn a_recovered_edit_of_a_linked_part_is_saved_into_its_file() {
+    let folder = Folder::new();
+    let (mut app, library) = linked_project(
+        &folder.0,
+        "alpha.lib",
+        b"* alpha process\n.model nch NMOS (LEVEL=1 VTO=0.7)\n",
+    );
+    let key = app
+        .state
+        .model
+        .parts_index()
+        .part_named(&library, "nch")
+        .map(|part| part.key.clone())
+        .expect("the part is listed");
+    app.state.model.recovered_model_edit = Some(UnsavedModelEdit {
+        key,
+        name: "nch".to_owned(),
+        card: "nch".to_owned(),
+        library: Some(library),
+        subcircuit: false,
+        new: false,
+        text: ".model nch NMOS (LEVEL=1 VTO=0.6)".to_owned(),
+        saved: ".model nch NMOS (LEVEL=1 VTO=0.7)".to_owned(),
+        points: Vec::new(),
+        saved_points: Vec::new(),
+    });
+    let mut studio = ModelsStudio::open(app);
+    let state = &mut studio.app.state;
+    state.models.keep_unsaved_model_edit(&mut state.model);
+    studio.pass(Vec::new());
+    let edit = studio.app.state.models.workspace.editing.as_ref();
+    assert!(
+        edit.is_some_and(|edit| edit.unsaved() && !edit.read_only && !edit.new),
+        "the edit comes back where it was"
+    );
+    studio.click(|label| label == "Save");
+    assert_eq!(said(&studio), "Saved nch in alpha.lib.");
+    assert_eq!(
+        std::fs::read_to_string(folder.0.join("alpha.lib")).expect("the file reads"),
+        "* alpha process\n.model nch NMOS (LEVEL=1 VTO=0.6)\n"
+    );
+}

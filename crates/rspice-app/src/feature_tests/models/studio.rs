@@ -18,6 +18,7 @@ mod new_model;
 mod newer_model;
 mod placing;
 mod saving;
+mod saving_in_place;
 mod users;
 
 /// The Models page, rendered until its layout settles, holding both what it

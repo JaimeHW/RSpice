@@ -11,10 +11,10 @@ use rspice_app_models::workbench::surfaces::workspace::open_new_card;
 use rspice_app_state::state::TextSnapshot;
 
 /// A folder of its own under the temporary folder, gone when dropped.
-struct Folder(PathBuf);
+pub(super) struct Folder(pub(super) PathBuf);
 
 impl Folder {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let folder =
             std::env::temp_dir().join(format!("rspice-models-saving-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&folder).expect("the folder is made");
