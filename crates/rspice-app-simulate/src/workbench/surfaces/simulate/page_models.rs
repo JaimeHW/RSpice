@@ -28,7 +28,9 @@ use crate::ui::widgets::table::{
 use crate::ui::widgets::{Button, MenuRowReason, Problem};
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::design_history::SetupParts;
-use crate::workbench::app_state::model::{ModelFileMark, ModelFileStatus, PlanModelOrigin};
+use crate::workbench::app_state::model::{
+    ModelFileMark, ModelFileState, ModelFileStatus, PlanModelOrigin,
+};
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::{SimulateFeature, invalidate_preflight, record_plan_refusal};
 
@@ -388,8 +390,9 @@ fn can_move(selected: &[usize], count: usize, step: Step) -> bool {
 
 /// The page's buttons in Simulate's bar: Add file…, then Move up, Move down
 /// and Remove, which act on the selected rows, and Locate…, which points
-/// the one selected row at its file. Returns what was pressed, which
-/// [`hold_presses`] keeps for the page to apply after its table.
+/// the one selected row at its file, or with no row selected the first file
+/// not found. Returns what was pressed, which [`hold_presses`] keeps for the
+/// page to apply after its table.
 pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
     let listed = cx.model.model_library_manager.lookup_order();
     let count = listed.len();
@@ -428,20 +431,38 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
         .show(ui)
         .on_hover_text("Remove the selected files from the project.")
         .clicked();
-    let one = match selected.as_slice() {
-        [one] => listed.get(*one).map(|library| library.name.as_str()),
+    // With no row selected, Locate… looks for the first file not found, so
+    // a file that moved is located without finding its row first.
+    let missing = match selected.as_slice() {
+        [] => cx.model.missing_model_files().into_iter().next(),
         _ => None,
     };
-    let unlocatable = match one {
+    let one = match selected.as_slice() {
+        [one] => listed.get(*one).map(|library| library.name.clone()),
+        _ => missing.clone(),
+    };
+    let unlocatable = match &one {
         None => Some("Select one model file first.".to_owned()),
         Some(library) => cx.model.model_file_locate_refusal(library),
+    };
+    let hover = match missing
+        .as_deref()
+        .and_then(|library| cx.model.model_file_status(library))
+    {
+        Some(status) => match status.state {
+            ModelFileState::NotFound { file, .. } => {
+                format!("{file} is not found. Point the project at the file where it is now.")
+            }
+            _ => String::new(),
+        },
+        None => "Point the selected row at its file where it is now.".to_owned(),
     };
     let locate = Button::new("Locate\u{2026}")
         .unavailable(unlocatable)
         .show(ui)
-        .on_hover_text("Point the selected row at its file where it is now.")
+        .on_hover_text(hover)
         .clicked()
-        .then(|| one.map(str::to_owned))
+        .then_some(one)
         .flatten();
     BarPresses {
         add,
