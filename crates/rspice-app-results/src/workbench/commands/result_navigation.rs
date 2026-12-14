@@ -194,6 +194,19 @@ pub(crate) fn follow_notification_action(
             show_session_line(model, workbench, log_id);
             false
         }
+        // The first file missing now: one located since the notice was
+        // raised is not asked about again.
+        NotificationAction::LocateModelFile => {
+            model.keep_model_files_looked_at();
+            match model.missing_model_files().into_iter().next() {
+                Some(library) => workbench
+                    .outbox
+                    .push(crate::workbench::framework::requests::LocateModelFile { library }),
+                None => workbench
+                    .prompt("Every model file of the project is where the project expects it."),
+            }
+            false
+        }
     }
 }
 

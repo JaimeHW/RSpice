@@ -18,6 +18,17 @@ pub enum NoticeKind {
     Warning,
 }
 
+/// What a notice offers to do beside saying what happened.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum NoticeOffer {
+    /// Show the Console line it was lifted from.
+    #[default]
+    ShowInConsole,
+    /// Locate… for the first of the project's model files that is not
+    /// where the project links it.
+    LocateModelFile,
+}
+
 /// One notice, and the Console line that keeps it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
@@ -27,6 +38,7 @@ pub struct Notice {
     /// The Console line written for this notice. The toast offers to show it,
     /// so the mirrored copy of that line is the same notice, not another.
     pub log_id: u64,
+    pub offer: NoticeOffer,
 }
 
 /// Notices raised and not yet shown, oldest first.
@@ -74,6 +86,7 @@ mod tests {
             title: title.to_owned(),
             detail: "detail".to_owned(),
             log_id,
+            offer: NoticeOffer::ShowInConsole,
         }
     }
 

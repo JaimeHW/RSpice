@@ -446,6 +446,7 @@ impl<'de> serde::Deserialize<'de> for AppState {
         {
             state.record(LogSeverity::Warning, LogSource::Studio, warning);
         }
+        state.model.report_missing_model_files();
         state
             .model
             .workspace

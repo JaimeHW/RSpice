@@ -95,13 +95,10 @@ fn model_source_warnings(libraries: &[ProjectModelLibrary]) -> Vec<String> {
             ));
             continue;
         }
+        // A file not found is said once for the whole project, with
+        // Locate…, by `Model::report_missing_model_files`.
         for source in &library.source_closure {
             if !source.path.is_file() {
-                warnings.push(format!(
-                    "Model file '{}' reads '{}', which was not found. Locate the file before a run that reads it.",
-                    library.name,
-                    source.path.display()
-                ));
                 break;
             }
             match ModelLibraryManager::calculate_source_digest(&source.path) {

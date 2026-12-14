@@ -59,6 +59,11 @@ pub enum NotificationAction {
     /// entry's id, among the lines around it. A warning is one sentence here
     /// and a paragraph there, and the paragraph is usually what explains it.
     ShowInConsole { log_id: u64 },
+    /// Ask where the first of the project's model files that is not where
+    /// the project links it is now, as Locate… on the file's row does. The
+    /// file is the one missing when the offer is taken, not when it was
+    /// made.
+    LocateModelFile,
 }
 
 impl NotificationAction {
@@ -68,6 +73,7 @@ impl NotificationAction {
             Self::OpenRunInResults { .. } => "Open in Results",
             Self::ShowPlot { .. } => "Show plot",
             Self::ShowInConsole { .. } => "Show in Console",
+            Self::LocateModelFile => "Locate\u{2026}",
         }
     }
 }

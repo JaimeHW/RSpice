@@ -354,6 +354,7 @@ impl AppState {
     /// it been toasted when reported; a test that asserts a toast after a
     /// report calls it the same way.
     pub(crate) fn drain_notices(&mut self, ctx: &egui::Context) {
+        use rspice_app_state::state::notices::NoticeOffer;
         use rspice_app_workbench::ui::widgets::{NotificationAction, ToastKind};
 
         let notices = self.model.notices.take();
@@ -365,14 +366,18 @@ impl AppState {
                 NoticeKind::Error => ToastKind::Error,
                 NoticeKind::Warning => ToastKind::Warn,
             };
+            let action = match notice.offer {
+                NoticeOffer::ShowInConsole => NotificationAction::ShowInConsole {
+                    log_id: notice.log_id,
+                },
+                NoticeOffer::LocateModelFile => NotificationAction::LocateModelFile,
+            };
             self.workbench.toasts.notify_with_action(
                 ctx,
                 kind,
                 notice.title,
                 notice.detail,
-                NotificationAction::ShowInConsole {
-                    log_id: notice.log_id,
-                },
+                action,
             );
         }
     }

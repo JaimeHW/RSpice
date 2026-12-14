@@ -21,6 +21,7 @@ use std::sync::Arc;
 use rspice_model_library::lookup::{DefinitionKind, ModelSource};
 
 use crate::state::model_library::{ModelLibrary, ModelSourceAuthority};
+use crate::state::notices::{NoticeKind, NoticeOffer};
 
 use super::Model;
 use super::model_files_on_disk::OnDisk;
@@ -203,6 +204,69 @@ impl Clone for SharedNamesMemo {
 }
 
 impl Model {
+    /// The project's model files a run cannot read because a file they read
+    /// is not where the project expects it, by the library each was read
+    /// into, in the order a run looks names up. As of the last look at the
+    /// files on disk.
+    #[must_use]
+    pub fn missing_model_files(&self) -> Vec<String> {
+        self.model_library_manager
+            .lookup_order()
+            .into_iter()
+            .filter(|library| {
+                matches!(
+                    self.model_file_state(library),
+                    ModelFileState::NotFound { .. }
+                )
+            })
+            .map(|library| library.name.clone())
+            .collect()
+    }
+
+    /// Say once that the project's model files are not where the project
+    /// expects them, when any is not: one notice for all of them, never one
+    /// for each, offering Locate… for the first when it can be located. The
+    /// Console line names every file not found. A browser says what it
+    /// cannot read of a project its own way when the project opens.
+    pub fn report_missing_model_files(&mut self) {
+        if cfg!(target_arch = "wasm32") {
+            return;
+        }
+        self.keep_model_files_looked_at();
+        let missing = self.missing_model_files();
+        let Some(first) = missing.first() else {
+            return;
+        };
+        let files = missing
+            .iter()
+            .filter_map(|library| match self.model_file_status(library)?.state {
+                ModelFileState::NotFound { file, .. } => Some(file),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let paths = missing
+            .iter()
+            .flat_map(|library| self.model_files_on_disk_findings(library))
+            .filter(|finding| finding.on_disk == OnDisk::Unreadable)
+            .map(|finding| finding.path.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let refusal = self.model_file_locate_refusal(first);
+        let (title, detail) = missing_files_words(&files, refusal.as_deref());
+        let offer = if refusal.is_none() {
+            NoticeOffer::LocateModelFile
+        } else {
+            NoticeOffer::ShowInConsole
+        };
+        self.report(
+            NoticeKind::Error,
+            title.to_owned(),
+            detail,
+            Some(&paths),
+            offer,
+        );
+    }
+
     /// Where the project's model file `library` stands, by the library it
     /// was read into; none when the project holds no such library.
     #[must_use]
@@ -389,6 +453,41 @@ fn spelling(library: &ModelLibrary, kind: DefinitionKind, name: &str) -> String 
             .cloned(),
     };
     found.unwrap_or_else(|| name.to_owned())
+}
+
+/// The notice for model files not found, `files` naming one for each in
+/// the order a run reads them: its title, and what happened and what to do,
+/// or, under `refusal`, why the first cannot be located now.
+fn missing_files_words(files: &[String], refusal: Option<&str>) -> (&'static str, String) {
+    let (title, them, are) = match files {
+        [_] => ("Model file not found", "it", "is"),
+        _ => ("Model files not found", "them", "are"),
+    };
+    let named = match files {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first, second] => format!("{first} and {second}"),
+        [first, second, third] => format!("{first}, {second} and {third}"),
+        [first, second, third, rest @ ..] => {
+            format!("{first}, {second}, {third} and {} more", rest.len())
+        }
+    };
+    let happened = format!(
+        "{named} {are} not where the project expects {them}, so a run that reads {them} \
+         cannot start."
+    );
+    let next = match (refusal, files) {
+        (Some(refusal), _) => format!("{refusal} The files cannot be located now."),
+        (None, [_]) => {
+            "Use Locate\u{2026} to point the project at the file where it is now.".to_owned()
+        }
+        (None, [first, ..]) => format!(
+            "Use Locate\u{2026} to point the project at {first} where it is now, and the \
+             others that moved with it are offered next."
+        ),
+        (None, []) => String::new(),
+    };
+    (title, format!("{happened} {next}"))
 }
 
 /// The last part of `path`, or all of it when it has none.

@@ -148,3 +148,114 @@ fn a_project_moved_to_another_folder_runs_its_linked_and_its_copied_model_file()
         "the run reads the copied file's kept bytes:\n{cards}"
     );
 }
+
+/// Linked files not found when a project opens are said once, however many
+/// there are, in one notice that offers Locate…; Locate… there asks for the
+/// first of them, and the others that moved with it are offered next.
+#[test]
+fn linked_files_not_found_on_open_are_said_once_and_located_from_the_notice() {
+    use crate::feature_tests::engineer::Engineer;
+    use egui::accesskit::Role;
+    use rspice_app_services::io::file_exchange::{ScriptedChoice, script_next_choice};
+    use rspice_app_state::state::notices::{NoticeKind, NoticeOffer};
+    use rspice_app_workbench::ui::widgets::NotificationAction;
+    use rspice_app_workbench::workbench::framework::host::Host;
+
+    let parent = Folder::new();
+    let first = parent.0.join("amp");
+    std::fs::create_dir_all(first.join("models")).expect("the models folder is made");
+    let mut state = AppState::default();
+    state.model.model_library_manager.clear();
+    let mut linked = Vec::new();
+    for (name, model) in [("first.lib", "dfirst"), ("second.lib", "dsecond")] {
+        let file = first.join("models").join(name);
+        std::fs::write(&file, format!(".model {model} D (IS=1e-14)\n")).expect("the file writes");
+        let library = state
+            .model
+            .model_library_manager
+            .load_library_file(file, None)
+            .expect("the linked file reads");
+        state
+            .model
+            .sim_setup
+            .model_file_choices
+            .push(ModelFileChoice {
+                file: library.clone(),
+                enabled: true,
+                sections: Vec::new(),
+            });
+        linked.push(library);
+    }
+    let project = first.join("amp.rspiceproj");
+    assert!(state.save_project_to_path(&project));
+    drop(state);
+    // Both files move to another folder; the project stays.
+    let away = parent.0.join("away");
+    std::fs::create_dir_all(&away).expect("the folder is made");
+    for name in ["first.lib", "second.lib"] {
+        std::fs::rename(first.join("models").join(name), away.join(name)).expect("the file moves");
+    }
+    let _ = std::fs::remove_file(first.join("amp.rspiceproj.rspice.lock"));
+
+    let mut e = Engineer::new_project("blank");
+    assert!(e.replay.app.state.load_project_from_path(&project));
+    let notices = e.replay.app.state.model.notices.take();
+    let said = notices
+        .iter()
+        .filter(|notice| notice.title.contains("not found"))
+        .collect::<Vec<_>>();
+    assert_eq!(said.len(), 1, "one notice for both files: {notices:?}");
+    assert_eq!(said[0].kind, NoticeKind::Error);
+    assert_eq!(said[0].offer, NoticeOffer::LocateModelFile);
+    assert_eq!(said[0].title, "Model files not found");
+    assert!(
+        said[0]
+            .detail
+            .starts_with("first.lib and second.lib are not where the project expects them"),
+        "the notice names both files: {}",
+        said[0].detail
+    );
+    let lines = e
+        .replay
+        .app
+        .state
+        .model
+        .log_buffer
+        .entries()
+        .filter(|entry| entry.message.contains("first.lib") || entry.message.contains("second.lib"))
+        .count();
+    assert_eq!(lines, 1, "the Console says it once too");
+
+    script_next_choice(ScriptedChoice::Chose(away.join("first.lib")));
+    Host::perform_notification_action(&mut e.replay.app, NotificationAction::LocateModelFile);
+    let located = |e: &Engineer, library: &str| {
+        e.replay
+            .app
+            .state
+            .model
+            .model_library_manager
+            .get_library(library)
+            .and_then(|library| library.root_path.clone())
+            .is_some_and(|root| {
+                root.starts_with(std::fs::canonicalize(&away).unwrap_or_default())
+                    || root.starts_with(&away)
+            })
+    };
+    let started = std::time::Instant::now();
+    while !located(&e, &linked[0]) {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(60),
+            "Locate\u{2026} on the notice located the first file"
+        );
+        e.step(Vec::new());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    e.press("Locate 1 file", Role::Button);
+    for _ in 0..4 {
+        e.step(Vec::new());
+    }
+    assert!(
+        located(&e, &linked[1]),
+        "the file that moved with it is located too"
+    );
+}

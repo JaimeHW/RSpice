@@ -433,6 +433,7 @@ pub(crate) fn restore_checkpoint_in_place(
     for warning in warnings {
         state.record(LogSeverity::Warning, LogSource::Studio, warning);
     }
+    state.model.report_missing_model_files();
     Ok(())
 }
 

@@ -84,7 +84,7 @@ pub use veriloga_parameters::{
 };
 pub use veriloga_run_sources::VerilogARunSources;
 
-use crate::state::notices::{Notice, NoticeKind, NoticeQueue};
+use crate::state::notices::{Notice, NoticeKind, NoticeOffer, NoticeQueue};
 use crate::state::{SchematicState, SimulationState};
 
 use super::design_checks::DesignCheckRuntime;
@@ -414,7 +414,13 @@ impl Model {
     /// Report a failure of something the user asked for, as
     /// [`AppState::report_failure`](super::AppState::report_failure) states it.
     pub fn report_failure(&mut self, title: impl Into<String>, detail: impl Into<String>) {
-        self.report(NoticeKind::Error, title.into(), detail.into(), None);
+        self.report(
+            NoticeKind::Error,
+            title.into(),
+            detail.into(),
+            None,
+            NoticeOffer::default(),
+        );
     }
 
     /// [`Self::report_failure`], with the technical `cause` behind `detail`
@@ -426,19 +432,38 @@ impl Model {
         detail: impl Into<String>,
         cause: Option<&str>,
     ) {
-        self.report(NoticeKind::Error, title.into(), detail.into(), cause);
+        self.report(
+            NoticeKind::Error,
+            title.into(),
+            detail.into(),
+            cause,
+            NoticeOffer::default(),
+        );
     }
 
     /// Report something that completed, but not the way the user asked: saved
     /// as a download, not kept for the next session.
     pub fn report_warning(&mut self, title: impl Into<String>, detail: impl Into<String>) {
-        self.report(NoticeKind::Warning, title.into(), detail.into(), None);
+        self.report(
+            NoticeKind::Warning,
+            title.into(),
+            detail.into(),
+            None,
+            NoticeOffer::default(),
+        );
     }
 
     /// The line is written first, so its identity is the one the toast offers;
     /// the toast itself is raised by the shell's next
     /// [`AppState::drain_notices`](super::AppState::drain_notices).
-    fn report(&mut self, kind: NoticeKind, title: String, detail: String, cause: Option<&str>) {
+    pub(super) fn report(
+        &mut self,
+        kind: NoticeKind,
+        title: String,
+        detail: String,
+        cause: Option<&str>,
+        offer: NoticeOffer,
+    ) {
         use crate::diagnostics::{LogSeverity, LogSource};
 
         let severity = match kind {
@@ -455,6 +480,7 @@ impl Model {
             title,
             detail,
             log_id,
+            offer,
         });
     }
 

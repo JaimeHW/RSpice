@@ -707,6 +707,7 @@ impl AppState {
             origin,
             report,
         );
+        self.model.report_missing_model_files();
         services_access::accept_loaded_project(self, accepted_baseline, binding);
         // What the stored rule deck holds that this build does not apply, on the
         // page before anything is checked under it.
