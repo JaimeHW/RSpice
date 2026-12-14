@@ -2819,6 +2819,9 @@ struct ProbeTag {
     topology: u64,
     occurrence: String,
     signal: Option<String>,
+    /// For a module's pin, the pin's lead on the sheet, from its end to the
+    /// body, and the words that say what its current is: `Current into out`.
+    module_pin: Option<(Point, Point, String)>,
 }
 
 /// While the Probe tool is armed, a tag beside the pointer names what a click
@@ -2863,24 +2866,30 @@ pub(super) fn paint_probe_tag(
     }
     let tag = held.unwrap_or_else(|| {
         // A click outside the design the plan simulates probes nothing.
-        let signal = probe_signal_at(state, at, symbol_context)
-            .filter(|_| in_the_simulated_design(state.model))
-            .map(|signal| match signal {
-                ComponentProbe::Voltage(net) => {
-                    let display = format!("V({net})");
-                    probe_spelling_for(state.model, &net, &display)
-                        .map_or(display, |spelling| spelling.display().to_owned())
-                }
-                ComponentProbe::Current { drawn, .. } => format!("I({drawn})"),
-                ComponentProbe::PinCurrent { drawn, pin, .. } => {
-                    format!("I({drawn}:{})", pin.to_ascii_lowercase())
-                }
-            });
+        let probe = probe_signal_at(state, at, symbol_context)
+            .filter(|_| in_the_simulated_design(state.model));
+        let module_pin = probe.as_ref().and_then(|probe| match probe {
+            ComponentProbe::PinCurrent { pin, .. } => module_pin_lead(state, at, pin, symbol_context)
+                .map(|(tip, inner)| (tip, inner, format!("Current into {pin}"))),
+            _ => None,
+        });
+        let signal = probe.map(|signal| match signal {
+            ComponentProbe::Voltage(net) => {
+                let display = format!("V({net})");
+                probe_spelling_for(state.model, &net, &display)
+                    .map_or(display, |spelling| spelling.display().to_owned())
+            }
+            ComponentProbe::Current { drawn, .. } => format!("I({drawn})"),
+            ComponentProbe::PinCurrent { drawn, pin, .. } => {
+                format!("I({drawn}:{})", pin.to_ascii_lowercase())
+            }
+        });
         let tag = ProbeTag {
             at,
             topology,
             occurrence,
             signal,
+            module_pin,
         };
         ctx.data_mut(|data| data.insert_temp(id, tag.clone()));
         tag
@@ -2892,7 +2901,91 @@ pub(super) fn paint_probe_tag(
         ProbePlot::NewStrip => format!("{signal} on a new strip"),
         ProbePlot::Show | ProbePlot::Replace | ProbePlot::Toggle => signal,
     };
-    paint_tag(painter, pointer, label);
+    match tag.module_pin {
+        // A module's pin is lit where it runs, and its tag says in words what
+        // the click adds before naming it.
+        Some((tip, inner, words)) => {
+            let t = crate::ui::tokens::Tokens::get(ctx);
+            let tip = viewport.schematic_to_screen(tip);
+            let inner = viewport.schematic_to_screen(inner);
+            painter.line_segment([tip, inner], egui::Stroke::new(2.5, t.color.accent));
+            painter.circle_filled(tip.lerp(inner, 0.5), 4.0, t.color.accent);
+            paint_tag_explained(painter, pointer, &words, label);
+        }
+        None => paint_tag(painter, pointer, label),
+    }
+}
+
+/// The lead of module pin `pin` that ends at `at`, on the sheet: its end,
+/// and where it meets the body.
+fn module_pin_lead(
+    state: &CanvasParts<'_>,
+    at: Point,
+    pin: &str,
+    symbol_context: &SchematicSymbolContext,
+) -> Option<(Point, Point)> {
+    let component = state.model.schematic.document().components.iter().find(|component| {
+        component.kind == ComponentType::CellInstance
+            && exact_pin(component, at, symbol_context).is_some_and(|found| found == pin)
+    })?;
+    let symbol = component
+        .source_symbol()
+        .or(symbol_context.resolved_symbol(component))?;
+    let lead = symbol.connectable_pins().find(|lead| lead.name == pin)?;
+    let placed = |point: Point| {
+        let turned = component.transform_point(point);
+        Point::new(
+            component.pos.x.saturating_add(turned.x),
+            component.pos.y.saturating_add(turned.y),
+        )
+    };
+    Some((
+        placed(symbol.effective_pin_offset(lead)),
+        placed(symbol.pin_lead_inner(lead)),
+    ))
+}
+
+/// The Probe tool's tag for a module's pin: what the click adds in words,
+/// and under them the signal, `I(X1:out)`, faint in the mono face.
+fn paint_tag_explained(painter: &egui::Painter, pointer: egui::Pos2, words: &str, signal: String) {
+    let t = crate::ui::tokens::Tokens::get(painter.ctx());
+    let words = painter.layout_no_wrap(
+        words.to_owned(),
+        crate::ui::theme::sans(
+            crate::ui::tokens::FS_0,
+            crate::ui::theme::FontWeight::Regular,
+        ),
+        t.color.text,
+    );
+    let signal = painter.layout_no_wrap(
+        signal,
+        crate::ui::theme::mono(
+            crate::ui::tokens::FS_MICRO,
+            crate::ui::theme::FontWeight::Regular,
+        ),
+        t.color.text_dim,
+    );
+    let pad = egui::vec2(8.0, 5.0);
+    let gap = 2.0;
+    let size = egui::vec2(
+        words.size().x.max(signal.size().x),
+        words.size().y + gap + signal.size().y,
+    );
+    let rect = egui::Rect::from_min_size(pointer + egui::vec2(14.0, 14.0), size + 2.0 * pad);
+    painter.rect_filled(rect, 4.0, t.color.bg_elevated);
+    painter.rect_stroke(
+        rect,
+        4.0,
+        egui::Stroke::new(1.0, t.color.border_strong),
+        egui::StrokeKind::Inside,
+    );
+    let words_height = words.size().y;
+    painter.galley(rect.min + pad, words, t.color.text);
+    painter.galley(
+        rect.min + pad + egui::vec2(0.0, words_height + gap),
+        signal,
+        t.color.text_dim,
+    );
 }
 
 /// The Probe tool's tag, `label`, just under and right of the pointer.
