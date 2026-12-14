@@ -1,10 +1,7 @@
 //! Tests for library loading, search and imports.
 
 use super::*;
-use crate::state::model_library::{
-    FiniteF64, ModelDefinitionMetadata, ParameterDataType, ParameterDefinition, ParameterSource,
-    ParameterValue,
-};
+use crate::state::model_library::{FiniteF64, ParameterValue};
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -1307,117 +1304,6 @@ fn project_definition(vth0: f64, tag: &str) -> ProjectModelDefinition {
         string_parameters: BTreeMap::from([("revision_tag".to_owned(), tag.to_owned())]),
         source_text: None,
     }
-}
-
-#[test]
-fn editable_project_copy_preserves_catalog_metadata_and_rebinds_source_identity() {
-    let mut manager = ModelLibraryManager::new();
-    let mut source = ModelLibrary::new("foundry reference");
-    source.pdk_name = "Example PDK".to_owned();
-    source.technology_node = "28nm".to_owned();
-    let mut model = DeviceModel::new("nch_reference", ModelType::Nmos);
-    model.spice_type = Some("NMOS".to_owned());
-    model.spice_level = Some(54);
-    model.model_version = Some(4.8);
-    model.description = "Authenticated foundry reference".to_owned();
-    model.l_min = Some(0.028);
-    model.l_max = Some(10.0);
-    model.w_min = Some(0.08);
-    model.w_max = Some(100.0);
-    model.parameters.insert("kp".to_owned(), 0.0012);
-    model
-        .string_parameters
-        .insert("version_tag".to_owned(), "pdk_r7".to_owned());
-    source.add_model(model);
-
-    let mut metadata = ModelDefinitionMetadata::default();
-    metadata.parameters.push(ParameterDefinition {
-        name: "kp".to_owned(),
-        data_type: ParameterDataType::Numeric,
-        value: ParameterValue::Numeric(FiniteF64::new(0.0012).expect("finite fixture")),
-        unit: Some("A/V^2".to_owned()),
-        bounds: None,
-        source: ParameterSource::Declared {
-            source: "foundry reference card".to_owned(),
-        },
-        description: "Preserved transconductance metadata".to_owned(),
-    });
-    source
-        .model_definition_metadata
-        .insert("nch_reference".to_owned(), metadata);
-    manager.add_library(source);
-
-    let commit = manager
-        .create_editable_project_copy(
-            "foundry reference",
-            "nch_reference",
-            "nch_reference project",
-        )
-        .expect("catalog model becomes an editable project revision");
-    assert!(commit.before.is_none());
-    assert!(commit.affects_execution);
-
-    let project = manager
-        .get_library("nch_reference project")
-        .expect("project copy is retained");
-    assert_eq!(project.pdk_name, "Example PDK");
-    assert_eq!(project.technology_node, "28nm");
-    assert!(project.source_authority.is_project_owned());
-
-    let copied = &project.models["nch_reference"];
-    assert_eq!(copied.description, "Authenticated foundry reference");
-    assert_eq!(copied.spice_level, Some(54));
-    assert_eq!(copied.model_version, Some(4.8));
-    assert_eq!(copied.l_min, Some(0.028));
-    assert_eq!(copied.l_max, Some(10.0));
-    assert_eq!(copied.w_min, Some(0.08));
-    assert_eq!(copied.w_max, Some(100.0));
-    assert_eq!(
-        copied
-            .string_parameters
-            .get("version_tag")
-            .map(String::as_str),
-        Some("pdk_r7")
-    );
-
-    let copied_metadata = &project.model_definition_metadata["nch_reference"];
-    assert!(copied_metadata.source_identity.is_some());
-    let kp = copied_metadata
-        .parameter("kp")
-        .expect("typed source parameter metadata is preserved");
-    assert_eq!(kp.unit.as_deref(), Some("A/V^2"));
-    assert_eq!(kp.description, "Preserved transconductance metadata");
-}
-
-#[test]
-fn editable_project_copy_rejects_owned_sources_and_name_collisions_atomically() {
-    let mut manager = ModelLibraryManager::new();
-    manager
-        .create_project_model("owned source", &project_definition(0.48, "r1"))
-        .expect("owned source fixture");
-    let before = manager
-        .get_library("owned source")
-        .expect("owned source retained")
-        .clone();
-
-    let owned_error = manager
-        .create_editable_project_copy("owned source", "owned_nch", "owned copy")
-        .expect_err("owned sources are already editable");
-    assert!(owned_error.contains("already owns the model"));
-    assert!(manager.get_library("owned copy").is_none());
-
-    let mut built_in = ModelLibrary::new("built-in source");
-    built_in.add_model(DeviceModel::new("copy_nch", ModelType::Nmos));
-    manager.add_library(built_in);
-    let collision = manager
-        .create_editable_project_copy("built-in source", "copy_nch", "owned source")
-        .expect_err("target collision fails before mutation");
-    assert!(collision.contains("already has a model file named"));
-    assert_eq!(
-        manager.get_library("owned source"),
-        Some(&before),
-        "failed copy must not disturb the colliding library"
-    );
 }
 
 fn sectioned_project_revision(vth0: f64) -> ProjectModelRevisionDefinition {

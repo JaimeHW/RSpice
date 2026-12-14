@@ -37,67 +37,6 @@ pub struct ProjectModelTarget<'a> {
 }
 
 impl ModelCatalog {
-    /// Create a new project-owned, single-model revision from one selected
-    /// external catalog model.
-    ///
-    /// The copy preserves the source model's editable typed metadata and its
-    /// PDK/technology provenance.
-    pub fn create_editable_project_copy(
-        &mut self,
-        source_library_name: &str,
-        source_model_name: &str,
-        project_library_name: &str,
-    ) -> Result<ProjectModelCommit, String> {
-        let source_library = self
-            .get_library(source_library_name)
-            .cloned()
-            .ok_or_else(|| format!("There is no model file named '{source_library_name}'"))?;
-        match source_library.source_authority {
-            // A retained import is pinned bytes the project kept, not a
-            // project-owned definition, so copying one into the project is
-            // the same operation as copying an external card.
-            ModelSourceAuthority::External | ModelSourceAuthority::RetainedImport { .. } => {}
-            ModelSourceAuthority::ProjectOwned { .. } => {
-                return Err(format!(
-                    "The project already owns the model '{source_model_name}' in '{source_library_name}'"
-                ));
-            }
-        }
-        let source_model = source_library
-            .models
-            .get(source_model_name)
-            .ok_or_else(|| {
-                format!("'{source_library_name}' holds no model named '{source_model_name}'")
-            })?;
-        let base = ProjectModelDefinition::editable_copy_from_device_model(source_model);
-        let mut metadata = base.reconcile_metadata(
-            source_library
-                .model_definition_metadata
-                .get(source_model_name),
-        )?;
-        // Manager-owned identity is always rebound to the newly rendered
-        // project source. Keeping an external identity here would make the new
-        // revision appear authenticated by unrelated bytes.
-        metadata.source_identity = None;
-        for section in &mut metadata.sections {
-            section.model_files.clear();
-        }
-        let definition = ProjectModelRevisionDefinition::new(base, metadata);
-        let mut commit = self.create_project_model_revision(project_library_name, &definition)?;
-
-        let project_library = self
-            .get_library_mut(project_library_name)
-            .expect("successful project-model creation inserts its library");
-        project_library
-            .pdk_name
-            .clone_from(&source_library.pdk_name);
-        project_library
-            .technology_node
-            .clone_from(&source_library.technology_node);
-        commit.after = project_library.clone();
-        Ok(commit)
-    }
-
     /// Create one complete project-owned model revision. The base card,
     /// process sections, typed schema, statistical definition, and temperature
     /// laws are validated and published with one source identity or not at

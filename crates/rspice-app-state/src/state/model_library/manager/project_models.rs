@@ -4,19 +4,6 @@ use super::*;
 use rspice_model_library::ProjectModelTarget;
 
 impl ModelLibraryManager {
-    pub fn create_editable_project_copy(
-        &mut self,
-        source_library_name: &str,
-        source_model_name: &str,
-        project_library_name: &str,
-    ) -> Result<ProjectModelCommit, String> {
-        self.catalog.create_editable_project_copy(
-            source_library_name,
-            source_model_name,
-            project_library_name,
-        )
-    }
-
     pub fn create_project_model_revision(
         &mut self,
         library_name: &str,
