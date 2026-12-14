@@ -2595,12 +2595,15 @@ fn lib_directive_parts(line: &str) -> Option<(String, Option<String>)> {
 }
 
 /// The extensions a SPICE or Spectre model source is written under,
-/// lowercase. Vendors ship SPICE models as `.lib`, `.sub`, `.mod`, `.model`,
-/// `.cir`, `.sp`, `.spi`, `.spice`, `.inc`, `.ckt` and `.txt`, and the
-/// GF180MCU kit ships its own as `.ngspice`.
+/// lowercase. Vendors ship SPICE models as `.lib` (Infineon, TI, onsemi,
+/// Analog Devices), `.txt` (onsemi, Nexperia), `.cir`, `.sub` and `.mod`
+/// (Analog Devices, TI), `.301` (TI's older PSpice macromodels, as
+/// `TL072.301`), `.prm` (the older discretes of NXP, now Nexperia's),
+/// `.model`, `.sp`, `.spi`, `.spice`, `.inc` and `.ckt`; the GF180MCU kit
+/// ships its own as `.ngspice`, and Spectre's are `.scs`.
 pub const MODEL_SOURCE_EXTENSIONS: &[&str] = &[
     "lib", "sub", "mod", "model", "cir", "sp", "spi", "spice", "ngspice", "inc", "txt", "ckt",
-    "scs",
+    "301", "prm", "scs",
 ];
 
 /// The file a one-argument `.lib` card includes whole, LTspice's
