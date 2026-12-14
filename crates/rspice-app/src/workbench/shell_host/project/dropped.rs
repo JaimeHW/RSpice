@@ -3,8 +3,9 @@
 //! project opens with the review of the unsaved work it would replace; a
 //! schematic opens on the start screen or comes into the open project as a
 //! cell view; a SPICE deck opens as a netlist project or comes into the open
-//! one. What a page takes itself, a Verilog-A source anywhere and a deck on
-//! the Netlist page, is left to that page. Model files dropped on the Models
+//! one; a Verilog-A source comes into the open project as cells, through the
+//! import, on any page, and is never opened as a deck. A deck on the Netlist
+//! page is left to that page. Model files dropped on the Models
 //! page or the Design canvas are read for Add model file…, and one dropped
 //! on its sheet joins the files there.
 
@@ -24,15 +25,19 @@ enum Dropped {
     Project,
     Schematic,
     Deck,
+    /// A Verilog, Verilog-A or Verilog-AMS source: the import makes cells of
+    /// it.
+    VerilogA,
     /// Nothing the shell opens: a page may take it.
     Other,
 }
 
 impl Dropped {
     /// Whether the file may be a model file: a deck is one where model files
-    /// are dropped.
+    /// are dropped, and so is a Verilog-A source, which Add model files
+    /// makes cells of.
     const fn may_hold_models(self) -> bool {
-        matches!(self, Self::Deck | Self::Other)
+        matches!(self, Self::Deck | Self::VerilogA | Self::Other)
     }
 }
 
@@ -45,6 +50,7 @@ fn kind_of(file: &DroppedFile) -> Dropped {
         Some("rspiceproj") => Dropped::Project,
         Some("rsch") => Dropped::Schematic,
         Some("cir" | "sp" | "spice" | "net" | "ckt") => Dropped::Deck,
+        Some("va" | "vams" | "v") => Dropped::VerilogA,
         _ => Dropped::Other,
     }
 }
@@ -87,7 +93,25 @@ pub(crate) fn open_dropped_file(ctx: &Context, app: &mut RSpiceApp) {
     if !start_screen && model_files_dropped(ctx, app, &dropped, &kinds) {
         return;
     }
-    if kinds.iter().all(|kind| *kind == Dropped::Other) {
+    // A Verilog-A source becomes cells of the open project wherever it is
+    // dropped, with the files dropped beside it, which it may include; it is
+    // never a deck, on the Netlist page or anywhere else.
+    if !start_screen && kinds.contains(&Dropped::VerilogA) {
+        ctx.input_mut(|input| input.raw.dropped_files.clear());
+        let messages = app.state.workbench.messages();
+        let state = &mut app.state;
+        rspice_app_code::workbench::surfaces::veriloga::import_dropped_veriloga_files(
+            &mut state.model,
+            &mut state.code.source_editing.veriloga,
+            &dropped,
+            messages,
+        );
+        return;
+    }
+    if kinds
+        .iter()
+        .all(|kind| matches!(kind, Dropped::VerilogA | Dropped::Other))
+    {
         // The start screen has no page that takes a file of its own.
         if start_screen {
             app.state.report_failure(
@@ -119,7 +143,7 @@ pub(crate) fn open_dropped_file(ctx: &Context, app: &mut RSpiceApp) {
         Dropped::Project => open_project(app, file),
         Dropped::Schematic => open_schematic(app, file),
         Dropped::Deck => open_deck(app, file),
-        Dropped::Other => {}
+        Dropped::VerilogA | Dropped::Other => {}
     }
 }
 

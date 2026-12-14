@@ -446,6 +446,62 @@ fn a_file_dropped_on_the_veriloga_editor_opens_the_import_form() {
     assert_eq!(root_text(&app, &reference), text);
 }
 
+/// A Verilog-A source dropped anywhere in an open project goes to the import
+/// form: on the Netlist page it is never opened as a deck, and on a page with
+/// no Verilog-A view in front it is not ignored.
+#[test]
+fn a_veriloga_source_dropped_on_any_page_opens_the_import_form_and_never_a_deck() {
+    for workspace in [
+        rspice_app_state::workbench::workspace::Workspace::Netlist,
+        rspice_app_state::workbench::workspace::Workspace::Design,
+        rspice_app_state::workbench::workspace::Workspace::Simulate,
+    ] {
+        let mut app = open_project_app();
+        app.state.workbench.activate(workspace);
+        let ctx = themed_context();
+        frame(&ctx, &mut app, DESKTOP);
+        let decks = app.state.model.workspace.content.decks.clone();
+
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, DESKTOP)),
+                dropped_files: vec![egui::DroppedFile {
+                    name: "pair.va".to_owned(),
+                    bytes: Some(TWO_TOP_MODULES.as_bytes().into()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                app.prepare_frame(ui.ctx());
+                app.render_frame_chrome(ui);
+                app.render_frame_dialogs(ui.ctx());
+            },
+        );
+        frame(&ctx, &mut app, DESKTOP);
+
+        assert_eq!(
+            app.state
+                .code
+                .source_editing
+                .veriloga
+                .import_form
+                .as_ref()
+                .map(|form| form.file_name.as_str()),
+            Some("pair.va"),
+            "the drop on {workspace:?} opened the import form"
+        );
+        assert_eq!(
+            app.state.model.workspace.content.decks, decks,
+            "the drop on {workspace:?} opened no deck"
+        );
+        assert!(
+            app.state.code.netlist.open_deck.is_none(),
+            "no deck is open after the drop on {workspace:?}"
+        );
+    }
+}
+
 const REPLACEMENT: &str = "module gain(p, n);\n  inout p, n;\n  electrical p, n;\n  analog I(p, n) <+ V(p, n) / 2k;\nendmodule\n";
 
 /// Replace from file… for the open `model.va`, as its row's menu on the

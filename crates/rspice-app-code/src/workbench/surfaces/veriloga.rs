@@ -140,7 +140,6 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
     // Import and compile results are consumed by the frame loop, so a result
     // that lands while the editor is off screen is still published. Only what
     // needs this surface's pointer and context stays here.
-    handle_veriloga_file_drop(ui.ctx(), cx);
     let t = Tokens::get(ui.ctx());
     let selected =
         crate::workbench::documents::source_editing::selected_veriloga_source_in(cx.model);
@@ -355,30 +354,28 @@ pub fn place_veriloga_device(
     Ok(())
 }
 
-fn handle_veriloga_file_drop(ctx: &egui::Context, cx: &mut Cx<'_, SourceFeature>) {
-    if cx.application_modal_open() {
-        return;
-    }
-    let dropped = ctx.input(|input| input.raw.dropped_files.clone());
-    if dropped.is_empty() {
-        return;
-    }
-    // One root and its includes, or several roots: every dropped file is
-    // read, and the import sorts roots from the files they include.
+/// Import the Verilog-A sources dropped on the window, wherever they were
+/// dropped: one root and its includes, or several roots. Every dropped file
+/// is read, and the import sorts roots from the files they include. What
+/// could not be read is said in the window's failure dialog.
+pub fn import_dropped_veriloga_files(
+    model: &mut crate::workbench::app_state::Model,
+    veriloga: &mut crate::workbench::documents::source_editing::VerilogAWorkbenchState,
+    dropped: &[egui::DroppedFile],
+    messages: crate::workbench::MessageCatalog,
+) {
     let result = dropped
         .iter()
         .map(dropped_source)
         .collect::<Result<Vec<_>, _>>()
         .and_then(|sources| {
             crate::workbench::documents::source_editing::import_dropped_veriloga_sources(
-                cx.model,
-                &mut cx.state.source_editing.veriloga,
-                sources,
+                model, veriloga, sources,
             )
         });
     if let Err(error) = result {
-        let title = cx.wb.messages().text(MessageId::VerilogANotImportedTitle);
-        cx.model.report_failure(title, error);
+        let title = messages.text(MessageId::VerilogANotImportedTitle);
+        model.report_failure(title, error);
     }
 }
 
