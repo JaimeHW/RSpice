@@ -1,12 +1,10 @@
-//! New, Rename, Move, Duplicate and Delete for one file of a Verilog-A
-//! bundle, each its own compact command form.
+//! New file for a Verilog-A source: the form that names a new file and the
+//! file that includes it.
 //!
-//! A file row of the Files rail opens these, from its menu or its keys, and
-//! the rail's header opens New file. A form states the file it acts on, the
-//! name it is given, and what else the change rewrites — the `include a new file adds, the includes a rename updates or
-//! a delete removes — and refuses before the click rather than after it: a
-//! name the bundle would reject is said under the field in plain words, and
-//! a file that cannot be deleted says why in the footer.
+//! The Files rail's header and a file row's menu open it. The form states the
+//! name the file is given and the file that includes it, and refuses before
+//! the click rather than after it: a name the source would reject is said
+//! under the field in plain words.
 //!
 //! The draft is the source editing state's `source_file_dialog`; committing goes
 //! through the same transaction every other surface uses.
@@ -17,26 +15,22 @@
 use egui::{Context, Id};
 
 use crate::state::project_sources::ProjectSourceError;
-use crate::state::{
-    ProjectSourceBundle, ProjectSourceDocument, ProjectSourceFile, project_source_paths_equal,
-};
+use crate::state::{ProjectSourceBundle, ProjectSourceFile, project_source_paths_equal};
 use crate::ui::widgets::{CommandForm, DialogChoice, FieldLine};
 use crate::workbench::app_state::{Model, PlatformState};
-use crate::workbench::code::commands::{LifecycleAction, SourceDocumentRequest};
+use crate::workbench::code::commands::SourceDocumentRequest;
 use crate::workbench::documents::source_editing::{
-    self, SourceEditingState, SourceFileAction, SourceFileDialogState,
+    self, SourceEditingState, SourceFileDialogState,
 };
 use crate::workbench::{MessageCatalog, MessageId};
-
-use super::source_document::role_label;
 
 /// The name field every form of this family edits.
 const NAME_FIELD: &str = "workbench.source-file.name";
 /// The picker of the file a new file is included from.
 const INCLUDED_FROM: &str = "workbench.source-file.included-from";
 
-/// Draw the open file transaction as its command form. Returns the commit
-/// for the shell to carry out; Cancel and Esc close the draft here.
+/// Draw the open New file form. Returns the commit for the shell to carry
+/// out; Cancel and Esc close the draft here.
 pub(in crate::workbench) fn render(
     code: &mut SourceEditingState,
     model: &Model,
@@ -58,49 +52,27 @@ pub(in crate::workbench) fn render(
             || bundle.closure_digest() != draft.closure_digest
     });
     let stale_text = messages.text(MessageId::SourceFileStale);
-    let includers = bundle.map_or_else(Vec::new, |bundle| {
-        source_editing::veriloga_includers_of(bundle, &draft.source_path)
-    });
     let hosts = bundle.map_or_else(Vec::new, source_editing::veriloga_include_hosts);
+    let name = check_name(bundle, &draft, messages);
 
-    let deleting = draft.action == SourceFileAction::Delete;
-    let refusal = bundle
-        .filter(|_| deleting)
-        .and_then(|bundle| delete_refusal(bundle, &draft.source_path, messages));
-    let name = (!deleting).then(|| check_name(bundle, &draft, messages));
-
-    let (title, primary) = titles(&draft, messages);
+    let title = messages.text(MessageId::SourceFileNewTitle);
+    let primary = messages.text(MessageId::SourceCreatePrimary);
     let enter_name = messages.text(MessageId::SourceFileEnterName);
     let status: Result<Option<&str>, &str> = if let Some(reason) = blocked.as_deref() {
         Err(reason)
     } else if stale {
         Err(&stale_text)
-    } else if let Some(refusal) = refusal.as_deref() {
-        Err(refusal)
-    } else if let (true, Some(error)) = (deleting, draft.error.as_deref()) {
-        Err(error)
-    } else if name == Some(NameCheck::Empty) {
+    } else if name == NameCheck::Empty {
         Ok(Some(&enter_name))
     } else {
         Ok(None)
     };
-    let ready = blocked.is_none()
-        && !stale
-        && refusal.is_none()
-        && draft.error.is_none()
-        && name.as_ref().is_none_or(|name| *name == NameCheck::Ready);
+    let ready = blocked.is_none() && !stale && draft.error.is_none() && name == NameCheck::Ready;
 
     // What the name field's line says: the commit's failure, else why the
-    // name is refused, else what the change rewrites besides the file.
-    let rewrites = match draft.action {
-        SourceFileAction::Rename | SourceFileAction::Move => {
-            include_extent(&includers, messages, IncludeEdit::Update)
-        }
-        SourceFileAction::Delete => include_extent(&includers, messages, IncludeEdit::Remove),
-        SourceFileAction::New | SourceFileAction::Duplicate => None,
-    };
+    // name is refused.
     let name_line = draft.error.clone().or_else(|| match &name {
-        Some(NameCheck::Refused(reason)) => Some(reason.clone()),
+        NameCheck::Refused(reason) => Some(reason.clone()),
         _ => None,
     });
     let adds = messages.format(
@@ -117,56 +89,31 @@ pub(in crate::workbench) fn render(
         .status(status)
         .show(ctx, |rows| {
             let field = Id::new(NAME_FIELD);
-            let file = messages.text(MessageId::SourceFileFile);
-            match draft.action {
-                SourceFileAction::Delete => {
-                    rows.value_mono(&file, &draft.source_path);
-                    if let Some(rewrites) = rewrites.as_deref() {
-                        rows.field_line(None, FieldLine::Derived(rewrites));
-                    }
-                    return None;
-                }
-                SourceFileAction::New => {}
-                SourceFileAction::Rename | SourceFileAction::Move | SourceFileAction::Duplicate => {
-                    rows.value_mono(&file, &draft.source_path);
-                }
-            }
-            let label = messages.text(match draft.action {
-                SourceFileAction::New => MessageId::SourceFileName,
-                SourceFileAction::Move => MessageId::SourceFileNewPath,
-                _ => MessageId::SourceFileNewName,
-            });
+            let label = messages.text(MessageId::SourceFileName);
             let response = rows.text(&label, field, &mut proposed, "");
             edited |= response.changed();
-            // The form keeps the whole name selected for the keyboard to land
-            // on; a name, unlike a path, keeps its folder and extension.
-            if draft.action != SourceFileAction::Move && !response.has_focus() {
+            // The form keeps the stem selected for the keyboard to land on;
+            // a name keeps its folder and extension.
+            if !response.has_focus() {
                 select_stem(ctx, field, &proposed);
             }
-            let line = match (name_line.as_deref(), rewrites.as_deref()) {
-                (Some(error), _) => FieldLine::Error(error),
-                (None, Some(rewrites)) => FieldLine::Derived(rewrites),
-                (None, None) => FieldLine::Blank,
+            let line = match name_line.as_deref() {
+                Some(error) => FieldLine::Error(error),
+                None => FieldLine::Blank,
             };
             rows.field_line(Some(field), line);
-            let adds_file = matches!(
-                draft.action,
-                SourceFileAction::New | SourceFileAction::Duplicate
-            );
-            if adds_file {
-                let label = messages.text(MessageId::SourceFileIncludedFrom);
-                if hosts.len() >= 2 {
-                    if let Some(index) = rows.select(&label, INCLUDED_FROM, &importer, &hosts)
-                        && let Some(host) = hosts.get(index)
-                    {
-                        edited |= *host != importer;
-                        importer.clone_from(host);
-                    }
-                } else {
-                    rows.value_mono(&label, &importer);
+            let label = messages.text(MessageId::SourceFileIncludedFrom);
+            if hosts.len() >= 2 {
+                if let Some(index) = rows.select(&label, INCLUDED_FROM, &importer, &hosts)
+                    && let Some(host) = hosts.get(index)
+                {
+                    edited |= *host != importer;
+                    importer.clone_from(host);
                 }
-                rows.field_line(None, FieldLine::Derived(&adds));
+            } else {
+                rows.value_mono(&label, &importer);
             }
+            rows.field_line(None, FieldLine::Derived(&adds));
             Some(field)
         });
     if let Some(open) = code.source_file_dialog.as_mut() {
@@ -177,10 +124,7 @@ pub(in crate::workbench) fn render(
         }
     }
     match choice {
-        DialogChoice::Primary if ready => Some(SourceDocumentRequest::Document {
-            action: LifecycleAction::Commit,
-            logical_path: draft.source_path,
-        }),
+        DialogChoice::Primary if ready => Some(SourceDocumentRequest::CommitNewFile),
         DialogChoice::Ghost | DialogChoice::Secondary | DialogChoice::Cancelled => {
             code.source_file_dialog = None;
             None
@@ -189,104 +133,11 @@ pub(in crate::workbench) fn render(
     }
 }
 
-/// The form's title and its primary, by transaction.
-fn titles(draft: &SourceFileDialogState, messages: MessageCatalog) -> (String, String) {
-    let (title, primary) = match draft.action {
-        SourceFileAction::New => {
-            return (
-                messages.text(MessageId::SourceFileNewTitle),
-                messages.text(MessageId::SourceCreatePrimary),
-            );
-        }
-        SourceFileAction::Rename => (
-            MessageId::SourceFileRenameTitle,
-            MessageId::SourceRenamePrimary,
-        ),
-        SourceFileAction::Move => (MessageId::SourceFileMoveTitle, MessageId::SourceMovePrimary),
-        SourceFileAction::Duplicate => (
-            MessageId::SourceFileDuplicateTitle,
-            MessageId::SourceDuplicatePrimary,
-        ),
-        SourceFileAction::Delete => (
-            MessageId::SourceFileDeleteTitle,
-            MessageId::SourceDeletePrimary,
-        ),
-    };
-    (messages.text(title), messages.text(primary))
-}
-
-/// Why `logical_path` cannot be deleted from `bundle`, when it cannot: the
-/// main file, a file a role binds, or a file that still includes another.
-///
-/// These are the bundle's own refusals, said before the click. The rail's
-/// header, its row menu and this form's footer all read them from here, so
-/// they can never disagree.
-pub(in crate::workbench) fn delete_refusal(
-    bundle: &ProjectSourceBundle,
-    logical_path: &str,
-    messages: MessageCatalog,
-) -> Option<String> {
-    if project_source_paths_equal(logical_path, bundle.root().logical_path()) {
-        return Some(messages.text(MessageId::SourceRootDeleteBlocked));
-    }
-    if bundle.is_build_profile(logical_path) {
-        return Some(messages.format(
-            MessageId::SourceFileRoleBound,
-            &[
-                ("file", logical_path),
-                ("role", &role_label(messages, true)),
-            ],
-        ));
-    }
-    bundle
-        .dependencies()
-        .iter()
-        .find(|edge| project_source_paths_equal(edge.importer(), logical_path))
-        .map(|edge| {
-            messages.format(
-                MessageId::SourceFileIncludesOthers,
-                &[("file", logical_path), ("dependency", edge.imported())],
-            )
-        })
-}
-
-#[derive(Clone, Copy)]
-enum IncludeEdit {
-    Update,
-    Remove,
-}
-
-/// What a rename or a delete rewrites in the files that include this one,
-/// when any do.
-fn include_extent(
-    includers: &[String],
-    messages: MessageCatalog,
-    edit: IncludeEdit,
-) -> Option<String> {
-    let (one, many) = match edit {
-        IncludeEdit::Update => (
-            MessageId::SourceFileUpdatesInclude,
-            MessageId::SourceFileUpdatesIncludes,
-        ),
-        IncludeEdit::Remove => (
-            MessageId::SourceFileRemovesInclude,
-            MessageId::SourceFileRemovesIncludes,
-        ),
-    };
-    match includers {
-        [] => None,
-        [file] => Some(messages.format(one, &[("file", file)])),
-        files => Some(messages.format(many, &[("count", &files.len().to_string())])),
-    }
-}
-
 /// Where the name the reader typed stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum NameCheck {
     /// Nothing typed.
     Empty,
-    /// The file's own name, which renames nothing.
-    Unchanged,
     /// Why the bundle would refuse it, in words.
     Refused(String),
     Ready,
@@ -302,32 +153,12 @@ fn check_name(
     if name.is_empty() {
         return NameCheck::Empty;
     }
-    let moves = matches!(
-        draft.action,
-        SourceFileAction::Rename | SourceFileAction::Move
-    );
-    if moves && name == draft.source_path {
-        return NameCheck::Unchanged;
-    }
     let refused =
         |error: ProjectSourceError| NameCheck::Refused(name_error(&error, name, messages));
     if let Err(error) = ProjectSourceFile::try_new(name, String::new()) {
         return refused(error);
     }
-    let is_root = bundle.is_some_and(|bundle| {
-        project_source_paths_equal(&draft.source_path, bundle.root().logical_path())
-    });
-    if moves
-        && is_root
-        && let Err(error) = ProjectSourceDocument::try_new(name, "")
-    {
-        return refused(error);
-    }
-    // The bundle compares paths without case. Giving a file its own name in
-    // another case is a rename, not a collision.
-    let same_file = moves && project_source_paths_equal(name, &draft.source_path);
     if let Some(bundle) = bundle
-        && !same_file
         && bundle.contains_file(name)
     {
         let existing = std::iter::once(bundle.root().logical_path())

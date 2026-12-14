@@ -32,14 +32,13 @@ use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::table::{Cell, Column, DataTable, TextRun, Tone};
 use crate::ui::widgets::{
-    CheckState, CommandForm, Dialog, DialogChoice, DialogHintTone, DialogSize, PROBLEM_MARK_SIDE,
-    Problem, SettingGrid, band_header, paint_problem_mark, select, setting_value,
+    CheckState, Dialog, DialogChoice, DialogHintTone, DialogSize, PROBLEM_MARK_SIDE, Problem,
+    SettingGrid, band_header, paint_problem_mark, select, setting_value,
 };
 use crate::workbench::app_state::Model;
 use crate::workbench::documents::source_editing::{
-    PickedSource, VerilogAImportFormState, VerilogAReplaceReview, VerilogAWorkbenchState,
-    close_veriloga_import_form, import_dropped_veriloga_sources, request_veriloga_import_locate,
-    writable_libraries,
+    PickedSource, VerilogAImportFormState, VerilogAWorkbenchState, close_veriloga_import_form,
+    import_dropped_veriloga_sources, request_veriloga_import_locate, writable_libraries,
 };
 use crate::workbench::framework::requests::VerilogAFileToImport;
 use crate::workbench::{MessageCatalog, MessageId};
@@ -427,42 +426,6 @@ pub(in crate::workbench) fn render_veriloga_import_dialog(
             false
         }
         DialogChoice::Primary | DialogChoice::None | DialogChoice::Secondary => false,
-    }
-}
-
-/// The confirmation "Replace source from file…" opens once a file is
-/// picked: which file it replaces, and with what. Nothing is replaced until
-/// it is confirmed.
-pub(in crate::workbench) fn render_veriloga_replace_dialog(
-    replace_review: &mut Option<VerilogAReplaceReview>,
-    messages: &MessageCatalog,
-    ctx: &Context,
-) -> bool {
-    let Some(review) = replace_review.clone() else {
-        return false;
-    };
-    let title = messages.text(MessageId::VerilogAReplaceTitle);
-    let primary = messages.text(MessageId::VerilogAReplacePrimary);
-    let description = messages.text(MessageId::VerilogAReplaceDescription);
-    let view_label = messages.text(MessageId::VerilogAReplaceView);
-    let replaces = messages.text(MessageId::VerilogAReplaceFile);
-    let with = messages.text(MessageId::VerilogAReplaceWith);
-    let view = review.target.view.display_path();
-    let choice = CommandForm::new(&title, &primary)
-        .describe(&description)
-        .show(ctx, |rows| {
-            rows.value_mono(&view_label, &view);
-            rows.value_mono(&replaces, &review.target.logical_path);
-            rows.value_mono(&with, &review.file_name);
-            None
-        });
-    match choice {
-        DialogChoice::Primary => true,
-        DialogChoice::Ghost | DialogChoice::Cancelled => {
-            *replace_review = None;
-            false
-        }
-        DialogChoice::None | DialogChoice::Secondary => false,
     }
 }
 

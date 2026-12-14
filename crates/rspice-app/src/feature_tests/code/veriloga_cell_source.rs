@@ -379,14 +379,6 @@ fn import_with_a_veriloga_tab_in_front_opens_the_form_and_leaves_the_view_alone(
         .clone()
         .expect("the import form opened");
     assert_eq!(form.file_name, "pair.va");
-    assert!(
-        app.state
-            .code
-            .source_editing
-            .veriloga
-            .replace_review
-            .is_none()
-    );
     assert_eq!(
         app.state.model.workspace.content.project_sources, sources,
         "nothing changes until the form commits"
@@ -500,106 +492,6 @@ fn a_veriloga_source_dropped_on_any_page_opens_the_import_form_and_never_a_deck(
             "no deck is open after the drop on {workspace:?}"
         );
     }
-}
-
-const REPLACEMENT: &str = "module gain(p, n);\n  inout p, n;\n  electrical p, n;\n  analog I(p, n) <+ V(p, n) / 2k;\nendmodule\n";
-
-/// Replace from file… for the open `model.va`, as its row's menu on the
-/// Files rail asks for it, then the picked file handed straight to the
-/// confirmation it opens. No frame runs between the two, so the native
-/// picker the request asks for never opens.
-fn pick_replacement(app: &mut RSpiceApp) {
-    let mut parts = app.source_editing_parts();
-    source_editing::request_veriloga_source_replacement(&mut parts, "model.va")
-        .expect("model.va can be replaced");
-    assert!(
-        parts.code.veriloga.import_requested,
-        "Replace from file asks for a file"
-    );
-    source_editing::complete_veriloga_file_pick(&mut parts, "replacement.va", REPLACEMENT);
-    assert!(app.state.code.source_editing.veriloga.import_form.is_none());
-}
-
-/// The confirmation, settled: a few frames so it has faded in.
-fn settled_confirmation(ctx: &egui::Context, app: &mut RSpiceApp) -> egui::FullOutput {
-    for _ in 0..12 {
-        frame(ctx, app, DESKTOP);
-    }
-    frame(ctx, app, DESKTOP)
-}
-
-/// "Replace source from file…" replaces nothing when the file arrives: the
-/// confirmation names the file it replaces, Cancel leaves it byte for byte,
-/// and only Replace rewrites it.
-#[test]
-fn replace_source_from_file_replaces_only_after_its_confirmation() {
-    let mut app = open_project_app();
-    let (reference, _) = add_veriloga_cell(&mut app.state, "gain", "model.va", "gain");
-    open_in_design(&mut app.state, &reference);
-    let ctx = themed_context();
-    frame(&ctx, &mut app, DESKTOP);
-    frame(&ctx, &mut app, DESKTOP);
-    let original = root_text(&app, &reference);
-
-    pick_replacement(&mut app);
-    assert_eq!(
-        root_text(&app, &reference),
-        original,
-        "the pick replaced nothing"
-    );
-    assert!(
-        app.state
-            .code
-            .source_editing
-            .veriloga
-            .replace_review
-            .is_some(),
-        "the confirmation opened"
-    );
-    let output = settled_confirmation(&ctx, &mut app);
-    let names_the_file = output
-        .platform_output
-        .accesskit_update
-        .as_ref()
-        .is_some_and(|update| {
-            update.nodes.iter().any(|(_, node)| {
-                node.label() == Some("Replaces") && node.value() == Some("model.va")
-            })
-        });
-    assert!(
-        names_the_file,
-        "the confirmation names the file it replaces"
-    );
-    let cancel = node_center(&output, "Cancel").expect("the confirmation offers Cancel");
-    click(&ctx, &mut app, cancel);
-    assert!(
-        app.state
-            .code
-            .source_editing
-            .veriloga
-            .replace_review
-            .is_none()
-    );
-    assert_eq!(
-        root_text(&app, &reference),
-        original,
-        "Cancel replaced nothing"
-    );
-
-    pick_replacement(&mut app);
-    let output = settled_confirmation(&ctx, &mut app);
-    let replace = node_center(&output, "Replace").expect("the confirmation offers Replace");
-    click(&ctx, &mut app, replace);
-
-    assert!(
-        app.state
-            .code
-            .source_editing
-            .veriloga
-            .replace_review
-            .is_none()
-    );
-    assert_eq!(root_text(&app, &reference), REPLACEMENT);
 }
 
 /// The bounds of the accessible node labelled `label`, in points.

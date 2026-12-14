@@ -114,9 +114,6 @@ pub mod workbench {
         }
         pub mod setup_panel;
     }
-    pub mod documents {
-        pub use rspice_app_workbench::workbench::documents::*;
-    }
     pub mod simulate;
     pub mod slots {
         pub(crate) use simulate::SimulateState;

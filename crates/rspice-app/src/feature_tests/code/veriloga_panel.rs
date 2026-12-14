@@ -258,9 +258,10 @@ fn line_start(line: usize) -> usize {
 
 /// The panel used to open on `/ behavioral / gain / veriloga`, which the
 /// document tab already says, and to label every file "source". It opens on
-/// the files, and only the build profile states a role.
+/// the source files, states no role, and never lists the build profile,
+/// which is Build settings' to edit.
 #[test]
-fn the_panel_opens_on_its_files_and_states_only_a_role_that_is_not_source() {
+fn the_panel_opens_on_its_source_files_and_never_the_build_profile() {
     let (reader, ..) = Reader::new();
 
     assert!(
@@ -278,10 +279,7 @@ fn the_panel_opens_on_its_files_and_states_only_a_role_that_is_not_source() {
         reader.names()
     );
     assert!(
-        reader.shows(&format!(
-            "{PROFILE}, {}",
-            text(MessageId::SourceNavigatorRoleBuildProfile)
-        )),
+        !reader.names().iter().any(|name| name.starts_with(PROFILE)),
         "named: {:?}",
         reader.names()
     );

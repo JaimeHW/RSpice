@@ -1,7 +1,4 @@
-//! Which files a source rail offers and what each row says about itself.
-//!
-//! A row states the role its bundle records, and only a role other than
-//! ordinary source.
+//! Which files a source rail offers.
 
 use super::*;
 use crate::workbench::app::dialogs::source_file_form::tests::two_files;
@@ -35,10 +32,10 @@ fn every_file_in_the_bundle_is_offered_and_selectable() {
     );
 }
 
-/// A row states the role the bundle recorded. Nothing here is inferred
-/// from the filename.
+/// The build profile is Build settings' to edit: the rail lists the source
+/// files and never the profile.
 #[test]
-fn rows_state_the_recorded_role_rather_than_guessing_from_the_name() {
+fn the_build_profile_is_no_row() {
     let mut harness = two_files();
     let id = harness
         .model
@@ -56,37 +53,9 @@ fn rows_state_the_recorded_role_rather_than_guessing_from_the_name() {
             crate::state::ProjectSourceFile::try_new("settings.toml", "").expect("a valid file"),
         )
         .expect("the bundle takes a build profile");
-    let messages = MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates);
-    let rows = bundle_rows(&harness.model);
-    let stated = rows
-        .iter()
-        .map(|row| {
-            (
-                row.label.clone(),
-                role_message(row.build_profile).map(|role| messages.text(role)),
-            )
-        })
+    let rows = bundle_rows(&harness.model)
+        .into_iter()
+        .map(|row| row.label)
         .collect::<Vec<_>>();
-
-    assert!(
-        stated.contains(&("settings.toml".to_owned(), Some("build profile".to_owned()))),
-        "rows were {stated:?}"
-    );
-    assert!(
-        stated.contains(&("stage.va".to_owned(), None)),
-        "rows were {stated:?}"
-    );
-}
-
-/// Ordinary source is what every file of a Verilog-A bundle is unless it is
-/// the build profile, so it is the one role a row never states.
-#[test]
-fn only_a_role_other_than_ordinary_source_is_stated() {
-    let messages = MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates);
-
-    assert_eq!(role_message(false), None);
-    assert_eq!(
-        role_message(true).map(|role| messages.text(role)),
-        Some("build profile".to_owned())
-    );
+    assert_eq!(rows, ["gain.va", "stage.va"]);
 }

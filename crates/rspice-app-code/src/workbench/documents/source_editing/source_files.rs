@@ -11,7 +11,7 @@ use rspice_app_services::workbench::slots::platform::PlatformState;
 use rspice_app_state::workbench::app_state::model::Model;
 
 use super::SourceEditingState;
-use super::{SourceFileAction, SourceFileDialogState, VerilogAFileSelection};
+use super::{SourceFileDialogState, VerilogAFileSelection};
 
 pub fn source_file_mutation_block_reason(parts: &SourceEditingParts<'_>) -> Option<String> {
     source_file_mutation_block_reason_in(
@@ -115,10 +115,10 @@ pub(crate) fn source_bundle_contains_document_in(
         .is_some_and(|bundle| bundle.contains_file(logical_path))
 }
 
+/// Open the New file form over `importer_path`, the file of the source in
+/// front that the new file is included from.
 pub fn open_source_file_dialog(
     parts: &mut SourceEditingParts<'_>,
-    action: SourceFileAction,
-    source_path: &str,
     importer_path: &str,
 ) -> Result<(), String> {
     let bundle_id = parts
@@ -127,27 +127,21 @@ pub fn open_source_file_dialog(
         .active_source_bundle()
         .map(ProjectSourceBundle::id)
         .ok_or_else(|| parts.wb.messages().text(MessageId::SourceRemoved))?;
-    open_source_file_dialog_in_bundle(parts, bundle_id, action, source_path, importer_path)
+    open_source_file_dialog_in_bundle(parts, bundle_id, importer_path)
 }
 
+/// [`open_source_file_dialog`] over the source `bundle_id`.
 pub fn open_source_file_dialog_in_bundle(
     parts: &mut SourceEditingParts<'_>,
     bundle_id: crate::state::ProjectSourceId,
-    action: SourceFileAction,
-    source_path: &str,
     importer_path: &str,
 ) -> Result<(), String> {
     let messages = parts.wb.messages();
     if let Some(reason) = source_file_mutation_block_reason(parts) {
         return Err(reason);
     }
-    let named = if action == SourceFileAction::New {
-        importer_path
-    } else {
-        source_path
-    };
-    if !source_bundle_contains_document(parts, bundle_id, named) {
-        return Err(not_in_project(messages, named));
+    if !source_bundle_contains_document(parts, bundle_id, importer_path) {
+        return Err(not_in_project(messages, importer_path));
     }
     let bundle = parts
         .model
@@ -156,54 +150,31 @@ pub fn open_source_file_dialog_in_bundle(
         .project_sources
         .get_bundle(bundle_id)
         .ok_or_else(|| messages.text(MessageId::SourceRemoved))?;
-    if action != SourceFileAction::New && !bundle.contains_file(source_path) {
-        return Err(not_in_project(messages, source_path));
-    }
-    if action == SourceFileAction::Delete
-        && crate::state::project_source_paths_equal(source_path, bundle.root().logical_path())
-    {
-        return Err(messages.text(MessageId::SourceFileMainNotDeleted));
-    }
     // A Verilog-A file is added by writing its `include into the file that
     // includes it. A file a role binds — the build profile — is
     // configuration, and a directive written into it would corrupt it, so a
     // new file asked for from there is included from the main file instead.
-    // A copy stands beside its original: it is included from the file that
-    // includes the original, rather than from the original itself.
-    let importer_path = if action == SourceFileAction::Duplicate {
-        veriloga_includers_of(bundle, source_path)
-            .into_iter()
-            .find(|includer| !bundle.is_build_profile(includer))
-            .unwrap_or_else(|| bundle.root().logical_path().to_owned())
-    } else if action == SourceFileAction::New && bundle.is_build_profile(importer_path) {
+    let importer_path = if bundle.is_build_profile(importer_path) {
         bundle.root().logical_path().to_owned()
     } else {
         importer_path.to_owned()
     };
-    let importer_path = importer_path.as_str();
-    let proposed_path = match action {
-        SourceFileAction::New => unique_suggestion(bundle, importer_path, default_file_name()),
-        SourceFileAction::Duplicate => {
-            unique_suggestion(bundle, source_path, duplicate_file_name(source_path))
-        }
-        SourceFileAction::Rename | SourceFileAction::Move | SourceFileAction::Delete => {
-            source_path.to_owned()
-        }
-    };
+    let proposed_path = unique_suggestion(bundle, &importer_path, default_file_name());
     parts.code.source_file_dialog = Some(SourceFileDialogState {
-        action,
         project_id: parts.model.workspace.content.project.id(),
         bundle_id,
         bundle_revision: bundle.revision().get(),
         closure_digest: bundle.closure_digest(),
-        source_path: source_path.to_owned(),
-        importer_path: importer_path.to_owned(),
+        source_path: importer_path.clone(),
+        importer_path,
         proposed_path,
         error: None,
     });
     Ok(())
 }
 
+/// Create the file the New file form names, included from the file it
+/// names. Returns what the Console says of it.
 pub fn commit_source_file_dialog(parts: &mut SourceEditingParts<'_>) -> Result<String, String> {
     let messages = parts.wb.messages();
     let draft = parts
@@ -224,13 +195,8 @@ pub fn commit_source_file_dialog(parts: &mut SourceEditingParts<'_>) -> Result<S
         .project_sources
         .get_bundle(draft.bundle_id)
         .ok_or_else(|| messages.text(MessageId::SourceRemoved))?;
-    let named = if draft.action == SourceFileAction::New {
-        draft.importer_path.as_str()
-    } else {
-        draft.source_path.as_str()
-    };
-    if !source_bundle_contains_document(parts, draft.bundle_id, named) {
-        return Err(not_in_project(messages, named));
+    if !source_bundle_contains_document(parts, draft.bundle_id, &draft.importer_path) {
+        return Err(not_in_project(messages, &draft.importer_path));
     }
     if bundle.revision().get() != draft.bundle_revision
         || bundle.closure_digest() != draft.closure_digest
@@ -239,86 +205,25 @@ pub fn commit_source_file_dialog(parts: &mut SourceEditingParts<'_>) -> Result<S
     }
 
     let proposed = draft.proposed_path.trim();
-    let after_delete = veriloga_includers_of(bundle, &draft.source_path)
-        .into_iter()
-        .next()
-        .unwrap_or_else(|| bundle.root().logical_path().to_owned());
-    let changed = match draft.action {
-        SourceFileAction::New => {
-            let file = ProjectSourceFile::try_new(proposed, new_file_template())
-                .map_err(|error| error.to_string())?;
-            parts
-                .model
-                .workspace
-                .content
-                .add_project_source_bundle_file(draft.bundle_id, &draft.importer_path, file)
-                .map_err(|error| error.to_string())?
-        }
-        SourceFileAction::Duplicate => {
-            let content = bundle
-                .file_content(&draft.source_path)
-                .ok_or_else(|| not_in_project(messages, &draft.source_path))?
-                .to_owned();
-            let file =
-                ProjectSourceFile::try_new(proposed, content).map_err(|error| error.to_string())?;
-            parts
-                .model
-                .workspace
-                .content
-                .add_project_source_bundle_file(draft.bundle_id, &draft.importer_path, file)
-                .map_err(|error| error.to_string())?
-        }
-        SourceFileAction::Rename | SourceFileAction::Move => parts
-            .model
-            .workspace
-            .content
-            .rename_project_source_bundle_file(draft.bundle_id, &draft.source_path, proposed)
-            .map_err(|error| error.to_string())?,
-        SourceFileAction::Delete => parts
-            .model
-            .workspace
-            .content
-            .remove_project_source_bundle_file(draft.bundle_id, &draft.source_path)
-            .map_err(|error| error.to_string())?,
-    };
+    let file = ProjectSourceFile::try_new(proposed, new_file_template())
+        .map_err(|error| error.to_string())?;
+    let changed = parts
+        .model
+        .workspace
+        .content
+        .add_project_source_bundle_file(draft.bundle_id, &draft.importer_path, file)
+        .map_err(|error| error.to_string())?;
     if !changed {
         parts.code.source_file_dialog = None;
         return Ok(messages.text(MessageId::SourceFileNothingChanged));
     }
-
-    // A deleted file leaves the reader on the file that included it, else
-    // on the main file.
-    let selected_path = match draft.action {
-        SourceFileAction::Delete => after_delete,
-        _ => proposed.to_owned(),
-    };
     parts.code.veriloga.selected_file = Some(VerilogAFileSelection {
         bundle_id: draft.bundle_id,
-        logical_path: selected_path,
+        logical_path: proposed.to_owned(),
     });
     super::veriloga::invalidate_veriloga_evidence_in(parts.model, parts.code, draft.bundle_id);
     parts.code.source_file_dialog = None;
-    let message = match draft.action {
-        SourceFileAction::New => {
-            messages.format(MessageId::SourceFileCreated, &[("file", proposed)])
-        }
-        SourceFileAction::Duplicate => messages.format(
-            MessageId::SourceFileDuplicated,
-            &[("file", &draft.source_path), ("new", proposed)],
-        ),
-        SourceFileAction::Rename => messages.format(
-            MessageId::SourceFileRenamed,
-            &[("file", &draft.source_path), ("new", proposed)],
-        ),
-        SourceFileAction::Move => messages.format(
-            MessageId::SourceFileMoved,
-            &[("file", &draft.source_path), ("new", proposed)],
-        ),
-        SourceFileAction::Delete => messages.format(
-            MessageId::SourceFileDeleted,
-            &[("file", &draft.source_path)],
-        ),
-    };
+    let message = messages.format(MessageId::SourceFileCreated, &[("file", proposed)]);
     parts
         .model
         .record(LogSeverity::Info, LogSource::Studio, message.clone());
@@ -332,25 +237,6 @@ fn not_in_project(messages: MessageCatalog, file: &str) -> String {
 
 fn default_file_name() -> &'static str {
     "untitled.va"
-}
-
-fn duplicate_file_name(path: &str) -> String {
-    let (directory, file) = path
-        .rsplit_once('/')
-        .map_or(("", path), |(dir, file)| (dir, file));
-    let (stem, extension) = file
-        .rsplit_once('.')
-        .map_or((file, ""), |(stem, ext)| (stem, ext));
-    let file = if extension.is_empty() {
-        format!("{stem}_copy")
-    } else {
-        format!("{stem}_copy.{extension}")
-    };
-    if directory.is_empty() {
-        file
-    } else {
-        format!("{directory}/{file}")
-    }
 }
 
 fn unique_suggestion(
@@ -402,17 +288,6 @@ pub fn veriloga_include_hosts(bundle: &ProjectSourceBundle) -> Vec<String> {
                 .filter(|path| !bundle.is_build_profile(path)),
         )
         .map(str::to_owned)
-        .collect()
-}
-
-/// The files whose `include of `logical_path` a rename rewrites or a delete
-/// removes, in the bundle's order.
-pub fn veriloga_includers_of(bundle: &ProjectSourceBundle, logical_path: &str) -> Vec<String> {
-    bundle
-        .dependencies()
-        .iter()
-        .filter(|edge| crate::state::project_source_paths_equal(edge.imported(), logical_path))
-        .map(|edge| edge.importer().to_owned())
         .collect()
 }
 
@@ -494,73 +369,6 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_names_preserve_directory_and_extension() {
-        assert_eq!(duplicate_file_name("models/gain.va"), "models/gain_copy.va");
-        assert_eq!(duplicate_file_name("README"), "README_copy");
-    }
-
-    #[test]
-    fn cell_view_file_transactions_retain_the_exact_veriloga_bundle() {
-        let bundle = ProjectSourceBundle::try_new(
-            ProjectSourceOwner::cell_view(crate::state::CellViewRef::new(
-                "behavioral",
-                "gain",
-                "veriloga",
-            )),
-            "cell/gain.va",
-            "module gain; endmodule\n",
-            [],
-            [],
-        )
-        .unwrap();
-        let bundle_id = bundle.id();
-        let mut harness = harness();
-        harness
-            .model
-            .workspace
-            .content
-            .project_sources
-            .insert_bundle(bundle)
-            .unwrap();
-
-        open_source_file_dialog_in_bundle(
-            &mut SourceFeature::workspace_parts(&mut harness.cx()),
-            bundle_id,
-            SourceFileAction::Duplicate,
-            "cell/gain.va",
-            "cell/gain.va",
-        )
-        .unwrap();
-        harness
-            .state
-            .source_editing
-            .source_file_dialog
-            .as_mut()
-            .unwrap()
-            .proposed_path = "cell/gain_copy.va".to_owned();
-        commit_source_file_dialog(&mut SourceFeature::workspace_parts(&mut harness.cx())).unwrap();
-
-        let exact = harness
-            .model
-            .workspace
-            .content
-            .project_sources
-            .get_bundle(bundle_id)
-            .unwrap();
-        assert!(exact.contains_file("cell/gain_copy.va"));
-        assert_eq!(
-            harness
-                .state
-                .source_editing
-                .veriloga
-                .selected_file
-                .as_ref()
-                .map(|selection| selection.bundle_id),
-            Some(bundle_id)
-        );
-    }
-
-    #[test]
     fn editor_authority_rejects_closed_read_only_and_missing_sources() {
         let mut harness = veriloga_view_app();
         let verilog_owner = ProjectSourceOwner::cell_view(veriloga_reference());
@@ -602,15 +410,13 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn source_file_actions_are_persisted_transactionally() {
+    fn a_new_file_is_persisted_transactionally() {
         let mut harness = veriloga_view_app();
         harness.model.workspace.content.mark_project_sources_clean();
         let root = verilog_a_bundle(&harness).root().logical_path().to_owned();
 
         open_source_file_dialog(
             &mut SourceFeature::workspace_parts(&mut harness.cx()),
-            SourceFileAction::New,
-            &root,
             &root,
         )
         .unwrap();
@@ -624,70 +430,6 @@ mod tests {
         commit_source_file_dialog(&mut SourceFeature::workspace_parts(&mut harness.cx())).unwrap();
         assert!(verilog_a_bundle(&harness).contains_file("models/helper.va"));
         assert!(harness.model.workspace.content.project_sources_dirty);
-
-        open_source_file_dialog(
-            &mut SourceFeature::workspace_parts(&mut harness.cx()),
-            SourceFileAction::Rename,
-            "models/helper.va",
-            &root,
-        )
-        .unwrap();
-        harness
-            .state
-            .source_editing
-            .source_file_dialog
-            .as_mut()
-            .unwrap()
-            .proposed_path = "models/renamed.va".to_owned();
-        commit_source_file_dialog(&mut SourceFeature::workspace_parts(&mut harness.cx())).unwrap();
-        assert!(!verilog_a_bundle(&harness).contains_file("models/helper.va"));
-        assert!(verilog_a_bundle(&harness).contains_file("models/renamed.va"));
-
-        open_source_file_dialog(
-            &mut SourceFeature::workspace_parts(&mut harness.cx()),
-            SourceFileAction::Move,
-            "models/renamed.va",
-            &root,
-        )
-        .unwrap();
-        harness
-            .state
-            .source_editing
-            .source_file_dialog
-            .as_mut()
-            .unwrap()
-            .proposed_path = "library/renamed.va".to_owned();
-        commit_source_file_dialog(&mut SourceFeature::workspace_parts(&mut harness.cx())).unwrap();
-        assert!(!verilog_a_bundle(&harness).contains_file("models/renamed.va"));
-        assert!(verilog_a_bundle(&harness).contains_file("library/renamed.va"));
-
-        open_source_file_dialog(
-            &mut SourceFeature::workspace_parts(&mut harness.cx()),
-            SourceFileAction::Duplicate,
-            "library/renamed.va",
-            &root,
-        )
-        .unwrap();
-        let duplicate = harness
-            .state
-            .source_editing
-            .source_file_dialog
-            .as_ref()
-            .unwrap()
-            .proposed_path
-            .clone();
-        commit_source_file_dialog(&mut SourceFeature::workspace_parts(&mut harness.cx())).unwrap();
-        assert!(verilog_a_bundle(&harness).contains_file(&duplicate));
-
-        open_source_file_dialog(
-            &mut SourceFeature::workspace_parts(&mut harness.cx()),
-            SourceFileAction::Delete,
-            &duplicate,
-            &root,
-        )
-        .unwrap();
-        commit_source_file_dialog(&mut SourceFeature::workspace_parts(&mut harness.cx())).unwrap();
-        assert!(!verilog_a_bundle(&harness).contains_file(&duplicate));
     }
 
     /// New source in a cell view's bundle refuses a path that differs from a
@@ -701,8 +443,6 @@ mod tests {
         let create = |harness: &mut SourceHarness, path: &str| {
             open_source_file_dialog(
                 &mut SourceFeature::workspace_parts(&mut harness.cx()),
-                SourceFileAction::New,
-                &root,
                 &root,
             )
             .unwrap();
@@ -741,8 +481,6 @@ mod tests {
         let before = verilog_a_bundle(&harness).closure_digest();
         open_source_file_dialog(
             &mut SourceFeature::workspace_parts(&mut harness.cx()),
-            SourceFileAction::New,
-            &root,
             &root,
         )
         .unwrap();
@@ -763,21 +501,5 @@ mod tests {
         assert!(error.contains("changed while this was open"), "{error}");
         assert_ne!(verilog_a_bundle(&harness).closure_digest(), before);
         assert!(!verilog_a_bundle(&harness).contains_file("untitled.va"));
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn bundle_root_delete_is_rejected_before_a_dialog_opens() {
-        let mut harness = veriloga_view_app();
-        let root = verilog_a_bundle(&harness).root().logical_path().to_owned();
-        let error = open_source_file_dialog(
-            &mut SourceFeature::workspace_parts(&mut harness.cx()),
-            SourceFileAction::Delete,
-            &root,
-            &root,
-        )
-        .unwrap_err();
-        assert!(error.contains("main file can't be deleted"), "{error}");
-        assert!(harness.state.source_editing.source_file_dialog.is_none());
     }
 }

@@ -299,11 +299,6 @@ const DIALOGS: &[FeatureDialog<SourceFeature>] = &[
         render: SourceFeature::render_veriloga_import_dialog,
     },
     FeatureDialog {
-        key: DialogKey("code.veriloga_replace"),
-        is_open: |code| code.source_editing.veriloga.replace_review.is_some(),
-        render: SourceFeature::render_veriloga_replace_dialog,
-    },
-    FeatureDialog {
         key: DialogKey("code.veriloga_build_settings"),
         is_open: |code| code.veriloga_build_settings.is_some(),
         render: SourceFeature::render_veriloga_build_settings,
@@ -1101,18 +1096,6 @@ impl SourceFeature {
             ctx,
         ) {
             cx.wb.outbox.push(SourceRequest::ImportVerilogACells);
-        }
-    }
-
-    /// Replace source from file….
-    fn render_veriloga_replace_dialog(cx: &mut Cx<'_, Self>, ctx: &Context) {
-        let messages = cx.wb.messages();
-        if veriloga_import::render_veriloga_replace_dialog(
-            &mut cx.state.source_editing.veriloga.replace_review,
-            &messages,
-            ctx,
-        ) {
-            cx.wb.outbox.push(SourceRequest::ReplaceVerilogASource);
         }
     }
 

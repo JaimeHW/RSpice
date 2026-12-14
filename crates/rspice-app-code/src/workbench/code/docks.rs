@@ -19,7 +19,7 @@ use crate::workbench::framework::requests::OpenInDesign;
 use crate::workbench::state::Workspace;
 
 use super::SourceFeature;
-use super::commands::{SourceDocumentRequest, SourceRequest};
+use super::commands::SourceRequest;
 use super::netlist_first::{self, DeckFacts, deck_fact_rows};
 
 /// The navigator of the code document in front: the Netlist workspace's
@@ -94,24 +94,10 @@ fn source_rail<'a>(cx: &'a mut Cx<'_, SourceFeature>) -> SourceRail<'a> {
 fn answer_rail(cx: &mut Cx<'_, SourceFeature>, asked: Option<RailAction>) {
     match asked {
         None => {}
-        Some(RailAction::Prompt(text)) => cx.wb.prompt(text),
-        Some(RailAction::FileAction {
-            bundle_id,
-            action,
-            path,
-        }) => cx.wb.outbox.push(SourceRequest::SourceFileAction {
-            bundle_id,
-            action,
-            path,
-        }),
-        Some(RailAction::Document { action, path }) => {
-            cx.wb.outbox.push(SourceRequest::SourceDocument(
-                SourceDocumentRequest::Document {
-                    action,
-                    logical_path: path,
-                },
-            ));
-        }
+        Some(RailAction::NewFile { bundle_id, path }) => cx
+            .wb
+            .outbox
+            .push(SourceRequest::NewSourceFile { bundle_id, path }),
         Some(RailAction::OpenInstance(usage)) => {
             cx.wb.outbox.push(SourceRequest::OpenCellInstance(usage));
         }

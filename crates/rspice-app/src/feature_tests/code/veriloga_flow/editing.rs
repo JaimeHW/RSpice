@@ -94,36 +94,6 @@ fn rename_is_one_undo_across_the_module() {
     assert_eq!(source(&user), original, "one Undo takes back every use");
 }
 
-#[test]
-fn replace_source_from_file_is_one_undo() {
-    let mut user = op_amp();
-    let original = source(&user);
-    let path = source_editing::selected_veriloga_source_in(&user.app.state.model)
-        .expect("the open view")
-        .document()
-        .logical_path()
-        .to_owned();
-    let replacement = original.replace("vslew", "limited");
-    source_editing::request_veriloga_source_replacement(
-        &mut user.app.source_editing_parts(),
-        &path,
-    )
-    .expect("the source can be replaced");
-    source_editing::complete_veriloga_file_pick(
-        &mut user.app.source_editing_parts(),
-        "next.va",
-        &replacement,
-    );
-    source_editing::commit_veriloga_source_replacement(&mut user.app.source_editing_parts())
-        .expect("the file replaces it");
-    user.settle();
-    assert_eq!(source(&user), replacement);
-
-    user.click(EDITOR);
-    undo(&mut user);
-    assert_eq!(source(&user), original, "one Undo brings the old text back");
-}
-
 /// An empty source is drawn by the same editor as any other: the one screen
 /// readers name, whose history holds the first thing typed into it.
 #[test]

@@ -79,7 +79,6 @@ pub mod workbench {
     }
     pub mod chrome;
     pub mod docks;
-    pub mod documents;
     pub mod framework;
     pub mod layout;
     pub mod lifecycle {

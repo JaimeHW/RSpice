@@ -1,6 +1,5 @@
-//! Every operation on a Verilog-A file from its row on the Files rail,
-//! through whole frames: the header's New file, the row's keys, and its
-//! menu, whose forms each open on their own.
+//! New file on the Files rail, through whole frames: from the rail's header
+//! and from a file row's menu.
 
 use egui::Key;
 
@@ -79,22 +78,6 @@ fn new_file_on_the_rail_is_a_compact_form_and_enter_creates_the_file() {
 }
 
 #[test]
-fn f2_on_a_file_row_renames_it_with_the_stem_selected() {
-    let mut user = op_amp();
-    let main = main_file(&user);
-    user.focus_on(&main);
-    user.key(Key::F2, NONE);
-    user.settle();
-    user.expect("Rename file");
-
-    type_text(&mut user, "amp");
-    user.key(Key::Enter, NONE);
-    user.settle();
-    assert_eq!(main_file(&user), "amp.va", "typing replaced the stem only");
-    assert_eq!(selected(&user), "amp.va");
-}
-
-#[test]
 fn a_name_the_bundle_holds_is_refused_and_create_does_nothing() {
     let mut user = op_amp();
     let main = main_file(&user);
@@ -110,65 +93,6 @@ fn a_name_the_bundle_holds_is_refused_and_create_does_nothing() {
     user.click("Create");
     user.expect(NEW_FORM);
     assert_eq!(bundle(&user).files().len(), files, "nothing was created");
-}
-
-#[test]
-fn deleting_a_leaf_removes_its_include() {
-    let mut user = op_amp();
-    let main = main_file(&user);
-    new_file(&mut user, "stage");
-    user.key(Key::Enter, NONE);
-    user.settle();
-    assert_eq!(first_line(&user, &main), "`include \"stage.va\"");
-
-    // The new file is the one shown, so its row is the rail's only one by
-    // that name: the main file's includes are not listed.
-    user.focus_on("stage.va");
-    user.key(Key::Delete, NONE);
-    user.settle();
-    user.expect("Delete file");
-    user.expect(&format!("Removes its `include from {main}"));
-    user.click("Delete");
-    assert!(!bundle(&user).contains_file("stage.va"));
-    assert!(
-        !bundle(&user)
-            .file_content(&main)
-            .expect("the main file")
-            .contains("stage.va"),
-        "the include went with the file"
-    );
-    assert_eq!(selected(&user), main, "the reader is left on its includer");
-}
-
-#[test]
-fn the_main_file_cannot_be_deleted_and_says_why() {
-    let mut user = op_amp();
-    let main = main_file(&user);
-    let messages = user.app.state.workbench.messages();
-    let reason = messages.text(MessageId::SourceRootDeleteBlocked);
-
-    // The header's Delete acts on the file in front, the main file: held.
-    user.click(&messages.text(MessageId::SourceDelete));
-    assert!(
-        user.find("Delete file").is_none(),
-        "the held icon opens nothing"
-    );
-
-    // The key on its row says why instead of doing nothing.
-    user.focus_on(&main);
-    user.key(Key::Delete, NONE);
-    user.settle();
-    assert!(user.find("Delete file").is_none());
-    assert_eq!(
-        user.app
-            .state
-            .workbench
-            .prompt
-            .as_ref()
-            .map(|prompt| prompt.text.trim_end_matches('\u{a0}')),
-        Some(reason.as_str())
-    );
-    assert!(bundle(&user).contains_file(&main));
 }
 
 /// Where the rail drew the row of `path`: the navigator's, left of the
@@ -211,61 +135,15 @@ fn press_menu_item(user: &mut User, at: egui::Rect, name: &str) {
     user.settle();
 }
 
-/// A file row's menu holds every operation on the file, New file first and
-/// Delete last. The main file cannot be deleted, so its Delete is held and
-/// opens nothing; the others open their forms.
+/// A file row's menu offers New file, which opens the form over that file.
 #[test]
-fn a_file_rows_menu_offers_every_operation_and_holds_a_refused_one() {
+fn a_file_rows_menu_offers_new_file() {
     let mut user = op_amp();
     let main = main_file(&user);
     let messages = user.app.state.workbench.messages();
     let at = open_row_menu(&mut user, &main);
-    let items = [
-        MessageId::SourceNewFile,
-        MessageId::SourceRename,
-        MessageId::SourceMove,
-        MessageId::SourceDuplicate,
-        MessageId::SourceReplaceFromFile,
-        MessageId::SourceDelete,
-    ]
-    .map(|item| {
-        menu_item(&user, at, &messages.text(item))
-            .unwrap_or_else(|| panic!("the menu offers {item:?}"))
-    });
-    assert!(
-        items.windows(2).all(|pair| pair[0].top() < pair[1].top()),
-        "the menu lists them in order: {items:?}"
-    );
-
-    press_menu_item(&mut user, at, &messages.text(MessageId::SourceDelete));
-    assert!(
-        user.find("Delete file").is_none(),
-        "the held Delete opens nothing"
-    );
-    assert!(bundle(&user).contains_file(&main));
-    user.key(Key::Escape, NONE);
-    user.settle();
-
-    let at = open_row_menu(&mut user, &main);
-    press_menu_item(&mut user, at, &messages.text(MessageId::SourceDuplicate));
-    user.expect("Duplicate file");
-}
-
-/// Rename from the row's menu runs the whole transaction: the form opens on
-/// the row's file, and committing it renames the file the bundle holds.
-#[test]
-fn rename_from_a_file_rows_menu_renames_the_file() {
-    let mut user = op_amp();
-    let main = main_file(&user);
-    let messages = user.app.state.workbench.messages();
-    let at = open_row_menu(&mut user, &main);
-    press_menu_item(&mut user, at, &messages.text(MessageId::SourceRename));
-    user.expect("Rename file");
-
-    type_text(&mut user, "amp");
-    user.key(Key::Enter, NONE);
-    user.settle();
-    assert_eq!(main_file(&user), "amp.va");
+    press_menu_item(&mut user, at, &messages.text(MessageId::SourceNewFile));
+    user.expect(NEW_FORM);
 }
 
 /// The rail's Includes lists both directions: what the file in front

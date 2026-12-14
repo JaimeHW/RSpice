@@ -332,13 +332,10 @@ pub fn selected_veriloga_editor_snapshot_in(
 
 mod import;
 
-#[cfg(test)]
-use import::add_bundle_file;
 pub use import::poll_veriloga_import;
 pub use import::{
-    PickedSource, close_veriloga_import_form, commit_veriloga_source_replacement,
-    import_dropped_veriloga_sources, request_veriloga_add_files, request_veriloga_import_locate,
-    request_veriloga_source_replacement, writable_libraries,
+    PickedSource, close_veriloga_import_form, import_dropped_veriloga_sources,
+    request_veriloga_import_locate, writable_libraries,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use import::{complete_veriloga_file_pick, complete_veriloga_files_pick};
@@ -1403,89 +1400,6 @@ mod tests {
             .as_ref()
             .expect("the drop opened the import form");
         assert_eq!(form.file_name, "dropped.va");
-        assert!(
-            harness
-                .state
-                .source_editing
-                .veriloga
-                .replace_review
-                .is_none()
-        );
-    }
-
-    /// "Replace source from file…" replaces nothing when the file arrives: it
-    /// opens the review, and only committing that review rewrites the file,
-    /// as one step Undo takes back.
-    #[test]
-    fn a_source_replacement_waits_for_its_confirmation() {
-        let mut harness = portless_module();
-        let selected = selected_veriloga_source_in(&harness.model).unwrap();
-        let bundle_id = selected.bundle().id();
-        let root = selected.document().logical_path().to_owned();
-        let original = selected.document().content().to_owned();
-        let replacement = "module legacy(p, n); inout p, n; electrical p, n; endmodule\n";
-
-        request_veriloga_source_replacement(
-            &mut SourceFeature::workspace_parts(&mut harness.cx()),
-            &root,
-        )
-        .unwrap();
-        assert!(harness.state.source_editing.veriloga.import_requested);
-        complete_veriloga_file_pick(
-            &mut SourceFeature::workspace_parts(&mut harness.cx()),
-            "next.va",
-            replacement,
-        );
-
-        let review = harness
-            .state
-            .source_editing
-            .veriloga
-            .replace_review
-            .clone()
-            .expect("the picked file waits for confirmation");
-        assert_eq!(review.target.logical_path, root);
-        let content = |harness: &SourceHarness| {
-            harness
-                .model
-                .workspace
-                .content
-                .project_sources
-                .get_bundle(bundle_id)
-                .unwrap()
-                .root()
-                .content()
-                .to_owned()
-        };
-        assert_eq!(
-            content(&harness),
-            original,
-            "nothing is replaced before confirming"
-        );
-        assert!(harness.state.source_editing.veriloga.import_form.is_none());
-
-        commit_veriloga_source_replacement(&mut SourceFeature::workspace_parts(&mut harness.cx()))
-            .unwrap();
-
-        assert_eq!(content(&harness), replacement);
-
-        let workbench = &mut harness;
-        assert!(
-            workbench
-                .state
-                .source_editing
-                .source_edit_history
-                .step(
-                    &mut workbench.model.workspace.content,
-                    bundle_id,
-                    crate::workbench::framework::requests::StandardCommand::Undo,
-                    crate::workbench::MessageCatalog::new(
-                        crate::workbench::UiTextLocale::EnglishUnitedStates,
-                    ),
-                )
-                .unwrap()
-        );
-        assert_eq!(content(&harness), original, "the replacement is one undo");
     }
 
     /// With no Verilog-A view in front, an imported file is read into the
@@ -1524,64 +1438,6 @@ mod tests {
             sources_before
         );
         assert!(!harness.state.source_editing.veriloga.import_requested);
-    }
-
-    #[test]
-    fn a_source_replacement_rejects_a_bundle_changed_while_the_picker_is_open() {
-        let mut harness = portless_module();
-        let selected = selected_veriloga_source_in(&harness.model).unwrap();
-        let bundle_id = selected.bundle().id();
-        let root = selected.document().logical_path().to_owned();
-
-        request_veriloga_source_replacement(
-            &mut SourceFeature::workspace_parts(&mut harness.cx()),
-            &root,
-        )
-        .unwrap();
-        harness
-            .model
-            .workspace
-            .content
-            .replace_project_source_bundle_file(
-                bundle_id,
-                &root,
-                "module retained_after_picker_open; endmodule\n".to_owned(),
-            )
-            .unwrap();
-        complete_veriloga_file_pick(
-            &mut SourceFeature::workspace_parts(&mut harness.cx()),
-            "stale_picker_result.va",
-            "module stale_picker_result; endmodule\n",
-        );
-
-        let bundle = harness
-            .model
-            .workspace
-            .content
-            .project_sources
-            .get_bundle(bundle_id)
-            .unwrap();
-        assert_eq!(
-            bundle.root().content(),
-            "module retained_after_picker_open; endmodule\n"
-        );
-        assert!(
-            harness
-                .state
-                .source_editing
-                .veriloga
-                .replace_target
-                .is_none()
-        );
-        assert!(
-            harness
-                .state
-                .source_editing
-                .veriloga
-                .replace_review
-                .is_none(),
-            "a stale replacement is discarded, not offered"
-        );
     }
 
     #[test]
@@ -1652,15 +1508,21 @@ mod tests {
         let selected = selected_veriloga_source_in(&harness.model).unwrap();
         let bundle_id = selected.bundle().id();
         let root_path = selected.document().logical_path().to_owned();
-        add_bundle_file(
-            &mut harness.model,
-            &mut harness.state.source_editing,
-            bundle_id,
-            &root_path,
-            "support/constants.vams".to_owned(),
-            "`define SCALE 1\n".to_owned(),
-        )
-        .unwrap();
+        harness
+            .model
+            .workspace
+            .content
+            .project_sources
+            .add_bundle_file(
+                bundle_id,
+                &root_path,
+                crate::state::ProjectSourceFile::try_new(
+                    "support/constants.vams",
+                    "`define SCALE 1\n",
+                )
+                .unwrap(),
+            )
+            .unwrap();
 
         let selected = selected_veriloga_source_in(&harness.model).unwrap();
         assert_eq!(selected.selected_module(), Some("legacy"));

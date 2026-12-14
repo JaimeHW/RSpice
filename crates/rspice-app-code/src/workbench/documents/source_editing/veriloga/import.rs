@@ -1,29 +1,21 @@
 //! Verilog-A/AMS files arriving from disk: File > Import's pick or drop of
-//! roots and the files their includes reach, Add files on the Files rail, a
-//! Locate for an include the import form misses, and Replace source from
-//! file.
+//! roots and the files their includes reach, and a Locate for an include the
+//! import form misses.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use crate::diagnostics::{LogSeverity, LogSource};
 use crate::state::workspace::{
     DeclaredModule, ImportClosure, ImportedInclude, resolve_veriloga_import,
 };
-use crate::state::{
-    LibraryManager, MAX_PROJECT_CODE_SOURCE_BYTES, ProjectSourceBundle, ProjectSourceFile,
-    ProjectSourceId,
-};
+use crate::state::{LibraryManager, MAX_PROJECT_CODE_SOURCE_BYTES};
 use crate::workbench::MessageId;
 use crate::workbench::documents::source_editing::SourceEditingParts;
 use rspice_app_state::workbench::app_state::model::Model;
 
 use super::super::SourceEditingState;
-use super::super::page::{VerilogAImportTarget, VerilogAWorkbenchState};
-use super::super::{
-    VerilogAFileSelection, VerilogAImportFormState, VerilogAReplaceReview, VerilogAReplaceTarget,
-};
-use super::{invalidate_veriloga_evidence, invalidate_veriloga_evidence_in};
+use super::super::VerilogAImportFormState;
+use super::super::page::VerilogAWorkbenchState;
 use rspice_app_workbench::workbench::state::WorkbenchSession;
 
 #[cfg(target_arch = "wasm32")]
@@ -73,18 +65,12 @@ pub fn poll_veriloga_import(
 
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let veriloga = &code.veriloga;
-        let adding = veriloga.import_target.is_some();
-        let replacing = veriloga.replace_target.is_some();
-        let locating = veriloga
+        let locating = code
+            .veriloga
             .import_form
             .as_ref()
             .and_then(|form| form.locating.clone());
-        let title = if adding {
-            "Add files to the Verilog-A/AMS source".to_owned()
-        } else if replacing {
-            "Replace Verilog-A/AMS source from file".to_owned()
-        } else if let Some(path) = &locating {
+        let title = if let Some(path) = &locating {
             format!("Locate {path}")
         } else {
             "Import Verilog/Verilog-A/AMS source".to_owned()
@@ -94,7 +80,7 @@ pub fn poll_veriloga_import(
             .add_filter(types, extensions)
             .add_filter("All files", &["*"])
             .set_title(title);
-        let paths = if replacing || locating.is_some() {
+        let paths = if locating.is_some() {
             dialog.pick_file().map(|path| vec![path])
         } else {
             dialog.pick_files()
@@ -143,8 +129,6 @@ pub fn poll_veriloga_import(
 
 /// A pick that delivered nothing: whatever it was bound to is released.
 fn abandon_pick(veriloga: &mut VerilogAWorkbenchState) {
-    veriloga.import_target = None;
-    veriloga.replace_target = None;
     if let Some(form) = veriloga.import_form.as_mut() {
         form.locating = None;
     }
@@ -212,8 +196,8 @@ fn poll_browser_import_completion(
     }
 }
 
-/// Deliver picked files to whatever asked for them: Add files, a
-/// replacement, a Locate on the import form, or else File > Import.
+/// Deliver picked files to whatever asked for them: a Locate on the import
+/// form, or else File > Import.
 fn apply_import(
     model: &mut Model,
     code: &mut SourceEditingState,
@@ -226,70 +210,6 @@ fn apply_import(
     // permanently locked in "pending".
     let veriloga = &mut code.veriloga;
     veriloga.import_requested = false;
-    if let Some(target) = veriloga.import_target.take() {
-        veriloga.replace_target = None;
-        let not_added = wb.messages().text(MessageId::VerilogAFilesNotAddedTitle);
-        if !import_target_is_current(model, &target) {
-            model.report_failure(
-                not_added,
-                "The files were not added: the source changed while the picker was open.",
-            );
-            return;
-        }
-        let mut added = Vec::new();
-        let mut refused = Vec::new();
-        for file in picked {
-            let logical_path = suggested_import_path(&target.importer_path, &file.name);
-            match add_bundle_file(
-                model,
-                code,
-                target.bundle_id,
-                &target.importer_path,
-                logical_path.clone(),
-                file.contents,
-            ) {
-                Ok(true) => added.push(logical_path),
-                Ok(false) => {}
-                Err(error) => refused.push(format!("{} was not added: {error}", file.name)),
-            }
-        }
-        // One notice for the pick, however many of its files were refused.
-        if !refused.is_empty() {
-            model.report_failure(not_added, refused.join(" "));
-        }
-        if !added.is_empty() {
-            model.record(
-                LogSeverity::Info,
-                LogSource::Studio,
-                format!("Added {} to the source.", added.join(", ")),
-            );
-        }
-        return;
-    }
-    if let Some(target) = veriloga.replace_target.take() {
-        // "Replace source from file…" replaces nothing on arrival: the
-        // picked file waits for the reader to confirm which file it replaces.
-        let Some(file) = picked.into_iter().next() else {
-            return;
-        };
-        if current_replace_bundle(model, &target).is_none() {
-            let title = wb.messages().text(MessageId::VerilogANotReplacedTitle);
-            model.report_failure(
-                title,
-                format!(
-                    "Replacing {} from {} was discarded because the source changed while the picker was open.",
-                    target.logical_path, file.name
-                ),
-            );
-            return;
-        }
-        code.veriloga.replace_review = Some(VerilogAReplaceReview {
-            target,
-            file_name: file.name,
-            contents: file.contents,
-        });
-        return;
-    }
     if let Some(form) = veriloga.import_form.as_mut()
         && let Some(path) = form.locating.take()
     {
@@ -306,51 +226,6 @@ fn apply_import(
     }
 }
 
-/// Whether the bundle Add files was asked for is still the revision the
-/// rail showed, and still holds the file that was in front.
-fn import_target_is_current(model: &Model, target: &VerilogAImportTarget) -> bool {
-    let content = &model.workspace.content;
-    content.project.id() == target.project_id
-        && content
-            .project_sources
-            .get_bundle(target.bundle_id)
-            .is_some_and(|bundle| {
-                bundle.revision().get() == target.bundle_revision
-                    && bundle.closure_digest() == target.closure_digest
-                    && bundle.contains_file(&target.importer_path)
-            })
-}
-
-/// Ask for files to add to `bundle_id`, beside `importer_path`, the file in
-/// front of the reader. The picker is bound to that exact revision. The
-/// caller has checked that the project's sources may change.
-pub fn request_veriloga_add_files(
-    model: &Model,
-    veriloga: &mut VerilogAWorkbenchState,
-    bundle_id: ProjectSourceId,
-    importer_path: &str,
-) -> Result<(), String> {
-    if veriloga.import_requested {
-        return Err("A Verilog-A/AMS file is already being chosen.".to_owned());
-    }
-    let content = &model.workspace.content;
-    let bundle = content
-        .project_sources
-        .get_bundle(bundle_id)
-        .ok_or_else(|| "The source is no longer in the project.".to_owned())?;
-    let target = VerilogAImportTarget {
-        project_id: content.project.id(),
-        bundle_id,
-        bundle_revision: bundle.revision().get(),
-        closure_digest: bundle.closure_digest(),
-        importer_path: importer_path.to_owned(),
-    };
-    veriloga.import_target = Some(target);
-    veriloga.replace_target = None;
-    veriloga.import_requested = true;
-    Ok(())
-}
-
 /// Ask for the file that holds `path`, a missing include of the open import
 /// form.
 pub fn request_veriloga_import_locate(veriloga: &mut VerilogAWorkbenchState, path: &str) {
@@ -361,8 +236,6 @@ pub fn request_veriloga_import_locate(veriloga: &mut VerilogAWorkbenchState, pat
         return;
     };
     form.locating = Some(path.to_owned());
-    veriloga.import_target = None;
-    veriloga.replace_target = None;
     veriloga.import_requested = true;
 }
 
@@ -467,108 +340,6 @@ fn open_veriloga_import_forms(
 pub fn close_veriloga_import_form(veriloga: &mut VerilogAWorkbenchState) {
     veriloga.import_form =
         (!veriloga.import_queue.is_empty()).then(|| veriloga.import_queue.remove(0));
-}
-
-/// The bundle a replacement was asked for, while it is exactly the revision
-/// the editor showed and still holds the file.
-fn current_replace_bundle<'a>(
-    model: &'a Model,
-    target: &VerilogAReplaceTarget,
-) -> Option<&'a ProjectSourceBundle> {
-    (target.project_id == model.workspace.content.project.id())
-        .then(|| {
-            model
-                .workspace
-                .content
-                .project_sources
-                .get_bundle(target.bundle_id)
-        })
-        .flatten()
-        .filter(|bundle| {
-            bundle.revision().get() == target.bundle_revision
-                && bundle.closure_digest() == target.closure_digest
-                && bundle.contains_file(&target.logical_path)
-        })
-}
-
-/// Ask for a file to replace the one the editor is showing.
-///
-/// Opens the picker bound to that exact file; the replacement itself waits
-/// for the confirmation the picked file opens.
-pub fn request_veriloga_source_replacement(
-    parts: &mut SourceEditingParts<'_>,
-    logical_path: &str,
-) -> Result<(), String> {
-    if let Some(reason) = super::super::source_file_mutation_block_reason(parts) {
-        return Err(reason);
-    }
-    if parts.code.veriloga.import_requested {
-        return Err("A Verilog-A/AMS file is already being chosen.".to_owned());
-    }
-    let selected = super::selected_veriloga_source_in(parts.model)?;
-    if !crate::workbench::documents::source_editing::source_bundle_document_is_editable_in(
-        parts.model,
-        parts.code,
-        parts.platform,
-        selected.bundle().id(),
-        logical_path,
-    ) {
-        return Err(format!("{logical_path} cannot be edited."));
-    }
-    parts.code.veriloga.replace_target = Some(VerilogAReplaceTarget {
-        project_id: parts.model.workspace.content.project.id(),
-        view: parts.model.workspace.content.active_view.clone(),
-        bundle_id: selected.bundle().id(),
-        bundle_revision: selected.bundle().revision().get(),
-        closure_digest: selected.bundle().closure_digest(),
-        logical_path: logical_path.to_owned(),
-    });
-    parts.code.veriloga.import_target = None;
-    parts.code.veriloga.import_requested = true;
-    Ok(())
-}
-
-/// Replace the file a confirmed review names with the picked file, when that
-/// file is still exactly what the editor showed.
-pub fn commit_veriloga_source_replacement(
-    parts: &mut SourceEditingParts<'_>,
-) -> Result<(), String> {
-    let review = parts
-        .code
-        .veriloga
-        .replace_review
-        .take()
-        .ok_or_else(|| "No source replacement is waiting for confirmation.".to_owned())?;
-    if current_replace_bundle(parts.model, &review.target).is_none() {
-        return Err(format!(
-            "{} changed after the replacement was chosen; nothing was replaced.",
-            review.target.logical_path
-        ));
-    }
-    let messages = parts.wb.messages();
-    let changed = parts.code.source_edit_history.replace(
-        &mut parts.model.workspace.content,
-        review.target.bundle_id,
-        vec![(review.target.logical_path.clone(), review.contents)],
-        messages,
-    )? > 0;
-    if changed {
-        invalidate_veriloga_evidence(parts, review.target.bundle_id);
-        parts.model.record(
-            LogSeverity::Info,
-            LogSource::Studio,
-            format!(
-                "Replaced {} with {}; compile is required.",
-                review.target.logical_path, review.file_name
-            ),
-        );
-    } else {
-        parts.wb.prompt(format!(
-            "{} already holds the text of {}.",
-            review.target.logical_path, review.file_name
-        ));
-    }
-    Ok(())
 }
 
 impl VerilogAImportFormState {
@@ -710,37 +481,4 @@ pub fn import_dropped_veriloga_sources(
     // A file dropped on an editor is a file to import, not a replacement for
     // the source under the pointer: it goes to the import form like any other.
     open_veriloga_import_forms(model, veriloga, dropped)
-}
-
-fn suggested_import_path(importer_path: &str, file_name: &str) -> String {
-    importer_path.rsplit_once('/').map_or_else(
-        || file_name.to_owned(),
-        |(parent, _)| format!("{parent}/{file_name}"),
-    )
-}
-
-pub(super) fn add_bundle_file(
-    model: &mut Model,
-    code: &mut SourceEditingState,
-    bundle_id: ProjectSourceId,
-    importer_path: &str,
-    logical_path: String,
-    content: String,
-) -> Result<bool, String> {
-    let file = ProjectSourceFile::try_new(logical_path.clone(), content)
-        .map_err(|error| error.to_string())?;
-    let changed = model
-        .workspace
-        .content
-        .project_sources
-        .add_bundle_file(bundle_id, importer_path, file)
-        .map_err(|error| error.to_string())?;
-    if changed {
-        code.veriloga.selected_file = Some(VerilogAFileSelection {
-            bundle_id,
-            logical_path,
-        });
-        invalidate_veriloga_evidence_in(model, code, bundle_id);
-    }
-    Ok(changed)
 }

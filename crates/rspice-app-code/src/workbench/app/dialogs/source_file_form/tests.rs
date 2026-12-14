@@ -1,8 +1,9 @@
-//! The file forms' judgement of a name, the stem a rename selects and the
-//! files the bundle refuses to delete.
+//! The New file form's judgement of a name, and the stem it selects.
 
 use super::*;
-use crate::state::{ProjectSourceOwner, project_sources::ProjectSourceError};
+use crate::state::{
+    ProjectSourceDocument, ProjectSourceOwner, project_sources::ProjectSourceError,
+};
 use crate::workbench::code::{
     SourceFeature,
     tests::{SourceHarness, harness},
@@ -72,13 +73,11 @@ fn bundle(harness: &SourceHarness) -> &ProjectSourceBundle {
         .expect("the view's bundle")
 }
 
-fn open(harness: &mut SourceHarness, action: SourceFileAction, path: &str) {
+fn open(harness: &mut SourceHarness, path: &str) {
     let id = bundle(harness).id();
     source_editing::open_source_file_dialog_in_bundle(
         &mut SourceFeature::workspace_parts(&mut harness.cx()),
         id,
-        action,
-        path,
         path,
     )
     .expect("the form opens");
@@ -102,7 +101,7 @@ fn refused(text: &str) -> NameCheck {
 }
 
 #[test]
-fn a_rename_selects_the_leafs_stem_and_keeps_its_folder_and_extension() {
+fn the_name_field_selects_the_leafs_stem_and_keeps_its_folder_and_extension() {
     for (path, selected) in [
         ("untitled.va", "untitled"),
         ("models/gain.va", "gain"),
@@ -180,7 +179,7 @@ fn the_bundles_other_refusals_are_worded_and_the_rest_fall_back_to_its_own() {
 #[test]
 fn a_new_name_is_judged_before_the_commit() {
     let mut harness = two_files();
-    open(&mut harness, SourceFileAction::New, "gain.va");
+    open(&mut harness, "gain.va");
     assert_eq!(judged(&mut harness, "  "), NameCheck::Empty);
     assert_eq!(
         judged(&mut harness, "STAGE.VA"),
@@ -196,65 +195,4 @@ fn a_new_name_is_judged_before_the_commit() {
         refused("A name can't contain \" ' : * ? < > |")
     );
     assert_eq!(judged(&mut harness, " bias.va "), NameCheck::Ready);
-}
-
-#[test]
-fn renaming_the_main_file_keeps_a_verilog_a_extension_and_allows_a_case_change() {
-    let mut harness = two_files();
-    open(&mut harness, SourceFileAction::Rename, "gain.va");
-    assert_eq!(judged(&mut harness, "gain.va"), NameCheck::Unchanged);
-    assert_eq!(judged(&mut harness, "Gain.va"), NameCheck::Ready);
-    assert_eq!(
-        judged(&mut harness, "gain.txt"),
-        refused("The main file must end in '.va', '.vams' or '.v'.")
-    );
-    assert_eq!(
-        judged(&mut harness, "stage.va"),
-        refused("A file named stage.va already exists.")
-    );
-
-    // Any other file may be named anything the bundle can hold.
-    open(&mut harness, SourceFileAction::Rename, "stage.va");
-    assert_eq!(judged(&mut harness, "notes.txt"), NameCheck::Ready);
-}
-
-#[test]
-fn the_main_file_a_role_bound_file_and_an_includer_refuse_deletion() {
-    let mut harness = two_files();
-    let id = bundle(&harness).id();
-    harness
-        .model
-        .workspace
-        .content
-        .add_project_source_bundle_file(
-            id,
-            "stage.va",
-            ProjectSourceFile::try_new("bias.va", "// bias\n").expect("a valid file"),
-        )
-        .expect("the stage includes the bias");
-    harness
-        .model
-        .workspace
-        .content
-        .add_project_source_bundle_build_profile_file(
-            id,
-            "gain.va",
-            ProjectSourceFile::try_new("build.toml", "").expect("a valid file"),
-        )
-        .expect("the bundle takes a build profile");
-    let bundle = bundle(&harness);
-    let refusal = |path: &str| delete_refusal(bundle, path, english());
-    assert_eq!(
-        refusal("gain.va").as_deref(),
-        Some("The main file can't be deleted. Rename it or replace its source instead.")
-    );
-    assert_eq!(
-        refusal("build.toml").as_deref(),
-        Some("build.toml is the Verilog-A build profile; it can't be deleted.")
-    );
-    assert_eq!(
-        refusal("stage.va").as_deref(),
-        Some("stage.va includes bias.va. Delete bias.va first.")
-    );
-    assert_eq!(refusal("bias.va"), None);
 }

@@ -18,11 +18,8 @@ use rspice_simulation::veriloga::PreparedVerilogARuntime;
 
 use std::sync::{Arc, Mutex, mpsc};
 
-use super::super::SourceFileAction;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceFileDialogState {
-    pub action: SourceFileAction,
     pub project_id: ProjectId,
     pub bundle_id: ProjectSourceId,
     pub bundle_revision: u64,
@@ -98,21 +95,11 @@ pub use rspice_simulation::project_veriloga::compile_service::{
 #[derive(Debug, Clone, Default)]
 pub struct VerilogAWorkbenchState {
     pub import_requested: bool,
-    /// Add files is bound to the exact bundle revision and the file in front
-    /// that launched the asynchronous picker.
-    pub import_target: Option<VerilogAImportTarget>,
-    /// "Replace source from file…" is bound to the exact bundle and file the
-    /// editor showed when the picker opened. With neither target the picked
-    /// file is File > Import's, and becomes cell views of its own.
-    pub replace_target: Option<VerilogAReplaceTarget>,
     /// File > Import's form: a read file that becomes cell views of its own.
     pub import_form: Option<VerilogAImportFormState>,
     /// Further roots of the same pick or drop, each opening the form in turn
     /// once the one before it is committed or cancelled.
     pub import_queue: Vec<VerilogAImportFormState>,
-    /// A picked file waiting for the confirmation that it replaces the file
-    /// it was picked for. Nothing is replaced until it is confirmed.
-    pub replace_review: Option<VerilogAReplaceReview>,
     /// Selected source document in the model-project navigator.
     pub selected_file: Option<VerilogAFileSelection>,
     /// A built-in standard header the editor well shows read-only in place of
@@ -185,36 +172,6 @@ impl VerilogAWorkbenchState {
         }
         self.live_check = VerilogALiveCheck::default();
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VerilogAImportTarget {
-    pub project_id: crate::product::ProjectId,
-    pub bundle_id: crate::state::ProjectSourceId,
-    pub bundle_revision: u64,
-    pub closure_digest: crate::product::ContentDigest,
-    pub importer_path: String,
-}
-
-/// The file "Replace source from file…" was asked for, captured before the
-/// picker opens: the exact bundle revision and the logical path the editor
-/// was showing.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VerilogAReplaceTarget {
-    pub project_id: ProjectId,
-    pub view: crate::state::CellViewRef,
-    pub bundle_id: ProjectSourceId,
-    pub bundle_revision: u64,
-    pub closure_digest: ContentDigest,
-    pub logical_path: String,
-}
-
-/// A picked file and the file it would replace, waiting for confirmation.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VerilogAReplaceReview {
-    pub target: VerilogAReplaceTarget,
-    pub file_name: String,
-    pub contents: String,
 }
 
 /// A Verilog-A/AMS root file read for File > Import, with every file its

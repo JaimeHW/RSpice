@@ -119,14 +119,6 @@ pub fn answer(cx: &mut Cx<'_, SourceFeature>, request: SourceRequest) -> Option<
                 }
             }
         }
-        SourceRequest::ReplaceVerilogASource => {
-            if let Err(error) = source_editing::commit_veriloga_source_replacement(
-                &mut SourceFeature::workspace_parts(cx),
-            ) {
-                let title = cx.wb.messages().text(MessageId::VerilogANotReplacedTitle);
-                cx.model.report_failure(title, error);
-            }
-        }
         SourceRequest::SourceDocument(request) => answer_source_document(cx, request),
         SourceRequest::CommitSymbolRename => {
             if let Err(error) =
@@ -159,17 +151,11 @@ pub fn answer(cx: &mut Cx<'_, SourceFeature>, request: SourceRequest) -> Option<
                 }
             }
         }
-        SourceRequest::SourceFileAction {
-            bundle_id,
-            action,
-            path,
-        } => {
+        SourceRequest::NewSourceFile { bundle_id, path } => {
             // The transaction's own form opens.
             let opened = source_editing::open_source_file_dialog_in_bundle(
                 &mut SourceFeature::workspace_parts(cx),
                 bundle_id,
-                action,
-                &path,
                 &path,
             );
             if let Err(error) = opened {
@@ -290,18 +276,12 @@ pub fn void_veriloga_evidence(cx: &mut Cx<'_, SourceFeature>) {
     veriloga.live_check = Default::default();
 }
 
-/// Carry out what a file form or the Files rail handed over: a choice on a
-/// Verilog-A document.
+/// Carry out what the New file form handed over.
 fn answer_source_document(cx: &mut Cx<'_, SourceFeature>, request: SourceDocumentRequest) {
     match request {
-        SourceDocumentRequest::Document {
-            action,
-            logical_path,
-        } => source_document::apply_lifecycle_action(
-            &mut SourceFeature::workspace_parts(cx),
-            action,
-            &logical_path,
-        ),
+        SourceDocumentRequest::CommitNewFile => {
+            source_document::commit_new_file(&mut SourceFeature::workspace_parts(cx));
+        }
     }
 }
 

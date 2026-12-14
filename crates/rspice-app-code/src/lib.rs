@@ -136,8 +136,6 @@ pub mod workbench {
         }
     }
     pub mod documents {
-        pub use rspice_app_workbench::workbench::documents::*;
-
         pub mod deck_files;
         pub(crate) mod deck_memory;
         pub mod netlist_document;

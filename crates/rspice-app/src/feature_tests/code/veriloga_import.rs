@@ -1,12 +1,11 @@
 //! File > Import Verilog-A/AMS reads a root file with every file its
 //! includes reach: from the files picked or dropped with it, then from the
 //! folder it was read from. A file still missing is a row the reader locates,
-//! and the import waits for it rather than refusing. Add files on the Files
-//! rail adds files from disk to a source that already exists.
+//! and the import waits for it rather than refusing.
 
 use crate::workbench::RSpiceApp;
 use crate::workbench::app::veriloga_design_tests::{
-    DESKTOP, add_veriloga_cell, frame, frame_with, open_in_design, open_project_app, themed_context,
+    DESKTOP, frame, frame_with, open_project_app, themed_context,
 };
 use rspice_app_code::workbench::code::commands::SourceCommand;
 use rspice_app_code::workbench::documents::source_editing;
@@ -273,40 +272,4 @@ fn an_import_compiles_every_module_it_makes_a_cell_for() {
             view.metadata.keys().collect::<Vec<_>>()
         );
     }
-}
-
-/// Add files on the Files rail adds the picked files to the source in
-/// front, beside the file being edited.
-#[test]
-fn add_files_on_the_files_rail_adds_the_picked_files_beside_the_open_file() {
-    let mut app = open_project_app();
-    let (reference, _) = add_veriloga_cell(&mut app.state, "gain", "model.va", "gain");
-    open_in_design(&mut app.state, &reference);
-    let ctx = themed_context();
-
-    click(&ctx, &mut app, "Add files…");
-    assert!(app.state.code.source_editing.veriloga.import_requested);
-    source_editing::complete_veriloga_files_pick(
-        &mut app.source_editing_parts(),
-        &[("a.inc", "// a\n"), ("b.vh", "// b\n")],
-        None,
-    );
-
-    let mut files = bundle_files(&app, &reference);
-    files.sort();
-    assert_eq!(
-        files,
-        [
-            ("a.inc".to_owned(), "// a\n".to_owned()),
-            ("b.vh".to_owned(), "// b\n".to_owned()),
-        ]
-    );
-    assert!(
-        app.state
-            .code
-            .source_editing
-            .veriloga
-            .import_target
-            .is_none()
-    );
 }

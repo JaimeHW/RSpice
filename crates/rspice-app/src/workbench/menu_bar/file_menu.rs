@@ -131,11 +131,8 @@ pub(crate) fn dispatch_file_menu_action(
         FileMenuAction::ImportVerilogA => {
             // Import creates cell views; it never touches the one in front.
             // The picked file becomes cells of its own, which the import form
-            // names before any is created, whatever view is open. Replacing a
-            // view's source is the editor's own, confirmed, transaction.
+            // names before any is created, whatever view is open.
             let veriloga = &mut state.code.source_editing.veriloga;
-            veriloga.import_target = None;
-            veriloga.replace_target = None;
             veriloga.import_requested = true;
         }
         FileMenuAction::Exit => request_exit(state),

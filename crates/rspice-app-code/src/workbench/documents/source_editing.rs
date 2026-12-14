@@ -24,8 +24,6 @@ mod veriloga_live_check;
 mod veriloga_reading;
 use rspice_simulation::project_veriloga::build_profile as veriloga_profile;
 
-pub use super::SourceFileAction;
-
 pub use editor::{
     EditorFindings, SourceEditorDiagnostic, SourceEditorLanguage, SourceEditorSeverity,
     show_code_document_interaction_versioned,
@@ -43,14 +41,13 @@ pub use language_services::{
 pub(crate) use page::VerilogAHeaderView;
 pub use page::{
     PendingVerilogACompile, SourceEditingState, SourceFileDialogState, VerilogACompileOutcome,
-    VerilogAFileSelection, VerilogAImportFormState, VerilogAReplaceReview, VerilogAReplaceTarget,
-    VerilogAWorkbenchState,
+    VerilogAFileSelection, VerilogAImportFormState, VerilogAWorkbenchState,
 };
 pub use source_files::{
     commit_source_file_dialog, open_source_file_dialog, open_source_file_dialog_in_bundle,
     source_bundle_contains_document, source_bundle_document_is_editable_in,
     source_document_is_editable, source_file_mutation_block_reason,
-    source_file_mutation_block_reason_in, veriloga_include_hosts, veriloga_includers_of,
+    source_file_mutation_block_reason_in, veriloga_include_hosts,
 };
 pub(crate) use source_navigation::{
     SourceIncludeTarget, SourceIndexCache, SourceNavigation, SourceOutlineGroup, builtin_header,
@@ -58,13 +55,11 @@ pub(crate) use source_navigation::{
 };
 pub use veriloga::{
     PickedSource, SelectedVerilogASource, active_veriloga_file_path, cancel_veriloga_compile,
-    close_veriloga_import_form, commit_veriloga_source_replacement, front_veriloga_module,
-    import_dropped_veriloga_sources, invalidate_veriloga_evidence,
-    project_bundle_closure_for_provenance, replace_selected_veriloga_file,
-    request_veriloga_add_files, request_veriloga_compile, request_veriloga_import_locate,
-    request_veriloga_source_replacement, selected_veriloga_editor_snapshot_in,
-    selected_veriloga_source_in, viewed_veriloga_header, writable_libraries,
-    write_veriloga_build_profile,
+    close_veriloga_import_form, front_veriloga_module, import_dropped_veriloga_sources,
+    invalidate_veriloga_evidence, project_bundle_closure_for_provenance,
+    replace_selected_veriloga_file, request_veriloga_compile, request_veriloga_import_locate,
+    selected_veriloga_editor_snapshot_in, selected_veriloga_source_in, viewed_veriloga_header,
+    writable_libraries, write_veriloga_build_profile,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use veriloga::{complete_veriloga_file_pick, complete_veriloga_files_pick};

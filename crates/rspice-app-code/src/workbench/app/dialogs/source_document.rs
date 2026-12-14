@@ -19,7 +19,7 @@ use crate::ui::widgets::{
     paint_problem_mark,
 };
 use crate::workbench::app_state::{Model, PlatformState};
-use crate::workbench::code::commands::{LifecycleAction, SourceDocumentRequest};
+use crate::workbench::code::commands::SourceDocumentRequest;
 use crate::workbench::design_system::inspector::muted_inspector_copy;
 use crate::workbench::design_system::{
     Fact, PANEL_INSET, fact_rows, panel_body, property_row_height, section_block_gap,
@@ -140,26 +140,6 @@ pub(in crate::workbench) fn leaf_name(logical_path: &str) -> String {
         .to_owned()
 }
 
-/// Which section states a failure, chosen by the action that caused it.
-#[derive(Clone, Copy)]
-enum Report {
-    FileTransaction,
-    Console,
-}
-
-/// One spelling of a document's role, so the property row and the picker can
-/// never disagree about which entry is currently selected.
-///
-/// The picker resolves a selection by matching the label it drew, so the label
-/// has to come from the same locale the row was painted in.
-pub(super) fn role_label(messages: MessageCatalog, build_profile: bool) -> String {
-    messages.text(if build_profile {
-        MessageId::SourceRoleBuildProfile
-    } else {
-        MessageId::SourceRoleOrdinary
-    })
-}
-
 /// Close the netlist lifecycle dialog.
 pub fn close_netlist_lifecycle(code: &mut SourceEditingState) {
     code.source_document_dialog = false;
@@ -186,46 +166,22 @@ pub(in crate::workbench) fn render_source_document_dialog(
     None
 }
 
-/// Carry out a choice on the Verilog-A document at `logical_path` that a
-/// form or the Files rail handed the shell.
-pub fn apply_lifecycle_action(
-    parts: &mut SourceEditingParts<'_>,
-    action: LifecycleAction,
-    logical_path: &str,
-) {
-    // Where a failure is stated is part of the action, not a guess made
-    // afterwards: a rejected rename belongs beside the path field.
-    let (outcome, report) = match action {
-        LifecycleAction::Commit => (
-            source_editing::commit_source_file_dialog(parts).map(|_| ()),
-            Report::FileTransaction,
-        ),
-        // The picker and then the replacement's own confirmation take
-        // over from here.
-        LifecycleAction::ReplaceFromFile => (
-            source_editing::request_veriloga_source_replacement(parts, logical_path),
-            Report::Console,
-        ),
-    };
-    let Err(error) = outcome else {
+/// Commit the New file form, its failure said on the form, or in a failure
+/// notice when the form is gone.
+pub fn commit_new_file(parts: &mut SourceEditingParts<'_>) {
+    let Err(error) = source_editing::commit_source_file_dialog(parts).map(|_| ()) else {
         return;
     };
-    let stated = match report {
-        Report::FileTransaction => parts
-            .code
-            .source_file_dialog
-            .as_mut()
-            .map(|draft| draft.error = Some(error.clone())),
-        Report::Console => None,
-    };
-    // Nothing owns the failure when the draft it belonged to was cleared
-    // by the same call, or there was none, so a failure notice states it
-    // instead of losing it.
+    let stated = parts
+        .code
+        .source_file_dialog
+        .as_mut()
+        .map(|draft| draft.error = Some(error.clone()));
     if stated.is_none() {
-        let title = parts.wb.messages().text(match action {
-            LifecycleAction::ReplaceFromFile => MessageId::VerilogANotReplacedTitle,
-            LifecycleAction::Commit => MessageId::VerilogAFileNotChangedTitle,
-        });
+        let title = parts
+            .wb
+            .messages()
+            .text(MessageId::VerilogAFileNotChangedTitle);
         parts.model.report_failure(title, error);
     }
 }

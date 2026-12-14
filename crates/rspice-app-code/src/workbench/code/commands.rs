@@ -19,7 +19,6 @@ use crate::workbench::framework::command_registry::{CommandFlags, CommandOwner, 
 use crate::workbench::framework::requests::{
     Drain, EditorViewCommand, Request, SourceEditorRequest, StandardCommand, StructuralCommand,
 };
-use rspice_app_workbench::workbench::documents::SourceFileAction;
 
 /// One command of the source feature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,7 +162,6 @@ pub enum SourceRequest {
     VerilogAOpenSymbol,
     CreateVerilogADevice,
     ImportVerilogACells,
-    ReplaceVerilogASource,
     SaveVerilogABuildSettings {
         compile: bool,
     },
@@ -178,11 +176,10 @@ pub enum SourceRequest {
         replacement: String,
         selected: String,
     },
-    /// Open `action`'s form for `path`: the file it renames or deletes, or
-    /// the file a new one is included from.
-    SourceFileAction {
+    /// Open the New file form over the file at `path`, which the new file is
+    /// included from.
+    NewSourceFile {
         bundle_id: crate::state::ProjectSourceId,
-        action: SourceFileAction,
         path: String,
     },
     /// Open the schematic an instance of the cell is placed in, with the
@@ -302,23 +299,8 @@ impl Request for VerilogAStripRequest {
 /// shell carries out as the step that asked returns.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SourceDocumentRequest {
-    /// A choice on the Verilog-A document at `logical_path`.
-    Document {
-        action: LifecycleAction,
-        logical_path: String,
-    },
-}
-
-/// What was asked of a Verilog-A document, applied after rendering so a
-/// transaction never mutates the project while its own rows are still on
-/// screen.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LifecycleAction {
-    /// Commit the open file form.
-    Commit,
-    /// Replace this Verilog-A file's content from a picked file, through the
-    /// import transaction's own confirmation. File > Import never does it.
-    ReplaceFromFile,
+    /// Commit the open New file form.
+    CommitNewFile,
 }
 
 const ALL: &[CommandPlatform] = &CommandPlatform::ALL;
