@@ -12,6 +12,7 @@
 
 mod calling_convention;
 pub(crate) mod codegen;
+pub(crate) mod digital;
 mod driver;
 pub mod encoder;
 mod image;

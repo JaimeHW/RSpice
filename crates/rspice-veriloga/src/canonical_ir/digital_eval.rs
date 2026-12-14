@@ -82,7 +82,7 @@ use super::ids::{BlockId, DigitalAnalogProbeId, DigitalProcessId, DigitalSignalI
 use crate::four_state::FourStateBit;
 
 #[path = "digital_eval_analog_samples.rs"]
-mod analog_samples;
+pub(crate) mod analog_samples;
 use analog_samples::AnalogReadPlan;
 #[path = "digital_eval_checkpoint.rs"]
 pub mod checkpoint;
@@ -864,6 +864,63 @@ impl DigitalResumeState {
     }
 }
 
+impl DigitalResumeState {
+    /// A state built by another executor of the same plan.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn from_parts(
+        plan_identity: [u8; 32],
+        process: DigitalProcessId,
+        block: BlockId,
+        analog_instruction: Option<usize>,
+        arguments: Vec<DigitalScalar>,
+        routine: Option<DigitalRoutineId>,
+        slots: Vec<DigitalScalar>,
+        callers: Vec<DigitalCallerFrame>,
+        unwinding: Option<DigitalScopeId>,
+    ) -> Self {
+        Self {
+            plan_identity,
+            process,
+            block,
+            analog_instruction,
+            arguments,
+            routine,
+            slots,
+            callers,
+            unwinding,
+        }
+    }
+
+    /// The state taken apart for resumption: arguments, slots and callers.
+    pub(crate) fn into_frames(
+        self,
+    ) -> (
+        Vec<DigitalScalar>,
+        Vec<DigitalScalar>,
+        Vec<DigitalCallerFrame>,
+    ) {
+        (self.arguments, self.slots, self.callers)
+    }
+}
+
+impl DigitalSuspension {
+    pub(crate) fn new(wait: DigitalWaitRequest, resume: DigitalResumeState) -> Self {
+        Self { wait, resume }
+    }
+}
+
+impl DigitalFork {
+    pub(crate) fn new(branches: Vec<DigitalResumeState>, join: DigitalResumeState) -> Self {
+        Self { branches, join }
+    }
+}
+
+impl DigitalDisable {
+    pub(crate) fn new(target: DigitalDisableTarget, resume: DigitalResumeState) -> Self {
+        Self { target, resume }
+    }
+}
+
 /// Whether `block` tests for the unwinding of `scope`.
 fn tests_unwinding(function: &CfgFunction, block: BlockId, scope: DigitalScopeId) -> bool {
     function
@@ -919,6 +976,9 @@ pub enum DigitalEvalError {
     AnalogValueInProcess(ValueId),
     /// A write's ordering token was read as data.
     EffectValueRead(ValueId),
+    /// An instruction produced a value of another type or width than its
+    /// function declares for it.
+    ValueTypeMismatch(ValueId),
     /// The plan does not declare a signal a node names.
     UndeclaredSignal(DigitalSignalId),
     /// Authored packed indices cannot be translated to the target's storage.
@@ -1085,6 +1145,11 @@ impl std::fmt::Display for DigitalEvalError {
                 "value {} is a write's ordering token and carries no readable data",
                 usize::from(*value)
             ),
+            Self::ValueTypeMismatch(value) => write!(
+                f,
+                "value {} was computed with a different type or width than its function declares",
+                usize::from(*value)
+            ),
             Self::UndeclaredSignal(signal) => write!(
                 f,
                 "signal {} is not declared by this digital plan",
@@ -1201,13 +1266,14 @@ impl std::error::Error for DigitalEvalError {}
 /// is refused as soon as the graph shows it
 /// ([`DigitalEvalError::LoopNeverWaits`]); any other is ended by the run's
 /// Stop or time limit, polled at this interval.
-const ABORT_POLL_INTERVAL: usize = rspice_veriloga_runtime::loop_abort::POLL_INTERVAL as usize;
+pub(crate) const ABORT_POLL_INTERVAL: usize =
+    rspice_veriloga_runtime::loop_abort::POLL_INTERVAL as usize;
 
 /// Blocks one activation runs between asking whether the thread can still
 /// suspend at all ([`DigitalEvalError::LoopNeverWaits`]). A loop with no way
 /// out is reported within this many blocks of entering it, a small fraction of
 /// a second, instead of running until the run is stopped.
-const PROGRESS_CHECK_INTERVAL: usize = 1 << 18;
+pub(crate) const PROGRESS_CHECK_INTERVAL: usize = 1 << 18;
 
 /// The deepest a thread's task and function calls may nest (design P2 §4.1).
 pub const MAX_CALL_DEPTH: usize = 100_000;
@@ -1441,7 +1507,7 @@ fn patch(current: &mut FourStateValue, low: i64, value: &FourStateValue) {
     }
 }
 
-fn read_signal<E: DigitalEnvironment + ?Sized>(
+pub(crate) fn read_signal<E: DigitalEnvironment + ?Sized>(
     environment: &E,
     signal: &DigitalSignal,
 ) -> Result<FourStateValue, DigitalEvalError> {
@@ -1716,6 +1782,9 @@ pub struct DigitalEvalScratch {
     /// Value tables of the callers of the running function, innermost last,
     /// and spares for the next function call to take.
     spare_tables: Vec<ValueTable>,
+    /// The compiled path's working set, when the oracle runs both.
+    #[cfg(feature = "digital-oracle")]
+    pub(crate) kernel: Option<Box<crate::jit::digital::DigitalKernelScratch>>,
 }
 
 impl DigitalEvalScratch {
@@ -1798,6 +1867,29 @@ pub fn start_in<E: DigitalEnvironment + ?Sized>(
     scratch: &mut DigitalEvalScratch,
     step_limit: Option<usize>,
 ) -> Result<DigitalProcessOutcome, DigitalEvalError> {
+    #[cfg(feature = "digital-oracle")]
+    {
+        crate::jit::digital::oracle::run_both(
+            plan,
+            process,
+            crate::jit::digital::oracle::Begin::Entry,
+            environment,
+            scratch,
+            step_limit,
+        )
+    }
+    #[cfg(not(feature = "digital-oracle"))]
+    start_interpreted(plan, process, environment, scratch, step_limit)
+}
+
+/// [`start_in`] by the interpreter alone.
+pub(crate) fn start_interpreted<E: DigitalEnvironment + ?Sized>(
+    plan: &CanonicalDigitalPlan,
+    process: &CfgDigitalProcess,
+    environment: &mut E,
+    scratch: &mut DigitalEvalScratch,
+    step_limit: Option<usize>,
+) -> Result<DigitalProcessOutcome, DigitalEvalError> {
     validate_process_membership(plan, process)?;
     let entry = process.function.entry;
     if !process.function.block(entry).params.is_empty() {
@@ -1864,6 +1956,60 @@ pub fn resume_in<E: DigitalEnvironment + ?Sized>(
     scratch: &mut DigitalEvalScratch,
     step_limit: Option<usize>,
 ) -> Result<DigitalProcessOutcome, DigitalEvalError> {
+    #[cfg(feature = "digital-oracle")]
+    {
+        crate::jit::digital::oracle::run_both(
+            plan,
+            process,
+            crate::jit::digital::oracle::Begin::Resume(state),
+            environment,
+            scratch,
+            step_limit,
+        )
+    }
+    #[cfg(not(feature = "digital-oracle"))]
+    resume_interpreted(plan, process, state, environment, scratch, step_limit)
+}
+
+/// [`resume_in`] by the interpreter alone.
+pub(crate) fn resume_interpreted<E: DigitalEnvironment + ?Sized>(
+    plan: &CanonicalDigitalPlan,
+    process: &CfgDigitalProcess,
+    state: DigitalResumeState,
+    environment: &mut E,
+    scratch: &mut DigitalEvalScratch,
+    step_limit: Option<usize>,
+) -> Result<DigitalProcessOutcome, DigitalEvalError> {
+    validate_resume(plan, process, &state)?;
+    let block = state.block;
+    // The state's list becomes this entry's edge buffer, and the buffer it
+    // displaces becomes the spare the next suspension fills.
+    let displaced = std::mem::replace(&mut scratch.arguments, state.arguments);
+    scratch.recycle_resume(displaced);
+    // Only a task's return completes it. A thread resumed straight into an
+    // enable's resume block left a disabled task, which copies nothing back.
+    scratch.routine_completed = false;
+    let mut interpreter = Interpreter::new(plan, process, environment, scratch);
+    interpreter.unwinding = state.unwinding;
+    if state.routine.is_some() || !state.callers.is_empty() {
+        interpreter.restore_frames(state.routine, state.slots, state.callers)?;
+    }
+    match state.analog_instruction {
+        Some(instruction) => {
+            interpreter.restore_analog_read(block, instruction)?;
+            interpreter.run_from(block, instruction, step_limit)
+        }
+        None => interpreter.run(block, step_limit),
+    }
+}
+
+/// Refuse a resume state that does not belong to this process of this plan,
+/// before anything runs.
+pub(crate) fn validate_resume(
+    plan: &CanonicalDigitalPlan,
+    process: &CfgDigitalProcess,
+    state: &DigitalResumeState,
+) -> Result<(), DigitalEvalError> {
     if state.process != process.id {
         return Err(DigitalEvalError::ResumeProcessMismatch {
             expected: process.id,
@@ -1892,26 +2038,7 @@ pub fn resume_in<E: DigitalEnvironment + ?Sized>(
             blocks,
         });
     }
-    let block = state.block;
-    // The state's list becomes this entry's edge buffer, and the buffer it
-    // displaces becomes the spare the next suspension fills.
-    let displaced = std::mem::replace(&mut scratch.arguments, state.arguments);
-    scratch.recycle_resume(displaced);
-    // Only a task's return completes it. A thread resumed straight into an
-    // enable's resume block left a disabled task, which copies nothing back.
-    scratch.routine_completed = false;
-    let mut interpreter = Interpreter::new(plan, process, environment, scratch);
-    interpreter.unwinding = state.unwinding;
-    if state.routine.is_some() || !state.callers.is_empty() {
-        interpreter.restore_frames(state.routine, state.slots, state.callers)?;
-    }
-    match state.analog_instruction {
-        Some(instruction) => {
-            interpreter.restore_analog_read(block, instruction)?;
-            interpreter.run_from(block, instruction, step_limit)
-        }
-        None => interpreter.run(block, step_limit),
-    }
+    Ok(())
 }
 
 /// Run a `$strobe`/`$monitor` argument function (IEEE 1364-2005 sections
@@ -2000,7 +2127,7 @@ pub fn evaluate_override<E: DigitalEnvironment + ?Sized>(
 
 // The containing artifact is validated before publication; this check remains
 // constant-time on every activation. Callers must keep that plan immutable.
-fn validate_process_membership(
+pub(crate) fn validate_process_membership(
     plan: &CanonicalDigitalPlan,
     process: &CfgDigitalProcess,
 ) -> Result<(), DigitalEvalError> {
@@ -2271,7 +2398,7 @@ enum Frame<'a> {
 
 /// The value a frame slot or a variable of this type holds before anything
 /// writes it: all `x` bits (IEEE 1364-2005 section 4.2.2), or a real zero.
-fn default_scalar(value_type: CfgValueType) -> DigitalScalar {
+pub(crate) fn default_scalar(value_type: CfgValueType) -> DigitalScalar {
     match value_type {
         CfgValueType::Real => DigitalScalar::Real(0.0),
         CfgValueType::FourState { width } => {
@@ -2350,37 +2477,14 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
         param: &super::digital::DigitalRoutineParam,
         value: DigitalScalar,
     ) -> Result<(), DigitalEvalError> {
-        use super::digital::DigitalRoutineStorage;
-        match (param.storage, value) {
-            (DigitalRoutineStorage::Slot(slot), value) => match self.slots.get_mut(slot as usize) {
-                Some(stored) => *stored = value,
-                None => {
-                    return Err(DigitalEvalError::InvalidRoutineCall {
-                        routine: id,
-                        detail: "an argument names a slot outside its frame",
-                    });
-                }
-            },
-            (DigitalRoutineStorage::Signal(signal), DigitalScalar::Real(value)) => {
-                self.environment.write_real_signal(signal, value);
-            }
-            (DigitalRoutineStorage::Signal(signal), DigitalScalar::FourState(value)) => {
-                let width = self.signal(signal)?.width;
-                let value = if value.width() == width {
-                    value
-                } else {
-                    value.resized(width)
-                };
-                self.environment.write_signal(signal, value);
-            }
-            _ => {
-                return Err(DigitalEvalError::InvalidRoutineCall {
-                    routine: id,
-                    detail: "an argument value has the wrong domain",
-                });
-            }
-        }
-        Ok(())
+        operands::store_routine_param(
+            self.plan,
+            &mut *self.environment,
+            &mut self.slots,
+            id,
+            param,
+            value,
+        )
     }
 
     /// Read a routine variable's storage.
@@ -2389,29 +2493,7 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
         id: DigitalRoutineId,
         param: &super::digital::DigitalRoutineParam,
     ) -> Result<DigitalScalar, DigitalEvalError> {
-        use super::digital::DigitalRoutineStorage;
-        match param.storage {
-            DigitalRoutineStorage::Slot(slot) => {
-                self.slots
-                    .get(slot as usize)
-                    .cloned()
-                    .ok_or(DigitalEvalError::InvalidRoutineCall {
-                        routine: id,
-                        detail: "an argument names a slot outside its frame",
-                    })
-            }
-            DigitalRoutineStorage::Signal(signal) => {
-                let declared = self.signal(signal)?;
-                if declared.kind.is_real() {
-                    self.environment
-                        .read_real_signal(signal)
-                        .map(DigitalScalar::Real)
-                        .ok_or(DigitalEvalError::SignalUnavailable(signal))
-                } else {
-                    read_signal(self.environment, declared).map(DigitalScalar::FourState)
-                }
-            }
-        }
+        operands::load_routine_param(self.plan, &*self.environment, &self.slots, id, param)
     }
 
     /// Call a function from the middle of `block`: save the caller's values
@@ -3141,11 +3223,12 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
             // These pure math nodes occur only in the closed compiler
             // expressions evaluated above. Published process validation
             // excludes analog CFG nodes from digital execution plans.
-            CfgValueKind::Unary { op, input } => Ok(DigitalScalar::Real(
-                super::cfg_eval::apply_unary(*op, self.real(*input)?),
-            )),
+            CfgValueKind::Unary { op, input } => Ok(DigitalScalar::Real(operands::real_unary(
+                *op,
+                self.real(*input)?,
+            ))),
             CfgValueKind::Binary { op, left, right } => Ok(DigitalScalar::Real(
-                super::cfg_eval::apply_binary(*op, self.real(*left)?, self.real(*right)?),
+                operands::real_binary(*op, self.real(*left)?, self.real(*right)?),
             )),
             CfgValueKind::DigitalExpression { function, result } => {
                 let mut storage = self.scratch.expression.take().unwrap_or_default();

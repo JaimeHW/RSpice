@@ -17,6 +17,7 @@ pub(crate) mod cfg_program;
 mod cfg_task_dispatch;
 pub(crate) mod coverage;
 pub(crate) mod current_dependencies;
+pub(crate) mod digital;
 #[path = "../native/error.rs"]
 mod error;
 #[path = "../native/expr.rs"]

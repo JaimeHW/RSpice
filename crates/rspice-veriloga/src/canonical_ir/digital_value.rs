@@ -396,6 +396,37 @@ impl FourStateValue {
         value
     }
 
+    /// A value of at most [`INLINE_VALUE_BITS`] bits from its two planes as
+    /// machine words, LSB first. Bits above `width` are cleared.
+    pub(crate) fn from_narrow_planes(width: u32, aval: u64, bval: u64) -> Self {
+        debug_assert!(width <= INLINE_VALUE_BITS);
+        let mask = if width >= 64 {
+            u64::MAX
+        } else {
+            (1u64 << width) - 1
+        };
+        let (aval, bval) = (aval & mask, bval & mask);
+        Self {
+            width,
+            planes: Planes::Inline {
+                aval: [aval as u32, (aval >> 32) as u32],
+                bval: [bval as u32, (bval >> 32) as u32],
+            },
+        }
+    }
+
+    /// The two planes of a value of at most [`INLINE_VALUE_BITS`] bits as
+    /// machine words, LSB first; `None` for a wider value.
+    pub(crate) fn narrow_planes(&self) -> Option<(u64, u64)> {
+        match &self.planes {
+            Planes::Inline { aval, bval } => Some((
+                u64::from(aval[0]) | u64::from(aval[1]) << 32,
+                u64::from(bval[0]) | u64::from(bval[1]) << 32,
+            )),
+            Planes::Heap { .. } => None,
+        }
+    }
+
     /// Checkpoint values must be complete and canonical; unlike legacy artifact
     /// decoding they cannot silently pad missing words or discard altered bits.
     pub(crate) fn from_checked_planes(width: u32, aval: &[u32], bval: &[u32]) -> Option<Self> {

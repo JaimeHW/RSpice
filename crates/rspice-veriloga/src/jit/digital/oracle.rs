@@ -1,0 +1,492 @@
+//! The differential oracle: every activation run twice, compiled and
+//! interpreted, and refused unless the two agree exactly.
+//!
+//! The compiled kernel runs against the real environment while a journal
+//! records every question it asks and every effect it has, with the answers
+//! it got. The interpreter then runs the same activation against the journal
+//! alone: each call it makes must be the next one recorded, with identical
+//! operands, and is answered with the recorded result. At the end the
+//! journal must be used up and the two outcomes — suspension, resume state,
+//! finish, halt, fork, disable or error — must be identical.
+//!
+//! So a difference in any value either executor computes shows up at the
+//! first place it becomes observable: a write, a system task's arguments, a
+//! wait's operands, a resume state. Only the compiled path touches the real
+//! environment, so the run goes on exactly as a compiled run would.
+
+use std::cell::{Cell, RefCell};
+use std::fmt::Debug;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use crate::canonical_ir::digital::{
+    CanonicalDigitalPlan, CfgDigitalProcess, DigitalDriverQuery, DigitalOverrideId,
+    DigitalSystemCallId,
+};
+use crate::canonical_ir::digital_eval::{
+    DigitalClock, DigitalDeferredUpdate, DigitalDrive, DigitalEnvironment, DigitalEvalError,
+    DigitalEvalScratch, DigitalFunctionOutcome, DigitalProcessOutcome, DigitalRealDrive,
+    DigitalResumeState, DigitalScalar, DigitalTaskOutcome, resume_interpreted, start_interpreted,
+};
+use crate::canonical_ir::digital_value::FourStateValue;
+use crate::canonical_ir::ids::{DigitalAnalogProbeId, DigitalSignalId};
+
+use super::runtime::{DigitalKernelScratch, DigitalProgram, Start};
+
+thread_local! {
+    /// The answers the run's abort hook gave the compiled kernel, in order,
+    /// while it runs under the oracle.
+    static ABORTS: RefCell<Option<Vec<bool>>> = const { RefCell::new(None) };
+}
+
+/// Record the abort hook's answer to a compiled kernel's poll.
+pub(crate) fn note_abort(aborted: bool) {
+    ABORTS.with(|aborts| {
+        if let Some(aborts) = aborts.borrow_mut().as_mut() {
+            aborts.push(aborted);
+        }
+    });
+}
+
+/// One environment call and what it answered.
+#[derive(Debug, Clone)]
+enum Call {
+    ReadClock(Option<DigitalClock>),
+    ReadSignal(DigitalSignalId, Option<FourStateValue>),
+    WriteSignal(DigitalSignalId, FourStateValue),
+    DeferUpdate(DigitalDeferredUpdate),
+    WriteRealSignal(DigitalSignalId, u64),
+    ReadRealSignal(DigitalSignalId, Option<f64>),
+    ReadAnalogPotential(DigitalAnalogProbeId, Option<f64>),
+    DriverQuery(
+        DigitalSignalId,
+        DigitalDriverQuery,
+        Option<u64>,
+        Result<FourStateValue, String>,
+    ),
+    ReadAnalogFlow(DigitalAnalogProbeId, Option<f64>),
+    ReadAnalogVariable(DigitalAnalogProbeId, Option<f64>),
+    ResolutionDrivers(Vec<f64>),
+    DriveRealSignal(DigitalRealDrive),
+    DriveSignal(DigitalDrive),
+    SystemTask(
+        DigitalSystemCallId,
+        Vec<DigitalScalar>,
+        Result<DigitalTaskOutcome, DigitalEvalError>,
+    ),
+    SystemFunction(
+        DigitalSystemCallId,
+        Vec<DigitalScalar>,
+        Result<DigitalFunctionOutcome, DigitalEvalError>,
+    ),
+    ProceduralOverride(DigitalOverrideId, Result<(), DigitalEvalError>),
+}
+
+/// Equal, or printed identically: a NaN is the same NaN.
+fn same<T: Debug + PartialEq>(left: &T, right: &T) -> bool {
+    left == right || format!("{left:?}") == format!("{right:?}")
+}
+
+/// The real environment, with every call written down.
+struct Recording<'a, E: ?Sized> {
+    inner: &'a mut E,
+    journal: RefCell<Vec<Call>>,
+}
+
+impl<E: DigitalEnvironment + ?Sized> Recording<'_, E> {
+    fn note(&self, call: Call) {
+        self.journal.borrow_mut().push(call);
+    }
+}
+
+impl<E: DigitalEnvironment + ?Sized> DigitalEnvironment for Recording<'_, E> {
+    fn read_clock(&self) -> Option<DigitalClock> {
+        let answer = self.inner.read_clock();
+        self.note(Call::ReadClock(answer));
+        answer
+    }
+    fn read_signal(&self, signal: DigitalSignalId) -> Option<FourStateValue> {
+        let answer = self.inner.read_signal(signal);
+        self.note(Call::ReadSignal(signal, answer.clone()));
+        answer
+    }
+    fn write_signal(&mut self, signal: DigitalSignalId, value: FourStateValue) {
+        self.note(Call::WriteSignal(signal, value.clone()));
+        self.inner.write_signal(signal, value);
+    }
+    fn defer_update(&mut self, update: DigitalDeferredUpdate) {
+        self.note(Call::DeferUpdate(update.clone()));
+        self.inner.defer_update(update);
+    }
+    fn write_real_signal(&mut self, signal: DigitalSignalId, value: f64) {
+        self.note(Call::WriteRealSignal(signal, value.to_bits()));
+        self.inner.write_real_signal(signal, value);
+    }
+    fn read_real_signal(&self, signal: DigitalSignalId) -> Option<f64> {
+        let answer = self.inner.read_real_signal(signal);
+        self.note(Call::ReadRealSignal(signal, answer));
+        answer
+    }
+    fn read_analog_potential(&self, probe: DigitalAnalogProbeId) -> Option<f64> {
+        let answer = self.inner.read_analog_potential(probe);
+        self.note(Call::ReadAnalogPotential(probe, answer));
+        answer
+    }
+    fn driver_query(
+        &self,
+        port: DigitalSignalId,
+        query: DigitalDriverQuery,
+        index: Option<u64>,
+    ) -> Result<FourStateValue, String> {
+        let answer = self.inner.driver_query(port, query, index);
+        self.note(Call::DriverQuery(port, query, index, answer.clone()));
+        answer
+    }
+    fn read_analog_flow(&self, probe: DigitalAnalogProbeId) -> Option<f64> {
+        let answer = self.inner.read_analog_flow(probe);
+        self.note(Call::ReadAnalogFlow(probe, answer));
+        answer
+    }
+    fn read_analog_variable(&self, probe: DigitalAnalogProbeId) -> Option<f64> {
+        let answer = self.inner.read_analog_variable(probe);
+        self.note(Call::ReadAnalogVariable(probe, answer));
+        answer
+    }
+    fn resolution_drivers(&self) -> &[f64] {
+        let answer = self.inner.resolution_drivers();
+        self.note(Call::ResolutionDrivers(answer.to_vec()));
+        answer
+    }
+    fn drive_real_signal(&mut self, drive: DigitalRealDrive) {
+        self.note(Call::DriveRealSignal(drive.clone()));
+        self.inner.drive_real_signal(drive);
+    }
+    fn drive_signal(&mut self, drive: DigitalDrive) {
+        self.note(Call::DriveSignal(drive.clone()));
+        self.inner.drive_signal(drive);
+    }
+    fn system_task(
+        &mut self,
+        site: DigitalSystemCallId,
+        args: &[DigitalScalar],
+    ) -> Result<DigitalTaskOutcome, DigitalEvalError> {
+        let answer = self.inner.system_task(site, args);
+        self.note(Call::SystemTask(site, args.to_vec(), answer.clone()));
+        answer
+    }
+    fn system_function(
+        &mut self,
+        site: DigitalSystemCallId,
+        args: &[DigitalScalar],
+    ) -> Result<DigitalFunctionOutcome, DigitalEvalError> {
+        let answer = self.inner.system_function(site, args);
+        self.note(Call::SystemFunction(site, args.to_vec(), answer.clone()));
+        answer
+    }
+    fn procedural_override(&mut self, site: DigitalOverrideId) -> Result<(), DigitalEvalError> {
+        let answer = self.inner.procedural_override(site);
+        self.note(Call::ProceduralOverride(site, answer.clone()));
+        answer
+    }
+}
+
+/// The journal, answering the interpreter.
+struct Replay {
+    journal: Vec<Call>,
+    next: Cell<usize>,
+    process: String,
+}
+
+impl Replay {
+    fn take(&self, asked: &str) -> &Call {
+        let index = self.next.get();
+        let Some(call) = self.journal.get(index) else {
+            panic!(
+                "digital oracle: {}: the interpreter made call {index} ({asked}) after the \
+                 compiled kernel's last",
+                self.process
+            );
+        };
+        self.next.set(index + 1);
+        call
+    }
+
+    fn diverged(&self, asked: impl Debug) -> ! {
+        let index = self.next.get() - 1;
+        panic!(
+            "digital oracle: {}: call {index} differs\n  compiled:    {:?}\n  interpreted: {asked:?}",
+            self.process, self.journal[index]
+        );
+    }
+}
+
+impl DigitalEnvironment for Replay {
+    fn read_clock(&self) -> Option<DigitalClock> {
+        match self.take("read_clock") {
+            Call::ReadClock(answer) => *answer,
+            _ => self.diverged("read_clock"),
+        }
+    }
+    fn read_signal(&self, signal: DigitalSignalId) -> Option<FourStateValue> {
+        match self.take("read_signal") {
+            Call::ReadSignal(asked, answer) if *asked == signal => answer.clone(),
+            _ => self.diverged(("read_signal", signal)),
+        }
+    }
+    fn write_signal(&mut self, signal: DigitalSignalId, value: FourStateValue) {
+        match self.take("write_signal") {
+            Call::WriteSignal(asked, written) if *asked == signal && *written == value => {}
+            _ => self.diverged(("write_signal", signal, value)),
+        }
+    }
+    fn defer_update(&mut self, update: DigitalDeferredUpdate) {
+        match self.take("defer_update") {
+            Call::DeferUpdate(deferred) if same(deferred, &update) => {}
+            _ => self.diverged(("defer_update", update)),
+        }
+    }
+    fn write_real_signal(&mut self, signal: DigitalSignalId, value: f64) {
+        match self.take("write_real_signal") {
+            Call::WriteRealSignal(asked, bits) if *asked == signal && *bits == value.to_bits() => {}
+            _ => self.diverged(("write_real_signal", signal, value)),
+        }
+    }
+    fn read_real_signal(&self, signal: DigitalSignalId) -> Option<f64> {
+        match self.take("read_real_signal") {
+            Call::ReadRealSignal(asked, answer) if *asked == signal => *answer,
+            _ => self.diverged(("read_real_signal", signal)),
+        }
+    }
+    fn read_analog_potential(&self, probe: DigitalAnalogProbeId) -> Option<f64> {
+        match self.take("read_analog_potential") {
+            Call::ReadAnalogPotential(asked, answer) if *asked == probe => *answer,
+            _ => self.diverged(("read_analog_potential", probe)),
+        }
+    }
+    fn driver_query(
+        &self,
+        port: DigitalSignalId,
+        query: DigitalDriverQuery,
+        index: Option<u64>,
+    ) -> Result<FourStateValue, String> {
+        match self.take("driver_query") {
+            Call::DriverQuery(asked, kind, at, answer)
+                if *asked == port && *kind == query && *at == index =>
+            {
+                answer.clone()
+            }
+            _ => self.diverged(("driver_query", port, query, index)),
+        }
+    }
+    fn read_analog_flow(&self, probe: DigitalAnalogProbeId) -> Option<f64> {
+        match self.take("read_analog_flow") {
+            Call::ReadAnalogFlow(asked, answer) if *asked == probe => *answer,
+            _ => self.diverged(("read_analog_flow", probe)),
+        }
+    }
+    fn read_analog_variable(&self, probe: DigitalAnalogProbeId) -> Option<f64> {
+        match self.take("read_analog_variable") {
+            Call::ReadAnalogVariable(asked, answer) if *asked == probe => *answer,
+            _ => self.diverged(("read_analog_variable", probe)),
+        }
+    }
+    fn resolution_drivers(&self) -> &[f64] {
+        match self.take("resolution_drivers") {
+            Call::ResolutionDrivers(answer) => answer,
+            _ => self.diverged("resolution_drivers"),
+        }
+    }
+    fn drive_real_signal(&mut self, drive: DigitalRealDrive) {
+        match self.take("drive_real_signal") {
+            Call::DriveRealSignal(driven) if same(driven, &drive) => {}
+            _ => self.diverged(("drive_real_signal", drive)),
+        }
+    }
+    fn drive_signal(&mut self, drive: DigitalDrive) {
+        match self.take("drive_signal") {
+            Call::DriveSignal(driven) if *driven == drive => {}
+            _ => self.diverged(("drive_signal", drive)),
+        }
+    }
+    fn system_task(
+        &mut self,
+        site: DigitalSystemCallId,
+        args: &[DigitalScalar],
+    ) -> Result<DigitalTaskOutcome, DigitalEvalError> {
+        match self.take("system_task") {
+            Call::SystemTask(asked, given, answer)
+                if *asked == site && same(&given.as_slice(), &args) =>
+            {
+                answer.clone()
+            }
+            _ => self.diverged(("system_task", site, args)),
+        }
+    }
+    fn system_function(
+        &mut self,
+        site: DigitalSystemCallId,
+        args: &[DigitalScalar],
+    ) -> Result<DigitalFunctionOutcome, DigitalEvalError> {
+        match self.take("system_function") {
+            Call::SystemFunction(asked, given, answer)
+                if *asked == site && same(&given.as_slice(), &args) =>
+            {
+                answer.clone()
+            }
+            _ => self.diverged(("system_function", site, args)),
+        }
+    }
+    fn procedural_override(&mut self, site: DigitalOverrideId) -> Result<(), DigitalEvalError> {
+        match self.take("procedural_override") {
+            Call::ProceduralOverride(asked, answer) if *asked == site => answer.clone(),
+            _ => self.diverged(("procedural_override", site)),
+        }
+    }
+}
+
+/// Where the activation starts, for both executors.
+pub(crate) enum Begin {
+    Entry,
+    Resume(DigitalResumeState),
+}
+
+/// Run one activation compiled against `environment` and interpreted against
+/// the journal, and answer the compiled outcome once the two agree.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run<E: DigitalEnvironment + ?Sized>(
+    program: &DigitalProgram,
+    plan: &CanonicalDigitalPlan,
+    process: &CfgDigitalProcess,
+    begin: Begin,
+    environment: &mut E,
+    kernel: &mut DigitalKernelScratch,
+    interpreter: &mut DigitalEvalScratch,
+    step_limit: Option<usize>,
+) -> Result<DigitalProcessOutcome, DigitalEvalError> {
+    let mut recording = Recording {
+        inner: environment,
+        journal: RefCell::new(Vec::new()),
+    };
+    // The run's abort hook is the environment too: it may count its polls.
+    let outer = ABORTS.with(|aborts| aborts.replace(Some(Vec::new())));
+    let (compiled, state) = match begin {
+        Begin::Entry => (
+            program.run_unchecked(
+                plan,
+                process,
+                Start::Entry,
+                &mut recording,
+                kernel,
+                step_limit,
+            ),
+            None,
+        ),
+        Begin::Resume(state) => (
+            program.run_unchecked(
+                plan,
+                process,
+                Start::Resume(state.clone()),
+                &mut recording,
+                kernel,
+                step_limit,
+            ),
+            Some(state),
+        ),
+    };
+    let mut replay = Replay {
+        journal: recording.journal.into_inner(),
+        next: Cell::new(0),
+        process: format!("process {} ({:?})", usize::from(process.id), process.kind),
+    };
+    let aborts = ABORTS
+        .with(|aborts| aborts.replace(outer))
+        .unwrap_or_default();
+    let polled = AtomicUsize::new(0);
+    let answer = || {
+        let poll = polled.fetch_add(1, Ordering::Relaxed);
+        aborts.get(poll).copied().unwrap_or(false)
+    };
+    let interpreted = rspice_veriloga_runtime::loop_abort::with_hook(&answer, || match state {
+        None => start_interpreted(plan, process, &mut replay, interpreter, step_limit),
+        Some(state) => {
+            resume_interpreted(plan, process, state, &mut replay, interpreter, step_limit)
+        }
+    });
+    if polled.load(Ordering::Relaxed) != aborts.len() {
+        panic!(
+            "digital oracle: {}: the compiled kernel polled the run's abort {} times and the \
+             interpreter {}",
+            replay.process,
+            aborts.len(),
+            polled.load(Ordering::Relaxed)
+        );
+    }
+    if replay.next.get() != replay.journal.len() {
+        panic!(
+            "digital oracle: {}: the compiled kernel made {} calls and the interpreter {}; the \
+             first it did not make: {:?}",
+            replay.process,
+            replay.journal.len(),
+            replay.next.get(),
+            replay.journal[replay.next.get()]
+        );
+    }
+    if !same(&compiled, &interpreted) {
+        panic!(
+            "digital oracle: {}: outcomes differ\n  compiled:    {compiled:?}\n  interpreted: \
+             {interpreted:?}",
+            replay.process
+        );
+    }
+    compiled
+}
+
+/// The compiled entry points' check: this program against the interpreter.
+pub(crate) fn run_with<E: DigitalEnvironment + ?Sized>(
+    program: &DigitalProgram,
+    plan: &CanonicalDigitalPlan,
+    process: &CfgDigitalProcess,
+    begin: Begin,
+    environment: &mut E,
+    scratch: &mut DigitalKernelScratch,
+    step_limit: Option<usize>,
+) -> Result<DigitalProcessOutcome, DigitalEvalError> {
+    let mut interpreter = scratch.oracle.take().unwrap_or_default();
+    let outcome = run(
+        program,
+        plan,
+        process,
+        begin,
+        environment,
+        scratch,
+        &mut interpreter,
+        step_limit,
+    );
+    scratch.oracle = Some(interpreter);
+    outcome
+}
+
+/// The interpreter's entry points' check: the plan compiled, against them.
+pub(crate) fn run_both<E: DigitalEnvironment + ?Sized>(
+    plan: &CanonicalDigitalPlan,
+    process: &CfgDigitalProcess,
+    begin: Begin,
+    environment: &mut E,
+    scratch: &mut DigitalEvalScratch,
+    step_limit: Option<usize>,
+) -> Result<DigitalProcessOutcome, DigitalEvalError> {
+    let program = super::compile(plan)
+        .unwrap_or_else(|error| panic!("digital oracle: the plan does not compile: {error}"));
+    let mut kernel = scratch.kernel.take().unwrap_or_default();
+    let outcome = run(
+        &program,
+        plan,
+        process,
+        begin,
+        environment,
+        &mut kernel,
+        scratch,
+        step_limit,
+    );
+    scratch.kernel = Some(kernel);
+    outcome
+}

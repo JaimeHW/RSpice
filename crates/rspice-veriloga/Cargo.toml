@@ -65,6 +65,9 @@ default = ["rust-codegen"]
 rust-codegen = []
 # Enable RSpice native JIT compilation. Native mode is full JIT or error.
 native = ["dep:windows-sys"]
+# Run every digital activation both compiled and interpreted and refuse any
+# difference: the differential test of the compiled path. Never shipped.
+digital-oracle = ["native"]
 # Compile deterministic standard WebAssembly modules from the canonical JIT
 # plan. The emitter and verifier are host-testable; browser instantiation lives
 # in the UI worker and is selected separately from the portable interpreter.

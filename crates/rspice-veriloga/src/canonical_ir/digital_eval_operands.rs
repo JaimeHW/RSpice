@@ -1046,3 +1046,97 @@ pub(crate) fn concat<O: DigitalOperands + ?Sized>(
     operands.clear();
     outcome
 }
+
+// ============================================================================
+// Routine storage
+// ============================================================================
+
+/// Write a routine variable's storage (IEEE 1364-2005 section 10.2.2): an
+/// automatic routine's frame slot, or a static one's signal.
+pub(crate) fn store_routine_param<E: DigitalEnvironment + ?Sized>(
+    plan: &CanonicalDigitalPlan,
+    environment: &mut E,
+    slots: &mut [DigitalScalar],
+    id: DigitalRoutineId,
+    param: &super::super::digital::DigitalRoutineParam,
+    value: DigitalScalar,
+) -> Result<(), DigitalEvalError> {
+    use super::super::digital::DigitalRoutineStorage;
+    match (param.storage, value) {
+        (DigitalRoutineStorage::Slot(slot), value) => match slots.get_mut(slot as usize) {
+            Some(stored) => *stored = value,
+            None => {
+                return Err(DigitalEvalError::InvalidRoutineCall {
+                    routine: id,
+                    detail: "an argument names a slot outside its frame",
+                });
+            }
+        },
+        (DigitalRoutineStorage::Signal(signal), DigitalScalar::Real(value)) => {
+            environment.write_real_signal(signal, value);
+        }
+        (DigitalRoutineStorage::Signal(signal), DigitalScalar::FourState(value)) => {
+            let width = declared_signal(plan, signal)?.width;
+            let value = if value.width() == width {
+                value
+            } else {
+                value.resized(width)
+            };
+            environment.write_signal(signal, value);
+        }
+        _ => {
+            return Err(DigitalEvalError::InvalidRoutineCall {
+                routine: id,
+                detail: "an argument value has the wrong domain",
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Read a routine variable's storage.
+pub(crate) fn load_routine_param<E: DigitalEnvironment + ?Sized>(
+    plan: &CanonicalDigitalPlan,
+    environment: &E,
+    slots: &[DigitalScalar],
+    id: DigitalRoutineId,
+    param: &super::super::digital::DigitalRoutineParam,
+) -> Result<DigitalScalar, DigitalEvalError> {
+    use super::super::digital::DigitalRoutineStorage;
+    match param.storage {
+        DigitalRoutineStorage::Slot(slot) => {
+            slots
+                .get(slot as usize)
+                .cloned()
+                .ok_or(DigitalEvalError::InvalidRoutineCall {
+                    routine: id,
+                    detail: "an argument names a slot outside its frame",
+                })
+        }
+        DigitalRoutineStorage::Signal(signal) => {
+            let declared = declared_signal(plan, signal)?;
+            if declared.kind.is_real() {
+                environment
+                    .read_real_signal(signal)
+                    .map(DigitalScalar::Real)
+                    .ok_or(DigitalEvalError::SignalUnavailable(signal))
+            } else {
+                read_signal(environment, declared).map(DigitalScalar::FourState)
+            }
+        }
+    }
+}
+
+// ============================================================================
+// Closed real math
+// ============================================================================
+
+/// A closed compiler expression's unary real operator.
+pub(crate) fn real_unary(op: super::super::cfg::CfgUnaryOp, input: f64) -> f64 {
+    super::super::cfg_eval::apply_unary(op, input)
+}
+
+/// A closed compiler expression's binary real operator.
+pub(crate) fn real_binary(op: super::super::cfg::CfgBinaryOp, left: f64, right: f64) -> f64 {
+    super::super::cfg_eval::apply_binary(op, left, right)
+}

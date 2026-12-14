@@ -119,6 +119,13 @@ pub mod virtual_source;
 #[cfg(any(feature = "native", feature = "wasm-jit"))]
 pub(crate) mod jit;
 
+/// Digital processes, tasks and functions compiled to machine code: what a
+/// digital host runs in place of the process interpreter.
+#[cfg(any(feature = "native", feature = "wasm-jit"))]
+pub mod digital_jit {
+    pub use crate::jit::digital::{DigitalKernelScratch, DigitalProgram, compile};
+}
+
 /// Deterministic standard-WebAssembly JIT compiler and verifier.
 ///
 /// The generated modules are instantiated by the browser worker. Keeping the

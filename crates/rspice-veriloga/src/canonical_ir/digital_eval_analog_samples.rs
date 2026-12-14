@@ -10,12 +10,12 @@ use std::collections::{BTreeSet, VecDeque};
 use super::*;
 
 #[derive(Debug)]
-pub(super) struct AnalogReadPlan {
-    pub(super) captures: HashMap<ValueId, Arc<[ValueId]>>,
+pub(crate) struct AnalogReadPlan {
+    pub(crate) captures: HashMap<ValueId, Arc<[ValueId]>>,
 }
 
 impl AnalogReadPlan {
-    pub(super) fn build(function: &CfgFunction) -> Self {
+    pub(crate) fn build(function: &CfgFunction) -> Self {
         let count = function.blocks.len();
         let mut predecessors = vec![Vec::new(); count];
         for block in &function.blocks {
