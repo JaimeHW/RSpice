@@ -108,6 +108,33 @@ impl Model {
         undeclared
     }
 
+    /// Each parameter of `component`'s compiled module that the instance may
+    /// set on its own line and whose module gives it a number for a default,
+    /// with that default as the module states it: where a sweep of a
+    /// parameter the instance leaves at its default starts.
+    pub fn module_parameter_defaults(&self, component: &Component) -> Vec<(String, String)> {
+        let Some((cell, view)) = self
+            .bound_view(component)
+            .filter(|(cell, view)| states_compiled_parameters(cell, view))
+        else {
+            return Vec::new();
+        };
+        let Ok(contract) = cell_parameter_contract(cell, Some(view)) else {
+            return Vec::new();
+        };
+        let on_a_card = binds_model_card(component);
+        contract
+            .into_iter()
+            .filter(|parameter| !on_a_card || is_instance_parameter(parameter))
+            .filter_map(|parameter| {
+                let default = parameter.default_value?;
+                rspice_vocabulary::quantity::engineering::parse_engineering_value(&default)
+                    .is_ok_and(f64::is_finite)
+                    .then_some((parameter.name.to_ascii_lowercase(), default))
+            })
+            .collect()
+    }
+
     /// Whether `key` is a model parameter the instance's model card owns, so
     /// the instance may not set it.
     pub fn model_card_owns_parameter(&self, component: &Component, key: &str) -> bool {

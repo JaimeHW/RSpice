@@ -73,8 +73,10 @@ fn parameter_unit(design: &DesignState, part: &Component, parameter: &str) -> St
 }
 
 /// The numeric parameters of `part` a sweep may set, each with the value
-/// the drawing gives it: its own value first, when that is a number.
-pub(crate) fn sweepable(part: &Component) -> Vec<(String, String)> {
+/// the drawing gives it: its own value first, when that is a number, then
+/// each of its module's parameters it leaves at a number the module gives as
+/// its default, at that default.
+pub(crate) fn sweepable(model: &Model, part: &Component) -> Vec<(String, String)> {
     // A cell's own text is a caption. Only an actual value= assignment
     // gives such an instance a numeric parameter called value.
     let primary = if part.kind == ComponentType::CellInstance {
@@ -82,7 +84,18 @@ pub(crate) fn sweepable(part: &Component) -> Vec<(String, String)> {
     } else {
         &part.value
     };
-    rspice_design::parameters::numeric_parameters(primary, &part.params)
+    let mut parameters = rspice_design::parameters::numeric_parameters(primary, &part.params);
+    let written = crate::state::parse_params_string(&part.params);
+    for (name, default) in model.module_parameter_defaults(part) {
+        if !written.contains_key(&name)
+            && !parameters
+                .iter()
+                .any(|(listed, _)| listed.eq_ignore_ascii_case(&name))
+        {
+            parameters.push((name, default));
+        }
+    }
+    parameters
 }
 
 /// What the part's own value is called: its resistance, capacitance,
@@ -149,7 +162,7 @@ pub(crate) fn open(state: &mut CanvasParts<'_>, id: u64, parameter: Option<&str>
     else {
         return;
     };
-    let parameters = sweepable(&part);
+    let parameters = sweepable(state.model, &part);
     let Ok(path) = state
         .model
         .workspace
@@ -265,7 +278,7 @@ pub(crate) fn show(
         state.design.interaction.part_sweep = None;
         return;
     };
-    let parameters = sweepable(&part);
+    let parameters = sweepable(state.model, &part);
     let noun = parameter_noun(&part, &open.parameter);
     let unit = parameter_unit(state.design, &part, &open.parameter);
     let shown = shown_path(&open.part);

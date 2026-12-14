@@ -1446,7 +1446,7 @@ fn parameter_row(
     } else {
         row.key.clone()
     };
-    let sweepable = crate::schematic::view::part_sweep::sweepable(component)
+    let sweepable = crate::schematic::view::part_sweep::sweepable(cx.model, component)
         .iter()
         .any(|(name, _)| name.eq_ignore_ascii_case(&parameter));
     let rejection = match &row.editor {

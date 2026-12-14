@@ -121,10 +121,16 @@ impl PartSweepRoutes {
             } else {
                 &part.value
             };
-            let Some((_, authored)) = numeric_parameters(primary, &part.params)
+            // A parameter the part leaves at its module's default is swept
+            // from that default, as Spectre sweeps any instance parameter.
+            let written = numeric_parameters(primary, &part.params)
                 .into_iter()
                 .find(|(name, _)| name.eq_ignore_ascii_case(&sweep.parameter))
-            else {
+                .map(|(_, authored)| authored);
+            let Some(authored) = written.or_else(|| {
+                let at = path.child(&part.name).ok()?;
+                module_default(hierarchy, &at, &part, &sweep.parameter)
+            }) else {
                 return Err(refuse(if sweep.parameter == OWN_VALUE {
                     format!("{part_name} has no numeric value to sweep.")
                 } else {
@@ -228,11 +234,158 @@ fn same_view(a: &CellViewRef, b: &CellViewRef) -> bool {
     a.key().eq_ignore_ascii_case(&b.key())
 }
 
+/// The number the module of the cell instance `part`, at `at`, declares as
+/// `parameter`'s default, when the instance may set it on its own line: the
+/// nominal a sweep of a parameter the instance leaves at its default starts
+/// from. `None` for a part that is no module instance, a parameter the
+/// module does not declare, computes from others or gives no number, and a
+/// model parameter of an instance whose card holds it.
+fn module_default(
+    hierarchy: &HierarchySource<'_>,
+    at: &InstancePath,
+    part: &Component,
+    parameter: &str,
+) -> Option<String> {
+    use rspice_design::library::metadata::{ParameterScope, cell_parameter_contract};
+    if part.kind != ComponentType::CellInstance {
+        return None;
+    }
+    let placed = part.library_cell.as_ref()?;
+    let reference = hierarchy
+        .execution_binding(at)
+        .map(|binding| binding.resolved_reference().clone())
+        .unwrap_or_else(|| HierarchySource::placed_master(placed));
+    let (cell, view) = hierarchy.cell_declaration(&reference)?;
+    let declared = cell_parameter_contract(cell, view)
+        .ok()?
+        .into_iter()
+        .find(|declared| {
+            declared.name.eq_ignore_ascii_case(parameter)
+                || declared
+                    .aliases
+                    .iter()
+                    .any(|alias| alias.eq_ignore_ascii_case(parameter))
+        })?;
+    let on_a_card = placed.model_card.is_some();
+    if on_a_card
+        && declared
+            .declaration
+            .as_ref()
+            .is_some_and(|declaration| declaration.scope == ParameterScope::Model)
+    {
+        return None;
+    }
+    let default = declared.default_value?;
+    rspice_vocabulary::quantity::engineering::parse_engineering_value(&default)
+        .is_ok_and(f64::is_finite)
+        .then_some(default)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rspice_design::library::metadata::{
+        CellParameter, ParameterDeclaration, ParameterScope, ParameterValueType,
+        VERILOGA_PARAMETER_CONTRACT_KEY, encode_veriloga_parameter_contract,
+    };
+    use rspice_design::library::{Cell, Library, LibraryCatalog, View, ViewType};
+    use rspice_design::schematic::component::LibraryCellInstance;
+    use rspice_design::schematic::owned::Schematic;
     use rspice_design::stimulus_library::library::StimulusLibrary;
     use rspice_design_model::Point;
+
+    /// A library holding the cell `amp`, whose `veriloga` view's compile
+    /// declared `gain` with a default of 5, and a drawing placing `X1` of it
+    /// with `params` written on the instance.
+    fn module_instance(params: &str) -> (LibraryCatalog, Schematic) {
+        let gain = CellParameter {
+            name: "gain".to_owned(),
+            aliases: Vec::new(),
+            required: false,
+            default_value: Some("5".to_owned()),
+            declaration: Some(ParameterDeclaration {
+                value_type: ParameterValueType::Real,
+                scope: ParameterScope::Instance,
+                range: None,
+                units: None,
+                description: None,
+                authored_default: None,
+                is_array: false,
+                array_length: None,
+            }),
+        };
+        let mut view = View::new("veriloga", ViewType::VerilogA);
+        view.metadata.insert(
+            VERILOGA_PARAMETER_CONTRACT_KEY.to_owned(),
+            encode_veriloga_parameter_contract(&[gain]).expect("the contract encodes"),
+        );
+        let mut cell = Cell::new("amp");
+        cell.add_view(view);
+        let mut library = Library::new("behavioral");
+        library.add_cell(cell);
+        let mut libraries = LibraryCatalog::default();
+        libraries.add_library(library);
+        let mut binding = LibraryCellInstance::new("behavioral", "amp", "veriloga");
+        binding.parameter_order = vec!["gain".to_owned()];
+        let mut instance = Component::new(1, ComponentType::CellInstance, Point::origin())
+            .with_library_cell(binding)
+            .with_name_value("X1", "amp");
+        instance.params = params.to_owned();
+        let mut top = Schematic::default();
+        top.document_mut_for_test().components.push(instance);
+        (libraries, top)
+    }
+
+    fn sweep(parameter: &str) -> PartSweep {
+        PartSweep {
+            dimension_id: "sweep-gain".to_owned(),
+            part: InstancePath::parse("/X1").expect("a path"),
+            parameter: parameter.to_owned(),
+            deck_name: "rspice_sweep_1".to_owned(),
+        }
+    }
+
+    fn resolve(
+        libraries: &LibraryCatalog,
+        top: &Schematic,
+        parameter: &str,
+    ) -> Result<PartSweepRoutes, PartSweepRefusal> {
+        let buffers = std::collections::HashMap::<String, Schematic>::new();
+        let hierarchy = HierarchySource::from_workspace(libraries, &buffers);
+        PartSweepRoutes::resolve(
+            &[sweep(parameter)],
+            top.document(),
+            &CellViewRef::new("work", "top", "schematic"),
+            &hierarchy,
+            &TestStimuli::drawn(StimulusLibrary::empty()),
+        )
+    }
+
+    /// A module parameter the instance leaves at its default is swept from
+    /// the default the module declares, and the instance line writes the
+    /// deck parameter in its place.
+    #[test]
+    fn a_module_parameter_left_at_its_default_is_swept_from_that_default() {
+        let (libraries, top) = module_instance("");
+        let routes = resolve(&libraries, &top, "gain").expect("gain is the module's");
+        assert_eq!(routes.parameter_lines(), [".param rspice_sweep_1=5"]);
+        let view = CellViewRef::new("work", "top", "schematic");
+        let written = routes
+            .written(&view, &top.document().components[0])
+            .expect("X1 is written with the deck parameter");
+        assert_eq!(written.params, "gain={rspice_sweep_1}");
+    }
+
+    /// A value the instance writes stays the nominal, and a parameter the
+    /// module does not declare is refused as before.
+    #[test]
+    fn a_written_value_is_the_nominal_and_an_undeclared_one_is_refused() {
+        let (libraries, top) = module_instance("gain=12");
+        let routes = resolve(&libraries, &top, "gain").expect("gain is written");
+        assert_eq!(routes.parameter_lines(), [".param rspice_sweep_1=12"]);
+        let refusal = resolve(&libraries, &top, "vos").expect_err("vos is not declared");
+        assert_eq!(refusal.message, "X1 has no parameter vos to sweep.");
+    }
 
     #[test]
     fn compiled_value_and_gain_sweeps_do_not_target_the_caption() {
