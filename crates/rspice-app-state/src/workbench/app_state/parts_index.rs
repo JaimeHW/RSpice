@@ -1506,6 +1506,8 @@ fn library_parts(
             continue;
         }
         let op_amp = is_op_amp(&interface.ports, interface.description.as_deref());
+        // A vendor's power MOSFET: one MOSFET, its leads on the pins.
+        let mosfet = interface.power_mosfet.as_ref().filter(|_| !op_amp);
         let (text, site) = text_of(
             interface.file_path.as_ref(),
             &interface.name,
@@ -1524,13 +1526,16 @@ fn library_parts(
             form: PartForm::Subcircuit,
             class: if op_amp {
                 DeviceClass::OpAmp
+            } else if mosfet.is_some() {
+                DeviceClass::Mosfet
             } else {
                 DeviceClass::Subcircuit
             },
-            kind: if op_amp {
-                "Op-amp subcircuit".to_owned()
-            } else {
-                format!("Subcircuit, {} pins", interface.ports.len())
+            kind: match mosfet {
+                _ if op_amp => "Op-amp subcircuit".to_owned(),
+                Some(mosfet) if mosfet.p_channel => "P-channel power MOSFET".to_owned(),
+                Some(_) => "N-channel power MOSFET".to_owned(),
+                None => format!("Subcircuit, {} pins", interface.ports.len()),
             },
             description: interface
                 .description
@@ -1554,7 +1559,11 @@ fn library_parts(
             used_by: Vec::new(),
             ratings: Vec::new(),
             datasheet: library.datasheet(&interface.name).into(),
-            keywords: device_class_keywords(if op_amp { "opamp" } else { SUBCIRCUIT_CLASS }),
+            keywords: device_class_keywords(match mosfet {
+                _ if op_amp => "opamp",
+                Some(_) => "mosfet-vdmos",
+                None => SUBCIRCUIT_CLASS,
+            }),
             functional: None,
             older: Vec::new(),
             in_folder: None,
@@ -2407,6 +2416,53 @@ e1 out vss in vss 1
                 .all(|found| catalog.at(found.place).is_none_or(|part| !part.helper)),
             "a search does not find a helper"
         );
+    }
+
+    /// A vendor's power MOSFET written as a subcircuit is a MOSFET part of
+    /// the channel its card states: its pins are the drain, the gate and the
+    /// source its MOSFET's leads reach, and it is placed as the MOSFET.
+    #[test]
+    fn a_power_mosfet_subcircuit_is_a_mosfet_part() {
+        use crate::state::part_placement::PinRole;
+        use rspice_design::symbol_generation::{Channel, GeneratedBody};
+        let mut model = Model::session_start();
+        model.model_library_manager.clear();
+        let text = ".subckt NFET 2 1 3\nLdrain 2 5 1n\nRdrain 5 16 4m\nRgate 1 6 1\n\
+                    Rsource 7 3 1m\nM1 16 6 7 7 inner W=1 L=1u\n.model inner NMOS(VTO=2)\n\
+                    .ends NFET\n.subckt PFET D G S\nM1 D G S SI_VD\n\
+                    .model SI_VD VDMOS(pchan Vto=-1)\n.ends PFET\n";
+        model
+            .model_library_manager
+            .load_library_bytes("fets.lib", text.as_bytes().to_vec(), None)
+            .expect("the fixture source parses");
+
+        let catalog = build(&model);
+        for (name, kind, channel) in [
+            ("NFET", "N-channel power MOSFET", Channel::N),
+            ("PFET", "P-channel power MOSFET", Channel::P),
+        ] {
+            let part = catalog
+                .parts
+                .iter()
+                .find(|part| part.name == name)
+                .expect("the file lists its MOSFETs");
+            assert_eq!(
+                (part.class, part.kind.as_str()),
+                (DeviceClass::Mosfet, kind)
+            );
+            let Some(Ok(PartPlacement::CellInstance(binding))) =
+                part.placement(&model.model_library_manager)
+            else {
+                panic!("a subcircuit is placed as an instance");
+            };
+            assert_eq!(
+                binding.terminal_roles,
+                [PinRole::Drain, PinRole::Gate, PinRole::Source]
+            );
+            let ports = binding.interface().expect("the interface is bound");
+            let symbol = binding.generated_block(&ports);
+            assert_eq!(symbol.body, GeneratedBody::Mosfet(channel), "{name}");
+        }
     }
 
     #[test]

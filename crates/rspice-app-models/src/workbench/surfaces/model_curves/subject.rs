@@ -1,6 +1,7 @@
 //! A part a loaded library holds, as the engine measures it: the device its
-//! card declares, or the op-amp its subcircuit's pins describe, and the text
-//! a run of the open test reads with it.
+//! card declares, the op-amp its subcircuit's pins describe, or the power
+//! MOSFET its subcircuit's body is, and the text a run of the open test reads
+//! with it.
 
 use std::hash::{Hash, Hasher};
 use std::path::{Component, Path, PathBuf};
@@ -147,24 +148,30 @@ pub fn curve_model_of_part(
                         library.name
                     ))
                 })?;
-            let pins = op_amp_pins(&interface.ports, interface.description.as_deref()).ok_or_else(
-                || {
+            // An op-amp by its pins, or a vendor's power MOSFET by its body.
+            let (device, pins) = op_amp_pins(&interface.ports, interface.description.as_deref())
+                .map(|pins| (CurveDevice::OpAmp, pins))
+                .or_else(|| {
+                    let mosfet = interface.power_mosfet.as_ref()?;
+                    let polarity = if mosfet.p_channel {
+                        Polarity::P
+                    } else {
+                        Polarity::N
+                    };
+                    Some((CurveDevice::Mosfet(polarity), mosfet_pins(&mosfet.roles)))
+                })
+                .ok_or_else(|| {
                     NoBench(
                         "Its pins do not name an op-amp's inputs, supplies and output, and \
                          no other subcircuit has a bench."
                             .to_owned(),
                     )
-                },
-            )?;
+                })?;
             let sections = match interface.section.as_deref() {
                 Some(section) => sections_reading(library, &[section], &run),
                 None => Vec::new(),
             };
-            (
-                CurveDevice::OpAmp,
-                CurveModelForm::Subcircuit { pins },
-                sections,
-            )
+            (device, CurveModelForm::Subcircuit { pins }, sections)
         }
     };
     let own = CurveLibrary {
@@ -328,6 +335,20 @@ pub(super) fn op_amp_pins(
     .into_iter()
     .all(named)
     .then_some(pins)
+}
+
+/// The terminal each pin of a power MOSFET is, by its role: the drain, the
+/// gate and the source, and none for any other pin.
+fn mosfet_pins(roles: &[PinRole]) -> Vec<Option<Terminal>> {
+    roles
+        .iter()
+        .map(|role| match role {
+            PinRole::Drain => Some(Terminal::Drain),
+            PinRole::Gate => Some(Terminal::Gate),
+            PinRole::Source => Some(Terminal::Source),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The text a part is read from: its library's own files; or, for a part

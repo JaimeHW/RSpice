@@ -132,8 +132,21 @@ pub(crate) fn instance_of_subcircuit(
     // uses, so a placed part and a placed imported subcircuit are the same
     // kind of object to everything downstream.
     let mut binding = LibraryCellInstance::new(&library.name, id, "spice");
-    let roles =
-        rspice_design::pin_roles::infer_pin_roles(terminals, interface.description.as_deref());
+    // A vendor's power MOSFET's pins are the drain, the gate and the source
+    // its MOSFET's leads reach, whatever they are named or numbered.
+    let mosfet = (interface.power_mosfet.as_ref()).filter(|_| {
+        !crate::workbench::app_state::parts_index::is_op_amp(
+            terminals,
+            interface.description.as_deref(),
+        )
+    });
+    let roles = match mosfet {
+        Some(mosfet) => mosfet.roles.clone(),
+        None => {
+            rspice_design::pin_roles::infer_pin_roles(terminals, interface.description.as_deref())
+        }
+    };
+    binding.p_channel = mosfet.is_some_and(|mosfet| mosfet.p_channel);
     binding.bind_interface_with_roles(
         &terminals
             .iter()
@@ -188,6 +201,8 @@ mod tests {
                 file_path: None,
                 source_line: Some(12),
                 section: None,
+                calls: Vec::new(),
+                power_mosfet: None,
             },
         );
         let PartPlacement::CellInstance(binding) =
@@ -201,8 +216,6 @@ mod tests {
             1,
             ComponentType::CellInstance,
             rspice_design_model::Point::origin(),
-                calls: Vec::new(),
-                power_mosfet: None,
         )
         .with_library_cell(*binding);
         let block = component.instance_block();

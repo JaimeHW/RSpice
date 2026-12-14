@@ -276,7 +276,7 @@ impl GeneratedSymbol {
         let mut outline = match self.body {
             GeneratedBody::Block => vec![(rectangle_corners(min, max).to_vec(), true)],
             GeneratedBody::Amplifier => amplifier_outline(&self.pins, min, max),
-            GeneratedBody::Mosfet(channel) => mosfet_strokes()
+            GeneratedBody::Mosfet(channel) => mosfet_strokes(self.pins.len())
                 .into_iter()
                 .map(|points| (points, false))
                 .chain([(mosfet_arrow(channel).to_vec(), true)])
@@ -308,7 +308,7 @@ impl GeneratedSymbol {
                     style: Default::default(),
                 })
                 .collect(),
-            GeneratedBody::Mosfet(channel) => mosfet_strokes()
+            GeneratedBody::Mosfet(channel) => mosfet_strokes(self.pins.len())
                 .into_iter()
                 .map(|points| SymbolShape::Polyline {
                     points,
@@ -647,8 +647,9 @@ const MOSFET_HEIGHT: i32 = 80;
 
 /// The MOSFET's strokes, the house four-terminal drawing's: the gate lead
 /// and plate, the channel broken in three for an enhancement device, and
-/// the drain, source and bulk leads meeting it.
-fn mosfet_strokes() -> Vec<Vec<Point>> {
+/// the drain, source and bulk leads meeting it. A three-terminal one, a
+/// power MOSFET, has its bulk tied to its source inside the drawing.
+fn mosfet_strokes(terminals: usize) -> Vec<Vec<Point>> {
     let points = |list: &[(i32, i32)]| list.iter().map(|&(x, y)| Point::new(x, y)).collect();
     vec![
         points(&[(-20, 0), (-7, 0)]),
@@ -658,7 +659,11 @@ fn mosfet_strokes() -> Vec<Vec<Point>> {
         points(&[(-3, 10), (-3, 28)]),
         points(&[(20, -40), (20, -28), (-3, -28)]),
         points(&[(20, 40), (20, 28), (-3, 28)]),
-        points(&[(20, 0), (-3, 0)]),
+        if terminals == 3 {
+            points(&[(-3, 0), (20, 0), (20, 28)])
+        } else {
+            points(&[(20, 0), (-3, 0)])
+        },
     ]
 }
 
@@ -668,6 +673,16 @@ fn mosfet_arrow(channel: Channel) -> [Point; 3] {
         Channel::N => [Point::new(-2, 0), Point::new(5, -3), Point::new(5, 3)],
         Channel::P => [Point::new(8, 0), Point::new(1, -3), Point::new(1, 3)],
     }
+}
+
+/// Whether `roles` are a power MOSFET's pin set: a drain, a gate and a
+/// source, each once, the bulk tied to the source inside.
+fn is_power_mosfet_pin_set(roles: &[PinRole]) -> bool {
+    let power = [PinRole::Drain, PinRole::Gate, PinRole::Source];
+    roles.len() == power.len()
+        && power
+            .iter()
+            .all(|role| roles.iter().filter(|named| *named == role).count() == 1)
 }
 
 /// Whether `roles` are a transistor's pin set: a drain, a gate, a source and
@@ -695,7 +710,9 @@ pub fn generate_transistor(
     roles: &[PinRole],
     channel: Channel,
 ) -> Option<GeneratedSymbol> {
-    if ports.len() != roles.len() || !is_transistor_pin_set(roles) {
+    if ports.len() != roles.len()
+        || !(is_transistor_pin_set(roles) || is_power_mosfet_pin_set(roles))
+    {
         return None;
     }
     let (half_width, half_height) = (MOSFET_WIDTH / 2, MOSFET_HEIGHT / 2);

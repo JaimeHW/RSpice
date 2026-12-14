@@ -219,6 +219,40 @@ fn a_loaded_librarys_part_is_measured_from_the_librarys_own_text() {
     assert!(refusal.0.contains("NOPART"), "{refusal:?}");
 }
 
+/// A vendor's power MOSFET written as a subcircuit, its pins numbered with
+/// nothing saying which is which, is measured as a MOSFET on the pins its
+/// MOSFET's leads reach through the package's resistances and inductances.
+#[test]
+fn a_power_mosfet_subcircuit_is_measured_as_a_mosfet() {
+    let text = ".subckt FET 2 1 3\nLdrain 2 5 1n\nRdrain 5 16 4m\nRgate 1 6 1\n\
+                Rsource 7 3 1m\nM1 16 6 7 7 inner W=1 L=1u\n.model inner NMOS(VTO=2 KP=5)\n\
+                .ends FET\n";
+    let mut manager = ModelLibraryManager::new();
+    let name = manager
+        .load_library_bytes("fet.lib", text.as_bytes().to_vec(), None)
+        .expect("the vendor file loads");
+    let library = manager.get_library(&name).expect("the library is held");
+
+    let fet = curve_model_of_part(
+        &RunReads::default(),
+        library,
+        "FET",
+        LibraryPartKind::Subcircuit,
+    )
+    .expect("a power MOSFET subcircuit has a bench");
+    assert_eq!(fet.device, CurveDevice::Mosfet(Polarity::N));
+    assert_eq!(
+        fet.form,
+        CurveModelForm::Subcircuit {
+            pins: vec![
+                Some(Terminal::Drain),
+                Some(Terminal::Gate),
+                Some(Terminal::Source)
+            ]
+        }
+    );
+}
+
 /// A foundry's diode: each corner reads the section of the same file that
 /// holds the card, and the card reads a switch it does not set.
 const KIT: &str = ".lib typical\n.lib 'kit.lib' diode_t\n.param dscale=1\n.endl typical\n\

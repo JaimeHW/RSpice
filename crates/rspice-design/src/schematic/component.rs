@@ -97,6 +97,10 @@ pub struct LibraryCellInstance {
     /// amplifier pin set draws the amplifier triangle.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub terminal_roles: Vec<super::port::PinRole>,
+    /// The bound subcircuit is a P-channel MOSFET, which its name need not
+    /// say: a vendor's power MOSFET, whose card states its channel.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub p_channel: bool,
     /// Distinguishes an explicitly bound zero-port interface from legacy
     /// bindings whose absent terminal metadata still requires compatibility
     /// fallback geometry.
@@ -260,6 +264,7 @@ impl LibraryCellInstance {
             terminal_order: Vec::new(),
             terminal_dirs: Vec::new(),
             terminal_roles: Vec::new(),
+            p_channel: false,
             interface_bound: false,
             builtin_xspice: None,
             builtin_functional: None,
@@ -386,18 +391,19 @@ impl LibraryCellInstance {
 
     /// The block an instance of this binding draws for `ports`: the one the
     /// catalog sets, otherwise the symbol the generation rules give the
-    /// interface and its roles, a transistor drawn by the channel its cell's
-    /// name states.
+    /// interface and its roles, a transistor drawn by the channel its card
+    /// states or else its cell's name.
     pub fn generated_block(
         &self,
         ports: &[super::port::PortSpec],
     ) -> crate::symbol_generation::GeneratedSymbol {
+        use crate::symbol_generation::{Channel, generate_cell_symbol, generate_transistor};
         self.catalog_block(ports).unwrap_or_else(|| {
-            crate::symbol_generation::generate_cell_symbol(
-                ports,
-                self.interface_roles(),
-                &self.cell,
-            )
+            let roles = self.interface_roles();
+            self.p_channel
+                .then(|| generate_transistor(ports, roles, Channel::P))
+                .flatten()
+                .unwrap_or_else(|| generate_cell_symbol(ports, roles, &self.cell))
         })
     }
 
