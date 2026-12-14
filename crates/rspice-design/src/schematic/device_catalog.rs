@@ -1146,6 +1146,16 @@ mod tests {
                 .insert("d_vcd", "non-device.deck-stimulus.d_vcd")
                 .is_none()
         );
+        // The multi-bit converters are placed from their own catalog, whose
+        // parts redraw their pins as their settings change.
+        for descriptor in crate::schematic::converter_catalog::converter_parts() {
+            let name = descriptor.model_type;
+            assert!(registry.contains(name), "{name} is not registered");
+            assert!(
+                dispositions.insert(name, descriptor.stable_id).is_none(),
+                "duplicate disposition for {name}"
+            );
+        }
 
         let mut missing = registry
             .model_names()
