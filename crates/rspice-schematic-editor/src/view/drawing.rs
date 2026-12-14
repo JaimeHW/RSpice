@@ -1325,44 +1325,21 @@ pub fn draw_artwork_lead_extensions(
     let font = rspice_ui_kit::theme::mono(size, rspice_ui_kit::theme::FontWeight::Regular);
     let color = stroke.color.gamma_multiply(0.75);
     for name in component.artwork_terminal_names() {
-        let reach = component.transform_point(name.reach);
-        if reach.x == 0 && reach.y != 0 {
-            // A name reaching straight up or down reads along its lead.
-            let start = if reach.y > 0 {
-                egui::Align::Max
-            } else {
-                egui::Align::Min
-            };
+        let (along, across, upward) = component.artwork_name_setting(name.reach);
+        let align = text_align(along, across);
+        if upward {
             paint_upward_text(
                 painter,
                 to_screen(name.at),
-                egui::Align2([start, egui::Align::Center]),
+                align,
                 &name.text,
                 font.clone(),
                 color,
             );
         } else {
-            painter.text(
-                to_screen(name.at),
-                artwork_name_align(component, name.reach),
-                &name.text,
-                font.clone(),
-                color,
-            );
+            painter.text(to_screen(name.at), align, &name.text, font.clone(), color);
         }
     }
-}
-
-/// How a name an artwork letters hangs off its anchor once the instance is
-/// turned: its box reaches the way the artwork set it, kept upright.
-pub(crate) fn artwork_name_align(component: &Component, reach: Point) -> egui::Align2 {
-    let reach = component.transform_point(reach);
-    let edge = |step: i32| match step.signum() {
-        1 => egui::Align::Min,
-        -1 => egui::Align::Max,
-        _ => egui::Align::Center,
-    };
-    egui::Align2([edge(reach.x), edge(reach.y)])
 }
 
 /// Where a primitive's name and value sit and how they hang off their

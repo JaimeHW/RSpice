@@ -436,8 +436,7 @@ pub struct GlyphName {
     /// The name's anchor in symbol coordinates.
     pub at: Point,
     /// Which way the name's box reaches from the anchor on each axis:
-    /// 1 toward positive, -1 toward negative, 0 centred on it. A name that
-    /// reaches along one axis only reads along its lead.
+    /// 1 toward positive, -1 toward negative, 0 centred on it.
     pub reach: Point,
 }
 

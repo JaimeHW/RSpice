@@ -8,6 +8,7 @@
 
 use super::*;
 use rspice_design::schematic::component_display::SchematicParameterLabelVisibility;
+use rspice_design::schematic::label_layout::{LayoutPoint, PlacedText};
 use rspice_design::schematic::{component_type::ComponentType, drawing_metrics};
 
 pub(super) struct SemanticSceneCompiler<'a> {
@@ -1136,13 +1137,32 @@ impl<'a> SemanticSceneCompiler<'a> {
             });
         }
         for name in component.artwork_terminal_names() {
-            let reach = component.transform_point(name.reach);
-            // A name reaching straight up or down reads along its lead.
-            let placement = match (reach.x.signum(), reach.y.signum()) {
-                (0, 1) => (TextAnchor::End, SceneTextRotation::CounterClockwise90),
-                (0, -1) => (TextAnchor::Start, SceneTextRotation::CounterClockwise90),
-                (-1, _) => (TextAnchor::End, SceneTextRotation::Upright),
-                _ => (TextAnchor::Start, SceneTextRotation::Upright),
+            if (name.reach.x == 0) != (name.reach.y == 0) {
+                // A grown box's names, hung off their anchors as the canvas
+                // hangs them.
+                let (horizontal, vertical, upward) = component.artwork_name_setting(name.reach);
+                let at = world(name.at);
+                self.placed_lines(
+                    PlacedText {
+                        anchor: LayoutPoint {
+                            x: at.x as f32,
+                            y: at.y as f32,
+                        },
+                        horizontal,
+                        vertical,
+                        upward,
+                    },
+                    &name.text,
+                    SceneFont::Sans,
+                    1_900.0 / SCHEMATIC_UNIT_UM as f32,
+                    stroke.color,
+                )?;
+                continue;
+            }
+            let anchor = if component.transform_point(name.reach).x < 0 {
+                TextAnchor::End
+            } else {
+                TextAnchor::Start
             };
             self.add_text_placed(
                 self.schematic_point(world(name.at))?,
@@ -1150,7 +1170,7 @@ impl<'a> SemanticSceneCompiler<'a> {
                 SceneFont::Sans,
                 1_900,
                 stroke.color,
-                placement,
+                (anchor, SceneTextRotation::Upright),
             )?;
         }
         Ok(())

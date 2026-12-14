@@ -1224,10 +1224,32 @@ impl Component {
             .unwrap_or_default()
     }
 
+    /// How a name the artwork letters, reaching `reach` from its anchor, is
+    /// set once the instance is placed: the edge of its run at the anchor
+    /// along its reading and across it, and whether it reads upward. A name
+    /// reaching along one axis only, as a grown box letters its terminals,
+    /// is set level in the symbol's own frame and turns a quarter with the
+    /// instance; any other stays level, reaching the way it was set.
+    pub fn artwork_name_setting(&self, reach: Point) -> (TextEdge, TextEdge, bool) {
+        let turned = self.transform_point(reach);
+        let edge = |step: i32| match step.signum() {
+            1 => TextEdge::Start,
+            -1 => TextEdge::End,
+            _ => TextEdge::Center,
+        };
+        let quarter = matches!(self.rotation, Rotation::R90 | Rotation::R270);
+        if quarter && (reach.x == 0) != (reach.y == 0) {
+            // Read upward, a run starts at its foot.
+            (edge(-turned.y), edge(turned.x), true)
+        } else {
+            (edge(turned.x), edge(turned.y), false)
+        }
+    }
+
     /// The terminal names the artwork letters beside its terminals: a
     /// device glyph's back gates, thermal nodes and extras; the terminals a
-    /// code model's artwork does not draw, and inside a grown box every
-    /// terminal of a port with more than one.
+    /// code model's artwork does not draw, and inside a grown box that
+    /// letters any, every terminal but a clock.
     pub fn artwork_terminal_names(&self) -> Vec<super::generated_veriloga_catalog::GlyphName> {
         let Some(ports) = self
             .library_cell

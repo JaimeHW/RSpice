@@ -438,10 +438,11 @@ fn place(layout: &Drawn, binding: &LibraryCellInstance) -> Option<CatalogArtwork
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mark {
     Plain,
-    /// A bus slash across the lead while the port has a single terminal,
-    /// as the artwork drew it.
+    /// A bus slash across the lead while the box letters nothing, as the
+    /// artwork drew it.
     Bus,
-    /// A dynamic-input wedge inside the box, as the artwork drew it.
+    /// A dynamic-input wedge inside the box, as the artwork drew it; the
+    /// wedge names the terminal, so it is never lettered.
     Clock,
 }
 
@@ -652,6 +653,10 @@ const GROWN: &[Grown] = &[
 /// [`GENERATED_PIN_LABEL_SIZE`] in the monospace face.
 const HALF_LETTER: i32 = 4;
 const ADVANCE: f32 = GENERATED_PIN_LABEL_SIZE * 0.6;
+/// The space between two rows of names one grid step apart, kept between
+/// any two names that stand one above the other and between the outermost
+/// row and the box.
+const ROW_GAP: i32 = GRID - 2 * HALF_LETTER;
 
 /// A bus slash's reach from the middle of its lead in x and y, on a level
 /// lead and on an upright one, as the artwork draws it.
@@ -666,6 +671,11 @@ struct OnEdge {
     terminal: usize,
     mark: Mark,
     lettered: bool,
+}
+
+/// `value` rounded up to a whole number of `step`s.
+const fn up_to(value: i32, step: i32) -> i32 {
+    (value + step - 1).div_euclid(step) * step
 }
 
 /// The width of `text` lettered at [`GENERATED_PIN_LABEL_SIZE`].
@@ -706,13 +716,13 @@ fn xy(point: Point) -> (f32, f32) {
 /// along the edge.
 type Placing = Vec<(i32, OnEdge)>;
 
-/// Where the terminals of two facing edges stand along them, one grid step
-/// apart, and the centre line both are symmetric about. Edges of one parity
-/// centre on one line, between two grid lines for an even count; an even
-/// edge facing an odd one leaves its middle place empty, as an amplifier's
+/// Where the terminals of two facing edges stand along them, `pitch` apart,
+/// and the centre line both are symmetric about. Edges of one parity centre
+/// on one line, halfway between two places for an even count; an even edge
+/// facing an odd one leaves its middle place empty, as an amplifier's
 /// inputs flank its output. A gap between two ports stays only where its
 /// edge stays symmetric.
-fn facing_edges(a: &[Option<OnEdge>], b: &[Option<OnEdge>]) -> (i32, Placing, Placing) {
+fn facing_edges(a: &[Option<OnEdge>], b: &[Option<OnEdge>], pitch: i32) -> (i32, Placing, Placing) {
     let variants = |run: &[Option<OnEdge>]| {
         let mut variants = vec![run.to_vec()];
         if run.iter().any(Option::is_none) {
@@ -729,7 +739,7 @@ fn facing_edges(a: &[Option<OnEdge>], b: &[Option<OnEdge>]) -> (i32, Placing, Pl
     let mut layouts = Vec::new();
     for a in variants(a) {
         for b in variants(b) {
-            let (centre, at_a, at_b) = facing(a.len(), b.len());
+            let (centre, at_a, at_b) = facing(a.len(), b.len(), pitch);
             layouts.push((centre, place(&a, &at_a), place(&b, &at_b)));
         }
     }
@@ -748,13 +758,13 @@ fn facing_edges(a: &[Option<OnEdge>], b: &[Option<OnEdge>]) -> (i32, Placing, Pl
     layouts.swap_remove(chosen)
 }
 
-/// Where `a` and `b` places of two facing edges stand along them, and the
-/// centre line both are symmetric about.
-fn facing(a: usize, b: usize) -> (i32, Vec<i32>, Vec<i32>) {
+/// Where `a` and `b` places `pitch` apart on two facing edges stand along
+/// them, and the centre line both are symmetric about.
+fn facing(a: usize, b: usize, pitch: i32) -> (i32, Vec<i32>, Vec<i32>) {
     let odd = |count: usize| count % 2 == 1;
     let centred = |count: usize, centre: i32| {
         (0..count as i32)
-            .map(|k| centre + GRID * k - GRID / 2 * (count as i32 - 1))
+            .map(|k| centre + pitch * k - pitch / 2 * (count as i32 - 1))
             .collect::<Vec<_>>()
     };
     if a > 0 && b > 0 && odd(a) != odd(b) {
@@ -764,14 +774,14 @@ fn facing(a: usize, b: usize) -> (i32, Vec<i32>, Vec<i32>) {
             }
             let half = count as i32 / 2;
             (0..count as i32)
-                .map(|k| GRID * if k < half { k - half } else { k - half + 1 })
+                .map(|k| pitch * if k < half { k - half } else { k - half + 1 })
                 .collect()
         };
         return (0, flank(a), flank(b));
     }
     let count = a.max(b);
     let centre = if count > 0 && !odd(count) {
-        GRID / 2
+        pitch / 2
     } else {
         0
     };
@@ -795,6 +805,9 @@ fn grow(layout: &Grown, binding: &LibraryCellInstance) -> Option<CatalogArtwork>
     let count = binding.terminal_order.len();
     let mut placed = vec![false; count];
     let mut runs: [Vec<Option<OnEdge>>; 4] = Default::default();
+    // A box with a port of more than one terminal letters every terminal
+    // but a clock, whose wedge names it; any other box letters none.
+    let mut lettered = false;
     for (run, edge) in runs.iter_mut().zip(&layout.edges) {
         for slot in edge.slots {
             match *slot {
@@ -804,7 +817,7 @@ fn grow(layout: &Grown, binding: &LibraryCellInstance) -> Option<CatalogArtwork>
                         .ports
                         .iter()
                         .find(|port| port.name.eq_ignore_ascii_case(name))?;
-                    let lettered = port.terminals.len() > 1;
+                    lettered |= port.terminals.len() > 1;
                     for &terminal in &port.terminals {
                         let seen = placed.get_mut(terminal)?;
                         if *seen {
@@ -814,7 +827,7 @@ fn grow(layout: &Grown, binding: &LibraryCellInstance) -> Option<CatalogArtwork>
                         run.push(Some(OnEdge {
                             terminal,
                             mark,
-                            lettered,
+                            lettered: false,
                         }));
                     }
                 }
@@ -835,17 +848,30 @@ fn grow(layout: &Grown, binding: &LibraryCellInstance) -> Option<CatalogArtwork>
     if placed.contains(&false) {
         return None;
     }
-    // Each pair of facing edges stands its terminals one grid step apart,
-    // both symmetric about one centre line.
-    let [left_run, right_run, top_run, bottom_run] = &runs;
-    let (cy, left, right) = facing_edges(left_run, right_run);
-    let (cx, top, bottom) = facing_edges(top_run, bottom_run);
+    for entry in runs.iter_mut().flatten().flatten() {
+        entry.lettered = lettered && entry.mark != Mark::Clock;
+    }
     let text = |terminal: usize| {
         binding
             .terminal_order
             .get(terminal)
             .map_or("", String::as_str)
     };
+    let gutter = GENERATED_LABEL_GUTTER;
+    // Each pair of facing edges stands its terminals symmetric about one
+    // centre line: down the sides one grid step apart, along the top and
+    // bottom, whose names are lettered level and centred on their
+    // terminals, far enough apart for the longest name and a gutter.
+    let [left_run, right_run, top_run, bottom_run] = &runs;
+    let pitch = top_run
+        .iter()
+        .chain(bottom_run)
+        .flatten()
+        .filter(|entry| entry.lettered)
+        .map(|entry| up_to(letters(text(entry.terminal)) + gutter, GRID))
+        .fold(GRID, i32::max);
+    let (cy, left, right) = facing_edges(left_run, right_run, GRID);
+    let (cx, top, bottom) = facing_edges(top_run, bottom_run, pitch);
     // How far an edge's terminals, or its lettered ones, reach either way
     // from the centre line.
     let reach = |edge: &[(i32, OnEdge)], centre: i32, lettered: bool| {
@@ -854,21 +880,19 @@ fn grow(layout: &Grown, binding: &LibraryCellInstance) -> Option<CatalogArtwork>
             .map(|(along, _)| (along - centre).abs())
             .max()
     };
+    let width = |entry: &OnEdge| letters(text(entry.terminal));
     let span = |edge: &[(i32, OnEdge)]| {
         edge.iter()
             .filter(|(_, entry)| entry.lettered)
-            .map(|(_, entry)| letters(text(entry.terminal)))
+            .map(|(_, entry)| width(entry))
             .max()
             .unwrap_or(0)
     };
-    let [span_left, span_right, span_top, span_bottom] =
-        [&left, &right, &top, &bottom].map(|edge| span(edge.as_slice()));
     let (ink_left, ink_top, ink_right, ink_bottom) = layout.ink;
     let ink_half = (
         ((ink_right - ink_left) / 2.0).ceil() as i32,
         ((ink_bottom - ink_top) / 2.0).ceil() as i32,
     );
-    let gutter = GENERATED_LABEL_GUTTER;
     // Where each edge's terminals end up on the grid: its lead, less the
     // centre line on the low side and plus it on the high side.
     let leads = |low: usize, high: usize, edges: [&Vec<(i32, OnEdge)>; 2], centre: i32| {
@@ -884,61 +908,80 @@ fn grow(layout: &Grown, binding: &LibraryCellInstance) -> Option<CatalogArtwork>
 
     // The box is centred on its terminals and its icon, as small as the
     // terminals, with the margin the artwork gives its own, and the names
-    // lettered inside it allow.
+    // lettered inside it allow. Across it first: the names along the top
+    // and bottom inside its sides, those down the sides clear of the icon.
     let (mut half_width, mut half_height) = layout.half;
+    for &(along, entry) in top.iter().chain(&bottom) {
+        let from_centre = (along - cx).abs();
+        half_width = half_width.max(from_centre + layout.margin);
+        if entry.lettered {
+            half_width = half_width.max(from_centre + up_to(width(&entry), 2) / 2 + gutter);
+        }
+    }
+    for span in [span(&left), span(&right)] {
+        if span > 0 {
+            half_width = half_width.max(ink_half.0 + 2 * gutter + span);
+        }
+    }
+    let w = onto_grid(half_width, &leads(0, 1, [&left, &right], cx))?;
+
+    // Then down it: the rows of names down the sides, and one row of names
+    // under the top and over the bottom, each clear of the icon by a gutter
+    // and of any name beside it by the gap between two rows.
     for edge in [&left, &right] {
         if let Some(most) = reach(edge.as_slice(), cy, false) {
             half_height = half_height.max(most + layout.margin);
         }
         if let Some(most) = reach(edge.as_slice(), cy, true) {
-            half_height = half_height.max(most + HALF_LETTER + 1);
+            half_height = half_height.max(most + HALF_LETTER + ROW_GAP);
         }
     }
-    // Names clear the icon by a gutter.
-    for span in [span_top, span_bottom] {
-        if span > 0 {
-            half_height = half_height.max(ink_half.1 + 2 * gutter + span);
+    // Boxes about the box's centre: left, top, right, bottom.
+    let mut beside = vec![((-ink_half.0, -ink_half.1, ink_half.0, ink_half.1), gutter)];
+    for (edge, inner) in [(&left, -w + gutter), (&right, w - gutter)] {
+        for &(along, entry) in edge.iter().filter(|(_, entry)| entry.lettered) {
+            let (from, to) = if inner < 0 {
+                (inner, inner + width(&entry))
+            } else {
+                (inner - width(&entry), inner)
+            };
+            let row = along - cy;
+            beside.push(((from, row - HALF_LETTER, to, row + HALF_LETTER), ROW_GAP));
         }
     }
-    let h = onto_grid(half_height, &leads(2, 3, [&top, &bottom], cy))?;
-    for edge in [&top, &bottom] {
-        if let Some(most) = reach(edge.as_slice(), cx, false) {
-            half_width = half_width.max(most + layout.margin);
-        }
-        if let Some(most) = reach(edge.as_slice(), cx, true) {
-            half_width = half_width.max(most + HALF_LETTER + 1);
-        }
-    }
-    for span in [span_left, span_right] {
-        if span > 0 {
-            half_width = half_width.max(ink_half.0 + 2 * gutter + span);
-        }
-    }
-    // Names read along their leads, so where the rows of names down the
-    // sides meet the names hanging from the top or bottom, those stand
-    // between the columns.
-    let side_names = span_left.max(span_right);
-    let rows = left
-        .iter()
-        .chain(&right)
-        .filter(|(_, entry)| entry.lettered)
-        .map(|&(along, _)| along);
-    if let (Some(first), Some(last)) = (rows.clone().min(), rows.max()) {
-        let (first, last) = (first - HALF_LETTER, last + HALF_LETTER);
-        let bands = [
-            (&top, cy - h + gutter, cy - h + gutter + span_top),
-            (&bottom, cy + h - gutter - span_bottom, cy + h - gutter),
-        ];
-        for (edge, from, to) in bands {
-            if let Some(most) = reach(edge.as_slice(), cx, true)
-                && from <= last
-                && first <= to
-            {
-                half_width = half_width.max(most + HALF_LETTER + 2 * gutter + side_names);
+    let row_depth = gutter + 2 * HALF_LETTER;
+    let level = |edge: &[(i32, OnEdge)]| {
+        edge.iter()
+            .filter(|(_, entry)| entry.lettered)
+            .map(|&(along, entry)| {
+                let half = up_to(width(&entry), 2) / 2;
+                (along - cx - half, along - cx + half)
+            })
+            .collect::<Vec<_>>()
+    };
+    // Whether two names or boxes stand across one another, within a gutter.
+    let across = |(from, to): (i32, i32), (start, end): (i32, i32)| {
+        from < end + gutter && start < to + gutter
+    };
+    let (under_top, over_bottom) = (level(&top), level(&bottom));
+    for &name in &under_top {
+        for &((x0, y0, x1, _), gap) in &beside {
+            if across(name, (x0, x1)) {
+                half_height = half_height.max(row_depth + gap - y0);
             }
         }
     }
-    let w = onto_grid(half_width, &leads(0, 1, [&left, &right], cx))?;
+    for &name in &over_bottom {
+        for &((x0, _, x1, y1), gap) in &beside {
+            if across(name, (x0, x1)) {
+                half_height = half_height.max(row_depth + gap + y1);
+            }
+        }
+        if under_top.iter().any(|&other| across(name, other)) {
+            half_height = half_height.max(row_depth + up_to(ROW_GAP, 2) / 2);
+        }
+    }
+    let h = onto_grid(half_height, &leads(2, 3, [&top, &bottom], cy))?;
     let along = [left, right, top, bottom];
     let (low, high) = (Point::new(cx - w, cy - h), Point::new(cx + w, cy + h));
 
