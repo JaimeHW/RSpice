@@ -28,9 +28,6 @@ use crate::workbench::commands::vocabulary::command_registry;
 use egui::Context;
 
 use crate::workbench::app_state::AppState;
-use rspice_app_code::workbench::documents::source_editing::{
-    restore_global_veriloga_library, save_global_veriloga_library,
-};
 use rspice_app_workbench::workbench::framework::feature::{CodePort, ModelsPort};
 
 const CONTEXT_LONG_PRESS_DURATION_SECONDS: f64 = 0.56;
@@ -346,17 +343,6 @@ impl RSpiceApp {
         }
         cc.egui_ctx.set_zoom_factor(1.0);
 
-        // Restore global user Verilog-A library (commercial-style user library).
-        if let Err(fault) = restore_global_veriloga_library(
-            &mut state.model.library_manager,
-            &mut state.model.workspace,
-        ) {
-            state.record(
-                rspice_app_state::diagnostics::LogSeverity::Error,
-                rspice_app_state::diagnostics::LogSource::Studio,
-                fault,
-            );
-        }
         state.restore_active_schematic_from_workspace();
         state.open_session_project();
         #[cfg(target_arch = "wasm32")]
@@ -1096,17 +1082,6 @@ impl eframe::App for RSpiceApp {
         }
         log::debug!("save: sync schematic");
         self.state.sync_active_schematic_to_workspace();
-        log::debug!("save: veriloga library");
-        if let Err(error) = save_global_veriloga_library(
-            &self.state.model.library_manager,
-            &self.state.model.workspace,
-        ) {
-            self.state.record(
-                rspice_app_state::diagnostics::LogSeverity::Error,
-                rspice_app_state::diagnostics::LogSource::Studio,
-                format!("The Verilog-A library could not be saved: {error}"),
-            );
-        }
         log::debug!("save: serialize app state");
         if rspice_app_services::workbench::lifecycle::durable_records::browser_records().is_some() {
             self.state.keep_browser_session(storage);

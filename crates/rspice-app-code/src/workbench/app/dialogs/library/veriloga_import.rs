@@ -24,7 +24,6 @@ use egui::Context;
 use crate::state::MAX_PROJECT_CODE_SOURCE_BYTES;
 use crate::state::workspace::DeclaredModule;
 use crate::state::workspace::ImportedInclude;
-use crate::state::workspace::VERILOGA_LIBRARY_NAME;
 use crate::state::{
     CellViewRef, ProjectSourceBundle, ProjectSourceDependency, ProjectSourceFile,
     ProjectSourceOwner,
@@ -37,7 +36,6 @@ use crate::ui::widgets::{
     Problem, SettingGrid, band_header, paint_problem_mark, select, setting_value,
 };
 use crate::workbench::app_state::Model;
-use crate::workbench::documents::source_editing::persist_global_veriloga_library;
 use crate::workbench::documents::source_editing::{
     PickedSource, VerilogAImportFormState, VerilogAReplaceReview, VerilogAWorkbenchState,
     close_veriloga_import_form, import_dropped_veriloga_sources, request_veriloga_import_locate,
@@ -533,9 +531,6 @@ pub fn publish_veriloga_import(
         );
     }
     close_veriloga_import_form(veriloga);
-    if form.library == VERILOGA_LIBRARY_NAME {
-        persist_global_veriloga_library(model);
-    }
     let created = plan
         .iter()
         .map(|(_, reference, _)| reference.display_path())

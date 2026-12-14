@@ -20,7 +20,6 @@ mod veriloga_compiles;
 mod veriloga_format;
 mod veriloga_inspector;
 mod veriloga_interface;
-mod veriloga_library;
 mod veriloga_live_check;
 mod veriloga_reading;
 use rspice_simulation::project_veriloga::build_profile as veriloga_profile;
@@ -86,9 +85,6 @@ pub use veriloga_interface::{
     VerilogACellSymbol, VerilogAInterfaceFinding, interface_change_text, interface_check_finding,
     interface_finding, interface_held_text, reconciled_symbol, refresh_symbol_standing,
     sentence_names, symbol_drift_text, symbol_standing,
-};
-pub use veriloga_library::{
-    persist_global_veriloga_library, restore_global_veriloga_library, save_global_veriloga_library,
 };
 pub(crate) use veriloga_live_check::drive_veriloga_live_check;
 pub(crate) use veriloga_reading::{

@@ -19,8 +19,8 @@ mod schematic_buffers;
 mod veriloga_cells;
 mod veriloga_starter;
 pub use veriloga_cells::{
-    DeclaredModule, ImportClosure, ImportClosureFile, ImportedInclude, VERILOGA_LIBRARY_NAME,
-    VERILOGA_VIEW, declared_cell_interface, hdl_cell_for_module, hdl_view, place_veriloga_view,
+    DeclaredModule, ImportClosure, ImportClosureFile, ImportedInclude, VERILOGA_VIEW,
+    declared_cell_interface, hdl_cell_for_module, hdl_view, place_veriloga_view,
     resolve_veriloga_import, survey_veriloga_bundle, veriloga_view,
 };
 

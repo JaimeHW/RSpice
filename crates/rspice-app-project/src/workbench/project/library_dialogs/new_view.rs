@@ -3,7 +3,6 @@
 
 use egui::Context;
 
-use crate::state::workspace::VERILOGA_LIBRARY_NAME;
 use crate::state::workspace::{starter_hdl_source, verilog_module_name, verilog_port_declaration};
 use crate::ui::widgets::{CommandForm, DialogChoice};
 use crate::workbench::app::dialogs::library::{LIBRARY_CATALOG_STALE_MESSAGE, validate_lcv_name};
@@ -431,7 +430,6 @@ fn add_created_view(
         mutation: ReservedLibraryRevision::new(project_mutation),
         notice: format!("Created view '{view_name}' in cell '{cell}'."),
         open: opens.then_some(reference),
-        persist_global_veriloga: library == VERILOGA_LIBRARY_NAME,
     });
     Ok(())
 }
@@ -599,7 +597,6 @@ fn create_hdl_cell_view(
         notice: format!(
             "Created {language} view '{view_name}' for cell '{cell}' and opened its source."
         ),
-        persist_global_veriloga: library == VERILOGA_LIBRARY_NAME,
     });
     cx.state.new_view_error = None;
     true

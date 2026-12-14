@@ -15,9 +15,6 @@ use crate::state::{
 /// The view a Verilog-A module is placed under.
 pub const VERILOGA_VIEW: &str = "veriloga";
 
-/// The global library user-authored Verilog-A devices live in.
-pub const VERILOGA_LIBRARY_NAME: &str = "veriloga";
-
 /// One module a source declares, with its ports in declaration order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeclaredModule {

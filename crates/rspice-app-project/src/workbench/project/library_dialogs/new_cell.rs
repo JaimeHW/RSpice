@@ -3,7 +3,6 @@
 
 use egui::Context;
 
-use crate::state::workspace::VERILOGA_LIBRARY_NAME;
 use crate::ui::widgets::{CommandForm, DialogChoice};
 use crate::workbench::app::dialogs::library::{LIBRARY_CATALOG_STALE_MESSAGE, validate_lcv_name};
 use crate::workbench::framework::feature::Cx;
@@ -255,7 +254,6 @@ pub fn create_new_cell(cx: &mut Cx<'_, ProjectFeature>) -> bool {
         mutation: ReservedLibraryRevision::new(project_mutation),
         notice: format!("Created cell '{name}' in library '{library}'."),
         open,
-        persist_global_veriloga: library == VERILOGA_LIBRARY_NAME,
     });
     cx.state.new_cell_error = None;
     true

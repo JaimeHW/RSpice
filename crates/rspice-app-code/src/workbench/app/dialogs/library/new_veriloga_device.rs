@@ -32,13 +32,12 @@ use std::collections::HashSet;
 
 use egui::Context;
 
-use crate::state::workspace::{VERILOGA_LIBRARY_NAME, VERILOGA_VIEW, verilog_port_declaration};
+use crate::state::workspace::{VERILOGA_VIEW, verilog_port_declaration};
 use crate::state::{Cell, CellViewRef, PortDirection, PortSpec, ViewType};
 use crate::state::{VerilogACompileReceipt, VerilogAPlacementHandoff};
 use crate::ui::widgets::{CommandForm, DialogChoice};
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::model::seed_veriloga_view;
-use crate::workbench::documents::source_editing::persist_global_veriloga_library;
 use crate::workbench::documents::source_editing::{VerilogAWorkbenchState, writable_libraries};
 use crate::workbench::{MessageCatalog, MessageId};
 
@@ -416,9 +415,6 @@ pub fn publish_new_veriloga_device(
         view: reference.clone(),
         schematic: form.origin,
     });
-    if library == VERILOGA_LIBRARY_NAME {
-        persist_global_veriloga_library(model);
-    }
     let record = format!(
         "Created {} with a starter module and the symbol generated from its ports. Write the module and compile it.",
         reference.display_path()

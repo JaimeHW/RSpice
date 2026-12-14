@@ -390,27 +390,23 @@ pub enum ProjectRequest {
     /// What creating a cell, or a view that a schematic or symbol editor
     /// edits, left outside its catalog change, in the order the creation
     /// once did it: a new document in each view that draws a schematic,
-    /// the revision it reserved, its own line in the log, the view it
-    /// opens first, and the user's Verilog-A library saved when the cell or
-    /// view went into it.
+    /// the revision it reserved, its own line in the log, and the view it
+    /// opens first.
     CellViewsCreated {
         schematics: Vec<CellViewRef>,
         mutation: ReservedLibraryRevision,
         notice: String,
         open: Option<CellViewRef>,
-        persist_global_veriloga: bool,
     },
     /// What creating a Layout or a Verilog-A view left outside its catalog
     /// change, in the order the creation once did it: the revision it
     /// reserved, the view opened, the Verilog-A view's compile receipt,
-    /// kept with the Design workspace in front, its own line in the log,
-    /// and the user's Verilog-A library saved when the view went into it.
+    /// kept with the Design workspace in front, and its own line in the log.
     ViewOpened {
         mutation: ReservedLibraryRevision,
         view: CellViewRef,
         veriloga: Option<Box<VerilogACompileReceipt>>,
         notice: String,
-        persist_global_veriloga: bool,
     },
     /// What deleting cells or views, one or a multi-selection, left outside
     /// its catalog change, in the order the deletion once did it: compile
@@ -418,15 +414,13 @@ pub enum ProjectRequest {
     /// change left is carried out for each object in turn, the placements
     /// of each object are removed when the reader chose that, then the
     /// revision it reserved is published, so its one step of Undo holds
-    /// them, then its own line in the log, and the user's Verilog-A library
-    /// saved when an object was in it.
+    /// them, then its own line in the log.
     CellOrViewDeleted {
         removed_sources: Vec<ProjectSourceId>,
         pruned: Vec<WorkspacePruned>,
         mutation: ReservedLibraryRevision,
         remove_placements: Vec<LibraryDeletionTarget>,
         notice: String,
-        persist_global_veriloga: bool,
     },
     /// Create the project the New project dialog names, which replaces the
     /// session, and write the outcome back into the dialog held open for it:

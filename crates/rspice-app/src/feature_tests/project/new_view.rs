@@ -790,12 +790,7 @@ fn carry_out_in_place(app: &mut RSpiceApp, seeded: SchematicState) {
             mutation,
             notice,
             open,
-            persist_global_veriloga,
         }) => {
-            assert!(
-                !persist_global_veriloga,
-                "the view is not the Verilog-A library's"
-            );
             for reference in schematics {
                 state
                     .model
@@ -821,12 +816,7 @@ fn carry_out_in_place(app: &mut RSpiceApp, seeded: SchematicState) {
             view,
             veriloga,
             notice,
-            persist_global_veriloga,
         }) => {
-            assert!(
-                !persist_global_veriloga,
-                "the view is not the Verilog-A library's"
-            );
             state.model.publish_project_library_mutation(
                 mutation
                     .take()

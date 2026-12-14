@@ -6,7 +6,6 @@ use crate::workbench::session::project_transactions::{
     apply_workspace_pruned, void_veriloga_evidence,
 };
 use rspice_app_code::workbench::code::commands::CodeHandOff;
-use rspice_app_code::workbench::documents::source_editing::persist_global_veriloga_library;
 use rspice_app_design::workbench::app::actions::workspace::{
     HistoryStepParts, project_step_comes_first, setup_step_comes_first, take_history_step,
 };
@@ -501,7 +500,6 @@ pub(in crate::workbench) fn answer_project_request(app: &mut RSpiceApp, request:
             mutation,
             notice,
             open,
-            persist_global_veriloga,
         } => {
             let seeded = app.state.new_schematic_document();
             for reference in schematics {
@@ -516,16 +514,12 @@ pub(in crate::workbench) fn answer_project_request(app: &mut RSpiceApp, request:
             if let Some(view) = open {
                 app.state.open_workspace_view(view);
             }
-            if persist_global_veriloga {
-                persist_global_veriloga_library(&mut app.state.model);
-            }
         }
         ProjectRequest::ViewOpened {
             mutation,
             view,
             veriloga,
             notice,
-            persist_global_veriloga,
         } => {
             publish_reserved_revision(app, mutation);
             app.state.open_workspace_view(view);
@@ -540,9 +534,6 @@ pub(in crate::workbench) fn answer_project_request(app: &mut RSpiceApp, request:
             }
             app.state
                 .record(LogSeverity::Info, LogSource::Studio, notice);
-            if persist_global_veriloga {
-                persist_global_veriloga_library(&mut app.state.model);
-            }
         }
         ProjectRequest::CellOrViewDeleted {
             removed_sources,
@@ -550,7 +541,6 @@ pub(in crate::workbench) fn answer_project_request(app: &mut RSpiceApp, request:
             mutation,
             remove_placements,
             notice,
-            persist_global_veriloga,
         } => {
             void_veriloga_evidence(&mut app.state, &removed_sources);
             for pruned in pruned {
@@ -567,9 +557,6 @@ pub(in crate::workbench) fn answer_project_request(app: &mut RSpiceApp, request:
             publish_reserved_revision(app, mutation);
             app.state
                 .record(LogSeverity::Info, LogSource::Studio, notice);
-            if persist_global_veriloga {
-                persist_global_veriloga_library(&mut app.state.model);
-            }
         }
         ProjectRequest::CreateProject => {
             let dialog = app.state.project.new_project.clone();

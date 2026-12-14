@@ -28,12 +28,10 @@ use rspice_simulation::project_veriloga::build_profile::{
     is_preprocessor_symbol, resolve_veriloga_build_profile,
 };
 
-use crate::state::workspace::VERILOGA_LIBRARY_NAME;
 use crate::ui::widgets::{CommandForm, DialogChoice, FieldLine, FormRows, ListWords};
 use crate::workbench::app_state::{
     Model, PlatformState, VerilogABuildSettingsHistoryEntry, VerilogAModuleBinding,
 };
-use crate::workbench::documents::source_editing::persist_global_veriloga_library;
 use crate::workbench::documents::source_editing::{
     self, SelectedVerilogASource, SourceEditingState,
 };
@@ -406,9 +404,6 @@ impl ModuleRebind {
             edit.mark_view_modified(&self.reference.cell, &self.reference.view);
         }
         model.workspace.content.project_metadata_dirty = true;
-        if self.reference.library == VERILOGA_LIBRARY_NAME {
-            persist_global_veriloga_library(model);
-        }
         Some(VerilogAModuleBinding {
             view: self.reference,
             before,

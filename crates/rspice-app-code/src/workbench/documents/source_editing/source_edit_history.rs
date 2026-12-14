@@ -245,9 +245,6 @@ fn bind_module(model: &mut Model, view: &CellViewRef, module: Option<&str>) {
         library.mark_view_modified(&view.cell, &view.view);
     }
     model.workspace.content.project_metadata_dirty = true;
-    if view.library == crate::state::workspace::VERILOGA_LIBRARY_NAME {
-        super::persist_global_veriloga_library(model);
-    }
 }
 
 #[cfg(test)]

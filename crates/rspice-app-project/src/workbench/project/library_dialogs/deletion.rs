@@ -9,7 +9,6 @@
 use egui::Context;
 
 use super::UNDOABLE;
-use crate::state::workspace::VERILOGA_LIBRARY_NAME;
 use crate::state::{ProjectSourceId, ProjectSourceOwner};
 use crate::ui::widgets::{CommandForm, DialogChoice};
 use crate::workbench::app_state::Model;
@@ -409,7 +408,6 @@ fn delete_staged_cell(cx: &mut Cx<'_, ProjectFeature>, lib_name: String, cell_na
             Vec::new()
         },
         notice: format!("Deleted cell '{cell_name}' from library '{lib_name}'."),
-        persist_global_veriloga: lib_name == VERILOGA_LIBRARY_NAME,
     });
 }
 
@@ -476,7 +474,6 @@ fn delete_staged_view(
             Vec::new()
         },
         notice: format!("Deleted view '{view_name}' from cell '{cell_name}'."),
-        persist_global_veriloga: lib_name == VERILOGA_LIBRARY_NAME,
     });
 }
 
@@ -573,9 +570,6 @@ fn delete_staged_batch(cx: &mut Cx<'_, ProjectFeature>, targets: Vec<LibraryDele
             first.library()
         ),
     };
-    let persist_global_veriloga = targets
-        .iter()
-        .any(|target| target.library() == VERILOGA_LIBRARY_NAME);
     cx.wb.outbox.push(ProjectRequest::CellOrViewDeleted {
         removed_sources,
         pruned,
@@ -586,7 +580,6 @@ fn delete_staged_batch(cx: &mut Cx<'_, ProjectFeature>, targets: Vec<LibraryDele
             Vec::new()
         },
         notice,
-        persist_global_veriloga,
     });
 }
 
