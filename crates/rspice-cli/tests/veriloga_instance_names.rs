@@ -306,6 +306,62 @@ fn module_variables_are_dc_sweep_columns() {
     assert_eq!(run.column("X1:d").len(), 4);
 }
 
+/// A deck that keeps everything keeps each instance's described variables
+/// beside its nodes, in a transient and over a DC sweep, as a deck with no
+/// save list does; a variable no description names is kept only when the
+/// deck names it.
+#[test]
+fn keeping_everything_keeps_the_described_variables() {
+    for (tag, save) in [("va_names_all", ".save all\n"), ("va_names_none", "")] {
+        let tran = run(
+            &format!("{tag}_tran"),
+            VAVIS,
+            &format!(
+                "* everything kept\n.hdl \"module.va\"\n\
+                 Vd d 0 1\nVg g 0 pwl(0 0 1u 1.5)\nX1 d g 0 vavis\n\
+                 .tran 10n 1u\n{save}.end\n"
+            ),
+        );
+        tran.succeeded();
+        let header = tran.header();
+        assert!(
+            header.contains(&"X1:ids") && header.contains(&"X1:gm"),
+            "{tag}: {header:?}"
+        );
+        assert!(
+            !header.iter().any(|column| column.contains("hidden")),
+            "{tag}: {header:?}"
+        );
+        let vg = tran.column("V(G)");
+        let gm = tran.column("X1:gm");
+        assert!(vg.len() > 10, "{}", tran.csv);
+        for row in 0..vg.len() {
+            assert!(
+                close(gm[row], 1e-3 * (vg[row] - 0.5).max(0.0)),
+                "{tag} row {row}"
+            );
+        }
+
+        let dc = run(
+            &format!("{tag}_dc"),
+            VAVIS,
+            &format!(
+                "* everything kept\n.hdl \"module.va\"\n\
+                 Vd d 0 1\nVg g 0 0\nX1 d g 0 vavis\n\
+                 .dc Vg 0 1.5 0.5\n{save}.end\n"
+            ),
+        );
+        dc.succeeded();
+        assert_eq!(dc.column("X1:gm"), [0.0, 0.0, 0.5e-3, 1.0e-3], "{tag}");
+        assert_eq!(dc.column("X1:ids").len(), 4, "{tag}");
+        assert!(
+            !dc.header().iter().any(|column| column.contains("hidden")),
+            "{tag}: {:?}",
+            dc.header()
+        );
+    }
+}
+
 #[test]
 fn a_variable_carries_its_integration_history_in_transient_and_pss() {
     let deck = |analysis: &str| {

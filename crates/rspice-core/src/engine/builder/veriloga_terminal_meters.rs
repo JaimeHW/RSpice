@@ -1046,7 +1046,10 @@ pub(super) fn materialize(
         pending_nodes: Vec::new(),
     };
     let requests = CurrentRequests::of(netlist);
-    if requests.is_empty() {
+    // A deck that keeps every vector keeps each runtime instance's described
+    // variables with it, as it keeps the instance's nodes.
+    let keeps_everything = netlist.saves.keeps_everything();
+    if requests.is_empty() && !keeps_everything {
         return Ok(materialized);
     }
     let known_device_names = known_device_names.of(elements);
@@ -1065,7 +1068,8 @@ pub(super) fn materialize(
         if index.is_multiple_of(64) && abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
-        if !requests.mentions(&element.name) {
+        let kept = keeps_everything && matches!(element.kind, ElementKind::Subcircuit { .. });
+        if !(kept || requests.mentions(&element.name)) {
             continue;
         }
         let Some(ports) = ports_of(element) else {
@@ -1107,6 +1111,11 @@ pub(super) fn materialize(
                 reads.push(variable.to_owned());
             }
         };
+        if ports.runtime && keeps_everything {
+            for variable in &ports.outputs {
+                read(&mut reads, variable);
+            }
+        }
         if ports.runtime {
             let variables = || ports.outputs.iter().chain(&ports.inside.variables);
             for (param, written) in requests.named_quantities_of(instance) {

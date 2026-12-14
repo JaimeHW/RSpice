@@ -1031,6 +1031,25 @@ fn project_dc_rows(
             }
         }
     }
+    // A deck that keeps everything, as one that restricts nothing does,
+    // keeps each module instance's variables with the instance, named as a
+    // deck names them (`X1:vdiff`).
+    if projection.keeps_everything() || !projection.authored() {
+        for (name, values) in &observables {
+            if modules.column_units(name).is_none() {
+                continue;
+            }
+            source_signals.push(
+                ProjectionSourceSignal::new(
+                    name,
+                    probe_registry_name(name),
+                    SignalKind::DeviceObservable,
+                    ProjectionValues::Real(std::borrow::Cow::Borrowed(values)),
+                )
+                .map_err(|error| schema_error("DC", error))?,
+            );
+        }
+    }
     let lookup = rspice_core::execution::observable_lookup(&observables);
     let axis = results
         .iter()
@@ -1096,6 +1115,31 @@ pub(crate) fn transient_export_signals(
             .map_err(|error| schema_error("TRAN", error))
         })
         .collect::<Result<Vec<_>, _>>()?;
+    // A deck that keeps everything, as one that restricts nothing does,
+    // keeps each module instance's variables the run recorded with the
+    // instance, named as a deck names them (`X1:vdiff`).
+    let mut source_signals = source_signals;
+    if projection.keeps_everything() || !projection.authored() {
+        for trace in &result.device_op_traces {
+            if modules
+                .units_of(&trace.device_name, &trace.parameter)
+                .is_none()
+                || trace.values.len() != result.time.len()
+            {
+                continue;
+            }
+            let name = format!("{}:{}", trace.device_name, trace.parameter);
+            source_signals.push(
+                ProjectionSourceSignal::new(
+                    &name,
+                    probe_registry_name(&name),
+                    SignalKind::DeviceObservable,
+                    ProjectionValues::Real(std::borrow::Cow::Borrowed(trace.values.as_slice())),
+                )
+                .map_err(|error| schema_error("TRAN", error))?,
+            );
+        }
+    }
     let lookup = rspice_core::analysis::measure_signals::transient_signal_map(result);
     project_scalar_sources(
         netlist,
