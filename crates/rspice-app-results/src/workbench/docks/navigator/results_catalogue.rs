@@ -57,6 +57,9 @@ pub(super) struct SignalCatalogue {
     expected: usize,
     /// Its internal nodes, which the browser hides unless asked.
     internal: usize,
+    /// The device columns an output of the analysis lists under its own
+    /// name, which the browser does not list again.
+    listed_as_outputs: HashSet<String>,
 }
 
 impl SignalCatalogue {
@@ -66,6 +69,7 @@ impl SignalCatalogue {
             kind_default: analysis_default_unit(analysis.analysis_type),
             row_default: analysis.analysis_type.axis_info().3,
             expected: analysis.waveforms.len(),
+            listed_as_outputs: analysis.device_columns_shown_by_outputs(),
             ..Self::default()
         }
     }
@@ -204,6 +208,9 @@ impl SignalListing {
         for index in 0..catalogue.len() {
             let name = catalogue.name(index);
             if !ask.show_internal && catalogue.internal > 0 && is_generated_node(name) {
+                continue;
+            }
+            if catalogue.listed_as_outputs.contains(name) {
                 continue;
             }
             // The unit the signal actually reads in decides its kind.
@@ -600,22 +607,23 @@ pub(super) fn listed(
 }
 
 /// The signals of `analysis` the browser lists before its filters: all of
-/// them, less its internal nodes unless they are shown, once its catalogue
-/// has counted them.
+/// them, less its internal nodes unless they are shown and the device
+/// columns its outputs list by their own names, once its catalogue has
+/// counted them.
 pub(super) fn loaded(
     ctx: &egui::Context,
     key: AnalysisPresentationKey,
     analysis: &AnalysisResult,
     show_internal: bool,
 ) -> usize {
-    if show_internal {
-        return analysis.waveforms.len();
-    }
     let shared = shared(ctx);
-    let internal = shared.lock().ok().and_then(|mut held| {
-        catalogue(&mut held, ctx, key, analysis).map(|catalogue| catalogue.internal)
+    let hidden = shared.lock().ok().and_then(|mut held| {
+        catalogue(&mut held, ctx, key, analysis).map(|catalogue| {
+            let internal = if show_internal { 0 } else { catalogue.internal };
+            internal + catalogue.listed_as_outputs.len()
+        })
     });
-    analysis.waveforms.len() - internal.unwrap_or(0)
+    analysis.waveforms.len().saturating_sub(hidden.unwrap_or(0))
 }
 
 /// The whole catalogue of `analysis`, once there is one. A small analysis is

@@ -45,6 +45,38 @@ impl<W: AsRef<RetainedWaveform>> AnalysisResult<W> {
         Some(std::borrow::Cow::Owned(inferred.unwrap_or_default()))
     }
 
+    /// The device columns this analysis keeps that one of its outputs shows
+    /// under its own name: a probe's `I(X1:out)` is the column `@X1[iout]`
+    /// it reads, and an output of `@X1[vdiff]` the column `X1:vdiff`, so a
+    /// list of the analysis's signals names each signal once, by the name
+    /// the output gives it.
+    pub fn device_columns_shown_by_outputs(&self) -> std::collections::HashSet<String> {
+        use crate::saved_output::{SavedOutputBoundSource, SavedOutputKind, device_trace_probe};
+        self.saved_output_receipts
+            .iter()
+            .filter(|receipt| {
+                receipt.output_kind == SavedOutputKind::RawVoltageOrCurrent
+                    && device_trace_probe(&receipt.source_expression).is_some()
+            })
+            .filter_map(|receipt| {
+                let (shown, _) = receipt.status.materialized_waveforms().next()?;
+                let bindings = receipt.source_bindings.as_ref()?;
+                let mut sources = bindings.references.values();
+                let (Some(SavedOutputBoundSource::Waveform { name }), None) =
+                    (sources.next(), sources.next())
+                else {
+                    return None;
+                };
+                (name != shown).then(|| name.clone())
+            })
+            .filter(|name| {
+                self.waveforms
+                    .iter()
+                    .any(|waveform| waveform.as_ref().name == *name)
+            })
+            .collect()
+    }
+
     pub(super) fn validate_saved_output_receipts(
         &self,
         quasi_periodic_basis: Option<&[RetainedWaveform]>,

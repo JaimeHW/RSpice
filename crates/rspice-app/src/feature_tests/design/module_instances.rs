@@ -8,7 +8,7 @@ use rspice_app_state::state::Tool;
 /// shown `I(X1:out)` and asked of the engine as the module's own meter on
 /// the port, `@x1[iout]`, as a click on a transistor's pin asks for its own;
 /// the next run answers it at the operating point and keeps it as a trace
-/// in the transient.
+/// in the transient, where the trace is the probe's alone.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_probe_click_on_a_module_pin_asks_for_the_current_into_it() {
@@ -129,6 +129,32 @@ fn a_probe_click_on_a_module_pin_asks_for_the_current_into_it() {
             outcome.deck
         );
     }
+    // The column the probe reads is listed once, by the probe's name.
+    let transient = run
+        .analyses
+        .iter()
+        .find(|analysis| analysis.analysis_type == AnalysisType::Transient)
+        .expect("the transient");
+    let folded = transient.device_columns_shown_by_outputs();
+    assert!(
+        folded.len() == 1
+            && folded
+                .iter()
+                .all(|column| column.eq_ignore_ascii_case(&asked)),
+        "{folded:?}"
+    );
+    assert!(
+        transient
+            .waveforms
+            .iter()
+            .any(|waveform| waveform.name == shown),
+        "{:?}",
+        transient
+            .waveforms
+            .iter()
+            .map(|waveform| &waveform.name)
+            .collect::<Vec<_>>()
+    );
 }
 
 /// Results names the cell the design places at an instance a run names, and
