@@ -1146,7 +1146,7 @@ impl Engine {
     }
 
     #[inline]
-    pub(super) fn ngspice_breakpoint_tolerance(hinted_max_step: Value) -> Value {
+    pub(in crate::engine) fn ngspice_breakpoint_tolerance(hinted_max_step: Value) -> Value {
         let hinted_max_step = if hinted_max_step.is_finite() && hinted_max_step > 0.0 {
             hinted_max_step
         } else {

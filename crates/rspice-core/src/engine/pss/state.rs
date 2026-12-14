@@ -22,6 +22,15 @@ pub(super) use integral::PssGeneratedIntegrals;
 #[cfg(feature = "veriloga-builtins-base")]
 pub(in crate::engine) use integral::generated_integral_coordinate_name;
 
+/// The current sources whose currents a winding of `circuit` carries, its
+/// switches conducting, so that the winding's voltage follows how fast they
+/// change.
+pub(in crate::engine) fn winding_current_sources(circuit: &CircuitData) -> Vec<usize> {
+    PssCurrentBasis::with_switches(circuit)
+        .prescribing_sources()
+        .collect()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum ConstraintSource {
     Voltage,

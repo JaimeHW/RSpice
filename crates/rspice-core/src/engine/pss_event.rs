@@ -565,13 +565,23 @@ pub(in crate::engine) fn admission_refusal(
     {
         return Some(refusal.into());
     }
-    use crate::engine::periodic_capability::{PeriodicDeviceFamily as F, pss_state_gaps};
-    if let Some(gap) = pss_state_gaps(circuit).into_iter().find(|gap| {
-        !matches!(
-            gap.family,
-            F::VoltageSwitch | F::CurrentSwitch | F::MixedSignalHost
-        )
-    }) {
+    use crate::engine::periodic_capability::{
+        PeriodicDeviceFamily as F, event_shooting_delay_gaps, pss_state_gaps,
+    };
+    // A delay line's travelling waves are state too, which only native
+    // shooting carries from one period to the next: without them event
+    // shooting would neither close the orbit on them nor judge its
+    // stability.
+    if let Some(gap) = pss_state_gaps(circuit)
+        .into_iter()
+        .find(|gap| {
+            !matches!(
+                gap.family,
+                F::VoltageSwitch | F::CurrentSwitch | F::MixedSignalHost
+            )
+        })
+        .or_else(|| event_shooting_delay_gaps(circuit).into_iter().next())
+    {
         return Some(Refusal::refusal(
             OPAQUE_MODEL_STATE,
             format!(
@@ -595,7 +605,10 @@ pub(in crate::engine) fn admission_refusal(
             ),
         ));
     }
-    unrepeated_source(circuit, config).or_else(|| opaque_veriloga_refusal(circuit))
+    unrepeated_source(circuit, config)
+        .or_else(|| jumping_winding_current(circuit))
+        .or_else(|| unresolved_source(circuit, config))
+        .or_else(|| opaque_veriloga_refusal(circuit))
 }
 
 /// `netlist` as event shooting integrates it: without the transient noise a
@@ -730,6 +743,50 @@ fn unrepeated_behavioural_source(circuit: &CircuitData, period: Value) -> Option
              expression is not one that repeats every {period}. Make its time dependence repeat \
              every {period}, or take that part from an independent source.",
             period = instant(period)
+        ),
+    ))
+}
+
+/// The refusal of a current source a winding carries whose current jumps
+/// where it repeats: the winding's voltage would be infinite at the jump,
+/// and a steady state built round the jump would leave that voltage out.
+fn jumping_winding_current(circuit: &CircuitData) -> Option<SimulationError> {
+    let sources = &circuit.current_sources;
+    let index = super::pss::winding_current_sources(circuit)
+        .into_iter()
+        .find(|&index| sources.jumps_as_it_repeats(index))?;
+    let name = &sources.names[index];
+    Some(source_refusal(
+        name,
+        format!(
+            "PSS cannot find a steady state: the current of source '{name}' jumps once a \
+             period, and an inductor carries that current, which would take an infinite \
+             voltage at the jump. Give '{name}' rise and fall times that fit in its period, \
+             and end its waveform at the value it starts from."
+        ),
+    ))
+}
+
+/// The refusal of a source whose pulse comes and goes faster than the time
+/// steps over the period can land apart: the transient that finds the
+/// orbit would step over the pulse, and the orbit would leave it out.
+fn unresolved_source(circuit: &CircuitData, config: &PssConfig) -> Option<SimulationError> {
+    let period = config.period();
+    let floor =
+        Engine::ngspice_breakpoint_tolerance(period / config.points_per_period.max(2) as Value);
+    let (name, span) = circuit
+        .shortest_source_pulse()
+        .filter(|&(_, span)| span < floor)?;
+    Some(source_refusal(
+        name,
+        format!(
+            "PSS cannot find a steady state: the pulse of source '{name}' comes and goes \
+             within {}, and over a period of {} the time steps cannot land closer together \
+             than {}. Lengthen the pulse's rise, width and fall to add up to at least {}.",
+            instant(span),
+            instant(period),
+            instant(floor),
+            instant(floor)
         ),
     ))
 }

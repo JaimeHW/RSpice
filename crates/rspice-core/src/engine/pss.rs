@@ -50,6 +50,7 @@ mod state;
 pub(in crate::engine) use state::PssCircuit;
 #[cfg(feature = "veriloga-builtins-base")]
 pub(in crate::engine) use state::generated_integral_coordinate_name;
+pub(in crate::engine) use state::winding_current_sources;
 mod history_events;
 mod mesh;
 mod time_control;

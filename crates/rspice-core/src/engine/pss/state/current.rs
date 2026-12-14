@@ -51,6 +51,17 @@ impl PssCurrentBasis {
     }
 
     pub(super) fn new(circuit: &CircuitData) -> Self {
+        Self::built(circuit, false)
+    }
+
+    /// [`Self::new`] for a circuit whose switches conduct between their
+    /// terminals, as event shooting follows them: only which current sources
+    /// the windings carry is read off it.
+    pub(super) fn with_switches(circuit: &CircuitData) -> Self {
+        Self::built(circuit, true)
+    }
+
+    fn built(circuit: &CircuitData, switches: bool) -> Self {
         let count = circuit.inductors.len();
         let nodes = circuit.num_nodes() + 1;
         let mut winding_by_branch = if count == 0 {
@@ -68,25 +79,32 @@ impl PssCurrentBasis {
         use crate::engine::periodic_capability::PeriodicDeviceFamily as F;
         if count == 0
             || F::ALL.into_iter().any(|family| {
-                !matches!(
-                    family,
-                    F::Resistor
-                        | F::ResistorBranch
-                        | F::Capacitor
-                        | F::Inductor
-                        | F::VoltageSource
-                        | F::CurrentSource
-                        | F::Vcvs
-                        | F::Vccs
-                        | F::Cccs
-                        | F::Ccvs
-                        | F::Diode
-                        | F::Jfet
-                        | F::BehavioralSource
-                        | F::TransmissionLine
-                        | F::InductorCoupling
-                        | F::CoupledInductorPair
-                ) && family.instance_count(circuit) != 0
+                let conducts = switches
+                    && matches!(
+                        family,
+                        F::VoltageSwitch | F::CurrentSwitch | F::GenericSwitch
+                    );
+                !conducts
+                    && !matches!(
+                        family,
+                        F::Resistor
+                            | F::ResistorBranch
+                            | F::Capacitor
+                            | F::Inductor
+                            | F::VoltageSource
+                            | F::CurrentSource
+                            | F::Vcvs
+                            | F::Vccs
+                            | F::Cccs
+                            | F::Ccvs
+                            | F::Diode
+                            | F::Jfet
+                            | F::BehavioralSource
+                            | F::TransmissionLine
+                            | F::InductorCoupling
+                            | F::CoupledInductorPair
+                    )
+                    && family.instance_count(circuit) != 0
             })
         {
             // Future state-family admission must declare its electrical ports
@@ -160,6 +178,27 @@ impl PssCurrentBasis {
         for line in &circuit.tlines {
             join(line.node1_pos, line.node1_neg);
             join(line.node2_pos, line.node2_neg);
+        }
+        if switches {
+            for (pos, neg) in circuit
+                .vswitches
+                .iter()
+                .map(|switch| (switch.node_pos, switch.node_neg))
+                .chain(
+                    circuit
+                        .iswitches
+                        .iter()
+                        .map(|switch| (switch.node_pos, switch.node_neg)),
+                )
+                .chain(
+                    circuit
+                        .generic_switches
+                        .iter()
+                        .map(|switch| (switch.node_pos, switch.node_neg)),
+                )
+            {
+                join(pos, neg);
+            }
         }
         // Only components touched by a winding need retained graph storage.
         // A large resistive network with one coil must not retain a second
@@ -275,6 +314,15 @@ impl PssCurrentBasis {
 
     pub(super) fn needs_flux_rates(&self) -> bool {
         !self.tree.is_empty() && self.has_mutual
+    }
+
+    /// The current sources whose currents the windings carry.
+    pub(super) fn prescribing_sources(&self) -> impl Iterator<Item = usize> + '_ {
+        let prescribes = !self.tree.is_empty();
+        self.source_ports
+            .iter()
+            .filter(move |_| prescribes)
+            .map(|&(index, _, _)| index)
     }
 
     pub(super) fn has_prescribed_currents(&self) -> bool {

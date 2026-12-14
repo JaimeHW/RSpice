@@ -400,6 +400,25 @@ impl crate::circuit::CircuitData {
             })
     }
 
+    /// The independent source whose pulse leaves its initial value and comes
+    /// back in the shortest time, and that time.
+    pub(crate) fn shortest_source_pulse(&self) -> Option<(&str, Value)> {
+        self.voltage_sources
+            .transient_specs_named_with_pwl()
+            .map(|(name, spec, pwl)| (name, spec, pwl, self.voltage_sources.transient_context))
+            .chain(
+                self.current_sources
+                    .transient_specs_named_with_pwl()
+                    .map(|(name, spec, pwl)| {
+                        (name, spec, pwl, self.current_sources.transient_context)
+                    }),
+            )
+            .filter_map(|(name, spec, _, context)| {
+                VoltageSources::pulse_span(spec, context).map(|span| (name, span))
+            })
+            .reduce(|shortest, next| if next.1 < shortest.1 { next } else { shortest })
+    }
+
     /// How each independent source drives a steady-state run, by name, read
     /// from the waveforms the run plays.
     pub(crate) fn independent_source_steady_drives(
@@ -2745,6 +2764,18 @@ impl CurrentSources {
                 self.transient_context,
                 self.pwl_records[index].snapshot(),
             )
+        })
+    }
+
+    /// Whether source `index` repeats once its drive settles into a period,
+    /// and jumps somewhere in that period.
+    pub(crate) fn jumps_as_it_repeats(&self, index: usize) -> bool {
+        self.source_specs[index].as_ref().is_some_and(|spec| {
+            let pwl = self.pwl_records[index].snapshot();
+            matches!(
+                VoltageSources::steady_drive(spec, self.transient_context, pwl),
+                SteadyDrive::Periodic { .. }
+            ) && VoltageSources::jumps_as_it_repeats(spec, self.transient_context, pwl)
         })
     }
 

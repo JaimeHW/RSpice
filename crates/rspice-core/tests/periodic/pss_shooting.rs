@@ -2239,6 +2239,84 @@ fn a_source_prescribes_its_series_winding_current() {
     }
 }
 
+/// What native shooting refuses, a steady state round a current an inductor
+/// carries that jumps, or round a pulse that comes and goes between two
+/// time steps, the default route refuses too: by native shooting where it
+/// solves the circuit, and by event shooting's own sentence beside a
+/// switch, which only event shooting follows. A settled PWL holds no jump
+/// on the orbit, so its steady state is the one it settles to.
+#[test]
+fn the_default_route_refuses_a_jumping_winding_current_and_a_vanishing_pulse() {
+    let engine = Engine::default();
+    let switch = "S1 x 0 ctl 0 swm\nRX x 0 1k\nVCTL ctl 0 PULSE(0 1 0 10n 10n 490n 1u)\n\
+                  .model swm sw vt=0.5 ron=1 roff=1meg\n";
+    for source in [
+        "PWL(0 0 0.3u 1m 0.3u -1m 1u 0) R=0",
+        "PWL(0 0 1u 1m) R=0",
+        "PULSE(0 1m 0 0.2u 0.2u 0.9u 1u)",
+    ] {
+        let winding = format!("I1 0 a {source}\nL1 a b 100u\nR1 b 0 100\n");
+        for (beside, says) in [
+            ("", "continuous and periodic"),
+            (switch, "jumps once a period"),
+        ] {
+            let error = engine
+                .run_pss(
+                    &Netlist::parse(&format!("jumping current\n{winding}{beside}.end\n")).unwrap(),
+                    PssConfig::new(F0).with_tstab_periods(0),
+                )
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(says), "{source}: {error}");
+        }
+    }
+    let settled = engine
+        .run_pss(
+            &Netlist::parse(&format!(
+                "settled current\nI1 0 a PWL(0 0 0.5u 1m 1u 0)\nL1 a b 100u\nR1 b 0 100\n\
+                 {switch}.end\n"
+            ))
+            .unwrap(),
+            PssConfig::new(F0).with_tstab_periods(0),
+        )
+        .unwrap();
+    let b = settled
+        .result
+        .node_names
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case("b"))
+        .unwrap();
+    assert!(
+        settled.result.waveforms[b]
+            .values
+            .iter()
+            .all(|v| v.abs() < 1e-12)
+    );
+
+    let interval = 0.5_f64.next_up() - 0.5;
+    let pulse = format!(
+        "V1 in 0 PULSE(0 1 0.5 {interval:e} {interval:e} {interval:e} 1)\nR1 in out 1\n\
+         C1 out 0 {interval:e}\n"
+    );
+    for (beside, says) in [
+        ("", "alternate-method waveform error"),
+        (
+            "S1 x 0 ctl 0 swm\nRX x 0 1k\nVCTL ctl 0 PULSE(0 1 0.1 1m 1m 0.4 1)\n\
+             .model swm sw vt=0.5 ron=1 roff=1meg\n",
+            "comes and goes",
+        ),
+    ] {
+        let error = engine
+            .run_pss(
+                &Netlist::parse(&format!("vanishing pulse\n{pulse}{beside}.end\n")).unwrap(),
+                PssConfig::new(1.0).with_tstab_periods(0),
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(says), "{error}");
+    }
+}
+
 #[test]
 fn prescribed_current_requires_a_continuous_periodic_drive() {
     let engine = Engine::default();

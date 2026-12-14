@@ -28,26 +28,34 @@ fn periodic_linear_points(
         return false;
     };
     let start = start.max(first_time);
-    let &(last, last_value) = points.last().unwrap();
+    let &(last, _) = points.last().unwrap();
     delay <= 0.0
         && delay + start <= 0.0
         && last > start
         && integral_cycles(period / (last - start))
-        && (!require_continuity
-            || (VoltageSources::pwl_time_component::<false>(
-                points,
-                start,
-                0.0,
-                None,
-                super::sorted_pwl_times(points),
-                false,
-            ) == last_value
-                && points.windows(2).all(|pair| {
-                    let dt = pair[1].0 - pair[0].0;
-                    dt >= 0.0
-                        && (pair[0].1 == pair[1].1
-                            || (dt > 0.0 && ((pair[1].1 - pair[0].1) / dt).is_finite()))
-                })))
+        && (!require_continuity || continuous_repeat(points, start))
+}
+
+/// Whether a table that repeats from `start` is continuous: it has no step,
+/// and where it repeats from it holds the value it ends at.
+fn continuous_repeat(points: &[(Value, Value)], start: Value) -> bool {
+    let (Some(&(first_time, _)), Some(&(_, last_value))) = (points.first(), points.last()) else {
+        return true;
+    };
+    VoltageSources::pwl_time_component::<false>(
+        points,
+        start.max(first_time),
+        0.0,
+        None,
+        super::sorted_pwl_times(points),
+        false,
+    ) == last_value
+        && points.windows(2).all(|pair| {
+            let dt = pair[1].0 - pair[0].0;
+            dt >= 0.0
+                && (pair[0].1 == pair[1].1
+                    || (dt > 0.0 && ((pair[1].1 - pair[0].1) / dt).is_finite()))
+        })
 }
 
 /// How an independent source drives a circuit whose steady state a
@@ -697,6 +705,102 @@ impl VoltageSources {
             SteadyDrive::Decays { .. } | SteadyDrive::Aperiodic => false,
         };
         (!repeats).then_some(drive)
+    }
+
+    /// Whether `spec`'s waveform jumps where it repeats: a pulse with an
+    /// edge that takes no time, or wider than its period, or a repeating
+    /// table with a step in it, or that ends at another value than the one it
+    /// repeats from.
+    pub(super) fn jumps_as_it_repeats(
+        spec: &crate::netlist::SourceSpec,
+        context: Option<TransientSourceContext>,
+        pwl: PwlSnapshot<'_>,
+    ) -> bool {
+        use crate::netlist::SourceSpec;
+        match spec {
+            SourceSpec::Distortion { inner, .. }
+            | SourceSpec::DcTransient {
+                transient: inner, ..
+            }
+            | SourceSpec::AcTransient {
+                transient: inner, ..
+            }
+            | SourceSpec::DcAcTransient {
+                transient: inner, ..
+            }
+            | SourceSpec::RfPort { inner, .. } => Self::jumps_as_it_repeats(inner, context, pwl),
+            SourceSpec::Pulse {
+                v1,
+                v2,
+                delay,
+                rise,
+                fall,
+                width,
+                period,
+                ..
+            } => {
+                let (_, rise, fall, width, period) =
+                    Self::resolve_pulse_timing(*delay, *rise, *fall, *width, *period, context);
+                v1 != v2 && !(rise > 0.0 && fall > 0.0 && rise + width + fall <= period)
+            }
+            SourceSpec::Pwl {
+                points,
+                repeat_from: Some(start),
+                ..
+            } => !continuous_repeat(points, *start),
+            SourceSpec::PwlFile {
+                time_scale,
+                time_offset,
+                repeat_from: Some(start),
+                ..
+            } => pwl.file.is_some_and(|pwl| {
+                !pwl.has_finite_segment_slopes() || {
+                    let points: Vec<_> = pwl
+                        .scaled_knot_times()
+                        .map(|time| (time, pwl.value_at(time)))
+                        .collect();
+                    !continuous_repeat(&points, time_offset + time_scale * start)
+                }
+            }),
+            _ => false,
+        }
+    }
+
+    /// How long `spec`'s pulse takes to leave its initial value and come
+    /// back: its rise, width and fall. `None` for any other waveform.
+    pub(super) fn pulse_span(
+        spec: &crate::netlist::SourceSpec,
+        context: Option<TransientSourceContext>,
+    ) -> Option<Value> {
+        use crate::netlist::SourceSpec;
+        match spec {
+            SourceSpec::Distortion { inner, .. }
+            | SourceSpec::DcTransient {
+                transient: inner, ..
+            }
+            | SourceSpec::AcTransient {
+                transient: inner, ..
+            }
+            | SourceSpec::DcAcTransient {
+                transient: inner, ..
+            }
+            | SourceSpec::RfPort { inner, .. } => Self::pulse_span(inner, context),
+            SourceSpec::Pulse {
+                v1,
+                v2,
+                delay,
+                rise,
+                fall,
+                width,
+                period,
+                ..
+            } if v1 != v2 => {
+                let (_, rise, fall, width, _) =
+                    Self::resolve_pulse_timing(*delay, *rise, *fall, *width, *period, context);
+                Some(rise + width + fall)
+            }
+            _ => None,
+        }
     }
 
     pub(super) fn periodic_waveform(

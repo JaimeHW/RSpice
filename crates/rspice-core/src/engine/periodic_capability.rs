@@ -1538,6 +1538,20 @@ pub(in crate::engine) fn pss_state_gaps(circuit: &CircuitData) -> Vec<Capability
     normalize(gaps)
 }
 
+/// The delay lines in `circuit`: the waves still travelling along one are a
+/// history no coordinate of event shooting carries from one period to the
+/// next.
+pub(in crate::engine) fn event_shooting_delay_gaps(circuit: &CircuitData) -> Vec<CapabilityGap> {
+    [
+        PeriodicDeviceFamily::TransmissionLine,
+        PeriodicDeviceFamily::CoupledTransmissionLine,
+    ]
+    .into_iter()
+    .filter(|family| family.instance_count(circuit) > 0)
+    .map(|family| CapabilityGap::new(family, "the waves still travelling along a line"))
+    .collect()
+}
+
 /// Gaps in the envelope initialization/continuation contract.
 ///
 /// Every family outside the initializer's supported subset is named, so a

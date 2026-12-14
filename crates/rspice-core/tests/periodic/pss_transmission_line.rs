@@ -196,6 +196,46 @@ fn shooting_delay_preserves_ideal_repeating_pwl_steps() {
     }
 }
 
+/// A delay line's travelling waves are state only native shooting carries
+/// from one period to the next. A circuit native shooting can solve takes
+/// it, and its passive line is stable; beside a switch, which only event
+/// shooting follows, PSS refuses the line by name.
+#[test]
+fn a_delay_line_takes_native_shooting_and_beside_a_switch_is_refused() {
+    let line = "VIN in 0 PULSE(0 1 710n 5n 5n 20n 1u)\nRS in near 75\n\
+                T1 near 0 far 0 Z0=50 TD=137n\nRL far 0 100\n";
+    let engine = Engine::default();
+    let config = || {
+        PssConfig::new(1e6)
+            .with_harmonics(1)
+            .with_points_per_period(16)
+            .with_tstab_periods(0)
+    };
+    let pss = engine
+        .run_pss(
+            &Netlist::parse(&format!("plain line\n{line}.end\n")).unwrap(),
+            config(),
+        )
+        .unwrap();
+    assert!(pss.mesh.is_empty(), "native shooting solves the line");
+    assert!(pss.is_stable, "{:?}", pss.result.floquet_multipliers);
+    let error = engine
+        .run_pss(
+            &Netlist::parse(&format!(
+                "switched line\n{line}S1 far 0 ctl 0 swm\nVCTL ctl 0 PULSE(0 1 0 10n 10n 490n \
+                 1u)\n.model swm sw vt=0.5 ron=1 roff=1meg\n.end\n"
+            ))
+            .unwrap(),
+            config(),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("scalar transmission lines from one period to the next"),
+        "{error}"
+    );
+}
+
 #[test]
 fn shooting_resolves_reflected_pulses_through_cascaded_delay_lines() {
     for cascade in [false, true] {
