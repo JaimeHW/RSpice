@@ -581,7 +581,8 @@ fn prepare_boundaries(
             {
                 return Err(error(
                     format!(
-                        "mixed connection '{}.{}' requires scalar net segments; vector and array conversion must retain individual element connections",
+                        "Port '{}.{}' joins a continuous and a discrete net through a vector or \
+                         an array; connect each bit as its own scalar net",
                         instance.name, port.name,
                     ),
                     actual.span(),
@@ -674,7 +675,8 @@ fn prepare_boundaries(
             if !used.insert(insertion.instance.clone().into()) {
                 return Err(error(
                     format!(
-                        "generated connect instance '{}' conflicts with a declaration in module '{}'",
+                        "The connect module instance '{}' that RSpice inserts has the name of a \
+                         declaration in module '{}'; rename that declaration",
                         insertion.instance, source.name,
                     ),
                     span,
@@ -755,7 +757,8 @@ fn prepare_boundaries(
                 let site = &boundary.sites[&binding.lower];
                 if site.kind != lower_kind {
                     return Err(error(
-                        "merged connection has incompatible discrete net resolution types",
+                        "One connect module would join discrete nets of different net types; give \
+                         the joined nets one net type",
                         span,
                     ));
                 }
@@ -988,7 +991,8 @@ impl ConnectionModules {
                         SemanticAnalyzer::eval_const_with(&directive.value, &HashMap::new())
                             .ok_or_else(|| {
                                 error(
-                                    "invalid default transition in connect source",
+                                    "The `default_transition of the connect source is not a \
+                                     constant; write a constant time",
                                     directive.span,
                                 )
                             })?;
@@ -1006,7 +1010,8 @@ impl ConnectionModules {
         let mut body = body.ok_or_else(|| {
             error(
                 format!(
-                    "selected connect module '{}' has no retained source body",
+                    "RSpice lost the source of connect module '{}'; this is a fault in RSpice, \
+                     please report it with this file",
                     rule.connect_module,
                 ),
                 rule.span,
@@ -1075,7 +1080,11 @@ impl ConnectionModules {
                 .clone()
                 .or_else(|| parent.reference_sources.clone())
                 .ok_or_else(|| {
-                    error("selected connect context has no source closure", rule.span)
+                    error(
+                        "RSpice lost the source of the selected connect module; this is a fault \
+                           in RSpice, please report it with this file",
+                        rule.span,
+                    )
                 })?;
             let (catalog, occurrences) = super::source_references::context::insert(
                 catalog,
@@ -1140,7 +1149,9 @@ impl ConnectionModules {
             if discrete != (domain == Domain::Discrete) {
                 return Err(error(
                     format!(
-                        "connect module '{}' port '{port}' has incompatible executable storage",
+                        "Port '{port}' of connect module '{}' is declared in the other domain \
+                         from the net the rule connects; match the port's discipline to the \
+                         connect rule",
                         rule.connect_module
                     ),
                     rule.span,
@@ -1169,7 +1180,13 @@ fn declaration_defaults(
         match item {
             Item::DefaultTransition(directive) => {
                 transition = SemanticAnalyzer::eval_const_with(&directive.value, &HashMap::new())
-                    .ok_or_else(|| error("invalid default transition", directive.span))?;
+                    .ok_or_else(|| {
+                    error(
+                        "The `default_transition value is not a constant; write \
+                                          a constant time",
+                        directive.span,
+                    )
+                })?;
             }
             Item::DefaultDiscipline(directive) => discipline = directive.discipline.clone(),
             Item::Module(module) if module.name == source.name => {
@@ -1180,7 +1197,8 @@ fn declaration_defaults(
     }
     Err(error(
         format!(
-            "inserted helper module '{}' has no retained declaration",
+            "RSpice lost the declaration of inserted module '{}'; this is a fault in RSpice, \
+             please report it with this file",
             source.name
         ),
         source.span,

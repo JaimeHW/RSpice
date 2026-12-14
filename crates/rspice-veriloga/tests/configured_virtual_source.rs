@@ -289,7 +289,11 @@ fn configured_virtual_conflicts_identify_the_external_library_document() {
     let failure = device
         .compile_runtime_with_connections("top", &low, &NoPipelineControl)
         .unwrap_err();
-    assert!(failure.to_string().contains("ordinary module 'top'"));
+    assert!(
+        failure
+            .to_string()
+            .contains("Module 'top' is declared both")
+    );
     let [diagnostic] = failure.diagnostics.as_slice() else {
         panic!("{failure:?}")
     };

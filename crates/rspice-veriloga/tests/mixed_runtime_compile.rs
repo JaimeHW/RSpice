@@ -558,8 +558,14 @@ endmodule
         }
     }
     for (bound, diagnostic) in [
-        ("64'h2000000000000x", "known signed 64-bit"),
-        ("64'h8000000000000000", "known signed 64-bit"),
+        (
+            "64'h2000000000000x",
+            "known integer that fits a signed 64-bit integer",
+        ),
+        (
+            "64'h8000000000000000",
+            "known integer that fits a signed 64-bit integer",
+        ),
         ("3.5", "must be constant"),
         ("BIT", "must be constant"),
     ] {
@@ -596,9 +602,7 @@ fn packed_selection_validation_distinguishes_scalars_from_one_bit_vectors() {
             .map(|_| ())
             .expect_err("scalar selection");
         assert!(
-            error
-                .to_string()
-                .contains("scalar storage has no selectable bits"),
+            error.to_string().contains("selects bits of the scalar"),
             "{read}: {error}"
         );
         assert!(
@@ -673,9 +677,13 @@ endmodule
         (
             "reg [0:95] value;",
             "value[3:0]",
-            "reverses its declared range",
+            "runs against the direction `value` was declared in",
         ),
-        ("real value;", "value[0]", "four-state"),
+        (
+            "real value;",
+            "value[0]",
+            "selects bits of the real `value`",
+        ),
     ] {
         let source = format!(
             "module invalid(p); inout p; electrical p; {declaration} integer index; initial begin index=0; value=0; end analog I(p)<+{read}; endmodule"

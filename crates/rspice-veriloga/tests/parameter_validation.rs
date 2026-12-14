@@ -501,7 +501,7 @@ endmodule
     assert!(
         non_parameter
             .to_string()
-            .contains("constant or depend only on parameters"),
+            .contains("must be constants or expressions of other parameters"),
         "{non_parameter}"
     );
 
@@ -537,7 +537,7 @@ endmodule
     assert!(
         unresolved
             .to_string()
-            .contains("constant or depend only on parameters"),
+            .contains("must be constants or expressions of other parameters"),
         "{unresolved}"
     );
 
@@ -557,7 +557,7 @@ endmodule
     assert!(
         mixed_runtime
             .to_string()
-            .contains("upper range bound of parameter 'x' must depend only on parameters"),
+            .contains("upper range bound of parameter 'x' may read only parameters"),
         "{mixed_runtime}"
     );
 }

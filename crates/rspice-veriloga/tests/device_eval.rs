@@ -2191,7 +2191,10 @@ fn recursive_ddx_in_a_runtime_loop_is_diagnosed() {
         .compile_runtime(source, None)
         .unwrap_err()
         .to_string();
-    assert!(error.contains("unbounded derivative order"), "{error}");
+    assert!(
+        error.contains("depends on itself through a loop"),
+        "{error}"
+    );
 }
 
 #[test]

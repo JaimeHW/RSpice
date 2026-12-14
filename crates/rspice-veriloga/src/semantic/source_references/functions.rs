@@ -147,7 +147,8 @@ impl Resolver {
         } else if let Some(signature) = self.builtins.get(&name) {
             if signature.is_analog_operator || stateful_analog_operator_call_name(&name).is_some() {
                 return Err(error(
-                    "analog operators are not permitted inside analog functions",
+                    "An analog function cannot use analog operators such as ddt or idt; use them \
+                     in the analog block",
                     call.span,
                 ));
             }
@@ -155,7 +156,7 @@ impl Resolver {
             call.resolved_builtin = true;
         } else {
             return Err(error(
-                format!("function `{name}` is not declared in the target occurrence"),
+                format!("Function `{name}` is not declared in the instance the reference names"),
                 call.span,
             ));
         }
@@ -212,7 +213,8 @@ impl Resolver {
                         .is_some() =>
                 {
                     return Err(error(
-                        "analog operators are not permitted inside analog functions",
+                        "An analog function cannot use analog operators such as ddt or idt; use \
+                         them in the analog block",
                         span,
                     ));
                 }
@@ -220,7 +222,8 @@ impl Resolver {
                 | Expression::AnalogOperator(_)
                 | Expression::NoiseSource(_) => {
                     return Err(error(
-                        "analog functions cannot contain branch probes, analog operators or noise sources",
+                        "An analog function cannot read branches or use analog operators or noise \
+                         sources; pass the values in as arguments",
                         span,
                     ));
                 }
@@ -256,7 +259,7 @@ impl Resolver {
         };
         *name = locals.get(name).cloned().ok_or_else(|| {
             error(
-                "analog functions may assign only their own variables and arguments",
+                "An analog function may assign only its own variables and arguments",
                 span,
             )
         })?;
@@ -277,7 +280,7 @@ impl Resolver {
             AnalogStatement::Block(block) => {
                 if block.name.is_some() {
                     return Err(error(
-                        "named blocks are not permitted inside analog functions",
+                        "An analog function cannot hold a named block; remove the block's name",
                         block.span,
                     ));
                 }
@@ -309,7 +312,11 @@ impl Resolver {
             }
             AnalogStatement::For(loop_) => {
                 loop_.var = locals.get(&loop_.var).cloned().ok_or_else(|| {
-                    error("analog function loop variable must be local", loop_.span)
+                    error(
+                        "The loop variable of a loop inside an analog function must be a \
+                           variable of the function",
+                        loop_.span,
+                    )
                 })?;
                 self.bind_function_expression(owner, target, &mut loop_.init, locals)?;
                 self.bind_function_expression(owner, target, &mut loop_.condition, locals)?;
@@ -342,25 +349,28 @@ impl Resolver {
             AnalogStatement::Null(_) => {}
             AnalogStatement::Contribution(value) => {
                 return Err(error(
-                    "analog functions cannot contribute to branches",
+                    "An analog function cannot contribute to a branch; return the value and \
+                     contribute it in the analog block",
                     value.span,
                 ));
             }
             AnalogStatement::IndirectContribution(value) => {
                 return Err(error(
-                    "analog functions cannot contribute to branches",
+                    "An analog function cannot contribute to a branch; return the value and \
+                     contribute it in the analog block",
                     value.span,
                 ));
             }
             AnalogStatement::EventControl(value) => {
                 return Err(error(
-                    "analog functions cannot contain event controls",
+                    "An analog function cannot hold an event control; wait for the event in the \
+                     analog block",
                     value.span,
                 ));
             }
             AnalogStatement::Disable(value) => {
                 return Err(error(
-                    "analog functions cannot contain disable statements",
+                    "An analog function cannot hold a disable statement",
                     value.span,
                 ));
             }

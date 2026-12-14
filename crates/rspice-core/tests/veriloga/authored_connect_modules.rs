@@ -1238,12 +1238,12 @@ fn configured_library_conflicts_keep_external_source_coordinates() {
         (
             "",
             "module top(p); inout p; electrical p; analog I(p)<+V(p); endmodule",
-            "ordinary module 'top'",
+            "Module 'top' is declared both",
         ),
         (
             "nature Shared; units=\"V\"; access=VS; abstol=1u; endnature",
             "nature Shared; units=\"A\"; access=IS; abstol=1u; endnature",
-            "nature 'Shared'",
+            "Nature 'Shared' is declared differently",
         ),
     ] {
         let device = Source::new(&format!(

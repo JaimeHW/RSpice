@@ -21,18 +21,20 @@ impl ConnectionScope {
     ) -> CompileResult<(Expression, Vec<Option<Expression>>)> {
         if depth > MAX_REPLICATION_NESTING {
             return Err(error(
-                "port concatenation nesting exceeds the supported limit",
+                "This port connection nests concatenations more deeply than RSpice reads; flatten \
+                 it",
                 actual.span(),
             ));
         }
         if !self.contains_physical(actual) {
             let width = types.four_state_width(actual).ok_or_else(|| error(
-                "a mixed bus connection requires scalar physical or four-state digital lanes; real values cannot be concatenated",
+                "Each bit of a bus that joins continuous and discrete nets must be a scalar net, \
+                 and real values cannot be concatenated; connect the bits one by one",
                 actual.span(),
             ))?;
             if width > MAX_PHYSICAL_LANES {
                 return Err(error(
-                    "physical port connection exceeds the lane limit",
+                    "This port connection holds more nodes than this computer's memory holds",
                     actual.span(),
                 ));
             }
@@ -41,7 +43,8 @@ impl ConnectionScope {
         if let Expression::ArrayLiteral(concat) = actual {
             if concat.assignment_pattern {
                 return Err(error(
-                    "a physical port connection requires a concatenation, not an assignment pattern",
+                    "A continuous port is connected with a concatenation {a, b}, not an \
+                     assignment pattern '{a, b}",
                     actual.span(),
                 ));
             }
@@ -82,7 +85,8 @@ impl ConnectionScope {
     ) -> CompileResult<(Vec<ArrayLiteralElement>, Vec<Option<Expression>>)> {
         if depth > MAX_REPLICATION_NESTING {
             return Err(error(
-                "port concatenation nesting exceeds the supported limit",
+                "This port connection nests concatenations more deeply than RSpice reads; flatten \
+                 it",
                 span,
             ));
         }
@@ -98,7 +102,8 @@ impl ConnectionScope {
                     let count = self.coordinate(&replication.count)?;
                     if count < 0 || count > i64::from(MAX_PHYSICAL_LANES) {
                         return Err(error(
-                            "port concatenation repetition must be nonnegative and bounded",
+                            "The repeat count of a replication in a port connection must be a \
+                             constant of zero or more",
                             replication.span,
                         ));
                     }
@@ -112,7 +117,8 @@ impl ConnectionScope {
                     let length = repeated.len().checked_mul(count);
                     if length.is_none_or(|length| length > MAX_PHYSICAL_LANES as usize) {
                         return Err(error(
-                            "physical port concatenation exceeds the lane limit",
+                            "This port concatenation holds more nodes than this computer's memory \
+                             holds",
                             replication.span,
                         ));
                     }
@@ -138,7 +144,7 @@ impl ConnectionScope {
                 .is_none_or(|length| length > MAX_PHYSICAL_LANES as usize)
             {
                 return Err(error(
-                    "physical port concatenation exceeds the lane limit",
+                    "This port concatenation holds more nodes than this computer's memory holds",
                     element.span(),
                 ));
             }

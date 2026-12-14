@@ -626,7 +626,7 @@ endmodule
         .compile(source)
         .expect_err("runtime process cardinality must be rejected");
     assert!(
-        error.to_string().contains("runtime-bounded loops"),
+        error.to_string().contains("known only during the run"),
         "{error}"
     );
 }

@@ -470,7 +470,7 @@ fn analog_function_parameters_cannot_be_arguments_or_assignment_targets() {
         ("parameter real k=x;", "", "previously declared parameters"),
         ("parameter real k;", "", "requires a default"),
         ("localparam real k=1;", "k=2;", "read-only"),
-        ("parameter real x=1, k=0;", "", "duplicate declaration"),
+        ("parameter real x=1, k=0;", "", "Duplicate declaration"),
     ] {
         let source = format!(
             "module bad(p); inout p; electrical p;

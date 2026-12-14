@@ -2520,7 +2520,7 @@ endmodule
     assert!(
         error
             .to_string()
-            .contains("unsupported type attribute \"global\""),
+            .contains("has the type attribute \"global\""),
         "{error}"
     );
 }

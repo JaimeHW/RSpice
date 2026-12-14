@@ -108,7 +108,7 @@ endmodule"#,
             .expect_err("an unanswered $simparam$str name is refused")
             .to_string();
         assert!(
-            error.contains(&format!("$simparam$str(\"{query}\") is not supported"))
+            error.contains(&format!("$simparam$str(\"{query}\") cannot be answered"))
                 && error.contains(reason),
             "{query}: {error}"
         );

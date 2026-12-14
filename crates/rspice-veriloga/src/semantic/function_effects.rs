@@ -139,7 +139,7 @@ impl Effects {
                     _ => unreachable!(),
                 };
                 self.initialization_error
-                    .get_or_insert((span, "contributions and analog events"));
+                    .get_or_insert((span, "Contributions and analog events"));
                 match statement {
                     AnalogStatement::Contribution(statement) => self.expression(&statement.value),
                     AnalogStatement::IndirectContribution(statement) => {
@@ -253,11 +253,11 @@ impl Effects {
             Expression::AnalogOperator(_) | Expression::NoiseSource(_) => {
                 self.ordered = true;
                 self.initialization_error
-                    .get_or_insert((expression.span(), "analog operators and noise sources"));
+                    .get_or_insert((expression.span(), "Analog operators and noise sources"));
             }
             Expression::BranchAccess(_) => {
                 self.initialization_error
-                    .get_or_insert((expression.span(), "analog access functions"));
+                    .get_or_insert((expression.span(), "Analog access functions"));
             }
             Expression::Number(_)
             | Expression::StringLit(_)
@@ -332,9 +332,17 @@ fn validate_effects(
     loop {
         if initialization && let Some((span, construct)) = effects.initialization_error {
             return Err(CompileError::Semantic(SemanticError::new(
-                SemanticErrorKind::InvalidAnalogOperator(format!(
-                    "{construct} are not permitted during pre-simulation initialization"
-                )),
+                SemanticErrorKind::InvalidAnalogOperator(if construct == "$stop" {
+                    "'$stop' in `analog initial` must stop the run before simulation starts, \
+                     which RSpice cannot do yet; call it from the analog block instead"
+                        .to_string()
+                } else {
+                    format!(
+                        "{construct} cannot be used before simulation starts, in `analog \
+                         initial` or in a declaration's initial value; use them in the analog \
+                         block"
+                    )
+                }),
                 span,
             )));
         }
@@ -380,7 +388,9 @@ fn validate_effects(
             {
                 return Err(CompileError::Semantic(SemanticError::new(
                     SemanticErrorKind::InvalidAnalogOperator(format!(
-                        "analog operator '{name}' is not permitted during pre-simulation initialization"
+                        "Analog operator '{name}' cannot be used before simulation starts, in \
+                         `analog initial` or in a declaration's initial value; use it in the \
+                         analog block"
                     )),
                     span,
                 )));

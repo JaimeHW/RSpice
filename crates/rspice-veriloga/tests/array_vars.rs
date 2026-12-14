@@ -87,7 +87,7 @@ fn array_defaults_close_only_earlier_parameter_arrays() {
     ] {
         let error = compile_err(&bad);
         assert!(
-            error.contains("itself") || error.contains("later parameter"),
+            error.contains("itself") || error.contains("declared later"),
             "{error}"
         );
     }
@@ -215,8 +215,8 @@ endmodule"#,
 #[test]
 fn function_arrays_check_indices_and_keep_operator_restrictions() {
     for (statement, detail) in [
-        ("b[1]=x;", "outside 'b[2:3]'"),
-        ("f=b[4];", "outside 'b[2:3]'"),
+        ("b[1]=x;", "outside the bounds of 'b[2:3]'"),
+        ("f=b[4];", "outside the bounds of 'b[2:3]'"),
         ("b[2]=ddt(x);", "inside a user-defined analog function"),
         ("I(p)<+x;", "cannot contribute"),
     ] {
@@ -335,10 +335,22 @@ endmodule
 #[test]
 fn array_shape_bounds_are_exact_and_extents_are_checked_before_allocation() {
     for (bounds, detail) in [
-        ("0:1.5", "finite integers"),
-        ("0:(0.0/0.0)", "finite integers"),
-        ("0:(1.0/0.0)", "finite integers"),
-        ("0:9223372036854775808.0", "finite integers"),
+        (
+            "0:1.5",
+            "must be whole numbers that fit a signed 64-bit integer",
+        ),
+        (
+            "0:(0.0/0.0)",
+            "must be whole numbers that fit a signed 64-bit integer",
+        ),
+        (
+            "0:(1.0/0.0)",
+            "must be whole numbers that fit a signed 64-bit integer",
+        ),
+        (
+            "0:9223372036854775808.0",
+            "must be whole numbers that fit a signed 64-bit integer",
+        ),
         ("-9223372036854775808.0:0", "9223372036854775809 elements"),
         (
             "-9223372036854775808.0:(9223372036854774784+1023)",
@@ -393,7 +405,9 @@ fn array_constant_indices_reject_nonfinite_or_unrepresentable_values() {
                 .compile_canonical_ir(&source)
                 .unwrap_err();
             assert!(
-                error.to_string().contains("finite signed 64-bit integer"),
+                error
+                    .to_string()
+                    .contains("finite whole number that fits a signed 64-bit integer"),
                 "{statement}: {error}"
             );
         }
@@ -691,7 +705,10 @@ module mdim(p, n);
 endmodule
 "#,
     );
-    assert!(err.contains("requires all unpacked indices"), "got: {err}");
+    assert!(
+        err.contains("must be indexed in every unpacked dimension"),
+        "got: {err}"
+    );
 }
 
 #[test]

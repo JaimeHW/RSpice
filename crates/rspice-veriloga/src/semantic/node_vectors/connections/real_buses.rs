@@ -21,9 +21,7 @@ impl ConnectionScope {
         let rank = bus.dimensions.len() - 1;
         let invalid = || {
             error(
-                format!(
-                    "real bus '{name}' requires {rank} array coordinates before its bus selection"
-                ),
+                format!("Real bus '{name}' needs all {rank} array indices before a bus selection"),
                 actual.span(),
             )
         };
@@ -74,13 +72,14 @@ impl ConnectionScope {
                 && (range.msb > range.lsb) != (bus.bounds.msb > bus.bounds.lsb))
         {
             return Err(error(
-                "real bus selection requires in-range bounds with the declared direction",
+                "A selection of a real bus must lie inside its declared range and run in its \
+                 declared direction",
                 actual.span(),
             ));
         }
         if output.len().saturating_add(range.width() as usize) > MAX_PHYSICAL_LANES as usize {
             return Err(error(
-                "real bus connection exceeds the lane limit",
+                "This real bus connection holds more values than this computer's memory holds",
                 actual.span(),
             ));
         }

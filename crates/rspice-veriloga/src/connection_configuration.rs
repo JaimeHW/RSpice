@@ -156,7 +156,8 @@ impl ConnectionConfiguration {
                     Item::Module(module) if analyzed.modules.contains_key(&module.name) => {
                         return Err(conflict(
                             format!(
-                                "ordinary module '{}' is declared by both the device source and selected connection library '{}'",
+                                "Module '{}' is declared both in the device source and in the \
+                                 selected connection library '{}'; rename one of them",
                                 module.name,
                                 self.library.source_package(),
                             ),
@@ -207,7 +208,9 @@ fn compatible_physics(device: &DisciplineDb, library: &DisciplineDb) -> CompileR
         {
             return Err(conflict(
                 format!(
-                    "nature '{name}' has conflicting definitions in the device source and selected connection library",
+                    "Nature '{name}' is declared differently in the device source and in the \
+                     selected connection library; make the two declarations the same, or rename \
+                     one",
                 ),
                 right.span.or(left.span).unwrap_or_else(Span::dummy),
             ));
@@ -223,7 +226,9 @@ fn compatible_physics(device: &DisciplineDb, library: &DisciplineDb) -> CompileR
         {
             return Err(conflict(
                 format!(
-                    "discipline '{name}' has conflicting definitions in the device source and selected connection library",
+                    "Discipline '{name}' is declared differently in the device source and in the \
+                     selected connection library; make the two declarations the same, or rename \
+                     one",
                 ),
                 right.span.or(left.span).unwrap_or_else(Span::dummy),
             ));

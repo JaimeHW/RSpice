@@ -284,7 +284,8 @@ impl Lower {
         }
         if term.edge.is_some() {
             return invalid(
-                "`driver_update` takes no posedge or negedge: every driver update is an event",
+                "`driver_update` takes no posedge or negedge, because every driver update is an \
+                 event; remove the edge",
                 term.span,
             );
         }
@@ -292,7 +293,7 @@ impl Lower {
             [Expression::Identifier(port)] if self.ports.contains(&port.name) => port.name.clone(),
             _ => {
                 return invalid(
-                    "`driver_update` names one port of its connect module",
+                    "`driver_update` must name one port of its connect module",
                     term.span,
                 );
             }
@@ -399,7 +400,8 @@ impl Lower {
                 }) {
                     return invalid(
                         format!(
-                            "analog access names process-local storage `{name}`, not a continuous net or branch"
+                            "`{name}` is a variable local to a process, not a net or a branch, so \
+                             an access function cannot read it; name a net or a branch"
                         ),
                         access.span(),
                     );
@@ -428,7 +430,8 @@ impl Lower {
                 } else {
                     let Some(kind) = declaration.kind else {
                         return invalid(
-                            "analog event operands require numeric local storage",
+                            "An analog event can wait only on a numeric variable; declare this \
+                             local variable `real` or `integer`",
                             declaration.span,
                         );
                     };
@@ -489,7 +492,10 @@ impl Lower {
                 && call.name == "absdelta"
             {
                 if term.edge.is_some() {
-                    return invalid("absdelta cannot have a digital edge qualifier", term.span);
+                    return invalid(
+                        "absdelta takes no posedge or negedge; remove the edge",
+                        term.span,
+                    );
                 }
                 if !(2..=5).contains(&call.args.len())
                     || call.args[..2]
@@ -497,7 +503,8 @@ impl Lower {
                         .any(|arg| matches!(arg, Expression::NullArgument(_)))
                 {
                     return invalid(
-                        "absdelta requires expr and delta, followed by at most three optional operands",
+                        "absdelta takes an expression and a delta, then at most time_tol, \
+                         expr_tol and enable",
                         term.span,
                     );
                 }
@@ -528,7 +535,8 @@ impl Lower {
                         .is_none_or(|(_, packed)| packed.is_some())
                 {
                     return invalid(
-                        "analog array assignment events require a complete unpacked element without a packed selection or edge qualifier",
+                        "An analog event on an array waits on one whole element; index every \
+                         unpacked dimension, and select no bits and no edge",
                         term.span,
                     );
                 }
@@ -539,7 +547,8 @@ impl Lower {
                 if self.candidates.contains(&access.array) && !locals.contains(&access.array) {
                     if term.edge.is_some() || access.packed.is_some() {
                         return invalid(
-                            "analog array assignment events require an unpacked element without an edge qualifier",
+                            "An analog event on an array element takes no posedge or negedge; \
+                             remove the edge",
                             term.span,
                         );
                     }
@@ -551,7 +560,8 @@ impl Lower {
             let binding = if let Some(event) = event_function(&term.signal)? {
                 if term.edge.is_some() {
                     return invalid(
-                        "an analog event function cannot have a digital edge qualifier",
+                        "An analog event function such as cross or above takes no posedge or \
+                         negedge; remove the edge",
                         term.span,
                     );
                 }
@@ -562,7 +572,8 @@ impl Lower {
                 if self.candidates.contains(&id.name) && !locals.contains(&id.name) {
                     if term.edge.is_some() {
                         return invalid(
-                            "an analog event-assigned variable uses assignment events without posedge/negedge",
+                            "An event on a variable assigned in analog events waits on its \
+                             assignments, not on an edge; remove the posedge or negedge",
                             term.span,
                         );
                     }
@@ -749,7 +760,10 @@ fn event_function(expression: &Expression) -> CompileResult<Option<EventExpr>> {
     let max = if name == "cross" { 5 } else { 4 };
     if args.len() > max || argument(0).is_none() {
         return invalid(
-            format!("invalid argument count or missing expression for {name} event"),
+            format!(
+                "The {name} event is given the wrong number of arguments, or an empty one; \
+                     give each argument it takes"
+            ),
             span,
         );
     }
@@ -759,7 +773,8 @@ fn event_function(expression: &Expression) -> CompileResult<Option<EventExpr>> {
                 || (argument(3).is_some() && argument(2).is_none())
             {
                 return invalid(
-                    "cross tolerances require direction and expr_tol requires time_tol",
+                    "cross takes its tolerances after a direction, and expr_tol only after \
+                     time_tol; write cross(expr, dir, time_tol, expr_tol)",
                     span,
                 );
             }
@@ -774,7 +789,11 @@ fn event_function(expression: &Expression) -> CompileResult<Option<EventExpr>> {
         }
         "above" => {
             if argument(2).is_some() && argument(1).is_none() {
-                return invalid("above expr_tol requires time_tol", span);
+                return invalid(
+                    "above takes expr_tol only after time_tol; write above(expr, \
+                                time_tol, expr_tol)",
+                    span,
+                );
             }
             EventExpr::Above {
                 signal: *argument(0).unwrap(),
@@ -1004,7 +1023,9 @@ impl AssignmentEvents {
                 if !event_assigned(writes) && !immutable(writes) {
                     return unsupported(
                         format!(
-                            "analog variable `{name}` is not assigned exclusively in analog event statements and cannot provide assignment-event subscriptions"
+                            "An event waits on the assignments of analog variable `{name}`, but \
+                             the variable is also assigned outside analog event statements; \
+                             assign it only inside @(...) statements"
                         ),
                         binding.span,
                     );

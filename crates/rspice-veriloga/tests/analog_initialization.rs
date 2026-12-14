@@ -124,7 +124,7 @@ fn illegal_initialization_constructs_are_rejected_before_folding() {
             .compile(&source)
             .expect_err(body)
             .to_string();
-        assert!(error.contains("pre-simulation initialization"), "{error}");
+        assert!(error.contains("before simulation starts"), "{error}");
     }
 }
 
@@ -148,7 +148,7 @@ endmodule"#,
         )
         .unwrap_err()
         .to_string();
-    assert!(error.contains("pre-simulation initialization"), "{error}");
+    assert!(error.contains("before simulation starts"), "{error}");
 }
 
 #[test]

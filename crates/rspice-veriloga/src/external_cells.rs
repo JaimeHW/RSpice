@@ -174,7 +174,10 @@ fn leaf(cell: &ExternalCell, instance: &ModuleInstance) -> CompileResult<Externa
     let subject = format!("instance `{}` of SPICE cell `{}`", instance.name, cell.name);
     if instance.array.is_some() {
         return Err(unsupported(
-            format!("{subject} is an array of instances, which a SPICE cell cannot be"),
+            format!(
+                "{subject} is an array of instances, but a SPICE cell is instantiated one \
+                     instance at a time; instantiate each one by name"
+            ),
             instance.span,
         ));
     }
@@ -188,7 +191,8 @@ fn leaf(cell: &ExternalCell, instance: &ModuleInstance) -> CompileResult<Externa
                 if index >= cell.ports.len() {
                     return Err(invalid(
                         format!(
-                            "{subject} has {} ordered connections, and the cell has {} ports",
+                            "{subject} has {} ordered connections, but the cell has {} ports; \
+                             connect each port once",
                             instance.connections.len(),
                             cell.ports.len()
                         ),
@@ -213,7 +217,10 @@ fn leaf(cell: &ExternalCell, instance: &ModuleInstance) -> CompileResult<Externa
                     })?;
                 if actuals[index].is_some() {
                     return Err(invalid(
-                        format!("{subject} connects port `{}` twice", cell.ports[index]),
+                        format!(
+                            "{subject} connects port `{}` twice; connect it once",
+                            cell.ports[index]
+                        ),
                         *span,
                     ));
                 }
@@ -268,8 +275,8 @@ fn leaf(cell: &ExternalCell, instance: &ModuleInstance) -> CompileResult<Externa
             None => cell.parameters.get(position).ok_or_else(|| {
                 invalid(
                     format!(
-                        "{subject} has {} ordered parameter overrides, and the cell has {} \
-                         parameters",
+                        "{subject} gives {} ordered parameter overrides, but the cell has {} \
+                         parameters; give at most one value for each",
                         instance.parameters.len(),
                         cell.parameters.len()
                     ),
@@ -279,7 +286,7 @@ fn leaf(cell: &ExternalCell, instance: &ModuleInstance) -> CompileResult<Externa
         };
         if parameters.iter().any(|(seen, _)| seen == name.as_str()) {
             return Err(invalid(
-                format!("{subject} overrides parameter `{name}` twice"),
+                format!("{subject} overrides parameter `{name}` twice; give it one value"),
                 parameter.span,
             ));
         }

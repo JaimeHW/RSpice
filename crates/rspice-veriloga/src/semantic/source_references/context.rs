@@ -56,21 +56,24 @@ impl Resolver {
         reference: &ScopedHierarchicalReference,
     ) -> CompileResult<(usize, Vec<HierarchicalScopeKey>, usize)> {
         let span = reference.source.span;
-        let first = reference
-            .scopes
-            .first()
-            .ok_or_else(|| error("missing instance path", span))?;
+        let first = reference.scopes.first().ok_or_else(|| {
+            error(
+                "RSpice read a hierarchical reference with no instance path; \
+                                  this is a fault in RSpice, please report it with this file",
+                span,
+            )
+        })?;
         if reference.source.absolute {
             if !self.selected {
                 return Err(error(
-                    "absolute $root paths require a selected design",
+                    "A $root path needs a selected top-level module; choose the module to simulate",
                     span,
                 ));
             }
             if first.name != self.frames[0].source.name || first.index.is_some() {
                 return Err(error(
                     format!(
-                        "$root must start with selected top-level module `{}`",
+                        "A $root path must start with the selected top-level module `{}`",
                         self.frames[0].source.name
                     ),
                     span,
@@ -615,7 +618,10 @@ pub(super) fn resolver(sources: Sources, module: &Module) -> CompileResult<(Reso
             })
             .ok_or_else(|| {
                 error(
-                    format!("occurrence `{path}` is no longer in the selected design"),
+                    format!(
+                        "RSpice lost instance `{path}` of the selected design; this is a \
+                             fault in RSpice, please report it with this file"
+                    ),
                     module.span,
                 )
             })?;
@@ -671,7 +677,8 @@ pub(crate) fn insert(
 ) -> CompileResult<(Sources, Vec<Module>)> {
     let parent_path = parent.reference_context.as_deref().ok_or_else(|| {
         error(
-            "connect insertion has no selected parent occurrence",
+            "RSpice lost the parent instance of an inserted connect module; this is a fault in \
+             RSpice, please report it with this file",
             instance.span,
         )
     })?;
@@ -685,10 +692,13 @@ pub(crate) fn insert(
     template.reference_sources = None;
     template.reference_context = None;
     catalog.modules.insert(body.name.clone(), template);
-    let design = catalog
-        .design
-        .as_mut()
-        .ok_or_else(|| error("connect insertion has no selected design", instance.span))?;
+    let design = catalog.design.as_mut().ok_or_else(|| {
+        error(
+            "RSpice inserted a connect module with no selected design; this is a \
+                              fault in RSpice, please report it with this file",
+            instance.span,
+        )
+    })?;
     design
         .module_names
         .insert(body.name.clone(), authored_name.clone());

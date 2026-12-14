@@ -323,7 +323,8 @@ impl ConnectionScope {
     ) -> CompileResult<()> {
         if depth > MAX_REPLICATION_NESTING {
             return Err(error(
-                "port concatenation nesting exceeds the supported limit",
+                "This port connection nests concatenations more deeply than RSpice reads; flatten \
+                 it",
                 actual.span(),
             ));
         }
@@ -355,14 +356,16 @@ impl ConnectionScope {
                     let range = VectorBounds { msb, lsb };
                     if range.width() > MAX_PHYSICAL_LANES {
                         return Err(error(
-                            "physical port connection exceeds the lane limit",
+                            "This port connection holds more nodes than this computer's memory \
+                             holds",
                             span,
                         ));
                     }
                     if let Some(vector) = self.nodes.get(&select.name) {
                         if msb != lsb && (msb > lsb) != (vector.bounds.msb > vector.bounds.lsb) {
                             return Err(error(
-                                "physical vector part-select direction disagrees with its declaration",
+                                "This part-select runs against the direction its vector was \
+                                 declared in; write its bounds in the declared order",
                                 span,
                             ));
                         }
@@ -374,7 +377,8 @@ impl ConnectionScope {
                 Expression::ArrayLiteral(concat) => {
                     if concat.assignment_pattern {
                         return Err(error(
-                            "a physical port connection requires a concatenation, not an assignment pattern",
+                            "A continuous port is connected with a concatenation {a, b}, not an \
+                             assignment pattern '{a, b}",
                             span,
                         ));
                     }
@@ -385,7 +389,7 @@ impl ConnectionScope {
         }
         if output.len() > MAX_PHYSICAL_LANES as usize {
             return Err(error(
-                "physical port connection exceeds the lane limit",
+                "This port connection holds more nodes than this computer's memory holds",
                 span,
             ));
         }
@@ -404,14 +408,16 @@ impl ConnectionScope {
                 ArrayLiteralElement::Replication(replication) => {
                     if depth >= MAX_REPLICATION_NESTING {
                         return Err(error(
-                            "port concatenation nesting exceeds the supported limit",
+                            "This port connection nests concatenations more deeply than RSpice \
+                             reads; flatten it",
                             replication.count.span(),
                         ));
                     }
                     let count = self.coordinate(&replication.count)?;
                     if count <= 0 || count > i64::from(MAX_PHYSICAL_LANES) {
                         return Err(error(
-                            "port concatenation repetition must be positive and bounded",
+                            "The repeat count of a replication in a port connection must be a \
+                             positive constant",
                             replication.count.span(),
                         ));
                     }
@@ -423,7 +429,8 @@ impl ConnectionScope {
                         .and_then(|length| length.checked_add(output.len()));
                     if length.is_none_or(|length| length > MAX_PHYSICAL_LANES as usize) {
                         return Err(error(
-                            "physical port concatenation exceeds the lane limit",
+                            "This port concatenation holds more nodes than this computer's memory \
+                             holds",
                             replication.count.span(),
                         ));
                     }
@@ -455,7 +462,7 @@ pub(in crate::semantic) fn bind(
         .any(|connection| matches!(connection, Connection::Ordered { .. }));
     if named && ordered {
         return Err(error(
-            format!("instance '{path}' mixes named and ordered port connections"),
+            format!("Instance '{path}' mixes named and ordered port connections; use one style"),
             instance.span,
         ));
     }
@@ -498,7 +505,10 @@ pub(in crate::semantic) fn bind(
         Some(crate::ast::InstanceArray::Element { position, count }) => Some((position, count)),
         Some(crate::ast::InstanceArray::Range { .. }) => {
             return Err(error(
-                format!("instance array '{path}' reached elaboration unexpanded"),
+                format!(
+                    "RSpice did not expand instance array '{path}'; this is a fault in \
+                         RSpice, please report it with this file"
+                ),
                 instance.span,
             ));
         }
@@ -560,7 +570,8 @@ pub(in crate::semantic) fn bind(
             && matches!(actual, Expression::ArrayLiteral(concat) if concat.first_replication().is_some())
         {
             return Err(error(
-                "replicated concatenations cannot connect to output or inout ports",
+                "A replication cannot connect to an output or inout port, because it would drive \
+                 the same net several times; connect a plain net",
                 actual.span(),
             ));
         }
@@ -571,7 +582,10 @@ pub(in crate::semantic) fn bind(
             if parent.append_real_bus(actual, &mut real_lanes)? {
                 if real_lanes.len() != 1 {
                     return Err(error(
-                        format!("scalar port '{path}.{formal}' requires one real bus lane"),
+                        format!(
+                            "Port '{path}.{formal}' is a single node, so connect one bit of \
+                                 the real bus to it"
+                        ),
                         actual.span(),
                     ));
                 }
@@ -626,7 +640,8 @@ pub(in crate::semantic) fn bind(
         if actuals.len() != lanes.len() {
             return Err(error(
                 format!(
-                    "physical port '{path}.{formal}' requires {} lanes, but its connection supplies {}",
+                    "Port '{path}.{formal}' is {} nodes wide, but its connection is {} wide; \
+                     connect a net of the same width",
                     lanes.len(),
                     actuals.len()
                 ),

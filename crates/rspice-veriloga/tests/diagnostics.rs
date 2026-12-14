@@ -61,15 +61,15 @@ fn mistakes_that_would_compile_into_a_wrong_model_are_refused() {
         ),
         (
             module("parameter real r = 1 / 0;", "x = r;"),
-            "the default of parameter 'r' divides an integer by zero",
+            "The default of parameter 'r' divides an integer by zero",
         ),
         (
             module("parameter integer k = 5 % 0;", "x = k;"),
-            "the default of parameter 'k' divides an integer by zero",
+            "The default of parameter 'k' divides an integer by zero",
         ),
         (
             module("parameter real r = 1k from [10k:0];", "x = r;"),
-            "the range of parameter 'r' holds no value",
+            "The range of parameter 'r' holds no value",
         ),
         (
             module("", "begin : blk real z; real z; z = 1; x = z; end"),

@@ -23,6 +23,16 @@ fn qualify_node(source: &Module, owner: &str, node: &ForeignPhysicalNode) -> For
     }
 }
 
+/// A node as the author writes it: ground by that name, any other net by its
+/// instance path.
+fn shown(node: &ForeignPhysicalNode) -> String {
+    if node.name == "0" && node.path.is_empty() {
+        "ground".to_string()
+    } else {
+        format!("'{}.{}'", node.path, node.name)
+    }
+}
+
 fn key(owner: &str, pos: ForeignPhysicalNode, neg: ForeignPhysicalNode) -> (Key, i8) {
     if pos <= neg {
         ((owner.into(), pos, neg), 1)
@@ -195,9 +205,10 @@ impl UnnamedReferences {
             .map(|(alias, (key, sign, span))| {
                 let (name, target_sign) = self.targets.get(key).ok_or_else(|| semantic_error(
                 SemanticErrorKind::InvalidExpression(format!(
-                    "There is no unnamed branch in instance '{}' between '{}.{}' and '{}.{}' for \
-                     this branch() reference.",
-                    key.0, key.1.path, key.1.name, key.2.path, key.2.name)), *span))?;
+                    "There is no unnamed branch in instance '{}' between {} and {} for this \
+                     branch() reference; the instance must contribute to that branch for a \
+                     reference to name it",
+                    key.0, shown(&key.1), shown(&key.2))), *span))?;
                 Ok((alias.clone(), (name.clone(), sign * target_sign)))
             })
             .collect()

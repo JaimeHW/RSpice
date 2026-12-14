@@ -86,33 +86,24 @@ fn continuous_wire_declarations_reject_conflicting_shapes_and_digital_drivers() 
     for (body, expected) in [
         (
             "wire electrical a=1;",
-            "cannot be driven by a digital net declaration assignment",
+            "cannot take a value in its net declaration",
         ),
         (
             "wire a=1; electrical a;",
-            "cannot be driven by a digital net declaration assignment",
+            "cannot take a value in its net declaration",
         ),
         (
             "wire [2:1] a; electrical [1:2] a;",
-            "inconsistent wire and discipline shapes",
+            "give it different shapes",
         ),
         (
             "wire a[2:1]; electrical a[1:2];",
-            "inconsistent wire and discipline shapes",
+            "give it different shapes",
         ),
-        (
-            "wire a[2:1]; electrical a;",
-            "inconsistent wire and discipline shapes",
-        ),
-        (
-            "wire a; wire a; electrical a;",
-            "Duplicate net type declaration",
-        ),
-        (
-            "wreal electrical [1:0] a;",
-            "requires a discrete discipline",
-        ),
-        ("reg electrical [1:0] a;", "requires a discrete discipline"),
+        ("wire a[2:1]; electrical a;", "give it different shapes"),
+        ("wire a; wire a; electrical a;", "is given a net type twice"),
+        ("wreal electrical [1:0] a;", "needs a discrete discipline"),
+        ("reg electrical [1:0] a;", "needs a discrete discipline"),
     ] {
         let source = format!("module top; {body} endmodule");
         let error = compiler()
@@ -201,23 +192,23 @@ fn physical_vector_errors_do_not_silently_collapse_topology() {
     let cases = [
         (
             "module leaf(a); input [1:0] a; electrical [1:0] a; endmodule module top; reg [1:0] words[3:2][-1:0]; leaf l(words[3]); endmodule",
-            "requires 2 unpacked coordinates",
+            "index all 2 unpacked dimensions",
         ),
         (
             "module leaf(a); input [1:0] a; electrical [1:0] a; endmodule module top; reg [1:0] words[3:2][-1:0]; leaf l(words); endmodule",
-            "requires 2 unpacked coordinates",
+            "index all 2 unpacked dimensions",
         ),
         (
             "module leaf(a); input [1:0] a; electrical [1:0] a; endmodule module top; reg [-2:-1] words[3:2]; leaf l(words[3][-1:-2]); endmodule",
-            "packed part-select direction disagrees",
+            "runs against the direction its vector was declared in",
         ),
         (
             "module leaf(a); input [1:0] a; electrical [1:0] a; endmodule module top; reg [-2:-1] word; leaf l(word[-1:-2]); endmodule",
-            "packed part-select direction disagrees",
+            "runs against the direction its vector was declared in",
         ),
         (
             "module leaf(a); input [1:0] a; electrical [1:0] a; endmodule module top; reg [1:0] words[3:2]; integer pick; leaf l(words[pick]); endmodule",
-            "integer at elaboration",
+            "constant integer",
         ),
         (
             "module leaf(a); inout a; wire a; endmodule module top; wire [3:2] bus; leaf l(bus[1]); endmodule",
@@ -233,55 +224,55 @@ fn physical_vector_errors_do_not_silently_collapse_topology() {
         ),
         (
             "module top(p); parameter [3:0] k=2; inout [0:1] p; electrical [0:1] p; real sample; initial begin : local_scope reg [3:0] k; k=1; sample=V(p[k[0]]); end endmodule",
-            "process-local storage",
+            "a variable local to a process",
         ),
         (
             "module top(p); inout p; electrical p; genvar i; analog for(i=0;i<1;i=i+1) begin i=2; I(p)<+0; end endmodule",
-            "cannot be written in the loop body",
+            "cannot assign its genvar",
         ),
         (
             "module top(p); inout p; electrical p; genvar i; analog V(p)<+i; endmodule",
-            "requires an active analog for loop",
+            "is used outside the analog for loop",
         ),
         (
             "module top(p); parameter integer k=2; inout [2:3] p; electrical [2:3] p; real sample; initial begin : local_scope integer k; k=3; sample=V(p[k]); end endmodule",
-            "process-local storage",
+            "a variable local to a process",
         ),
         (
             "module top(p); input [2:3] p; logic [3:2] p; endmodule",
-            "inconsistent vector ranges",
+            "different vector ranges",
         ),
         (
             "module top(p); input [0:1] p; electrical [1:0] p; endmodule",
-            "inconsistent vector ranges",
+            "different vector ranges",
         ),
         (
             "module top(p); input p; electrical [1:0] p; endmodule",
-            "inconsistent vector ranges",
+            "different vector ranges",
         ),
         (
             "module top(p); inout [2:3] p; electrical [2:3] p; analog I(p[1])<+0; endmodule",
-            "outside [2:3]",
+            "outside the declared range [2:3]",
         ),
         (
             "module top(p); inout p; electrical p; analog I(p[0])<+0; endmodule",
-            "not a physical vector",
+            "is not a continuous vector",
         ),
         (
             "module top(p); inout [2:3] p; electrical [2:3] p; integer k; analog I(p[k])<+0; endmodule",
-            "integer at elaboration",
+            "constant integer",
         ),
         (
             "module top(p); inout [2:3] p; electrical [2:3] p; analog I(p)<+0; endmodule",
-            "requires a scalar coordinate",
+            "one index for every dimension",
         ),
         (
             "module top(p); inout [65536:0] p; electrical [65536:0] p; endmodule",
-            "width exceeds",
+            "can be at most 65536 bits wide",
         ),
         (
             "module leaf(a); input [4:3] a; electrical [4:3] a; endmodule module top(p); inout p; electrical p; leaf x(p); endmodule",
-            "requires 2 lanes",
+            "is 2 nodes wide, but its connection is 1 wide",
         ),
     ];
     for (source, expected) in cases {
@@ -655,38 +646,38 @@ fn mixed_concatenations_refuse_invalid_drive_targets() {
             "output",
             "reg d;",
             "{a,d}",
-            "requires a net, not a variable",
+            "must connect to a net, not a variable",
         ),
-        ("inout", "reg d;", "{a,d}", "requires a net, not a variable"),
+        (
+            "inout",
+            "reg d;",
+            "{a,d}",
+            "must connect to a net, not a variable",
+        ),
         (
             "output",
             "input d; logic d;",
             "{a,d}",
-            "cannot drive a parent input port",
+            "cannot drive an input port of the parent module",
         ),
         (
             "inout",
             "wire [5:4] d;",
             "{a,d[3]}",
-            "requires an in-range wire bit",
+            "must connect to a bit of a wire inside its range",
         ),
-        (
-            "input",
-            "wreal d;",
-            "{a,d}",
-            "requires scalar physical or four-state digital lanes",
-        ),
+        ("input", "wreal d;", "{a,d}", "must be a scalar net"),
         (
             "output",
             "wire d;",
             "{a,{1{d}}}",
-            "replicated concatenations cannot connect",
+            "A replication cannot connect to an output or inout port",
         ),
         (
             "inout",
             "wire d;",
             "{a,{1{d}}}",
-            "replicated concatenations cannot connect",
+            "A replication cannot connect to an output or inout port",
         ),
     ];
     for (direction, declaration, connection, expected) in cases {
@@ -844,7 +835,7 @@ connectrules selected; connect sample split; endconnectrules
         .expect_err("mismatched mixed width")
         .to_string();
     assert!(
-        error.contains("requires 13 lanes") && error.contains("supplies 12"),
+        error.contains("is 13 bits wide") && error.contains("is 12 bits wide"),
         "{error}"
     );
 }
@@ -940,44 +931,50 @@ fn branch_shapes_and_port_probe_misuse_are_rejected() {
     let cases = [
         (
             "electrical [1:0] a; electrical [2:0] b; branch(a,b) x;",
-            "equal widths",
+            "must be equally wide",
         ),
         (
             "electrical [0:0] a; electrical [2:0] b; branch(a,b) x;",
-            "equal widths",
+            "must be equally wide",
         ),
         (
             "electrical [1:0] a; branch(a) x[4:2];",
-            "terminals require 2",
+            "its terminals are 2 wide",
         ),
         (
             "electrical [1:0] a; branch(a[0:1]) x;",
-            "direction disagrees",
+            "runs against the direction its vector was declared in",
         ),
-        ("electrical [1:0] a; branch(a[2]) x;", "outside [1:0]"),
+        (
+            "electrical [1:0] a; branch(a[2]) x;",
+            "outside the declared range [1:0]",
+        ),
         ("electrical a; branch(a) x; branch(x) y;", "continuous nets"),
-        ("electrical a; branch(<a>) x;", "declared port"),
+        (
+            "electrical a; branch(<a>) x;",
+            "must name a port of this module",
+        ),
         ("branch(<p>) x; analog V(q)<+V(x[0]);", "flow-probed port"),
         (
             "branch(<p>) x; analog I(x[0])<+1;",
-            "cannot be a contribution target",
+            "can be read but not contributed to",
         ),
-        ("analog I(<p[0]>)<+1;", "cannot be a contribution target"),
+        ("analog I(<p[0]>)<+1;", "can be read but not contributed to"),
         ("analog V(q)<+V(<p[0]>);", "flow-probed port"),
-        ("integer k; initial k=I(<p[k]>);", "integer at elaboration"),
+        ("integer k; initial k=I(<p[k]>);", "constant integer"),
         (
             "branch(p) x; analog V(q)<+I(x);",
-            "requires a scalar coordinate",
+            "one index for every dimension",
         ),
-        ("branch(p) x,x;", "duplicate branch declaration"),
-        ("branch(p) p;", "duplicate branch declaration"),
+        ("branch(p) x,x;", "is declared twice"),
+        ("branch(p) p;", "is declared twice"),
         (
             "branch(<p>) x; real result; initial begin : local_scope integer x=0; result=I(x[0]); end",
-            "process-local storage",
+            "a variable local to a process",
         ),
         (
             "real result; initial begin : local_scope integer p=0; result=I(<p[0]>); end",
-            "process-local storage",
+            "a variable local to a process",
         ),
     ];
     for (body, expected) in cases {
@@ -1381,9 +1378,9 @@ endmodule
                 "leaf(inout logic wrealsum [5:4]",
                 "leaf(inout logic wrealavg [5:4]",
             ),
-            "same real resolution",
+            "must resolve their drivers the same way",
         ),
-        (source.replace("[-1:0]", "[-1:1]"), "requires 3 lanes"),
+        (source.replace("[-1:0]", "[-1:1]"), "is 3 nodes wide"),
         (
             source.replace("bus[BASE:BASE+1]);", "bus[BASE+1:BASE]);"),
             "declared direction",
@@ -1481,22 +1478,22 @@ endmodule
     for (bad, expected) in [
         (
             source.replace("U(grid[BASE][-1][2]", "U(grid[BASE][-1][3]"),
-            "in-range constant coordinate",
+            "must be a constant inside the array's declared range",
         ),
         (
             source.replace("U(grid[BASE][-1][2]", "U(grid[BASE][-1]"),
-            "every dimension",
+            "Each index of a node array",
         ),
         (
             source.replace("branch(grid[BASE][-1]", "branch(grid[BASE][-1][1:2]"),
-            "declared bounds or direction",
+            "falls outside its declared bounds or runs against its declared direction",
         ),
         (
             source.replace(
                 " ground custom",
                 " custom [2:1] grid[BASE:BASE+2][-2:-1];\n ground custom",
             ),
-            "inconsistent declarations",
+            "give every declaration the same dimensions",
         ),
     ] {
         let error = match compiler.compile_runtime(&bad, Some("top")) {
@@ -1754,11 +1751,11 @@ endmodule
     for (bad, expected) in [
         (
             source.replace("wire a,b;", "wrealsum a; wrealavg b;"),
-            "same real resolution",
+            "must resolve their drivers the same way",
         ),
         (
             source.replace("leaf drive({a,{b}});", "leaf drive({2{a}});"),
-            "replicated concatenations",
+            "A replication cannot connect",
         ),
     ] {
         let error = match compiler.compile_runtime(&bad, Some("top")) {
@@ -2553,7 +2550,7 @@ fn foreign_explicit_branches_reject_missing_or_incompatible_targets() {
             "branch(p) b;",
             "I(b)<+V(b)/1000;",
             "V(q)<+I(a.branch(p));",
-            "no existing unnamed branch",
+            "There is no unnamed branch in instance",
         ),
         (
             "branch(p) b;",
@@ -2688,11 +2685,11 @@ fn foreign_upward_resolution_rejects_shadowed_paths_wrong_roots_and_cycles() {
         ),
         (
             "module leaf; parameter P=1; endmodule module top; leaf #(.P(b.P)) a(); leaf #(.P(a.P)) b(); endmodule",
-            "cyclic parameter",
+            "read each other through hierarchical references in a loop",
         ),
         (
             "module leaf; leaf a(); analog $display($root.top.P); endmodule module top; parameter P=1; leaf a(); endmodule",
-            "recursive module hierarchy",
+            "instantiates its own ancestor",
         ),
     ] {
         let error = compiler()

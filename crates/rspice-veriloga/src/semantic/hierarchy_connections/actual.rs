@@ -16,7 +16,8 @@ fn index(
     ) {
         Some(NumericLiteralValue::Integer(value)) => Ok(value),
         _ => Err(error(
-            "a mixed-domain connection selector must resolve to an integer at elaboration",
+            "A select in a connection between a continuous and a discrete net must be a constant \
+             integer",
             value.span(),
         )),
     }
@@ -74,7 +75,8 @@ pub(super) fn endpoint(
     if indices.len() != rank && !packed_bit {
         return Err(error(
             format!(
-                "mixed connection '{name}' requires {rank} unpacked coordinates before a packed selection"
+                "Connection '{name}' joins a continuous and a discrete net, so index all {rank} \
+                 unpacked dimensions before selecting bits"
             ),
             actual.span(),
         ));
@@ -97,14 +99,15 @@ pub(super) fn endpoint(
     };
     if packed.is_some() && signal.class.is_real() {
         return Err(error(
-            format!("real-valued connection '{name}' has no packed bits"),
+            format!("Connection '{name}' is real-valued and has no bits to select"),
             actual.span(),
         ));
     }
     endpoint.width = match packed {
         Some((msb, lsb)) => u32::try_from(msb.abs_diff(lsb).saturating_add(1)).map_err(|_| {
             error(
-                "mixed connection selection width exceeds the supported range",
+                "This selection in a connection between a continuous and a discrete net is wider \
+                 than a vector can be",
                 actual.span(),
             )
         })?,

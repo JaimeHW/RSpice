@@ -32,12 +32,11 @@ impl Connections<'_> {
             .iter()
             .map(|lane| {
                 actual::endpoint(self.source, self.module, lane, self.constants)?
-                    .filter(|(endpoint, _)| {
-                        endpoint.width == 1 && !endpoint.unpacked
-                    })
+                    .filter(|(endpoint, _)| endpoint.width == 1 && !endpoint.unpacked)
                     .ok_or_else(|| {
                         error(
-                            "a mixed bus connection requires scalar physical or four-state digital lanes",
+                            "Each bit of a bus that joins continuous and discrete nets must be a \
+                             scalar net; connect the bits one by one",
                             lane.span(),
                         )
                     })
@@ -139,7 +138,8 @@ impl Connections<'_> {
                     .filter(|(endpoint, _)| endpoint.net_kind.is_none() && endpoint.width == 1)
                     .ok_or_else(|| {
                         error(
-                            "a mixed input physical lane requires a scalar physical net",
+                            "Each bit driving a discrete input from a continuous bus must be a \
+                             scalar continuous net",
                             lane.span(),
                         )
                     })?;
@@ -172,7 +172,8 @@ impl Connections<'_> {
         if width != lower.width as usize {
             return Err(error(
                 format!(
-                    "packed port '{}.{}' requires {} lanes, but its connection supplies {}",
+                    "Port '{}.{}' is {} bits wide, but its connection is {} bits wide; connect a \
+                     net of the same width",
                     instance.name, port.name, lower.width, width,
                 ),
                 instance.span,
@@ -263,7 +264,8 @@ impl Connections<'_> {
         if direction != PortDirection::Input {
             if declaration.class.is_variable() {
                 return Err(error(
-                    "an output or inout mixed bus lane requires a net, not a variable",
+                    "A bit of an output or inout bus that joins continuous and discrete nets must \
+                     connect to a net, not a variable",
                     span,
                 ));
             }
@@ -274,7 +276,9 @@ impl Connections<'_> {
                 .any(|port| port.name == declaration.name && port.direction == PortDirection::Input)
             {
                 return Err(error(
-                    "an output or inout mixed bus lane cannot drive a parent input port",
+                    "A bit of an output or inout bus that joins continuous and discrete nets \
+                     cannot drive an input port of the parent module; connect it to a net or an \
+                     output",
                     span,
                 ));
             }
@@ -303,7 +307,8 @@ impl Connections<'_> {
                 let selected = upper.identity.bits.map_or(bounds.lsb, |(msb, _)| msb);
                 if !upper.identity.elements.is_empty() || !bounds.contains(selected) {
                     return Err(error(
-                        "an inout mixed bus lane requires an in-range wire bit",
+                        "A bit of an inout bus that joins continuous and discrete nets must \
+                         connect to a bit of a wire inside its range",
                         span,
                     ));
                 }

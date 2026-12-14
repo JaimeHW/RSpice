@@ -271,7 +271,7 @@ fn constant_functions_fold_parameters_and_ranges() {
         )
         .expect_err("a constant function may not read a signal")
         .to_string();
-    assert!(error.contains("parameter `P`"), "{error}");
+    assert!(error.contains("Parameter `P`"), "{error}");
     assert!(!error.contains("Internal error"), "{error}");
 }
 

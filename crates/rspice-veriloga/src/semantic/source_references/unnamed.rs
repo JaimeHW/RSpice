@@ -35,7 +35,10 @@ impl Resolver {
             }
         };
         if pos.vector && neg.vector && pos.nodes.len() != neg.nodes.len() {
-            return Err(error("branch() terminal widths differ", span));
+            return Err(error(
+                "The two terminals of branch() must be equally wide",
+                span,
+            ));
         }
         let width = pos.nodes.len().max(neg.nodes.len());
         if !branch.is_port {
@@ -93,7 +96,10 @@ impl Resolver {
         let terminal_name = &terminal.name.segments.last().expect("parsed terminal").name;
         if terminal_name == "0" && terminal.name.segments.len() == 1 && !port {
             if !terminal.prefix.is_empty() || terminal.select.is_some() {
-                return Err(error("ground cannot have a selector", span));
+                return Err(error(
+                    "A ground net has no bits to select; name it whole",
+                    span,
+                ));
             }
             return Ok(Terminal {
                 name: "0".into(),

@@ -312,7 +312,7 @@ module dropped_final(p, n);
     analog I(p, n) <+ V(p, n);
 endmodule
 "#,
-        "`analog final` is parsed but never executed",
+        "`analog final` blocks are not run by RSpice",
     );
 }
 
@@ -339,7 +339,7 @@ endmodule
         .expect_err("both defects must refuse the module");
     let message = error.to_string();
     for needle in [
-        "`analog final` is parsed but never executed",
+        "`analog final` blocks are not run by RSpice",
         "default of parameter 'k'",
     ] {
         assert!(

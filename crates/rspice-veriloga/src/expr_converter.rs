@@ -2789,7 +2789,7 @@ mod tests {
                     .expect_err("nonfinite noise-table point must fail")
                     .to_string();
                 assert!(
-                    error.contains("must be a finite number"),
+                    error.contains("frequencies and powers must be finite"),
                     "unexpected {name} diagnostic: {error}"
                 );
             }
@@ -2809,7 +2809,7 @@ mod tests {
                     .expect_err("negative linear noise-table point must fail")
                     .to_string();
                 assert!(
-                    error.contains("needs frequencies and powers of zero or more"),
+                    error.contains("requires non-negative frequencies and powers"),
                     "unexpected {name} diagnostic: {error}"
                 );
             }
@@ -2822,7 +2822,7 @@ mod tests {
                     .expect_err("nonpositive log noise-table point must fail")
                     .to_string();
                 assert!(
-                    error.contains("needs every frequency and power above zero"),
+                    error.contains("requires strictly positive frequencies and powers"),
                     "unexpected {name} diagnostic: {error}"
                 );
             }
@@ -2849,7 +2849,7 @@ mod tests {
                 .expect_err("duplicate noise-table frequencies must fail")
                 .to_string();
             assert!(
-                error.contains("must appear once") && error.contains("but 10 appears twice"),
+                error.contains("frequency points must be unique; duplicate frequency 10"),
                 "unexpected {name} diagnostic: {error}"
             );
         }

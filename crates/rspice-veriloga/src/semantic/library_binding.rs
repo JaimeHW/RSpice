@@ -205,7 +205,11 @@ impl Binder {
             [design] => design,
             [] => {
                 return Err(binding_error(
-                    format!("configuration '{}' names no design cell", config.name),
+                    format!(
+                        "Configuration '{}' names no design cell; name the top cell with \
+                             `design lib.cell;`",
+                        config.name
+                    ),
                     config.span,
                 ));
             }
@@ -235,7 +239,8 @@ impl Binder {
             // namespace.
             return Err(binding_error(
                 format!(
-                    "configuration '{}' has the name of a module or of another configuration",
+                    "Configuration '{}' has the name of a module or of another configuration; \
+                     rename it",
                     config.name
                 ),
                 config.span,
@@ -269,7 +274,10 @@ impl Binder {
             };
             if !selections.insert(label.clone()) {
                 return Err(binding_error(
-                    format!("configuration '{}' has two `{label}` clauses", config.name),
+                    format!(
+                        "Configuration '{}' has two `{label}` clauses; keep one",
+                        config.name
+                    ),
                     rule.span,
                 ));
             }
@@ -278,7 +286,7 @@ impl Binder {
                     if libraries.is_empty() {
                         return Err(unsupported(
                             format!(
-                                "an empty liblist in configuration '{}'; name the libraries to \
+                                "Configuration '{}' has an empty liblist; name the libraries to \
                                  search",
                                 config.name
                             ),
@@ -296,8 +304,9 @@ impl Binder {
                     if *configuration {
                         return Err(unsupported(
                             format!(
-                                "`use {}:config` in configuration '{}': a hierarchical \
-                                 configuration",
+                                "`use {}:config` in configuration '{}' names a hierarchical \
+                                 configuration, which RSpice cannot bind yet; bind the cell \
+                                 itself with `use lib.cell`",
                                 display_cell(cell),
                                 config.name
                             ),
@@ -321,7 +330,10 @@ impl Binder {
         if self.nodes.len() >= MAX_BINDING_NODES {
             let item = self.cells[&cell];
             return Err(binding_error(
-                format!("the library binding needs more than {MAX_BINDING_NODES} module bindings"),
+                format!(
+                    "The configurations bind more than {MAX_BINDING_NODES} module instances, \
+                         more than RSpice resolves; bind fewer instances by clause"
+                ),
                 self.module(item).span,
             ));
         }
@@ -838,8 +850,8 @@ fn rename_instances(
             }
             Some(None) => Err(unsupported(
                 format!(
-                    "an instance clause binds instances of cell '{}' two ways in a module whose \
-                     generate region instantiates it",
+                    "Instance clauses bind the instances of cell '{}' two ways inside a generate \
+                     region; bind them one way",
                     instance.module
                 ),
                 instance.span,

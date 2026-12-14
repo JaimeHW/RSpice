@@ -15,7 +15,10 @@ pub(super) fn expand(
     for branch in &source.branches {
         if !namespace.insert(branch.name.clone()) {
             return Err(error(
-                format!("duplicate branch declaration '{}'", branch.name),
+                format!(
+                    "Branch '{}' is declared twice; keep one declaration",
+                    branch.name
+                ),
                 branch.span,
             ));
         }
@@ -29,7 +32,10 @@ pub(super) fn expand(
                 })
         {
             return Err(error(
-                format!("port branch '{}' must name a declared port", branch.name),
+                format!(
+                    "Port branch '{}' must name a port of this module",
+                    branch.name
+                ),
                 branch.span,
             ));
         }
@@ -53,7 +59,7 @@ pub(super) fn expand(
         )?;
         if pos_vector && neg_vector && pos.len() != neg.len() {
             return Err(error(
-                "vector branch terminals must have equal widths",
+                "The two terminals of a vector branch must be equally wide",
                 branch.span,
             ));
         }
@@ -63,7 +69,8 @@ pub(super) fn expand(
             if range.width() as usize != width {
                 return Err(error(
                     format!(
-                        "branch '{}' range has {} lanes but its terminals require {width}",
+                        "Branch '{}' is declared {} wide, but its terminals are {width} wide; \
+                         give it their width",
                         branch.name,
                         range.width()
                     ),
@@ -82,7 +89,8 @@ pub(super) fn expand(
         count += width as u64;
         if count > crate::semantic::max_array_elements() as u64 {
             return Err(error(
-                "physical declarations exceed the module lane limit",
+                "The nets and branches of this module hold more nodes than this computer's memory \
+                 holds",
                 branch.span,
             ));
         }
@@ -143,7 +151,7 @@ pub(in crate::semantic) fn terminal(
     }
     if !prefix.is_empty() {
         return Err(error(
-            "physical vector terminal has too many coordinates",
+            "A branch terminal gives more indices than the vector has dimensions",
             span,
         ));
     }
@@ -151,8 +159,15 @@ pub(in crate::semantic) fn terminal(
     let Some(select) = select else {
         return Ok(vector.map_or_else(|| (vec![name.clone()], false), |v| (v.lanes.clone(), true)));
     };
-    let vector =
-        vector.ok_or_else(|| error(format!("'{name}' is not a physical vector node"), span))?;
+    let vector = vector.ok_or_else(|| {
+        error(
+            format!(
+                "'{name}' is not a continuous vector, so it cannot be \
+                                            indexed here"
+            ),
+            span,
+        )
+    })?;
     match select {
         PackedSelect::Bit(index) => Ok((
             vec![vector.lane(integer(index, constants, time_scale)?, span)?],
@@ -165,7 +180,7 @@ pub(in crate::semantic) fn terminal(
             };
             if range.width() > MAX_PHYSICAL_LANES {
                 return Err(error(
-                    "physical branch selection exceeds the lane limit",
+                    "This branch selection holds more nodes than this computer's memory holds",
                     span,
                 ));
             }
@@ -173,7 +188,8 @@ pub(in crate::semantic) fn terminal(
                 && (range.msb > range.lsb) != (vector.bounds.msb > vector.bounds.lsb)
             {
                 return Err(error(
-                    "physical vector part-select direction disagrees with its declaration",
+                    "This part-select runs against the direction its vector was declared in; \
+                     write its bounds in the declared order",
                     span,
                 ));
             }

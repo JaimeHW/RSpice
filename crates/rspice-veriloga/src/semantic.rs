@@ -2084,7 +2084,8 @@ impl SemanticAnalyzer {
                     .is_some_and(|previous| !self.disciplines.are_compatible(previous, discipline))
                 {
                     return Err(node_vectors::error(
-                        "branch terminals have incompatible disciplines",
+                        "The two terminals of this branch have incompatible disciplines; give \
+                         them compatible ones",
                         branch.span,
                     ));
                 }
@@ -6721,7 +6722,8 @@ impl SemanticAnalyzer {
                 || self.physical_nodes.external_ports.contains(name))
         {
             return Err(node_vectors::error(
-                "a port flow probe cannot be a contribution target",
+                "A port flow probe I(<p>) can be read but not contributed to; contribute to a \
+                 branch instead",
                 span,
             ));
         }
@@ -8644,14 +8646,18 @@ impl SemanticAnalyzer {
             || function.name.eq_ignore_ascii_case("param_given")
         {
             let [Expression::Identifier(identifier)] = function.args.as_slice() else {
-                return Err(invalid("$param_given requires one parameter name".into()));
+                return Err(invalid(
+                    "$param_given takes one argument, the name of a parameter of \
+                                    this module"
+                        .into(),
+                ));
             };
             let Some(canonical) = self
                 .external_parameter_names
                 .get(&identifier.name.to_ascii_lowercase())
             else {
                 return Err(invalid(format!(
-                    "$param_given names unknown parameter '{}'",
+                    "$param_given names '{}', which is not a parameter of this module",
                     identifier.name
                 )));
             };
@@ -8671,7 +8677,7 @@ impl SemanticAnalyzer {
         }
         if function.name.eq_ignore_ascii_case("$realtime") {
             if !function.args.is_empty() {
-                return Err(invalid("$realtime expects no arguments".into()));
+                return Err(invalid("$realtime takes no arguments".into()));
             }
             let unit = self
                 .current_time_scale
@@ -8707,7 +8713,9 @@ impl SemanticAnalyzer {
             // handled where a string operand is expected.
             let [Expression::StringLit(query)] = function.args.as_slice() else {
                 return Err(invalid(
-                    "$simparam$str expects one string literal query name".into(),
+                    "$simparam$str takes one argument, the name to look up as a string literal, \
+                     such as $simparam$str(\"module\")"
+                        .into(),
                 ));
             };
             let reason = match query.value.as_str() {
@@ -8749,7 +8757,9 @@ impl SemanticAnalyzer {
         };
         if !(1..=2).contains(&function.args.len()) {
             return Err(invalid(
-                "$simparam expects a query name and at most one numeric fallback".into(),
+                "$simparam takes the name to look up, as a string, and at most one number to use \
+                 when the name has no value"
+                    .into(),
             ));
         }
         if let Some(fallback) = function.args.get(1) {
@@ -8758,7 +8768,11 @@ impl SemanticAnalyzer {
             self.validate_discarded_query_names(fallback)?;
             let fallback = self.normalize_integer_expression(fallback)?;
             if self.infer_type(&fallback)? == ValueType::String {
-                return Err(invalid("$simparam fallback must be numeric".into()));
+                return Err(invalid(
+                    "The second argument of $simparam, the value used when the \
+                                    name has no value, must be a number"
+                        .into(),
+                ));
             }
         }
         Ok(Some(real(value)))
@@ -9092,7 +9106,11 @@ impl SemanticAnalyzer {
                     && self.lookup_substitution(&id.name).is_none()
                 {
                     return Err(node_vectors::error(
-                        format!("genvar '{}' requires an active analog for loop", id.name),
+                        format!(
+                            "Genvar '{}' is used outside the analog for loop that sets it; \
+                                 use it only inside that loop",
+                            id.name
+                        ),
                         id.span,
                     ));
                 }

@@ -31,7 +31,8 @@ pub(super) fn normalize<'a>(
             if let Some(discipline) = physical.get(&item.name) {
                 return Err(error(
                     format!(
-                        "digital variable '{}' requires a discrete discipline; '{}' is continuous",
+                        "Variable '{}' needs a discrete discipline, but '{}' is continuous; give \
+                         it a discrete discipline such as logic",
                         item.name, discipline
                     ),
                     item.span,
@@ -75,7 +76,8 @@ pub(super) fn normalize<'a>(
             if declaration.kind.is_real() {
                 return Err(error(
                     format!(
-                        "real net '{}' requires a discrete discipline; '{}' is continuous",
+                        "Real net '{}' needs a discrete discipline, but '{}' is continuous; give \
+                         it a discrete discipline",
                         item.name, discipline
                     ),
                     item.span,
@@ -84,7 +86,7 @@ pub(super) fn normalize<'a>(
             if !seen.insert(item.name.clone()) {
                 return Err(error(
                     format!(
-                        "duplicate net type declaration for continuous net '{}'",
+                        "Continuous net '{}' is given a net type twice; keep one declaration",
                         item.name
                     ),
                     item.span,
@@ -95,7 +97,8 @@ pub(super) fn normalize<'a>(
             if let Some(initializer) = &item.init {
                 return Err(error(
                     format!(
-                        "continuous net '{}' cannot be driven by a digital net declaration assignment",
+                        "Continuous net '{}' cannot take a value in its net declaration; drive it \
+                         from the analog block",
                         item.name
                     ),
                     initializer.span(),
@@ -118,7 +121,8 @@ pub(super) fn normalize<'a>(
                 {
                     return Err(error(
                         format!(
-                            "continuous net '{}' has inconsistent wire and discipline shapes",
+                            "The wire and discipline declarations of continuous net '{}' give it \
+                             different shapes; give them the same ranges",
                             item.name
                         ),
                         net.span,
@@ -134,7 +138,8 @@ pub(super) fn normalize<'a>(
                 if range != other_range {
                     return Err(error(
                         format!(
-                            "continuous port '{}' has inconsistent wire and direction ranges",
+                            "The wire and direction declarations of continuous port '{}' give it \
+                             different ranges; give them the same bounds",
                             item.name
                         ),
                         port.span,

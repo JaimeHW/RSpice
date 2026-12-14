@@ -1407,7 +1407,7 @@ fn an_unsized_literal_in_a_concatenation_is_refused() {
         .expect_err("an unsized concatenation operand must be refused")
         .to_string();
     assert!(
-        error.contains("the unsized constant `1`") && error.contains("section 5.1.14"),
+        error.contains("The unsized constant `1`") && error.contains("section 5.1.14"),
         "{error}"
     );
 }
@@ -3049,14 +3049,14 @@ fn runtime_part_bounds_and_continuous_bit_targets_are_refused() {
             "    reg [3:0] q;\n\
          \x20   integer i;\n\
          \x20   initial begin i = 1; q[i:0] = 2'b01; end",
-            "a part select of `q` must have constant bounds",
+            "A part select of `q` must have constant bounds",
         ),
         (
             "    reg [3:0] q;\n\
          \x20   reg [1:0] seen;\n\
          \x20   integer i;\n\
          \x20   initial begin i = 1; seen = q[i:0]; end",
-            "a part select of `q` must have constant bounds",
+            "A part select of `q` must have constant bounds",
         ),
     ] {
         let error = VerilogACompiler::new(CompilerOptions::default())
@@ -3065,7 +3065,7 @@ fn runtime_part_bounds_and_continuous_bit_targets_are_refused() {
         let rendered = error.to_string();
         assert!(
             matches!(&error, rspice_veriloga::CompileError::Semantic(_))
-                && rendered.contains("Invalid expression:"),
+                && error.diagnostic_code() == "VA-SEM-INVALID-EXPRESSION",
             "a user construct must be refused by the analyzer: {rendered}"
         );
         assert!(
@@ -4878,7 +4878,7 @@ fn digital_index_boundaries_do_not_panic_or_clamp() {
         ),
         (
             "parameter real idx = -1e30; reg q, seen; initial seen = q[idx];",
-            "scalar has no selectable bits",
+            "scalar has no bits to select",
         ),
     ] {
         let error = VerilogACompiler::default()
@@ -5229,14 +5229,14 @@ fn dynamic_bit_writes_validate_source_and_artifact_types() {
         assert!(format!("{error:?}").contains(expected), "{error:?}");
     }
     for (body, expected) in [
-        ("reg q; initial q[0]=1;", "scalar has no selectable bits"),
+        ("reg q; initial q[0]=1;", "scalar has no bits to select"),
         (
             "reg q, seen; initial seen=q[0];",
-            "scalar has no selectable bits",
+            "scalar has no bits to select",
         ),
         (
             "reg q[0:1]; initial q[0][0]=1;",
-            "scalar elements have no selectable bits",
+            "a scalar element has no bits to select",
         ),
         ("real q; initial q[0]=1;", "no bits"),
         (
@@ -7032,7 +7032,7 @@ fn analog_integer_packed_reads_validate_types_and_ownership() {
         ),
         (
             "integer count; reg q; analog count=-1; initial q=count[2147483647:0];",
-            "width",
+            "wider than a vector can be",
         ),
         (
             "real value; reg q; analog value=V(p); initial q=value[0];",
@@ -8830,19 +8830,19 @@ fn multidimensional_arrays_diagnose_rank_shape_and_storage_errors() {
     for (body, expected) in [
         (
             "reg [7:0] m[0:1][0:2]; reg q; initial q=m[0];",
-            "requires 2 unpacked indices",
+            "needs 2 unpacked indices",
         ),
         (
             "reg m[0:1][0:2]; initial m[0]=1;",
-            "requires 2 unpacked indices",
+            "needs 2 unpacked indices",
         ),
         (
             "reg m[0:1][0:2][0:1]; reg q; initial q=m[0][0];",
-            "requires 3 unpacked indices",
+            "needs 3 unpacked indices",
         ),
         (
             "reg m[0:1][0:2]; reg q; initial q=m[0][0][0][0];",
-            "requires 2 unpacked indices",
+            "needs 2 unpacked indices",
         ),
         (
             "reg m[0:1][0:2]='{'{1,0},'{0,1}};",
@@ -8858,19 +8858,19 @@ fn multidimensional_arrays_diagnose_rank_shape_and_storage_errors() {
         ),
         (
             "real m[0:1][0:1]; reg q; analog m[0][0]=1; initial @(m[0][0]) q=1;",
-            "not assigned exclusively",
+            "is also assigned outside analog event statements",
         ),
         (
             "real m[0:1][0:1]; wire q; analog m[0][0]=1; assign q=m[0][0];",
-            "not assigned exclusively",
+            "is also assigned outside analog event statements",
         ),
         (
             "electrical p; reg [7:0] m[0:1][0:1]; initial m[0][0]=1; analog I(p)<+m[0];",
-            "requires all unpacked indices",
+            "must be indexed in every unpacked dimension",
         ),
         (
             "electrical p; real m[0:1][0:1]; initial m[0][0]=1; analog I(p)<+m[0][0][7:4];",
-            "four-state",
+            "selects bits of the real `m`",
         ),
         (
             "parameter N=2; initial begin : b integer N; reg m[0:N][0:1]; end",

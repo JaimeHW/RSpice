@@ -520,7 +520,7 @@ endmodule
             assert!(
                 error
                     .to_string()
-                    .contains("not assigned exclusively in analog event statements"),
+                    .contains("also assigned outside analog event statements"),
                 "{error}"
             );
         }
@@ -875,7 +875,9 @@ endmodule
         )
         .expect_err("continuous cell must not acquire an assignment-event dependency");
         assert!(
-            error.to_string().contains("not assigned exclusively"),
+            error
+                .to_string()
+                .contains("also assigned outside analog event statements"),
             "{error}"
         );
     }
@@ -1758,7 +1760,7 @@ fn local_event_operands_do_not_capture_shadowed_electrical_nodes() {
         .expect_err("a local cannot name a probe node")
         .to_string();
         assert!(
-            error.contains("analog access names process-local storage"),
+            error.contains("is a variable local to a process, not a net or a branch"),
             "{error}"
         );
     }
@@ -2048,7 +2050,9 @@ endmodule
         )
         .expect_err("continuous cells cannot provide assignment events");
         assert!(
-            error.to_string().contains("not assigned exclusively"),
+            error
+                .to_string()
+                .contains("also assigned outside analog event statements"),
             "{error}"
         );
     }

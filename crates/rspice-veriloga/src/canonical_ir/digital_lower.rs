@@ -1664,7 +1664,7 @@ fn lower_with_analog_variables(
         if scalar.width != 1 || scalar.kind.is_real() {
             diagnostics.push(DigitalLoweringDiagnostic::refusal_with_kind(
                 DigitalRefusalKind::InvalidExpression,
-                "`driver_update` names a scalar discrete port of its connect module",
+                "`driver_update` must name a scalar discrete port of its connect module",
                 (*span).into(),
             ));
             continue;
@@ -2060,16 +2060,24 @@ fn delay_value_ticks(
             time_scale.integer_delay_ticks(units as u64, precision)
         }
         Some(Real(units)) if units >= 0.0 => time_scale.delay_ticks(units, precision),
-        Some(_) => return Err(refuse("a negative delay")),
+        Some(_) => {
+            return Err(refuse(
+                "A delay cannot be negative; write zero or a positive delay",
+            ));
+        }
         None => {
             return Err(refuse(
-                "a delay that is not a constant expression; module paths and timing checks require elaboration constants",
+                "A delay here must be a constant expression, because module paths and timing checks \
+                 are fixed at elaboration",
             ));
         }
     };
     match converted {
         Ok(value) if value != crate::time_scale::DELAY_BEYOND_HORIZON => Ok(value as u64),
-        _ => Err(refuse("a delay too long for the design's time")),
+        _ => Err(refuse(
+            "This delay is longer than the simulator's time can count at the module's \
+                         time precision; write a shorter delay or a coarser `timescale precision",
+        )),
     }
 }
 
@@ -5454,7 +5462,14 @@ impl ProcessLowerer<'_> {
         };
         let source = self.assignment_array_source(name)?.clone();
         if !self.retained_analog_coordinates(&source, &indices) {
-            self.error(format!("analog array `{source}` selection is not assigned exclusively in analog event statements"), expression.span());
+            self.error(
+                format!(
+                    "A discrete process reads analog array `{source}`, which is also \
+                                assigned outside analog event statements; assign it only inside \
+                                @(...) statements so the process sees each change"
+                ),
+                expression.span(),
+            );
         }
         let array = self.digital_array(name)?;
         let signed = indices.len() == 1 && self.self_signed(indices[0]);
@@ -5481,7 +5496,9 @@ impl ProcessLowerer<'_> {
                 };
                 if let Some(source) = name.and_then(|name| self.assignment_array_source(name)).cloned() {
                     if !self.retained_analog_read(&source,None) {
-                        self.error(format!("analog array `{source}` is not assigned exclusively in analog event statements"),term.span);
+                        self.error(format!("An event waits on analog array `{source}`, which is \
+                                            also assigned outside analog event statements; assign \
+                                            it only inside @(...) statements"),term.span);
                     }
                     return self.arrays[&signal].storage.cell_range().expect("validated occurrence array")
                         .map(|signal| DigitalSensitivityTerm { signal: DigitalSignalId::new(signal), edge: None }).collect();
@@ -5735,7 +5752,14 @@ impl ProcessLowerer<'_> {
                     |indices| self.retained_analog_coordinates(name, indices),
                 )
             {
-                self.error(format!("analog variable `{name}` is not assigned exclusively in analog event statements and cannot provide an event dependency"),expression.span());
+                self.error(
+                    format!(
+                        "An event waits on analog variable `{name}`, which is also \
+                                    assigned outside analog event statements; assign it only \
+                                    inside @(...) statements"
+                    ),
+                    expression.span(),
+                );
             }
         });
     }

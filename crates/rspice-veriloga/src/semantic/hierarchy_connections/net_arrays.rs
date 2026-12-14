@@ -67,7 +67,11 @@ pub(super) fn prepare(
                             crate::semantic::max_array_elements(),
                         )
                         .map_err(|_| {
-                            error("invalid net array connection shape", expression.span())
+                            error(
+                                "This net array connection has more elements than this \
+                                   computer's memory holds",
+                                expression.span(),
+                            )
                         })?;
                         if let Ok(offset) = layout.slot(&indices, 0) {
                             let span = expression.span();
@@ -79,7 +83,8 @@ pub(super) fn prepare(
                                     > crate::semantic::max_array_elements()
                                 {
                                     return Err(error(
-                                        "wire array connections exceed the module bit-alias limit",
+                                        "The wire array connections of this module join more bits \
+                                         than this computer's memory holds",
                                         span,
                                     ));
                                 }

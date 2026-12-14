@@ -241,7 +241,8 @@ pub(super) fn resolve(
         if let Some(previous) = real_types.insert(root, resolution) {
             if previous != resolution {
                 return Err(super::node_vectors::error(
-                    "connected real nets must have the same real resolution policy",
+                    "Real nets connected together must resolve their drivers the same way; give \
+                     them the same net type",
                     nets[index].span,
                 ));
             }
@@ -263,7 +264,8 @@ pub(super) fn resolve(
             if let Some(previous) = real_types.insert(lower, kind) {
                 if previous != kind {
                     return Err(super::node_vectors::error(
-                        "connected real nets must have the same real resolution policy",
+                        "Real nets connected together must resolve their drivers the same way; \
+                         give them the same net type",
                         span,
                     ));
                 }

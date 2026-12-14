@@ -376,7 +376,7 @@ fn vector_bounds_must_be_constant_and_bounded() {
          \x20   analog gain = 3.0;",
     ));
     assert!(
-        message.contains("`reg` vector bounds must be compile-time constants"),
+        message.contains("The bounds of `reg` vector must be constants"),
         "expected a constant-bounds diagnostic, got {message:?}"
     );
 
@@ -422,7 +422,7 @@ fn digital_bounds_outside_the_index_range_are_refused_before_conversion() {
     ] {
         let message = analyze_error(&digital_module(&format!("reg [{range}] invalid;")));
         assert!(
-            message.contains("signed 64-bit index range"),
+            message.contains("must fit a signed 64-bit integer"),
             "{range}: {message}"
         );
     }
@@ -928,7 +928,7 @@ fn procedural_continuous_assignments_refuse_automatic_variables_and_functions() 
          initial f(1'b1);\nendmodule\n",
     );
     assert!(
-        message.contains("a `force` or `release` cannot use `a`")
+        message.contains("A `force` or `release` cannot use `a`")
             && message.contains("automatic task `f`"),
         "{message}"
     );
@@ -937,7 +937,7 @@ fn procedural_continuous_assignments_refuse_automatic_variables_and_functions() 
          initial f;\nendmodule\n",
     );
     assert!(
-        message.contains("a procedural `assign` or `deassign` cannot use `l`"),
+        message.contains("A procedural `assign` or `deassign` cannot use `l`"),
         "{message}"
     );
     let message = analyze_error(
@@ -1033,7 +1033,7 @@ fn constant_vector_selects_allow_clipped_reads_and_writes() {
 
     let message = analyze_error(&digital_module("reg scalar; initial scalar[1]=1'b1;"));
     assert!(
-        message.contains("scalar has no selectable bits"),
+        message.contains("scalar has no bits to select"),
         "expected a scalar-select diagnostic, got {message:?}"
     );
 }
@@ -1055,7 +1055,7 @@ fn a_part_select_must_run_in_the_declarations_direction() {
     ));
     assert!(
         message.contains(
-            "part select `bus[0:3]` runs against the direction `bus` was declared \
+            "Part select `bus[0:3]` runs against the direction `bus` was declared \
                           in, `[7:0]`"
         ),
         "expected a part-select direction diagnostic, got {message:?}"
@@ -1070,7 +1070,7 @@ fn a_part_select_must_run_in_the_declarations_direction() {
     ));
     assert!(
         message.contains(
-            "part select `bus[3:0]` runs against the direction `bus` was declared \
+            "Part select `bus[3:0]` runs against the direction `bus` was declared \
                           in, `[0:7]`"
         ),
         "expected a part-select direction diagnostic, got {message:?}"
@@ -1095,7 +1095,7 @@ fn a_part_select_must_run_in_the_declarations_direction() {
     ));
     assert!(
         message.contains(
-            "part select `q[6:5]` runs against the direction `q` was declared in, \
+            "Part select `q[6:5]` runs against the direction `q` was declared in, \
                           `[4:7]`"
         ),
         "expected a part-select direction diagnostic, got {message:?}"
@@ -1268,8 +1268,8 @@ fn part_selects_of_analog_owned_arrays_are_refused() {
          endmodule\n",
     );
     assert!(
-        message.contains("packed analog read of `bus`")
-            && message.contains("requires discrete storage"),
+        message.contains("Analog code selects bits of `bus`")
+            && message.contains("has no discrete storage"),
         "expected a part-select domain diagnostic, got {message:?}"
     );
 }
@@ -2510,7 +2510,7 @@ fn unelaborated_instance_constructs_refuse_by_name() {
                  endmodule\n",
                 "    wire [1:0] bus;\n     wire x; integer index;\n     pass g1(bus[index], x);",
             ),
-            vec!["bidirectional connection requires integer coordinates at elaboration"],
+            vec!["bidirectional connection needs integer positions when the design is elaborated"],
         ),
         (
             "an undeclared connection name",
@@ -4582,7 +4582,7 @@ fn inline_discrete_disciplines_and_port_prefixes_retain_the_declared_domain() {
             format!("module top; {body} endmodule")
         };
         let error = analyze_error(&source);
-        assert!(error.contains("requires a discrete discipline"), "{error}");
+        assert!(error.contains("needs a discrete discipline"), "{error}");
     }
     let error = analyze_error(&format!(
         "{definition} module top; wreal sense value; logic value; endmodule"
@@ -4728,14 +4728,14 @@ fn system_calls_outside_the_subset_are_refused_by_name() {
         ),
         (
             "$sdf_annotate(\"x.sdf\", q + 1);",
-            "argument 2 of `$sdf_annotate` must name a module instance",
+            "Argument 2 of `$sdf_annotate` must name a module instance",
         ),
         ("$sdf_annotate;", "takes 1 to 7 argument(s)"),
-        ("q = $display;", "is a system task and returns no value"),
+        ("q = $display;", "is a system task and gives no value"),
         ("$clog2(q);", "is a system function and returns a value"),
         (
             "q = $dist_uniform(i, 1);",
-            "takes 3 argument(s), and was given 2",
+            "takes 3 argument(s), but was given 2",
         ),
         ("$finish(1, 2);", "takes 0 to 1 argument(s)"),
         ("q = $random(i + 1);", "must name a variable"),
@@ -4980,7 +4980,7 @@ fn routines_and_events_are_checked_where_they_are_used() {
         ("always r <= @go 1'b1;", "no timing control"),
         (
             "task automatic t; reg l; l <= #1 0; endtask",
-            "a nonblocking assignment cannot write `l`",
+            "A nonblocking assignment cannot write `l`",
         ),
         (
             "task automatic t; begin : b reg l; r <= @(l) 0; end endtask",
@@ -5181,15 +5181,15 @@ fn a_concatenation_takes_sized_operands_that_are_not_real() {
         ),
         (
             "module m; reg [7:0] r; initial r = {4{'b1}}; endmodule",
-            "the unsized constant `'b1`",
+            "The unsized constant `'b1`",
         ),
         (
             "module m; real x; reg [7:0] r; initial begin x = 1.0; r = {x, 1'b0}; end endmodule",
-            "the real value `x`",
+            "The real value `x`",
         ),
         (
             "module m; parameter real a = 1.0; parameter real b = {a, 2.0}; endmodule",
-            "the real value",
+            "The real value",
         ),
     ] {
         let error = VerilogACompiler::new(CompilerOptions::default())
@@ -5327,7 +5327,7 @@ fn indexed_part_selects_parse_and_check_their_width_base_and_target() {
         ),
         (
             "module m; reg s, q; initial q = s[0 +: 1]; endmodule",
-            "a scalar has no selectable bits",
+            "a scalar has no bits to select",
         ),
         (
             "module m; reg [7:0] mem [0:3]; reg q; initial q = mem[0 +: 1]; endmodule",
@@ -5696,7 +5696,7 @@ fn specify_items_outside_paths_are_refused() {
              endmodule\n"
         ));
         assert!(
-            error.contains(&format!("module path {port}")) && error.contains("14.2.1"),
+            error.contains(&format!("Module path {port}")) && error.contains("14.2.1"),
             "{path}: {error}"
         );
     }
@@ -5749,11 +5749,11 @@ fn timing_check_operands_follow_section_15() {
     for (items, expected) in [
         (
             "$setup(a, posedge c, -1);",
-            "a negative limit of a timing check that takes none",
+            "This timing check takes no negative limit",
         ),
         (
             "$nochange(posedge c, a, 1, -1);",
-            "a `$nochange` with a negative end edge offset",
+            "A `$nochange` with a negative end edge offset",
         ),
     ] {
         let error = lowering_error(&module(items));
@@ -5788,7 +5788,7 @@ fn a_delayed_signal_may_copy_one_bit() {
     let error = lowering_error(&module("$setuphold(posedge c, v[1], -1, 2, , , , w[0], );"));
     assert!(
         error.contains(
-            "a delayed signal that is one bit of a net, delayed by a negative timing check limit"
+            "A delayed signal cannot be one bit of a net when a negative timing check limit delays it"
         ),
         "{error}"
     );
@@ -5937,9 +5937,7 @@ fn non_ansi_empty_slots_do_not_mask_a_port_used_as_a_scope() {
         .unwrap_err()
         .to_string();
     assert!(
-        error.contains("Invalid expression")
-            && error.contains("port 'a'")
-            && error.contains("scope"),
+        error.contains("Port 'a'") && error.contains("scope"),
         "{error}"
     );
     VerilogACompiler::default()

@@ -26,7 +26,8 @@ impl ConnectionScope {
         let missing_coordinates = || {
             error(
                 format!(
-                    "mixed connection '{name}' requires {rank} unpacked coordinates before a packed selection",
+                    "Connection '{name}' joins a continuous and a discrete net, so index all \
+                     {rank} unpacked dimensions before selecting bits",
                 ),
                 span,
             )
@@ -63,7 +64,7 @@ impl ConnectionScope {
         if shape.real {
             if packed.is_some() {
                 return Err(error(
-                    format!("real-valued connection '{name}' has no packed bits"),
+                    format!("Connection '{name}' is real-valued and has no bits to select"),
                     span,
                 ));
             }
@@ -84,7 +85,8 @@ impl ConnectionScope {
                     && (selected.msb < selected.lsb) != (bounds.msb < bounds.lsb)
                 {
                     return Err(error(
-                        "packed part-select direction disagrees with its declaration",
+                        "This part-select runs against the direction its vector was declared in; \
+                         write its bounds in the declared order",
                         span,
                     ));
                 }
@@ -98,7 +100,7 @@ impl ConnectionScope {
         };
         if selected.width() > MAX_PHYSICAL_LANES {
             return Err(error(
-                "physical port connection exceeds the lane limit",
+                "This port connection holds more nodes than this computer's memory holds",
                 span,
             ));
         }

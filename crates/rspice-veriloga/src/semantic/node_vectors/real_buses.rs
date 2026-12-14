@@ -22,7 +22,8 @@ impl RealBus {
             .expect("validated real bus shape");
         let offset = layout.slot(coordinates, 0).map_err(|_| {
             error(
-                "real bus connection requires an in-range coordinate for each array axis",
+                "A connection to a real bus array must give each dimension a constant index \
+                 inside its range",
                 span,
             )
         })?;
@@ -50,7 +51,10 @@ pub(super) fn expand(
         for item in &mut declaration.items {
             if nodes.real_buses.contains_key(&item.name) {
                 return Err(error(
-                    format!("real bus '{}' is declared more than once", item.name),
+                    format!(
+                        "Real bus '{}' is declared more than once; keep one declaration",
+                        item.name
+                    ),
                     item.span,
                 ));
             }
@@ -61,7 +65,8 @@ pub(super) fn expand(
                 .collect();
             if !ports.is_empty() && !item.dimensions.is_empty() {
                 return Err(error(
-                    "unpacked formal arrays require array port elaboration",
+                    "RSpice cannot connect a port declared as an array yet; declare the port as a \
+                     vector",
                     item.span,
                 ));
             }
@@ -75,7 +80,8 @@ pub(super) fn expand(
                 {
                     return Err(error(
                         format!(
-                            "real port '{}' and its net declaration require identical bus bounds",
+                            "Real port '{}' and its net declaration give different ranges; give \
+                             them the same bounds",
                             item.name
                         ),
                         port.span,
@@ -97,16 +103,21 @@ pub(super) fn expand(
             let layout = UnpackedArrayLayout::new(&axes, crate::semantic::max_array_elements())
                 .map_err(|_| {
                     error(
-                        "real bus array exceeds the supported element limit",
+                        "This real bus array has more elements than this computer's memory holds",
                         item.span,
                     )
                 })?;
-            count = count
-                .checked_add(layout.len())
-                .ok_or_else(|| error("real bus lane count overflows", item.span))?;
+            count = count.checked_add(layout.len()).ok_or_else(|| {
+                error(
+                    "The real buses of this module hold more values than this \
+                                      computer's memory holds",
+                    item.span,
+                )
+            })?;
             if count > crate::semantic::max_array_elements() {
                 return Err(error(
-                    "real bus declarations exceed the module lane limit",
+                    "The real buses of this module hold more values than this computer's memory \
+                     holds",
                     item.span,
                 ));
             }
@@ -224,7 +235,8 @@ pub(super) fn expand(
                 if let Some(range) = &net.range {
                     if bounds(range, constants, source.time_scale)? != bus.bounds {
                         return Err(error(
-                            "real net and discipline declarations require identical bus bounds",
+                            "The net and discipline declarations of this real net give different \
+                             ranges; give them the same bounds",
                             net.span,
                         ));
                     }

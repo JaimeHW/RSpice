@@ -390,7 +390,8 @@ impl HierarchyElaborator<'_> {
                     .map_err(|cause| {
                         unsupported(
                             format!(
-                                "discipline mismatch on instance `{path}` port `{}`: {cause}",
+                                "The disciplines of instance `{path}` port `{}` do not match: \
+                                 {cause}",
                                 port.name
                             ),
                             net.span,

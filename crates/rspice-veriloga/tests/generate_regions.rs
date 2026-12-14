@@ -652,7 +652,7 @@ fn generated_declarations_reject_invalid_interface_and_cyclic_schemes() {
         ("if(1) begin : bad input p; end", "port declaration"),
         (
             "for(i=0;i<2;i=1-i) begin : bad wire a; end",
-            "repeats genvar value",
+            "twice; each pass must give it a new value",
         ),
         (
             "if(1) begin : bad localparam integer N=M; localparam integer M=N; if(N) wire a; end",
@@ -769,6 +769,10 @@ fn generated_paths_require_existing_visible_scopes_and_constant_indices() {
             "module top(input wire a,output wire y); genvar i; generate {declarations} endgenerate assign y={reference}; endmodule"
         );
         let error = compile_error(&source);
-        assert!(error.contains("hierarchical"), "{source}: {error}");
+        let scope = reference.split(['.', '[']).next().unwrap();
+        assert!(
+            error.contains(scope) || error.contains("hierarchical scope"),
+            "{source}: {error}"
+        );
     }
 }

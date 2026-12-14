@@ -518,7 +518,7 @@ fn packed_values_never_fall_through_to_numeric_slots_or_builtins() {
         .compile_runtime(source, None)
         .unwrap_err()
         .to_string();
-    assert!(error.contains("packed parameter 'M_PI'"), "{error}");
+    assert!(error.contains("Packed parameter 'M_PI'"), "{error}");
     let source = "module constrained(q); parameter P=64'h20000000000001 from [0:inf]; output reg q=0; endmodule";
     let error = compiler
         .compile_runtime(source, None)
@@ -796,7 +796,7 @@ endmodule
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains(&format!("packed parameter '{name}'")),
+            error.contains(&format!("Packed parameter '{name}'")),
             "{error}"
         );
     }
@@ -926,7 +926,7 @@ endmodule
         .unwrap_err()
         .to_string();
     assert!(
-        error.contains("packed parameter") && error.contains("M_PI"),
+        error.contains("Packed parameter") && error.contains("M_PI"),
         "{error}"
     );
 }
@@ -1006,28 +1006,28 @@ fn interleaved_parameter_defaults_reject_forward_self_and_excessive_expansion() 
     for (declarations, diagnostic) in [
         (
             "localparam A=B+1; parameter B=2;",
-            "references later parameter 'B'",
+            "reads parameter 'B', which is declared later",
         ),
         (
             "localparam A=B; localparam B=32'bx;",
-            "references later parameter 'B'",
+            "reads parameter 'B', which is declared later",
         ),
         (
             "parameter A=B; localparam B=32'bx;",
-            "references later parameter 'B'",
+            "reads parameter 'B', which is declared later",
         ),
         (
             "parameter A=B[7:0]; parameter B=32'bx;",
-            "references later parameter 'B'",
+            "reads parameter 'B', which is declared later",
         ),
         ("localparam A=A+1;", "references itself"),
         (
             "localparam string S=65; parameter P=S;",
-            "string parameter 'S': a string parameter takes a string literal",
+            "String parameter 'S': a string parameter takes a string literal",
         ),
         (
             r#"localparam string S="A"; localparam T=S; parameter P=T;"#,
-            "default depends on string localparam 'S'",
+            "A default cannot depend on the string localparam 'S'",
         ),
     ] {
         let source = format!("module bad(q); {declarations} output reg q=0; endmodule");
@@ -1050,7 +1050,10 @@ fn interleaved_parameter_defaults_reject_forward_self_and_excessive_expansion() 
         .compile_runtime(&source, None)
         .unwrap_err()
         .to_string();
-    assert!(error.contains("localparam dependency expansion"), "{error}");
+    assert!(
+        error.contains("The localparam dependency expansion"),
+        "{error}"
+    );
 
     // The argument names the public l21 parameter using external lookup rules;
     // it does not expand the enormous, case-distinct local L21 expression.
@@ -1491,12 +1494,12 @@ module parent(p); inout p; electrical p; leaf #(.P(2)) child(p); endmodule"#,
     for (source, expected) in [
         (
             "module bad(q); parameter [1.5:0] P=0; output reg q=0; endmodule",
-            "packed bounds require known integer",
+            "The packed bounds of parameter",
         ),
-        (oversized.as_str(), "supported packed width"),
+        (oversized.as_str(), "is wider than a vector can be"),
         (
             "module bad(q); parameter [W:0] P=0; parameter W=P; output reg q=0; endmodule",
-            "cyclic",
+            "depends on itself",
         ),
     ] {
         let error = compiler
@@ -1889,7 +1892,7 @@ endmodule
         )
         .unwrap_err()
         .to_string();
-    assert!(message.contains("string parameter 's'"), "{message}");
+    assert!(message.contains("String parameter 's'"), "{message}");
 }
 
 /// A string parameter's value sets (LRM 2.4 section 3.4.2): `from '{...}` (and

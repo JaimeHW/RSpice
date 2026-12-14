@@ -16,21 +16,13 @@ use std::sync::Arc;
 type Sources = Arc<ReferenceSourceCatalog>;
 
 fn error(message: impl Into<String>, span: Span) -> CompileError {
-    SemanticError::new(
-        SemanticErrorKind::UnsupportedFeature(message.into()),
-        span,
-    )
-    .into()
+    SemanticError::new(SemanticErrorKind::UnsupportedFeature(message.into()), span).into()
 }
 
 /// A hierarchical reference the language itself rules out: a source error,
 /// not a refusal.
 fn invalid(message: impl Into<String>, span: Span) -> CompileError {
-    SemanticError::new(
-        SemanticErrorKind::InvalidExpression(message.into()),
-        span,
-    )
-    .into()
+    SemanticError::new(SemanticErrorKind::InvalidExpression(message.into()), span).into()
 }
 
 fn has_references(module: &Module) -> bool {
@@ -311,13 +303,15 @@ impl Resolver {
         let reference = self.frames[owner].source.pending_hierarchical_references[symbol].clone();
         if !self.active.insert(key.clone()) {
             return Err(error(
-                "cyclic parameter/instance binding",
+                "These parameter values read each other through hierarchical references in a \
+                 loop; break the loop",
                 reference.source.span,
             ));
         }
         if self.active.len() > 256 {
             return Err(error(
-                "parameter binding exceeds the dependency depth limit of 256",
+                "A parameter value follows more than 256 hierarchical references to other \
+                 parameters; read the value more directly",
                 reference.source.span,
             ));
         }
@@ -325,7 +319,7 @@ impl Resolver {
             let (target, scope, local) = self.target_scope(owner, &reference)?;
             if !scope.is_empty() || local.is_some() || self.frames[target].top_level.is_some() {
                 return Err(error(
-                    "branch() must select a module instance",
+                    "branch() must name a branch inside a module instance, such as branch(inst.p)",
                     reference.source.span,
                 ));
             }
@@ -501,7 +495,11 @@ impl Resolver {
     ) -> CompileResult<SmolStr> {
         let key = (owner, target, name.clone());
         if self.active_imports.contains(&key) {
-            return Err(error("recursive analog function binding", span));
+            return Err(error(
+                "An analog function calls itself through a hierarchical reference; \
+                              analog functions cannot recurse",
+                span,
+            ));
         }
         if preferred.is_none()
             && let Some(symbol) = self.imports.get(&key)
@@ -510,7 +508,8 @@ impl Resolver {
         }
         if self.active_imports.len() >= 256 {
             return Err(error(
-                "function binding exceeds the dependency depth limit of 256",
+                "An analog function reaches more than 256 others through hierarchical references; \
+                 call fewer levels deep",
                 span,
             ));
         }
@@ -613,7 +612,7 @@ impl Resolver {
             })
             .ok_or_else(|| {
                 error(
-                    "parameter bounds require integer constants",
+                    "The bounds of a parameter array must be constant integers",
                     expression.span(),
                 )
             })?;
@@ -665,7 +664,8 @@ impl Resolver {
         let (frame, scope, local) = self.target_scope(owner, reference)?;
         if local.is_some() {
             return Err(error(
-                "a task, function or named block has no continuous-domain items",
+                "A hierarchical reference into a task, function or named block cannot reach a net \
+                 or branch; name a net or branch of a module instance",
                 reference.source.span,
             ));
         }
@@ -756,13 +756,18 @@ impl Resolver {
                             );
                         }
                         error(
-                            format!("`{}` is not a module or generated scope", key.name),
+                            format!(
+                                "`{}` is not a module instance or a generate block, so a \
+                                     hierarchical reference cannot pass through it",
+                                key.name
+                            ),
                             span,
                         )
                     })?;
                 if key.index.is_some() {
                     return Err(error(
-                        "module-instance array selectors are not implemented",
+                        "A hierarchical reference cannot index an array of instances yet; name \
+                         the instance without an index",
                         span,
                     ));
                 }
@@ -807,7 +812,8 @@ impl Resolver {
         if !self.building.insert(identity.clone()) {
             return Err(error(
                 format!(
-                    "cyclic parameter binding while constructing instance `{}`",
+                    "The parameters of instance `{}` read each other through hierarchical \
+                     references in a loop; break the loop",
                     instance.name
                 ),
                 span,
@@ -847,7 +853,11 @@ impl Resolver {
         }
         let source = self.sources.modules.get(&instance.module).ok_or_else(|| {
             error(
-                format!("module `{}` is not in the source closure", instance.module),
+                format!(
+                    "RSpice lost the source of module `{}`; this is a fault in RSpice, please \
+                         report it with this file",
+                    instance.module
+                ),
                 span,
             )
         })?;
@@ -949,7 +959,8 @@ impl Resolver {
                 {
                     return Err(error(
                         format!(
-                            "recursive module hierarchy at instance `{}` repeats ancestor `{}`",
+                            "Instance `{}` instantiates its own ancestor `{}`, so the hierarchy \
+                             never ends; break the loop",
                             frame.path, previous.path
                         ),
                         span,

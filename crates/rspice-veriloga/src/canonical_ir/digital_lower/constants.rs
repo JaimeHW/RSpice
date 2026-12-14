@@ -438,7 +438,7 @@ fn resolve_names(
         }
         if !active.insert(name.clone()) {
             return Err(vec![DigitalLoweringDiagnostic::refusal(
-                format!("parameter `{name}` has a cyclic digital constant dependency"),
+                format!("The value of parameter `{name}` depends on itself; break the loop"),
                 declaration.span.into(),
             )]);
         }
@@ -565,9 +565,7 @@ fn resolve_one(
         )]
     };
     let Some(expression) = declaration.default.as_ref() else {
-        return Err(refuse(format!(
-            "parameter `{name}` has no digital constant default"
-        )));
+        return Err(refuse(format!("Parameter `{name}` needs a default value")));
     };
     let parameter_diagnostics = |mut diagnostics: Vec<DigitalLoweringDiagnostic>| {
         for diagnostic in &mut diagnostics {
@@ -619,7 +617,7 @@ fn resolve_one(
                 |expression: &Expression| match scalar(expression, resolved, time_scale) {
                     Some(crate::numeric_literal::NumericLiteralValue::Integer(value)) => Ok(value),
                     _ => Err(refuse(format!(
-                        "parameter `{name}` packed bounds require known integer constants"
+                        "The packed bounds of parameter `{name}` must be constant integers"
                     ))),
                 };
             let bounds = VectorBounds {
@@ -628,7 +626,7 @@ fn resolve_one(
             };
             if bounds.width() > crate::semantic::MAX_DIGITAL_VECTOR_WIDTH {
                 return Err(refuse(format!(
-                    "parameter `{name}` packed width exceeds the supported packed width"
+                    "Parameter `{name}` is wider than a vector can be; declare it with fewer bits"
                 )));
             }
             Ok(bounds)
@@ -666,7 +664,8 @@ fn resolve_one(
         .finish_with_outputs(entry, &[value])
         .map_err(|error| {
             refuse(format!(
-                "parameter `{name}` expression failed validation: {error:?}"
+                "RSpice could not check the value of parameter `{name}` ({error:?}); this is a \
+                 fault in RSpice, please report it with this file"
             ))
         })?;
     let value = evaluate_constant_expression(
@@ -677,7 +676,8 @@ fn resolve_one(
     )
     .map_err(|error| {
         refuse(format!(
-            "parameter `{name}` cannot be evaluated as a digital constant: {error}"
+            "The value of parameter `{name}` cannot be computed when the design is elaborated: \
+             {error}"
         ))
     })?;
     resolved.bounds.remove(name);
@@ -719,7 +719,8 @@ fn resolve_one(
         }
         DigitalScalar::Effect => {
             return Err(refuse(format!(
-                "parameter `{name}` produced an effect instead of a value"
+                "The value of parameter `{name}` is a call that gives no value; write an \
+                 expression that computes one"
             )));
         }
     }
@@ -742,7 +743,7 @@ pub(super) fn initializers(
     };
     let refuse = |detail: String| {
         vec![DigitalLoweringDiagnostic::refusal(
-            format!("declaration initializer of `{}`: {detail}", signal.name),
+            format!("The initial value of `{}` {detail}", signal.name),
             signal.span.into(),
         )]
     };
@@ -788,7 +789,7 @@ pub(super) fn initializer(
     };
     let refuse = |detail: String| {
         vec![DigitalLoweringDiagnostic::refusal(
-            format!("declaration initializer of `{}`: {detail}", signal.name),
+            format!("The initial value of `{}` {detail}", signal.name),
             signal.span.into(),
         )]
     };
@@ -840,10 +841,15 @@ pub(super) fn initializer(
     let (function, outputs) = lowerer
         .builder
         .finish_with_outputs(entry, &[value])
-        .map_err(|error| refuse(format!("constant expression failed validation: {error:?}")))?;
+        .map_err(|error| {
+            refuse(format!(
+                "could not be checked ({error:?}); this is a fault in \
+                                         RSpice, please report it with this file"
+            ))
+        })?;
     let value =
         evaluate_constant_expression(function, outputs[0], signal.span.into(), functions.routines)
-            .map_err(|error| refuse(format!("cannot evaluate constant expression: {error}")))?;
+            .map_err(|error| refuse(format!("cannot be computed: {error}")))?;
     Ok(Some(match value {
         DigitalScalar::FourState(value) if !signal.class.is_real() => {
             DigitalInitialValue::FourState(value)
@@ -856,7 +862,8 @@ pub(super) fn initializer(
         }
         _ => {
             return Err(refuse(
-                "requires a finite real or a correctly typed integer constant".into(),
+                "must be a finite number for a real variable, or a constant integer for a vector"
+                    .into(),
             ));
         }
     }))

@@ -53,8 +53,8 @@ impl ProcessLowerer<'_> {
         if real && targets.len() != 1 {
             self.error(
                 format!(
-                    "a `{}` cannot concatenate a real target; IEEE 1364-2005 section 4.8 gives \
-                     a real no bits to concatenate",
+                    "The `{}` statement cannot concatenate a real target; IEEE 1364-2005 section \
+                     4.8 gives a real no bits to concatenate",
                     statement.kind.keyword()
                 ),
                 statement.target.span(),
@@ -254,8 +254,8 @@ impl ProcessLowerer<'_> {
             }
             self.error(
                 format!(
-                    "a `{keyword}` names `{name}`, a memory or one of its words; IEEE 1364-2005 \
-                     section 9.3 does not allow either as its target"
+                    "The `{keyword}` statement names `{name}`, a memory or one of its words; IEEE \
+                     1364-2005 section 9.3 does not allow either as its target"
                 ),
                 span,
             );
@@ -269,7 +269,10 @@ impl ProcessLowerer<'_> {
                 );
             } else {
                 self.error(
-                    format!("a `{keyword}` names `{name}`, which is not a digital signal"),
+                    format!(
+                        "The `{keyword}` statement names `{name}`, which is not a digital \
+                             signal"
+                    ),
                     span,
                 );
             }
@@ -296,8 +299,8 @@ impl ProcessLowerer<'_> {
             if variable && !self.calls.icarus_extensions {
                 self.error(
                     format!(
-                        "a `{keyword}` names a bit- or part-select of the variable `{name}`; \
-                         IEEE 1364-2005 section 9.3 allows a select of a net only"
+                        "The `{keyword}` statement names a bit- or part-select of the variable \
+                         `{name}`; IEEE 1364-2005 section 9.3 allows a select of a net only"
                     ),
                     span,
                 );
@@ -305,7 +308,10 @@ impl ProcessLowerer<'_> {
             }
             if real {
                 self.error(
-                    format!("a `{keyword}` selects bits of the real `{name}`, which has none"),
+                    format!(
+                        "The `{keyword}` statement selects bits of the real `{name}`, which \
+                             has none"
+                    ),
                     span,
                 );
                 return false;

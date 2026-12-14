@@ -273,7 +273,10 @@ impl LocalDefaults {
         let (nodes, depth) = self.measure(expression);
         if nodes > MAX_EXPANDED_DEFAULT_NODES || depth > MAX_LOCAL_DEPENDENCY_DEPTH {
             return Err(SemanticError::new(SemanticErrorKind::UnsupportedFeature(format!(
-                "localparam dependency expansion requires {nodes} expression nodes and {depth} dependency levels; limits are {MAX_EXPANDED_DEFAULT_NODES} nodes and {MAX_LOCAL_DEPENDENCY_DEPTH} levels"
+                "The localparam dependency expansion of this value needs {nodes} expression nodes \
+                 over {depth} levels, more than the {MAX_EXPANDED_DEFAULT_NODES} nodes and \
+                 {MAX_LOCAL_DEPENDENCY_DEPTH} levels RSpice expands; let fewer localparams read \
+                 other localparams"
             )), expression.span()).into());
         }
         let mut expanded = expression.clone();

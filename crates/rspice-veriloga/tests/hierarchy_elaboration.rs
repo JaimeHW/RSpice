@@ -598,7 +598,7 @@ discipline thermal; potential Heat; enddiscipline
 module child(p); inout p; thermal p; endmodule
 module parent(p); inout p; electrical p; child bad(p); endmodule
 "#,
-            "discipline mismatch",
+            "do not match",
         ),
         (
             r#"
@@ -629,11 +629,11 @@ fn hierarchy_parameter_array_width_change_without_replacement_is_rejected() {
         "unexpected error: {message}"
     );
     assert!(
-        message.contains("changes parameter array 'taps' bounds from [1:0] to [2:0]"),
+        message.contains("changes the bounds of parameter array 'taps' from [1:0] to [2:0]"),
         "unexpected error: {message}"
     );
     assert!(
-        message.contains("same instance parameter override list"),
+        message.contains("in the same override list"),
         "unexpected error: {message}"
     );
 }
@@ -966,7 +966,10 @@ endmodule
         .compile_runtime(&invalid, Some("top"))
         .expect_err("resized arrays require replacement")
         .to_string();
-    assert!(error.contains("replacement array"), "{error}");
+    assert!(
+        error.contains("without giving a new array value"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -1007,7 +1010,7 @@ endmodule
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("replacement array") && error.contains("taps"),
+            error.contains("without giving a new array value") && error.contains("taps"),
             "{error}"
         );
     }
@@ -1166,10 +1169,13 @@ fn foreign_functions_reject_recursion_and_illegal_caller_capture() {
         ..Default::default()
     });
     for (expression, diagnostic) in [
-        ("f(x)", "Recursive analog function binding"),
+        ("f(x)", "calls itself through a hierarchical reference"),
         ("v+x", "cannot capture"),
-        ("missing(x)", "not declared in the target occurrence"),
-        ("ddt(x)", "analog operators are not permitted"),
+        (
+            "missing(x)",
+            "is not declared in the instance the reference names",
+        ),
+        ("ddt(x)", "cannot use analog operators"),
     ] {
         let source = format!(
             r#"

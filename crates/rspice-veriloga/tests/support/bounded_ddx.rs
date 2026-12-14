@@ -114,7 +114,10 @@ fn a_default_or_a_mutable_counter_does_not_prove_a_derivative_bound() {
             .compile_runtime(&source(range, header, body), None)
             .unwrap_err()
             .to_string();
-        assert!(error.contains("unbounded derivative order"), "{error}");
+        assert!(
+            error.contains("depends on itself through a loop"),
+            "{error}"
+        );
     }
 }
 
@@ -158,7 +161,10 @@ fn an_output_function_cannot_invalidate_a_bounded_ddx_counter_proof() {
         .compile_runtime(&source, None)
         .unwrap_err()
         .to_string();
-    assert!(error.contains("unbounded derivative order"), "{error}");
+    assert!(
+        error.contains("depends on itself through a loop"),
+        "{error}"
+    );
 }
 
 #[test]

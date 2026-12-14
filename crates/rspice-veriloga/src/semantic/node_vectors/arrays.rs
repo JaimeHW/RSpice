@@ -12,9 +12,12 @@ pub(crate) struct NodeArray {
 
 impl NodeArray {
     pub fn lane(&self, coordinates: &[i64], span: Span) -> CompileResult<SmolStr> {
-        let offset = self.layout.slot(coordinates, 0).map_err(|_| error(
-            "physical array access requires an in-range constant coordinate for every dimension", span,
-        ))?;
+        let offset = self.layout.slot(coordinates, 0).map_err(|_| {
+            error(
+                "Each index of a node array must be a constant inside the array's declared range",
+                span,
+            )
+        })?;
         Ok(self.lanes[offset].clone())
     }
 
@@ -35,7 +38,7 @@ impl NodeArray {
         if coordinates.len() < rank {
             let Some(PackedSelect::Bit(index)) = select else {
                 return Err(error(
-                    "physical array connection is missing array coordinates",
+                    "A connection to a node array must index every dimension of the array",
                     span,
                 ));
             };
@@ -44,14 +47,15 @@ impl NodeArray {
         }
         if coordinates.len() != rank {
             return Err(error(
-                "physical array connection has the wrong number of coordinates",
+                "A connection to a node array gives a different number of indices than the array \
+                 has dimensions",
                 span,
             ));
         }
         let Some(bus) = self.bus else {
             if select.is_some() {
                 return Err(error(
-                    "a scalar physical array element has no bus selection",
+                    "An element of this node array is a single node and has no bits to select",
                     span,
                 ));
             }
@@ -82,7 +86,8 @@ impl NodeArray {
             || (range.msb != range.lsb && (range.msb > range.lsb) != (bus.msb > bus.lsb))
         {
             return Err(error(
-                "physical array bus selection disagrees with its declared bounds or direction",
+                "This selection of a node array element falls outside its declared bounds or runs \
+                 against its declared direction",
                 span,
             ));
         }
@@ -117,7 +122,8 @@ pub(super) fn expand(
         for (name, dimensions) in &declaration.dimensions {
             if source.ports.iter().any(|port| port.name == *name) {
                 return Err(error(
-                    "unpacked physical formal arrays require array port elaboration",
+                    "RSpice cannot connect a port declared as an array of nodes yet; declare the \
+                     port as a vector",
                     declaration.span,
                 ));
             }
@@ -141,7 +147,10 @@ pub(super) fn expand(
             if let Some(previous) = nodes.arrays.get(name) {
                 if previous.dimensions != axes || previous.bus != bus {
                     return Err(error(
-                        format!("physical array '{name}' has inconsistent declarations"),
+                        format!(
+                            "The declarations of node array '{name}' disagree; give every \
+                                 declaration the same dimensions"
+                        ),
                         declaration.span,
                     ));
                 }
@@ -151,16 +160,20 @@ pub(super) fn expand(
             let layout = UnpackedArrayLayout::new(&shape, crate::semantic::max_array_elements())
                 .map_err(|_| {
                     error(
-                        "physical array exceeds the supported element limit",
+                        "This node array has more elements than this computer's memory holds",
                         declaration.span,
                     )
                 })?;
-            count = count
-                .checked_add(layout.len() as u64)
-                .ok_or_else(|| error("physical lane count overflows", declaration.span))?;
+            count = count.checked_add(layout.len() as u64).ok_or_else(|| {
+                error(
+                    "The node arrays of this module hold more nodes than this \
+                                      computer's memory holds",
+                    declaration.span,
+                )
+            })?;
             if count > crate::semantic::max_array_elements() as u64 {
                 return Err(error(
-                    "physical declarations exceed the module lane limit",
+                    "The nets of this module hold more nodes than this computer's memory holds",
                     declaration.span,
                 ));
             }
@@ -194,7 +207,8 @@ pub(super) fn expand(
                 if !declaration.is_ground && net.dimensions.is_empty() {
                     return Err(error(
                         format!(
-                            "physical array '{name}' requires identical dimensions in every declaration"
+                            "Every declaration of node array '{name}' must give the same \
+                             dimensions"
                         ),
                         declaration.span,
                     ));
@@ -207,7 +221,8 @@ pub(super) fn expand(
                     .is_some_and(|range| Some(range) != array.bus)
                 {
                     return Err(error(
-                        "ground and physical array declarations have inconsistent bus ranges",
+                        "The ground declaration and the array declaration of this net give \
+                         different ranges; give them the same bounds",
                         declaration.span,
                     ));
                 }

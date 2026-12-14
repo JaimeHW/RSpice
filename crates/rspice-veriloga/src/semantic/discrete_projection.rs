@@ -193,24 +193,33 @@ impl SemanticAnalyzer {
         };
         let Some(shape) = self.discrete_projection.signals.get(&name).copied() else {
             return Err(error(format!(
-                "packed analog read of `{name}` requires discrete storage"
+                "Analog code selects bits of `{name}`, which has no discrete storage; select bits \
+                 of a discrete net or variable"
             )));
         };
         if shape.unpacked_rank > 1 && !normalized {
             return Err(error(format!(
-                "analog read of multidimensional array '{name}' requires continuous coordinate lowering"
+                "Analog code cannot read the multidimensional discrete array '{name}' yet; copy \
+                 the element into a variable in a discrete process and read that"
             )));
         }
-        if shape.real || shape.unpacked.is_some() != word.is_some() {
+        if shape.real {
             return Err(error(format!(
-                "packed analog read of `{name}` requires a four-state scalar or a selected unpacked element"
+                "Analog code selects bits of the real `{name}`, which has none; select bits of a \
+                 discrete vector or integer instead"
+            )));
+        }
+        if shape.unpacked.is_some() != word.is_some() {
+            return Err(error(format!(
+                "Analog code selects bits of `{name}`; select them from a discrete vector or from \
+                 one element of a discrete array"
             )));
         }
         if !shape.selectable {
             return Err(CompileError::Semantic(SemanticError::new(
                 SemanticErrorKind::InvalidExpression(format!(
-                    "A packed analog read of `{name}` needs a vector or an integer; scalar storage \
-                     has no bits to select."
+                    "Analog code selects bits of the scalar `{name}`, which has none; select bits \
+                     of a vector or an integer"
                 )),
                 span,
             )));
@@ -237,12 +246,14 @@ impl SemanticAnalyzer {
                     .and_then(ConstantValue::as_exact_i64);
                 let (Some(high), Some(low)) = (high, low) else {
                     return Err(error(format!(
-                        "packed analog part-select bounds of `{name}` must be constant signed 64-bit integers"
+                        "The bounds of a part-select of `{name}` in analog code must be constant \
+                         integers"
                     )));
                 };
                 if high != low && (high > low) != (shape.range.msb >= shape.range.lsb) {
                     return Err(error(format!(
-                        "packed analog part-select of `{name}` reverses its declared range"
+                        "A part-select of `{name}` in analog code runs against the direction \
+                         `{name}` was declared in; write its bounds in the declared order"
                     )));
                 }
                 (high, low)
@@ -254,8 +265,8 @@ impl SemanticAnalyzer {
             .and_then(|width| u32::try_from(width).ok())
             .ok_or_else(|| {
                 error(format!(
-                    "analog read of packed discrete selection `{name}` is wider than a bit \
-                     grouping can be"
+                    "A selection of `{name}` read in analog code is wider than a vector can be; \
+                     select fewer bits"
                 ))
             })?;
         // A selection of 32 bits or more reads as a real holding its unsigned
@@ -330,8 +341,8 @@ impl SemanticAnalyzer {
                 let Some(value) = parse_integer_literal(&literal.value.raw).ok().flatten() else {
                     return Err(CompileError::Semantic(SemanticError::new(
                         SemanticErrorKind::UnsupportedFeature(
-                            "The selector of a packed analog read must be a known integer that \
-                             fits a signed 64-bit integer."
+                            "A bit-select index in analog code must be a known integer that \
+                             fits a signed 64-bit integer; write it without x or z digits"
                                 .into(),
                         ),
                         literal.span,
@@ -414,9 +425,14 @@ impl SemanticAnalyzer {
             ordinal
         } else {
             let cells = if let Some(layout) = packed {
-                layout
-                    .chunk_len()
-                    .ok_or_else(|| error("invalid packed projection shape".into()))?
+                layout.chunk_len().ok_or_else(|| {
+                    error(
+                        "RSpice could not lay out a discrete value read in \
+                                          analog code; this is a fault in RSpice, please report \
+                                          it with this file"
+                            .into(),
+                    )
+                })?
             } else {
                 shape.unpacked.map_or(1, |range| range.width() as usize)
             };
@@ -431,7 +447,10 @@ impl SemanticAnalyzer {
                 .checked_add(cells)
                 .filter(|total| *total <= crate::semantic::max_array_elements())
                 .ok_or_else(|| {
-                    error("packed analog projections exceed the supported storage limit".into())
+                    error(
+                        "Analog code reads more discrete bits than this computer's memory holds"
+                            .into(),
+                    )
                 })?;
             let ordinal = self.discrete_projection.projections.len();
             // '@' is a compiler-private name separator, also used by function

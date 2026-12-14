@@ -25,7 +25,7 @@ impl NodeVector {
         if !self.bounds.contains(coordinate) {
             return Err(error(
                 format!(
-                    "physical node index {coordinate} is outside [{}:{}]",
+                    "Node index {coordinate} is outside the declared range [{}:{}]",
                     self.bounds.msb, self.bounds.lsb
                 ),
                 span,
@@ -76,7 +76,7 @@ pub(super) fn integer(
     match crate::canonical_ir::digital_lower::elaboration_constant(expr, constants, time_scale) {
         Some(crate::numeric_literal::NumericLiteralValue::Integer(value)) => Ok(value),
         _ => Err(error(
-            "a physical vector bound or selector must resolve to an integer at elaboration",
+            "The bounds and selects of a continuous vector must be constant integers",
             expr.span(),
         )),
     }
@@ -93,7 +93,9 @@ fn bounds(
     };
     if result.width() > MAX_PHYSICAL_LANES {
         return Err(error(
-            format!("physical vector width exceeds {MAX_PHYSICAL_LANES} lanes"),
+            format!(
+                "A continuous vector can be at most {MAX_PHYSICAL_LANES} bits wide; declare a narrower one"
+            ),
             range.span,
         ));
     }
@@ -158,7 +160,8 @@ pub(super) fn declarations<'a>(
                 if previous != resolved {
                     return Err(error(
                         format!(
-                            "physical port/net '{name}' has inconsistent vector ranges; direction and discipline declarations must have identical bounds"
+                            "The declarations of '{name}' give it different vector ranges; give \
+                             its direction and discipline declarations the same bounds"
                         ),
                         span,
                     ));
@@ -174,7 +177,8 @@ pub(super) fn declarations<'a>(
         count += u64::from(range.width());
         if count > crate::semantic::max_array_elements() as u64 {
             return Err(error(
-                "physical vector declarations exceed the module lane limit",
+                "The continuous vectors of this module hold more nodes than this computer's \
+                 memory holds",
                 module.span,
             ));
         }
@@ -397,7 +401,8 @@ impl SemanticAnalyzer {
         {
             return Err(error(
                 format!(
-                    "analog access names process-local storage '{name}', not a continuous net or branch"
+                    "'{name}' is a variable local to a process, not a net or a branch, so an \
+                     access function cannot read it; name a net or a branch"
                 ),
                 span,
             ));
@@ -419,7 +424,10 @@ impl SemanticAnalyzer {
             })
         {
             return Err(error(
-                format!("analog access '{name}' is shadowed by a nonphysical declaration"),
+                format!(
+                    "An access function names '{name}', but a local declaration of '{name}' \
+                         hides the net; rename the local declaration"
+                ),
                 span,
             ));
         }
@@ -440,21 +448,25 @@ impl SemanticAnalyzer {
             } else if let Some(vector) = vector {
                 if coordinates.len() != 1 {
                     return Err(error(
-                        "physical vector access requires exactly one coordinate",
+                        "An access function reads one node of a vector at a time; give one index",
                         span,
                     ));
                 }
                 vector.lane(coordinates[0], span)?
             } else {
                 return Err(error(
-                    format!("'{name}' is not a physical vector node or branch"),
+                    format!(
+                        "'{name}' is not a continuous vector or branch, so it cannot be \
+                             indexed here"
+                    ),
                     span,
                 ));
             };
         } else if vector.is_some() || array.is_some() {
             return Err(error(
                 format!(
-                    "physical vector or array '{name}' requires a scalar coordinate for every dimension in an access function"
+                    "An access function reads one node of '{name}' at a time; give one index for \
+                     every dimension"
                 ),
                 span,
             ));
@@ -597,7 +609,8 @@ impl SemanticAnalyzer {
                 {
                     return Err(error(
                         format!(
-                            "physical node selector '{name}' names process-local storage, not an elaboration constant"
+                            "The node index '{name}' is a variable local to a process; index a \
+                             node with a constant or a genvar"
                         ),
                         expression.span(),
                     ));
@@ -632,13 +645,14 @@ impl SemanticAnalyzer {
     ) -> CompileResult<()> {
         if *statement.update.target_name() != statement.var {
             return Err(error(
-                "analog genvar update must assign its own loop variable",
+                "The step of an analog genvar loop must assign the loop's own genvar",
                 statement.span,
             ));
         }
         if self.lookup_substitution(&statement.var).is_some() {
             return Err(error(
-                "an analog genvar cannot be reused by an active nested loop",
+                "A nested loop cannot reuse the genvar of the loop around it; give it a genvar of \
+                 its own",
                 statement.span,
             ));
         }
@@ -648,7 +662,7 @@ impl SemanticAnalyzer {
             &self.user_functions,
         ) {
             return Err(error(
-                "an analog genvar cannot be written in the loop body",
+                "The body of a genvar loop cannot assign its genvar; only the loop's step does",
                 statement.span,
             ));
         }
@@ -667,7 +681,7 @@ impl SemanticAnalyzer {
         for iteration in 0..=limit {
             let value32 = i32::try_from(value).map_err(|_| {
                 error(
-                    "analog genvar value must fit a signed 32-bit integer",
+                    "A genvar's value must fit a signed 32-bit integer",
                     statement.span,
                 )
             })?;

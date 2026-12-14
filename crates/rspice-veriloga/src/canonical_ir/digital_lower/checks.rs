@@ -82,8 +82,9 @@ pub(super) fn lower_timing_checks(
         }
         if check.kind == TimingCheckKind::NoChange && limits[1] < 0 {
             return Err(DigitalLoweringDiagnostic::refusal(
-                "a `$nochange` with a negative end edge offset, whose window would close before \
-                 its trailing edge is known (IEEE 1364-2005 section 15.3)"
+                "A `$nochange` with a negative end edge offset closes its window before its \
+                 trailing edge is known, which RSpice cannot check; write an end edge offset of \
+                 zero or more (IEEE 1364-2005 section 15.3)"
                     .to_string(),
                 check.span.into(),
             ));
@@ -204,8 +205,9 @@ pub(super) fn lower_timing_checks(
         let (net, bit) = &copy.delayed;
         if bit.is_some() {
             return Err(DigitalLoweringDiagnostic::refusal(
-                "a delayed signal that is one bit of a net, delayed by a negative timing check \
-                 limit: the module path that delays it would delay the whole net (IEEE \
+                "A delayed signal cannot be one bit of a net when a negative timing check limit \
+                 delays it, because the module path that delays it would delay the whole net; \
+                 name the whole net as the delayed signal, or make the limit zero or more (IEEE \
                  1364-2005 section 15.8)"
                     .to_string(),
                 copy.span.into(),
@@ -388,7 +390,7 @@ fn flag(
         Some(Integer(value)) => Ok(value != 0),
         Some(Real(value)) => Ok(value != 0.0),
         None => Err(DigitalLoweringDiagnostic::refusal(
-            "a timing check flag that is not a constant expression (IEEE 1364-2005 A.7.5.2)"
+            "A timing check flag must be a constant expression (IEEE 1364-2005 A.7.5.2)"
                 .to_string(),
             written.span().into(),
         )),
@@ -512,20 +514,22 @@ fn limit_ticks(
             units.to_string(),
         ),
         None => {
-            return Err(refuse(
-                "a timing check limit that is not a constant expression",
-            ));
+            return Err(refuse("A timing check limit must be a constant expression"));
         }
     };
     if negative && !signed {
-        return Err(refuse("a negative limit of a timing check that takes none"));
+        return Err(refuse(
+            "This timing check takes no negative limit; write zero or a positive \
+                           limit",
+        ));
     }
     match converted {
         Ok(ticks) if ticks != crate::time_scale::DELAY_BEYOND_HORIZON => {
             Ok((if negative { -ticks } else { ticks }, text))
         }
         _ => Err(refuse(
-            "a timing check limit too long for the design's time",
+            "This timing check limit is longer than the simulator's time can count at the \
+             module's time precision; write a shorter limit or a coarser `timescale precision",
         )),
     }
 }
