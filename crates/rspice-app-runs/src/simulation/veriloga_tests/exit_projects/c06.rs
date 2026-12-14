@@ -32,11 +32,13 @@ pub(super) fn project(stop: &str) -> RunTestHost {
     d.earth(vin[1]);
     d.wire(&[vin[0], at(40, 120)]);
     d.name(at(40, 120), "vin", NetLabelSide::Right);
-    let shs = d.part(switch, "shs", "", power, (160, 120), UPRIGHT);
+    // The high side lies along the rail, its control pair below; the low
+    // side stands, its control pair on the right.
+    let shs = d.part(switch, "shs", "", power, (160, 130), THREE);
     d.wire(&[at(40, 120), shs[0]]);
-    d.tag(shs[2], Out::Right, "ghs");
+    d.tag(shs[2], Out::Left, "ghs");
     d.earth(shs[3]);
-    let sls = d.part(switch, "sls", "", power, (240, 200), TURNED);
+    let sls = d.part(switch, "sls", "", power, (250, 200), MIRRORED);
     // Down from the switching node beside the low side's name, into its
     // drain end from the left.
     d.wire(&[shs[1], at(220, 120)]);
@@ -44,7 +46,7 @@ pub(super) fn project(stop: &str) -> RunTestHost {
     d.name(at(220, 120), "sw", NetLabelSide::Right);
     d.earth(sls[1]);
     d.tag(sls[2], Out::Right, "gls");
-    d.earth_left(sls[3]);
+    d.earth(sls[3]);
     let dls = d.part(ComponentType::Diode, "dls", "dbody", "", (360, 200), THREE);
     d.wire(&[at(220, 120), at(360, 120)]);
     d.wire(&[at(360, 120), dls[1]]);
@@ -78,9 +80,9 @@ pub(super) fn project(stop: &str) -> RunTestHost {
     // The load step: a switch, driven by its own step source, adds a second
     // 2 ohm load.
     let step = "vt=0.5 vh=0.1 ron=1m roff=1e9";
-    let sload = d.part(switch, "sload", "", step, (800, 200), UPRIGHT);
+    let sload = d.part(switch, "sload", "", step, (830, 200), MIRRORED);
     d.wire(&[at(680, 120), at(760, 120)]);
-    d.wire(&[at(760, 120), at(760, 200), sload[0]]);
+    d.wire(&[at(760, 120), at(760, 180), sload[0]]);
     d.name(at(760, 120), "vout", NetLabelSide::Right);
     d.earth(sload[3]);
     let rload2 = d.part(resistor, "rload2", "2", "", (820, 280), TURNED);
@@ -97,9 +99,9 @@ pub(super) fn project(stop: &str) -> RunTestHost {
         (920, 260),
         UPRIGHT,
     );
-    d.wire(&[sload[2], at(920, 180)]);
-    d.wire(&[at(920, 180), vstep[0]]);
-    d.name(at(920, 180), "gstep", NetLabelSide::Right);
+    d.wire(&[sload[2], at(920, 190)]);
+    d.wire(&[at(920, 190), vstep[0]]);
+    d.name(at(920, 190), "gstep", NetLabelSide::Right);
     d.earth(vstep[1]);
 
     // The gate drive, below: the drives' supply, sagging from 5 V to 3.5 V

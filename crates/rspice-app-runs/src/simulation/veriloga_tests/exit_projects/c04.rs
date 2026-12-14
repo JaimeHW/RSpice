@@ -103,16 +103,9 @@ fn project(stop: &str) -> RunTestHost {
     let switch = ComponentType::VSwitch;
     let model = "vt=0.9 vh=0.05 ron=50 roff=1e12";
     let capacitor = ComponentType::Capacitor;
-    let sampler = d.part(
-        switch,
-        "stop",
-        "",
-        model,
-        (200, 100),
-        Orient(Rotation::R90, false, true),
-    );
+    let sampler = d.part(switch, "stop", "", model, (190, 100), UPRIGHT);
     d.tag(sampler[2], Out::Left, "samp");
-    d.wire(&[sampler[3], at(220, 120), sampler[1]]);
+    d.wire(&[sampler[3], at(170, 120), sampler[1]]);
     d.earth(sampler[1]);
     let rsd = d.part(
         ComponentType::Resistor,
@@ -147,17 +140,18 @@ fn project(stop: &str) -> RunTestHost {
             d.name(cap[1], plate, Left);
             cap[1]
         };
-    // A switch off the bottom plate at `y`: its far side to `to` (ground
-    // when `None`), its drive on `drive`. The plate's new end.
+    // A switch off the bottom plate at `y`, lying with its contacts along
+    // the row and its control pair below: its far side to `to` (ground when
+    // `None`), its drive on `drive`. The plate's new end.
     let throw =
         |d: &mut Drawing, plate: Point, y: i32, name: &str, to: Option<&str>, drive: &str| {
-            let pins = d.part(switch, name, "", model, (plate.x + 40, y), UPRIGHT);
+            let pins = d.part(switch, name, "", model, (plate.x + 40, y + 10), THREE);
             d.wire(&[plate, at(plate.x, y)]);
             d.wire(&[at(plate.x, y), pins[0]]);
-            d.tag(pins[2], Out::Right, drive);
+            d.tag(pins[2], Out::Down, drive);
             match to {
                 Some(net) => d.tag(pins[1], Out::Right, net),
-                None => d.wire(&[pins[1], at(plate.x + 60, y + 20), pins[3]]),
+                None => d.wire(&[pins[1], at(plate.x + 60, y + 30), pins[3]]),
             }
             d.earth(pins[3]);
             at(plate.x, y)

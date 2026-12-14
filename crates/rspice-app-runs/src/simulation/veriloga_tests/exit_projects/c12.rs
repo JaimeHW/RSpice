@@ -159,8 +159,8 @@ fn ldo(drawing: &mut Drawing) -> CellViewRef {
             &format!("s{bit}"),
             "",
             switch,
-            (x + 80, y),
-            TURNED,
+            (x + 90, y),
+            MIRRORED,
         );
         d.wire(&[at(x, y - 20), pins[0]]);
         if bit == "0" {
@@ -169,7 +169,7 @@ fn ldo(drawing: &mut Drawing) -> CellViewRef {
             d.wire(&[at(x, y + 20), pins[1]]);
         }
         d.tag(pins[2], Out::Right, &control);
-        d.earth_left(pins[3]);
+        d.earth(pins[3]);
     }
     d.master("ldo")
 }

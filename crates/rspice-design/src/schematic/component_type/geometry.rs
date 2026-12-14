@@ -215,12 +215,13 @@ impl ComponentType {
                 ("in-", Point { x: -20, y: 10 }),
                 ("out", Point { x: 20, y: 0 }),
             ],
-            // (40, 40): hw 20, hh 20 — switch path left/right, control top/bottom
+            // (40, 40): hw 20, hh 20 — contacts upright on the right, 1 on
+            // top and 2 at the pivot below; the control pair on the left.
             ComponentType::VSwitch => &[
-                ("1", Point { x: -20, y: 0 }),
-                ("2", Point { x: 20, y: 0 }),
-                ("c+", Point { x: 0, y: -20 }),
-                ("c-", Point { x: 0, y: 20 }),
+                ("1", Point { x: 10, y: -20 }),
+                ("2", Point { x: 10, y: 20 }),
+                ("c+", Point { x: -20, y: -10 }),
+                ("c-", Point { x: -20, y: 10 }),
             ],
             ComponentType::GenericSwitch => {
                 &[("1", Point { x: -20, y: 0 }), ("2", Point { x: 20, y: 0 })]
