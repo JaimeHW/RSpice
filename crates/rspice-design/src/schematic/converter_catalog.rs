@@ -16,7 +16,9 @@ use super::{
     component::{Component, LibraryCellInstance},
     port::{PinRole, PortDirection, PortSpec},
 };
-use crate::symbol_generation::{GeneratedSymbol, InterfacePin, PinMark, generate_interface_symbol};
+use crate::symbol_generation::{
+    GeneratedSymbol, InterfacePin, PinMark, generate_titled_interface_symbol,
+};
 
 /// Which converter a part is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -650,9 +652,11 @@ pub fn converter_block_symbol(binding: &LibraryCellInstance) -> Option<Generated
             mark: pin.mark,
         })
         .collect::<Vec<_>>();
-    let mut symbol = generate_interface_symbol(&ports, &marks);
-    symbol.title = Some(descriptor.label.to_owned());
-    Some(symbol)
+    Some(generate_titled_interface_symbol(
+        &ports,
+        &marks,
+        descriptor.label,
+    ))
 }
 
 /// Redraw a converter placement for the shape its parameters now ask for.

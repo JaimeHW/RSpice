@@ -997,6 +997,25 @@ pub fn generate_cell_symbol(
 /// to `ports`. An amplifier pin set draws the triangle; any other draws a
 /// block with each pin on the edge its role takes.
 pub fn generate_interface_symbol(ports: &[PortSpec], pins: &[InterfacePin]) -> GeneratedSymbol {
+    generate_interface_block(ports, pins, None)
+}
+
+/// [`generate_interface_symbol`] for a block that letters `title` at its
+/// centre, as a converter's "ADC": the body is wide enough for the title
+/// between the two columns of names.
+pub fn generate_titled_interface_symbol(
+    ports: &[PortSpec],
+    pins: &[InterfacePin],
+    title: &str,
+) -> GeneratedSymbol {
+    generate_interface_block(ports, pins, Some(title))
+}
+
+fn generate_interface_block(
+    ports: &[PortSpec],
+    pins: &[InterfacePin],
+    title: Option<&str>,
+) -> GeneratedSymbol {
     let described = pins.len() == ports.len();
     let pin = |index: usize| {
         if described {
@@ -1074,7 +1093,15 @@ pub fn generate_interface_symbol(ports: &[PortSpec], pins: &[InterfacePin]) -> G
     } else {
         0
     };
-    let names = 2 * PRINTED_NAMES.gutter + left_span + right_span + gap;
+    // A title letters the middle of the body, a column gap clear of the
+    // names on either side.
+    let middle = title.map_or(gap, |title| {
+        let advance = rspice_design_model::symbol_geometry::SymbolTextSize::Normal.height() as f32
+            * PRINTED_NAMES.advance
+            / GENERATED_PIN_LABEL_SIZE;
+        (title.chars().count() as f32 * advance).ceil() as i32 + 2 * PRINTED_NAMES.column_gap
+    });
+    let names = 2 * PRINTED_NAMES.gutter + left_span + right_span + middle;
     // A rail's name is centred on its lead, so the body reaches past the
     // outermost one by half its name and a gutter.
     let rail_reach = top
@@ -1155,7 +1182,7 @@ pub fn generate_interface_symbol(ports: &[PortSpec], pins: &[InterfacePin]) -> G
         ),
         labels,
         marks,
-        title: None,
+        title: title.map(str::to_owned),
     }
 }
 
