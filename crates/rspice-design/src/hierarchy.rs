@@ -28,6 +28,7 @@ use crate::library::{Cell, Library, LibraryCatalog, View, ViewType};
 use crate::project_sources::{ProjectSourceId, ProjectSourceOwner, ProjectSourceRegistry};
 use crate::schematic::component::LibraryCellInstance;
 use crate::schematic::component_type::ComponentType;
+use crate::schematic::converter_catalog::validate_converter_binding;
 use crate::schematic::device_catalog::validate_builtin_xspice_binding;
 use crate::schematic::document::SchematicDocument;
 use crate::schematic::functional_catalog::validate_builtin_functional_binding;
@@ -934,7 +935,9 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
         // active configuration cannot turn a valid placement into an
         // unresolved L/C/V reference or silently substitute another view.
         if let Some(binding) = binding
-            && (binding.is_builtin_xspice() || binding.is_builtin_functional())
+            && (binding.is_builtin_xspice()
+                || binding.is_builtin_functional()
+                || binding.is_builtin_converter())
         {
             self.resolve_leaf(node, requested, binding, instance_path, depth, is_root);
             return node;
@@ -1296,8 +1299,8 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
     }
 
     /// Resolve a placement no view search applies to, a leaf: a compiled
-    /// XSPICE code model or a functional part, which the engine owns, or a
-    /// part placed from a model file, which the run finds there.
+    /// XSPICE code model, a functional part or a converter, which the engine
+    /// owns, or a part placed from a model file, which the run finds there.
     fn resolve_leaf(
         &mut self,
         node: usize,
@@ -1313,6 +1316,9 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
         } else if binding.is_builtin_xspice() {
             let invalid = validate_builtin_xspice_binding(binding).err();
             ("built-in XSPICE code model", "xspice", invalid)
+        } else if binding.is_builtin_converter() {
+            let invalid = validate_converter_binding(binding).err();
+            ("built-in converter", "converter", invalid)
         } else {
             ("subcircuit of a model file", "spice", None)
         };

@@ -54,6 +54,51 @@ impl HierarchySourceFiles for ProjectKeysOnly {
     }
 }
 
+/// A converter placed from the Component shelf is a leaf the engine owns:
+/// it resolves without a library master, a view search or a host file.
+#[test]
+fn a_placed_converter_resolves_as_a_leaf_without_a_library_master() {
+    use crate::schematic::converter_catalog::{
+        conform_converter, converter_library_binding, converter_part,
+    };
+    let root = CellViewRef::new("work", "top", "schematic");
+    let mut library = Library::new("work");
+    let mut cell = Cell::new("top");
+    cell.add_view(View::new("schematic", ViewType::Schematic));
+    library.add_cell(cell);
+    let mut libraries = LibraryCatalog::default();
+    libraries.add_library(library);
+    let mut top = SchematicDocument::default();
+    for (id, stable_id) in [(1, "rspice.converter.adc"), (2, "rspice.converter.dac")] {
+        let descriptor = converter_part(stable_id).expect("catalog part");
+        let mut component = Component::new(id, ComponentType::CellInstance, Point::new(0, 0))
+            .with_library_cell(converter_library_binding(descriptor));
+        component.name = format!("A{id}");
+        conform_converter(&mut component).expect("default settings");
+        top.components.push(component);
+    }
+    let documents = Documents(HashMap::from([(root.key(), (top, false))]));
+    let sources = ProjectSourceRegistry::default();
+    let context = HierarchyContext {
+        documents: &documents,
+        libraries: &libraries,
+        project_id: ProjectId::new(),
+        project_sources: &sources,
+        source_files: &NoSourceFiles,
+    };
+    let (resolution, _) = resolve_hierarchy(context, root, None);
+    for cell in ["adc", "dac"] {
+        let row = resolution
+            .bindings
+            .iter()
+            .find(|row| row.reference.cell == cell)
+            .unwrap_or_else(|| panic!("no row for {cell}"));
+        assert!(row.status.is_resolved(), "{cell}: {:?}", row.diagnostic);
+        assert_eq!(row.purpose, "built-in converter");
+    }
+    assert!(resolution.is_valid());
+}
+
 #[test]
 fn borrowed_documents_resolve_shared_masters_without_editor_or_host_files() {
     let root = CellViewRef::new("work", "top", "schematic");
