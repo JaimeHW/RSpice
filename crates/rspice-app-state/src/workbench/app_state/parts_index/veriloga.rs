@@ -42,6 +42,7 @@ pub(super) fn parts(placed: &BTreeMap<String, Vec<PartUser>>) -> impl Iterator<I
         functional: None,
         older: Vec::new(),
         in_folder: None,
+        helper: false,
     })
 }
 

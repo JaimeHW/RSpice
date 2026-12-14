@@ -249,8 +249,11 @@ impl FolderFileParts {
             content: content_of(&library),
             library,
         });
+        // No design uses a part of a folder's file, so its helpers are not
+        // rows at all.
         let rows = rows
             .into_iter()
+            .filter(|part| !part.helper)
             .map(|part| PartRow {
                 key: part_key(path, &part.name),
                 library: None,
@@ -843,13 +846,15 @@ mod tests {
         }
     }
 
-    /// A part is listed once, under the file that reads the rest.
+    /// A part is listed once, under the file that reads the rest. (A
+    /// subcircuit the file's own subcircuits call is their helper, which no
+    /// list shows, so OPA does not call STAGE here.)
     #[test]
     fn a_file_another_reads_is_listed_with_it() {
         let folder = Folder::of(&[
             (
                 "opa.lib",
-                ".include stage.inc\n.subckt OPA INP INN OUT\nX1 INP OUT STAGE\n.ends\n",
+                ".include stage.inc\n.subckt OPA INP INN OUT\nR1 INP OUT 1k\n.ends\n",
             ),
             ("stage.inc", ".subckt STAGE A B\nR1 A B 1k\n.ends\n"),
         ]);

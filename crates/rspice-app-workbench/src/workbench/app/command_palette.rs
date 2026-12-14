@@ -803,7 +803,7 @@ fn library_entries(app: &impl WorkbenchHost) -> Vec<PaletteEntry> {
 
     // The parts of the project's model files, as the parts index lists
     // them; the RSpice library's bare devices are no file's.
-    for part in app.model().parts_index().parts.iter() {
+    for part in (app.model().parts_index().parts.iter()).filter(|part| part.listed()) {
         let Some(library) = part.library.clone() else {
             continue;
         };

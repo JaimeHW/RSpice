@@ -194,6 +194,10 @@ pub struct PartRow {
     /// The file of a library folder the part is in, which the project does
     /// not have: placing the part, or choosing it, copies the file in.
     pub in_folder: Option<Arc<FolderModelFile>>,
+    /// A subcircuit another subcircuit of its file calls, which the vendor
+    /// wrote for the part that calls it: no list shows it unless the design
+    /// uses it, and it stays in its file's text.
+    pub helper: bool,
 }
 
 /// A unit a rating is stated in.
@@ -290,6 +294,8 @@ pub struct Catalog {
     search: Arc<search::PartsSearch>,
     /// How many parts the design uses, the undefined names among them.
     in_design: usize,
+    /// The places of the helpers no list shows.
+    unlisted: Vec<usize>,
     /// The key of the first part of each name the project's model files
     /// define, by the name in upper case: the copy a run reads.
     read_first: Arc<BTreeMap<String, String>>,
@@ -326,6 +332,10 @@ impl Catalog {
             self.places = Arc::new(places);
         }
         self.in_design = self.in_scope(&SourceKey::UsedInDesign).count();
+        self.unlisted = (self.parts.iter().enumerate())
+            .filter(|(_, part)| !part.listed())
+            .map(|(place, _)| self.undefined.len() + place)
+            .collect();
     }
 
     /// The place of the part `key` names, which orders it among the others
@@ -351,7 +361,7 @@ impl Catalog {
     /// How many parts there are, from every source.
     pub fn every_part(&self) -> usize {
         let in_folders = self.folders.sources.iter().map(|folder| folder.parts);
-        self.parts.len() + in_folders.sum::<usize>()
+        self.parts.len() - self.unlisted.len() + in_folders.sum::<usize>()
     }
 
     /// How many parts the design uses, with the names it gives that no
@@ -425,6 +435,7 @@ impl Catalog {
                 }
                 key => &part.source == key,
             })
+            .filter(|(_, part)| part.listed())
     }
 }
 
@@ -458,7 +469,14 @@ impl PartRow {
             functional: None,
             older: Vec::new(),
             in_folder: None,
+            helper: false,
         }
+    }
+
+    /// Whether a list shows the part: any but a helper the design does not
+    /// use.
+    pub fn listed(&self) -> bool {
+        !self.helper || !self.used_by.is_empty()
     }
 
     /// Whether the row is a name the design gives that no source defines.
@@ -936,6 +954,7 @@ fn catalog_of(model: &Model, listing: &Listing, held: Option<&Catalog>) -> Catal
                 functional: None,
                 older: Vec::new(),
                 in_folder: None,
+                helper: false,
             }
         })
         .collect::<Vec<_>>();
@@ -1037,7 +1056,7 @@ fn listing(model: &Model) -> Listing {
             key,
             name,
             order: Some(index + 1),
-            parts: parts.len(),
+            parts: parts.iter().filter(|part| !part.helper).count(),
             kept: kept(library),
             path: library.root_path.clone(),
             sections,
@@ -1196,6 +1215,7 @@ fn functional_parts(
                     .cloned()
                     .collect(),
                 in_folder: None,
+                helper: false,
             }
         })
         .collect()
@@ -1468,8 +1488,10 @@ fn library_parts(
             functional: None,
             older: Vec::new(),
             in_folder: None,
+            helper: false,
         });
     }
+    let helpers = helpers(library);
     let mut subcircuits = library.subcircuits.values().collect::<Vec<_>>();
     subcircuits.sort_by_cached_key(|interface| {
         (
@@ -1536,9 +1558,100 @@ fn library_parts(
             functional: None,
             older: Vec::new(),
             in_folder: None,
+            helper: helpers.contains(&interface.name.to_ascii_uppercase()),
         });
     }
     parts
+}
+
+/// The subcircuits of `library` another of its subcircuits calls, by name
+/// in upper case: the helpers a vendor writes for the part that calls them,
+/// as TI's op-amp models call twenty-five. Subcircuits that call one another
+/// in a ring are not helpers of one another, so a file whose every
+/// subcircuit is called still has its top ones, and one with no calls has
+/// no helper.
+fn helpers(library: &ModelLibrary) -> std::collections::BTreeSet<String> {
+    let mut names = Vec::<String>::new();
+    let mut at = HashMap::<String, usize>::new();
+    for interface in library.subcircuits.values() {
+        let upper = interface.name.to_ascii_uppercase();
+        if !at.contains_key(&upper) {
+            at.insert(upper.clone(), names.len());
+            names.push(upper);
+        }
+    }
+    let mut calls = vec![Vec::new(); names.len()];
+    let mut called_by = vec![Vec::new(); names.len()];
+    for interface in library.subcircuits.values() {
+        let from = at[&interface.name.to_ascii_uppercase()];
+        for callee in &interface.calls {
+            if let Some(&to) = at.get(&callee.to_ascii_uppercase())
+                && to != from
+            {
+                calls[from].push(to);
+                called_by[to].push(from);
+            }
+        }
+    }
+    if called_by.iter().all(Vec::is_empty) {
+        return std::collections::BTreeSet::new();
+    }
+    let ring = rings(&calls, &called_by);
+    names
+        .into_iter()
+        .enumerate()
+        .filter(|(node, _)| {
+            called_by[*node]
+                .iter()
+                .any(|caller| ring[*caller] != ring[*node])
+        })
+        .map(|(_, name)| name)
+        .collect()
+}
+
+/// The ring each subcircuit is in, a number shared by those that reach one
+/// another through their calls (Kosaraju's two passes).
+fn rings(calls: &[Vec<usize>], called_by: &[Vec<usize>]) -> Vec<usize> {
+    let count = calls.len();
+    let mut finished = Vec::with_capacity(count);
+    let mut seen = vec![false; count];
+    for start in 0..count {
+        if seen[start] {
+            continue;
+        }
+        seen[start] = true;
+        let mut stack = vec![(start, 0usize)];
+        while let Some(top) = stack.last_mut() {
+            let (node, next) = *top;
+            if let Some(&to) = calls[node].get(next) {
+                top.1 += 1;
+                if !seen[to] {
+                    seen[to] = true;
+                    stack.push((to, 0));
+                }
+            } else {
+                finished.push(node);
+                stack.pop();
+            }
+        }
+    }
+    let mut ring = vec![usize::MAX; count];
+    for (number, &start) in finished.iter().rev().enumerate() {
+        if ring[start] != usize::MAX {
+            continue;
+        }
+        ring[start] = number;
+        let mut stack = vec![start];
+        while let Some(node) = stack.pop() {
+            for &from in &called_by[node] {
+                if ring[from] == usize::MAX {
+                    ring[from] = number;
+                    stack.push(from);
+                }
+            }
+        }
+    }
+    ring
 }
 
 /// A vendor's description up to its first full stop or line.
@@ -2225,6 +2338,74 @@ e1 out vss in vss 1
             undefined(&model),
             [transistor],
             "a cell of the part's name is added to the project, and the part is an instance of it"
+        );
+    }
+
+    /// A subcircuit another of its file calls is the vendor's helper for
+    /// the part that calls it: no list has it, and its file's text still
+    /// does. A file whose subcircuits call one another in a ring has them
+    /// all; one with no calls lists every subcircuit.
+    #[test]
+    fn a_subcircuit_another_of_its_file_calls_is_listed_nowhere() {
+        let mut model = Model::session_start();
+        model.model_library_manager.clear();
+        for (file, text) in [
+            (
+                "amp.lib",
+                ".subckt AMP in+ in- vcc vee out\nx1 in+ n1 ESD\nx2 n1 out VNSE PARAMS: FLW=10\n\
+                 .ends AMP\n.subckt ESD a b\nr1 a b 1k\n.ends ESD\n\
+                 .subckt VNSE a b\nx1 a b ESD\n.ends VNSE\n",
+            ),
+            (
+                "ring.lib",
+                ".subckt ping a b\nx1 a b pong\n.ends ping\n.subckt pong a b\nx1 a b ping\n.ends pong\n",
+            ),
+            (
+                "blocks.lib",
+                ".subckt one a b\nr1 a b 1k\n.ends one\n.subckt two a b\nr1 a b 2k\n.ends two\n",
+            ),
+        ] {
+            model
+                .model_library_manager
+                .load_library_bytes(file, text.as_bytes().to_vec(), None)
+                .expect("the fixture source parses");
+        }
+
+        let catalog = build(&model);
+        let listed = |scope: &SourceKey| {
+            catalog
+                .in_scope(scope)
+                .map(|(_, part)| part.name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(listed(&SourceKey::File("amp".to_owned())), ["AMP"]);
+        assert_eq!(
+            listed(&SourceKey::File("ring".to_owned())),
+            ["ping", "pong"]
+        );
+        assert_eq!(
+            listed(&SourceKey::File("blocks".to_owned())),
+            ["one", "two"]
+        );
+        let amp = catalog.source(&SourceKey::File("amp".to_owned()));
+        assert_eq!(amp.map(|source| source.parts), Some(1));
+        let helper = catalog
+            .parts
+            .iter()
+            .find(|part| part.name == "ESD")
+            .expect("the helper keeps its row");
+        assert!(
+            helper
+                .text
+                .as_deref()
+                .is_some_and(|text| text.contains("r1 a b 1k"))
+        );
+        let found = catalog.find(&SourceKey::All, &PartQuery::new("ESD"), |_| true);
+        assert!(
+            found
+                .iter()
+                .all(|found| catalog.at(found.place).is_none_or(|part| !part.helper)),
+            "a search does not find a helper"
         );
     }
 
