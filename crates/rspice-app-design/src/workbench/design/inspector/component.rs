@@ -2122,6 +2122,14 @@ const DIODE_OP_SET: OpQuantitySet = &[
     ("vd", "Vd", "V"),
     ("power", "Power", "W"),
 ];
+/// An electronic load: what it sinks, across what, the power it takes, and
+/// how its current moves with its voltage.
+const LOAD_OP_SET: OpQuantitySet = &[
+    ("i", "Current", "A"),
+    ("v", "Voltage", "V"),
+    ("power", "Power", "W"),
+    ("g", "Conductance", "S"),
+];
 
 /// The designer set for a reported device family, or `None` for a family
 /// without one, whose currents, terminal voltages and power are shown as the
@@ -2132,6 +2140,7 @@ fn op_quantity_set(device_kind: &str) -> Option<OpQuantitySet> {
         | "JFET" | "JFET2" | "JFET2_XYCE" | "MESFET" | "HFET1" | "HFET2" => Some(MOS_OP_SET),
         "BJT" => Some(BJT_OP_SET),
         "DIODE" => Some(DIODE_OP_SET),
+        "ELECTRONIC_LOAD" => Some(LOAD_OP_SET),
         _ => None,
     }
 }
