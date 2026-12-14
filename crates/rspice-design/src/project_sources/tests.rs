@@ -136,6 +136,7 @@ fn a_source_graph_restores_as_a_new_monotonic_revision() {
         .add_file(
             "models/root.va",
             dependency_file("models/helper.vams", "`define VALUE 1\n"),
+            None,
         )
         .unwrap();
     assert_eq!(bundle.revision().get(), 3);
@@ -175,6 +176,7 @@ fn authoring_add_rename_and_delete_keep_source_and_dependency_graph_atomic() {
             .add_file(
                 "models/root.va",
                 dependency_file("shared/constants.vams", "`define GAIN 2\n"),
+                None,
             )
             .unwrap()
     );
@@ -898,6 +900,62 @@ fn compile_evidence_is_not_authored_content() {
     assert!(
         !working.same_authored_content(&saved),
         "an edit is authored"
+    );
+}
+
+/// An include the reader asks for goes at the start of the line the caret
+/// is on; without a caret it goes under the importer's last include, or at
+/// its top. Either way it names the file from the importer's folder.
+#[test]
+fn an_added_include_goes_at_the_caret_or_under_the_other_includes() {
+    let source = |root: &str| {
+        ProjectSourceBundle::try_new(
+            ProjectSourceOwner::ProjectWide,
+            "models/root.va",
+            root,
+            [],
+            [],
+        )
+        .unwrap()
+    };
+    let headed = "`include \"disciplines.vams\"\nmodule root; endmodule\n";
+
+    let mut at_caret = source(headed);
+    at_caret
+        .add_file(
+            "models/root.va",
+            dependency_file("models/stage.va", "// stage\n"),
+            Some(0),
+        )
+        .unwrap();
+    assert_eq!(
+        at_caret.root().content(),
+        "`include \"stage.va\"\n`include \"disciplines.vams\"\nmodule root; endmodule\n"
+    );
+
+    let mut after = source(headed);
+    after
+        .add_file(
+            "models/root.va",
+            dependency_file("shared/k.vams", "// k\n"),
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        after.root().content(),
+        "`include \"disciplines.vams\"\n`include \"../shared/k.vams\"\nmodule root; endmodule\n"
+    );
+
+    let mut bare = source("module root; endmodule\n");
+    bare.add_file(
+        "models/root.va",
+        dependency_file("models/stage.va", "// stage\n"),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        bare.root().content(),
+        "`include \"stage.va\"\nmodule root; endmodule\n"
     );
 }
 

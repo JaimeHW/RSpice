@@ -1580,6 +1580,7 @@ mod tests {
                     "`define SCALE 1\n",
                 )
                 .unwrap(),
+                None,
             )
             .unwrap();
 

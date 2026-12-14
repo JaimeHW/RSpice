@@ -73,6 +73,14 @@ fn new_file(user: &mut User, stem: &str) {
 fn new_file_on_the_rail_is_a_compact_form_and_enter_creates_the_file() {
     let mut user = op_amp();
     let main = main_file(&user);
+    // The include goes on the line the main file's caret is on.
+    let id = bundle(&user).id();
+    user.app
+        .state
+        .code
+        .source_editing
+        .source_carets
+        .insert((id, main.clone()), 0);
     new_file(&mut user, "stage");
     user.expect(NEW_FORM);
     user.expect(&format!(

@@ -760,6 +760,7 @@ impl ProjectSourceBundle {
         &mut self,
         importer: &str,
         file: ProjectSourceFile,
+        line: Option<usize>,
     ) -> Result<bool, ProjectSourceError> {
         validate_logical_path(importer)?;
         file.validate()?;
@@ -783,7 +784,7 @@ impl ProjectSourceBundle {
                 importer.to_owned(),
                 imported.clone(),
             )?);
-        candidate.prepend_include(importer, &imported)?;
+        candidate.insert_include(importer, &imported, line)?;
         candidate.advance_revision()?;
         candidate.invalidate_validation();
         candidate.canonicalize();
@@ -993,20 +994,36 @@ impl ProjectSourceBundle {
         self.logical_path_with_original_case(logical_path)
     }
 
-    fn prepend_include(
+    /// Write `` `include `` of `imported` into `importer`, naming it by its
+    /// path from the importer's folder: at the start of line `line`, counted
+    /// from 0, where the reader's caret is; without one, under the
+    /// importer's last include, or at its top when it has none.
+    fn insert_include(
         &mut self,
         importer: &str,
         imported: &str,
+        line: Option<usize>,
     ) -> Result<(), ProjectSourceError> {
         let content =
             self.file_content(importer)
                 .ok_or_else(|| ProjectSourceError::MissingFile {
                     logical_path: importer.to_owned(),
                 })?;
-        let updated = format!(
-            "`include \"{}\"\n{content}",
-            super::include_name(importer, imported)
-        );
+        let directive = format!("`include \"{}\"\n", super::include_name(importer, imported));
+        let lines: Vec<&str> = content.split_inclusive('\n').collect();
+        let at = match line {
+            Some(line) => line.min(lines.len()),
+            None => lines
+                .iter()
+                .rposition(|text| text.trim_start().starts_with("`include"))
+                .map_or(0, |last| last + 1),
+        };
+        let mut updated = lines[..at].concat();
+        if !updated.is_empty() && !updated.ends_with('\n') {
+            updated.push('\n');
+        }
+        updated.push_str(&directive);
+        updated.push_str(&lines[at..].concat());
         self.replace_file_content_without_bundle_revision(importer, updated)
     }
 

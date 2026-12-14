@@ -54,6 +54,7 @@ pub(crate) fn two_files() -> SourceHarness {
             id,
             "gain.va",
             ProjectSourceFile::try_new("stage.va", "// stage\n").expect("a valid file"),
+            None,
         )
         .expect("the main file includes the stage");
     harness

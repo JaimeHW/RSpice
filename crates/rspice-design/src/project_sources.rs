@@ -1487,12 +1487,13 @@ impl ProjectSourceRegistry {
         id: ProjectSourceId,
         importer: &str,
         file: ProjectSourceFile,
+        line: Option<usize>,
     ) -> Result<bool, ProjectSourceError> {
         self.bundles
             .iter_mut()
             .find(|bundle| bundle.id == id)
             .ok_or(ProjectSourceError::MissingIdentity { id })?
-            .add_file(importer, file)
+            .add_file(importer, file, line)
     }
 
     pub fn add_bundle_build_profile_file(

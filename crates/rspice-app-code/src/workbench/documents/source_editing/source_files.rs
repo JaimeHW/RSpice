@@ -214,6 +214,16 @@ pub fn commit_source_file_dialog(parts: &mut SourceEditingParts<'_>) -> Result<S
     let proposed = logical.as_str();
     let file = ProjectSourceFile::try_new(proposed, new_file_template())
         .map_err(|error| error.to_string())?;
+    // The include goes at the start of the line the importer's caret is on.
+    let line = parts
+        .code
+        .source_carets
+        .get(&(draft.bundle_id, draft.importer_path.clone()))
+        .and_then(|caret| {
+            bundle
+                .file_content(&draft.importer_path)
+                .map(|text| text.chars().take(*caret).filter(|c| *c == '\n').count())
+        });
     // A source kept in files has the new file on disk at once, beside its
     // main file; a file already there is never written over.
     #[cfg(not(target_arch = "wasm32"))]
@@ -228,7 +238,7 @@ pub fn commit_source_file_dialog(parts: &mut SourceEditingParts<'_>) -> Result<S
         .model
         .workspace
         .content
-        .add_project_source_bundle_file(draft.bundle_id, &draft.importer_path, file);
+        .add_project_source_bundle_file(draft.bundle_id, &draft.importer_path, file, line);
     #[cfg(not(target_arch = "wasm32"))]
     if let Some((path, disk)) = disk {
         if added.is_err() {

@@ -337,10 +337,11 @@ impl ProjectWorkspace {
         bundle_id: rspice_design::project_sources::ProjectSourceId,
         importer_path: &str,
         file: rspice_design::project_sources::ProjectSourceFile,
+        line: Option<usize>,
     ) -> Result<bool, ProjectSourceError> {
         let changed = self
             .project_sources
-            .add_bundle_file(bundle_id, importer_path, file)?;
+            .add_bundle_file(bundle_id, importer_path, file, line)?;
         if changed {
             self.project_sources_dirty = true;
         }
