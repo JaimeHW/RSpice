@@ -51,6 +51,10 @@ impl Clone for DigitalHost {
             fired,
             drained,
             scratch,
+            #[cfg(all(feature = "veriloga-native", target_arch = "x86_64"))]
+            program,
+            #[cfg(all(feature = "veriloga-native", target_arch = "x86_64"))]
+            kernels,
             effects,
             reverse_active,
             staged_start,
@@ -93,6 +97,10 @@ impl Clone for DigitalHost {
             fired: fired.clone(),
             drained: drained.clone(),
             scratch: scratch.clone(),
+            #[cfg(all(feature = "veriloga-native", target_arch = "x86_64"))]
+            program: program.clone(),
+            #[cfg(all(feature = "veriloga-native", target_arch = "x86_64"))]
+            kernels: kernels.clone(),
             effects: effects.clone(),
             reverse_active: *reverse_active,
             staged_start: *staged_start,
@@ -147,6 +155,10 @@ impl Clone for DigitalHost {
             fired,
             drained,
             scratch: _,
+            #[cfg(all(feature = "veriloga-native", target_arch = "x86_64"))]
+            program,
+            #[cfg(all(feature = "veriloga-native", target_arch = "x86_64"))]
+                kernels: _,
             effects,
             reverse_active,
             staged_start,
@@ -189,6 +201,10 @@ impl Clone for DigitalHost {
             fired: source_fired,
             drained: source_drained,
             scratch: _,
+            #[cfg(all(feature = "veriloga-native", target_arch = "x86_64"))]
+                program: source_program,
+            #[cfg(all(feature = "veriloga-native", target_arch = "x86_64"))]
+                kernels: _,
             effects: source_effects,
             reverse_active: source_reverse_active,
             staged_start: source_staged_start,
@@ -197,6 +213,8 @@ impl Clone for DigitalHost {
         } = source;
         *checkpoint_failed = *source_checkpoint_failed;
         plan.clone_from(source_plan);
+        #[cfg(all(feature = "veriloga-native", target_arch = "x86_64"))]
+        program.clone_from(source_program);
         store.clone_from(source_store);
         scheduler.clone_from(source_scheduler);
         *resolution = *source_resolution;

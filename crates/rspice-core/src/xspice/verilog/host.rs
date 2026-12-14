@@ -97,12 +97,17 @@ use rspice_veriloga::canonical_ir::digital_eval::{
     DigitalDeferredUpdate, DigitalDrive, DigitalEnvironment, DigitalEvalError, DigitalEvalScratch,
     DigitalFunctionOutcome, DigitalProcessOutcome, DigitalRealDrive, DigitalResumeState,
     DigitalScalar, DigitalTaskOutcome, DigitalWaitRequest, any_real_term_is_satisfied,
-    any_term_is_satisfied, apply_deferred as apply_deferred_update, resume_in as resume_process,
-    run_observer, start_in as start_process,
+    any_term_is_satisfied, apply_deferred as apply_deferred_update, run_observer,
+};
+#[cfg(not(all(feature = "veriloga-native", target_arch = "x86_64")))]
+use rspice_veriloga::canonical_ir::digital_eval::{
+    resume_in as resume_process, start_in as start_process,
 };
 use rspice_veriloga::canonical_ir::digital_progress::{DigitalProgress, blocks_without_progress};
 use rspice_veriloga::canonical_ir::digital_value::FourStateValue;
 use rspice_veriloga::canonical_ir::ids::{DigitalAnalogProbeId, DigitalProcessId, DigitalSignalId};
+#[cfg(all(feature = "veriloga-native", target_arch = "x86_64"))]
+use rspice_veriloga::digital_jit::{DigitalKernelScratch, DigitalProgram};
 
 /// `#0` resumptions of one time step after which the host asks whether a
 /// thread can still let time advance, and again at every doubling.
@@ -636,6 +641,14 @@ pub struct DigitalHost {
     /// clears the value table at every entry, which is the execution
     /// contract's "a `Wait` resumes as a `Jump`".
     scratch: DigitalEvalScratch,
+    /// The plan's processes, tasks and functions compiled to machine code —
+    /// what every activation runs — or why they could not be, which
+    /// [`Self::prepare_start`] refuses with before anything runs.
+    #[cfg(all(feature = "veriloga-native", target_arch = "x86_64"))]
+    program: Result<Arc<DigitalProgram>, String>,
+    /// The compiled path's working set: storage, as [`Self::scratch`] is.
+    #[cfg(all(feature = "veriloga-native", target_arch = "x86_64"))]
+    kernels: DigitalKernelScratch,
     /// System-task output, randomness, the monitor region and the finish
     /// request. Part of the host so a rejected trial's clone restore takes
     /// all of it back with everything else.
@@ -829,6 +842,12 @@ impl DigitalHost {
             fired: Vec::new(),
             drained: Vec::new(),
             scratch: DigitalEvalScratch::new(),
+            #[cfg(all(feature = "veriloga-native", target_arch = "x86_64"))]
+            program: rspice_veriloga::digital_jit::compile(&plan).map_err(|error| {
+                format!("its processes could not be compiled to machine code: {error}")
+            }),
+            #[cfg(all(feature = "veriloga-native", target_arch = "x86_64"))]
+            kernels: DigitalKernelScratch::new(),
             effects: HdlEffects::new(&plan),
             reverse_active: false,
             staged_start: false,
@@ -1224,6 +1243,12 @@ impl DigitalHost {
 
     #[doc(hidden)]
     pub fn prepare_start(&mut self) -> Result<(), DigitalRunError> {
+        #[cfg(all(feature = "veriloga-native", target_arch = "x86_64"))]
+        if let Err(detail) = &self.program {
+            return Err(DigitalRunError::Compile {
+                detail: detail.clone(),
+            });
+        }
         self.elaboration_closed = true;
         if let Some(port) = self.store.unwatched_driver_update() {
             return Err(DigitalRunError::Compile {
@@ -2013,6 +2038,32 @@ impl DigitalHost {
             plan: &self.plan,
             origin: CallOrigin::Process(process.id),
         };
+        #[cfg(all(feature = "veriloga-native", target_arch = "x86_64"))]
+        let outcome = match &self.program {
+            Ok(program) => match resume {
+                Some(state) => program.resume(
+                    &self.plan,
+                    process,
+                    state,
+                    &mut environment,
+                    &mut self.kernels,
+                    None,
+                ),
+                None => program.start(
+                    &self.plan,
+                    process,
+                    &mut environment,
+                    &mut self.kernels,
+                    None,
+                ),
+            },
+            Err(detail) => {
+                return Err(DigitalRunError::Compile {
+                    detail: detail.clone(),
+                });
+            }
+        };
+        #[cfg(not(all(feature = "veriloga-native", target_arch = "x86_64")))]
         let outcome = match resume {
             Some(state) => resume_process(
                 &self.plan,
@@ -2541,6 +2592,9 @@ impl DigitalHost {
                 list.remove(position);
             }
         }
+        #[cfg(all(feature = "veriloga-native", target_arch = "x86_64"))]
+        self.kernels.recycle_terms(terms);
+        #[cfg(not(all(feature = "veriloga-native", target_arch = "x86_64")))]
         self.scratch.recycle_terms(terms);
     }
 

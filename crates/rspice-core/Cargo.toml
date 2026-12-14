@@ -43,6 +43,10 @@ veriloga-native = [
     "rspice-core-netlist/veriloga-native",
     "rspice-core-devices/veriloga-native",
 ]
+# Run every digital activation compiled and interpreted, and refuse any
+# difference: the differential test of compiled digital processes. Never
+# shipped.
+digital-oracle = ["veriloga-native", "rspice-veriloga/digital-oracle"]
 # Browser JIT compiler. Runtime module compilation/instantiation is performed
 # by the owning Web Worker; the core retains the authenticated artifacts and
 # synchronous solver integration.
