@@ -71,6 +71,7 @@ pub(in crate::engine) use model_resolution::{
 mod behavioral;
 mod boundary_supply;
 mod builtin_models;
+mod electronic_load;
 mod transmission_lines;
 mod vector_inputs;
 mod xspice_ports;
@@ -7283,7 +7284,7 @@ impl Engine {
                 .iter()
                 .map(|probe| probe.source_name.to_ascii_uppercase()),
         );
-        let lead_meters = if self.config.spice_dialect == SpiceDialect::Xyce {
+        let mut lead_meters = if self.config.spice_dialect == SpiceDialect::Xyce {
             Vec::new()
         } else {
             lead_current_meters::materialize(
@@ -7292,6 +7293,18 @@ impl Engine {
                 self.config.resource_limits.max_flattened_elements,
             )?
         };
+        for meter in lead_current_meters::meter_electronic_loads(
+            &mut flat_elements,
+            &mut known_device_names,
+            self.config.resource_limits.max_flattened_elements,
+        )? {
+            // The meter's private node takes no GMIN floor, as a terminal
+            // probe's takes none: a floor there would leak around the meter.
+            let private = circuit.get_or_create_node(&meter.private);
+            let external = circuit.get_or_create_node(&meter.external);
+            circuit.terminal_probe_nodes.insert(private, external);
+            lead_meters.push((meter.load, meter.meter));
+        }
         validate_xyce_memristor_generated_namespaces(
             netlist,
             &flat_elements,
@@ -7747,6 +7760,17 @@ impl Engine {
                 ElementKind::StateMachine(definition) => {
                     machines.push((element, definition.as_ref()))
                 }
+                ElementKind::ElectronicLoad {
+                    mode,
+                    instance_params,
+                    ..
+                } => electronic_load::build(
+                    &mut circuit,
+                    element,
+                    *mode,
+                    instance_params,
+                    self.config.temperature,
+                )?,
                 ElementKind::Resistor {
                     value,
                     value_expr,

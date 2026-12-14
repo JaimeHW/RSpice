@@ -701,6 +701,25 @@ pub enum ElementKind {
         jacobian: bool,
     },
 
+    /// Electronic load: `I1 n+ n- <setpoint> LOAD=CC|CR|CP|CV [VKNEE=..]
+    /// [VON=..] [LATCH=1|0] [ILIMIT=..] [RSLOPE=..] [REVERSE=BLOCK]`, and
+    /// the loads other dialects write as LTspice's `load` flag, its `R=`
+    /// current source and `B P=` line, and QSPICE's `Vsat=`, `VSAT2=` and
+    /// `B P=`/`R=` lines.
+    ///
+    /// `nodes` holds the two terminals, then the node of the private voltage
+    /// source that carries the setpoint, its waveform and its AC magnitude.
+    ElectronicLoad {
+        mode: ElectronicLoadMode,
+        /// `VKNEE`, `VON`, `LATCH`, `ILIMIT` and `RSLOPE`, resolved while
+        /// parsing, upper-cased.
+        instance_params: Vec<(String, Value)>,
+        /// The same parameters, when their value needs a scope the parser
+        /// did not have, resolved against the instance scope while
+        /// flattening.
+        deferred_params: Vec<(String, String)>,
+    },
+
     //-------------------------------------------------------------------------
     // Switches
     //-------------------------------------------------------------------------
@@ -892,6 +911,36 @@ pub struct MachineRule {
     pub to: usize,
     /// The condition; the rule fires when it reaches 0.5.
     pub condition: String,
+}
+
+/// What an electronic load holds constant, and for constant current, how it
+/// gives way as the voltage across it collapses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ElectronicLoadMode {
+    /// `LOAD=CC` and LTspice's `load`: a negative setpoint sinks nothing.
+    ConstantCurrent,
+    /// QSPICE's `Vsat=`: the knee scales a current of either sign.
+    SaturatingCurrent,
+    /// `LOAD=CC REVERSE=BLOCK` and QSPICE's `VSAT2=`: no current below 0 V.
+    ConstantCurrentBlocking,
+    /// `LOAD=CR`.
+    ConstantResistance,
+    /// `LOAD=CP`.
+    ConstantPower,
+    /// `LOAD=CV`.
+    ConstantVoltage,
+}
+
+impl ElectronicLoadMode {
+    /// The mode's `LOAD=` word.
+    pub fn card_word(self) -> &'static str {
+        match self {
+            Self::ConstantCurrent | Self::SaturatingCurrent | Self::ConstantCurrentBlocking => "CC",
+            Self::ConstantResistance => "CR",
+            Self::ConstantPower => "CP",
+            Self::ConstantVoltage => "CV",
+        }
+    }
 }
 
 /// The LTspice special-function devices, named by the model token of their

@@ -16,6 +16,18 @@ use std::sync::Arc;
 use thiserror::Error;
 
 mod stamp_replay;
+
+/// An electronic load's sink law and the nodes it reads, kept so its
+/// operating-point entry can name its current, voltage, power and
+/// conductance.
+#[derive(Debug, Clone)]
+pub(crate) struct ElectronicLoadTerminals {
+    pub(crate) name: String,
+    pub(crate) law: crate::device::electronic_load::LoadLaw,
+    pub(crate) positive: NodeId,
+    pub(crate) negative: NodeId,
+    pub(crate) setpoint: NodeId,
+}
 mod storage;
 pub(crate) use magnetic::XyceCoreCompanionMode;
 pub use storage::{
@@ -805,6 +817,9 @@ pub struct CircuitData {
     // XSPICE code model instances
     /// XSPICE instance storage for code model evaluation
     pub(crate) xspice_instances: Vec<SharedXspiceInstance>,
+    /// The electronic loads among those instances, with the law and nodes
+    /// their operating-point entries are read from.
+    pub(crate) electronic_loads: Vec<ElectronicLoadTerminals>,
     /// Cached presence of event-driven XSPICE ports.
     pub(crate) xspice_has_event_driven_devices: bool,
     /// What the build decided about which code runs this circuit and no

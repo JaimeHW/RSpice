@@ -1847,6 +1847,12 @@ impl XspiceInstance {
         }
     }
 
+    /// The value the last evaluation left in state slot `index`, or zero for
+    /// a slot the model never allocated.
+    pub(crate) fn state_value(&self, index: usize) -> Value {
+        self.context.state(index)
+    }
+
     /// Serializable state to store in transient checkpoint files.
     #[doc(hidden)]
     pub fn checkpoint_state(&self) -> XspiceInstanceCheckpoint {

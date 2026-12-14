@@ -65,6 +65,68 @@ pub(super) fn materialize(
     Ok(pairs)
 }
 
+/// The meter in series with an electronic load's positive terminal.
+pub(super) struct LoadMeter {
+    pub(super) load: String,
+    pub(super) meter: String,
+    /// The node between the meter and the load.
+    pub(super) private: String,
+    /// The deck's node the meter carries the load's terminal to.
+    pub(super) external: String,
+}
+
+/// Puts a meter in series with the positive terminal of every electronic
+/// load, which has no branch current of its own. Unlike the meters above,
+/// these go in whatever reads the current: `I(I1)` and `P(I1)` name the load
+/// in every analysis.
+pub(super) fn meter_electronic_loads(
+    elements: &mut Vec<Element>,
+    known_device_names: &mut terminal_probes::KnownDeviceNames,
+    max_elements: usize,
+) -> Result<Vec<LoadMeter>, SimulationError> {
+    if !elements
+        .iter()
+        .any(|element| matches!(element.kind, ElementKind::ElectronicLoad { .. }))
+    {
+        return Ok(Vec::new());
+    }
+    let known_device_names = known_device_names.of(elements);
+    let mut nodes = elements
+        .iter()
+        .flat_map(|element| element.nodes.iter())
+        .map(|node| node.to_ascii_uppercase())
+        .collect::<HashSet<_>>();
+    let mut meters = Vec::new();
+    let mut pairs = Vec::new();
+    for element in elements.iter_mut() {
+        if !matches!(element.kind, ElementKind::ElectronicLoad { .. }) {
+            continue;
+        }
+        let private = unused_name(&format!("{}.__LEAD", element.name), &mut nodes);
+        let meter = unused_name(&format!("{}.__LEAD", element.name), known_device_names);
+        let external = std::mem::replace(&mut element.nodes[0], private.clone());
+        meters.push(Element {
+            name: meter.clone(),
+            kind: ElementKind::VoltageSource(SourceSpec::Dc(0.0)),
+            nodes: vec![external.clone(), private.clone()],
+            provenance: Default::default(),
+        });
+        pairs.push(LoadMeter {
+            load: element.name.clone(),
+            meter,
+            private,
+            external,
+        });
+    }
+    ResourceLimitError::ensure(
+        ResourceKind::FlattenedElements,
+        elements.len().saturating_add(meters.len()),
+        max_elements,
+    )?;
+    elements.extend(meters);
+    Ok(pairs)
+}
+
 /// `base`, or `base` with the first numeric suffix `taken` lacks, recorded
 /// in `taken` by its upper-case spelling.
 fn unused_name(base: &str, taken: &mut HashSet<String>) -> String {

@@ -1152,6 +1152,25 @@ impl Engine {
                     step_cmd.param_name.as_deref(),
                 )? {
                     DeviceStepResolution::Device(device_idx) => {
+                        // An electronic load's setpoint is the private source
+                        // that carries its value and waveform.
+                        let device_idx = match netlist.elements.get(device_idx) {
+                            Some(element)
+                                if matches!(element.kind, ElementKind::ElectronicLoad { .. })
+                                    && step_cmd.param_name.as_deref().is_none_or(|name| {
+                                        name.eq_ignore_ascii_case("DC")
+                                            || name.eq_ignore_ascii_case("VALUE")
+                                    }) =>
+                            {
+                                let holder = format!("V{}#WAVE", element.name.to_ascii_uppercase());
+                                netlist
+                                    .elements
+                                    .iter()
+                                    .position(|element| element.name.eq_ignore_ascii_case(&holder))
+                                    .unwrap_or(device_idx)
+                            }
+                            _ => device_idx,
+                        };
                         let element = netlist.elements.get_mut(device_idx).ok_or_else(|| {
                             SimulationError::Circuit("Internal step device index error".to_string())
                         })?;
@@ -1851,6 +1870,21 @@ impl Engine {
                 }
                 Ok(())
             }
+            ElementKind::ElectronicLoad {
+                instance_params,
+                deferred_params,
+                ..
+            } => match param_upper.as_deref() {
+                Some(name @ ("VKNEE" | "VON" | "LATCH" | "ILIMIT" | "RSLOPE")) => {
+                    set_instance_param(instance_params, deferred_params, name, value);
+                    Ok(())
+                }
+                _ => Err(SimulationError::Circuit(
+                    "Unsupported electronic load step parameter; step its setpoint (DC) or use \
+                     VKNEE, VON, LATCH, ILIMIT or RSLOPE"
+                        .to_string(),
+                )),
+            },
             _ => Err(SimulationError::Circuit(
                 "Unsupported .STEP DEVICE target for this element type".to_string(),
             )),

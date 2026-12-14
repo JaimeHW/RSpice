@@ -8,6 +8,7 @@
 use super::*;
 
 mod dc_branch_loops;
+mod electronic_loads;
 mod instance_parameters;
 mod intrinsic_voltages;
 mod power;
@@ -268,6 +269,12 @@ impl CircuitData {
                     .current_sources
                     .iter()
                     .map(|source| (source.node_pos, source.node_neg)),
+            )
+            // An electronic load conducts whatever its law sets.
+            .chain(
+                self.electronic_loads
+                    .iter()
+                    .map(|load| (load.positive, load.negative)),
             );
         for (positive, negative) in controlled_outputs {
             let component_of = |node: NodeId| {
@@ -1087,6 +1094,7 @@ impl CircuitData {
         solution: &[Value],
     ) -> Result<DeviceOpReport, String> {
         let mut report = self.device_op_report();
+        self.add_electronic_load_entries(&mut report, solution)?;
         self.replace_jfet_report_currents(&mut report, solution, None)?;
         self.replace_mosfet_report_currents(&mut report, solution, None)?;
         self.apply_veriloga_terminal_meters(&mut report, solution)?;
@@ -1242,6 +1250,7 @@ impl CircuitData {
             ));
         }
         let mut report = self.device_op_report();
+        self.add_electronic_load_entries(&mut report, solution)?;
         self.add_conductive_power_observations(&mut report, solution)?;
         self.add_intrinsic_voltage_observations(&mut report, solution)?;
         #[cfg(feature = "veriloga-builtins-base")]

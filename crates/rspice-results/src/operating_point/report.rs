@@ -51,10 +51,10 @@ pub fn device_param_unit(family: &str, name: &str) -> &'static str {
         return "A";
     }
     match name {
-        "id" | "ig" | "is" | "ic" | "ib" | "ie" | "igs" | "igd" | "idiode" | "idsw" => "A",
-        "vd" | "vgs" | "vds" | "vbs" | "vbe" | "vce" | "vth" | "vdsat" | "output_vdsat"
+        "i" | "id" | "ig" | "is" | "ic" | "ib" | "ie" | "igs" | "igd" | "idiode" | "idsw" => "A",
+        "v" | "vd" | "vgs" | "vds" | "vbs" | "vbe" | "vce" | "vth" | "vdsat" | "output_vdsat"
         | "vdsw" => "V",
-        "gm" | "gds" | "gd" | "gdsw" | "gmb" | "gmbs" | "gpi" | "gmu" | "go" => "S",
+        "g" | "gm" | "gds" | "gd" | "gdsw" | "gmb" | "gmbs" | "gpi" | "gmu" | "go" => "S",
         "cd" | "cdsw" | "c" | "cpi" | "cmu" => "F",
         "qbe" | "qbc" | "qd" => "C",
         "r" => "\u{3a9}",

@@ -2281,6 +2281,21 @@ impl Engine {
                 original_value: circuit.current_sources.dc_values[index],
                 original_source_spec: circuit.current_sources.source_specs[index].take(),
             }
+        } else if let Some(index) = {
+            // An electronic load's setpoint is the private voltage source
+            // that carries its value and waveform.
+            let holder = format!("V{source_name_upper}#WAVE");
+            circuit
+                .voltage_sources
+                .names
+                .iter()
+                .position(|n| n.to_uppercase() == holder)
+        } {
+            DcSweepSource::Voltage {
+                index,
+                original_value: circuit.voltage_sources.dc_values[index],
+                original_source_spec: circuit.voltage_sources.source_specs[index].take(),
+            }
         } else {
             return Err(SimulationError::Circuit(format!(
                 "Source not found: {}",

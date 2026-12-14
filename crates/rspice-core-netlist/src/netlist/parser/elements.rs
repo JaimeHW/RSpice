@@ -3,7 +3,8 @@
 use super::*;
 use crate::netlist::lexer::Token;
 use crate::netlist::{
-    DiagnosticSeverity, ElementProvenance, GeneratedPassiveHelperRole, XspicePort,
+    DiagnosticSeverity, ElectronicLoadMode, ElementProvenance, GeneratedPassiveHelperRole,
+    XspicePort,
 };
 
 /// Reads `Rname node node value` straight from its fields when the value is
@@ -1727,50 +1728,18 @@ pub(super) fn parse_current_source(
     let node_pos = expect_node(stream, line_num)?;
     let node_neg = expect_node(stream, line_num)?;
 
-    if let Some((saturation, mut spec)) = take_current_saturation(stream, line_num)? {
-        let current = match constant_current(&spec) {
-            Some(current) => current,
-            None => {
-                // The waveform drives a private node, which the saturating
-                // source reads as its unsaturated current.
-                let holder = format!("{}#WAVE", name.to_ascii_uppercase());
-                let kind = match parse_current_source_kind(
-                    &mut spec,
-                    line_num,
-                    &name,
-                    params,
-                    defer_source_spec,
-                    None,
-                )? {
-                    ElementKind::CurrentSource(spec) => ElementKind::VoltageSource(spec),
-                    ElementKind::CurrentSourceDeferred(spec) => {
-                        ElementKind::VoltageSourceDeferred(spec)
-                    }
-                    kind => kind,
-                };
-                elements.push(Element {
-                    name: format!("V{holder}"),
-                    kind,
-                    nodes: vec![holder.clone(), "0".to_string()],
-                    provenance: crate::netlist::ElementProvenance::Authored,
-                });
-                format!("V({holder})")
-            }
-        };
-        let expression = saturation.expression(&current, &node_pos, &node_neg);
-        elements.push(Element {
+    if let Some((card, spec)) = take_load_card(stream, line_num, params, defer_source_spec)? {
+        return push_electronic_load(
             name,
-            kind: ElementKind::BehavioralCurrent {
-                expression,
-                tc1: 0.0,
-                tc2: 0.0,
-                multiplicity: SourceMultiplicity::default(),
-                jacobian: true,
-            },
-            nodes: vec![node_pos, node_neg],
-            provenance: crate::netlist::ElementProvenance::Authored,
-        });
-        return Ok(());
+            node_pos,
+            node_neg,
+            card,
+            spec,
+            line_num,
+            elements,
+            params,
+            defer_source_spec,
+        );
     }
 
     let kind = parse_current_source_kind(
@@ -1858,53 +1827,108 @@ fn collect_deferred_source_spec(stream: &mut TokenStream) -> String {
         .join(" ")
 }
 
-/// How a current source gives way as the voltage across it, V(n+,n-),
-/// collapses. With u = V(n+,n-)/knee it carries I·g(u), where g is 1 from
-/// u = 1 up, u(2 − u) between 0 and 1, and the resistor 2u below 0.
-enum CurrentSaturation {
-    /// LTspice's dissipative load, `Ixxx n+ n- <current> load`: the knee is
-    /// 0.5 V and the current max(I, 0), so the load never sources power.
-    Load,
-    /// QSPICE's `Vsat=<knee>`, for a current of either sign.
-    Knee(String),
+/// An electronic load's card, read off a current source's tail: its mode,
+/// its parameters, and LTspice's `R=` setpoint when the card gives one in
+/// place of a waveform.
+struct LoadCard {
+    mode: ElectronicLoadMode,
+    instance_params: Vec<(String, Value)>,
+    deferred_params: Vec<(String, String)>,
+    setpoint: Option<DeferrableValue>,
+    /// `RPAR=` and `CPAR=`: (resistive, value, value expression).
+    parallel: Vec<(bool, Value, Option<String>)>,
 }
 
-impl CurrentSaturation {
-    fn expression(&self, current: &str, node_pos: &str, node_neg: &str) -> String {
-        let (current, knee) = match self {
-            Self::Load => (format!("max(({current}),0)"), "0.5"),
-            Self::Knee(knee) => (format!("({current})"), knee.as_str()),
-        };
-        let u = format!("(V({node_pos},{node_neg})/({knee}))");
-        format!("{current}*if({u}>=1,1,if({u}>=0,{u}*(2-{u}),2*{u}))")
+/// The ways a current source's tail makes it a load, as their keys.
+const LOAD_FORMS: [&str; 4] = ["LOAD", "R", "VSAT", "VSAT2"];
+
+/// Every key a load's tail carries after its waveform.
+const LOAD_KEYS: [&str; 12] = [
+    "LOAD", "R", "VSAT", "VSAT2", "VKNEE", "VON", "LATCH", "ILIMIT", "RSLOPE", "REVERSE", "RPAR",
+    "CPAR",
+];
+
+/// How a key is written in messages, and what its value is.
+fn load_key_spelling(key: &str) -> (&str, &'static str) {
+    match key {
+        "VSAT" => ("Vsat", "a voltage"),
+        "VKNEE" | "VON" | "VSAT2" => (key, "a voltage"),
+        "ILIMIT" => (key, "a current"),
+        "R" | "RSLOPE" | "RPAR" => (key, "a resistance"),
+        "CPAR" => (key, "a capacitance"),
+        "LATCH" => (key, "1 or 0"),
+        "LOAD" => (key, "CC, CR, CP or CV"),
+        _ => (key, "BLOCK or CONDUCT"),
     }
 }
 
-/// Takes LTspice's trailing `load` flag or QSPICE's `Vsat=<value>` off a
-/// current source's tail, returning it and what is left of the tail.
-fn take_current_saturation<'a>(
+/// Takes an electronic load's keys off a current source's tail: LTspice's
+/// trailing `load` flag and its `R=<r>`, QSPICE's `Vsat=` and `VSAT2=`, and
+/// RSpice's `LOAD=` with its options. Returns the card and what is left of
+/// the tail, or `None`, leaving the tail alone, for a current source.
+fn take_load_card<'a>(
     stream: &mut TokenStream<'a>,
     line_num: usize,
-) -> Result<Option<(CurrentSaturation, TokenStream<'a>)>, ParseError> {
+    params: &ParamContext,
+    defer: bool,
+) -> Result<Option<(LoadCard, TokenStream<'a>)>, ParseError> {
+    let syntax = |message: String| ParseError::Syntax {
+        line: line_num,
+        message,
+    };
     let mut tokens = stream.clone().collect_line();
-    let mut saturation = None;
-    if tokens
+    let flag = tokens
         .last()
-        .is_some_and(|token| matches!(&token.kind, TokenKind::Ident(word) if word == "LOAD"))
-    {
+        .is_some_and(|token| matches!(&token.kind, TokenKind::Ident(word) if word == "LOAD"));
+    if flag {
         tokens.pop();
-        saturation = Some(CurrentSaturation::Load);
     }
+    // ngspice's and Xyce's `PWL(...) R=<time>` repeats the list from that
+    // time: after a PWL, `R=` is the waveform's, not a resistive load's.
+    let pwl = tokens
+        .iter()
+        .any(|token| matches!(&token.kind, TokenKind::Ident(word) if word == "PWL"));
+    let key_at = |tokens: &[Token], index: usize, depth: usize| match &tokens[index].kind {
+        TokenKind::Ident(word)
+            if depth == 0
+                && LOAD_KEYS.contains(&word.as_str())
+                && !(pwl && word == "R")
+                && matches!(
+                    tokens.get(index + 1).map(|token| &token.kind),
+                    Some(TokenKind::Equals)
+                ) =>
+        {
+            Some(word.clone())
+        }
+        _ => None,
+    };
+    let mut depth = 0usize;
+    let mut forms = usize::from(flag);
+    for index in 0..tokens.len() {
+        if key_at(&tokens, index, depth).is_some_and(|key| LOAD_FORMS.contains(&key.as_str())) {
+            forms += 1;
+        }
+        match tokens[index].kind {
+            TokenKind::LParen => depth += 1,
+            TokenKind::RParen => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    if forms == 0 {
+        return Ok(None);
+    }
+    if forms > 1 {
+        return Err(syntax(
+            "A current source takes only one of 'load', 'LOAD=', 'R=', 'Vsat=' and 'VSAT2='"
+                .to_string(),
+        ));
+    }
+
+    let mut found: Vec<(String, String)> = Vec::new();
     let mut depth = 0usize;
     let mut index = 0;
     while index < tokens.len() {
-        let is_vsat = depth == 0
-            && matches!(&tokens[index].kind, TokenKind::Ident(word) if word == "VSAT")
-            && matches!(
-                tokens.get(index + 1).map(|token| &token.kind),
-                Some(TokenKind::Equals)
-            );
-        if !is_vsat {
+        let Some(key) = key_at(&tokens, index, depth) else {
             match tokens[index].kind {
                 TokenKind::LParen => depth += 1,
                 TokenKind::RParen => depth = depth.saturating_sub(1),
@@ -1912,13 +1936,14 @@ fn take_current_saturation<'a>(
             }
             index += 1;
             continue;
-        }
+        };
+        let (spelled, what) = load_key_spelling(&key);
         let signed = matches!(
             tokens.get(index + 2).map(|token| &token.kind),
             Some(TokenKind::Minus | TokenKind::Plus)
         );
         let value_end = index + 3 + usize::from(signed);
-        let knee = tokens
+        let text = tokens
             .get(index + 2..value_end)
             .filter(|value| {
                 matches!(
@@ -1926,34 +1951,271 @@ fn take_current_saturation<'a>(
                     Some(TokenKind::Number(_) | TokenKind::Ident(_) | TokenKind::Expression(_))
                 )
             })
-            .ok_or_else(|| ParseError::Syntax {
-                line: line_num,
-                message: "Expected a voltage after 'Vsat='".to_string(),
-            })?
+            .ok_or_else(|| syntax(format!("Expected {what} after '{spelled}='")))?
             .iter()
             .map(value_text)
             .collect::<String>();
-        if crate::netlist::lexer::parse_spice_value(&knee).is_ok_and(|knee| knee <= 0.0) {
-            return Err(ParseError::Syntax {
-                line: line_num,
-                message: format!("'Vsat' must be positive, found {knee}"),
-            });
+        if found.iter().any(|(seen, _)| *seen == key) {
+            return Err(syntax(format!("'{spelled}=' is given twice")));
         }
-        if saturation.is_some() {
-            return Err(ParseError::Syntax {
-                line: line_num,
-                message: "A current source takes 'load' or 'Vsat=', not both".to_string(),
-            });
-        }
-        saturation = Some(CurrentSaturation::Knee(knee));
+        found.push((key, text));
         tokens.drain(index..value_end);
     }
-    let Some(saturation) = saturation else {
-        return Ok(None);
-    };
     let rest = stream.with_tokens(tokens);
     stream.collect_line();
-    Ok(Some((saturation, rest)))
+
+    let resolve = |text: &str| -> DeferrableValue {
+        if let Ok(value) = crate::netlist::lexer::parse_spice_value_complete(text) {
+            return DeferrableValue::Resolved(value);
+        }
+        if defer {
+            return DeferrableValue::Deferred(text.to_string());
+        }
+        match rest.evaluate_value_capturing_direction(text, params, None) {
+            Ok(value) => DeferrableValue::Resolved(value),
+            Err(_) => DeferrableValue::Deferred(text.to_string()),
+        }
+    };
+    let positive = |key: &str, text: &str| -> Result<DeferrableValue, ParseError> {
+        let value = resolve(text);
+        if let DeferrableValue::Resolved(resolved) = value
+            && (resolved.is_nan() || resolved <= 0.0)
+        {
+            let (spelled, _) = load_key_spelling(key);
+            return Err(syntax(format!(
+                "'{spelled}' must be positive, found {text}"
+            )));
+        }
+        Ok(value)
+    };
+
+    let mut card = LoadCard {
+        mode: if flag {
+            ElectronicLoadMode::ConstantCurrent
+        } else {
+            ElectronicLoadMode::ConstantResistance
+        },
+        instance_params: Vec::new(),
+        deferred_params: Vec::new(),
+        setpoint: None,
+        parallel: Vec::new(),
+    };
+    let mut reverse_blocks = None;
+    let store = |card: &mut LoadCard, name: &str, value: DeferrableValue| match value {
+        DeferrableValue::Resolved(value) => card.instance_params.push((name.to_string(), value)),
+        DeferrableValue::Deferred(text) => card.deferred_params.push((name.to_string(), text)),
+    };
+    for (key, text) in &found {
+        match key.as_str() {
+            "LOAD" => {
+                card.mode = match text.to_ascii_uppercase().as_str() {
+                    "CC" => ElectronicLoadMode::ConstantCurrent,
+                    "CR" => ElectronicLoadMode::ConstantResistance,
+                    "CP" => ElectronicLoadMode::ConstantPower,
+                    "CV" => ElectronicLoadMode::ConstantVoltage,
+                    _ => {
+                        return Err(syntax(format!(
+                            "LOAD= takes CC, CR, CP or CV, found {text}"
+                        )));
+                    }
+                }
+            }
+            "R" => card.setpoint = Some(positive(key, text)?),
+            "VSAT" | "VSAT2" => {
+                card.mode = if key == "VSAT" {
+                    ElectronicLoadMode::SaturatingCurrent
+                } else {
+                    ElectronicLoadMode::ConstantCurrentBlocking
+                };
+                let knee = positive(key, text)?;
+                store(&mut card, "VKNEE", knee);
+            }
+            "VKNEE" | "ILIMIT" | "RSLOPE" => {
+                let value = positive(key, text)?;
+                store(&mut card, key, value);
+            }
+            "VON" => {
+                let value = resolve(text);
+                store(&mut card, key, value);
+            }
+            "LATCH" => match resolve(text) {
+                DeferrableValue::Resolved(value) if value == 0.0 || value == 1.0 => {
+                    card.instance_params.push((key.clone(), value));
+                }
+                DeferrableValue::Deferred(text) if defer => {
+                    card.deferred_params.push((key.clone(), text));
+                }
+                _ => return Err(syntax(format!("LATCH= takes 1 or 0, found {text}"))),
+            },
+            "REVERSE" => {
+                reverse_blocks = Some(match text.to_ascii_uppercase().as_str() {
+                    "BLOCK" => true,
+                    "CONDUCT" => false,
+                    _ => {
+                        return Err(syntax(format!(
+                            "REVERSE= takes BLOCK or CONDUCT, found {text}"
+                        )));
+                    }
+                })
+            }
+            _ => {
+                let (value, value_expr) = match resolve(text) {
+                    DeferrableValue::Resolved(value) => (value, None),
+                    DeferrableValue::Deferred(text) => (Value::NAN, Some(text)),
+                };
+                if value_expr.is_some() || value.is_finite() && value > 0.0 {
+                    card.parallel.push((key == "RPAR", value, value_expr));
+                }
+            }
+        }
+    }
+    if let Some(blocks) = reverse_blocks {
+        if card.mode != ElectronicLoadMode::ConstantCurrent {
+            return Err(syntax(
+                "REVERSE= applies only to a constant-current load (LOAD=CC)".to_string(),
+            ));
+        }
+        if blocks {
+            card.mode = ElectronicLoadMode::ConstantCurrentBlocking;
+        }
+    }
+    let voltage = card.mode == ElectronicLoadMode::ConstantVoltage;
+    for (key, _) in &found {
+        let modes = match key.as_str() {
+            "ILIMIT"
+                if !matches!(
+                    card.mode,
+                    ElectronicLoadMode::ConstantResistance
+                        | ElectronicLoadMode::ConstantPower
+                        | ElectronicLoadMode::ConstantVoltage
+                ) =>
+            {
+                "a resistive, power or voltage load (LOAD=CR, CP or CV)"
+            }
+            "RSLOPE" if !voltage => "a voltage load (LOAD=CV)",
+            "VKNEE" | "VON" | "LATCH" if voltage => {
+                "a current, resistive or power load (LOAD=CC, CR or CP)"
+            }
+            _ => continue,
+        };
+        return Err(syntax(format!("{key}= applies only to {modes}")));
+    }
+    if card.setpoint.is_some() && card.mode != ElectronicLoadMode::ConstantResistance {
+        return Err(syntax(
+            "'R=' gives a resistive load its resistance and takes no 'LOAD='".to_string(),
+        ));
+    }
+    Ok(Some((card, rest)))
+}
+
+/// Pushes an electronic load, the private voltage source that carries its
+/// setpoint and the setpoint's waveform and AC magnitude, and its parallel
+/// resistor and capacitor.
+#[allow(clippy::too_many_arguments)]
+fn push_electronic_load(
+    name: String,
+    node_pos: String,
+    node_neg: String,
+    card: LoadCard,
+    mut spec: TokenStream,
+    line_num: usize,
+    elements: &mut Vec<Element>,
+    params: &ParamContext,
+    defer: bool,
+) -> Result<(), ParseError> {
+    let tag = name.to_ascii_uppercase();
+    let holder = format!("{tag}#WAVE");
+    let kind = match card.setpoint {
+        Some(setpoint) => {
+            if !spec.clone().collect_line().is_empty() {
+                return Err(ParseError::Syntax {
+                    line: line_num,
+                    message: format!(
+                        "{name} gives 'R=' and a current; a resistive load takes only 'R='"
+                    ),
+                });
+            }
+            match setpoint {
+                DeferrableValue::Resolved(value) => {
+                    ElementKind::VoltageSource(SourceSpec::Dc(value))
+                }
+                DeferrableValue::Deferred(text) => {
+                    ElementKind::VoltageSourceDeferred(format!("{{{text}}}"))
+                }
+            }
+        }
+        None => match parse_current_source_kind(&mut spec, line_num, &name, params, defer, None)? {
+            ElementKind::CurrentSource(spec) => ElementKind::VoltageSource(spec),
+            ElementKind::CurrentSourceDeferred(spec) => ElementKind::VoltageSourceDeferred(spec),
+            kind => kind,
+        },
+    };
+    elements.push(Element {
+        name: format!("V{holder}"),
+        kind,
+        nodes: vec![holder.clone(), "0".to_string()],
+        provenance: crate::netlist::ElementProvenance::Authored,
+    });
+    push_parallel_helpers(&name, &node_pos, &node_neg, card.parallel, elements);
+    elements.push(Element {
+        name,
+        kind: ElementKind::ElectronicLoad {
+            mode: card.mode,
+            instance_params: card.instance_params,
+            deferred_params: card.deferred_params,
+        },
+        nodes: vec![node_pos, node_neg, holder],
+        provenance: crate::netlist::ElementProvenance::Authored,
+    });
+    Ok(())
+}
+
+/// The resistor and capacitor `RPAR=` and `CPAR=` put across a source.
+fn push_parallel_helpers(
+    owner: &str,
+    node_pos: &str,
+    node_neg: &str,
+    parallel: Vec<(bool, Value, Option<String>)>,
+    elements: &mut Vec<Element>,
+) {
+    let tag = owner.to_ascii_uppercase();
+    for (resistive, value, value_expr) in parallel {
+        let nodes = vec![node_pos.to_string(), node_neg.to_string()];
+        elements.push(if resistive {
+            Element {
+                name: format!("R{tag}#PAR"),
+                kind: ElementKind::Resistor {
+                    value,
+                    value_expr,
+                    model: None,
+                    instance_params: Vec::new(),
+                    deferred_params: Vec::new(),
+                },
+                nodes,
+                provenance: ElementProvenance::GeneratedPassiveHelper {
+                    owner: owner.to_string(),
+                    role: GeneratedPassiveHelperRole::ParallelResistance,
+                },
+            }
+        } else {
+            Element {
+                name: format!("C{tag}#PAR"),
+                kind: ElementKind::Capacitor {
+                    value,
+                    value_expr,
+                    initial_voltage: None,
+                    model: None,
+                    instance_params: Vec::new(),
+                    deferred_params: Vec::new(),
+                },
+                nodes,
+                provenance: ElementProvenance::GeneratedPassiveHelper {
+                    owner: owner.to_string(),
+                    role: GeneratedPassiveHelperRole::ParallelCapacitance,
+                },
+            }
+        });
+    }
 }
 
 /// The text of one value token inside an expression: a braced or quoted
@@ -1963,38 +2225,6 @@ fn value_text(token: &Token) -> &str {
         TokenKind::Expression(expression) => expression,
         _ => &token.lexeme,
     }
-}
-
-/// A tail that is one constant current, `[DC] [±]<value>`, as expression
-/// text.
-fn constant_current(spec: &TokenStream) -> Option<String> {
-    let mut tokens = spec.clone().collect_line();
-    if tokens
-        .first()
-        .is_some_and(|token| matches!(&token.kind, TokenKind::Ident(word) if word == "DC"))
-    {
-        tokens.remove(0);
-    }
-    let (sign, value) = match tokens.as_slice() {
-        [value] => ("", value),
-        [sign, value] if matches!(sign.kind, TokenKind::Minus) => ("-", value),
-        [sign, value] if matches!(sign.kind, TokenKind::Plus) => ("", value),
-        _ => return None,
-    };
-    match &value.kind {
-        TokenKind::Number(_) | TokenKind::Expression(_) => {}
-        TokenKind::Ident(word) if !is_source_keyword(word) => {}
-        _ => return None,
-    }
-    Some(format!("{sign}{}", value_text(value)))
-}
-
-/// Words that begin a source specification other than its DC value.
-fn is_source_keyword(word: &str) -> bool {
-    matches!(
-        word,
-        "AC" | "PULSE" | "SIN" | "SINE" | "EXP" | "PWL" | "SFFM" | "AM" | "TRNOISE" | "TRRANDOM"
-    )
 }
 
 pub(super) fn parse_pspice_u_device(
@@ -10185,6 +10415,7 @@ pub(super) fn parse_behavioral(
     let mut multiplicity = SourceMultiplicity::default();
     let mut parallel = Vec::new();
     let mut jacobian = true;
+    let mut crossover = None;
     while !stream.is_eof() && !matches!(stream.peek().kind, TokenKind::Newline | TokenKind::Eof) {
         skip_commas(stream);
         if matches!(stream.peek().kind, TokenKind::Newline | TokenKind::Eof) {
@@ -10225,6 +10456,20 @@ pub(super) fn parse_behavioral(
             if value_expr.is_some() || value.is_finite() && value > 0.0 {
                 parallel.push((param_name.eq_ignore_ascii_case("RPAR"), value, value_expr));
             }
+            continue;
+        }
+        // LTspice's `vprx` and QSPICE's `VPRXOVER`: the voltage a `P=` line
+        // stops holding its power below.
+        if param_name.eq_ignore_ascii_case("VPRX") || param_name.eq_ignore_ascii_case("VPRXOVER") {
+            crossover = Some((
+                param_name.to_ascii_uppercase(),
+                take_deferrable_value(stream, params, defer_simple_param_refs).ok_or_else(
+                    || ParseError::Syntax {
+                        line: line_num,
+                        message: format!("Expected a voltage after '{param_name}='"),
+                    },
+                )?,
+            ));
             continue;
         }
         if param_name.eq_ignore_ascii_case("M") {
@@ -10268,6 +10513,107 @@ pub(super) fn parse_behavioral(
         }
     }
 
+    if let Some((key, _)) = &crossover
+        && spec_designator != "P"
+    {
+        return Err(ParseError::Syntax {
+            line: line_num,
+            message: format!("'{key}=' applies only to a behavioral source's 'P=' line: {name}"),
+        });
+    }
+    if spec_designator == "P" || spec_designator == "R" {
+        if tc1 != 0.0 || tc2 != 0.0 || multiplicity.given {
+            return Err(ParseError::Syntax {
+                line: line_num,
+                message: format!(
+                    "'{spec_designator}=' on a behavioral source takes no TC1, TC2 or M: {name}"
+                ),
+            });
+        }
+        let setpoint =
+            if let Ok(value) = crate::netlist::lexer::parse_spice_value_complete(&expression) {
+                DeferrableValue::Resolved(value)
+            } else if crate::netlist::expr::behavioral_expression_references_runtime_quantity(
+                &expression,
+            ) {
+                return Err(ParseError::Syntax {
+                    line: line_num,
+                    message: format!(
+                        "'{spec_designator}=' on a behavioral source takes a value or a parameter, \
+                     not node voltages, currents or time: {name}"
+                    ),
+                });
+            } else if defer_simple_param_refs {
+                DeferrableValue::Deferred(expression)
+            } else {
+                match stream.evaluate_value_capturing_direction(&expression, params, None) {
+                    Ok(value) => DeferrableValue::Resolved(value),
+                    Err(_) => DeferrableValue::Deferred(expression),
+                }
+            };
+        let mode = if spec_designator == "P" {
+            // RSpice reads `P=` as a load, which takes power and gives none.
+            if let DeferrableValue::Resolved(power) = setpoint
+                && (power.is_nan() || power < 0.0)
+            {
+                return Err(ParseError::Syntax {
+                    line: line_num,
+                    message: format!(
+                        "'P=' on a behavioral source is a load and takes a power of zero or \
+                         more, found {power}: {name}"
+                    ),
+                });
+            }
+            ElectronicLoadMode::ConstantPower
+        } else {
+            if let DeferrableValue::Resolved(resistance) = setpoint
+                && (resistance.is_nan() || resistance <= 0.0)
+            {
+                return Err(ParseError::Syntax {
+                    line: line_num,
+                    message: format!("'R' must be positive, found {resistance}"),
+                });
+            }
+            ElectronicLoadMode::ConstantResistance
+        };
+        let mut card = LoadCard {
+            mode,
+            instance_params: Vec::new(),
+            deferred_params: Vec::new(),
+            setpoint: Some(setpoint),
+            parallel,
+        };
+        match crossover {
+            Some((_, DeferrableValue::Resolved(knee))) if knee.is_nan() || knee <= 0.0 => {
+                return Err(ParseError::Syntax {
+                    line: line_num,
+                    message: format!(
+                        "The crossover voltage must be positive, found {knee}: {name}"
+                    ),
+                });
+            }
+            Some((_, DeferrableValue::Resolved(knee))) => {
+                card.instance_params.push(("VKNEE".to_string(), knee));
+            }
+            Some((_, DeferrableValue::Deferred(text))) => {
+                card.deferred_params.push(("VKNEE".to_string(), text));
+            }
+            None => {}
+        }
+        let spec = stream.with_tokens(Vec::new());
+        return push_electronic_load(
+            name,
+            node_pos,
+            node_neg,
+            card,
+            spec,
+            line_num,
+            elements,
+            params,
+            defer_simple_param_refs,
+        );
+    }
+
     let kind = match spec_designator.as_str() {
         "V" => ElementKind::BehavioralVoltage {
             expression,
@@ -10286,49 +10632,12 @@ pub(super) fn parse_behavioral(
         _ => {
             return Err(ParseError::Syntax {
                 line: line_num,
-                message: "Behavioral source must have V=expr or I=expr".to_string(),
+                message: "Behavioral source must have V=, I=, P= or R=".to_string(),
             });
         }
     };
 
-    let tag = name.to_ascii_uppercase();
-    for (resistive, value, value_expr) in parallel {
-        let nodes = vec![node_pos.clone(), node_neg.clone()];
-        elements.push(if resistive {
-            Element {
-                name: format!("R{tag}#PAR"),
-                kind: ElementKind::Resistor {
-                    value,
-                    value_expr,
-                    model: None,
-                    instance_params: Vec::new(),
-                    deferred_params: Vec::new(),
-                },
-                nodes,
-                provenance: ElementProvenance::GeneratedPassiveHelper {
-                    owner: name.clone(),
-                    role: GeneratedPassiveHelperRole::ParallelResistance,
-                },
-            }
-        } else {
-            Element {
-                name: format!("C{tag}#PAR"),
-                kind: ElementKind::Capacitor {
-                    value,
-                    value_expr,
-                    initial_voltage: None,
-                    model: None,
-                    instance_params: Vec::new(),
-                    deferred_params: Vec::new(),
-                },
-                nodes,
-                provenance: ElementProvenance::GeneratedPassiveHelper {
-                    owner: name.clone(),
-                    role: GeneratedPassiveHelperRole::ParallelCapacitance,
-                },
-            }
-        });
-    }
+    push_parallel_helpers(&name, &node_pos, &node_neg, parallel, elements);
     elements.push(Element {
         name,
         kind,
@@ -10395,7 +10704,7 @@ pub(super) fn behavioral_trailing_assignment(stream: &TokenStream) -> bool {
             TokenKind::Newline | TokenKind::Eof | TokenKind::Ident(_)
         ),
         TokenKind::Ident(name) => {
-            ["TC1", "TC2", "M", "RPAR", "CPAR"]
+            ["TC1", "TC2", "M", "RPAR", "CPAR", "VPRX", "VPRXOVER"]
                 .iter()
                 .any(|key| name.eq_ignore_ascii_case(key))
                 && matches!(stream.peek_n(1).kind, TokenKind::Equals)

@@ -77,6 +77,23 @@ pub struct LoadLaw {
     pub turn_on: Option<Value>,
 }
 
+/// What a load is doing at one bias.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadRegion {
+    /// Holding its setpoint.
+    Regulating,
+    /// Giving way because the voltage across it has fallen below its knee,
+    /// or opening between its turn-on voltage and one knee above it.
+    BelowKnee,
+    /// Bent onto its current limit.
+    CurrentLimited,
+    /// Held off below its turn-on voltage.
+    BelowTurnOn,
+    /// Sinking nothing: a regulator below its setpoint, or a current or
+    /// power setpoint at or below zero.
+    Off,
+}
+
 /// The current a load sinks at one bias and its partials.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Sink {
@@ -134,6 +151,55 @@ impl LoadLaw {
     pub fn turned_on(&self, voltage: Value) -> bool {
         self.turn_on
             .is_none_or(|turn_on| voltage >= turn_on + self.knee)
+    }
+
+    /// What the load is doing with `voltage` across it at `setpoint`, for an
+    /// operating-point report. `latched` is as for [`Self::sink`].
+    #[must_use]
+    pub fn region(&self, voltage: Value, setpoint: Value, latched: bool) -> LoadRegion {
+        let gated = self.mode != LoadMode::ConstantVoltage && !latched;
+        if let Some(turn_on) = self.turn_on.filter(|_| gated) {
+            if voltage <= turn_on {
+                return LoadRegion::BelowTurnOn;
+            }
+            if voltage < turn_on + self.knee {
+                return LoadRegion::BelowKnee;
+            }
+        }
+        let limited = |current: Value| {
+            self.current_limit
+                .is_some_and(|limit| current.abs() >= limit)
+        };
+        let u = voltage / self.knee;
+        match self.mode {
+            LoadMode::ConstantCurrent => {
+                let knee = match self.current_knee {
+                    CurrentKnee::Saturation if setpoint != 0.0 => 1.0,
+                    CurrentKnee::Load | CurrentKnee::Saturation if setpoint > 0.0 => 1.0,
+                    CurrentKnee::SaturationNoReverse if setpoint > 0.0 => 2.0,
+                    _ => return LoadRegion::Off,
+                };
+                if u < knee {
+                    LoadRegion::BelowKnee
+                } else {
+                    LoadRegion::Regulating
+                }
+            }
+            LoadMode::ConstantResistance if setpoint.is_nan() || setpoint <= 0.0 => LoadRegion::Off,
+            LoadMode::ConstantResistance if limited(voltage / setpoint) => {
+                LoadRegion::CurrentLimited
+            }
+            LoadMode::ConstantResistance => LoadRegion::Regulating,
+            LoadMode::ConstantPower if setpoint <= 0.0 => LoadRegion::Off,
+            LoadMode::ConstantPower if u.abs() < 1.0 => LoadRegion::BelowKnee,
+            LoadMode::ConstantPower if limited(setpoint / voltage) => LoadRegion::CurrentLimited,
+            LoadMode::ConstantPower => LoadRegion::Regulating,
+            LoadMode::ConstantVoltage if voltage <= setpoint => LoadRegion::Off,
+            LoadMode::ConstantVoltage if limited((voltage - setpoint) / self.slope) => {
+                LoadRegion::CurrentLimited
+            }
+            LoadMode::ConstantVoltage => LoadRegion::Regulating,
+        }
     }
 
     /// `sink` bent onto the current limit, when the load has one, by the
@@ -214,6 +280,11 @@ impl LoadLaw {
 }
 
 fn constant_resistance(voltage: Value, resistance: Value) -> Sink {
+    // A resistance waveform the card keeps above zero still reads zero
+    // before the first solve sets the setpoint.
+    if resistance.is_nan() || resistance <= 0.0 {
+        return Sink::OFF;
+    }
     Sink {
         current: voltage / resistance,
         d_voltage: 1.0 / resistance,
@@ -274,6 +345,90 @@ mod tests {
 
     fn close(found: Value, expected: Value) -> bool {
         (found - expected).abs() <= 1e-9 * expected.abs().max(1.0)
+    }
+
+    #[test]
+    fn each_region_names_the_law_in_force() {
+        use LoadRegion::*;
+        let gated = LoadLaw {
+            turn_on: Some(3.0),
+            ..law(LoadMode::ConstantCurrent, 0.5)
+        };
+        let limited = |mode| LoadLaw {
+            current_limit: Some(1.0),
+            ..law(mode, 0.5)
+        };
+        for (load, voltage, setpoint, latched, region) in [
+            (
+                law(LoadMode::ConstantCurrent, 0.5),
+                4.0,
+                1.0,
+                false,
+                Regulating,
+            ),
+            (
+                law(LoadMode::ConstantCurrent, 0.5),
+                0.4,
+                1.0,
+                false,
+                BelowKnee,
+            ),
+            (law(LoadMode::ConstantCurrent, 0.5), 4.0, -1.0, false, Off),
+            (gated, 2.0, 1.0, false, BelowTurnOn),
+            (gated, 3.2, 1.0, false, BelowKnee),
+            (gated, 2.0, 1.0, true, Regulating),
+            (
+                limited(LoadMode::ConstantResistance),
+                4.0,
+                2.0,
+                false,
+                CurrentLimited,
+            ),
+            (
+                limited(LoadMode::ConstantResistance),
+                1.0,
+                2.0,
+                false,
+                Regulating,
+            ),
+            (
+                limited(LoadMode::ConstantPower),
+                4.0,
+                8.0,
+                false,
+                CurrentLimited,
+            ),
+            (
+                limited(LoadMode::ConstantPower),
+                4.0,
+                2.0,
+                false,
+                Regulating,
+            ),
+            (limited(LoadMode::ConstantPower), 0.2, 2.0, false, BelowKnee),
+            (
+                limited(LoadMode::ConstantVoltage),
+                5.0001,
+                5.0,
+                false,
+                Regulating,
+            ),
+            (
+                limited(LoadMode::ConstantVoltage),
+                5.01,
+                5.0,
+                false,
+                CurrentLimited,
+            ),
+            (limited(LoadMode::ConstantVoltage), 4.0, 5.0, false, Off),
+        ] {
+            assert_eq!(
+                load.region(voltage, setpoint, latched),
+                region,
+                "{:?} at {voltage} V, setpoint {setpoint}, latched {latched}",
+                load.mode
+            );
+        }
     }
 
     /// LTspice 26.1.1's `I n 0 2 load` and QSPICE's `I n 0 2 Vsat=0.5`, read

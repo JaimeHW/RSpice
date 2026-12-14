@@ -149,6 +149,7 @@ op_labels! {
     HFET1 = "HFET1",
     HFET2 = "HFET2",
     NONLINEAR_CORE = "NONLINEAR_CORE",
+    ELECTRONIC_LOAD = "ELECTRONIC_LOAD",
     /// A runtime-compiled Verilog-A module, whose own names label its report.
     VERILOGA = "VERILOGA",
     /// The multi-bit converters, by their code models.
@@ -166,6 +167,12 @@ op_labels! {
     ACTIVE = "active",
     REVERSE = "reverse",
     FORWARD = "forward",
+    // An electronic load holding its setpoint, bending at its knee, bent
+    // onto its current limit, or waiting for its turn-on voltage.
+    REGULATING = "regulating",
+    BELOW_KNEE = "below the knee",
+    CURRENT_LIMITED = "current-limited",
+    BELOW_TURN_ON = "off below turn-on",
 
     // Reported quantities.
     /// A converter's word as a number: signed in two's complement.
@@ -235,6 +242,10 @@ op_labels! {
     QBC = "qbc",
     BETA = "beta",
     POWER = "power",
+    // A two-terminal load's current, voltage and conductance.
+    I = "i",
+    V = "v",
+    G = "g",
     R = "r",
     C = "c",
     TEMP = "temp",

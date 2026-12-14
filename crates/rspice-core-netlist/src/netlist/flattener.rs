@@ -2683,6 +2683,20 @@ impl<'a> Flattener<'a> {
                 )?,
                 deferred_params: Vec::new(),
             },
+            ElementKind::ElectronicLoad {
+                mode,
+                instance_params,
+                deferred_params,
+            } => ElementKind::ElectronicLoad {
+                mode: *mode,
+                instance_params: self.merge_deferred_params(
+                    instance_params,
+                    deferred_params,
+                    scope,
+                    abort,
+                )?,
+                deferred_params: Vec::new(),
+            },
             ElementKind::XyceMemristor {
                 model,
                 instance_params,
@@ -3862,6 +3876,9 @@ impl<'a> Flattener<'a> {
             }
             | ElementKind::XyceMemristor {
                 deferred_params, ..
+            }
+            | ElementKind::ElectronicLoad {
+                deferred_params, ..
             } => deferred_params,
             _ => return Ok(None),
         };
@@ -3910,6 +3927,11 @@ impl<'a> Flattener<'a> {
             ..
         }
         | ElementKind::XyceMemristor {
+            instance_params,
+            deferred_params,
+            ..
+        }
+        | ElementKind::ElectronicLoad {
             instance_params,
             deferred_params,
             ..

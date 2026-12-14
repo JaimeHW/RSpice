@@ -112,6 +112,7 @@ impl CircuitData {
             scheduler: super::scheduler::CircuitScheduler::new(),
             // XSPICE instances
             xspice_instances: Vec::new(),
+            electronic_loads: Vec::new(),
             xspice_has_event_driven_devices: false,
             build_backends: Default::default(),
             xspice_event_loads: Default::default(),

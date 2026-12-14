@@ -251,6 +251,7 @@ fn element_kind_and_model(kind: &ElementKind) -> (&'static str, Option<&str>) {
         ElementKind::Ccvs { .. } => ("ccvs", None),
         ElementKind::BehavioralVoltage { .. } => ("behavioral-voltage", None),
         ElementKind::BehavioralCurrent { .. } => ("behavioral-current", None),
+        ElementKind::ElectronicLoad { mode, .. } => ("electronic-load", Some(mode.card_word())),
         ElementKind::VSwitch { model, .. } => ("voltage-switch", Some(model)),
         ElementKind::ISwitch { model, .. } => ("current-switch", Some(model)),
         ElementKind::GenericSwitch { model, .. } => ("generic-switch", Some(model)),

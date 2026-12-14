@@ -335,6 +335,15 @@ impl<'a> ElementDetails<'a> {
                 let parameters = scalar_parameters(instance_params, deferred_params, &[]);
                 record!("special_function", function, parameters)
             }
+            ElementKind::ElectronicLoad {
+                mode,
+                instance_params,
+                deferred_params,
+            } => {
+                let mode = mode.card_word();
+                let parameters = scalar_parameters(instance_params, deferred_params, &[]);
+                record!("electronic_load", mode, parameters)
+            }
             ElementKind::StateMachine(machine) => {
                 let name = |index: usize| machine.states[index].0.as_str();
                 let tripdt = &machine.tripdt;

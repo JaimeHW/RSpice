@@ -221,6 +221,7 @@ pub(super) fn requested_lead_power(
             | ElementKind::Ccvs { .. }
             | ElementKind::BehavioralVoltage { .. }
             | ElementKind::BehavioralCurrent { .. }
+            | ElementKind::ElectronicLoad { .. }
             | ElementKind::VSwitch { .. }
             | ElementKind::ISwitch { .. }
             | ElementKind::GenericSwitch { .. } => match (node(0), node(1)) {

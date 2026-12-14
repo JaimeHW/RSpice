@@ -1391,6 +1391,7 @@ impl Engine {
             ElementKind::Mesfet { .. } => ElementType::Mesfet,
             ElementKind::XyceMemristor { .. }
             | ElementKind::SpecialFunction { .. }
+            | ElementKind::ElectronicLoad { .. }
             | ElementKind::StateMachine(_) => ElementType::Other,
             ElementKind::Vccs { .. } => ElementType::Transconductance,
             ElementKind::Ccvs { .. } => ElementType::Transresistance,

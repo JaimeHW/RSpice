@@ -875,6 +875,7 @@ fn dc_conduction_groups(
         | ElementKind::Cccs { .. }
         | ElementKind::Vccs { .. }
         | ElementKind::BehavioralCurrent { .. }
+        | ElementKind::ElectronicLoad { .. }
         | ElementKind::StateMachine(_) => Vec::new(),
         ElementKind::Coupling { .. } => Vec::new(),
         // A controlled source's sense terminals draw no current, so only its
@@ -1002,6 +1003,11 @@ fn xyce_dc_lead_groups(element: &Element) -> Result<LeadGroups<'_>, Connectivity
                 reason: "XSPICE lead groups are model-specific".to_string(),
             });
         }
+        // A load's terminals are a pair, and its setpoint node only senses.
+        ElementKind::ElectronicLoad { .. } => vec![
+            vec![element.nodes[0].as_str(), element.nodes[1].as_str()],
+            element.nodes[2..].iter().map(String::as_str).collect(),
+        ],
         // Each state-machine output is a current source between its two
         // nodes.
         ElementKind::StateMachine(_) => element
