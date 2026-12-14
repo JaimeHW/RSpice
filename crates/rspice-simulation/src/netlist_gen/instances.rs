@@ -267,6 +267,9 @@ impl<'a> NetlistGenerator<'a> {
             | ComponentType::CurrentSourceMultiTone => {
                 self.generate_independent_source(component, &node_names, &instance_name)
             }
+            ComponentType::ElectronicLoad => {
+                self.generate_electronic_load(component, &node_names, &instance_name)
+            }
 
             // Behavioral source: B name node+ node- V=<expr> | I=<expr>
             // The value carries the user's expression verbatim

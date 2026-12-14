@@ -45,6 +45,7 @@ mod connectivity;
 mod converter_tests;
 mod converters;
 mod directive_notes;
+mod electronic_load;
 mod formatting;
 #[cfg(test)]
 mod functional_tests;
