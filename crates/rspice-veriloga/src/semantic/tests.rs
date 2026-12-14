@@ -1666,17 +1666,24 @@ fn model_parameter_array_shape_cannot_read_instance_only_storage() {
 }
 
 #[test]
-fn parameter_array_constraints_fail_closed_precisely() {
-    let error = analyze(&module_src(
+fn every_element_of_a_parameter_array_meets_its_range() {
+    analyze(&module_src(
         r#"
             parameter real taps[0:1] = '{1.0, 2.0} from [0:2] exclude 1.5;
             analog I(p, n) <+ V(p, n);
             "#,
     ))
-    .expect_err("array-valued constraints are not implemented")
+    .expect("elements inside the range are accepted");
+    let error = analyze(&module_src(
+        r#"
+            parameter real taps[0:2] = '{1.0, 1.5, 3.0} from [0:2] exclude 1.5;
+            analog I(p, n) <+ V(p, n);
+            "#,
+    ))
+    .expect_err("elements outside the range are refused")
     .to_string();
     assert!(
-        error.contains("parameter array 'taps' may not use from/exclude constraints"),
+        error.contains("Element 1 of parameter array 'taps' is 1.5"),
         "unexpected diagnostic: {error}"
     );
 }

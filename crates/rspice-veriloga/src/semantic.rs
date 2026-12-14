@@ -12018,6 +12018,64 @@ impl SemanticAnalyzer {
         Ok(materialized)
     }
 
+    /// Check every element of a parameter array against the array's range
+    /// (LRM 2.4 section 3.4.2 lets an array declaration carry one, and each
+    /// element must satisfy it). The value is the one this elaboration
+    /// gives the array, so an instance's override is checked as well.
+    fn check_parameter_array_range(
+        &mut self,
+        parameter: &ParameterDecl,
+        range: &ParameterRange,
+        initializer: Option<&ArrayLiteralExpr>,
+        parameters: &[ParameterDecl],
+    ) {
+        let names: std::collections::HashSet<SmolStr> = parameters
+            .iter()
+            .map(|parameter| parameter.name.clone())
+            .collect();
+        let ends_are_constant = range
+            .bounds
+            .iter()
+            .flat_map(|bound| [bound.lower.as_ref(), bound.upper.as_ref()])
+            .flatten()
+            .chain(&range.exclude)
+            .all(|end| {
+                !Self::references_identifiers(end, &names) && self.eval_const(end).is_some()
+            });
+        if !ends_are_constant {
+            self.record_error_at(
+                SemanticErrorKind::InvalidExpression(format!(
+                    "The range of parameter array '{}' must have constant ends; a range that \
+                     reads other parameters is allowed only on a scalar parameter.",
+                    parameter.name
+                )),
+                range.span,
+            );
+            return;
+        }
+        let typed = self.parse_range(range, &names);
+        let Some(initializer) = initializer else {
+            return;
+        };
+        for (position, element) in initializer.elements.iter().enumerate() {
+            let ArrayLiteralElement::Value(value) = element else {
+                continue;
+            };
+            if let Some(number) = self.eval_const(value)
+                && !typed.contains(number)
+            {
+                self.record_error_at(
+                    SemanticErrorKind::InvalidExpression(format!(
+                        "Element {position} of parameter array '{}' is {number}, which is \
+                         outside its range {typed}.",
+                        parameter.name
+                    )),
+                    value.span(),
+                );
+            }
+        }
+    }
+
     fn validate_parameter_array_declaration(
         &mut self,
         parameter: &ParameterDecl,
@@ -12051,15 +12109,6 @@ impl SemanticAnalyzer {
                     parameter.name
                 )),
                 parameter.span,
-            );
-        }
-        if let Some(range) = &parameter.range {
-            self.record_error_at(
-                SemanticErrorKind::UnsupportedFeature(format!(
-                    "parameter array '{}' may not use from/exclude constraints until array-valued constraint semantics are implemented",
-                    parameter.name
-                )),
-                range.span,
             );
         }
         if parameter.dimensions.len() > MAX_PARAMETER_ARRAY_RANK {
@@ -12102,6 +12151,9 @@ impl SemanticAnalyzer {
             }
             None => None,
         };
+        if let Some(range) = &parameter.range {
+            self.check_parameter_array_range(parameter, range, initializer, parameters);
+        }
 
         for (dimension_index, dimension) in parameter.dimensions.iter().enumerate() {
             for (side, bound) in [("left", &dimension.start), ("right", &dimension.end)] {
