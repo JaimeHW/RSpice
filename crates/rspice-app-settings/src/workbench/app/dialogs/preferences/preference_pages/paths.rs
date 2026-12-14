@@ -266,6 +266,11 @@ fn table(ui: &mut Ui, variables: &[Variable], draft: &mut Draft) -> Option<Edit>
                 .hint_text("NAME"),
             full,
         );
+        // The hint is gone once a name is typed, so a screen reader is told
+        // what the field holds by its own label.
+        ui.ctx().accesskit_node_builder(name.id, |node| {
+            node.set_label("Root name");
+        });
         refused_field(ui, &name, &mut draft.refusal, Field::Name);
         let value = ui
             .horizontal(|ui| {
@@ -282,6 +287,9 @@ fn table(ui: &mut Ui, variables: &[Variable], draft: &mut Draft) -> Option<Edit>
                         .hint_text("Folder"),
                     (full - browse_width).max(0.0),
                 );
+                ui.ctx().accesskit_node_builder(value.id, |node| {
+                    node.set_label("Root folder");
+                });
                 #[cfg(not(target_arch = "wasm32"))]
                 if browse.show(ui).clicked()
                     && let Some(picked) = crate::io::native_window::FileDialog::new()
@@ -518,7 +526,35 @@ fn note(ui: &mut Ui, text: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::path_variable_refusal;
+    use super::{Draft, path_variable_refusal, table};
+
+    /// The editor's two fields are named to a screen reader by what they
+    /// hold, whether or not their hints still show.
+    #[test]
+    fn the_root_fields_are_named_for_a_screen_reader() {
+        let ctx = egui::Context::default();
+        crate::ui::Theme::default().apply(&ctx);
+        ctx.enable_accesskit();
+        let mut draft = Draft {
+            name: "GF180".to_owned(),
+            ..Draft::default()
+        };
+        let mut update = None;
+        for _ in 0..2 {
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let _ = table(ui, &[], &mut draft);
+            });
+            update = output.platform_output.accesskit_update;
+        }
+        let fields = update
+            .expect("AccessKit tree update")
+            .nodes
+            .into_iter()
+            .filter(|(_, node)| node.role() == egui::accesskit::Role::TextInput)
+            .filter_map(|(_, node)| node.label().map(str::to_owned))
+            .collect::<Vec<_>>();
+        assert_eq!(fields, ["Root name", "Root folder"]);
+    }
 
     #[test]
     fn a_root_is_a_named_absolute_folder_that_names_no_other_root() {
