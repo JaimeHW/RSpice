@@ -148,6 +148,8 @@ impl CodeModelRegistry {
         self.register(Arc::new(super::models::AdcBridge));
         self.register(Arc::new(super::models::DacBridge));
         self.register(Arc::new(super::models::BidiBridge));
+        self.register(Arc::new(super::models::MultiBitAdc));
+        self.register(Arc::new(super::models::MultiBitDac));
         self.register(Arc::new(super::models::XyceDAdd));
         self.register(Arc::new(super::models::XyceDSequential::dff()));
         self.register(Arc::new(super::models::XyceDSequential::dlatch()));

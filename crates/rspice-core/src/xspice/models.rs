@@ -58,6 +58,8 @@
 //! - **adc_bridge** - Analog to digital converter
 //! - **dac_bridge** - Digital to analog converter
 //! - **bidi_bridge** - Bidirectional analog/digital node bridge
+//! - **adc** - Multi-bit analog-to-digital converter
+//! - **dac** - Multi-bit digital-to-analog converter
 //!
 //! # Digital Models
 //!
@@ -127,6 +129,9 @@ mod analog;
 // A/D and D/A bridges
 mod bridges;
 
+// Multi-bit A/D and D/A converters
+mod converters;
+
 // The connect-rule converters: one law for every built-in boundary
 #[cfg(feature = "veriloga")]
 mod connect_bridges;
@@ -192,6 +197,7 @@ pub use connect_bridges::{ConnectAdc, ConnectBidi, ConnectDac};
 #[cfg(feature = "veriloga")]
 #[doc(hidden)]
 pub use connect_real::{ConnectE2r, ConnectR2e, ConnectRbidir};
+pub use converters::{MultiBitAdc, MultiBitDac};
 
 pub use digital_output::{
     XyceDAdd, XyceDGate, XyceDLegacyDff, XyceDLegacyGate, XyceDSequential, XyceDTff,

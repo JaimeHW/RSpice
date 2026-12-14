@@ -10,6 +10,7 @@ mod vcd_round_trip;
 mod xspice_analog_models;
 mod xspice_complex_bindings;
 mod xspice_complex_functions;
+mod xspice_converters;
 mod xspice_digital_models;
 mod xspice_instance_sampling;
 mod xspice_instance_values;

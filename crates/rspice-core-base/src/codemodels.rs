@@ -17,6 +17,7 @@
 /// Every XSPICE code model registered by `CodeModelRegistry::with_builtins`.
 #[doc(hidden)]
 pub const BUILTIN_MODEL_NAMES: &[&str] = &[
+    "adc",
     "adc_bridge",
     "astate",
     "aswitch",
@@ -60,6 +61,7 @@ pub const BUILTIN_MODEL_NAMES: &[&str] = &[
     "d_vcd",
     "d_xnor",
     "d_xor",
+    "dac",
     "dac_bridge",
     "delay",
     "differentiator",
