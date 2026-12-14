@@ -531,9 +531,9 @@ const ENGINE_ONLY_XSPICE_DEVICES: &[CatalogXspiceDeviceDescriptor] = &[
     xspice_device!(
         "rspice.xspice.sidiode",
         "sidiode",
-        "S-I Diode",
+        "Ideal Diode",
         "diode.svg",
-        ["ideal diode", "rectifier"],
+        ["rectifier", "switching diode"],
         Some(ComponentCategory::Semiconductors),
     ),
     xspice_device!(
