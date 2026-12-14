@@ -147,10 +147,7 @@ impl NetlistGenerator<'_> {
             card.push_str(" REVERSE=BLOCK");
         }
 
-        if setting
-            .set("rp")
-            .is_some_and(|value| source_value_is_zero_or_blank(value))
-        {
+        if setting.set("rp").is_some_and(source_value_is_zero_or_blank) {
             return refuse(
                 self,
                 "The parallel resistance must be more than zero, or blank.".to_owned(),
@@ -172,5 +169,75 @@ impl NetlistGenerator<'_> {
             ));
         }
         Some(card)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::netlist_gen::generate_netlist;
+    use rspice_design::schematic::component::Component;
+    use rspice_design::schematic::component_type::ComponentType;
+    use rspice_design::schematic::owned::Schematic;
+    use rspice_design_model::Point;
+
+    /// The card a load with `params` writes, or the errors it writes instead.
+    fn card(params: &str) -> Result<String, Vec<String>> {
+        let mut load = Component::new(1, ComponentType::ElectronicLoad, Point::origin())
+            .with_name_value("I1", "");
+        load.params = params.to_owned();
+        let mut schematic = Schematic::default();
+        schematic.document_mut_for_test().components.push(load);
+        let generated = generate_netlist(&schematic);
+        if !generated.errors.is_empty() {
+            return Err(generated.errors);
+        }
+        Ok(generated
+            .netlist
+            .lines()
+            .find(|line| line.starts_with("I1 "))
+            .expect("the load's card")
+            .to_owned())
+    }
+
+    /// Each function writes its setpoint, each mode only the keys it reads,
+    /// and the engine reads every card as written.
+    #[test]
+    fn a_load_writes_its_setpoint_and_its_modes_keys() {
+        for (params, written) in [
+            ("", " DC 1 LOAD=CC"),
+            (
+                "cc=2 reverse=BLOCK vknee=0.2",
+                " DC 2 LOAD=CC VKNEE=0.2 REVERSE=BLOCK",
+            ),
+            (
+                "mode=CR function=PULSE von=3 latch=0 per=200u",
+                " PULSE(10 5 0 1u 1u 100u 200u) LOAD=CR VON=3 LATCH=0",
+            ),
+            (
+                "mode=CP function=PWL ilimit=8 pwl_data=\"0 0 1m 10\" ac=1",
+                " PWL(0 0 1m 10) AC 1 0 LOAD=CP ILIMIT=8",
+            ),
+            (
+                "mode=CV cv=4.8 cvlimit=3 rslope=10m von=2 reverse=BLOCK",
+                " DC 4.8 LOAD=CV ILIMIT=3 RSLOPE=10m",
+            ),
+        ] {
+            let card = card(params).unwrap_or_else(|errors| panic!("{params}: {errors:?}"));
+            assert!(card.ends_with(written), "{params}: {card}");
+            rspice_core::netlist::Netlist::parse(&format!("load\n{card}\n.end\n"))
+                .unwrap_or_else(|error| panic!("{card}: {error}"));
+        }
+    }
+
+    /// A setting the load cannot run with writes no card, and the error
+    /// names the load in the sheet's words.
+    #[test]
+    fn a_refused_setting_writes_no_card_and_names_the_load() {
+        assert_eq!(
+            card("mode=CR cr=0"),
+            Err(vec![
+                "I1: The resistance must be more than zero.".to_owned()
+            ])
+        );
     }
 }

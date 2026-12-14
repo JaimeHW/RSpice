@@ -1444,6 +1444,7 @@ fn drc_identity_tags_are_never_renumbered() {
         DrcViolationType::ConnectedNoConnect => 41,
         DrcViolationType::MissingModel => 42,
         DrcViolationType::PinOrderChanged => 43,
+        DrcViolationType::RefusedSetting => 44,
     };
     // Every rule the checker has, by the list a test in the design crate
     // holds to the enum: a rule added there is pinned here or this fails.
