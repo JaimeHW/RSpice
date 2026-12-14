@@ -120,9 +120,8 @@ impl ModelCatalog {
             && existing.root_path.as_deref() != Some(path)
         {
             return Err(format!(
-                "Cannot add '{}': the project already has a model file named '{}', read from another place",
-                display_source_path(path),
-                lib_name
+                "The project already has a model file named {lib_name}. Remove that one from \
+                 the project, or rename this file, and add it again."
             ));
         }
 
