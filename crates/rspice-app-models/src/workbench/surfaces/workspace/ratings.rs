@@ -13,7 +13,7 @@ use crate::ui::widgets::{
     compact_field_refusal, compact_height, condition_panel, name_control, select_width,
 };
 
-use super::catalog::{Catalog, DeviceClass, PartRow, Rating, SourceKey, card_number, rating_heads};
+use super::catalog::{Catalog, DeviceClass, PartRow, Rating, SourceKey, rating_heads};
 
 /// The panel's width, and where each thing in a row of it starts.
 const PANEL_WIDTH: f32 = 260.0;
@@ -80,10 +80,7 @@ impl RatingRange {
         };
         let head = self.of.head;
         Some(match self.sizes()? {
-            (Some(from), Some(to)) => {
-                let from = card_number(from);
-                format!("{head} {from} to {}", shown(to))
-            }
+            (Some(from), Some(to)) => format!("{head} {} to {}", shown(from), shown(to)),
             (Some(from), None) => format!("{head} from {}", shown(from)),
             (None, Some(to)) => format!("{head} to {}", shown(to)),
             (None, None) => return None,

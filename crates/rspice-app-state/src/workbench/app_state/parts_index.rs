@@ -231,10 +231,11 @@ pub struct Rating {
 }
 
 impl Rating {
-    /// The value as it is listed, `100 V`.
+    /// The value as it is listed, `100 V`, `200 mA`: as the curves beside
+    /// it read their values.
     #[must_use]
     pub fn shown(&self) -> String {
-        format!("{} {}", card_number(self.value), self.unit.symbol())
+        rspice_results::number_format::fmt_reading(self.value, self.unit.symbol(), 4)
     }
 }
 

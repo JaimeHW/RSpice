@@ -79,7 +79,7 @@ fn a_range_of_a_rating_keeps_the_parts_whose_rating_is_that_size() {
     page.click("Vds to", Role::TextInput);
     let shown = page.type_text("1k");
     let said = ratings(&shown).map(|control| control.value.clone());
-    assert_eq!(said.as_deref(), Some("Vds 40 to 1000 V"));
+    assert_eq!(said.as_deref(), Some("Vds 40 V to 1 kV"));
     assert_eq!(listed(&shown), ["XFN530", "XFP9540"]);
 
     page.click("Rds(on) to", Role::TextInput);
