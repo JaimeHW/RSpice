@@ -568,6 +568,15 @@ fn refusal_token(line: &str) -> Option<String> {
     // A located diagnostic starts with path:line: instead of the phase.
     // Strip it for recognition only, keeping the location in the verdict.
     let line = after_location(line).map(str::trim_start).unwrap_or(line);
+    // The testbench leads each diagnostic with its code, `[VA-SEM-…] `. A
+    // `-UNSUPPORTED-` code is a refusal whatever its sentence says.
+    let (refusal_code, line) = match line
+        .strip_prefix('[')
+        .and_then(|rest| rest.split_once("] "))
+    {
+        Some((code, line)) => (code.contains("-UNSUPPORTED-"), line),
+        None => (false, line),
+    };
     // The phase prefix: `Parse error at offset N: `, `Semantic error at
     // offset N: `, `Code generation error: `.
     let message = [
@@ -593,17 +602,14 @@ fn refusal_token(line: &str) -> Option<String> {
     if let Some(rest) = message.strip_prefix("Unsupported construct '") {
         return Some(token(rest.split('\'').next().unwrap_or("construct")));
     }
-    let rest = message.strip_prefix("Unsupported ")?;
+    let Some(rest) = message.strip_prefix("Unsupported ") else {
+        // A refusal written as a sentence: the construct it quotes.
+        return refusal_code.then(|| feature_token(message));
+    };
     let (context, found) = rest.split_once(": ").unwrap_or((rest, ""));
     if context == "feature" {
-        // `Unsupported feature: <phrase>: <detail>`, or a sentence.
-        return Some(construct(found).unwrap_or_else(|| {
-            found
-                .split_once(':')
-                .map(|(phrase, _)| phrase)
-                .filter(|phrase| !phrase.contains(['`', '\'']) && words(phrase) <= 4)
-                .map_or_else(|| "feature".to_owned(), token)
-        }));
+        // `Unsupported feature: <phrase>: <detail>`.
+        return Some(feature_token(found));
     }
     // `Unsupported <context>: <found>`: a construct quoted in either, then a
     // keyword leading `found`, then the context itself.
@@ -620,6 +626,18 @@ fn refusal_token(line: &str) -> Option<String> {
     let context: String = context.split('`').step_by(2).collect();
     let context: Vec<&str> = context.split_whitespace().take(4).collect();
     Some(token(&context.join("-")))
+}
+
+/// The token of a refused feature: the construct its message quotes, else
+/// a short phrase the message opens with before a colon, else `feature`.
+fn feature_token(message: &str) -> String {
+    construct(message).unwrap_or_else(|| {
+        message
+            .split_once(':')
+            .map(|(phrase, _)| phrase)
+            .filter(|phrase| !phrase.contains(['`', '\'']) && words(phrase) <= 4)
+            .map_or_else(|| "feature".to_owned(), token)
+    })
 }
 
 /// The first quoted construct name of a message (`` `fork` ``, `` `$dumpvars` ``).
@@ -1246,6 +1264,28 @@ mod tests {
         ] {
             assert_eq!(refused(message).as_deref(), Some(expected), "{message}");
         }
+        // A testbench leads each diagnostic with its code: a refusal code
+        // refuses, whatever its sentence says.
+        assert_eq!(
+            refused(
+                "[VA-SEM-UNSUPPORTED-FEATURE] Semantic error at offset 1: A call to `$fflush` \\
+                 cannot be used in analog code."
+            ),
+            Some("$fflush".to_owned())
+        );
+        assert_eq!(
+            refused(
+                "[VA-SEM-UNSUPPORTED-FEATURE] Semantic error at offset 1: Array 'm' has 9 \\
+                 elements, more than this computer's memory holds."
+            ),
+            Some("feature".to_owned())
+        );
+        assert_eq!(
+            refused(
+                "[VA-SEM-UNDECLARED-SYMBOL] Semantic error at offset 3: Undeclared symbol: 'b'"
+            ),
+            None
+        );
         // One refusal among several diagnostics refuses the whole source.
         assert_eq!(
             refused(

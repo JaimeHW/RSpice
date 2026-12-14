@@ -263,6 +263,27 @@ pub struct CompiledDigitalDesign {
     resolution: TimeResolution,
 }
 
+/// The errors a failed compile collected, in order.
+fn compile_errors(error: &rspice_veriloga::CompileError) -> Vec<&rspice_veriloga::CompileError> {
+    match error {
+        rspice_veriloga::CompileError::Multiple(errors) => {
+            errors.iter().flat_map(compile_errors).collect()
+        }
+        error => vec![error],
+    }
+}
+
+/// A compile failure as the testbench reports it: each error on a line of
+/// its own, led by its diagnostic code, so a caller tells a refusal from an
+/// error by the code rather than by the wording of the sentence.
+fn compile_detail(error: &rspice_veriloga::CompileError) -> String {
+    compile_errors(error)
+        .into_iter()
+        .map(|error| format!("[{}] {error}", error.diagnostic_code()))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 impl CompiledDigitalDesign {
     /// Duration of one stimulus/event tick in this compiled design.
     pub fn time_resolution(&self) -> TimeResolution {
@@ -279,7 +300,7 @@ impl CompiledDigitalDesign {
         let artifact = compiler
             .compile_canonical_ir_module(source, module)
             .map_err(|error| DigitalRunError::Compile {
-                detail: error.to_string(),
+                detail: compile_detail(&error),
             })?;
 
         if !artifact.digital.has_executable_content() {
@@ -1048,22 +1069,24 @@ fn execute_testbench(
     };
     let compile_error = |error: rspice_veriloga::CompileError| {
         use rspice_veriloga::CompileError;
-        let mut first = &error;
-        while let CompileError::Multiple(errors) = first {
-            let Some(next) = errors.first() else { break };
-            first = next;
-        }
-        let origin = match first {
-            CompileError::Lexer(e) => Some(e.span),
-            CompileError::Parser(e) => Some(e.span),
-            CompileError::Semantic(e) => Some(e.span),
-            _ => None,
-        }
-        .and_then(|span| locate(span.into()));
-        let detail = match origin {
-            Some(origin) => format!("{}:{}: {error}", origin.file, origin.line),
-            None => error.to_string(),
-        };
+        let detail = compile_errors(&error)
+            .into_iter()
+            .map(|error| {
+                let origin = match error {
+                    CompileError::Lexer(e) => Some(e.span),
+                    CompileError::Parser(e) => Some(e.span),
+                    CompileError::Semantic(e) => Some(e.span),
+                    _ => None,
+                }
+                .and_then(|span| locate(span.into()));
+                let detail = compile_detail(error);
+                match origin {
+                    Some(origin) => format!("{}:{}: {detail}", origin.file, origin.line),
+                    None => detail,
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
         DigitalRunError::Compile { detail }
     };
     let mut plans = Vec::new();
