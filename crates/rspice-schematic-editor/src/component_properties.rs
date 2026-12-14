@@ -427,17 +427,22 @@ impl ComponentPropertyDraft {
     /// knee, slope or limit at or below zero. Each stands under its field.
     fn load_refusals(&self) -> Vec<(String, String)> {
         use rspice_design::properties::{ContractStrength, load_findings};
+        // An expression field holds its text bare; an empty one is unset.
         let text = |field: &str| {
             self.values
                 .get(field)
-                .map(PropertyValue::display_string)
-                .filter(|text| !text.trim().is_empty())
+                .filter(|value| !is_blank(value))
+                .map(|value| match value {
+                    PropertyValue::Expression(text) => text.trim().to_owned(),
+                    other => other.display_string(),
+                })
         };
         let number = |field: &str| {
             self.values.get(field).and_then(|value| {
                 value.as_number().or_else(|| {
-                    rspice_vocabulary::quantity::parse_engineering_value(&value.display_string())
-                        .ok()
+                    text(field).and_then(|text| {
+                        rspice_vocabulary::quantity::parse_engineering_value(&text).ok()
+                    })
                 })
             })
         };

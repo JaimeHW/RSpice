@@ -336,7 +336,20 @@ pub fn source_contract_findings(
             multi_tone_findings(kind, fields, &mut findings);
         }
         ComponentType::ElectronicLoad => {
-            let text = |field: &str| fields.text(field);
+            // An expression field reads braced; an empty one, `{}`, is unset.
+            let text = |field: &str| {
+                fields
+                    .text(field)
+                    .map(|text| {
+                        let bare = text.trim();
+                        bare.strip_prefix('{')
+                            .and_then(|inner| inner.strip_suffix('}'))
+                            .unwrap_or(bare)
+                            .trim()
+                            .to_owned()
+                    })
+                    .filter(|text| !text.is_empty())
+            };
             load_findings(&text, &|field| fields.number(field), &mut findings);
         }
         _ => {}

@@ -214,6 +214,13 @@ impl PropertyCatalog {
         );
 
         Self::add_ac_params(&mut sheet, "A", 0.0);
+        // The AC group follows the load's own low-voltage and regulation
+        // groups.
+        for (field, order) in [("ac", 30), ("acphase", 31)] {
+            if let Some(definition) = sheet.get(field).cloned() {
+                sheet.add(definition.with_order(order));
+            }
+        }
         Self::add_parasitics_params(&mut sheet, false);
         if let Some(parallel) = sheet.get("rp").cloned() {
             sheet.add(parallel.with_default_hint("none"));

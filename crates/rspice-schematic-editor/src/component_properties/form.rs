@@ -1166,7 +1166,9 @@ fn property_is_visible(
         VisibilityCondition::WhenPropertyEquals { property, value } => value_of(property)
             .is_some_and(|current| current.display_string().eq_ignore_ascii_case(value)),
         VisibilityCondition::WhenPropertySet(property) => {
-            value_of(property).is_some_and(|current| !current.display_string().trim().is_empty())
+            value_of(property).is_some_and(|current| {
+                !super::is_blank(current) && !current.display_string().trim().is_empty()
+            })
         }
         VisibilityCondition::WhenAll(conditions) => conditions
             .iter()
