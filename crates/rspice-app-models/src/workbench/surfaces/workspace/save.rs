@@ -1,20 +1,27 @@
-//! Saving the model being edited into the project's own models.
+//! Saving the model being edited where it is kept.
 //!
 //! A model written here, or a copy of a file's part, is written on its first
 //! save into a model library of its own in the project, which a run reads
-//! before the project's model files. A model the project already owns gets a
-//! new revision in its library. Either way the save is one step of the
-//! project's history, so Undo takes it back, and the project keeps it when it
-//! is saved and opened again.
+//! before the project's model files: a model card as the project's own card,
+//! a subcircuit as its text. A model the project already owns gets a new
+//! revision in its library.
 //!
-//! The points read off the part's datasheet are saved with it. Those of a
-//! part in a file the project only reads are kept in the project, with its
-//! record of the file: the file is never written. What was typed for a point
-//! and is none is saved nowhere, and the save says so.
+//! A part of a model file is saved into the file: the copy the project keeps
+//! of it, or, for a file the project links, the file itself on disk, which is
+//! not written when it changed after the project read it. Only the part's
+//! own lines change; every other byte of the file stays as it was.
+//!
+//! Every save is one step of the project's history. Undo takes back what the
+//! project keeps; a file on disk keeps what was written into it.
+//!
+//! The points read off the part's datasheet are saved with it, in the
+//! project's record of the part's library: never in a file. What was typed
+//! for a point and is none is saved nowhere, and the save says so.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use rspice_model_library::{DatasheetCurve, ProjectModelCommit};
+use rspice_model_library::{DatasheetCurve, PartTextEdit, ProjectModelCommit, splice_part_text};
 use sha2::{Digest as _, Sha256};
 
 use crate::product::ContentDigest;
@@ -22,6 +29,7 @@ use crate::state::model_library::{
     DeviceModel, ModelLibrary, ModelLibraryManager, ModelSourceAuthority, ProjectModelDefinition,
     ProjectModelRevisionDefinition,
 };
+use crate::workbench::app_state::design_history::publish_model_library_candidate;
 use crate::workbench::app_state::{Model, PlatformState};
 
 use super::ModelsWorkspace;
@@ -52,7 +60,7 @@ pub fn save_edit(
     }
     if let (true, true, Some(library)) = (edit.read_only, edit.unsaved(), edit.library.clone()) {
         model.publish_datasheet(&library, &edit.name, edit.points.to_vec())?;
-        edit.saved_points = std::sync::Arc::clone(&edit.points);
+        edit.saved_points = Arc::clone(&edit.points);
         return Ok(format!(
             "Saved the datasheet points of {} in the project. Undo takes the save back.{left_out}",
             edit.name
@@ -64,35 +72,238 @@ pub fn save_edit(
                 .to_owned(),
         );
     }
-    if edit.subcircuit {
-        return Err(
-            "The project's own models hold model cards, so a subcircuit cannot be saved there yet."
-                .to_owned(),
-        );
-    }
-    let owned = edit
+    let held = edit
         .library
         .as_deref()
+        .filter(|_| !edit.new)
         .and_then(|name| model.model_library_manager.get_library(name))
-        .filter(|library| library.source_authority.is_project_owned() && !edit.new)
-        .map(|library| library.name.clone());
-    let (library, name) = match owned {
-        // Only the points changed: the card keeps its revision, and the
-        // results drawn from it stay current.
-        Some(library) if edit.text.equals_str(&edit.saved) => {
-            model.publish_datasheet(&library, &edit.name, edit.points.to_vec())?;
-            (library, edit.name.clone())
-        }
-        Some(library) => {
-            let base = definition_of(&edit.text.to_string())?;
-            revise(model, &library, &edit.card, base, &edit.points)?
-        }
-        None => create(model, definition_of(&edit.text.to_string())?, &edit.points)?,
+        .cloned();
+    let Some(held) = held else {
+        let (library, name) = if edit.subcircuit {
+            create_subcircuit(model, &edit.text.to_string(), &edit.points)?
+        } else {
+            create(model, definition_of(&edit.text.to_string())?, &edit.points)?
+        };
+        saved(edit, &library, &name);
+        return Ok(format!(
+            "Saved {name} in the project's own models. Undo takes the save back.{left_out}"
+        ));
     };
-    saved(edit, &library, &name);
-    Ok(format!(
-        "Saved {name} in the project's own models. Undo takes the save back.{left_out}"
-    ))
+    let owned = held.source_authority.is_project_owned();
+    // Only the points changed: the part keeps its text and its revision,
+    // and the results drawn from it stay current.
+    if edit.text.equals_str(&edit.saved) {
+        model.publish_datasheet(&held.name, &edit.name, edit.points.to_vec())?;
+        edit.saved_points = Arc::clone(&edit.points);
+        return Ok(if owned {
+            format!(
+                "Saved {} in the project's own models. Undo takes the save back.{left_out}",
+                edit.name
+            )
+        } else {
+            format!(
+                "Saved the datasheet points of {} in the project. Undo takes the save back.{left_out}",
+                edit.name
+            )
+        });
+    }
+    if owned && !edit.subcircuit {
+        let base = definition_of(&edit.text.to_string())?;
+        let (library, name) = revise(model, &held.name, &edit.card, base, &edit.points)?;
+        saved(edit, &library, &name);
+        return Ok(format!(
+            "Saved {name} in the project's own models. Undo takes the save back.{left_out}"
+        ));
+    }
+    let said = write_in_place(edit, model, &held)?;
+    Ok(format!("{said}{left_out}"))
+}
+
+/// Write `edit` into the file of `held` it was read from, in place: the
+/// project's own text of a subcircuit, the project's copy of a model file,
+/// or a linked model file on disk. Returns what the status line says of it.
+fn write_in_place(
+    edit: &mut ModelEdit,
+    model: &mut Model,
+    held: &ModelLibrary,
+) -> Result<String, String> {
+    let text = edit.text.to_string();
+    let card = one_definition(&text, edit.subcircuit)?;
+    // The file the part was read from, as the Models workspace finds it:
+    // the one its text names, else the library's first.
+    let member = [edit.path.as_ref(), held.root_path.as_ref()]
+        .into_iter()
+        .flatten()
+        .find(|path| held.source_contents.iter().any(|kept| kept.path == **path))
+        .or_else(|| held.source_contents.first().map(|kept| &kept.path))
+        .cloned()
+        .ok_or_else(|| {
+            format!(
+                "The project keeps no text of {}. Reload the model file, then save again.",
+                held.name
+            )
+        })?;
+    let linked = held.source_authority == ModelSourceAuthority::External;
+    let owned = held.source_authority.is_project_owned();
+    let file = if owned {
+        held.name.clone()
+    } else {
+        member.file_name().map_or_else(
+            || held.name.clone(),
+            |name| name.to_string_lossy().into_owned(),
+        )
+    };
+    if linked {
+        unchanged_on_disk(held, &member, &file)?;
+    }
+    let kept = held
+        .source_contents
+        .iter()
+        .find(|content| content.path == member)
+        .map(|content| content.bytes.as_slice())
+        .unwrap_or_default();
+    let bytes = splice_part_text(
+        kept,
+        &file,
+        PartTextEdit {
+            card: &edit.card,
+            subcircuit: edit.subcircuit,
+            was: &edit.saved,
+            text: &text,
+        },
+    )?;
+    let mut after = held.with_member_bytes(&member, bytes.clone())?;
+    // The part goes on under the name its text gives it, its points with
+    // it; one size bin of a family keeps the family's name.
+    let part = if edit.name == edit.card {
+        card.clone()
+    } else {
+        edit.name.clone()
+    };
+    if part != edit.name {
+        after.set_datasheet(&edit.name, Vec::new());
+    }
+    after.set_datasheet(&part, edit.points.to_vec());
+    let mut candidate = model.model_library_manager.clone();
+    candidate.add_library(after.clone());
+    if linked {
+        write_file(&member, &bytes, &file)?;
+    }
+    let description = format!("save model {part}");
+    let published = if owned {
+        let commit = ProjectModelCommit {
+            library_name: held.name.clone(),
+            model_name: part.clone(),
+            before: Some(held.clone()),
+            after,
+            affects_execution: true,
+        };
+        model.publish_project_model_candidate(candidate, commit, description)
+    } else {
+        publish_model_library_candidate(model, candidate, &held.name, description)
+    };
+    if let Err(refusal) = published {
+        // The project keeps the file as it was read, so the file goes
+        // back to that too.
+        if linked {
+            write_file(&member, kept, &file)?;
+        }
+        return Err(refusal);
+    }
+    edit.key = format!("{}\u{1f}{part}", held.name);
+    edit.name.clone_from(&part);
+    edit.card = card;
+    edit.saved = text;
+    edit.saved_points = Arc::clone(&edit.points);
+    Ok(if linked {
+        format!("Saved {part} in {file}.")
+    } else if owned {
+        format!("Saved {part} in the project's own models. Undo takes the save back.")
+    } else {
+        format!("Saved {part} in the project's copy of {file}. Undo takes the save back.")
+    })
+}
+
+/// Refuse to write the linked file `member` of `held`, named `file`, when
+/// it holds other bytes than the project read: what changed there would be
+/// written over.
+#[cfg(not(target_arch = "wasm32"))]
+fn unchanged_on_disk(held: &ModelLibrary, member: &Path, file: &str) -> Result<(), String> {
+    let read = held
+        .source_closure
+        .iter()
+        .find(|read| read.path == member)
+        .ok_or_else(|| {
+            format!(
+                "The project keeps no record of {file}. Reload the model file, then save again."
+            )
+        })?;
+    let on_disk =
+        std::fs::read(member).map_err(|error| format!("{file} cannot be read: {error}."))?;
+    if ContentDigest::from_bytes(Sha256::digest(&on_disk).into()) != read.digest {
+        return Err(format!(
+            "{file} changed on disk after the project read it. Read it again with Reload model \
+             file, then save the model."
+        ));
+    }
+    Ok(())
+}
+
+/// A browser has no file of this computer to write.
+#[cfg(target_arch = "wasm32")]
+fn unchanged_on_disk(_: &ModelLibrary, _: &Path, _: &str) -> Result<(), String> {
+    Err("A browser cannot write a model file of this computer.".to_owned())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_file(path: &Path, bytes: &[u8], file: &str) -> Result<(), String> {
+    std::fs::write(path, bytes).map_err(|error| format!("{file} could not be written: {error}."))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn write_file(_: &Path, _: &[u8], _: &str) -> Result<(), String> {
+    Err("A browser cannot write a model file of this computer.".to_owned())
+}
+
+/// The name `text` defines, when it is a part's text as the project keeps
+/// it: one `.model` card, or for a subcircuit one `.subckt` block to its
+/// `.ends`, with comments and nothing else.
+fn one_definition(text: &str, subcircuit: bool) -> Result<String, String> {
+    let only = if subcircuit {
+        "The text must be one subcircuit, from .subckt to .ends, and nothing else."
+    } else {
+        "The text must be one model card and nothing else."
+    };
+    // A file the text would read is something else, and is never read.
+    let reads_a_file = text.lines().any(|line| {
+        line.split_whitespace().next().is_some_and(|word| {
+            [".inc", ".include", ".lib", ".endl"]
+                .iter()
+                .any(|directive| word.eq_ignore_ascii_case(directive))
+        })
+    });
+    if reads_a_file {
+        return Err(only.to_owned());
+    }
+    let parsed = rspice_core::library::LibParser::new(PathBuf::new()).parse_string(text);
+    if let Some(error) = parsed.errors.first() {
+        return Err(match error.line {
+            Some(line) => format!("Line {line}: {}", error.message),
+            None => error.message.clone(),
+        });
+    }
+    if !parsed.sections.is_empty() || !parsed.encrypted.is_empty() {
+        return Err(only.to_owned());
+    }
+    match (
+        subcircuit,
+        parsed.top_level_models.as_slice(),
+        parsed.top_level_subcircuits.as_slice(),
+    ) {
+        (false, [card], []) => Ok(card.name.clone()),
+        (true, [], [block]) => Ok(block.name.clone()),
+        _ => Err(only.to_owned()),
+    }
 }
 
 /// What of the datasheet points a save of `edit` leaves out, after what the
@@ -150,6 +361,38 @@ fn create(
     let mut commit = candidate.create_project_model_revision(&library, &definition)?;
     let name = commit.model_name.clone();
     keep_points(&mut candidate, &mut commit, &name, points);
+    model.publish_project_model_candidate(candidate, commit, format!("save model {name}"))?;
+    if let Err(error) = read_by_the_test(model, &library) {
+        model.record(
+            crate::diagnostics::LogSeverity::Warning,
+            crate::diagnostics::LogSource::Studio,
+            format!("The test does not read {library}: {error}"),
+        );
+    }
+    Ok((library, name))
+}
+
+/// Write `text`, one subcircuit, as it is typed into a library of its own,
+/// which every test reads, with the datasheet `points`. Returns the library
+/// and the subcircuit's name.
+fn create_subcircuit(
+    model: &mut Model,
+    text: &str,
+    points: &[DatasheetCurve],
+) -> Result<(String, String), String> {
+    let name = one_definition(text, true)?;
+    let library = library_name_for(&model.model_library_manager, &name);
+    let mut kept = ModelLibrary::project_text(&library, text)?;
+    kept.set_datasheet(&name, points.to_vec());
+    let mut candidate = model.model_library_manager.clone();
+    candidate.add_library(kept.clone());
+    let commit = ProjectModelCommit {
+        library_name: library.clone(),
+        model_name: name.clone(),
+        before: None,
+        after: kept,
+        affects_execution: true,
+    };
     model.publish_project_model_candidate(candidate, commit, format!("save model {name}"))?;
     if let Err(error) = read_by_the_test(model, &library) {
         model.record(
