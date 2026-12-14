@@ -225,6 +225,7 @@ pub(super) fn points_editor(
         read_only: stage.read_only,
         visible_rows: Some(VISIBLE_ROWS),
         widths: Some([VALUE_WIDTH, VALUE_WIDTH]),
+        inset: INSET,
         extra: Some(ExtraColumn {
             head: cx.wb.messages().text(MessageId::StimulusPwlSlope),
             width: SLOPE_WIDTH,

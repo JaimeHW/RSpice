@@ -26,15 +26,17 @@ use rspice_ui_kit::theme::{self, FontWeight};
 use rspice_ui_kit::tokens::{self, Tokens};
 use rspice_ui_kit::widgets::Problem;
 use rspice_ui_kit::widgets::table::{
-    Align, Cell, CellEditor, Column, DataTable, EditOutcome, LineHeights, RowKey, Selection,
-    TableResponse, TableState, fitted_standard_width,
+    Align, CELL_PAD, Cell, CellEditor, Column, DataTable, EditOutcome, LineHeights, RowKey,
+    Selection, TABLE_EDGE_INSET, TableResponse, TableState, fitted_standard_width,
 };
 use rspice_ui_kit::widgets::{menu_popup, menu_popup_at};
 
 /// Height of the bar over the table.
 pub const BAR_HEIGHT: f32 = 24.0;
-/// Inset of the bar's words from the column's edge, a property row's label's.
-pub const INSET: f32 = 10.0;
+/// Widths of the bar's presses.
+const MORE_WIDTH: f32 = 22.0;
+const DELETE_WIDTH: f32 = 84.0;
+const ADD_WIDTH: f32 = 72.0;
 /// The table's columns, in order: the point's number, its time, its level,
 /// and any column the caller adds after them.
 const TIME_COLUMN: usize = 1;
@@ -243,10 +245,18 @@ pub struct PointsTable<'a> {
     /// How many points the table shows before it scrolls; all of them when
     /// `None`.
     pub visible_rows: Option<usize>,
-    /// The time and level columns' widths; each sized to what it holds when
-    /// `None`.
+    /// The time and level columns' widths, with the point numbers' column
+    /// at its own; each sized to what it holds when `None`, the widest
+    /// point number then starting `inset` in.
     pub widths: Option<[f32; 2]>,
     pub extra: Option<ExtraColumn<'a>>,
+    /// How far in from the table's edges its words stand: the bar's count
+    /// on the left and its presses' end on the right, and the point
+    /// numbers when the columns are sized to what they hold. A caller sets
+    /// its own label column, so the words line up with what is drawn over
+    /// and under the table; the head's band and the row rules still reach
+    /// the edges.
+    pub inset: f32,
 }
 
 /// The width of the point's number column, when the time and level columns
@@ -279,12 +289,18 @@ impl PointsTable<'_> {
         let rows = self.rows.table.len();
         let selected = view.selected(rows);
         let mut anchor = None;
+        // More, Delete and Add with the gaps between them, inside the inset.
+        let presses = MORE_WIDTH + DELETE_WIDTH + ADD_WIDTH + 2.0 * ui.spacing().item_spacing.x;
         split_row(
             ui,
             BAR_HEIGHT,
-            if self.read_only { 0.0 } else { 204.0 },
+            if self.read_only {
+                0.0
+            } else {
+                self.inset + presses
+            },
             |ui| {
-                ui.add_space(INSET);
+                ui.add_space(self.inset);
                 anchor = Some(
                     ui.add(
                         egui::Label::new(
@@ -300,13 +316,13 @@ impl PointsTable<'_> {
                 if self.read_only {
                     return;
                 }
-                ui.add_space(INSET);
+                ui.add_space(self.inset);
                 let more = icon_button(
                     ui,
                     WorkbenchIcon::More,
                     &self.words.more(),
                     false,
-                    Vec2::splat(22.0),
+                    Vec2::splat(MORE_WIDTH),
                 );
                 menu_popup(&more).show(|ui| {
                     if let Some(op) = self.menu_rows(ui, &selected, true) {
@@ -322,7 +338,7 @@ impl PointsTable<'_> {
                             WorkbenchIcon::Trash,
                             &self.words.delete(),
                             false,
-                            84.0,
+                            DELETE_WIDTH,
                             22.0,
                         )
                     })
@@ -339,7 +355,7 @@ impl PointsTable<'_> {
                     WorkbenchIcon::Add,
                     &self.words.add(),
                     false,
-                    72.0,
+                    ADD_WIDTH,
                     22.0,
                 )
                 .clicked()
@@ -646,11 +662,8 @@ impl PointsTable<'_> {
                         .collect::<Vec<_>>();
                     fitted_standard_width(ui, head, &cells)
                 };
-                let numbers = (1..=rows.max(1))
-                    .map(|point| Cell::faint(point.to_string()))
-                    .collect::<Vec<_>>();
                 [
-                    fitted_standard_width(ui, "#", &numbers),
+                    self.index_width(ui, rows),
                     fitted(&time(0.0).head_words(), PointCell::Time),
                     fitted(&level(0.0).head_words(), PointCell::Level),
                 ]
@@ -669,6 +682,32 @@ impl PointsTable<'_> {
             );
         }
         columns
+    }
+
+    /// The point numbers' column, wide enough that its widest words, the
+    /// head or a number, start `inset` in: they stand on the column's right
+    /// edge, as every count does.
+    fn index_width(&self, ui: &Ui, rows: usize) -> f32 {
+        let width = |text: String, font: egui::FontId| {
+            ui.painter()
+                .layout_no_wrap(text, font, egui::Color32::PLACEHOLDER)
+                .size()
+                .x
+        };
+        // The kit's head and standard-row fonts.
+        let head = width(
+            "#".to_owned(),
+            theme::sans(tokens::FS_0, FontWeight::Medium),
+        );
+        let widest = (1..=rows.max(1))
+            .map(|point| {
+                width(
+                    point.to_string(),
+                    theme::sans(tokens::FS_1, FontWeight::Regular),
+                )
+            })
+            .fold(head, f32::max);
+        self.inset.max(TABLE_EDGE_INSET) + widest + CELL_PAD
     }
 
     /// One row's cells.

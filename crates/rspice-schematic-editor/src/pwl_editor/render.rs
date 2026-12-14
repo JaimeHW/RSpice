@@ -6,7 +6,6 @@ use egui::Ui;
 use rspice_design::properties::pwl_table::{CellRefusal, PointCell};
 use rspice_ui_kit::theme::{self, FontWeight};
 use rspice_ui_kit::tokens::{self, Tokens};
-use rspice_ui_kit::widgets::table::TABLE_EDGE_INSET;
 use rspice_ui_kit::widgets::{Problem, problem_line};
 
 use super::data::format_engineering_quantity;
@@ -138,7 +137,10 @@ pub fn render_pwl_editor(
     // and is cut where the scrolled form is.
     child.set_clip_rect(egui::Rect::from_x_y_ranges(reach, ui.clip_rect().y_range()));
     child.spacing_mut().item_spacing.y = 0.0;
-    let result = points_block(&mut child, state, read_only);
+    // The table's words stand on the form's label column: the form's own
+    // inset inside the pane.
+    let words = ui.max_rect().left() - reach.min;
+    let result = points_block(&mut child, state, read_only, words);
     let height = child.min_rect().height();
     ui.advance_cursor_after_rect(egui::Rect::from_min_size(
         given.left_top(),
@@ -148,7 +150,12 @@ pub fn render_pwl_editor(
 }
 
 /// The bar, the table and what is said under it.
-fn points_block(ui: &mut Ui, state: &mut PwlEditorState, read_only: bool) -> PwlEditorResult {
+fn points_block(
+    ui: &mut Ui,
+    state: &mut PwlEditorState,
+    read_only: bool,
+    words: f32,
+) -> PwlEditorResult {
     let rows = state.rows();
     let table = PointsTable {
         id: TABLE_ID,
@@ -158,6 +165,7 @@ fn points_block(ui: &mut Ui, state: &mut PwlEditorState, read_only: bool) -> Pwl
         visible_rows: None,
         widths: None,
         extra: None,
+        inset: words,
     };
     state.view.keep_within(rows.table.len());
     let mut ops = Vec::new();
@@ -189,11 +197,11 @@ fn points_block(ui: &mut Ui, state: &mut PwlEditorState, read_only: bool) -> Pwl
     // What the run would refuse, else what the table last refused to do.
     if let Some(problem) = state.validation_error.as_ref().or(state.note.as_ref()) {
         ui.add_space(SAID_GAP);
-        inset(ui, |ui| {
+        inset(ui, words, |ui| {
             problem_line(ui, Problem::Failure, problem);
         });
     }
-    render_summary(ui, state);
+    render_summary(ui, state, words);
     if changed {
         PwlEditorResult::Modified
     } else {
@@ -207,10 +215,10 @@ const SAID_GAP: f32 = 6.0;
 /// and the summary.
 const SAID_ROOM: f32 = 120.0;
 
-/// `add` on the table's own inset, where its first column's words start.
-fn inset(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+/// `add` `words` in, on the column the table's words start on.
+fn inset(ui: &mut Ui, words: f32, add: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
-        ui.add_space(TABLE_EDGE_INSET);
+        ui.add_space(words);
         ui.vertical(add);
     });
 }
@@ -218,7 +226,7 @@ fn inset(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
 /// The spans of the points' times and values, faint under the table. No
 /// point count: the bar over the table states it. The spans are what a
 /// glance at a long table does not give.
-fn render_summary(ui: &mut Ui, state: &mut PwlEditorState) {
+fn render_summary(ui: &mut Ui, state: &mut PwlEditorState, words: f32) {
     let rows = state.rows();
     let span = |cell: PointCell| {
         let numbers = (0..rows.table.len())
@@ -248,7 +256,7 @@ fn render_summary(ui: &mut Ui, state: &mut PwlEditorState) {
     }
     let c = Tokens::get(ui.ctx()).color;
     ui.add_space(SAID_GAP);
-    inset(ui, |ui| {
+    inset(ui, words, |ui| {
         ui.label(
             egui::RichText::new(parts.join(", "))
                 .font(theme::mono(tokens::FS_0, FontWeight::Regular))
