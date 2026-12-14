@@ -77,8 +77,8 @@ pub use veriloga_compiles::{
 #[cfg(any(test, feature = "test-support"))]
 pub use veriloga_inspector::veriloga_diagnostics;
 pub use veriloga_inspector::{
-    VerilogAInspectorAction, show_veriloga_inspector, veriloga_compile_status,
-    veriloga_current_diagnostics, veriloga_receipt, veriloga_standing,
+    show_veriloga_inspector, veriloga_compile_status, veriloga_current_diagnostics,
+    veriloga_receipt, veriloga_standing,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use veriloga_interface::VerilogASymbolDrift;

@@ -14,7 +14,6 @@ use crate::workbench::docks::navigator::veriloga as veriloga_navigator;
 use crate::workbench::documents::netlist_document::{
     NetlistRoot, active_dependency_in, root_deck_source_index,
 };
-use crate::workbench::documents::source_editing::VerilogAInspectorAction;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::framework::requests::OpenInDesign;
 use crate::workbench::state::Workspace;
@@ -121,7 +120,6 @@ fn answer_rail(cx: &mut Cx<'_, SourceFeature>, asked: Option<RailAction>) {
 
 /// The inspector of the code document in front: the Netlist workspace's
 /// deck, or the Verilog-A view the Design workspace shows.
-/// Revealing a Verilog-A finding routes the diagnostics in place.
 pub(super) fn show_inspector(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui) {
     // A deck project's Design and Simulate pages inspect the deck: the facts
     // the Netlist workspace lists beside it.
@@ -134,25 +132,7 @@ pub(super) fn show_inspector(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui) 
         return;
     }
     if cx.wb.workspace != Workspace::Netlist {
-        let asked = veriloga::show(ui, cx.model, &cx.state.source_editing, cx.wb.messages());
-        // The same road a finding in Problems takes, so the two agree on
-        // where the caret lands.
-        if let Some(VerilogAInspectorAction::RevealFinding {
-            bundle,
-            logical_path,
-            line,
-            column,
-        }) = asked
-        {
-            cx.model
-                .diagnostics
-                .request_route(DiagnosticRoute::CodeDocument {
-                    bundle,
-                    logical_path,
-                    line: Some(line),
-                    column,
-                });
-        }
+        veriloga::show(ui, cx.model, &cx.state.source_editing, cx.wb.messages());
         return;
     }
     // The deck's own facts while the deck is in front; an include, the

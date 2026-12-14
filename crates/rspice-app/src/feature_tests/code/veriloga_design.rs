@@ -540,7 +540,7 @@ fn a_manual_deck_design_over_a_deck_cell_validates_and_runs() {
 
 /// Whether the frame stated `value` for the property row labelled `label`.
 /// Whether `shape` paints an error count ("1 error", "3 errors"), as the
-/// inspector's diagnostics section heads a failed compile.
+/// inspector's Compile row states a failed compile.
 fn paints_error_count(shape: &egui::Shape) -> bool {
     match shape {
         egui::Shape::Vec(shapes) => shapes.iter().any(paints_error_count),
@@ -605,8 +605,8 @@ fn a_compile_takes_the_text_as_it_stands_when_it_starts() {
 }
 
 /// A compile that fails says so where the reader already is: the inspector's
-/// diagnostics, the editor's diagnostics and the Problems list, with
-/// nothing to open first.
+/// Compile row, the editor's diagnostics and the Problems list, with nothing
+/// to open first.
 #[test]
 fn a_failed_compile_is_on_screen_without_opening_anything() {
     let mut app = open_project_app();

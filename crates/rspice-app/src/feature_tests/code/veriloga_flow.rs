@@ -279,8 +279,8 @@ fn a_reviewed_op_amp_compiles_clean_and_each_of_its_errors_is_reached_where_it_w
     );
 
     // A division by a node voltage nothing keeps from zero is one piece of
-    // advice, placed on the denominator: an information row the inspector
-    // offers as a button, and no warning mark anywhere.
+    // advice, placed on the denominator: a row Problems lists there, and no
+    // warning mark anywhere.
     let advised = OPAMP.replace(
         "I(out) <+ (V(out) - vtarget) / rout;",
         "I(out) <+ (V(out) - vtarget) / V(vdd, vss);",
@@ -292,7 +292,14 @@ fn a_reviewed_op_amp_compiles_clean_and_each_of_its_errors_is_reached_where_it_w
         user.prompt(),
         "Compiled opamp_bhv: 5 ports, 5 parameters, 1 note"
     );
-    user.expect("Information at line 30, column 36: Denominator can reach zero");
+    {
+        let listed = listing(&user.app.state);
+        let row = (0..listed.len())
+            .filter_map(|index| listed.row(index))
+            .find(|row| row.message == "Denominator can reach zero")
+            .expect("Problems lists the advice");
+        assert_eq!(row.location, "line 30 · column 36");
+    }
     let selected =
         rspice_app_code::workbench::documents::source_editing::selected_veriloga_source_in(
             &user.app.state.model,
@@ -399,11 +406,6 @@ fn a_reviewed_op_amp_compiles_clean_and_each_of_its_errors_is_reached_where_it_w
     );
     user.key(egui::Key::F8, egui::Modifiers::SHIFT);
     assert_eq!(user.caret(), (26, 5), "Shift+F8 wraps to the last");
-
-    // The inspector's row for an error is a button named for where it is,
-    // and pressing it puts the caret there.
-    user.click(&format!("Error at line 21, column 29: {gbww}"));
-    assert_eq!(user.caret(), (21, 29));
 }
 
 /// A failed compile's errors stay on the text they are about while it is

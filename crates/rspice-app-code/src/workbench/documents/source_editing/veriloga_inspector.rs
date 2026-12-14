@@ -9,15 +9,13 @@
 
 use std::sync::Arc;
 
-use egui::{Align, Color32, Layout, Sense, Ui, Vec2};
+use egui::{Color32, Sense, Ui, Vec2};
 
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
-use crate::ui::widgets::{StatusMark, paint_status_mark};
 use crate::workbench::design_system::{
     FACT_MARK_ROOM, Fact, Problem, code_inspector_section, fact_label_width, fact_row_wrapped_on,
-    fact_rows_on, paint_problem_mark, panel_bleed, panel_inset, problem_line, property_row_height,
-    rule_over_row,
+    fact_rows_on, panel_bleed, panel_inset, problem_line, property_row_height,
 };
 use crate::workbench::{MessageCatalog, MessageId};
 
@@ -25,10 +23,7 @@ use rspice_app_state::workbench::app_state::model::compiled_parameters;
 use rspice_design::library::metadata::{CellParameter, ParameterValueType};
 
 use super::page::VerilogAWorkbenchState;
-use super::{
-    SelectedVerilogASource, SourceEditorDiagnostic, SourceEditorSeverity, VerilogAModuleKey,
-    VerilogAModuleStanding,
-};
+use super::{SelectedVerilogASource, VerilogAModuleKey, VerilogAModuleStanding};
 use crate::state::VerilogACompileReceipt;
 use crate::state::code_diagnostics::SourceDiagnosticCollection;
 use rspice_app_state::workbench::app_state::model::Model;
@@ -266,57 +261,21 @@ pub(super) fn counted_compile_findings(
     .map(|(counts, _)| counts)
 }
 
-/// What the reader asked the inspector to do.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum VerilogAInspectorAction {
-    /// Put the editor's caret where a finding is: the document of the
-    /// bundle that holds it, and its one-based line and column.
-    RevealFinding {
-        bundle: crate::state::ProjectSourceId,
-        logical_path: Arc<str>,
-        line: usize,
-        column: Option<usize>,
-    },
-}
-
 /// The inspector body: the module, where it stands with the compiler and the
-/// line endings of the file in front, what the compiler found in it, and the
-/// parameters an instance of it takes.
+/// line endings of the file in front, and the parameters an instance of it
+/// takes. What the compiler found is listed in Problems and marked in the
+/// editor, so the inspector only counts it.
 pub fn show_veriloga_inspector(
     ui: &mut Ui,
     state: &VerilogAWorkbenchState,
     model: &Model,
     selected: &SelectedVerilogASource,
     messages: MessageCatalog,
-) -> Option<VerilogAInspectorAction> {
+) {
     let t = Tokens::get(ui.ctx());
     ui.set_width(ui.available_width());
     let receipt = veriloga_receipt(state, selected);
     module_section(ui, state, selected, receipt, messages);
-    let mut action = None;
-    // What was found in the text as it stands: a compile's findings, or the
-    // check's made while it is written. Text nothing has looked at yet has
-    // nothing to list.
-    let files = FindingFiles {
-        root: selected.bundle().root().logical_path(),
-        shown: shown_file(state, selected),
-    };
-    if let Some(findings) = veriloga_current_diagnostics(state, selected)
-        && let Some(finding) = diagnostics_section(ui, &findings, files, messages)
-        && let Some(line) = finding.line
-    {
-        // A finding in text read without a document name is in the root.
-        let logical_path = finding
-            .source_path
-            .clone()
-            .unwrap_or_else(|| Arc::from(selected.bundle().root().logical_path()));
-        action = Some(VerilogAInspectorAction::RevealFinding {
-            bundle: selected.bundle().id(),
-            logical_path,
-            line,
-            column: finding.column,
-        });
-    }
     // What the view states is of the text its last compile read: it stands
     // for the text in front only where that text is what compiled, as a
     // compile of an earlier session.
@@ -333,7 +292,6 @@ pub fn show_veriloga_inspector(
             .flatten()
         });
     parameters_section(ui, parameters, messages, &t);
-    action
 }
 
 /// The parameters the view states an instance takes: what its last compile
@@ -737,256 +695,6 @@ fn shown_file<'a>(
         })
 }
 
-/// What was found in the module's text as it stands, all of it, scrolling
-/// with the inspector. Text found clean has nothing to list, so it has no
-/// section; the Compile row above counts what is listed. Returns the finding
-/// the reader activated.
-fn diagnostics_section(
-    ui: &mut Ui,
-    diagnostics: &SourceDiagnosticCollection,
-    files: FindingFiles<'_>,
-    messages: MessageCatalog,
-) -> Option<SourceEditorDiagnostic> {
-    if diagnostics.is_empty() {
-        return None;
-    }
-    let mut activated = None;
-    code_inspector_section(
-        ui,
-        &messages.text(MessageId::VerilogADiagnostics),
-        None,
-        None,
-        |ui| {
-            for (index, diagnostic) in diagnostics.iter().enumerate() {
-                if diagnostic_row(ui, diagnostic, index > 0, files, messages) {
-                    activated = Some(diagnostic.clone());
-                }
-            }
-        },
-    );
-    activated
-}
-
-/// The files a finding's place is told against: the module's root, where a
-/// finding read without a document name is, and the file the editor shows.
-#[derive(Clone, Copy)]
-struct FindingFiles<'a> {
-    root: &'a str,
-    shown: &'a str,
-}
-
 fn muted_row(ui: &mut Ui, text: &str) {
     crate::workbench::design_system::inspector::muted_inspector_copy(ui, text);
-}
-
-/// Space above and below a finding's lines, inside the rules between rows.
-const DIAGNOSTIC_PAD_Y: i8 = 8;
-
-/// The producer of the compiler's own findings. Its detail names the stage
-/// that found a finding, which the message's lead already says ("Semantic
-/// error: …"), and where, which the row's last line says: it explains
-/// nothing, so the row shows none.
-const COMPILER_PRODUCER: &str = "rspice.veriloga.compiler";
-
-/// A finding as one row: its mark and message, what it explains beyond the
-/// message when it explains anything, and where it is with the producer's
-/// code. `ruled` rows are ruled off the row above, across the section's full
-/// width; nothing follows the last. A finding that names a line is a button
-/// that takes the editor's caret there. Returns true when it was activated.
-fn diagnostic_row(
-    ui: &mut Ui,
-    diagnostic: &SourceEditorDiagnostic,
-    ruled: bool,
-    files: FindingFiles<'_>,
-    messages: MessageCatalog,
-) -> bool {
-    /// The side of the kit's problem mark, so a row's mark matches the one in
-    /// the section header above it.
-    use crate::ui::widgets::PROBLEM_MARK_SIDE as MARK_SIDE;
-
-    let t = Tokens::get(ui.ctx());
-    let place = diagnostic_place(diagnostic, files);
-    // Painted under the row once its height is known: the hover wash.
-    let wash = ui.painter().add(egui::Shape::Noop);
-    // On the panel inset: the body has set it already, so the row adds none.
-    let inset = panel_inset(ui) as i8;
-    let shown = egui::Frame::new()
-        .inner_margin(egui::Margin::symmetric(inset, DIAGNOSTIC_PAD_Y))
-        .show(ui, |ui| {
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 7.0;
-                let (icon, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                let mark = egui::Rect::from_center_size(icon.center(), Vec2::splat(MARK_SIDE));
-                match diagnostic.severity {
-                    SourceEditorSeverity::Error => {
-                        paint_problem_mark(ui.painter(), mark, Problem::Failure);
-                    }
-                    SourceEditorSeverity::Warning => {
-                        paint_problem_mark(ui.painter(), mark, Problem::Warning);
-                    }
-                    // Advice is the kit's info mark in ink, not a status in
-                    // a colour: only a warning or an error earns colour.
-                    SourceEditorSeverity::Info => {
-                        paint_status_mark(ui.painter(), mark, StatusMark::Info, t.color.text_dim);
-                    }
-                    SourceEditorSeverity::Hint => {
-                        paint_status_mark(ui.painter(), mark, StatusMark::Info, t.color.text_faint);
-                    }
-                }
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 3.0;
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(diagnostic.message.as_ref())
-                                .font(theme::sans(tokens::FS_0, FontWeight::Medium))
-                                .color(t.color.text),
-                        )
-                        .wrap(),
-                    );
-                    // An explanation is prose, set as prose.
-                    if let Some(explanation) = explanation(diagnostic) {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(explanation)
-                                    .font(theme::sans(tokens::FS_0, FontWeight::Regular))
-                                    .color(t.color.text_dim),
-                            )
-                            .wrap(),
-                        );
-                    }
-                    place_and_code(ui, place.as_deref(), diagnostic.code(), &t);
-                });
-            });
-        });
-    let rect = shown.response.rect;
-    // The row reaches the section's edges, as its rule does: the wash, the
-    // press and the focus ring all take the whole width.
-    let row = panel_bleed(ui, rect);
-    if ruled {
-        rule_over_row(ui, rect);
-    }
-    let severity = super::severity_title(diagnostic.severity, messages);
-    let label = match (diagnostic.line, diagnostic.column) {
-        (Some(line), Some(column)) => messages.format(
-            MessageId::SourceDiagnosticAtColumn,
-            &[
-                ("severity", &severity),
-                ("line", &line.to_string()),
-                ("column", &column.to_string()),
-                ("message", &diagnostic.message),
-            ],
-        ),
-        (Some(line), None) => messages.format(
-            MessageId::SourceDiagnosticAtLine,
-            &[
-                ("severity", &severity),
-                ("line", &line.to_string()),
-                ("message", &diagnostic.message),
-            ],
-        ),
-        (None, _) => messages.format(
-            MessageId::SourceDiagnosticUnplaced,
-            &[("severity", &severity), ("message", &diagnostic.message)],
-        ),
-    };
-    // Registered after the row's text, so a press on the text reaches it.
-    let sense = if place.is_some() {
-        Sense::click()
-    } else {
-        Sense::hover()
-    };
-    let response = ui.interact(
-        row,
-        ui.id()
-            .with(("diagnostic-row", diagnostic.canonical.diagnostic_id)),
-        sense,
-    );
-    let widget = if place.is_some() {
-        egui::WidgetType::Button
-    } else {
-        egui::WidgetType::Label
-    };
-    response.widget_info(|| egui::WidgetInfo::labeled(widget, ui.is_enabled(), &label));
-    if place.is_some() && response.hovered() {
-        ui.painter()
-            .set(wash, egui::Shape::rect_filled(row, 0.0, t.color.bg_hover));
-    }
-    theme::paint_focus_ring(ui, &response, row);
-    place.is_some() && response.clicked()
-}
-
-/// What a finding says beyond its message, when it says anything.
-fn explanation(diagnostic: &SourceEditorDiagnostic) -> Option<&str> {
-    let detail = diagnostic.detail.trim();
-    (!detail.is_empty() && diagnostic.canonical.source.as_ref() != COMPILER_PRODUCER)
-        .then_some(detail)
-}
-
-/// The row's last line: where the finding is, then the producer's code at
-/// its end, on their own baseline. A code is identity, not prose: sharing a
-/// line with the message or the explanation would squeeze whichever of them
-/// the reader came for. When the two do not fit one line, the code takes a
-/// line of its own rather than lying over the place.
-fn place_and_code(ui: &mut Ui, place: Option<&str>, code: &str, t: &Tokens) {
-    const GAP: f32 = 12.0;
-    let font = theme::mono(tokens::FS_MICRO, FontWeight::Regular);
-    let place_label = |text: &str| {
-        egui::Label::new(
-            egui::RichText::new(text)
-                .font(font.clone())
-                .color(t.color.text_dim),
-        )
-    };
-    let code_label = egui::Label::new(
-        egui::RichText::new(code)
-            .font(font.clone())
-            .color(t.color.text_faint),
-    );
-    let width = |text: &str| {
-        ui.painter()
-            .layout_no_wrap(text.to_owned(), font.clone(), Color32::PLACEHOLDER)
-            .size()
-            .x
-    };
-    let fits = place.is_none_or(|place| width(place) + GAP + width(code) <= ui.available_width());
-    if fits {
-        ui.horizontal(|ui| {
-            if let Some(place) = place {
-                ui.add(place_label(place));
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add(code_label);
-            });
-        });
-    } else {
-        if let Some(place) = place {
-            ui.add(place_label(place).wrap());
-        }
-        ui.horizontal(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add(code_label);
-            });
-        });
-    }
-}
-
-/// Where a finding is, as the row shows it: "21:29", or "21" when it names
-/// no column. A finding in a file other than the one the editor shows is
-/// named with its file, "child.va:4:12": the file the editor shows is named
-/// above it already.
-fn diagnostic_place(
-    diagnostic: &SourceEditorDiagnostic,
-    files: FindingFiles<'_>,
-) -> Option<String> {
-    let line = diagnostic.line?;
-    let at = match diagnostic.column {
-        Some(column) => format!("{line}:{column}"),
-        None => line.to_string(),
-    };
-    let file = diagnostic.source_path.as_deref().unwrap_or(files.root);
-    Some(if file == files.shown {
-        at
-    } else {
-        format!("{file}:{at}")
-    })
 }
