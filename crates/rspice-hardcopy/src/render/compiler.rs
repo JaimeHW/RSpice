@@ -8,7 +8,7 @@
 
 use super::*;
 use rspice_design::schematic::component_display::SchematicParameterLabelVisibility;
-use rspice_design::schematic::label_layout::{LayoutPoint, PlacedText};
+use rspice_design::schematic::label_layout::{LayoutPoint, PlacedText, TextEdge};
 use rspice_design::schematic::{component_type::ComponentType, drawing_metrics};
 
 pub(super) struct SemanticSceneCompiler<'a> {
@@ -1029,6 +1029,39 @@ impl<'a> SemanticSceneCompiler<'a> {
         }
         if drew_builtin_asset {
             self.artwork_lead_extensions(component, stroke)?;
+        }
+        self.symbol_letters(component, stroke)
+    }
+
+    /// The text a primitive's symbol letters in its body, upright at every
+    /// turn and centred on its anchor, as the canvas letters it: the load's
+    /// "Load", heavier, and its terminals' names.
+    fn symbol_letters(
+        &mut self,
+        component: &Component,
+        stroke: StrokeStyle,
+    ) -> Result<(), HardcopyRenderError> {
+        for run in component.kind.symbol_letters() {
+            let (x, y) = component.transform_offset(run.at);
+            self.placed_lines(
+                PlacedText {
+                    anchor: LayoutPoint {
+                        x: component.pos.x as f32 + x,
+                        y: component.pos.y as f32 + y + run.ink_drop,
+                    },
+                    horizontal: TextEdge::Center,
+                    vertical: TextEdge::Center,
+                    upward: false,
+                },
+                run.text,
+                if run.title {
+                    SceneFont::MonospaceMedium
+                } else {
+                    SceneFont::Monospace
+                },
+                run.size,
+                stroke.color,
+            )?;
         }
         Ok(())
     }

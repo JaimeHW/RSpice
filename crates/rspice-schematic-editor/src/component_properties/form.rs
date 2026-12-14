@@ -261,10 +261,15 @@ pub fn property_form(
     let (advanced, open): (Vec<_>, Vec<_>) = sheet
         .iter()
         .filter(|definition| definition.name != "name")
-        .filter(|definition| !(kind.is_pwl_source() && definition.name == "pwl_data"))
+        .filter(|definition| {
+            !(definition.name == "pwl_data"
+                && (kind.is_pwl_source() || kind == ComponentType::ElectronicLoad))
+        })
         .filter(|definition| !(is_multi_tone(kind) && definition.name == "tones"))
         .filter(|definition| definition.display_mode != DisplayMode::Hidden)
-        .filter(|definition| property_is_visible(definition, values))
+        .filter(|definition| {
+            property_is_visible(definition, &definition.visibility_condition, sheet, values)
+        })
         .filter(|definition| read_by_the_model(&definition.name))
         .cloned()
         .partition(|definition| definition.display_mode == DisplayMode::Advanced);
@@ -517,7 +522,11 @@ fn parameters_contents(
                 }
             }
 
-            if component_type.is_pwl_source() {
+            if draft.edits_pwl_table() {
+                if component_type == ComponentType::ElectronicLoad {
+                    // The points are in the setpoint's unit, which the Mode sets.
+                    draft.pwl_editor.value_unit = draft.load_mode().unit().to_owned();
+                }
                 on_shut_band = false;
                 // No heading here: the point table heads itself, and two
                 // stacked headings over one table read as two tables.
@@ -1134,22 +1143,37 @@ fn takes_standard_value(draft: &ComponentPropertyDraft, def: &PropertyDefinition
     })
 }
 
+/// Whether `condition` holds for `definition`'s row over `values`. A
+/// property the instance does not set holds its default: a part placed at its
+/// defaults stores none of them.
 fn property_is_visible(
     definition: &PropertyDefinition,
+    condition: &rspice_vocabulary::property::VisibilityCondition,
+    sheet: &PropertySheet,
     values: &std::collections::HashMap<String, PropertyValue>,
 ) -> bool {
     use rspice_vocabulary::property::VisibilityCondition;
-    match &definition.visibility_condition {
+    let value_of = |property: &str| {
+        values
+            .get(property)
+            .or_else(|| sheet.get(property).map(|other| &other.default_value))
+    };
+    match condition {
         VisibilityCondition::Always => true,
         VisibilityCondition::WhenNonDefault => values
             .get(&definition.name)
             .is_some_and(|value| value != &definition.default_value),
-        VisibilityCondition::WhenPropertyEquals { property, value } => values
-            .get(property)
+        VisibilityCondition::WhenPropertyEquals { property, value } => value_of(property)
             .is_some_and(|current| current.display_string().eq_ignore_ascii_case(value)),
-        VisibilityCondition::WhenPropertySet(property) => values
-            .get(property)
-            .is_some_and(|current| !current.display_string().trim().is_empty()),
+        VisibilityCondition::WhenPropertySet(property) => {
+            value_of(property).is_some_and(|current| !current.display_string().trim().is_empty())
+        }
+        VisibilityCondition::WhenAll(conditions) => conditions
+            .iter()
+            .all(|condition| property_is_visible(definition, condition, sheet, values)),
+        VisibilityCondition::WhenAny(conditions) => conditions
+            .iter()
+            .any(|condition| property_is_visible(definition, condition, sheet, values)),
     }
 }
 
@@ -1196,7 +1220,7 @@ fn render_property_field(
     let picks_data_file = def.name == "file"
         && draft
             .component_type
-            .is_some_and(|kind| kind.is_pwl_file_source());
+            .is_some_and(|kind| kind.is_pwl_file_source() || kind == ComponentType::ElectronicLoad);
     let has_browser = def.name == "model" || picks_data_file;
     let part = drafted_part(draft);
 

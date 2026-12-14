@@ -517,13 +517,18 @@ fn render_enum_editor(
     };
     let skins = kind.filter(|kind| def.name == "symbol" && *kind != ComponentType::CellInstance);
     let states = def.name == "state";
+    // A load's choices are stored as its card's tokens and named in words.
+    let load = kind == Some(ComponentType::ElectronicLoad);
     let named = |option: &String| match skins {
         Some(kind) => crate::part_kind_name(kind, Some(option)).into_owned(),
         None if states => initial_state_word(option).unwrap_or(option).to_owned(),
+        None if load => rspice_design::schematic::electronic_load::option_words(&def.name, option)
+            .unwrap_or(option)
+            .to_owned(),
         None => option.clone(),
     };
     let labels = options.iter().map(named).collect::<Vec<_>>();
-    let words = skins.is_some() || states;
+    let words = skins.is_some() || states || load;
 
     // A drawing's name and a switch's state are words, set as the inspector's
     // Symbol row sets them; any other option is a token the netlist reads.

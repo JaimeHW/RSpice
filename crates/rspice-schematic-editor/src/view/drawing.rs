@@ -1113,6 +1113,7 @@ pub fn draw_component(
             component.mirror_v,
         );
         draw_baked(painter, &baked, pos, scale, symbol_stroke, &leads);
+        draw_symbol_letters(painter, pos, scale, component, symbol_stroke.color);
         if component.kind == ComponentType::Port {
             draw_port_direction_overlay(
                 painter,
@@ -1144,6 +1145,40 @@ pub fn draw_component(
     if !symbol_drew_its_own_labels && parameter_labels != SchematicParameterLabelVisibility::Hidden
     {
         draw_component_labels(painter, pos, scale, component, parameter_labels, palette);
+    }
+}
+
+/// The text a primitive's symbol letters in its body, upright at every turn
+/// and centred on its anchor: the load's "Load" in the body's ink and its
+/// terminals' names lighter, as a code model's artwork names its terminals.
+fn draw_symbol_letters(
+    painter: &Painter,
+    pos: Pos2,
+    scale: f32,
+    component: &Component,
+    ink: egui::Color32,
+) {
+    let ppp = painter.pixels_per_point();
+    for run in component.kind.symbol_letters() {
+        let Some(size) = lod::annotation_size(run.size, scale, ppp) else {
+            continue;
+        };
+        let (weight, color) = if run.title {
+            (rspice_ui_kit::theme::FontWeight::SemiBold, ink)
+        } else {
+            (
+                rspice_ui_kit::theme::FontWeight::Regular,
+                ink.gamma_multiply(0.75),
+            )
+        };
+        let (x, y) = component.transform_offset(run.at);
+        painter.text(
+            pos + Vec2::new(x, y + run.ink_drop) * scale,
+            egui::Align2::CENTER_CENTER,
+            run.text,
+            rspice_ui_kit::theme::mono(size, weight),
+            color,
+        );
     }
 }
 

@@ -29,6 +29,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::property_values::{editor_source_text, numeric_source_text};
 use crate::pwl_editor::PwlEditorState;
+use rspice_design::schematic::electronic_load;
 
 /// Editable values and lossless text for one component property sheet.
 #[derive(Debug, Clone, Default)]
@@ -129,9 +130,45 @@ impl ComponentPropertyDraft {
                     "V"
                 },
             )
+        } else if component_type == ComponentType::ElectronicLoad {
+            // Whatever the Function, so choosing PWL shows the points the
+            // load holds, else the table's default.
+            let source = self
+                .values
+                .get(electronic_load::PWL_DATA)
+                .map(PropertyValue::display_string)
+                .unwrap_or_else(|| {
+                    electronic_load::field_default(electronic_load::PWL_DATA).to_owned()
+                });
+            PwlEditorState::from_string(&source, self.load_mode().unit())
         } else {
             PwlEditorState::default()
         };
+    }
+
+    /// The mode a load's draft holds: the one chosen, else the default.
+    pub fn load_mode(&self) -> electronic_load::LoadMode {
+        self.values
+            .get(electronic_load::MODE)
+            .map(PropertyValue::display_string)
+            .and_then(|token| electronic_load::LoadMode::from_token(&token))
+            .unwrap_or(electronic_load::LoadMode::Current)
+    }
+
+    /// Whether the part edits a table of PWL points: a PWL source, and a
+    /// load whose Function is PWL.
+    pub fn edits_pwl_table(&self) -> bool {
+        match self.component_type {
+            Some(kind) if kind.is_pwl_source() => true,
+            Some(ComponentType::ElectronicLoad) => {
+                self.values
+                    .get(electronic_load::FUNCTION)
+                    .map(PropertyValue::display_string)
+                    .and_then(|token| electronic_load::LoadFunction::from_token(&token))
+                    == Some(electronic_load::LoadFunction::Pwl)
+            }
+            _ => false,
+        }
     }
 
     /// Discard values, invalid text, and any prepared delta when the host closes.
@@ -392,7 +429,13 @@ impl ComponentPropertyDraft {
     /// property map, so the dialog must publish that status after every PWL
     /// interaction rather than waiting for an Apply attempt.
     pub fn sync_pwl_validation_error(&mut self) {
-        if !self.component_type.is_some_and(|kind| kind.is_pwl_source()) {
+        if !self.edits_pwl_table() {
+            // A load's table stops counting once its Function is not PWL.
+            if self.component_type == Some(ComponentType::ElectronicLoad)
+                && self.validation_errors.remove("pwl_data").is_some()
+            {
+                self.refresh_validation_summary();
+            }
             return;
         }
         if self.pwl_editor.is_valid() {
@@ -436,9 +479,7 @@ impl ComponentPropertyDraft {
                 .iter()
                 .map(|(name, error)| (name.clone(), error.clone())),
         );
-        if self.component_type.is_some_and(|kind| kind.is_pwl_source())
-            && !self.pwl_editor.is_valid()
-        {
+        if self.edits_pwl_table() && !self.pwl_editor.is_valid() {
             self.validation_errors.insert(
                 "pwl_data".to_owned(),
                 self.pwl_editor
