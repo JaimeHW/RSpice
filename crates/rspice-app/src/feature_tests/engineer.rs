@@ -741,13 +741,14 @@ impl Engineer {
             ["Model file"],
             "Add file\u{2026} asks for model files"
         );
-        // The row of a file the sheet cannot add says so, and why.
+        // The row of a file the sheet cannot add says so, and why: a row
+        // that is no tick is read as text, its words its value.
         let refused = self
             .step(Vec::new())
             .iter()
             .filter_map(|control| {
                 let (name, why) = control
-                    .label
+                    .value
                     .strip_prefix("Warning: ")?
                     .split_once(", Not added. ")?;
                 Some(format!("{name} was not added. {why}"))
