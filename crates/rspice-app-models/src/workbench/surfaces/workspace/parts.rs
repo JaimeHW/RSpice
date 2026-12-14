@@ -215,7 +215,16 @@ pub(super) struct Shown {
 /// The parts the scope, the type, the filter and the rating ranges leave,
 /// worked out again only when one of them or the catalog changes.
 fn shown(workspace: &mut ModelsWorkspace, catalog: &Arc<Catalog>) -> Shown {
-    let held = workspace.shown.take().filter(|shown| {
+    let last = workspace.shown.take();
+    // The reader narrowed or widened the list where it stands: the filter,
+    // the type or a range changed over the same parts.
+    let reshaped = last.as_ref().is_some_and(|shown| {
+        shown.scope == workspace.scope
+            && (shown.class != workspace.class
+                || shown.filter != workspace.filter
+                || shown.ranges != workspace.ratings)
+    });
+    let held = last.filter(|shown| {
         shown.list.is_of(catalog)
             && shown.scope == workspace.scope
             && shown.class == workspace.class
@@ -236,6 +245,14 @@ fn shown(workspace: &mut ModelsWorkspace, catalog: &Arc<Catalog>) -> Shown {
         class,
         workspace.ratings.kept(),
     ));
+    // A part in hand the list no longer shows is let go for the first part
+    // it does show, as the page holds one with nothing in hand.
+    if reshaped
+        && let Some(key) = workspace.selected.as_deref()
+        && !list.holds(key)
+    {
+        workspace.selected = list.get(0).map(|part| part.key.clone());
+    }
     // What the scope and the type state, and how wide their parts stand,
     // hold while the filter and the ranges change.
     let (stated, wanted) = match held {

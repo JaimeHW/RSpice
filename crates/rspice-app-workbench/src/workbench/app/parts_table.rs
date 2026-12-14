@@ -136,6 +136,13 @@ impl PartsList {
         self.places.len()
     }
 
+    /// Whether the list shows the part `key` names.
+    pub fn holds(&self, key: &str) -> bool {
+        self.index
+            .place(key)
+            .is_some_and(|place| self.places.contains(&place))
+    }
+
     pub fn is_empty(&self) -> bool {
         self.places.is_empty()
     }

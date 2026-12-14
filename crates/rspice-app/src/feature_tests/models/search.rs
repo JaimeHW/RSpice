@@ -186,3 +186,35 @@ fn a_sorted_column_comes_before_the_rank() {
         "from 140 V down, and the bare device states none"
     );
 }
+
+/// The part in hand that a search leaves out of the list is let go for the
+/// first part the list shows, as the page holds one with nothing in hand.
+#[test]
+fn a_part_the_filter_leaves_out_leaves_the_hand() {
+    let mut replay = Replay::of(app()).sized(egui::vec2(1600.0, 900.0));
+    replay.app.state.workbench.activate(Workspace::Models);
+    replay.frames(Vec::new());
+    let first =
+        rspice_app_state::workbench::app_state::parts_index::SourceKey::File("first".to_owned());
+    let key = replay
+        .app
+        .state
+        .model
+        .parts_index()
+        .in_scope(&first)
+        .find(|(_, part)| part.name == "2N3904A")
+        .map(|(_, part)| part.key.clone());
+    replay.app.state.models.workspace.selected = key.clone();
+    replay.frames(Vec::new());
+    assert_eq!(replay.app.state.models.workspace.selected, key);
+
+    replay.app.state.models.workspace.filter = "npn 40V".to_owned();
+    let shown = replay.frames(Vec::new());
+    assert_eq!(listed(&shown), ["MMBT2N3904", "2N3904"]);
+    let held = replay.app.state.models.workspace.selected.clone();
+    let index = replay.app.state.model.parts_index();
+    let held = held
+        .and_then(|key| index.part(&key))
+        .map(|part| part.name.clone());
+    assert_eq!(held.as_deref(), Some("MMBT2N3904"));
+}

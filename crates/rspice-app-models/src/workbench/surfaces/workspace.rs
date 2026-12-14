@@ -192,10 +192,12 @@ pub(crate) fn edit_part_in_hand(cx: &mut Cx<'_, ModelsFeature>, copy: bool) {
 }
 
 /// Show the part `model` of the model file `library` in hand, among the
-/// file's parts: for one size bin of a family, the family.
+/// file's parts with nothing filtering it away: for one size bin of a
+/// family, the family.
 pub(crate) fn reveal(workspace: &mut ModelsWorkspace, model: &Model, library: &str, name: &str) {
     let catalog = held_catalog(workspace, model);
     workspace.scope = SourceKey::File(library.to_owned());
+    unfiltered(workspace);
     workspace.selected = Some(
         catalog
             .part_named(library, name)
@@ -210,9 +212,7 @@ pub(crate) fn reveal(workspace: &mut ModelsWorkspace, model: &Model, library: &s
 pub(crate) fn reveal_undefined(workspace: &mut ModelsWorkspace, model: &Model, name: &str) {
     let catalog = held_catalog(workspace, model);
     workspace.scope = SourceKey::UsedInDesign;
-    workspace.filter.clear();
-    workspace.class = None;
-    workspace.ratings = Default::default();
+    unfiltered(workspace);
     workspace.selected = catalog
         .undefined
         .iter()
@@ -220,6 +220,13 @@ pub(crate) fn reveal_undefined(workspace: &mut ModelsWorkspace, model: &Model, n
         .map(|part| part.key.clone());
     workspace.editor_shown = false;
     workspace.back_to_design = false;
+}
+
+/// Nothing typed in the filter, every type shown and no range set.
+fn unfiltered(workspace: &mut ModelsWorkspace) {
+    workspace.filter.clear();
+    workspace.class = None;
+    workspace.ratings = Default::default();
 }
 
 /// Edit the part `name` of the model file `library`, as a part in the design
@@ -236,6 +243,7 @@ pub(crate) fn edit_from_design(
         return false;
     };
     workspace.scope = SourceKey::File(library.to_owned());
+    unfiltered(workspace);
     workspace.selected = Some(part.key.clone());
     editor::open_part(workspace, &catalog, part, false);
     workspace.back_to_design = true;
