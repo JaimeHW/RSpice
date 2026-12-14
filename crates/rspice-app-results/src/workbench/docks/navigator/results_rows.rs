@@ -1639,7 +1639,10 @@ fn occurrence_cells(
 /// `cnt [3:0]` for `cnt[3:0]`: a bus's name with its range set apart, as its
 /// row names it. Any other name stands as it is.
 fn spaced_range(name: &str) -> String {
-    match name.strip_suffix(']').and_then(|rest| rest.rsplit_once('[')) {
+    match name
+        .strip_suffix(']')
+        .and_then(|rest| rest.rsplit_once('['))
+    {
         Some((bus, range)) if !bus.is_empty() && !bus.ends_with(' ') && range.contains(':') => {
             format!("{bus} [{range}]")
         }
@@ -2714,11 +2717,8 @@ fn paint_kind_glyph(ui: &Ui, left: f32, center_y: f32, label: &RowLabel<'_>) -> 
         egui::Stroke::new(1.0, t.color.border_strong),
         egui::StrokeKind::Inside,
     );
-    ui.painter().galley(
-        center - galley.size() * 0.5,
-        galley,
-        t.color.text_dim,
-    );
+    ui.painter()
+        .galley(center - galley.size() * 0.5, galley, t.color.text_dim);
     glyph_left + KIND_GLYPH_WIDTH
 }
 

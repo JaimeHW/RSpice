@@ -1023,7 +1023,10 @@ fn every_hdl_signal_is_asked_for_with_esave_all_to_the_depth_chosen() {
     let reads = [output("v", "V(in)")];
     assert_eq!(engine_event_saves(&policy, &reads), None);
     policy.hdl_signals = HdlSignals::Every { depth: None };
-    assert_eq!(engine_event_saves(&policy, &reads).as_deref(), Some(".ESAVE all"));
+    assert_eq!(
+        engine_event_saves(&policy, &reads).as_deref(),
+        Some(".ESAVE all")
+    );
     policy.hdl_signals = HdlSignals::Every {
         depth: std::num::NonZeroU32::new(2),
     };
@@ -1032,5 +1035,8 @@ fn every_hdl_signal_is_asked_for_with_esave_all_to_the_depth_chosen() {
         Some(".ESAVE all depth=2")
     );
     policy.digital_events = false;
-    assert_eq!(engine_event_saves(&policy, &reads).as_deref(), Some(".ESAVE none"));
+    assert_eq!(
+        engine_event_saves(&policy, &reads).as_deref(),
+        Some(".ESAVE none")
+    );
 }

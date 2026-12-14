@@ -110,7 +110,9 @@ fn a_probe_click_on_a_module_pin_asks_for_the_current_into_it() {
     let receipts = run
         .analyses
         .iter()
-        .filter(|analysis| analysis.analysis_type == rspice_app_state::state::AnalysisType::Transient)
+        .filter(|analysis| {
+            analysis.analysis_type == rspice_app_state::state::AnalysisType::Transient
+        })
         .flat_map(|analysis| analysis.saved_output_receipts.iter())
         .filter(|receipt| receipt.source_expression.eq_ignore_ascii_case(&asked))
         .map(|receipt| receipt.status.clone())

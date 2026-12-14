@@ -410,9 +410,7 @@ fn a_module_instance_states_its_view_and_module_and_no_model_library_rows() {
     let lines = identity.lines().collect::<Vec<_>>();
     for (label, value) in [("Cell", "amp"), ("View", "Verilog-A")] {
         assert!(
-            lines
-                .windows(2)
-                .any(|pair| pair == [label, value]),
+            lines.windows(2).any(|pair| pair == [label, value]),
             "{identity}"
         );
     }

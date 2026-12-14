@@ -37,7 +37,9 @@ fn a_name_inside_an_instance_says_what_it_is() {
     assert_eq!(module_leaf("X1:vdiff"), Some(ModuleLeaf::Variable));
     assert_eq!(module_leaf("x1.x2:gm"), Some(ModuleLeaf::Variable));
     assert_eq!(module_leaf("V(X1.mid)"), Some(ModuleLeaf::Node));
-    for none in ["V(out)", "I(V1)", "I(X1.V1)", "X1.mid", "@x1[ip]", "time", "b[7:0]"] {
+    for none in [
+        "V(out)", "I(V1)", "I(X1.V1)", "X1.mid", "@x1[ip]", "time", "b[7:0]",
+    ] {
         assert_eq!(module_leaf(none), None, "{none}");
     }
     assert_eq!(leaf_inside(&split_hierarchy("I(X1:out)").leaf), "out");

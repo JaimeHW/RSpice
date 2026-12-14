@@ -808,11 +808,7 @@ fn parameters_section_with(
     // A module's rows, read once for the section; its header counts the
     // values its instance changes from the module's defaults.
     let module_rows = ModuleRows::of(ui, cx.model, component);
-    let changed = module_rows
-        .looks
-        .iter()
-        .filter(|look| look.changed)
-        .count();
+    let changed = module_rows.looks.iter().filter(|look| look.changed).count();
     let changed = (changed > 0).then(|| format!("{changed} changed"));
     section_header_words(
         ui,

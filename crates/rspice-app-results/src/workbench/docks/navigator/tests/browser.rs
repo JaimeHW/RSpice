@@ -329,8 +329,9 @@ fn an_event_net_row_reads_as_drawn() {
         labels(&nodes)
     );
     assert!(
-        !nodes.iter().any(|node| node.label.starts_with("clk")
-            || node.label.contains("Digital net Clk")),
+        !nodes
+            .iter()
+            .any(|node| node.label.starts_with("clk") || node.label.contains("Digital net Clk")),
         "{:?}",
         labels(&nodes)
     );

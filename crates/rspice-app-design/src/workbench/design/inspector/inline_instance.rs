@@ -521,7 +521,10 @@ pub fn edit_row_with_hint(
     hint: &str,
     caption: PropertyRowCaption<'_>,
 ) -> Option<String> {
-    edit_row_in(ui, cx, component, field, label, hint, caption, None, None, None).0
+    edit_row_in(
+        ui, cx, component, field, label, hint, caption, None, None, None,
+    )
+    .0
 }
 
 /// A module parameter's row: the field short, the note after it, and the

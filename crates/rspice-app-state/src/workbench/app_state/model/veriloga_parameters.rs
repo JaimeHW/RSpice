@@ -89,7 +89,11 @@ impl Model {
                     .and_then(|cell| cell.get_view(&reference.view))
                     .is_some_and(|view| view.view_type.is_hdl_source());
                 (
-                    binding.instance_path().segments().join(".").to_ascii_lowercase(),
+                    binding
+                        .instance_path()
+                        .segments()
+                        .join(".")
+                        .to_ascii_lowercase(),
                     (reference.cell.clone(), module),
                 )
             })

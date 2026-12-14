@@ -136,9 +136,7 @@ pub enum HdlSignals {
     Ports,
     /// Every signal inside each HDL instance, down to `depth` levels of its
     /// design, every level without one.
-    Every {
-        depth: Option<std::num::NonZeroU32>,
-    },
+    Every { depth: Option<std::num::NonZeroU32> },
 }
 
 /// Plan-owned result delivery policy. These controls are part of the

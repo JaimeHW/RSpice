@@ -843,8 +843,9 @@ pub fn menu_entries(state: &CanvasFacts<'_>, target: ContextTarget) -> Vec<Conte
                 // Pasting needs something to paste.
                 ContextAction::Paste => !state.design.schematic_clipboard.is_empty(),
                 // Only a part with a number to sweep.
-                ContextAction::SweepValue => clicked_part(state)
-                    .is_some_and(|part| !super::part_sweep::sweepable(state.model, part).is_empty()),
+                ContextAction::SweepValue => clicked_part(state).is_some_and(|part| {
+                    !super::part_sweep::sweepable(state.model, part).is_empty()
+                }),
                 // Only parts that take a model card.
                 ContextAction::Model => !model_taking_parts(state).is_empty(),
                 // A set of objects holding no part has nothing to leave out.

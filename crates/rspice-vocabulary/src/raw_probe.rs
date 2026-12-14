@@ -87,7 +87,13 @@ mod tests {
             assert!(validate_raw_probe(current).is_ok(), "{current}");
             assert_eq!(raw_probe_unit(current), Some("A"), "{current}");
         }
-        for other in ["@m1[gm]", "@x1[vdiff]", "@x1[i-out]", "@m1[ig]garbage", "@x1[]"] {
+        for other in [
+            "@m1[gm]",
+            "@x1[vdiff]",
+            "@x1[i-out]",
+            "@m1[ig]garbage",
+            "@x1[]",
+        ] {
             assert!(device_current_probe(other).is_none(), "{other}");
         }
     }

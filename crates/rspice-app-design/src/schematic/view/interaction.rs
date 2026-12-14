@@ -2869,8 +2869,10 @@ pub(super) fn paint_probe_tag(
         let probe = probe_signal_at(state, at, symbol_context)
             .filter(|_| in_the_simulated_design(state.model));
         let module_pin = probe.as_ref().and_then(|probe| match probe {
-            ComponentProbe::PinCurrent { pin, .. } => module_pin_lead(state, at, pin, symbol_context)
-                .map(|(tip, inner)| (tip, inner, format!("Current into {pin}"))),
+            ComponentProbe::PinCurrent { pin, .. } => {
+                module_pin_lead(state, at, pin, symbol_context)
+                    .map(|(tip, inner)| (tip, inner, format!("Current into {pin}")))
+            }
             _ => None,
         });
         let signal = probe.map(|signal| match signal {
@@ -2924,10 +2926,16 @@ fn module_pin_lead(
     pin: &str,
     symbol_context: &SchematicSymbolContext,
 ) -> Option<(Point, Point)> {
-    let component = state.model.schematic.document().components.iter().find(|component| {
-        component.kind == ComponentType::CellInstance
-            && exact_pin(component, at, symbol_context).is_some_and(|found| found == pin)
-    })?;
+    let component = state
+        .model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .find(|component| {
+            component.kind == ComponentType::CellInstance
+                && exact_pin(component, at, symbol_context).is_some_and(|found| found == pin)
+        })?;
     let symbol = component
         .source_symbol()
         .or(symbol_context.resolved_symbol(component))?;
