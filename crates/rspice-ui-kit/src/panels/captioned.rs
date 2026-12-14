@@ -361,8 +361,8 @@ pub fn property_row_flagged(
 pub enum ParameterNote<'a> {
     /// Faint: the units, or the default a changed value replaces.
     Muted(&'a str),
-    /// Why the field's text is no value a run reads, in the error tone, with
-    /// the field outlined.
+    /// Why the field's text is no value a run reads: whole, on its own line
+    /// under the field, in the error tone, with the field outlined.
     Refused(&'a str),
 }
 
@@ -435,8 +435,9 @@ pub fn parameter_name_width(ui: &Ui, names: impl IntoIterator<Item = impl AsRef<
 
 /// A module parameter's editable row: its name, with its card on hover; a
 /// short field holding the value, in the accent while it differs from the
-/// module's default; the note after it, faint or, for text no run reads, in
-/// the error tone with the field outlined in it; and the reset arrow.
+/// module's default; the faint note after it; and the reset arrow. Text no
+/// run reads outlines the field in the error tone and says why whole, on a
+/// line of its own under the field.
 pub fn property_row_input_parameter(
     ui: &mut Ui,
     label: &str,
@@ -501,11 +502,7 @@ pub fn property_row_input_parameter(
         Pos2::new(field_rect.right() + PARAMETER_COLUMN_GAP, slot.rect.top()),
         Pos2::new(note_right, slot.rect.bottom()),
     );
-    if let Some(note) = row.note {
-        let (text, tone) = match note {
-            ParameterNote::Muted(text) => (text, t.color.text_faint),
-            ParameterNote::Refused(text) => (text, t.color.err),
-        };
+    if let Some(ParameterNote::Muted(text)) = row.note {
         let font = theme::sans(tokens::FS_0, FontWeight::Regular);
         let shown = elide_text(ui, text, &font, note_rect.width().max(1.0));
         ui.painter().with_clip_rect(note_rect).text(
@@ -513,7 +510,7 @@ pub fn property_row_input_parameter(
             egui::Align2::LEFT_CENTER,
             shown,
             font,
-            tone,
+            t.color.text_faint,
         );
     }
     let mut reset = false;
@@ -544,6 +541,23 @@ pub fn property_row_input_parameter(
         reset = response.on_hover_text(name).clicked();
     }
     slot.close(ui);
+    if let Some(ParameterNote::Refused(reason)) = row.note {
+        // Under the field, from its edge to the row's end, wrapped rather
+        // than cut: the reason is read whole.
+        let font = theme::sans(tokens::FS_0, FontWeight::Regular);
+        let galley = ui.painter().layout(
+            reason.to_owned(),
+            font,
+            t.color.err,
+            (right - field_left).max(1.0),
+        );
+        let (line, _) = ui.allocate_exact_size(
+            Vec2::new(ui.available_width(), galley.size().y),
+            Sense::hover(),
+        );
+        ui.painter()
+            .galley(Pos2::new(field_left, line.top()), galley, t.color.err);
+    }
     let description = match row.note {
         Some(ParameterNote::Refused(reason)) => Some(reason),
         _ => row.spoken.or(row.card.description),
