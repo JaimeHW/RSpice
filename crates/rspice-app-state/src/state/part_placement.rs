@@ -125,7 +125,7 @@ pub(crate) fn instance_of_subcircuit(
     let terminals = interface.ports.as_slice();
     if terminals.is_empty() {
         return Err(format!(
-            "part '{id}' publishes no ordered terminal contract, so it has no placeable interface"
+            "{id} cannot be placed because its .subckt line names no pins."
         ));
     }
     // `spice` is the implementation view a retained source-backed cell already

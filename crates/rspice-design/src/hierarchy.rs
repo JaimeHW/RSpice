@@ -1996,8 +1996,8 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
         }
         if binding.terminal_order.is_empty() {
             return Err(format!(
-                "source-backed binding {}/{}/{} has no validated terminal contract",
-                binding.library, binding.cell, binding.view
+                "The {} view of {}/{} names no pins, so a netlist cannot connect it.",
+                binding.view, binding.library, binding.cell
             ));
         }
         let source_path = binding

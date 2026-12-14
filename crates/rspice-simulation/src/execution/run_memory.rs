@@ -844,7 +844,7 @@ mod tests {
         let limit = deck_limits(Some(memory)).max_flattened_elements;
         let error = PreparationError::from_parse(
             PreparationStage::ModelBindings,
-            "Executable hierarchy cannot authenticate project model use",
+            "The design's hierarchy could not be expanded to find the models it uses",
             rspice_core::netlist::ParseWithAbortError::Parse(
                 rspice_core::netlist::ParseError::ResourceLimit(ResourceLimitError {
                     resource: ResourceKind::FlattenedElements,

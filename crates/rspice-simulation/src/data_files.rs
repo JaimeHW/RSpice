@@ -480,7 +480,7 @@ fn discover(
     .map_err(|error| {
         PreparationError::from_parse(
             PreparationStage::SourceChecks,
-            "Executable source cannot name its code-model data files",
+            "The netlist could not be read to find the data files its code models read",
             error,
         )
     })?;
@@ -492,7 +492,7 @@ fn discover(
     .map_err(|error| {
         PreparationError::from_simulation(
             PreparationStage::SourceChecks,
-            "Executable source cannot name its code-model data files",
+            "The data files the netlist's code models read could not be found",
             error.into(),
         )
     })

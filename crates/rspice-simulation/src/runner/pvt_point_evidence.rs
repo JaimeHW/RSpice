@@ -124,7 +124,7 @@ pub(crate) fn prepare_process_run_set(
         .flat_map(|sections| sections.files())
         .map(|file| file.file.clone())
         .next()
-        .ok_or("the contract names no model file's sections")?;
+        .ok_or("No corner names a section of a model file.")?;
     let values = contract
         .section_sets
         .iter()

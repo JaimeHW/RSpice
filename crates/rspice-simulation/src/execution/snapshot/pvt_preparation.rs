@@ -391,7 +391,7 @@ pub(super) fn prepare_pvt_point_source(
         if point.voltage.is_some() {
             return Err(PreparationError::new(
                 PreparationStage::AnalysisPlan,
-                "PVT run point voltage is missing its authenticated corner contract",
+                "A run point sets a supply voltage but belongs to no corner, so it was not run.",
             ));
         }
         let source =

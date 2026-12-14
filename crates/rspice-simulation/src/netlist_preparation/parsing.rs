@@ -175,7 +175,7 @@ pub(crate) fn unparsed_executable_source(
 ) -> PreparationError {
     PreparationError::from_parse(
         PreparationStage::ModelBindings,
-        "Executable source cannot authenticate project model use",
+        "The netlist could not be read to find the models it uses",
         error,
     )
 }
@@ -270,7 +270,7 @@ pub(crate) fn validated_parsed_hierarchy_with_limits_and_abort(
     .map_err(|error| {
         PreparationError::from_parse(
             PreparationStage::ModelBindings,
-            "Executable hierarchy cannot authenticate project model use",
+            "The design's hierarchy could not be expanded to find the models it uses",
             error,
         )
     })?;

@@ -94,7 +94,7 @@ impl RSpiceApp {
                     self.state.report_failure(
                         "Model not saved",
                         format!(
-                            "The pending action remains blocked because the model candidate could not be saved: {error}"
+                            "The action did not continue because the model you are editing was not saved. {error}"
                         ),
                     );
                     self.state.workbench.confirmation_dialog.visible = pending.is_some();
@@ -224,7 +224,7 @@ impl RSpiceApp {
             self.state.report_failure(
                 "Project not closed",
                 format!(
-                    "The project remains open because the model candidate could not be saved: {error}"
+                    "The project stays open because the model you are editing was not saved. {error}"
                 ),
             );
             return;

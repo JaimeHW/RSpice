@@ -155,7 +155,7 @@ pub fn materialize_corner_process_source(
     config.validate().map_err(ServiceRunError::Failure)?;
     if !config.section_sets.contains(sections) {
         return Err(ServiceRunError::Failure(format!(
-            "The sections {} are not a point of the prepared corner contract",
+            "No corner of this run reads the sections {}.",
             sections.words()
         )));
     }
@@ -541,9 +541,9 @@ mod tests {
         assert!(!bound.contains("IS=1e-9"), "{bound}");
         assert!(
             materialize_corner_process_source(&deck, &config, &reads("TT"), &NoAbort)
-                .expect_err("TT is not a point of this contract")
+                .expect_err("no corner of this run reads TT")
                 .to_string()
-                .contains("not a point of the prepared corner contract")
+                .contains("No corner of this run reads the sections TT.")
         );
     }
 

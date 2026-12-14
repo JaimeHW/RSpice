@@ -108,8 +108,8 @@ pub fn materialize_authoritative_source_binding(
     } = source_view_source(library, cell, view, project_id, project_sources, libraries)?;
     let ports = source_view_ports(cell, view).ok_or_else(|| {
         format!(
-            "authoritative source view {}/{}/{} has no terminal contract",
-            library.name, cell.name, view.name
+            "The {} view of {}/{} names no pins, so a netlist cannot connect it.",
+            view.name, library.name, cell.name
         )
     })?;
     let terminal_order = ports

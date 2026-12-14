@@ -150,7 +150,7 @@ pub(super) fn named_tables(
     .map_err(|error| {
         PreparationError::from_parse(
             PreparationStage::SourceChecks,
-            "Executable source cannot name the tables its sources read",
+            "The netlist could not be read to find the table files its sources read",
             error,
         )
     })?;
