@@ -7946,7 +7946,14 @@ impl SemanticAnalyzer {
         expression: &Expression,
         module: &Module,
     ) -> CompileResult<Expression> {
-        if parameter.param_type != ParamType::String
+        // IEEE 1364-2005 section 5.1.5 gives an integer divided by zero the
+        // value x, which a module with no analog behaviour keeps; an analog
+        // model has no value to give it.
+        let analog = module.analog_block.is_some()
+            || module.analog_initial.is_some()
+            || module.analog_final.is_some();
+        if analog
+            && parameter.param_type != ParamType::String
             && let Some(span) = self.integer_division_by_zero(expression)
         {
             return Err(CompileError::Semantic(SemanticError::new(
