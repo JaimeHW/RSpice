@@ -116,6 +116,14 @@ pub fn component_title_kind(component: &Component) -> String {
     {
         return descriptor.display_name.to_owned();
     }
+    if let Some((descriptor, _)) = binding
+        .filter(|binding| binding.is_builtin_converter())
+        .and_then(|binding| {
+            rspice_design::schematic::converter_catalog::validate_converter_binding(binding).ok()
+        })
+    {
+        return descriptor.display_name.to_owned();
+    }
     if let Some(descriptor) = binding
         .filter(|binding| binding.is_builtin_functional())
         .and_then(|binding| crate::state::validate_builtin_functional_binding(binding).ok())
