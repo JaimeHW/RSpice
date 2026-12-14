@@ -161,11 +161,11 @@ pub fn curve_model_of_part(
                     Some((CurveDevice::Mosfet(polarity), mosfet_pins(&mosfet.roles)))
                 })
                 .ok_or_else(|| {
-                    NoBench(
-                        "Its pins do not name an op-amp's inputs, supplies and output, and \
-                         no other subcircuit has a bench."
-                            .to_owned(),
-                    )
+                    NoBench(format!(
+                        "RSpice draws curves for op-amp and power MOSFET subcircuits, and it \
+                         does not read {} as either.",
+                        interface.name
+                    ))
                 })?;
             let sections = match interface.section.as_deref() {
                 Some(section) => sections_reading(library, &[section], &run),
