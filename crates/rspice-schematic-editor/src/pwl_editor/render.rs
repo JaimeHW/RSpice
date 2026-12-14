@@ -1,17 +1,17 @@
-//! The PWL point table in design-system style: mono column headers, inset
-//! mono cells, accent row selection, and a faint summary footer.
+//! A property sheet's PWL points: the shared points table, and a faint
+//! summary of the spans under it.
 
 use egui::Ui;
 
+use rspice_design::properties::pwl_table::{CellRefusal, PointCell};
 use rspice_ui_kit::theme::{self, FontWeight};
 use rspice_ui_kit::tokens::{self, Tokens};
-use rspice_ui_kit::widgets::{Button, mono_input};
-use rspice_vocabulary::quantity::{
-    QuantityInputKind, QuantityPresentationPolicy, UiNumberLocale, parse_ui_quantity,
-};
+use rspice_ui_kit::widgets::table::TABLE_EDGE_INSET;
+use rspice_ui_kit::widgets::{Problem, problem_line};
 
-use super::data::{format_engineering_quantity, format_spice_number_lossless};
+use super::data::format_engineering_quantity;
 use super::state::PwlEditorState;
+use crate::points_table::{BAR_HEIGHT, PointsEvent, PointsTable, PointsWords};
 
 /// Result of PWL editor interaction.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,511 +22,237 @@ pub enum PwlEditorResult {
     Modified,
 }
 
-/// Index column width.
-const INDEX_COL: f32 = 30.0;
-const RAW_SOURCE_ACCESSIBLE_LABEL: &str = "PWL source text";
+/// The kit table's id.
+const TABLE_ID: &str = "schematic.properties.pwl.points";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PwlInputField {
-    Time,
-    Value,
+/// The words a sheet's table is drawn with.
+struct SheetWords;
+
+impl PointsWords for SheetWords {
+    fn time(&self) -> String {
+        "Time".to_owned()
+    }
+    fn level(&self) -> String {
+        "Value".to_owned()
+    }
+    fn points(&self, points: usize) -> String {
+        format!("Points \u{b7} {points}")
+    }
+    fn add(&self) -> String {
+        "Add".to_owned()
+    }
+    fn add_after(&self) -> String {
+        "Add point after".to_owned()
+    }
+    fn delete(&self) -> String {
+        "Delete".to_owned()
+    }
+    fn more(&self) -> String {
+        "More point table actions".to_owned()
+    }
+    fn select_to_delete(&self) -> String {
+        "Select the points to delete".to_owned()
+    }
+    fn keep_one_point(&self) -> String {
+        "A PWL table keeps at least one point; select fewer points to delete".to_owned()
+    }
+    fn select_first(&self) -> String {
+        "Select the points to move".to_owned()
+    }
+    fn at_top(&self) -> String {
+        "The first selected point is already at the top".to_owned()
+    }
+    fn at_bottom(&self) -> String {
+        "The last selected point is already at the bottom".to_owned()
+    }
+    fn move_up(&self) -> String {
+        "Move up".to_owned()
+    }
+    fn move_down(&self) -> String {
+        "Move down".to_owned()
+    }
+    fn sort(&self) -> String {
+        "Sort by time".to_owned()
+    }
+    fn copy(&self) -> String {
+        "Copy".to_owned()
+    }
+    fn paste(&self) -> String {
+        "Paste".to_owned()
+    }
+    fn not_pasted(&self, reason: &str) -> String {
+        format!("Nothing was pasted: {reason}")
+    }
+    fn entry_refusal(&self, cell: PointCell, refusal: CellRefusal) -> String {
+        match refusal {
+            CellRefusal::Empty => {
+                let cell = match cell {
+                    PointCell::Time => "time",
+                    PointCell::Level => "value",
+                };
+                format!("A point needs a {cell}; type one, or delete the point")
+            }
+            CellRefusal::Several => {
+                "A cell holds one value; to paste rows, close the cell and paste into the table"
+                    .to_owned()
+            }
+            CellRefusal::Unclosed(open) => {
+                let close = if open == '{' { '}' } else { open };
+                format!("The {open} is never closed; add a {close} after the expression")
+            }
+            CellRefusal::Stray(mark) => format!("The {mark} closes nothing; delete it"),
+            CellRefusal::Parenthesis => {
+                "A parenthesis outside braces splits the point list; put the expression in braces"
+                    .to_owned()
+            }
+        }
+    }
 }
 
-/// Render the PWL editor widget.
+/// Render the PWL editor widget: the bar, the table and the summary across
+/// `reach`, the pane's own width, as a section band reaches past the form's
+/// inset to the pane's edges.
 ///
-/// Returns `PwlEditorResult::Modified` if the data changed.
+/// Returns `PwlEditorResult::Modified` if the points changed.
 pub fn render_pwl_editor(
     ui: &mut Ui,
     state: &mut PwlEditorState,
-    quantity_policy: QuantityPresentationPolicy,
-    number_locale: UiNumberLocale,
+    read_only: bool,
+    reach: egui::Rangef,
 ) -> PwlEditorResult {
-    if state.raw_source_draft().is_some() {
-        return render_raw_source_draft(ui, state);
-    }
-
-    let t = Tokens::get(ui.ctx());
-    let c = t.color;
-    let mut result = PwlEditorResult::None;
-
-    let compact = ui.available_width() < 330.0;
-    // Action strip: the narrow mockup aside stacks its command row so every
-    // action remains reachable instead of clipping past the pane edge.
-    // The table's one heading. The form above it no longer writes a second
-    // one: two stacked headings over one table read as two tables.
-    let render_kicker = |ui: &mut Ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        ui.label(
-            egui::RichText::new("Waveform points")
-                .font(theme::sans(tokens::FS_1, FontWeight::SemiBold))
-                .color(c.text_dim),
-        );
-    };
-    let mut render_actions = |ui: &mut Ui| {
-        ui.horizontal(|ui| {
-            if Button::new("+ Add point").ghost().show(ui).clicked() {
-                state.adding_point = true;
-            }
-            if state.selected_row.is_some() && Button::new("Remove").ghost().show(ui).clicked() {
-                state.delete_selected();
-                result = PwlEditorResult::Modified;
-            }
-        });
-    };
-    if compact {
-        render_kicker(ui);
-        ui.add_space(4.0);
-        render_actions(ui);
-    } else {
-        ui.horizontal(|ui| {
-            render_kicker(ui);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                render_actions(ui);
-            });
-        });
-    }
-
-    if state.adding_point {
-        render_new_point_row(ui, state, &mut result, quantity_policy, number_locale);
-    }
-
-    ui.add_space(4.0);
-    render_table_header(ui, state);
-    render_points_table(ui, state, &mut result, quantity_policy, number_locale);
-
-    if let Some(error) = &state.validation_error {
-        ui.add_space(4.0);
-        ui.label(
-            egui::RichText::new(error.as_str())
-                .font(theme::sans(tokens::FS_0, FontWeight::Regular))
-                .color(c.err),
-        );
-    }
-
-    render_summary(ui, state);
-
+    let given = ui.available_rect_before_wrap();
+    // As tall as the block will be, whatever the scrolled form has left in
+    // view: the form scrolls, and the table shows every point.
+    let rows = state.rows().table.len();
+    let tall = BAR_HEIGHT + PointsTable::table_height(ui, rows, None) + SAID_ROOM;
+    let block = egui::Rect::from_min_size(
+        egui::pos2(reach.min, given.top()),
+        egui::vec2(reach.span(), tall),
+    );
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(block)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    // The pane's width, not the form's inset: the block reaches its edges,
+    // and is cut where the scrolled form is.
+    child.set_clip_rect(egui::Rect::from_x_y_ranges(reach, ui.clip_rect().y_range()));
+    child.spacing_mut().item_spacing.y = 0.0;
+    let result = points_block(&mut child, state, read_only);
+    let height = child.min_rect().height();
+    ui.advance_cursor_after_rect(egui::Rect::from_min_size(
+        given.left_top(),
+        egui::vec2(given.width(), height),
+    ));
     result
 }
 
-fn render_new_point_row(
-    ui: &mut Ui,
-    state: &mut PwlEditorState,
-    result: &mut PwlEditorResult,
-    quantity_policy: QuantityPresentationPolicy,
-    number_locale: UiNumberLocale,
-) {
-    ui.add_space(4.0);
-    let compact = ui.available_width() < 330.0;
-    let mut actions = |ui: &mut Ui, state: &mut PwlEditorState| {
-        if Button::new("Add").accent().show(ui).clicked() {
-            match normalize_pwl_pair(
-                &state.new_time,
-                &state.new_value,
-                quantity_policy,
-                number_locale,
-            ) {
-                Ok((time, value)) => {
-                    state.new_time = time;
-                    state.new_value = value;
-                    state.add_point();
-                    *result = PwlEditorResult::Modified;
-                }
-                Err(error) => state.validation_error = Some(error),
-            }
-        }
-        if Button::new("Cancel").ghost().show(ui).clicked() {
-            state.adding_point = false;
-            state.new_time.clear();
-            state.new_value.clear();
-        }
+/// The bar, the table and what is said under it.
+fn points_block(ui: &mut Ui, state: &mut PwlEditorState, read_only: bool) -> PwlEditorResult {
+    let rows = state.rows();
+    let table = PointsTable {
+        id: TABLE_ID,
+        rows: &rows,
+        words: &SheetWords,
+        read_only,
+        visible_rows: None,
+        widths: None,
+        extra: None,
     };
-    if compact {
-        ui.label("Time (s)");
-        let time_response = mono_input(ui, "Time", &mut state.new_time, ui.available_width());
-        ui.label(format!("Value ({})", state.value_unit));
-        let value_response = mono_input(ui, "Value", &mut state.new_value, ui.available_width());
-        ui.horizontal(|ui| actions(ui, state));
-        annotate_pwl_input(
-            ui,
-            &time_response,
-            &pwl_input_label(None, PwlInputField::Time, &state.value_unit),
-            pwl_input_error(state.validation_error.as_deref(), None, PwlInputField::Time),
-        );
-        annotate_pwl_input(
-            ui,
-            &value_response,
-            &pwl_input_label(None, PwlInputField::Value, &state.value_unit),
-            pwl_input_error(
-                state.validation_error.as_deref(),
-                None,
-                PwlInputField::Value,
-            ),
-        );
-    } else {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let cell = ((ui.available_width() - INDEX_COL - 170.0) * 0.5).max(70.0);
-            ui.add_space(INDEX_COL);
-            let time_response = mono_input(ui, "Time", &mut state.new_time, cell);
-            let value_response = mono_input(ui, "Value", &mut state.new_value, cell);
-            actions(ui, state);
-            annotate_pwl_input(
-                ui,
-                &time_response,
-                &pwl_input_label(None, PwlInputField::Time, &state.value_unit),
-                pwl_input_error(state.validation_error.as_deref(), None, PwlInputField::Time),
-            );
-            annotate_pwl_input(
-                ui,
-                &value_response,
-                &pwl_input_label(None, PwlInputField::Value, &state.value_unit),
-                pwl_input_error(
-                    state.validation_error.as_deref(),
-                    None,
-                    PwlInputField::Value,
-                ),
-            );
+    state.view.keep_within(rows.table.len());
+    let mut ops = Vec::new();
+    let mut events = Vec::new();
+    table.bar(ui, &state.view, &mut ops);
+    let open = state.open.take();
+    table.table(ui, &mut state.view, open.clone(), &mut events, &mut ops);
+    // A cell still open with nothing said of it stays open with what it held.
+    if !events.iter().any(|event| {
+        matches!(
+            event,
+            PointsEvent::TypeCell { .. } | PointsEvent::CommitCell { .. } | PointsEvent::CancelCell
+        )
+    }) {
+        state.open = open;
+    }
+    table.row_menu(ui, &mut state.view, &mut ops);
+    for op in ops {
+        table.run(ui, &mut state.view, op, &mut events);
+    }
+    let copied = events.iter().find_map(|event| match event {
+        PointsEvent::Copy(text) => Some(text.clone()),
+        _ => None,
+    });
+    if let Some(text) = copied {
+        ui.ctx().copy_text(text);
+    }
+    let changed = state.apply(events);
+    // What the run would refuse, else what the table last refused to do.
+    if let Some(problem) = state.validation_error.as_ref().or(state.note.as_ref()) {
+        ui.add_space(SAID_GAP);
+        inset(ui, |ui| {
+            problem_line(ui, Problem::Failure, problem);
         });
     }
-}
-
-fn render_raw_source_draft(ui: &mut Ui, state: &mut PwlEditorState) -> PwlEditorResult {
-    let t = Tokens::get(ui.ctx());
-    let c = t.color;
-    let mut source = state.raw_source_draft().unwrap_or_default().to_owned();
-
-    ui.label(
-        egui::RichText::new("Repair PWL source")
-            .font(theme::sans(tokens::FS_1, FontWeight::SemiBold))
-            .color(c.text_dim),
-    );
-    ui.label(
-        egui::RichText::new("This PWL text can't be shown as points. Fix it below.")
-            .font(theme::sans(tokens::FS_0, FontWeight::Regular))
-            .color(c.text_dim),
-    );
-    ui.add_space(4.0);
-    let response = ui.add_sized(
-        egui::vec2(ui.available_width(), 84.0),
-        egui::TextEdit::multiline(&mut source)
-            .desired_width(f32::INFINITY)
-            .font(theme::field_mono()),
-    );
-    let result = if response.changed() {
-        let _ = state.replace_raw_source_draft(source);
+    render_summary(ui, state);
+    if changed {
         PwlEditorResult::Modified
     } else {
         PwlEditorResult::None
-    };
-    annotate_pwl_input(
-        ui,
-        &response,
-        RAW_SOURCE_ACCESSIBLE_LABEL,
-        state.validation_error.as_deref(),
-    );
-
-    if let Some(error) = &state.validation_error {
-        ui.add_space(4.0);
-        ui.label(
-            egui::RichText::new(error.as_str())
-                .font(theme::sans(tokens::FS_0, FontWeight::Regular))
-                .color(c.err),
-        );
     }
-
-    result
 }
 
-fn render_table_header(ui: &mut Ui, state: &PwlEditorState) {
-    let t = Tokens::get(ui.ctx());
-    let c = t.color;
-    let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 20.0), egui::Sense::hover());
-    let painter = ui.painter();
-    let header = theme::mono(tokens::FS_0, FontWeight::Regular);
-    let cell = ((rect.width() - INDEX_COL - 12.0) * 0.5).max(70.0);
-    painter.text(
-        egui::pos2(rect.left() + 4.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        "#",
-        header.clone(),
-        c.text_faint,
-    );
-    painter.text(
-        egui::pos2(rect.left() + INDEX_COL + 6.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        "Time (s)",
-        header.clone(),
-        c.text_faint,
-    );
-    painter.text(
-        egui::pos2(rect.left() + INDEX_COL + 6.0 + cell + 6.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        format!("Value ({})", state.value_unit),
-        header,
-        c.text_faint,
-    );
-    painter.hline(
-        rect.x_range(),
-        rect.bottom() - 0.5,
-        egui::Stroke::new(1.0, c.border_strong),
-    );
-}
+/// Space between the table and a line said under it.
+const SAID_GAP: f32 = 6.0;
+/// Room under the table for what is said there: a problem of a few lines
+/// and the summary.
+const SAID_ROOM: f32 = 120.0;
 
-fn render_points_table(
-    ui: &mut Ui,
-    state: &mut PwlEditorState,
-    result: &mut PwlEditorResult,
-    quantity_policy: QuantityPresentationPolicy,
-    number_locale: UiNumberLocale,
-) {
-    let t = Tokens::get(ui.ctx());
-    let c = t.color;
-
-    egui::ScrollArea::vertical()
-        .id_salt("pwl_points_table")
-        .max_height(220.0)
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            for i in 0..state.edit_buffers.len() {
-                let is_selected = state.selected_row == Some(i);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-
-                    // Index cell selects the row.
-                    let (index_rect, index_response) = ui.allocate_exact_size(
-                        egui::vec2(INDEX_COL, t.metrics.ctl_h),
-                        egui::Sense::click(),
-                    );
-                    index_response.widget_info(|| {
-                        egui::WidgetInfo::selected(
-                            egui::WidgetType::SelectableLabel,
-                            ui.is_enabled(),
-                            is_selected,
-                            format!("Select PWL point {}", i + 1),
-                        )
-                    });
-                    if is_selected {
-                        ui.painter().rect_filled(index_rect, t.radius, c.accent_dim);
-                    } else if index_response.hovered() {
-                        ui.painter().rect_filled(index_rect, t.radius, c.bg_hover);
-                    }
-                    ui.painter().text(
-                        index_rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        format!("{}", i + 1),
-                        theme::mono(tokens::FS_0, FontWeight::Regular),
-                        if is_selected { c.accent } else { c.text_faint },
-                    );
-                    theme::paint_focus_ring(ui, &index_response, index_rect);
-                    if index_response.clicked() {
-                        state.selected_row = Some(i);
-                    }
-
-                    let cell = ((ui.available_width() - 6.0) * 0.5).max(70.0);
-                    let time_response = mono_input(ui, "Time", &mut state.edit_buffers[i].0, cell);
-                    let value_response = mono_input(
-                        ui,
-                        "Value",
-                        &mut state.edit_buffers[i].1,
-                        ui.available_width(),
-                    );
-                    if time_response.changed() || value_response.changed() {
-                        *result =
-                            apply_existing_pair_edit(state, i, quantity_policy, number_locale);
-                    }
-                    if time_response.gained_focus() || value_response.gained_focus() {
-                        state.selected_row = Some(i);
-                    }
-                    annotate_pwl_input(
-                        ui,
-                        &time_response,
-                        &pwl_input_label(Some(i), PwlInputField::Time, &state.value_unit),
-                        pwl_input_error(
-                            state.validation_error.as_deref(),
-                            Some(i),
-                            PwlInputField::Time,
-                        ),
-                    );
-                    annotate_pwl_input(
-                        ui,
-                        &value_response,
-                        &pwl_input_label(Some(i), PwlInputField::Value, &state.value_unit),
-                        pwl_input_error(
-                            state.validation_error.as_deref(),
-                            Some(i),
-                            PwlInputField::Value,
-                        ),
-                    );
-                });
-            }
-        });
-}
-
-fn apply_existing_pair_edit(
-    state: &mut PwlEditorState,
-    index: usize,
-    policy: QuantityPresentationPolicy,
-    locale: UiNumberLocale,
-) -> PwlEditorResult {
-    match normalize_pwl_pair(
-        &state.edit_buffers[index].0,
-        &state.edit_buffers[index].1,
-        policy,
-        locale,
-    ) {
-        Ok((time, value)) => {
-            state.edit_buffers[index] = (time, value);
-            let _ = state.apply_buffer_edits();
-        }
-        Err(error) => state.validation_error = Some(format!("Point {} {error}", index + 1)),
-    }
-    PwlEditorResult::Modified
-}
-
-fn annotate_pwl_input(
-    ui: &Ui,
-    response: &egui::Response,
-    label: &str,
-    invalid_description: Option<&str>,
-) {
-    ui.ctx().accesskit_node_builder(response.id, |node| {
-        node.set_label(label);
-        if let Some(description) = invalid_description {
-            node.set_invalid(egui::accesskit::Invalid::True);
-            node.set_description(description);
-        }
+/// `add` on the table's own inset, where its first column's words start.
+fn inset(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.add_space(TABLE_EDGE_INSET);
+        ui.vertical(add);
     });
 }
 
-fn pwl_input_label(row: Option<usize>, field: PwlInputField, value_unit: &str) -> String {
-    let point = row
-        .map(|index| format!("PWL point {}", index + 1))
-        .unwrap_or_else(|| "New PWL point".to_owned());
-    match field {
-        PwlInputField::Time => format!("{point} time in seconds"),
-        PwlInputField::Value => format!("{point} value in {value_unit}"),
-    }
-}
-
-fn pwl_input_error(error: Option<&str>, row: Option<usize>, field: PwlInputField) -> Option<&str> {
-    let error = error?;
-    let lower = error.to_ascii_lowercase();
-    if lower.contains("point ") {
-        let row_number = row? + 1;
-        if !lower.contains(&format!("point {row_number}")) {
-            return None;
-        }
-    } else if row.is_some() {
-        return None;
-    }
-    let matches_field = match field {
-        PwlInputField::Time => lower.contains("time"),
-        PwlInputField::Value => lower.contains("value"),
+/// The spans of the points' times and values, faint under the table. No
+/// point count: the bar over the table states it. The spans are what a
+/// glance at a long table does not give.
+fn render_summary(ui: &mut Ui, state: &mut PwlEditorState) {
+    let rows = state.rows();
+    let span = |cell: PointCell| {
+        let numbers = (0..rows.table.len())
+            .filter_map(|point| rows.table.number(point, cell))
+            .collect::<Vec<_>>();
+        let low = numbers.iter().copied().reduce(f64::min)?;
+        let high = numbers.iter().copied().reduce(f64::max)?;
+        Some((low, high))
     };
-    matches_field.then_some(error)
-}
-
-fn normalize_pwl_pair(
-    time: &str,
-    value: &str,
-    policy: QuantityPresentationPolicy,
-    locale: UiNumberLocale,
-) -> Result<(String, String), String> {
-    // The table header supplies seconds, so these cells are engineering
-    // scalars in seconds rather than free-standing time expressions that
-    // require an explicit `s` under the strict unit policy.
-    let time_si = parse_ui_quantity(time, QuantityInputKind::EngineeringScalar, policy, locale)
-        .map_err(|error| format!("Time: {error}"))?;
-    if time_si < 0.0 {
-        return Err("Time cannot be negative".to_owned());
-    }
-    let value_si = parse_ui_quantity(value, QuantityInputKind::EngineeringScalar, policy, locale)
-        .map_err(|error| format!("Value: {error}"))?;
-    Ok((
-        format_spice_number_lossless(time_si),
-        format_spice_number_lossless(value_si),
-    ))
-}
-
-/// What the table spans, in time and in amplitude.
-///
-/// No point count: the rows above are numbered, so the table states it. The
-/// spans are what a glance at a long table does not give.
-fn render_summary(ui: &mut Ui, state: &PwlEditorState) {
-    let t = Tokens::get(ui.ctx());
-    let c = t.color;
     let mut parts = Vec::new();
-    if let Some((t_min, t_max)) = state.data.time_range() {
+    if let Some((low, high)) = span(PointCell::Time) {
         parts.push(format!(
             "{} \u{2192} {}",
-            format_engineering_quantity(t_min, "s"),
-            format_engineering_quantity(t_max, "s")
+            format_engineering_quantity(low, "s"),
+            format_engineering_quantity(high, "s")
         ));
     }
-    if let Some((v_min, v_max)) = state.data.value_range() {
+    if let Some((low, high)) = span(PointCell::Level) {
         parts.push(format!(
             "{} \u{2192} {}",
-            format_engineering_quantity(v_min, &state.value_unit),
-            format_engineering_quantity(v_max, &state.value_unit)
+            format_engineering_quantity(low, &state.value_unit),
+            format_engineering_quantity(high, &state.value_unit)
         ));
     }
     if parts.is_empty() {
         return;
     }
-    ui.add_space(6.0);
-    ui.label(
-        egui::RichText::new(parts.join(", "))
-            .font(theme::mono(tokens::FS_0, FontWeight::Regular))
-            .color(c.text_faint),
-    );
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn invalid_cell_edit_reports_modified_and_keeps_the_raw_draft() {
-        let mut state = PwlEditorState::from_string("0 0 1n 1", "V");
-        state.edit_buffers[1].1 = "1e".to_owned();
-
-        let result = apply_existing_pair_edit(
-            &mut state,
-            1,
-            QuantityPresentationPolicy::default(),
-            UiNumberLocale::default(),
+    let c = Tokens::get(ui.ctx()).color;
+    ui.add_space(SAID_GAP);
+    inset(ui, |ui| {
+        ui.label(
+            egui::RichText::new(parts.join(", "))
+                .font(theme::mono(tokens::FS_0, FontWeight::Regular))
+                .color(c.text_faint),
         );
-
-        assert_eq!(result, PwlEditorResult::Modified);
-        assert!(state.validation_error.is_some());
-        assert_eq!(state.to_string(), "0 0 1n 1e");
-    }
-
-    #[test]
-    fn accessible_labels_and_invalid_descriptions_are_field_specific() {
-        assert_eq!(
-            pwl_input_label(Some(1), PwlInputField::Time, "V"),
-            "PWL point 2 time in seconds"
-        );
-        assert_eq!(
-            pwl_input_label(None, PwlInputField::Value, "A"),
-            "New PWL point value in A"
-        );
-
-        let error = "Point 2 Value: invalid number";
-        assert_eq!(
-            pwl_input_error(Some(error), Some(1), PwlInputField::Value),
-            Some(error)
-        );
-        assert_eq!(
-            pwl_input_error(Some(error), Some(1), PwlInputField::Time),
-            None
-        );
-        assert_eq!(
-            pwl_input_error(Some(error), Some(0), PwlInputField::Value),
-            None
-        );
-    }
+    });
 }

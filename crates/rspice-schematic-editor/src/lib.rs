@@ -7,6 +7,7 @@ pub mod component_properties;
 pub mod net_label_placement;
 pub mod object_properties;
 pub mod pin_placement;
+pub mod points_table;
 pub mod port_overlay;
 pub mod property_values;
 pub mod pwl_editor;

@@ -519,4 +519,130 @@ mod tests {
     fn pressing_the_advanced_head_opens_it_onto_its_fields() {
         assert_eq!(press_the_advanced_head(), (true, true));
     }
+
+    /// A cell of a PWL table is typed into where it stands, and Enter writes
+    /// it into the points and goes on down the table, as in the Stimulus
+    /// Library; it is not the dialog's OK, which would close the editor over
+    /// the next cell the reader meant to type into.
+    #[test]
+    fn enter_in_a_points_cell_writes_it_and_keeps_the_editor_open() {
+        let kind = ComponentType::ElectronicLoad;
+        let catalog = PropertyCatalog::new();
+        let sheet = catalog.get(kind).expect("catalog sheet").clone();
+        let mut component = Component::new(1, kind, Point::origin());
+        component.params = "mode=CP function=PWL pwl_data=\"0 0 1m 10 3m 10\"".to_owned();
+        let mut draft = ComponentPropertyDraft::default();
+        draft.reset(
+            kind,
+            &sheet,
+            collect_properties_with_sheet(&component, Some(&sheet)),
+        );
+        let context = ComponentEditorContext::default();
+        let ctx = egui::Context::default();
+        rspice_ui_kit::Theme::default().apply(&ctx);
+        let mut results = Vec::new();
+        let mut run = |events: Vec<egui::Event>| {
+            let mut result = ComponentPropertyDialogResult::None;
+            let shapes = ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1100.0, 900.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        result = render_component_property_dialog(
+                            ui.ctx(),
+                            &mut draft,
+                            ComponentPropertyDialogView {
+                                component_name: Some("I1"),
+                                context: &context,
+                                sheet: &sheet,
+                                advisories: &[],
+                                session_error: None,
+                                notice: None,
+                                choose_model_open: false,
+                                show_source_preview: false,
+                                quantity_policy: QuantityPresentationPolicy::default(),
+                                number_locale: UiNumberLocale::default(),
+                                model_reads: None,
+                                read_only: false,
+                            },
+                            &mut NoServices,
+                        );
+                    },
+                )
+                .shapes;
+            results.push(result);
+            shapes
+        };
+        let find = |shapes: &[egui::epaint::ClippedShape], wanted: &str| {
+            shapes.iter().find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.text() == wanted => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+        };
+        drop(run(Vec::new()));
+        let mut shapes = run(Vec::new());
+        for _ in 0..30 {
+            if find(&shapes, "1m").is_some_and(|at| at.y < 640.0) {
+                break;
+            }
+            shapes = run(vec![
+                egui::Event::PointerMoved(egui::pos2(550.0, 400.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -40.0),
+                    modifiers: egui::Modifiers::default(),
+                    phase: egui::TouchPhase::Move,
+                },
+            ]);
+        }
+        for _ in 0..30 {
+            shapes = run(Vec::new());
+        }
+        let cell = find(&shapes, "1m").expect("the second point's time is in view");
+        let button = |pressed| egui::Event::PointerButton {
+            pos: cell,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        drop(run(vec![egui::Event::PointerMoved(cell), button(true)]));
+        drop(run(vec![button(false)]));
+        for _ in 0..3 {
+            drop(run(Vec::new()));
+        }
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        drop(run(vec![key(egui::Key::A, egui::Modifiers::COMMAND)]));
+        drop(run(vec![egui::Event::Text("2m".to_owned())]));
+        drop(run(vec![key(egui::Key::Enter, egui::Modifiers::NONE)]));
+        for _ in 0..3 {
+            drop(run(Vec::new()));
+        }
+
+        assert!(
+            results
+                .iter()
+                .all(|result| *result == ComponentPropertyDialogResult::None),
+            "{results:?}"
+        );
+        assert_eq!(
+            draft
+                .get_value("pwl_data")
+                .map(PropertyValue::display_string),
+            Some("0 0 2m 10 3m 10".to_owned())
+        );
+    }
 }

@@ -536,13 +536,14 @@ fn parameters_contents(
                 // stacked headings over one table read as two tables.
                 ui.add_space(GROUP_GAP);
                 // A follower's points are its stimulus's.
+                let read_only = pane.driven_by.is_some();
                 let pwl_result = ui
-                    .add_enabled_ui(pane.driven_by.is_none(), |ui| {
+                    .add_enabled_ui(!read_only, |ui| {
                         crate::pwl_editor::render_pwl_editor(
                             ui,
                             &mut draft.pwl_editor,
-                            quantity_policy,
-                            number_locale,
+                            read_only,
+                            reach,
                         )
                     })
                     .inner;

@@ -890,7 +890,7 @@ mod tests {
         state.reset(ComponentType::VoltageSourcePwl, &sheet, values);
         state.sync_pwl_validation_error();
 
-        assert_eq!(state.pwl_editor.raw_source_draft(), Some(""));
+        assert_eq!(state.pwl_editor.text(), "");
         assert!(state.validation_errors.contains_key("pwl_data"));
         assert!(!state.pwl_editor.is_valid());
     }
@@ -906,8 +906,8 @@ mod tests {
         let mut state = ComponentPropertyDraft::default();
         state.reset(ComponentType::VoltageSourcePwl, &sheet, values);
 
-        state.pwl_editor.edit_buffers[1].1 = "1e".to_owned();
-        assert!(state.pwl_editor.apply_buffer_edits().is_err());
+        state.pwl_editor.commit_cell(3, "1e");
+        assert!(!state.pwl_editor.is_valid());
         state.set_value(
             "pwl_data",
             PropertyValue::String(state.pwl_editor.to_string()),
@@ -916,8 +916,8 @@ mod tests {
         assert!(state.validation_errors.contains_key("pwl_data"));
         assert!(!state.can_apply());
 
-        state.pwl_editor.edit_buffers[1].1 = "2".to_owned();
-        state.pwl_editor.apply_buffer_edits().unwrap();
+        state.pwl_editor.commit_cell(3, "2");
+        assert!(state.pwl_editor.is_valid());
         state.set_value(
             "pwl_data",
             PropertyValue::String(state.pwl_editor.to_string()),

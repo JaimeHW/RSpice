@@ -352,8 +352,8 @@ mod tests {
             )),
         );
 
-        state.draft.pwl_editor.edit_buffers[1].1 = "1e".to_owned();
-        assert!(state.draft.pwl_editor.apply_buffer_edits().is_err());
+        state.draft.pwl_editor.commit_cell(3, "1e");
+        assert!(!state.draft.pwl_editor.is_valid());
         state.draft.set_value(
             "pwl_data",
             PropertyValue::String(state.draft.pwl_editor.to_string()),
