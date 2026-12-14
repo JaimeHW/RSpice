@@ -30,6 +30,11 @@ pub struct ModelFileContents {
     pub subcircuits: Vec<String>,
     /// The sections a `.lib` card can choose, as the file spells them.
     pub sections: Vec<String>,
+    /// The parameters it sets with `.param` outside its subcircuits, or
+    /// those of the files it includes, each once: a foundry's switches file
+    /// holds nothing else.
+    #[serde(default)]
+    pub parameters: Vec<String>,
     /// The Verilog-A modules of the file, or of the files it names with
     /// `.hdl`.
     pub veriloga_modules: Vec<String>,
@@ -105,6 +110,16 @@ impl ModelFileContents {
             .filter(|source| is_veriloga(&source.path))
             .flat_map(|source| veriloga_module_names(&source.content))
             .collect();
+        let mut seen_parameters = BTreeSet::new();
+        let parameters = result
+            .resolved_sources
+            .iter()
+            .filter(|source| !is_veriloga(&source.path))
+            .flat_map(|source| {
+                rspice_core_netlist::library::parameter_names(&source.path, &source.content)
+            })
+            .filter(|name| seen_parameters.insert(name.to_ascii_lowercase()))
+            .collect();
         Self {
             models,
             subcircuits,
@@ -113,6 +128,7 @@ impl ModelFileContents {
                 .into_iter()
                 .map(str::to_owned)
                 .collect(),
+            parameters,
             veriloga_modules,
             skipped,
             includes: include_tree(root, result),

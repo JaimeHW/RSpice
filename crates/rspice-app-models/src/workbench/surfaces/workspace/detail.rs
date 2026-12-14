@@ -688,7 +688,14 @@ fn file_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, s
         _ => None,
     };
     let state = status.as_ref().map(|status| &status.state);
-    let line = file_line(source, catalog);
+    let parameters = match &source.key {
+        SourceKey::File(name) => super::parameters_of(&mut cx.state.workspace, cx.model)
+            .get(name)
+            .cloned()
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    let line = file_line(source, catalog, parameters.len());
     head(ui, &source.name, false, &line, |ui| {
         if !library {
             remove = Button::new("Remove\u{2026}").show(ui).clicked();
@@ -745,6 +752,11 @@ fn file_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, s
     }
     if !source.about.is_empty() {
         facts.push(Fact::new("About", &source.about));
+    }
+    // A file of parameters alone names them: they are all a run reads of it.
+    let named = parameters.join(", ");
+    if source.parts == 0 && !named.is_empty() {
+        facts.push(Fact::new("Parameters", &named));
     }
     let includes = source.includes.join(", ");
     if !includes.is_empty() {
@@ -811,9 +823,17 @@ fn file_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, s
     }
 }
 
-/// The line under a file's name: how the project keeps it, what it holds
-/// and its place in the lookup order.
-fn file_line(source: &SourceRow, catalog: &Catalog) -> String {
+/// `count` of `what`, `1 part` or `6 parameters`.
+pub(super) fn counted(count: usize, what: &str) -> String {
+    match count {
+        1 => format!("1 {what}"),
+        count => format!("{count} {what}s"),
+    }
+}
+
+/// The line under a file's name: how the project keeps it, what it holds,
+/// its parts and the parameters it sets, and its place in the lookup order.
+fn file_line(source: &SourceRow, catalog: &Catalog, parameters: usize) -> String {
     let kept = match source.kept {
         Kept::Project => "Written in this project",
         Kept::Copied => "Copied into the project",
@@ -821,9 +841,14 @@ fn file_line(source: &SourceRow, catalog: &Catalog) -> String {
         Kept::Library => "Built into RSpice",
         Kept::Folder => "In a library folder",
     };
-    let parts = match source.parts {
-        1 => "1 part".to_owned(),
-        parts => format!("{parts} parts"),
+    let parts = match (source.parts, parameters) {
+        (0, set) if set > 0 => counted(set, "parameter"),
+        (parts, 0) => counted(parts, "part"),
+        (parts, set) => format!(
+            "{} \u{b7} {}",
+            counted(parts, "part"),
+            counted(set, "parameter")
+        ),
     };
     let order = source.order.map(|order| {
         let last = catalog.sources.len();

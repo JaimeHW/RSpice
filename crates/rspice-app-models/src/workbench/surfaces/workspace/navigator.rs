@@ -46,8 +46,19 @@ pub(super) fn show(
         }
     }
     section_header(ui, "Looked up first to last", None);
+    let parameters = super::parameters_of(workspace, model);
     for source in &catalog.sources {
-        let count = source.parts.to_string();
+        // A file a run reads only for its parameters, as a foundry's
+        // switches file is, says how many it sets rather than no parts.
+        let set = match &source.key {
+            SourceKey::File(library) => parameters.get(library).map_or(0, Vec::len),
+            _ => 0,
+        };
+        let count = if source.parts == 0 && set > 0 {
+            super::detail::counted(set, "parameter")
+        } else {
+            source.parts.to_string()
+        };
         // A file is marked as its status says, in every place that lists it.
         let status = match &source.key {
             SourceKey::File(library) => model.model_file_status(library),

@@ -99,7 +99,14 @@ pub struct ModelsWorkspace {
     shown: Option<parts::Shown>,
     /// The source of the Verilog-A model in hand.
     source: Option<veriloga::ReadSource>,
+    /// The parameters each model file sets, by its library, and the stamp
+    /// of the catalogue they were read from.
+    file_parameters: Option<(u64, Arc<FileParameters>)>,
 }
+
+/// The parameters each of the project's model files sets with `.param`
+/// outside its subcircuits, by the library it was read into, each name once.
+pub(crate) type FileParameters = std::collections::BTreeMap<String, Vec<String>>;
 
 /// Where the page goes once the model being edited is saved or let go.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -258,6 +265,44 @@ pub(crate) fn replace_model_in_hand(cx: &mut Cx<'_, ModelsFeature>) {
             users: part.used_by.clone(),
         });
     }
+}
+
+/// The parameters each of `model`'s model files sets, read again from the
+/// files' text only when the catalogue changed: never on a frame.
+fn parameters_of(workspace: &mut ModelsWorkspace, model: &Model) -> Arc<FileParameters> {
+    let stamp = model.model_library_manager.content_stamp();
+    if let Some((read_at, parameters)) = &workspace.file_parameters
+        && *read_at == stamp
+    {
+        return Arc::clone(parameters);
+    }
+    let parameters = Arc::new(
+        model
+            .model_library_manager
+            .lookup_order()
+            .into_iter()
+            .map(|library| {
+                let mut seen = std::collections::BTreeSet::new();
+                let names = library
+                    .source_contents
+                    .iter()
+                    .filter(|content| {
+                        !rspice_model_library::file_contents::is_veriloga(&content.path)
+                    })
+                    .flat_map(|content| {
+                        rspice_core::library::parameter_names(
+                            &content.path,
+                            &String::from_utf8_lossy(&content.bytes),
+                        )
+                    })
+                    .filter(|name| seen.insert(name.to_ascii_lowercase()))
+                    .collect();
+                (library.name.clone(), names)
+            })
+            .collect(),
+    );
+    workspace.file_parameters = Some((stamp, Arc::clone(&parameters)));
+    parameters
 }
 
 /// The catalog as the project stands, read again only when it changed.

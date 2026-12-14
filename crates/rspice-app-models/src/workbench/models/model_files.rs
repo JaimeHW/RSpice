@@ -649,7 +649,8 @@ fn sentence(text: &str) -> String {
 }
 
 /// What a file that can be added holds, in one phrase: how many of each
-/// kind, a Verilog-A file's module by its name.
+/// kind, a Verilog-A file's module by its name. The parameters a file sets
+/// count too: a run reads a foundry's switches file for nothing else.
 fn holds(read: &ReadModelFile) -> String {
     let contents = &read.contents;
     if read.veriloga.is_some() {
@@ -663,6 +664,7 @@ fn holds(read: &ReadModelFile) -> String {
         (contents.models.len(), "model", "models"),
         (contents.subcircuits.len(), "subcircuit", "subcircuits"),
         (contents.sections.len(), "section", "sections"),
+        (contents.parameters.len(), "parameter", "parameters"),
         (
             contents.veriloga_modules.len(),
             "Verilog-A module",

@@ -104,6 +104,18 @@ fn kit_added() -> Replay {
         std::thread::sleep(Duration::from_millis(20));
     }
     let shown = replay.frames(Vec::new());
+    // The switches file holds nothing but parameters, and says how many.
+    let design = shown
+        .iter()
+        .filter(|control| control.label.starts_with("design.ngspice"))
+        .map(|control| control.label.clone())
+        .collect::<Vec<_>>();
+    assert!(
+        design
+            .iter()
+            .any(|label| label == "design.ngspice, 6 parameters"),
+        "the sheet says what design.ngspice holds: {design:?}"
+    );
     let add = only(&shown, "Add 2 files", Role::Button).center;
     replay.press_at(add);
     replay.frames(Vec::new());
