@@ -818,7 +818,9 @@ impl DigitalHost {
                 .restore_deferred(&image.update)
                 .map_err(|e| e.to_string())?;
             for term in &terms {
-                restored.event_waiters[usize::from(term.signal)].insert(image.sequence);
+                if restored.event_waiters[usize::from(term.signal)].insert(image.sequence) {
+                    restored.store.watch(term.signal);
+                }
             }
             restored.event_updates.insert(
                 image.sequence,
@@ -850,6 +852,7 @@ impl DigitalHost {
                 restored.store.bind_wait_frame(token, owner, frame.slots());
             }
         }
+        restored.sync_change_observers();
         Ok(restored)
     }
 
@@ -1198,6 +1201,75 @@ endmodule
     }
     fn transport(image: &HostCheckpoint) -> HostCheckpoint {
         serde_json::from_slice(&serde_json::to_vec(image).unwrap()).unwrap()
+    }
+
+    /// The store queues only a change something waits for, so its counts of
+    /// waiters must follow the host's lists through every way a wait begins
+    /// and ends: a wake, a `disable`, a captured event and a restored image.
+    #[test]
+    fn the_store_counts_each_signals_waiters() {
+        fn check(host: &DigitalHost, tick: u64) {
+            for signal in &host.plan.signals {
+                let index = usize::from(signal.id);
+                assert_eq!(
+                    host.store.watcher_count(signal.id),
+                    host.waiters[index].len() + host.event_waiters[index].len(),
+                    "`{}` at {tick}",
+                    signal.name
+                );
+            }
+        }
+        let mut host = host(
+            r#"
+`timescale 1ns/1ns
+module waits;
+reg clk, a, b;
+integer total, woken, captured, k;
+always #1 clk=~clk;
+always @(a or b) woken=woken+1;
+always @(posedge clk) begin a<=~a; b<=a; end
+initial begin
+  clk=0; a=0; b=0; woken=0; captured=0;
+  captured<=repeat(2) @(posedge clk) 7;
+  total=0;
+  for (k=0; k<100; k=k+1) total=total+k;
+  begin : held
+    fork
+      @(negedge a) woken=woken+1;
+      #3 disable held;
+    join
+  end
+end
+endmodule
+"#,
+        );
+        host.start().unwrap();
+        for tick in 0..12 {
+            host.advance_to(tick).unwrap();
+            check(&host, tick);
+        }
+        assert_eq!(
+            host.read(signal(&host, "total")).unwrap().to_u64(),
+            Some(4950)
+        );
+        assert_eq!(
+            host.read(signal(&host, "captured")).unwrap().to_u64(),
+            Some(7)
+        );
+        let mut restored = host
+            .fresh()
+            .restored_checkpoint(&image(&host), HostCheckpointLimits::default())
+            .unwrap();
+        check(&restored, 12);
+        for tick in 12..20 {
+            host.advance_to(tick).unwrap();
+            restored.advance_to(tick).unwrap();
+            check(&restored, tick);
+        }
+        assert_eq!(
+            restored.read(signal(&restored, "woken")),
+            host.read(signal(&host, "woken"))
+        );
     }
 
     #[test]

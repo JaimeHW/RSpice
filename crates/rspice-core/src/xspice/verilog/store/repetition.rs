@@ -48,6 +48,10 @@ impl DigitalSignalStore {
             sequence: _,
             delayed,
             transitions: _,
+            // Counts of the host's waiters, which the host compares itself.
+            watchers: _,
+            queue_every_change: _,
+            queue_activation: _,
             analog_samples,
             analog_variable_probes,
             analog_variable_inputs: _,

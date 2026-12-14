@@ -782,8 +782,13 @@ impl DigitalEnvironment for HostEnvironment<'_> {
                 .map_err(|detail| DigitalEvalError::SystemCallFailed { site, detail })?;
             return Ok(DigitalTaskOutcome::CONTINUE);
         }
-        self.effects
-            .system_task(self.plan, site, args, clock, self.origin, self.store)
+        let outcome =
+            self.effects
+                .system_task(self.plan, site, args, clock, self.origin, self.store);
+        if self.effects.observes_changes() {
+            self.store.queue_every_change();
+        }
+        outcome
     }
     fn system_function(
         &mut self,
@@ -795,8 +800,13 @@ impl DigitalEnvironment for HostEnvironment<'_> {
             CallOrigin::Process(process) => Some(process),
             CallOrigin::Observer => None,
         };
-        self.effects
-            .system_function(self.plan, site, args, process, clock, self.store)
+        let outcome = self
+            .effects
+            .system_function(self.plan, site, args, process, clock, self.store);
+        if self.effects.observes_changes() {
+            self.store.queue_every_change();
+        }
+        outcome
     }
     fn procedural_override(
         &mut self,
@@ -864,7 +874,7 @@ impl DigitalHost {
         let pending = delays::PendingDrives::for_plan(&plan, &mut scheduler);
         let checks = checks::TimingChecks::for_plan(&plan);
         let check_timer = checks::TimingChecks::timer_for_plan(&plan, &mut scheduler);
-        Self {
+        let mut host = Self {
             checkpoint_failed: false,
             nba_target,
             charge,
@@ -913,6 +923,33 @@ impl DigitalHost {
             deferred_start: Vec::new(),
             holds_monitor_region: false,
             plan,
+        };
+        host.sync_change_observers();
+        host
+    }
+
+    /// Have the store queue every change once anything reads the changes of
+    /// any signal: a monitor, a dump or a traced variable, a module path or
+    /// a timing check. Asked wherever one can appear outside a system call;
+    /// a system call asks the same of its effects itself.
+    ///
+    /// A design that can start a monitor or a dump queues every change from
+    /// the start: one started partway through an activation reads that
+    /// activation's earlier changes too.
+    fn sync_change_observers(&mut self) {
+        use rspice_veriloga::canonical_ir::digital::DigitalSystemCallKind as Kind;
+        let paths = self
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.paths.is_some());
+        let monitors_or_dumps = !self.plan.observers.is_empty()
+            || self
+                .plan
+                .system_calls
+                .iter()
+                .any(|call| matches!(call.kind, Kind::Dumpvars | Kind::Dumpon | Kind::Dumpall));
+        if paths || monitors_or_dumps || self.checks.is_some() || self.effects.observes_changes() {
+            self.store.queue_every_change();
         }
     }
 
@@ -1167,6 +1204,7 @@ impl DigitalHost {
             self.scheduler.limits(),
         );
         fresh.effects = HdlEffects::fresh(&self.plan, &self.effects);
+        fresh.sync_change_observers();
         fresh.store.inherit_bit_connections(&self.store);
         fresh.store.inherit_analog_variable_inputs(&self.store);
         for (_, target) in fresh.store.external_sources() {
@@ -2034,6 +2072,7 @@ impl DigitalHost {
     /// change dump uses.
     pub(crate) fn trace_variables(&mut self, vars: Vec<super::effects::dump::TracedVariable>) {
         self.effects.trace_variables(vars);
+        self.sync_change_observers();
     }
 
     /// Whether a traced variable has a publication or a marked change.
@@ -2143,6 +2182,8 @@ impl DigitalHost {
         // The resume state goes in **by value**: its argument list is the one
         // the previous suspension built, and handing it over is what lets the
         // same allocation carry the next suspension's arguments back out.
+        self.store
+            .queue_activation(process.kind == DigitalProcessKind::ContinuousAssign);
         let mut resume = self.slots[index].resume.take();
         let mut fork_frame = None;
         if let Some(parent) = self.slots[index].parent {
@@ -2224,7 +2265,9 @@ impl DigitalHost {
             .extend(self.store.take_expression_captures());
         for capture in self.store.take_event_captures() {
             for term in &capture.terms {
-                self.event_waiters[usize::from(term.signal)].insert(capture.sequence);
+                if self.event_waiters[usize::from(term.signal)].insert(capture.sequence) {
+                    self.store.watch(term.signal);
+                }
             }
             self.event_updates.insert(capture.sequence, capture);
         }
@@ -2572,7 +2615,9 @@ impl DigitalHost {
             if satisfied && capture.remaining.consume() {
                 let capture = self.event_updates.remove(id).unwrap();
                 for term in &capture.terms {
-                    self.event_waiters[usize::from(term.signal)].remove(id);
+                    if self.event_waiters[usize::from(term.signal)].remove(id) {
+                        self.store.unwatch(term.signal, 1);
+                    }
                 }
                 self.store.release_event_capture(capture);
             }
@@ -2689,6 +2734,7 @@ impl DigitalHost {
             };
             if let Err(position) = list.binary_search(&index) {
                 list.insert(position, index);
+                self.store.watch(term.signal);
             }
         }
     }
@@ -2696,17 +2742,25 @@ impl DigitalHost {
     /// Preserve subscription order, including when the reverse scheduler
     /// visited the slots from the tail.
     fn compact_waiters(&mut self, net: usize) {
-        self.waiters[net]
-            .retain(|&index| matches!(self.slots[index].status, ProcessStatus::AwaitingEvent(_)));
+        let list = &mut self.waiters[net];
+        let before = list.len();
+        list.retain(|&index| matches!(self.slots[index].status, ProcessStatus::AwaitingEvent(_)));
+        let left = before - list.len();
+        self.store.unwatch(DigitalSignalId::from(net), left);
     }
 
     /// A disable outside dispatch removes a single subscription immediately.
     fn unsubscribe(&mut self, index: usize) {
-        self.release_subscription(index, |_, list| {
+        let mut left = Vec::new();
+        self.release_subscription(index, |net, list| {
             if let Ok(position) = list.binary_search(&index) {
                 list.remove(position);
+                left.push(net);
             }
         });
+        for net in left {
+            self.store.unwatch(DigitalSignalId::from(net), 1);
+        }
     }
 
     /// Detach a slot, returning its terms to interpreter scratch. Dispatch

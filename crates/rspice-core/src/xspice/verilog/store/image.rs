@@ -36,6 +36,9 @@ impl Clone for DigitalSignalStore {
             sequence,
             delayed,
             transitions,
+            watchers,
+            queue_every_change,
+            queue_activation,
             analog_samples,
             analog_variable_probes,
             analog_variable_inputs,
@@ -87,6 +90,9 @@ impl Clone for DigitalSignalStore {
             sequence: *sequence,
             delayed: delayed.clone(),
             transitions: transitions.clone(),
+            watchers: watchers.clone(),
+            queue_every_change: *queue_every_change,
+            queue_activation: *queue_activation,
             analog_samples: analog_samples.clone(),
             analog_variable_probes: analog_variable_probes.clone(),
             analog_variable_inputs: analog_variable_inputs.clone(),
@@ -131,6 +137,9 @@ impl Clone for DigitalSignalStore {
             sequence,
             delayed,
             transitions,
+            watchers,
+            queue_every_change,
+            queue_activation,
             analog_samples,
             analog_variable_probes,
             analog_variable_inputs,
@@ -175,6 +184,9 @@ impl Clone for DigitalSignalStore {
             sequence: source_sequence,
             delayed: source_delayed,
             transitions: source_transitions,
+            watchers: source_watchers,
+            queue_every_change: source_queue_every_change,
+            queue_activation: source_queue_activation,
             analog_samples: source_analog_samples,
             analog_variable_probes: source_analog_variable_probes,
             analog_variable_inputs: source_analog_variable_inputs,
@@ -227,6 +239,9 @@ impl Clone for DigitalSignalStore {
         *sequence = *source_sequence;
         delayed.clone_from(source_delayed);
         transitions.clone_from(source_transitions);
+        watchers.clone_from(source_watchers);
+        *queue_every_change = *source_queue_every_change;
+        *queue_activation = *source_queue_activation;
         analog_samples.clone_from(source_analog_samples);
         analog_variable_probes.clone_from(source_analog_variable_probes);
         analog_variable_inputs.clone_from(source_analog_variable_inputs);

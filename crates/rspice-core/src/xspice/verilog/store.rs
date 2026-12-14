@@ -413,6 +413,22 @@ pub(crate) struct DigitalSignalStore {
     delayed: Vec<DigitalDeferredUpdate>,
     /// Value changes since the host last drained, oldest first.
     transitions: Vec<SignalTransition>,
+    /// How many of the host's consumers of a change watch each signal: a
+    /// waiting process or an event capture. A change of a signal none of
+    /// them watches, that no expression wait reads, and that no change
+    /// observer can see is not queued, because its dispatch would visit
+    /// nothing. Without this a loop that writes a variable millions of times
+    /// in one activation held a queued change per write until the activation
+    /// ended.
+    watchers: Paged<u32>,
+    /// Queue every change: a monitor, a dump, a traced variable, a module
+    /// path or a timing check reads the changes of any signal. Once set it
+    /// stays set for the store's life.
+    queue_every_change: bool,
+    /// Queue every change of the running activation: a continuous
+    /// assignment's, whose wait sees its own writes however late it starts
+    /// waiting, so its feedback propagates.
+    queue_activation: bool,
     /// The continuous-domain quantity each of the plan's probes reads
     /// (Verilog-AMS LRM 2.4 section 7.3.3), in probe id order.
     ///
@@ -965,6 +981,9 @@ impl DigitalSignalStore {
             sequence: Some(0),
             delayed: Vec::new(),
             transitions: Vec::new(),
+            watchers: vec![0; plan.signals.len()].into(),
+            queue_every_change: false,
+            queue_activation: false,
             analog_samples: vec![None; plan.analog_probes.len()],
             analog_variable_probes: plan.analog_probes.iter().filter_map(|probe| {
                 matches!(probe.target, rspice_veriloga::canonical_ir::digital::DigitalAnalogProbeTarget::Variable { .. })
@@ -1373,6 +1392,57 @@ impl DigitalSignalStore {
         );
     }
 
+    /// One more of the host's consumers watches `signal`'s changes.
+    pub(crate) fn watch(&mut self, signal: DigitalSignalId) {
+        if let Some(count) = self.watchers.get_mut(usize::from(signal)) {
+            *count += 1;
+        }
+    }
+
+    /// `left` fewer do.
+    pub(crate) fn unwatch(&mut self, signal: DigitalSignalId, left: usize) {
+        if left == 0 {
+            return;
+        }
+        if let Some(count) = self.watchers.get_mut(usize::from(signal)) {
+            let left = left as u32;
+            debug_assert!(*count >= left, "a signal unwatched more often than watched");
+            // Wrapping keeps a miscount on the side of queueing.
+            *count = count.wrapping_sub(left);
+        }
+    }
+
+    /// How many consumers watch `signal`.
+    #[cfg(test)]
+    pub(crate) fn watcher_count(&self, signal: DigitalSignalId) -> usize {
+        self.watchers[usize::from(signal)] as usize
+    }
+
+    /// Queue every change from now on.
+    pub(crate) fn queue_every_change(&mut self) {
+        self.queue_every_change = true;
+    }
+
+    /// Whether every change of the activation starting now is queued.
+    pub(crate) fn queue_activation(&mut self, every: bool) {
+        self.queue_activation = every;
+    }
+
+    /// Whether anything the dispatch visits can read a change of `signal`
+    /// recorded now: a consumer the host counts, a capture made earlier in
+    /// this activation (the host takes it in only when the activation ends,
+    /// but it sees the activation's later writes), or an observer of every
+    /// change.
+    fn change_is_read(&self, signal: DigitalSignalId) -> bool {
+        self.queue_every_change
+            || self.queue_activation
+            || self.watchers.get(usize::from(signal)) != Some(&0)
+            || self
+                .event_captures
+                .iter()
+                .any(|capture| capture.terms.iter().any(|term| term.signal == signal))
+    }
+
     fn record_transition(&mut self, signal: DigitalSignalId, values: TransitionValues) {
         if let Some(pending) = &mut self.external_batch {
             pending.push((signal, values));
@@ -1396,6 +1466,11 @@ impl DigitalSignalStore {
         self.note_override_input(signal);
         let sequence = self.next_sequence();
         let expressions = self.observe_expressions(signal);
+        if expressions.is_empty() && !self.change_is_read(signal) {
+            // Any other consumer that starts watching later sees only changes
+            // after it started, so nothing the dispatch visits reads this one.
+            return;
+        }
         self.transitions.push(SignalTransition {
             sequence,
             expressions,
@@ -2644,6 +2719,26 @@ mod tests {
             2.0,
             "divided by two, not one"
         );
+    }
+
+    /// A change nothing waits for is stored and not queued: a loop that writes
+    /// a variable millions of times in one activation holds no queue. One
+    /// consumer is enough to queue it, and its leaving ends that.
+    #[test]
+    fn a_change_is_queued_only_while_something_can_read_it() {
+        let plan = real_plan(DigitalRealResolution::Single, 1);
+        let mut store = DigitalSignalStore::new(&plan);
+        let signal = DigitalSignalId::from(0usize);
+        drive_real(&mut store, 0, 1.0);
+        assert!(store.take_transitions().is_empty());
+        assert_eq!(store.real_value(signal), Some(1.0));
+        store.watch(signal);
+        drive_real(&mut store, 0, 2.0);
+        assert_eq!(store.take_transitions().len(), 1);
+        store.unwatch(signal, 1);
+        drive_real(&mut store, 0, 3.0);
+        assert!(store.take_transitions().is_empty());
+        assert_eq!(store.real_value(signal), Some(3.0));
     }
 
     /// A rewrite of the value a real net already holds is not an event, the
