@@ -86,6 +86,9 @@ mod analog_samples;
 use analog_samples::AnalogReadPlan;
 #[path = "digital_eval_checkpoint.rs"]
 pub mod checkpoint;
+#[path = "digital_eval_operands.rs"]
+pub(crate) mod operands;
+use operands::{DigitalOperands, OperandRef};
 
 // ============================================================================
 // The environment
@@ -583,7 +586,7 @@ pub enum DigitalWaitRequest {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-struct DigitalEventProgram {
+pub(crate) struct DigitalEventProgram {
     root: ValueId,
     instructions: Vec<ValueId>,
     dependencies: Vec<DigitalSignalId>,
@@ -1619,6 +1622,23 @@ impl<'v> ScalarRef<'v> {
             Self::Real(value) => DigitalScalar::Real(value),
             Self::Effect => DigitalScalar::Effect,
         }
+    }
+}
+
+/// One frame's value table, as the operands of a shared instruction.
+pub(crate) struct TableOperands<'v> {
+    function: &'v CfgFunction,
+    table: &'v ValueTable,
+}
+
+impl DigitalOperands for TableOperands<'_> {
+    fn operand(&self, id: ValueId) -> Result<OperandRef<'_>, DigitalEvalError> {
+        Ok(match self.table.get(self.function, id)? {
+            ScalarRef::FourState(value) => OperandRef::FourState(Cow::Borrowed(value)),
+            ScalarRef::Integer(value) => OperandRef::Integer(value),
+            ScalarRef::Real(value) => OperandRef::Real(value),
+            ScalarRef::Effect => OperandRef::Effect,
+        })
     }
 }
 
@@ -2987,15 +3007,18 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
         self.scratch.table.get(self.function(), id)
     }
 
+    /// The running frame's values, as the operands of a shared instruction.
+    fn ops(&self) -> TableOperands<'_> {
+        TableOperands {
+            function: self.function,
+            table: &self.scratch.table,
+        }
+    }
+
     /// A system call's evaluated operands, owned: the host keeps them past
     /// this activation (a `$strobe`'s values, a journaled record).
     fn call_arguments(&self, args: &[ValueId]) -> Result<Vec<DigitalScalar>, DigitalEvalError> {
-        args.iter()
-            .map(|argument| match self.scalar(*argument)? {
-                ScalarRef::Effect => Err(DigitalEvalError::EffectValueRead(*argument)),
-                value => Ok(value.into_owned()),
-            })
-            .collect()
+        self.ops().arguments(args)
     }
 
     /// Read a value as four-state.
@@ -3005,28 +3028,7 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
 
     /// Read a value as a real, and only as one.
     fn real(&self, id: ValueId) -> Result<f64, DigitalEvalError> {
-        match self.scalar(id)? {
-            ScalarRef::Real(value) => Ok(value),
-            ScalarRef::FourState(_) | ScalarRef::Integer(_) => {
-                Err(DigitalEvalError::MixedValueDomains(id))
-            }
-            ScalarRef::Effect => Err(DigitalEvalError::EffectValueRead(id)),
-        }
-    }
-
-    fn integer(&self, id: ValueId) -> Result<i64, DigitalEvalError> {
-        match self.scalar(id)? {
-            ScalarRef::Integer(value) => Ok(i64::from(value)),
-            // Waits consume converted design ticks. DigitalDelayTicks handles
-            // the raw expression's X/Z and real conversion before this point.
-            ScalarRef::FourState(value) => value
-                .to_u64()
-                .and_then(|bits| i64::try_from(bits).ok())
-                .ok_or(DigitalEvalError::NonIntegerDelay(id)),
-            // A raw real here is malformed IR: conversion was skipped.
-            ScalarRef::Real(_) => Err(DigitalEvalError::NonIntegerDelay(id)),
-            ScalarRef::Effect => Err(DigitalEvalError::EffectValueRead(id)),
-        }
+        self.ops().real(id)
     }
 
     fn signal(&self, id: DigitalSignalId) -> Result<&'a DigitalSignal, DigitalEvalError> {
@@ -3035,29 +3037,12 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
             .ok_or(DigitalEvalError::UndeclaredSignal(id))
     }
 
-    fn array_element(
-        &self,
-        array: super::digital::DigitalArrayRef,
-        index: ValueId,
-        signed: bool,
-    ) -> Result<Option<DigitalSignalId>, DigitalEvalError> {
-        Ok(self
-            .selection_index(index, signed)?
-            .and_then(|index| array.element(index)))
-    }
-
     fn selection_index(
         &self,
         index: ValueId,
         signed: bool,
     ) -> Result<Option<i64>, DigitalEvalError> {
-        let index = match self.scalar(index)? {
-            ScalarRef::Real(value) => crate::array_index::checked_rounded_i64(value).ok(),
-            ScalarRef::Integer(value) => Some(i64::from(value)),
-            ScalarRef::FourState(value) => value.bit_index(signed),
-            ScalarRef::Effect => return Err(DigitalEvalError::EffectValueRead(index)),
-        };
-        Ok(index)
+        self.ops().selection_index(index, signed)
     }
 
     fn packed_write_target(
@@ -3066,81 +3051,7 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
         bounds: (i64, i64),
         select: super::digital::DigitalArrayWriteSelect,
     ) -> Result<Option<DigitalWriteTarget>, DigitalEvalError> {
-        use super::digital::DigitalArrayWriteSelect;
-        let declaration = self.signal(signal)?;
-        let authored = super::VectorBounds {
-            msb: bounds.0,
-            lsb: bounds.1,
-        };
-        let actual = declaration.declared_range();
-        let position = |index: i64| {
-            if authored.msb >= authored.lsb {
-                i128::from(index) - i128::from(authored.lsb)
-            } else {
-                i128::from(authored.lsb) - i128::from(index)
-            }
-        };
-        let translate = |index: i64| {
-            let offset = position(index);
-            let index = if actual.msb >= actual.lsb {
-                i128::from(actual.lsb) + offset
-            } else {
-                i128::from(actual.lsb) - offset
-            };
-            i64::try_from(index).map_err(|_| DigitalEvalError::InvalidWriteTarget(signal))
-        };
-        let Some(select) = self.resolve_indexed_select(select, authored)? else {
-            return Ok(None);
-        };
-        let select = match select {
-            DigitalArrayWriteSelect::Whole => DigitalWriteSelect::Whole,
-            DigitalArrayWriteSelect::Bit { index, signed } => {
-                let Some(index) = self
-                    .selection_index(index, signed)?
-                    .filter(|index| authored.contains(*index))
-                else {
-                    return Ok(None);
-                };
-                DigitalWriteSelect::Bit(translate(index)?)
-            }
-            DigitalArrayWriteSelect::Part { msb, lsb } => {
-                let left = position(msb);
-                let right = position(lsb);
-                if left.max(right) < 0 || left.min(right) >= i128::from(declaration.width) {
-                    return Ok(None);
-                }
-                DigitalWriteSelect::Part {
-                    msb: translate(msb)?,
-                    lsb: translate(lsb)?,
-                }
-            }
-            DigitalArrayWriteSelect::Indexed { .. } => unreachable!("resolved to a part above"),
-        };
-        Ok(Some(DigitalWriteTarget { signal, select }))
-    }
-
-    /// Resolve an indexed part-select's run-time base to the constant part it
-    /// names (IEEE 1364-2005 section 5.2.1). `None` when the base has `x` or
-    /// `z` bits or names no representable index: such a write has no effect.
-    fn resolve_indexed_select(
-        &self,
-        select: super::digital::DigitalArrayWriteSelect,
-        authored: super::VectorBounds,
-    ) -> Result<Option<super::digital::DigitalArrayWriteSelect>, DigitalEvalError> {
-        use super::digital::DigitalArrayWriteSelect;
-        let DigitalArrayWriteSelect::Indexed {
-            base,
-            signed,
-            width,
-            ascending,
-        } = select
-        else {
-            return Ok(Some(select));
-        };
-        Ok(self
-            .selection_index(base, signed)?
-            .and_then(|base| super::digital::indexed_part_bounds(authored, base, width, ascending))
-            .map(|(msb, lsb)| DigitalArrayWriteSelect::Part { msb, lsb }))
+        operands::packed_write_target(self.plan, &self.ops(), signal, bounds, select)
     }
 
     fn array_write_target(
@@ -3151,10 +3062,7 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
         bounds: (i64, i64),
         select: super::digital::DigitalArrayWriteSelect,
     ) -> Result<Option<DigitalWriteTarget>, DigitalEvalError> {
-        match self.array_element(array, index, signed)? {
-            Some(signal) => self.packed_write_target(signal, bounds, select),
-            None => Ok(None),
-        }
+        operands::array_write_target(self.plan, &self.ops(), array, index, signed, bounds, select)
     }
 
     fn blocking_write(
@@ -3162,21 +3070,18 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
         target: &DigitalWriteTarget,
         value: ValueId,
     ) -> Result<DigitalScalar, DigitalEvalError> {
-        if self.signal(target.signal)?.kind.is_real() {
-            let value = self.real(value)?;
-            self.environment.write_real_signal(target.signal, value);
-        } else {
-            let Interpreter {
-                plan,
-                function,
-                environment,
-                scratch,
-                ..
-            } = self;
-            let value = four_state_in(function, &scratch.table, value)?;
-            apply_write(plan, &mut **environment, target, &value)?;
-        }
-        Ok(DigitalScalar::Effect)
+        let Interpreter {
+            plan,
+            function,
+            environment,
+            scratch,
+            ..
+        } = self;
+        let ops = TableOperands {
+            function,
+            table: &scratch.table,
+        };
+        operands::blocking_write(plan, &mut **environment, &ops, target, value)
     }
 
     fn nonblocking_write(
@@ -3186,143 +3091,48 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
         region: DigitalSchedulingRegion,
         wait: Option<DigitalWaitRequest>,
     ) -> Result<DigitalScalar, DigitalEvalError> {
-        // Both the scalar target and resized RHS are captured at encounter time.
-        let signal = self.signal(target.signal)?;
-        let value = if signal.kind.is_real() {
-            DigitalUpdate::Real(self.real(value)?)
-        } else {
-            DigitalUpdate::FourState(
-                self.four_state(value)?
-                    .resized(target_width(signal, &target.select)?),
-            )
+        let Interpreter {
+            plan,
+            function,
+            environment,
+            scratch,
+            ..
+        } = self;
+        let ops = TableOperands {
+            function,
+            table: &scratch.table,
         };
-        self.environment.defer_update(DigitalDeferredUpdate {
-            target: target.clone(),
-            value,
-            region,
-            wait,
-        });
-        Ok(DigitalScalar::Effect)
+        operands::nonblocking_write(plan, &mut **environment, &ops, target, value, region, wait)
     }
 
     fn capture_wait(
         &mut self,
         wait: &DigitalWait,
     ) -> Result<Option<DigitalWaitRequest>, DigitalEvalError> {
-        Ok(Some(match wait {
-            DigitalWait::Repeat { count, event } => {
-                let count_value = super::digital_value::DigitalEventCount::new(
-                    self.four_state(*count)?.into_owned(),
-                );
-                if count_value.is_zero() {
-                    return Ok(None);
-                }
-                if !matches!(
-                    event.as_ref(),
-                    DigitalWait::Event(_) | DigitalWait::Expressions(_)
-                ) {
-                    return Err(DigitalEvalError::InvalidRepeatCount {
-                        value: *count,
-                        detail: "repeat requires one event control".into(),
-                    });
-                }
-                let event = self.capture_wait(event)?.expect("non-repeated event wait");
-                DigitalWaitRequest::Repeated {
-                    count: count_value,
-                    event: Box::new(event),
-                }
-            }
-            DigitalWait::Event(terms) => {
-                let mut spare = std::mem::take(&mut self.scratch.terms);
-                spare.clone_from(terms);
-                DigitalWaitRequest::Event(spare)
-            }
-            DigitalWait::Expressions(terms) => {
-                DigitalWaitRequest::Expressions(self.capture_event_expressions(terms)?)
-            }
-            DigitalWait::Call { routine, .. } => {
-                return Err(DigitalEvalError::InvalidRoutineCall {
-                    routine: *routine,
-                    detail: "a task enable is not an event control",
-                });
-            }
-            DigitalWait::Fork { .. } | DigitalWait::Disable { .. } => {
-                return Err(DigitalEvalError::InvalidEventExpression {
-                    value: ValueId::from(0usize),
-                    detail: "a fork or a disable is not an event control".into(),
-                });
-            }
-            DigitalWait::Delay(delay) => {
-                let ticks = self.integer(*delay)?;
-                if ticks < 0 {
-                    return Err(DigitalEvalError::InvalidDelay {
-                        value: *delay,
-                        delay: format!("of {ticks} design ticks"),
-                        detail: "converted delay must be nonnegative",
-                    });
-                }
-                DigitalWaitRequest::Delay(ticks)
-            }
-        }))
-    }
-
-    fn capture_event_expressions(
-        &mut self,
-        terms: &[DigitalEventExpression],
-    ) -> Result<DigitalExpressionWait, DigitalEvalError> {
-        let mut states = Vec::with_capacity(terms.len());
-        let mut dependencies = std::collections::BTreeSet::new();
-        for term in terms {
-            let key = (self.process.id, self.routine, term.value);
-            let program = match self.scratch.event_programs.get(&key) {
-                Some(program) => Arc::clone(program),
-                None => {
-                    let (instructions, dependencies) =
-                        super::digital_validate::event_expression_schedule(
-                            self.function(),
-                            term.value,
-                        )
-                        .map_err(|detail| {
-                            DigitalEvalError::InvalidEventExpression {
-                                value: term.value,
-                                detail,
-                            }
-                        })?;
-                    let program = Arc::new(DigitalEventProgram {
-                        root: term.value,
-                        instructions,
-                        dependencies,
-                    });
-                    self.scratch
-                        .event_programs
-                        .insert(key, Arc::clone(&program));
-                    program
-                }
-            };
-            dependencies.extend(program.dependencies.iter().copied());
-            if let Some(selection) = term.assignment {
-                let range = selection.array.cell_range().ok_or_else(|| {
-                    DigitalEvalError::InvalidEventExpression {
-                        value: term.value,
-                        detail: "invalid analog assignment-event array extent".into(),
-                    }
-                })?;
-                dependencies.extend(range.map(DigitalSignalId::new));
-            }
-            states.push(DigitalExpressionState {
-                assignment: term.assignment,
-                previous: self.scalar(term.value)?.into_owned(),
-                program,
-                edge: term.edge,
-            });
-        }
-        Ok(DigitalExpressionWait {
-            plan_identity: self.plan.content_identity,
-            process: self.process.id,
-            routine: self.routine,
-            states,
-            dependencies: dependencies.into_iter().collect(),
-        })
+        let Interpreter {
+            plan,
+            process,
+            function,
+            scratch,
+            routine,
+            ..
+        } = self;
+        let DigitalEvalScratch {
+            table,
+            terms,
+            event_programs,
+            ..
+        } = &mut **scratch;
+        let ops = TableOperands { function, table };
+        let mut capture = operands::WaitCapture {
+            plan,
+            process: process.id,
+            routine: *routine,
+            function,
+            terms,
+            event_programs,
+        };
+        operands::capture_wait(&mut capture, &ops, wait)
     }
 
     fn compute(&mut self, id: ValueId) -> Result<DigitalScalar, DigitalEvalError> {
@@ -3369,226 +3179,64 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
                 value
             }
             CfgValueKind::DigitalRepeatCount { input, signed } => {
-                let value = match self.scalar(*input)? {
-                    ScalarRef::Real(value) => {
-                        let count =
-                            crate::integer_runtime::real_to_integer(value).map_err(|error| {
-                                DigitalEvalError::InvalidRepeatCount {
-                                    value: id,
-                                    detail: error.to_string(),
-                                }
-                            })?;
-                        FourStateValue::from_u64(32, count.max(0) as u64)
-                    }
-                    ScalarRef::Integer(value) => {
-                        FourStateValue::from_u64(32, value as u32 as u64).repeat_count(*signed)
-                    }
-                    ScalarRef::FourState(value) => value.repeat_count(*signed),
-                    ScalarRef::Effect => return Err(DigitalEvalError::EffectValueRead(*input)),
-                };
-                Ok(DigitalScalar::FourState(value))
+                operands::repeat_count(&self.ops(), id, *input, *signed)
             }
-            CfgValueKind::DigitalDelayTicks { input, signed } => {
-                let scale = self.time_scale;
-                let precision = self.plan.timing.precision_exponent;
-                let operand = self.scalar(*input)?;
-                let ticks = match operand {
-                    ScalarRef::Real(value) => scale.delay_ticks(value, precision),
-                    ScalarRef::Integer(value) => {
-                        scale.integer_delay_ticks(value as i64 as u64, precision)
-                    }
-                    ScalarRef::FourState(value) => {
-                        scale.integer_delay_ticks(value.delay_units(*signed), precision)
-                    }
-                    ScalarRef::Effect => return Err(DigitalEvalError::EffectValueRead(*input)),
-                }
-                .map_err(|detail| DigitalEvalError::InvalidDelay {
-                    value: id,
-                    delay: match operand {
-                        ScalarRef::Real(value) => value.to_string(),
-                        ScalarRef::Integer(value) => value.to_string(),
-                        ScalarRef::FourState(value) => value.spelling(),
-                        ScalarRef::Effect => unreachable!("an effect is refused above"),
-                    },
-                    detail,
-                })?;
-                Ok(DigitalScalar::FourState(FourStateValue::from_u64(
-                    64,
-                    ticks as u64,
-                )))
-            }
+            CfgValueKind::DigitalDelayTicks { input, signed } => operands::delay_ticks(
+                &self.ops(),
+                id,
+                *input,
+                *signed,
+                self.time_scale,
+                self.plan.timing.precision_exponent,
+            ),
             CfgValueKind::DigitalDriverQuery { query, port, index } => {
-                let index = if query.takes_index() {
-                    match self.scalar(*index)? {
-                        ScalarRef::Integer(value) => u64::try_from(value).ok(),
-                        // A negative `integer` reads as a large index, past
-                        // every driver.
-                        ScalarRef::FourState(value) => value.to_u64(),
-                        ScalarRef::Real(_) => None,
-                        ScalarRef::Effect => {
-                            return Err(DigitalEvalError::EffectValueRead(*index));
-                        }
-                    }
-                } else {
-                    Some(0)
-                };
-                let value = self
-                    .environment
-                    .driver_query(*port, *query, index)
-                    .map_err(|detail| DigitalEvalError::DriverAccess { value: id, detail })?;
-                if value.width() != query.bit_width() {
-                    return Err(DigitalEvalError::DriverAccess {
-                        value: id,
-                        detail: format!(
-                            "{} answered {} bits where it returns {}",
-                            query.name(),
-                            value.width(),
-                            query.bit_width()
-                        ),
-                    });
-                }
-                Ok(DigitalScalar::FourState(value))
+                operands::driver_query(&self.ops(), &*self.environment, id, *query, *port, *index)
             }
             // The drivers of the net a resolution function is resolving
             // (IEEE 1800-2017 section 6.6.7). The array belongs to the
             // kernel, not to the function's frame, so both of these ask the
             // environment at the moment they run.
             CfgValueKind::DigitalResolverDriverCount => {
-                let count = self.environment.resolution_drivers().len();
-                Ok(DigitalScalar::FourState(FourStateValue::from_u64(
-                    32,
-                    u32::try_from(count).unwrap_or(i32::MAX as u32).into(),
-                )))
+                Ok(operands::resolver_driver_count(&*self.environment))
             }
             CfgValueKind::DigitalResolverDriver { index } => {
-                let offset = match self.scalar(*index)? {
-                    ScalarRef::Integer(value) => usize::try_from(value).ok(),
-                    ScalarRef::FourState(value) => {
-                        value.to_u64().and_then(|value| usize::try_from(value).ok())
-                    }
-                    ScalarRef::Real(_) => None,
-                    ScalarRef::Effect => return Err(DigitalEvalError::EffectValueRead(*index)),
-                };
-                // Section 7.4.6: a read outside an unpacked array's bounds
-                // answers the element type's default, which for `real` is
-                // 0.0. A negative index, an `x` one and one past the last
-                // driver all read as out of bounds.
-                let value = offset
-                    .and_then(|offset| self.environment.resolution_drivers().get(offset))
-                    .copied()
-                    .unwrap_or(0.0);
-                Ok(DigitalScalar::Real(value))
+                operands::resolver_driver(&self.ops(), &*self.environment, *index)
             }
-            CfgValueKind::DigitalTime { query } => {
-                use super::digital::DigitalTimeQuery;
-                let clock = self
-                    .environment
-                    .read_clock()
-                    .ok_or(DigitalEvalError::ClockUnavailable)?;
-                if !clock.absolute_seconds.is_finite() || clock.absolute_seconds < 0.0 {
-                    return Err(DigitalEvalError::InvalidClock);
-                }
-                let divisor = self
-                    .process
-                    .time_scale
-                    .ticks_per_unit(self.plan.timing.precision_exponent)
-                    .map_err(|_| DigitalEvalError::InvalidClock)?;
-                match query {
-                    DigitalTimeQuery::AbsoluteTime => {
-                        Ok(DigitalScalar::Real(clock.absolute_seconds))
-                    }
-                    DigitalTimeQuery::RealTime => {
-                        Ok(DigitalScalar::Real(clock.tick as f64 / divisor as f64))
-                    }
-                    DigitalTimeQuery::Time | DigitalTimeQuery::ShortTime => {
-                        // Round nonnegative time to the nearest module unit
-                        // using integer division, including exact half units.
-                        // No f64 round trip may lose the low bits of $time.
-                        let remainder = clock.tick % divisor;
-                        let rounded =
-                            clock.tick / divisor + u64::from(remainder >= divisor - remainder);
-                        Ok(DigitalScalar::FourState(FourStateValue::from_u64(
-                            query.bit_width().expect("integer time query"),
-                            rounded,
-                        )))
-                    }
-                }
-            }
+            CfgValueKind::DigitalTime { query } => operands::time_query(
+                &*self.environment,
+                self.plan,
+                self.process.time_scale,
+                *query,
+            ),
             CfgValueKind::FourStateConstant(value) => Ok(DigitalScalar::FourState(value.clone())),
             CfgValueKind::IntegerConstant(value) => Ok(DigitalScalar::Integer(*value)),
             CfgValueKind::DigitalArrayOffset {
                 dimensions,
                 indices,
             } => {
-                if dimensions.len() != indices.len() {
-                    return Err(DigitalEvalError::InvalidArrayShape(id));
-                }
-                if !self.scratch.array_layouts.contains_key(dimensions) {
-                    let layout = crate::array_index::UnpackedArrayLayout::new(
-                        dimensions,
-                        crate::semantic::MAX_PARAMETER_ARRAY_ELEMENTS as usize,
-                    )
-                    .map_err(|_| DigitalEvalError::InvalidArrayShape(id))?;
-                    self.scratch
-                        .array_layouts
-                        .insert(dimensions.clone(), layout);
-                }
-                let layout = &self.scratch.array_layouts[dimensions];
-                let mut offset = 0usize;
-                for (axis, &(index, signed)) in layout.axes().iter().zip(indices) {
-                    let Some(index) = self.selection_index(index, signed)? else {
-                        return Ok(DigitalScalar::FourState(FourStateValue::splat(
-                            64,
-                            FourStateBit::Unknown,
-                        )));
-                    };
-                    let Ok(coordinate) = crate::array_index::checked_integer_array_slot(
-                        index,
-                        0,
-                        axis.len(),
-                        axis.left.min(axis.right),
-                    ) else {
-                        return Ok(DigitalScalar::FourState(FourStateValue::splat(
-                            64,
-                            FourStateBit::Unknown,
-                        )));
-                    };
-                    offset += coordinate * axis.stride();
-                }
-                Ok(DigitalScalar::FourState(FourStateValue::from_u64(
-                    64,
-                    offset as u64,
-                )))
+                let DigitalEvalScratch {
+                    table,
+                    array_layouts,
+                    ..
+                } = &mut *self.scratch;
+                let ops = TableOperands {
+                    function: self.function,
+                    table,
+                };
+                operands::array_offset(&ops, array_layouts, id, dimensions, indices)
             }
             CfgValueKind::DigitalArrayRead {
                 array,
                 index,
                 signed,
-            } => {
-                let element = self.array_element(*array, *index, *signed)?;
-                let declaration = self.signal(array.base)?;
-                if declaration.kind.is_real() {
-                    // IEEE 1364-2005 section 5.2.2 makes an invalid index
-                    // (outside the bounds, or with an x or z bit) read x,
-                    // which a real cannot hold, and says no more. Read 0.0,
-                    // as IEEE 1800-2017 Table 7-1 and Icarus do; a write
-                    // through such an index changes nothing (below).
-                    let value = match element {
-                        Some(id) => self
-                            .environment
-                            .read_real_signal(id)
-                            .ok_or(DigitalEvalError::SignalUnavailable(id))?,
-                        None => 0.0,
-                    };
-                    Ok(DigitalScalar::Real(value))
-                } else {
-                    let value = match element {
-                        Some(id) => read_signal(self.environment, self.signal(id)?)?,
-                        None => FourStateValue::splat(declaration.width, FourStateBit::Unknown),
-                    };
-                    Ok(DigitalScalar::FourState(value))
-                }
-            }
+            } => operands::array_read(
+                self.plan,
+                &*self.environment,
+                &self.ops(),
+                *array,
+                *index,
+                *signed,
+            ),
             CfgValueKind::DigitalPackedBlockingWrite {
                 signal,
                 select,
@@ -3660,15 +3308,7 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
             // shared for the same reason.
             CfgValueKind::RealConstant(value) => Ok(DigitalScalar::Real(*value)),
             CfgValueKind::DigitalRealSignalRead { signal } => {
-                let id = *signal;
-                // Asked of the plan first, so an id the plan does not declare
-                // reports as that rather than as an environment miss.
-                self.signal(id)?;
-                let value = self
-                    .environment
-                    .read_real_signal(id)
-                    .ok_or(DigitalEvalError::SignalUnavailable(id))?;
-                Ok(DigitalScalar::Real(value))
+                operands::read_real_signal_value(self.plan, &*self.environment, *signal)
             }
             // Verilog-AMS LRM 2.4 section 7.3.3's probe of a continuous net
             // from a discrete context. Asked of the plan first, for the reason
@@ -3679,81 +3319,20 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
             // question, and it is deliberately not asked here — the
             // interpreter has no clock to compare the two domains' against.
             CfgValueKind::DigitalAnalogVariable { probe, array_index } => {
-                use super::digital::DigitalAnalogQuantity;
-                let probe_id = if let Some(selection) = array_index {
-                    let selected = match self.scalar(selection.index)? {
-                        ScalarRef::Real(value) => crate::array_index::checked_rounded_i64(value).ok(),
-                        ScalarRef::Integer(value) => Some(i64::from(value)),
-                        ScalarRef::FourState(value) => value.bit_index(selection.signed),
-                        ScalarRef::Effect => return Err(DigitalEvalError::EffectValueRead(selection.index)),
-                    }.ok_or(DigitalEvalError::InvalidNumericConversion {
-                        value: selection.index,
-                        detail: "analog array index contains X/Z or is outside the signed 64-bit range",
-                    })?;
-                    let offset = i128::from(selected) - i128::from(selection.lower);
-                    if offset < 0 || offset >= i128::from(selection.len) {
-                        return Err(DigitalEvalError::InvalidNumericConversion {
-                            value: selection.index,
-                            detail: "analog array index is outside the declared bounds",
-                        });
-                    }
-                    let slot = usize::from(*probe)
-                        .checked_add(offset as usize)
-                        .ok_or(DigitalEvalError::UndeclaredAnalogProbe(*probe))?;
-                    let slot = u32::try_from(slot)
-                        .map_err(|_| DigitalEvalError::UndeclaredAnalogProbe(*probe))?;
-                    DigitalAnalogProbeId::new(slot)
-                } else {
-                    *probe
-                };
-                let declaration = self
-                    .plan
-                    .analog_probe(probe_id)
-                    .ok_or(DigitalEvalError::UndeclaredAnalogProbe(probe_id))?;
-                let value = self
-                    .environment
-                    .read_analog_variable(probe_id)
-                    .ok_or(DigitalEvalError::AnalogProbeUnavailable(probe_id))?;
-                if declaration.quantity == DigitalAnalogQuantity::IntegerVariable {
-                    if !value.is_finite()
-                        || value.fract() != 0.0
-                        || value < f64::from(i32::MIN)
-                        || value > f64::from(i32::MAX)
-                    {
-                        return Err(DigitalEvalError::InvalidNumericConversion {
-                            value: id,
-                            detail: "an analog integer sample must be a finite signed 32-bit integer",
-                        });
-                    }
-                    Ok(DigitalScalar::FourState(FourStateValue::from_integer(
-                        32,
-                        value as i128,
-                    )))
-                } else {
-                    Ok(DigitalScalar::Real(value))
-                }
+                operands::analog_variable(
+                    self.plan,
+                    &*self.environment,
+                    &self.ops(),
+                    id,
+                    *probe,
+                    array_index.as_ref(),
+                )
             }
             CfgValueKind::DigitalAnalogFlow { probe } => {
-                let id = *probe;
-                if self.plan.analog_probe(id).is_none() {
-                    return Err(DigitalEvalError::UndeclaredAnalogProbe(id));
-                }
-                let value = self
-                    .environment
-                    .read_analog_flow(id)
-                    .ok_or(DigitalEvalError::AnalogProbeUnavailable(id))?;
-                Ok(DigitalScalar::Real(value))
+                operands::analog_flow(self.plan, &*self.environment, *probe)
             }
             CfgValueKind::DigitalAnalogPotential { probe } => {
-                let id = *probe;
-                if self.plan.analog_probe(id).is_none() {
-                    return Err(DigitalEvalError::UndeclaredAnalogProbe(id));
-                }
-                let value = self
-                    .environment
-                    .read_analog_potential(id)
-                    .ok_or(DigitalEvalError::AnalogProbeUnavailable(id))?;
-                Ok(DigitalScalar::Real(value))
+                operands::analog_potential(self.plan, &*self.environment, *probe)
             }
             CfgValueKind::DigitalRealNegate { input } => {
                 Ok(DigitalScalar::Real(-self.real(*input)?))
@@ -3775,33 +3354,10 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
                 )))
             }
             CfgValueKind::DigitalIntegerToReal { input, signed } => {
-                let value = match self.scalar(*input)? {
-                    // A digital-domain conversion: x and z bits read as 0.
-                    ScalarRef::FourState(value) => value.to_real_unknown_as_zero(*signed),
-                    ScalarRef::Integer(value) => Ok(value as f64),
-                    ScalarRef::Real(_) => return Err(DigitalEvalError::MixedValueDomains(*input)),
-                    ScalarRef::Effect => return Err(DigitalEvalError::EffectValueRead(*input)),
-                }
-                .map_err(|detail| DigitalEvalError::InvalidNumericConversion {
-                    value: id,
-                    detail,
-                })?;
-                Ok(DigitalScalar::Real(value))
+                operands::integer_to_real(&self.ops(), id, *input, *signed)
             }
             CfgValueKind::DigitalRealToInteger { input, width } => {
-                let real = self.real(*input)?;
-                // An infinity or NaN has no integer: it converts to all `x`,
-                // as Icarus converts it, rather than stopping the process.
-                if !real.is_finite() {
-                    return Ok(DigitalScalar::FourState(FourStateValue::splat(
-                        *width,
-                        FourStateBit::Unknown,
-                    )));
-                }
-                let value = FourStateValue::from_real(*width, real).map_err(|detail| {
-                    DigitalEvalError::InvalidNumericConversion { value: id, detail }
-                })?;
-                Ok(DigitalScalar::FourState(value))
+                operands::real_to_integer(&self.ops(), id, *input, *width)
             }
             CfgValueKind::DigitalSystemTask { site, args } => {
                 let arguments = self.call_arguments(args)?;
@@ -3864,27 +3420,9 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
                 }
                 Ok(DigitalScalar::Effect)
             }
-            CfgValueKind::DigitalPure { function, args } => match function {
-                digital_value::DigitalPureFunction::Math(math) => {
-                    if args.len() != math.arity() {
-                        return Err(DigitalEvalError::InvalidSystemCall(id));
-                    }
-                    let mut operands = [0.0f64; 2];
-                    for (slot, argument) in operands.iter_mut().zip(args) {
-                        *slot = self.real(*argument)?;
-                    }
-                    Ok(DigitalScalar::Real(math.apply(&operands[..args.len()])))
-                }
-                digital_value::DigitalPureFunction::Clog2 => {
-                    let [argument] = args.as_slice() else {
-                        return Err(DigitalEvalError::InvalidSystemCall(id));
-                    };
-                    let value = self.four_state(*argument)?;
-                    Ok(DigitalScalar::FourState(digital_value::clog2(
-                        value.as_ref(),
-                    )))
-                }
-            },
+            CfgValueKind::DigitalPure { function, args } => {
+                operands::pure(&self.ops(), id, *function, args)
+            }
             // IEEE 754 bit-pattern operations are separate from numeric conversion.
             CfgValueKind::DigitalRealToBits { input } => {
                 let value = self.real(*input)?;
@@ -3894,32 +3432,13 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
                 )))
             }
             CfgValueKind::DigitalBitsToReal { input } => {
-                let input = *input;
-                let bits = self.four_state(input)?;
-                // `to_u64` refuses a value with an unknown bit, which is
-                // exactly the case this node has no answer for. Its `None` is
-                // the refusal, reported under this node's own name rather than
-                // turned into a number.
-                let Some(bits) = bits.resized(64).to_u64() else {
-                    return Err(DigitalEvalError::UnknownBitsToReal(input));
-                };
-                Ok(DigitalScalar::Real(f64::from_bits(bits)))
+                operands::bits_to_real(&self.ops(), *input)
             }
             CfgValueKind::DigitalRealSelect {
                 condition,
                 then_value,
                 else_value,
-            } => {
-                let (condition, then_value, else_value) = (*condition, *then_value, *else_value);
-                let condition = truth(&*self.four_state(condition)?);
-                let then_value = self.real(then_value)?;
-                let else_value = self.real(else_value)?;
-                Ok(DigitalScalar::Real(match condition {
-                    FourStateBit::One => then_value,
-                    FourStateBit::Zero => else_value,
-                    FourStateBit::Unknown | FourStateBit::HighImpedance => 0.0,
-                }))
-            }
+            } => operands::real_select(&self.ops(), *condition, *then_value, *else_value),
             CfgValueKind::DigitalBitwise { op, left, right } => {
                 let (op, left, right) = (*op, *left, *right);
                 let left = self.four_state(left)?;
@@ -4025,62 +3544,13 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
                 index,
                 bounds,
                 signed,
-            } => {
-                let input = self.four_state(*input)?;
-                let bit = self
-                    .selection_index(*index, *signed)?
-                    .map(|index| {
-                        super::VectorBounds {
-                            msb: bounds.0,
-                            lsb: bounds.1,
-                        }
-                        .position_of(index)
-                    })
-                    .and_then(|position| u32::try_from(position).ok())
-                    .filter(|position| *position < input.width())
-                    .map_or(FourStateBit::Unknown, |position| input.bit(position));
-                Ok(DigitalScalar::FourState(FourStateValue::splat(1, bit)))
-            }
+            } => operands::bit_select(&self.ops(), *input, *index, *bounds, *signed),
             CfgValueKind::DigitalPackedUpdate {
                 input,
                 bounds,
                 select,
                 value,
-            } => {
-                use super::digital::DigitalArrayWriteSelect;
-                let mut current = self.four_state(*input)?.into_owned();
-                let range = super::VectorBounds {
-                    msb: bounds.0,
-                    lsb: bounds.1,
-                };
-                let Some(select) = self.resolve_indexed_select(*select, range)? else {
-                    return Ok(DigitalScalar::FourState(current));
-                };
-                let select = match select {
-                    DigitalArrayWriteSelect::Whole => DigitalWriteSelect::Whole,
-                    DigitalArrayWriteSelect::Bit { index, signed } => {
-                        let Some(index) = self
-                            .selection_index(index, signed)?
-                            .filter(|index| range.contains(*index))
-                        else {
-                            return Ok(DigitalScalar::FourState(current));
-                        };
-                        DigitalWriteSelect::Bit(index)
-                    }
-                    DigitalArrayWriteSelect::Part { msb, lsb } => {
-                        DigitalWriteSelect::Part { msb, lsb }
-                    }
-                    DigitalArrayWriteSelect::Indexed { .. } => {
-                        unreachable!("resolved to a part above")
-                    }
-                };
-                let width = select
-                    .checked_width(range)
-                    .ok_or(DigitalEvalError::InvalidPackedUpdate(id))?;
-                let replacement = self.four_state(*value)?.resized(width);
-                patch(&mut current, select.low_position(range), &replacement);
-                Ok(DigitalScalar::FourState(current))
-            }
+            } => operands::packed_update(&self.ops(), id, *input, *bounds, *select, *value),
             CfgValueKind::DigitalIndexedPartSelect {
                 input,
                 base,
@@ -4088,33 +3558,15 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
                 bounds,
                 width,
                 ascending,
-            } => {
-                let range = super::VectorBounds {
-                    msb: bounds.0,
-                    lsb: bounds.1,
-                };
-                // The stored position of the part's least significant bit.
-                let low = self
-                    .selection_index(*base, *signed)?
-                    .and_then(|base| {
-                        super::digital::indexed_part_bounds(range, base, *width, *ascending)
-                    })
-                    .and_then(|(msb, lsb)| {
-                        let msb = range.checked_position_of(msb)?;
-                        Some(msb.min(range.checked_position_of(lsb)?))
-                    });
-                let mut part = FourStateValue::splat(*width, FourStateBit::Unknown);
-                if let Some(low) = low {
-                    let input = self.four_state(*input)?;
-                    for offset in 0..*width {
-                        let source = i128::from(low) + i128::from(offset);
-                        if (0..i128::from(input.width())).contains(&source) {
-                            part.set_bit(offset, input.bit(source as u32));
-                        }
-                    }
-                }
-                Ok(DigitalScalar::FourState(part))
-            }
+            } => operands::indexed_part_select(
+                &self.ops(),
+                *input,
+                *base,
+                *signed,
+                *bounds,
+                *width,
+                *ascending,
+            ),
             CfgValueKind::DigitalPartSelect { input, msb, lsb } => {
                 let (input, msb, lsb) = (*input, *msb, *lsb);
                 let input = self.four_state(input)?;
@@ -4124,33 +3576,15 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
             }
             CfgValueKind::DigitalConcat { parts } => {
                 // The operand list is read straight out of the function, which
-                // outlives this call, and gathered into the reused buffer
-                // rather than a fresh one. The buffer and the value table are
-                // different fields of the scratch, so borrowing them apart is
-                // what lets the gather read operands while it fills.
-                let function = self.function();
+                // outlives this call, and gathered into the reused buffer.
                 let DigitalEvalScratch {
                     table, operands, ..
                 } = &mut *self.scratch;
-                operands.clear();
-                let mut failure = None;
-                for part in parts {
-                    match four_state_in(function, table, *part) {
-                        Ok(value) => operands.push(value.into_owned()),
-                        Err(error) => {
-                            failure = Some(error);
-                            break;
-                        }
-                    }
-                }
-                let outcome = match failure {
-                    Some(error) => Err(error),
-                    None => Ok(DigitalScalar::FourState(digital_value::concat(
-                        operands.as_slice(),
-                    ))),
+                let ops = TableOperands {
+                    function: self.function,
+                    table,
                 };
-                operands.clear();
-                outcome
+                operands::concat(&ops, parts, operands)
             }
             CfgValueKind::DigitalSelect {
                 condition,
@@ -4176,42 +3610,26 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
                 value,
                 enable,
             } => {
-                let (driver, value, enable) = (*driver, *value, *enable);
-                // One write node for both domains. What the driven net carries
-                // is a property of the net, and the plan already recorded it —
-                // reading it here is what keeps `assign` one construct rather
-                // than two that could drift apart.
-                let signal = self.signal(target.signal)?;
-                if signal.kind.is_real() {
-                    let value = self.real(value)?;
-                    self.environment
-                        .drive_real_signal(DigitalRealDrive { driver, value });
-                    return Ok(DigitalScalar::Effect);
-                }
-                // Resized here for the same reason a nonblocking update is:
-                // section 5.2.1's width belongs to the assignment, and the
-                // assignment is here. What the kernel later does with the
-                // contribution cannot recover a width it was not given.
-                let width = target_width(signal, &target.select)?;
                 let Interpreter {
+                    plan,
                     function,
                     environment,
                     scratch,
                     ..
                 } = self;
-                let mut value = four_state_in(function, &scratch.table, value)?.resized(width);
-                // A gated driver's enable rides one bit above its data.
-                if let Some(enable) = enable {
-                    let enable = four_state_in(function, &scratch.table, enable)?.bit(0);
-                    value = value.resized(width + 1);
-                    value.set_bit(width, enable);
-                }
-                environment.drive_signal(DigitalDrive {
-                    driver,
-                    target: target.clone(),
-                    value,
-                });
-                Ok(DigitalScalar::Effect)
+                let ops = TableOperands {
+                    function,
+                    table: &scratch.table,
+                };
+                operands::driver_write(
+                    plan,
+                    &mut **environment,
+                    &ops,
+                    *driver,
+                    target,
+                    *value,
+                    *enable,
+                )
             }
             CfgValueKind::DigitalNonblockingWrite {
                 target,
