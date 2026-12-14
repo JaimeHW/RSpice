@@ -1,12 +1,13 @@
 //! The electronic load (`I… LOAD=CC|CR|CP|CV`) in each analysis it takes
 //! part in, against the law it is built from: the operating point and its
 //! report, a sweep of its setpoint, its small-signal conductance, a
-//! transient that turns it on and latches it, and a periodic steady state.
+//! transient that turns it on and latches it, a periodic steady state and
+//! harmonic balance.
 //! The `load` and `Vsat=` forms LTspice and QSPICE write are checked against
 //! both tools in `netlist/foreign_deck_syntax.rs`.
 
 use rspice_core::SimulationResult;
-use rspice_core::analysis::PssConfig;
+use rspice_core::analysis::{HbConfig, PssConfig};
 use rspice_core::engine::Engine;
 use rspice_core::netlist::Netlist;
 
@@ -250,6 +251,98 @@ fn a_periodic_steady_state_carries_the_load_through_each_period() {
         let supply = 6.0 + (std::f64::consts::TAU * 1e3 * time).sin();
         let expected = 0.5 * (supply + (supply * supply - 16.0).sqrt());
         converged(&format!("V(out) at {time:e} s"), *v, expected);
+    }
+}
+
+#[test]
+fn harmonic_balance_starts_from_the_operating_point() {
+    // A 2 W load on a steady 6 V supply through 2 ohms has no solution below
+    // its knee, so harmonic balance has to start from the operating point,
+    // not from a guess near zero. It holds v = 3 + sqrt(5) with no ripple.
+    // The DC row meets the solve's tolerance times its scale, the sum of
+    // its terms (0.5 S x 6 V, 0.5 S x v and 2 W / v, which sum to 6 A), plus
+    // its abstol; across the 0.5 S of the resistor less the load's 2 W / v², a
+    // current error moves V(out) by that over 0.42 S.
+    let deck = "harmonic balance from the operating point\nV1 in 0 SIN(6 0 1k)\n\
+                R1 in out 2\nI1 out 0 DC 2 LOAD=CP\n.end\n";
+    let config = HbConfig::new(1e3);
+    let bound = (config.tolerance * 6.0 + config.abstol) / 0.42;
+    let hb = Engine::default()
+        .run_hb(&parse(deck), config)
+        .unwrap_or_else(|error| panic!("harmonic balance solves: {error}"));
+    assert!(hb.converged);
+    let out = hb
+        .result
+        .spectral_voltages
+        .iter()
+        .find(|row| row.node_name.eq_ignore_ascii_case("out"))
+        .expect("V(out) solved");
+    assert_close("V(out)", out.dc(), 3.0 + 5f64.sqrt(), bound);
+    for harmonic in 1..out.coefficients.len() {
+        assert_close(
+            &format!("V(out) harmonic {harmonic}"),
+            out.magnitude(harmonic),
+            0.0,
+            bound,
+        );
+    }
+}
+
+#[test]
+fn harmonic_balance_carries_the_load_through_each_instant() {
+    // The same load with 1 V of ripple on the supply, on 2N + 1 collocation
+    // instants. The circuit is memoryless, so at each instant the spectra
+    // put back together solve the load's own law, (s - v)/2 = 2/v.
+    const HARMONICS: usize = 10;
+    const TOLERANCE: f64 = 1e-10;
+    const ABSTOL: f64 = 1e-14;
+    let deck = "harmonic balance e-load\nV1 in 0 SIN(6 1 1k)\nR1 in out 2\n\
+                I1 out 0 DC 2 LOAD=CP\n.end\n";
+    let mut config = HbConfig::new(1e3)
+        .with_harmonics(HARMONICS)
+        .with_collocation_points(2 * HARMONICS + 1);
+    config.tolerance = TOLERANCE;
+    config.abstol = ABSTOL;
+    let hb = Engine::default()
+        .run_hb(&parse(deck), config)
+        .unwrap_or_else(|error| panic!("harmonic balance solves: {error}"));
+    assert!(hb.converged);
+    let spectrum = |name: &str| {
+        &hb.result
+            .spectral_voltages
+            .iter()
+            .find(|row| row.node_name.eq_ignore_ascii_case(name))
+            .unwrap_or_else(|| panic!("V({name}) solved"))
+            .coefficients
+    };
+    let (supply, out) = (spectrum("in"), spectrum("out"));
+    let at = |coefficients: &[num_complex::Complex64], phase: f64| {
+        coefficients
+            .iter()
+            .enumerate()
+            .map(|(k, c)| {
+                let angle = k as f64 * phase;
+                c.re * angle.cos() - c.im * angle.sin()
+            })
+            .sum::<f64>()
+    };
+    // Each harmonic of the out row meets TOLERANCE times the row's scale,
+    // plus ABSTOL. The scale sums the magnitudes of the row's terms: the
+    // resistor's two node currents (each under 0.5 S x 7 V) and the load's
+    // (under 2 W / 4 V), each harmonic at most twice its waveform's peak.
+    // An instant's current error is at most twice the sum over the N + 1
+    // harmonics, whichever one- or two-sided spectrum the solve keeps.
+    let scale = 2.0 * (3.5 + 3.5 + 0.5);
+    let bound = 2.0 * (HARMONICS + 1) as f64 * (TOLERANCE * scale + ABSTOL);
+    let points = 2 * HARMONICS + 1;
+    for point in 0..points {
+        let phase = std::f64::consts::TAU * point as f64 / points as f64;
+        let (s, v) = (at(supply, phase), at(out, phase));
+        let error = (s - v) / 2.0 - 2.0 / v;
+        assert!(
+            error.abs() <= bound,
+            "instant {point}: V(in) {s}, V(out) {v}, current error {error:e} A over {bound:e} A"
+        );
     }
 }
 

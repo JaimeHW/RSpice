@@ -1222,7 +1222,11 @@ impl HbSolver {
 
         if dc_seed_policy == HbDcSeedPolicy::Enabled {
             // Step 0: Solve DC operating point first. This is the historical
-            // RSpice default when no TAHB mode is authored.
+            // RSpice default when no TAHB mode is authored. The DC solve
+            // opens from its own estimate, so the state it was handed (the
+            // engine's operating point, when it found one) is kept for a
+            // solve that does not settle.
+            let seed = (state.x.clone(), state.mna_branch_currents.clone());
             match self.solve_dc_operating_point_with_abort(state, abort) {
                 Ok(_dc_solution) => {
                     // DC solution is now stored in state.x[node][0]. Initialize
@@ -1238,7 +1242,13 @@ impl HbSolver {
                         spectrum[1..].fill(Complex64::ZERO);
                     }
                 }
-                Err(error) if error.is_convergence_failure() => {}
+                // Its last iterate is no operating point: the orbit starts
+                // from the seed instead, which a constant-power load needs,
+                // since its DC solve can stall where the load has no
+                // solution below its knee.
+                Err(error) if error.is_convergence_failure() => {
+                    (state.x, state.mna_branch_currents) = seed;
+                }
                 Err(err) => return Err(err),
             }
             // If the DC seed does not converge, continue with the existing
