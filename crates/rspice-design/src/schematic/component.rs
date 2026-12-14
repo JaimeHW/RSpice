@@ -1207,6 +1207,14 @@ impl Component {
         })
     }
 
+    /// Where the centre of the artwork this instance draws sits, in
+    /// unrotated symbol coordinates: the origin, except for the icon of a
+    /// code model's grown box, drawn wherever centres its ink in the box.
+    pub fn artwork_offset(&self) -> (f32, f32) {
+        self.catalog_artwork()
+            .map_or((0.0, 0.0), |artwork| artwork.icon_offset())
+    }
+
     /// The lines a code model's grown box draws in code round its icon:
     /// the box, every lead and their marks, in unrotated symbol
     /// coordinates.

@@ -2,8 +2,9 @@
 
 use super::super::{
     drawing::{
-        compatible_builtin_xspice_asset, draw_artwork_lead_extensions, draw_port_direction_overlay,
-        draw_symbol_resolution_error, missing_symbol_name, port_symbol_stroke,
+        artwork_centre, compatible_builtin_xspice_asset, draw_artwork_lead_extensions,
+        draw_port_direction_overlay, draw_symbol_resolution_error, missing_symbol_name,
+        port_symbol_stroke,
     },
     lod::{self, Emphasis, StrokeRole},
     resolved_symbol_render::{draw_resolved_symbol, resolved_symbol_world_bounds},
@@ -122,7 +123,7 @@ pub fn draw_component_preview(
                     symbol,
                     width,
                     height,
-                    preview_pos,
+                    artwork_centre(&preview_component, preview_pos, viewport.zoom),
                     viewport.zoom,
                     adjusted_rotation,
                     preview_component.mirror_h,
@@ -270,7 +271,7 @@ pub fn draw_shelf_drag_preview(
                 symbol,
                 width,
                 height,
-                preview_pos,
+                artwork_centre(&component, preview_pos, viewport.zoom),
                 viewport.zoom,
                 adjusted_rotation,
                 mirror_h,

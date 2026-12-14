@@ -1069,7 +1069,8 @@ pub fn draw_component(
                 )
             })
             .is_some_and(|baked| {
-                draw_baked(painter, &baked, pos, scale, stroke, &leads);
+                let centre = artwork_centre(component, pos, scale);
+                draw_baked(painter, &baked, centre, scale, stroke, &leads);
                 draw_artwork_lead_extensions(painter, pos, scale, component, stroke, &leads);
                 true
             })
@@ -1259,6 +1260,13 @@ pub fn compatible_builtin_xspice_asset<'a>(
     library
         .artwork_fits(component, asset, width as f32, height as f32)
         .then_some((library, asset, width as f32, height as f32))
+}
+
+/// Where the centre of a component's authored artwork lands on screen: its
+/// position, moved for the icon a code model's grown box centres in the box.
+pub(crate) fn artwork_centre(component: &Component, pos: Pos2, scale: f32) -> Pos2 {
+    let (x, y) = component.transform_offset(component.artwork_offset());
+    pos + Vec2::new(x, y) * scale
 }
 
 /// Carry artwork leads out to terminals the drawing itself does not reach,

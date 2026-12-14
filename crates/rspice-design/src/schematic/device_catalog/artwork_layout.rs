@@ -261,7 +261,7 @@ const DRAWN: &[Drawn] = &[
         &[pair(
             "p1",
             lead(Left, &[(0, 10)]),
-            lead(Bottom, &[(10, 20)]),
+            lead(Bottom, &[(20, 20)]),
         )],
     ),
     drawn(
@@ -420,6 +420,7 @@ fn place(layout: &Drawn, binding: &LibraryCellInstance) -> Option<CatalogArtwork
     Some(CatalogArtwork {
         size: layout.size,
         icon: None,
+        icon_at: (0.0, 0.0),
         body: (low, high),
         terminals,
         segments,
@@ -494,18 +495,22 @@ enum Outline {
 }
 
 /// A code model drawn as its icon in a box that grows with its ports, in
-/// symbol coordinates about the icon's centre.
+/// symbol coordinates: the box is centred on its terminals, the origin on
+/// the grid line nearest that centre.
 #[derive(Debug)]
 struct Grown {
     stable_id: &'static str,
-    /// The icon-only artwork, drawn at `size` centred on the box.
+    /// The icon-only artwork, drawn at `size` with its ink centred in the
+    /// box.
     icon: &'static str,
     size: (i32, i32),
-    /// The icon's ink: left, top, right, bottom.
-    ink: (i32, i32, i32, i32),
+    /// The icon's ink about the centre it is drawn on: left, top, right,
+    /// bottom. The ink is centred in the box.
+    ink: (f32, f32, f32, f32),
     /// Half the box's width and height at one element per port.
     half: (i32, i32),
-    /// How far the box reaches past the outermost terminal along an edge.
+    /// How far the box reaches past the outermost terminal along an edge, as
+    /// at one element per port.
     margin: i32,
     outline: Outline,
     /// The left, right, top and bottom edges.
@@ -523,7 +528,7 @@ const GROWN: &[Grown] = &[
         stable_id: "rspice.xspice.bidi_bridge",
         icon: "xspice_bidi_bridge.svg",
         size: (40, 20),
-        ink: (-10, -3, 10, 3),
+        ink: (-9.5, -3.0, 9.5, 3.0),
         half: (12, 8),
         margin: 8,
         outline: Outline::Rectangle,
@@ -539,7 +544,7 @@ const GROWN: &[Grown] = &[
         stable_id: "rspice.xspice.d_lut",
         icon: "xspice_lut.svg",
         size: (40, 20),
-        ink: (-6, -6, 6, 6),
+        ink: (-6.0, -6.0, 6.0, 6.0),
         half: (12, 8),
         margin: 8,
         outline: Outline::Rectangle,
@@ -550,7 +555,7 @@ const GROWN: &[Grown] = &[
         stable_id: "rspice.xspice.d_ram",
         icon: "xspice_ram.svg",
         size: (40, 40),
-        ink: (-7, -7, 7, 7),
+        ink: (-7.0, -7.0, 7.0, 7.0),
         half: (10, 16),
         margin: 6,
         outline: Outline::Rectangle,
@@ -566,7 +571,7 @@ const GROWN: &[Grown] = &[
         stable_id: "rspice.xspice.d_state",
         icon: "xspice_state_machine.svg",
         size: (40, 40),
-        ink: (-7, -11, 7, -2),
+        ink: (-7.0, -3.85, 7.0, 3.85),
         half: (10, 16),
         margin: 6,
         outline: Outline::Rectangle,
@@ -582,7 +587,7 @@ const GROWN: &[Grown] = &[
         stable_id: "rspice.xspice.multi_input_pwl",
         icon: "xspice_multi_input_pwl.svg",
         size: (40, 20),
-        ink: (-9, -5, 9, 5),
+        ink: (-9.0, -5.0, 9.0, 5.0),
         half: (12, 8),
         margin: 8,
         outline: Outline::Rectangle,
@@ -593,7 +598,7 @@ const GROWN: &[Grown] = &[
         stable_id: "rspice.xspice.seegenerator",
         icon: "xspice_see_generator.svg",
         size: (40, 40),
-        ink: (-10, -12, 9, 8),
+        ink: (-9.1, -9.7, 9.1, 9.7),
         half: (12, 12),
         margin: 2,
         outline: Outline::Rectangle,
@@ -612,7 +617,7 @@ const GROWN: &[Grown] = &[
         stable_id: "rspice.xspice.d_xnor",
         icon: "xspice_xnor_icon.svg",
         size: (60, 40),
-        ink: (-17, -16, 21, 16),
+        ink: (-16.5, -16.0, 20.1, 16.0),
         half: (20, 20),
         margin: 6,
         outline: Outline::Rectangle,
@@ -623,7 +628,7 @@ const GROWN: &[Grown] = &[
         stable_id: "rspice.xspice.d_source",
         icon: "xspice_digital_source_icon.svg",
         size: (60, 40),
-        ink: (-14, -4, 7, 7),
+        ink: (-13.5, -4.0, 6.75, 7.0),
         half: (18, 16),
         margin: 16,
         outline: Outline::Document { fold: (7.5, 10.0) },
@@ -634,7 +639,7 @@ const GROWN: &[Grown] = &[
         stable_id: "rspice.xspice.file_source",
         icon: "xspice_file_source_icon.svg",
         size: (60, 40),
-        ink: (-14, -2, 6, 12),
+        ink: (-13.5, -1.0, 6.0, 11.0),
         half: (18, 16),
         margin: 16,
         outline: Outline::Document { fold: (7.5, 10.0) },
@@ -697,6 +702,81 @@ fn xy(point: Point) -> (f32, f32) {
     (point.x as f32, point.y as f32)
 }
 
+/// Where the terminals of two facing edges stand along them, one grid step
+/// apart, and the centre line both are symmetric about. Edges of one parity
+/// centre on one line, between two grid lines for an even count; an even
+/// edge facing an odd one leaves its middle place empty, as an amplifier's
+/// inputs flank its output. A gap between two ports stays only where its
+/// edge stays symmetric.
+fn facing_edges(
+    a: &[Option<OnEdge>],
+    b: &[Option<OnEdge>],
+) -> (i32, Vec<(i32, OnEdge)>, Vec<(i32, OnEdge)>) {
+    let variants = |run: &[Option<OnEdge>]| {
+        let mut variants = vec![run.to_vec()];
+        if run.iter().any(Option::is_none) {
+            variants.push(run.iter().flatten().copied().map(Some).collect());
+        }
+        variants
+    };
+    let place = |run: &[Option<OnEdge>], at: &[i32]| {
+        run.iter()
+            .zip(at)
+            .filter_map(|(entry, &along)| entry.map(|entry| (along, entry)))
+            .collect::<Vec<_>>()
+    };
+    let mut layouts = Vec::new();
+    for a in variants(a) {
+        for b in variants(b) {
+            let (centre, at_a, at_b) = facing(a.len(), b.len());
+            layouts.push((centre, place(&a, &at_a), place(&b, &at_b)));
+        }
+    }
+    let symmetric = |edge: &[(i32, OnEdge)], centre: i32| {
+        let along = edge.iter().map(|&(along, _)| along).collect::<Vec<_>>();
+        along
+            .iter()
+            .zip(along.iter().rev())
+            .all(|(first, last)| first + last == 2 * centre)
+    };
+    let last = layouts.len() - 1;
+    let chosen = layouts
+        .iter()
+        .position(|(centre, a, b)| symmetric(a, *centre) && symmetric(b, *centre))
+        .unwrap_or(last);
+    layouts.swap_remove(chosen)
+}
+
+/// Where `a` and `b` places of two facing edges stand along them, and the
+/// centre line both are symmetric about.
+fn facing(a: usize, b: usize) -> (i32, Vec<i32>, Vec<i32>) {
+    let odd = |count: usize| count % 2 == 1;
+    let centred = |count: usize, centre: i32| {
+        (0..count as i32)
+            .map(|k| centre + GRID * k - GRID / 2 * (count as i32 - 1))
+            .collect::<Vec<_>>()
+    };
+    if a > 0 && b > 0 && odd(a) != odd(b) {
+        let flank = |count: usize| {
+            if odd(count) {
+                return centred(count, 0);
+            }
+            let half = count as i32 / 2;
+            (0..count as i32)
+                .map(|k| GRID * if k < half { k - half } else { k - half + 1 })
+                .collect()
+        };
+        return (0, flank(a), flank(b));
+    }
+    let count = a.max(b);
+    let centre = if count % 2 == 0 && count > 0 {
+        GRID / 2
+    } else {
+        0
+    };
+    (centre, centred(a, centre), centred(b, centre))
+}
+
 /// The grown box of a binding; `None` at the widths the device's whole
 /// artwork draws, or for an interface the layout cannot place.
 fn grow(layout: &Grown, binding: &LibraryCellInstance) -> Option<CatalogArtwork> {
@@ -754,104 +834,129 @@ fn grow(layout: &Grown, binding: &LibraryCellInstance) -> Option<CatalogArtwork>
     if placed.contains(&false) {
         return None;
     }
-    // One grid step apart, centred on the edge, the odd step below or right
-    // of the centre.
-    let along = runs.map(|run| {
-        let steps = run.len() as i32;
-        run.into_iter()
-            .enumerate()
-            .filter_map(|(k, entry)| {
-                entry.map(|entry| ((k as i32 - (steps - 1) / 2) * GRID, entry))
-            })
-            .collect::<Vec<_>>()
-    });
+    // Each pair of facing edges stands its terminals one grid step apart,
+    // both symmetric about one centre line.
+    let [left_run, right_run, top_run, bottom_run] = &runs;
+    let (cy, left, right) = facing_edges(left_run, right_run);
+    let (cx, top, bottom) = facing_edges(top_run, bottom_run);
     let text = |terminal: usize| {
         binding
             .terminal_order
             .get(terminal)
             .map_or("", String::as_str)
     };
-    let reach = |edge: &[(i32, OnEdge)], lettered: bool| {
+    // How far an edge's terminals, or its lettered ones, reach either way
+    // from the centre line.
+    let reach = |edge: &[(i32, OnEdge)], centre: i32, lettered: bool| {
         edge.iter()
             .filter(|(_, entry)| entry.lettered || !lettered)
-            .map(|(along, _)| along.abs())
+            .map(|(along, _)| (along - centre).abs())
             .max()
     };
-    let spans = along.each_ref().map(|edge| {
+    let span = |edge: &[(i32, OnEdge)]| {
         edge.iter()
             .filter(|(_, entry)| entry.lettered)
             .map(|(_, entry)| letters(text(entry.terminal)))
             .max()
             .unwrap_or(0)
-    });
-    let [left, right, top, bottom] = &along;
-    let [span_left, span_right, span_top, span_bottom] = spans;
+    };
+    let [span_left, span_right, span_top, span_bottom] =
+        [&left, &right, &top, &bottom].map(|edge| span(edge.as_slice()));
     let (ink_left, ink_top, ink_right, ink_bottom) = layout.ink;
+    let ink_half = (
+        ((ink_right - ink_left) / 2.0).ceil() as i32,
+        ((ink_bottom - ink_top) / 2.0).ceil() as i32,
+    );
     let gutter = GENERATED_LABEL_GUTTER;
+    // Where each edge's terminals end up on the grid: its lead, less the
+    // centre line on the low side and plus it on the high side.
+    let leads = |low: usize, high: usize, edges: [&Vec<(i32, OnEdge)>; 2], centre: i32| {
+        let mut leads = Vec::new();
+        if !edges[0].is_empty() {
+            leads.push(layout.edges[low].lead - centre);
+        }
+        if !edges[1].is_empty() {
+            leads.push(layout.edges[high].lead + centre);
+        }
+        leads
+    };
 
-    // The box holds every terminal with the margin the artwork gives its
-    // own, and every name inside it.
+    // The box is centred on its terminals and its icon, as small as the
+    // terminals, with the margin the artwork gives its own, and the names
+    // lettered inside it allow.
     let (mut half_width, mut half_height) = layout.half;
-    for edge in [top, bottom] {
-        if let Some(most) = reach(edge, false) {
-            half_width = half_width.max(most + layout.margin);
-        }
-        if let Some(most) = reach(edge, true) {
-            half_width = half_width.max(most + HALF_LETTER + 1);
-        }
-    }
-    for edge in [left, right] {
-        if let Some(most) = reach(edge, false) {
+    for edge in [&left, &right] {
+        if let Some(most) = reach(edge.as_slice(), cy, false) {
             half_height = half_height.max(most + layout.margin);
         }
-        if let Some(most) = reach(edge, true) {
+        if let Some(most) = reach(edge.as_slice(), cy, true) {
             half_height = half_height.max(most + HALF_LETTER + 1);
         }
     }
     // Names clear the icon by a gutter.
-    if span_left > 0 {
-        half_width = half_width.max(-ink_left + 2 * gutter + span_left);
+    for span in [span_top, span_bottom] {
+        if span > 0 {
+            half_height = half_height.max(ink_half.1 + 2 * gutter + span);
+        }
     }
-    if span_right > 0 {
-        half_width = half_width.max(ink_right + 2 * gutter + span_right);
+    let h = onto_grid(half_height, &leads(2, 3, [&top, &bottom], cy))?;
+    for edge in [&top, &bottom] {
+        if let Some(most) = reach(edge.as_slice(), cx, false) {
+            half_width = half_width.max(most + layout.margin);
+        }
+        if let Some(most) = reach(edge.as_slice(), cx, true) {
+            half_width = half_width.max(most + HALF_LETTER + 1);
+        }
     }
-    if span_top > 0 {
-        half_height = half_height.max(-ink_top + 2 * gutter + span_top);
+    for span in [span_left, span_right] {
+        if span > 0 {
+            half_width = half_width.max(ink_half.0 + 2 * gutter + span);
+        }
     }
-    if span_bottom > 0 {
-        half_height = half_height.max(ink_bottom + 2 * gutter + span_bottom);
-    }
-    // Names read along their leads, so those along the top or bottom stand
-    // between the columns of names down the sides.
+    // Names read along their leads, so where the rows of names down the
+    // sides meet the names hanging from the top or bottom, those stand
+    // between the columns.
     let side_names = span_left.max(span_right);
-    if side_names > 0 {
-        for edge in [top, bottom] {
-            if let Some(most) = reach(edge, true) {
+    let rows = left
+        .iter()
+        .chain(&right)
+        .filter(|(_, entry)| entry.lettered)
+        .map(|&(along, _)| along);
+    if let (Some(first), Some(last)) = (rows.clone().min(), rows.max()) {
+        let (first, last) = (first - HALF_LETTER, last + HALF_LETTER);
+        let bands = [
+            (&top, cy - h + gutter, cy - h + gutter + span_top),
+            (&bottom, cy + h - gutter - span_bottom, cy + h - gutter),
+        ];
+        for (edge, from, to) in bands {
+            if let Some(most) = reach(edge.as_slice(), cx, true)
+                && from <= last
+                && first <= to
+            {
                 half_width = half_width.max(most + HALF_LETTER + 2 * gutter + side_names);
             }
         }
     }
-    let leads_of = |sides: [usize; 2]| {
-        sides
-            .into_iter()
-            .filter(|&side| !along[side].is_empty())
-            .map(|side| layout.edges[side].lead)
-            .collect::<Vec<_>>()
-    };
-    let w = onto_grid(half_width, &leads_of([0, 1]))?;
-    let h = onto_grid(half_height, &leads_of([2, 3]))?;
+    let w = onto_grid(half_width, &leads(0, 1, [&left, &right], cx))?;
+    let along = [left, right, top, bottom];
+    let (low, high) = (Point::new(cx - w, cy - h), Point::new(cx + w, cy + h));
 
     let mut strokes = match layout.outline {
-        Outline::Rectangle => vec![ArtworkStroke::closed(&[(-w, -h), (w, -h), (w, h), (-w, h)])],
+        Outline::Rectangle => vec![ArtworkStroke::closed(&[
+            (low.x, low.y),
+            (high.x, low.y),
+            (high.x, high.y),
+            (low.x, high.y),
+        ])],
         Outline::Document { fold: (fx, fy) } => {
-            let (w, h) = (w as f32, h as f32);
+            let ((x0, y0), (x1, y1)) = (xy(low), xy(high));
             vec![
                 ArtworkStroke {
-                    points: vec![(-w, -h), (w - fx, -h), (w, -h + fy), (w, h), (-w, h)],
+                    points: vec![(x0, y0), (x1 - fx, y0), (x1, y0 + fy), (x1, y1), (x0, y1)],
                     closed: true,
                 },
                 ArtworkStroke {
-                    points: vec![(w - fx, -h), (w - fx, -h + fy), (w, -h + fy)],
+                    points: vec![(x1 - fx, y0), (x1 - fx, y0 + fy), (x1, y0 + fy)],
                     closed: false,
                 },
             ]
@@ -862,10 +967,22 @@ fn grow(layout: &Grown, binding: &LibraryCellInstance) -> Option<CatalogArtwork>
     for ((side, edge), run) in SIDES.into_iter().zip(&layout.edges).zip(&along) {
         for &(along, entry) in run {
             let (inner, at) = match side {
-                Left => (Point::new(-w, along), Point::new(-w - edge.lead, along)),
-                Right => (Point::new(w, along), Point::new(w + edge.lead, along)),
-                Top => (Point::new(along, -h), Point::new(along, -h - edge.lead)),
-                Bottom => (Point::new(along, h), Point::new(along, h + edge.lead)),
+                Left => (
+                    Point::new(low.x, along),
+                    Point::new(low.x - edge.lead, along),
+                ),
+                Right => (
+                    Point::new(high.x, along),
+                    Point::new(high.x + edge.lead, along),
+                ),
+                Top => (
+                    Point::new(along, low.y),
+                    Point::new(along, low.y - edge.lead),
+                ),
+                Bottom => (
+                    Point::new(along, high.y),
+                    Point::new(along, high.y + edge.lead),
+                ),
             };
             terminals[entry.terminal] = Some(Placed {
                 at,
@@ -920,7 +1037,11 @@ fn grow(layout: &Grown, binding: &LibraryCellInstance) -> Option<CatalogArtwork>
     Some(CatalogArtwork {
         size: layout.size,
         icon: Some(layout.icon),
-        body: (Point::new(-w, -h), Point::new(w, h)),
+        icon_at: (
+            cx as f32 - (ink_left + ink_right) / 2.0,
+            cy as f32 - (ink_top + ink_bottom) / 2.0,
+        ),
+        body: (low, high),
         terminals: terminals.into_iter().collect::<Option<Vec<_>>>()?,
         segments: Vec::new(),
         strokes,
@@ -967,6 +1088,9 @@ pub struct CatalogArtwork {
     size: (i32, i32),
     /// The icon-only artwork a grown box draws in place of the device's own.
     icon: Option<&'static str>,
+    /// Where the centre of the artwork is drawn: the origin, or for a grown
+    /// box's icon wherever centres its ink in the box.
+    icon_at: (f32, f32),
     body: (Point, Point),
     /// Parallel to the binding's terminal order.
     terminals: Vec<Placed>,
@@ -1006,6 +1130,12 @@ impl CatalogArtwork {
         self.icon
     }
 
+    /// Where the centre of the artwork is drawn, in symbol coordinates: the
+    /// origin, or for a grown box's icon wherever centres its ink in the box.
+    pub fn icon_offset(&self) -> (f32, f32) {
+        self.icon_at
+    }
+
     /// How many terminals the placement has.
     pub fn terminal_count(&self) -> usize {
         self.terminals.len()
@@ -1033,13 +1163,18 @@ impl CatalogArtwork {
         }
     }
 
-    /// The box holding the artwork, the body and every terminal.
+    /// The box holding the artwork, the body and every terminal; a grown
+    /// box holds its icon.
     fn frame(&self) -> (Point, Point) {
         let (width, height) = self.size;
-        let corners = [
-            Point::new(-width / 2, -height / 2),
-            Point::new(width / 2, height / 2),
-        ];
+        let corners = if self.icon.is_some() {
+            [self.body.0, self.body.1]
+        } else {
+            [
+                Point::new(-width / 2, -height / 2),
+                Point::new(width / 2, height / 2),
+            ]
+        };
         corners
             .into_iter()
             .chain([self.body.0, self.body.1])

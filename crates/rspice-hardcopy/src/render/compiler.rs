@@ -943,6 +943,12 @@ impl<'a> SemanticSceneCompiler<'a> {
         // the schematic's whole units: a circle stays round and a curve
         // smooth instead of stepping a quarter millimetre at a time.
         let unit = SCHEMATIC_UNIT_UM as f64;
+        // A grown box's icon is drawn wherever centres its ink in the box.
+        let (offset_x, offset_y) = component.transform_offset(component.artwork_offset());
+        let (origin_x, origin_y) = (
+            f64::from(component.pos.x) + f64::from(offset_x),
+            f64::from(component.pos.y) + f64::from(offset_y),
+        );
         let transform = |x: f32, y: f32| {
             let mut x = (f64::from(x) - f64::from(cx)) * scale_x;
             let mut y = (f64::from(y) - f64::from(cy)) * scale_y;
@@ -955,8 +961,8 @@ impl<'a> SemanticSceneCompiler<'a> {
             let rotated_x = x * cosine - y * sine;
             let rotated_y = x * sine + y * cosine;
             (
-                ((f64::from(component.pos.x) + rotated_x) * unit).round() as i64,
-                ((f64::from(component.pos.y) + rotated_y) * unit).round() as i64,
+                ((origin_x + rotated_x) * unit).round() as i64,
+                ((origin_y + rotated_y) * unit).round() as i64,
             )
         };
         for path in &symbol.paths {
