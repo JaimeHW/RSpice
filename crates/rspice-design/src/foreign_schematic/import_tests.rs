@@ -872,10 +872,10 @@ fn a_qspice_drawing_joins_what_its_wire_names_join_and_refuses_a_dll() {
     assert_eq!(imported.directives[0].text, ".tran 3m");
 }
 
-/// A drawn current source that LTspice flags as a load keeps its one
-/// waveform and the flag on its card.
+/// A drawn current source that LTspice flags as a load is an Electronic Load
+/// in constant current, with its pulse in the load's own fields.
 #[test]
-fn an_imported_load_keeps_its_waveform_and_flag_on_its_card() {
+fn an_imported_load_is_an_electronic_load_with_its_pulse() {
     let drawing = parse_asc(
         "Version 4\nSYMBOL current 0 0 R0\nSYMATTR InstName I1\n\
          SYMATTR Value PULSE(.2 5 300u 100n 100n 300u 600u)\nSYMATTR SpiceLine load\n",
@@ -888,9 +888,12 @@ fn an_imported_load_keeps_its_waveform_and_flag_on_its_card() {
         .iter()
         .find(|part| part.name == "I1")
         .expect("I1 is placed");
-    assert_eq!(load.kind, ComponentType::CurrentSourcePulse);
-    assert_eq!(load.value, "PULSE(.2 5 300u 100n 100n 300u 600u) load");
-    assert!(load.params.is_empty(), "{}", load.params);
+    assert_eq!(load.kind, ComponentType::ElectronicLoad);
+    assert!(load.value.is_empty(), "{}", load.value);
+    assert_eq!(
+        load.params,
+        "function=PULSE i1=.2 i2=5 td=300u tr=100n tf=100n pw=300u per=600u"
+    );
 }
 
 /// LTspice netlists a block's line written `..param` as `.param`, whatever
