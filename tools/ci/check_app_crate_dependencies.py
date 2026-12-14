@@ -14,6 +14,9 @@ ROOT = Path(__file__).resolve().parents[2]
 # their own boundaries; these rows forbid a new extracted crate reaching up.
 ALLOWED: dict[str, set[str]] = {
     "rspice-units": set(),
+    # The Touchstone reader every consumer shares: results import, the
+    # netlist checks and the simulator. It names no other RSpice crate.
+    "rspice-touchstone": set(),
     # The embedded faces and their fallback chains, below every crate that
     # letters text. Its optional egui feature builds the screen's families.
     "rspice-fonts": set(),
@@ -32,7 +35,9 @@ ALLOWED: dict[str, set[str]] = {
         "rspice-simulation-contract", "rspice-results", "rspice-hardcopy-contract",
         "rspice-formats",
     },
-    "rspice-formats": {"rspice-vocabulary", "rspice-results", "rspice-model-library"},
+    "rspice-formats": {
+        "rspice-vocabulary", "rspice-results", "rspice-model-library", "rspice-touchstone",
+    },
     "rspice-simulation": {
         "rspice-project-contract",
         "rspice-vocabulary", "rspice-design", "rspice-model-library",

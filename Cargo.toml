@@ -46,6 +46,7 @@ members = [
     "crates/rspice-results",
     "crates/rspice-results-store",
     "crates/rspice-units",
+    "crates/rspice-touchstone",
     "crates/rspice-hardcopy-contract",
     "crates/rspice-hardcopy",
     "crates/rspice-model-library",
@@ -194,6 +195,7 @@ rspice-vocabulary = { path = "crates/rspice-vocabulary", version = "0.1.0" }
 rspice-results = { path = "crates/rspice-results", version = "0.1.0" }
 rspice-results-store = { path = "crates/rspice-results-store", version = "0.1.0" }
 rspice-units = { path = "crates/rspice-units", version = "0.1.0" }
+rspice-touchstone = { path = "crates/rspice-touchstone", version = "0.1.0" }
 rspice-hardcopy-contract = { path = "crates/rspice-hardcopy-contract", version = "0.1.0" }
 rspice-hardcopy = { path = "crates/rspice-hardcopy", version = "0.1.0" }
 rspice-model-library = { path = "crates/rspice-model-library", version = "0.1.0" }
