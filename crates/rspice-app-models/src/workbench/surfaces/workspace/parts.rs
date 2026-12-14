@@ -319,6 +319,18 @@ fn table(
         no_parts(ui, workspace, catalog);
         return;
     }
+    // The head is a section band's grey, which lets its ground through: on
+    // the panel's ground, as the navigator's band beside it stands, the two
+    // read as one band across the split.
+    let t = Tokens::get(ui.ctx());
+    let head =
+        rspice_ui_kit::panels::grid_row(ui).unwrap_or(rspice_ui_kit::widgets::table::TABLE_HEAD_H);
+    let ground = ui.available_rect_before_wrap();
+    ui.painter().rect_filled(
+        Rect::from_min_size(ground.min, vec2(ground.width(), head)),
+        0.0,
+        t.color.bg_panel,
+    );
     // The part being edited marks its row while its changes are not saved.
     let held = workspace
         .editing
