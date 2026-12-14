@@ -3462,47 +3462,37 @@ impl Engine {
         // later analysis point, so it is intentionally not accepted.
         #[cfg(feature = "parallel")]
         if frequencies.len() >= 10 {
-            use rayon::prelude::*;
-
             let workers = self.frequency_worker_count(circuit.device_count(), frequencies.len());
             if workers > 1 {
                 let chunk_len = frequencies.len().div_ceil(workers);
-                let mut work: Vec<(CircuitData, usize, &[Value])> = frequencies
+                let chunks: Vec<(usize, &[Value])> = frequencies
                     .chunks(chunk_len)
                     .enumerate()
-                    .skip(1)
-                    .map(|(chunk_index, chunk)| (circuit.clone(), chunk_index * chunk_len, chunk))
+                    .map(|(chunk_index, chunk)| (chunk_index * chunk_len, chunk))
                     .collect();
-                // The first chunk owns the circuit itself instead of one more copy.
-                work.insert(0, (circuit, 0, &frequencies[..chunk_len]));
                 // A chunk's lines belong to the run, on whichever pool thread.
                 let log_scope = crate::log_scope::capture();
-                let chunk_results: Result<Vec<Vec<AcResult>>, SimulationError> = self
-                    .install_parallel(|| {
-                        work.into_par_iter()
-                            .map(|(mut worker_circuit, chunk_start, chunk)| {
-                                let _log_scope = crate::log_scope::enter(log_scope.clone());
-                                // The run's Stop reaches a Verilog-A loop on this thread too.
-                                super::with_loop_abort(abort, || {
-                                    let mut workspace = ComplexMatrix::from_real_structure(&matrix);
-                                    chunk
-                                        .iter()
-                                        .enumerate()
-                                        .map(|(chunk_offset, &freq)| {
-                                            let final_step =
-                                                chunk_start + chunk_offset + 1 == frequencies.len();
-                                            solve_at_freq(
-                                                &mut worker_circuit,
-                                                &mut workspace,
-                                                freq,
-                                                final_step,
-                                            )
-                                        })
-                                        .collect()
-                                })
+                let solve_chunk = |worker_circuit: &mut CircuitData,
+                                   chunk_start: usize,
+                                   chunk: &[Value]|
+                 -> Result<Vec<AcResult>, SimulationError> {
+                    let _log_scope = crate::log_scope::enter(log_scope.clone());
+                    // The run's Stop reaches a Verilog-A loop on this thread too.
+                    super::with_loop_abort(abort, || {
+                        let mut workspace = ComplexMatrix::from_real_structure(&matrix);
+                        chunk
+                            .iter()
+                            .enumerate()
+                            .map(|(chunk_offset, &freq)| {
+                                let final_step =
+                                    chunk_start + chunk_offset + 1 == frequencies.len();
+                                solve_at_freq(worker_circuit, &mut workspace, freq, final_step)
                             })
                             .collect()
-                    })?;
+                    })
+                };
+                let chunk_results = self
+                    .install_parallel(|| split_frequency_chunks(circuit, &chunks, &solve_chunk))?;
                 return chunk_results.map(|chunks| chunks.into_iter().flatten().collect());
             }
         }
@@ -3601,6 +3591,42 @@ pub(super) fn validate_ac_frequencies(frequencies: &[Value]) -> Result<(), Simul
     }
 
     Ok(())
+}
+
+/// Solve consecutive frequency chunks, each on its own copy of the circuit.
+///
+/// The copies are made down a binary split rather than all on the calling
+/// thread: the half that is handed to another worker is copied there and
+/// then, and each half copies again for its own other half. With 28 workers
+/// the calling thread used to make 27 copies one after another before any
+/// frequency was solved, which for a circuit of a few hundred Verilog-A
+/// instances was a third of the analysis; now the longest chain of copies is
+/// five. Every copy is still taken from a circuit that has solved nothing,
+/// and each chunk keeps its frequencies and its order.
+#[cfg(feature = "parallel")]
+fn split_frequency_chunks<F>(
+    mut circuit: CircuitData,
+    chunks: &[(usize, &[Value])],
+    solve_chunk: &F,
+) -> Result<Vec<Vec<AcResult>>, SimulationError>
+where
+    F: Fn(&mut CircuitData, usize, &[Value]) -> Result<Vec<AcResult>, SimulationError> + Sync,
+{
+    match chunks {
+        [] => Ok(Vec::new()),
+        [(chunk_start, chunk)] => Ok(vec![solve_chunk(&mut circuit, *chunk_start, chunk)?]),
+        _ => {
+            let (left, right) = chunks.split_at(chunks.len() / 2);
+            let right_circuit = circuit.clone();
+            let (left, right) = rayon::join(
+                || split_frequency_chunks(circuit, left, solve_chunk),
+                || split_frequency_chunks(right_circuit, right, solve_chunk),
+            );
+            let mut results = left?;
+            results.extend(right?);
+            Ok(results)
+        }
+    }
 }
 
 #[cfg(test)]
