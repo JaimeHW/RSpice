@@ -24,7 +24,7 @@
 use crate::diagnostics::display_source_path;
 use std::path::{Path, PathBuf};
 
-use egui::{Context, Rect, Sense, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2};
+use egui::{Context, Rect, Sense, Stroke, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2};
 
 use crate::diagnostics::{LogSeverity, LogSource};
 use crate::state::model_library::file_reading::{
@@ -37,8 +37,8 @@ use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::table::scroll_room;
 use crate::ui::widgets::{
     CHECK_BOX_SIDE, CheckState, DIALOG_BODY_INSET, Dialog, DialogChoice, DialogSize,
-    DialogTransactionTone, PROBLEM_MARK_SIDE, Problem, SegmentedWidth, SettingGrid,
-    list_row_height, paint_check_box, paint_problem_mark, segmented, select,
+    DialogTransactionTone, PROBLEM_MARK_SIDE, Problem, SettingGrid, list_row_height,
+    paint_check_box, paint_problem_mark, select,
 };
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::design_history::publish_model_library_candidate;
@@ -73,6 +73,14 @@ const PHRASE_GAP: f32 = 24.0;
 const REASON_GAP: f32 = 1.0;
 /// The air above and below the list.
 const LIST_PAD: f32 = tokens::SP_2;
+/// The air above and below the Keep files options, between the rule under
+/// the list and what follows them.
+const OPTIONS_PAD: f32 = 10.0;
+/// The air between one Keep files option and the next.
+const OPTION_GAP: f32 = tokens::SP_4;
+/// How far an option's hover reaches past its mark and words, across and
+/// down; less than half the air between two options, so no two touch.
+const OPTION_REACH: Vec2 = vec2(tokens::SP_3, 3.0);
 /// The labels of the choices under the list. The label column is as wide as
 /// the wider, whichever of them shows.
 const KEEP_LABEL: &str = "Keep files";
@@ -867,32 +875,24 @@ fn sheet_body(
             .filter(|(_, refused)| refused.is_none())
             .filter_map(|(file, _)| file.outcome.as_ref().ok())
     };
-    let keep = added().any(|read| read.library.as_ref().is_some_and(can_link));
+    let linked = added()
+        .filter(|read| read.library.as_ref().is_some_and(can_link))
+        .count();
     let veriloga = added().any(|read| read.veriloga.is_some());
     file_list(ui, "models.model-files.files", FILE_ROWS, None, &rows);
-    if !keep && !veriloga {
+    if linked == 0 && !veriloga {
         return;
     }
+    // A rule from edge to edge closes the list over the choices.
+    let t = Tokens::get(ui.ctx());
+    ui.painter().hline(
+        ui.max_rect().x_range(),
+        ui.cursor().top() + 0.5,
+        Stroke::new(1.0, t.color.border),
+    );
     let grid = SettingGrid::new(ui, &[KEEP_LABEL, LIBRARY_LABEL], 0.0);
-    if keep {
-        choice_row(
-            ui,
-            &grid,
-            KEEP_LABEL,
-            "A copy moves with the project; a link reads each file where it is.",
-            |ui| {
-                let mut choice = usize::from(!state.copy);
-                if segmented(
-                    ui,
-                    "models.model-files.keep",
-                    &["Copy into project", "Link by path"],
-                    &mut choice,
-                    SegmentedWidth::Equal,
-                ) {
-                    state.copy = choice == 0;
-                }
-            },
-        );
+    if linked > 0 {
+        keep_choice(ui, &grid, &mut state.copy, linked > 1);
     }
     if veriloga {
         choice_row(
@@ -1112,6 +1112,149 @@ fn file_row(ui: &mut Ui, row: &FileRow, room: f32) -> egui::Response {
     };
     theme::paint_focus_ring(ui, &response, rect);
     response
+}
+
+/// The two ways of keeping the files, each a name and what it means for
+/// them, `several` or one.
+const fn keep_options(several: bool) -> [(&'static str, &'static str); 2] {
+    if several {
+        [
+            ("Copy into project", "The files move with the project."),
+            (
+                "Link by path",
+                "Read where they are; edits there reach the next run.",
+            ),
+        ]
+    } else {
+        [
+            ("Copy into project", "The file moves with the project."),
+            (
+                "Link by path",
+                "Read where it is; edits there reach the next run.",
+            ),
+        ]
+    }
+}
+
+/// Keep files: the label in the grid's label column, and in its control
+/// column the two ways of keeping the files one under the other, each its
+/// radio mark, its name and what it means under the name, wrapped at the
+/// body's right inset. A press anywhere on an option, or Space or Enter on
+/// it, chooses it: Copy into project sets `copy`, Link by path clears it.
+fn keep_choice(ui: &mut Ui, grid: &SettingGrid, copy: &mut bool, several: bool) {
+    let t = Tokens::get(ui.ctx());
+    let enabled = ui.is_enabled();
+    let font = name_font();
+    let name_h = ui.fonts_mut(|fonts| fonts.row_height(&font));
+    let width = ui.available_width();
+    let left = ui.cursor().left();
+    let mark_left = left + grid.control_left();
+    let words_left = mark_left + CHECK_BOX_SIDE + LEAD_GAP;
+    let wrap = (left + width - DIALOG_BODY_INSET - words_left).max(1.0);
+    let options = keep_options(several).map(|(name, meaning)| {
+        let galley =
+            ui.painter()
+                .layout(meaning.to_owned(), reason_font(), t.color.text_faint, wrap);
+        (name, meaning, galley)
+    });
+    let tall = options
+        .iter()
+        .map(|(_, _, galley)| name_h + REASON_GAP + galley.size().y)
+        .sum::<f32>()
+        + OPTION_GAP * (options.len() - 1) as f32
+        + 2.0 * OPTIONS_PAD;
+    let (rect, group) = ui.allocate_exact_size(vec2(width, tall), Sense::hover());
+    group.widget_info(|| WidgetInfo::labeled(WidgetType::RadioGroup, enabled, KEEP_LABEL));
+    ui.ctx().accesskit_node_builder(group.id, |node| {
+        node.set_role(egui::accesskit::Role::RadioGroup);
+        node.set_label(KEEP_LABEL);
+    });
+    // The label stands level with the first option's name.
+    let first = rect.top() + OPTIONS_PAD + name_h * 0.5;
+    ui.painter().text(
+        pos2(rect.left() + DIALOG_BODY_INSET, first),
+        egui::Align2::LEFT_CENTER,
+        KEEP_LABEL,
+        font.clone(),
+        t.color.text,
+    );
+    let host = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .accessibility_parent(group.id),
+    );
+    let mut top = rect.top() + OPTIONS_PAD;
+    for (index, (name, meaning, galley)) in options.into_iter().enumerate() {
+        let copies = index == 0;
+        let chosen = copies == *copy;
+        let right = words_left + text_width(ui, name, &font).max(galley.size().x);
+        let height = name_h + REASON_GAP + galley.size().y;
+        let target = Rect::from_min_max(pos2(mark_left, top), pos2(right, top + height))
+            .expand2(OPTION_REACH);
+        let response = host.interact(target, group.id.with(index), Sense::click());
+        response
+            .widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, enabled, chosen, name));
+        host.ctx().accesskit_node_builder(response.id, |node| {
+            node.set_role(egui::accesskit::Role::RadioButton);
+            node.set_label(name);
+            node.set_description(meaning);
+            node.set_selected(chosen);
+        });
+        if response.clicked() {
+            *copy = copies;
+        }
+        let painter = host.painter();
+        if response.hovered() {
+            painter.rect_filled(target, t.radius, t.color.bg_hover);
+        }
+        let middle = top + name_h * 0.5;
+        paint_keep_mark(
+            painter,
+            Rect::from_center_size(
+                pos2(mark_left + CHECK_BOX_SIDE * 0.5, middle),
+                Vec2::splat(CHECK_BOX_SIDE),
+            ),
+            chosen,
+            response.hovered(),
+        );
+        painter.text(
+            pos2(words_left, middle),
+            egui::Align2::LEFT_CENTER,
+            name,
+            font.clone(),
+            if chosen {
+                t.color.text
+            } else {
+                t.color.text_dim
+            },
+        );
+        painter.galley(
+            pos2(words_left, top + name_h + REASON_GAP),
+            galley,
+            t.color.text_faint,
+        );
+        theme::paint_focus_ring(&host, &response, target);
+        top += height + OPTION_GAP;
+    }
+}
+
+/// An option's radio mark in `rect`: the accent's ring with its dot while
+/// chosen, and an empty faint ring while not, a shade brighter under the
+/// pointer.
+fn paint_keep_mark(painter: &egui::Painter, rect: Rect, chosen: bool, hovered: bool) {
+    let t = Tokens::get(painter.ctx());
+    let radius = rect.width().min(rect.height()) * 0.5 - 0.5;
+    if chosen {
+        painter.circle_stroke(rect.center(), radius, Stroke::new(1.0, t.color.accent));
+        painter.circle_filled(rect.center(), radius * (3.5 / 6.5), t.color.accent);
+    } else {
+        let edge = if hovered {
+            t.color.text_dim
+        } else {
+            t.color.text_faint
+        };
+        painter.circle_stroke(rect.center(), radius, Stroke::new(1.0, edge));
+    }
 }
 
 /// One choice under the list, on the Preferences grid without its rule:
