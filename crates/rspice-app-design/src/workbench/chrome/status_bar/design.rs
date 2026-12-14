@@ -359,10 +359,17 @@ fn placed_name(editor: &EditorSession, kind: ComponentType) -> String {
         armed_part.and_then(|pending| pending.variant.as_deref()),
     ));
     let armed = match kind {
-        ComponentType::CellInstance => editor
-            .pending_library_cell
-            .as_ref()
-            .map(|pending| pending.binding.cell.clone()),
+        ComponentType::CellInstance => editor.pending_library_cell.as_ref().map(|pending| {
+            // A converter reads by its part, as its shelf row and its
+            // inspector title do, not by the code model it binds.
+            rspice_design::schematic::converter_catalog::validate_converter_binding(
+                &pending.binding,
+            )
+            .map_or_else(
+                |_| pending.binding.cell.clone(),
+                |(descriptor, _)| in_running_text(descriptor.display_name),
+            )
+        }),
         ComponentType::Port => editor
             .pending_port_sequence
             .as_ref()
@@ -479,6 +486,31 @@ mod tests {
         for (tool, expected) in table {
             assert_eq!(hint_for(*tool).as_deref(), *expected, "{tool:?}");
         }
+    }
+
+    /// An armed converter reads by its part, as its shelf row names it, not
+    /// by the code model it binds.
+    #[test]
+    fn an_armed_converter_reads_by_its_part() {
+        let mut host = crate::workbench::design::test_host::DesignTestHost::default();
+        let descriptor =
+            rspice_design::schematic::converter_catalog::converter_part("rspice.converter.adc")
+                .expect("the ADC");
+        rspice_app_state::workbench::app::schematic::placement::arm_cell_instance(
+            &mut host.model,
+            rspice_design::schematic::converter_catalog::converter_library_binding(descriptor),
+        );
+        assert_eq!(
+            tool_hint(
+                &host.model.schematic.session.editor,
+                &DesignState::default(),
+                false
+            )
+            .as_deref(),
+            Some(
+                "Place analog-to-digital converter: click to place, R rotate, M mirror, Esc to stop"
+            )
+        );
     }
 
     #[test]
