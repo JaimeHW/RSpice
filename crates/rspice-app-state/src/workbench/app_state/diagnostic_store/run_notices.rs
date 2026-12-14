@@ -47,6 +47,8 @@ const BOUNDARY_PRODUCER: &str = "rspice.engine.boundary";
 const ELABORATION_PRODUCER: &str = "rspice.engine.elaboration";
 /// The store a run writes its results to, and the waveforms that read it.
 const RESULTS_PRODUCER: &str = "rspice.results.store";
+/// The converter code models, at the samples they take.
+const CONVERTER_PRODUCER: &str = "rspice.engine.converter";
 
 pub const PARAMETER_CODE: &str = "MODEL-PARAMETER-CLAMPED";
 pub const AID_CODE: &str = "RUN-CONVERGENCE-AID";
@@ -60,10 +62,11 @@ const DC_INDUCTOR_LOOP_CODE: &str = "RUN-DC-INDUCTOR-LOOP";
 pub const STORAGE_FULL_CODE: &str = "RUN-RESULTS-STORAGE-FULL";
 pub const STORAGE_BUDGET_CODE: &str = "RUN-RESULTS-STORAGE-BUDGET";
 pub const COLUMN_UNREADABLE_CODE: &str = "RUN-RESULTS-COLUMN-UNREADABLE";
+pub const CONVERTER_REFERENCE_CODE: &str = "RUN-CONVERTER-REFERENCE";
 
 /// Every rule code a notice record carries, which is what tells a notice
 /// from a failure in the batch they share.
-const NOTICE_CODES: [&str; 12] = [
+const NOTICE_CODES: [&str; 13] = [
     PARAMETER_CODE,
     AID_CODE,
     TIMESTEP_CODE,
@@ -76,6 +79,7 @@ const NOTICE_CODES: [&str; 12] = [
     STORAGE_FULL_CODE,
     STORAGE_BUDGET_CODE,
     COLUMN_UNREADABLE_CODE,
+    CONVERTER_REFERENCE_CODE,
 ];
 
 /// The analyses, or the sweep points, one record names. Past this many, it
@@ -501,6 +505,19 @@ impl Model {
                     let fallback = if manual_deck { Some(deck()) } else { None };
                     (DiagnosticLevel::Warning, names, located, message, fallback)
                 }
+                EngineNotice::ConverterReference { element, time } => {
+                    let located = locate(Some(element));
+                    let object = located
+                        .as_ref()
+                        .map_or_else(|| element.clone(), DrawnElement::path);
+                    let at = time.map_or_else(String::new, |time| format!(" at {}", seconds(time)));
+                    let message = format!(
+                        "{object} sampled with REF+ at or below REF-{at}, so its word clamped and \
+                         OVR went high"
+                    );
+                    let fallback = if manual_deck { Some(deck()) } else { None };
+                    (DiagnosticLevel::Warning, object, located, message, fallback)
+                }
             },
             RunNotice::TruncationExceeded { first_time, .. } => (
                 DiagnosticLevel::Warning,
@@ -721,6 +738,11 @@ fn notice_key(notice: &RunNotice, scope: &str) -> FindingKey {
                 DC_INDUCTOR_LOOP_CODE,
                 inductors.join("\u{1f}").to_ascii_uppercase(),
             ),
+            EngineNotice::ConverterReference { element, .. } => (
+                CONVERTER_PRODUCER,
+                CONVERTER_REFERENCE_CODE,
+                element.to_ascii_uppercase(),
+            ),
         },
         // One condition of the run's stepping, however many analyses and
         // points it covers: the record counts them.
@@ -905,4 +927,11 @@ pub fn storage_stop_message(stop: &ResultsStorageStop) -> String {
 
 fn engineering(value: f64) -> String {
     format_engineering_display_with(value, EngineeringPrecision::Adaptive)
+}
+
+/// A time as a reader writes it, the prefix with its unit: `12.5 µs`.
+fn seconds(value: f64) -> String {
+    let text = engineering(value);
+    let digits = text.trim_end_matches(char::is_alphabetic);
+    format!("{digits} {}s", &text[digits.len()..])
 }

@@ -3,6 +3,7 @@
 
 use rspice_core::engine::{Engine, TransientResult};
 use rspice_core::netlist::Netlist;
+use rspice_core::notice::{EngineNotice, NoticeCollector};
 
 fn run(deck: &str, tstop: f64, max_step: f64) -> TransientResult {
     let netlist = Netlist::parse(deck).expect("deck parses");
@@ -240,4 +241,289 @@ rload out 0 1k
             "at vin={vin} the DAC reads {out}, expected code {code}"
         );
     }
+}
+
+fn edges(result: &TransientResult, node: &str, rising: bool) -> Vec<f64> {
+    events(result, node)
+        .windows(2)
+        .filter(|pair| pair[0].1 == Some(!rising) && pair[1].1 == Some(rising))
+        .map(|pair| pair[1].0)
+        .collect()
+}
+
+#[test]
+fn a_falling_edge_adc_samples_on_the_falling_edge_only() {
+    let deck = STAIRCASE
+        .replace(
+            "adc8\n.model adc8 adc(vmin=0 vmax=1 delay=100n rdy_delay=50n)",
+            "adc8\n.model adc8 adc(vmin=0 vmax=1 delay=100n rdy_delay=50n edge=\"falling\")",
+        )
+        .replace(
+            "adac [b0 b1 b2 b3 b4 b5 b6 b7] null null null out dac8\n",
+            "",
+        )
+        .replace(
+            ".model dac8 dac(vmin=0 vmax=1 settle=10n)\nrload out 0 1k\n",
+            "",
+        );
+    assert!(deck.contains("edge=\"falling\""), "{deck}");
+    let result = run(&deck, 20e-6, 0.2e-6);
+    let bits: Vec<_> = BITS.iter().map(|bit| events(&result, bit)).collect();
+    let falling = edges(&result, "clk", false);
+    let rising = edges(&result, "clk", true);
+    assert!(falling.len() > 15 && rising.len() > 15, "clock edges");
+    for &edge in falling
+        .iter()
+        .filter(|edge| **edge > 1e-6 && **edge < 19e-6)
+    {
+        let expected = (edge / 1e-6 + 0.25).round() as i64;
+        assert_eq!(
+            word_at(&bits, edge + 100e-9 + 1e-12),
+            Some(expected),
+            "word after the falling edge at {edge:e}"
+        );
+    }
+    // A rising edge converts nothing: the word stands across it.
+    for &edge in rising.iter().filter(|edge| **edge > 1e-6 && **edge < 19e-6) {
+        assert_eq!(
+            word_at(&bits, edge - 1e-9),
+            word_at(&bits, edge + 200e-9),
+            "the word moved at the rising edge at {edge:e}"
+        );
+    }
+}
+
+#[test]
+fn a_falling_edge_dac_latches_its_word_on_the_falling_edge_only() {
+    // A flash ADC follows the ramp; the DAC takes its word at each falling
+    // edge and holds it through the rising one. Code transitions fall at a
+    // quarter past each half microsecond, clear of every clock edge.
+    let deck = "\
+* flash ADC into a DAC clocked on its falling edge
+vin in 0 pwl(0 0.9765625m 256u 1.0009765625)
+vcntl cntl 0 dc 1
+aclk cntl clk osc
+.model osc d_osc(cntl_array=[0 1] freq_array=[1e6 1e6] duty_cycle=0.5)
+aadc in null null null [b0 b1 b2 b3 b4 b5 b6 b7] null null adc8
+.model adc8 adc(vmin=0 vmax=1 quantize=\"floor\")
+adac [b0 b1 b2 b3 b4 b5 b6 b7] clk null null out dac8
+.model dac8 dac(vmin=0 vmax=1 settle=10n edge=\"falling\")
+rload out 0 1k
+.end
+";
+    let result = run(deck, 20e-6, 0.1e-6);
+    let bits: Vec<_> = BITS.iter().map(|bit| events(&result, bit)).collect();
+    let falling = edges(&result, "clk", false);
+    let rising = edges(&result, "clk", true);
+    assert!(falling.len() > 15 && rising.len() > 15, "clock edges");
+    for &edge in falling
+        .iter()
+        .filter(|edge| **edge > 1e-6 && **edge < 19e-6)
+    {
+        let word = word_at(&bits, edge).expect("a resolved word");
+        let out = value_at(&result, "out", edge + 10e-9 + 1e-12);
+        assert!(
+            (out - word as f64 / 256.0).abs() < 1e-9,
+            "after the falling edge at {edge:e} the DAC reads {out}, its word is {word}"
+        );
+    }
+    for &edge in rising.iter().filter(|edge| **edge > 1e-6 && **edge < 19e-6) {
+        let before = value_at(&result, "out", edge - 1e-9);
+        let after = value_at(&result, "out", edge + 20e-9);
+        assert!(
+            (before - after).abs() < 1e-12,
+            "the DAC moved from {before} to {after} at the rising edge at {edge:e}"
+        );
+    }
+}
+
+#[test]
+fn a_clocked_adc_in_a_dc_sweep_converts_at_every_point() {
+    // A DC sweep has no edges: every point converts its DC input whatever
+    // the clock holds, as an unclocked converter does.
+    let deck = "\
+* clocked 4-bit ADC into a 4-bit DAC, swept
+vin in 0 dc 0
+vclk vc 0 dc 1
+aclkb [vc] [clk] clkbridge
+.model clkbridge adc_bridge(in_low=0.5 in_high=0.5)
+aadc in null null clk [b0 b1 b2 b3] ovr rdy adc4
+.model adc4 adc(vmin=0 vmax=1 delay=1u)
+adac [b0 b1 b2 b3] null null null out dac4
+.model dac4 dac(vmin=0 vmax=1)
+rload out 0 1k
+.end
+";
+    let netlist = Netlist::parse(deck).expect("deck parses");
+    let sweep = Engine::default()
+        .run_dc_sweep(&netlist, "vin", -0.1, 1.1, 0.01)
+        .expect("the sweep solves");
+    assert_eq!(sweep.len(), 121);
+    for (vin, point) in &sweep {
+        let code = (vin * 16.0 + 0.5).floor().clamp(0.0, 15.0);
+        let out = point.try_voltage_named("out").expect("V(out)");
+        assert!(
+            (out - code / 16.0).abs() < 1e-9,
+            "at vin={vin} the DAC reads {out}, expected code {code}"
+        );
+    }
+}
+
+/// `V(out)` at the operating point and its AC magnitude under a 1 mA AC
+/// current into `out`, for a code-8 word from a 4-bit ADC on 0.5 V.
+fn held_dac(output: &str) -> (f64, f64) {
+    let deck = format!(
+        "\
+* a held DAC as the schematic writes it
+vin in 0 dc 0.5
+aadc in null null null [b0 b1 b2 b3] null null adc4
+.model adc4 adc(quantize=\"floor\")
+{output}
+rload out 0 1k
+iac 0 out dc 0 ac 1m
+.end
+"
+    );
+    let netlist = Netlist::parse(&deck).expect("deck parses");
+    let op = Engine::default()
+        .run_dc_op(&netlist)
+        .expect("the operating point solves");
+    let bias = op.try_voltage_named("out").expect("V(out)");
+    let ac = Engine::default()
+        .run_ac(&netlist, &[1.0e3])
+        .expect("ac solves")
+        .into_iter()
+        .next()
+        .expect("one ac result");
+    let index = ac
+        .node_names
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case("out"))
+        .expect("out in the AC result");
+    (bias, ac.voltages[index].norm())
+}
+
+#[test]
+fn a_current_output_sources_its_level_into_the_circuit() {
+    // `%id(0 out)` drives the current from ground through the DAC into
+    // `out`, the direction of a SPICE source `I 0 out`: 0.5 mA into 1 kΩ.
+    let (bias, ac) = held_dac(
+        "adac [b0 b1 b2 b3] null null null %id(0 out) idac\n.model idac dac(vmin=0 vmax=1m)",
+    );
+    assert!((bias - 0.5).abs() < 1e-9, "V(out) = {bias}");
+    // An ideal current source is open to the AC current: 1 kΩ alone.
+    assert!((ac - 1.0).abs() < 1e-9, "|v(out)| = {ac}");
+}
+
+#[test]
+fn an_output_resistance_is_a_resistor_beside_the_converter() {
+    // In series with a voltage output: half of 0.5 V across the divider,
+    // and 1 kΩ || 1 kΩ to the AC current, the ideal source a short.
+    let (bias, ac) =
+        held_dac("adac [b0 b1 b2 b3] null null null mid vdac\n.model vdac dac\nrout mid out 1k");
+    assert!((bias - 0.25).abs() < 1e-9, "series: V(out) = {bias}");
+    assert!((ac - 0.5).abs() < 1e-9, "series: |v(out)| = {ac}");
+    // Across a current output: half of 0.5 mA reaches the load.
+    let (bias, ac) = held_dac(
+        "adac [b0 b1 b2 b3] null null null %id(0 out) idac\n\
+         .model idac dac(vmin=0 vmax=1m)\nrout out 0 1k",
+    );
+    assert!((bias - 0.25).abs() < 1e-9, "parallel: V(out) = {bias}");
+    assert!((ac - 0.5).abs() < 1e-9, "parallel: |v(out)| = {ac}");
+}
+
+fn reference_notices(collector: &NoticeCollector) -> Vec<(String, Option<f64>, usize)> {
+    collector
+        .take()
+        .into_iter()
+        .filter_map(|recorded| match recorded.notice {
+            EngineNotice::ConverterReference { element, time } => {
+                Some((element, time, recorded.occurrences))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_sample_with_the_references_crossed_is_reported_once_with_its_time() {
+    // REF+ falls through REF- at 12.5 us; the first sample past it, at the
+    // edge after, clamps the word low, raises OVR and is reported once.
+    let deck = "\
+* references crossing mid-run
+vin in 0 dc 0.55
+vrefp refp 0 pwl(0 1 25u 0)
+vrefn refn 0 dc 0.5
+vcntl cntl 0 dc 1
+aclk cntl clk osc
+.model osc d_osc(cntl_array=[0 1] freq_array=[1e6 1e6] duty_cycle=0.5)
+aadc in refp refn clk [b0 b1 b2 b3] ovr null adc4
+.model adc4 adc
+.end
+";
+    let collector = NoticeCollector::new();
+    let _installed = collector.install();
+    let result = run(deck, 20e-6, 0.1e-6);
+    let notices = reference_notices(&collector);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    let (element, time, occurrences) = &notices[0];
+    assert!(element.eq_ignore_ascii_case("aadc"), "{element}");
+    assert_eq!(*occurrences, 1);
+    let rising = edges(&result, "clk", true);
+    let first = rising
+        .iter()
+        .copied()
+        .find(|edge| *edge >= 12.5e-6)
+        .expect("an edge after the crossing");
+    let time = time.expect("a transient sample has a time");
+    assert!(
+        (time - first).abs() < 1e-9,
+        "reported at {time:e}, first sample {first:e}"
+    );
+    // 0.55 V is at or above REF- = 0.5 V, so the word clamps to the top.
+    let bits: Vec<_> = BITS[..4].iter().map(|bit| events(&result, bit)).collect();
+    assert_eq!(word_at(&bits, 19e-6), Some(15));
+    assert_eq!(level_at(&events(&result, "ovr"), 19e-6), Some(true));
+    assert_eq!(level_at(&events(&result, "ovr"), 10e-6), Some(false));
+}
+
+#[test]
+fn an_operating_point_with_the_references_crossed_reports_no_time() {
+    let deck = "\
+* references crossed at the bias
+vin in 0 dc 0.3
+vrefp refp 0 dc 0.4
+vrefn refn 0 dc 0.6
+aadc in refp refn null [b0 b1 b2 b3] null null adc4
+.model adc4 adc
+.end
+";
+    let collector = NoticeCollector::new();
+    let _installed = collector.install();
+    let netlist = Netlist::parse(deck).expect("deck parses");
+    Engine::default()
+        .run_dc_op(&netlist)
+        .expect("the operating point solves");
+    let notices = reference_notices(&collector);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(notices[0].1, None);
+}
+
+#[test]
+fn a_span_whose_top_is_not_above_its_bottom_is_refused() {
+    let deck = "\
+* an empty span
+vin in 0 dc 0.3
+aadc in null null null [b0 b1 b2 b3] null null adc4
+.model adc4 adc(vmin=1 vmax=1)
+.end
+";
+    let netlist = Netlist::parse(deck).expect("deck parses");
+    let error = Engine::default()
+        .run_dc_op(&netlist)
+        .expect_err("vmax at vmin is refused");
+    assert!(
+        error.to_string().contains("vmax must be above vmin"),
+        "{error}"
+    );
 }

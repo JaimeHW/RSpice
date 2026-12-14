@@ -29,6 +29,16 @@
 //! `high`, as PSpice's DAC primitive and ngspice's multi-bit `dac_bridge`
 //! place it; an unknown input bit counts half its weight, which is PSpice's
 //! "halfway between all X bits 1 and all X bits 0".
+//!
+//! # The D/A output
+//!
+//! `out` is a voltage unless it is connected as a current (`%i`, `%id`),
+//! when the same level is a current in amperes, flowing from the port's
+//! first node through the converter to its second, as a SPICE current
+//! source's does: `%id(0 out)` drives it into `out`. An output resistance
+//! is a resistor beside the converter, in series with a voltage output or
+//! across a current one, so it keeps its thermal noise and its place in the
+//! AC network.
 
 use super::bridges::held_converter_descriptor;
 use crate::Value;
@@ -228,7 +238,9 @@ fn convert(
 ) -> Conversion {
     let (low, high) = span;
     let levels = transfer.levels();
-    let ideal = if high != low {
+    // A span of zero or less (reference pins at or past each other) puts
+    // every reading out of range, on the side of the low end it falls.
+    let ideal = if high > low {
         (input - low) / (high - low) * levels
     } else if input >= low {
         levels
@@ -292,7 +304,10 @@ pub struct MultiBitAdc;
 const ADC_PREV_CLK: usize = 0;
 const ADC_WORD: usize = 1;
 const ADC_OVR: usize = 2;
-const ADC_INT_STATES: usize = 3;
+/// Whether this run has reported a sample taken with the reference pins at
+/// or past each other.
+const ADC_REFERENCE_REPORTED: usize = 3;
+const ADC_INT_STATES: usize = 4;
 /// The word before the first conversion: no bit has been driven.
 const ADC_NO_WORD: i64 = -1;
 
@@ -317,6 +332,16 @@ fn adc_reading(ctx: &CmContext) -> CmResult<AdcReading> {
                 ));
             }
         };
+        let (vmin, vmax) = (
+            finite_param(ctx, "adc", "vmin")?,
+            finite_param(ctx, "adc", "vmax")?,
+        );
+        if vmax <= vmin {
+            return Err(invalid(
+                "vmax",
+                format!("adc vmax must be above vmin, got vmin={vmin} and vmax={vmax}"),
+            ));
+        }
         Ok(AdcReading {
             transfer: read_transfer(ctx, "adc", "out")?,
             quantize,
@@ -363,6 +388,33 @@ impl MultiBitAdc {
         }
         ctx.set_int_state(ADC_WORD, conversion.word);
         ctx.set_int_state(ADC_OVR, i64::from(conversion.over_range));
+    }
+
+    /// Report, once a run, a sample taken with `refp` at or below `refn`:
+    /// the word clamped and `ovr` went high, which the circuit shows but
+    /// does not explain.
+    fn report_reference(ctx: &mut CmContext) {
+        let reversed = matches!(
+            (ctx.input_analog("refp"), ctx.input_analog("refn")),
+            (Some(refp), Some(refn)) if refp <= refn
+        );
+        if !reversed || ctx.int_state(ADC_REFERENCE_REPORTED) != 0 {
+            return;
+        }
+        ctx.set_int_state(ADC_REFERENCE_REPORTED, 1);
+        let element = ctx.element_name().to_owned();
+        let time = ctx.is_transient().then_some(ctx.time);
+        let at = time.map_or_else(String::new, |time| format!(" at t = {time:e} s"));
+        crate::notice::record(
+            crate::notice::EngineNotice::ConverterReference {
+                element: element.clone(),
+                time,
+            },
+            crate::log_scope::warn_line!(
+                "adc {element} sampled with refp at or below refn{at}, so its word clamped \
+                 and ovr went high"
+            ),
+        );
     }
 }
 
@@ -488,8 +540,11 @@ impl CodeModel for MultiBitAdc {
                 let changed = first
                     || conversion.word != ctx.int_state(ADC_WORD)
                     || i64::from(conversion.over_range) != ctx.int_state(ADC_OVR);
-                if commit && changed {
-                    Self::publish(ctx, reading, conversion, delay, false);
+                if commit {
+                    Self::report_reference(ctx);
+                    if changed {
+                        Self::publish(ctx, reading, conversion, delay, false);
+                    }
                 }
             }
             Some(now) => {
@@ -500,6 +555,7 @@ impl CodeModel for MultiBitAdc {
                     is_edge(reading.edge, previous, now)
                 };
                 if commit && convert_now {
+                    Self::report_reference(ctx);
                     let conversion = sample(ctx)?;
                     let unchanged = !first
                         && conversion.word == ctx.int_state(ADC_WORD)
@@ -630,7 +686,7 @@ impl CodeModel for MultiBitDac {
                     null_allowed: false,
                     vector_min_len: None,
                     vector_max_len: None,
-                    description: "Analog output".to_string(),
+                    description: "Analog output, a current when connected as one".to_string(),
                 },
             ]
         })

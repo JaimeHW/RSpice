@@ -1261,6 +1261,7 @@ impl XspiceInstance {
 
         // Create context and initialize parameters
         let mut context = CmContext::new();
+        context.set_element_name(&name);
 
         // Set default parameter values
         for param_spec in model.parameters() {

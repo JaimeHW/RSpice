@@ -745,6 +745,8 @@ struct ContextSetup {
     integer_vector_params: HashMap<String, Vec<i64>>,
     /// Parameters explicitly supplied by the instance or model card.
     provided_params: HashSet<String>,
+    /// The instance, as the engine names it, for what the model reports.
+    element: String,
     /// What the model read from the tables above; see
     /// [`CmContext::prepared`].
     prepared: PreparedReading,
@@ -2453,6 +2455,17 @@ impl CmContext {
     /// Register connected width for a port.
     pub fn set_port_width(&mut self, name: &str, width: usize) {
         self.setup.port_widths.insert(name.to_string(), width);
+    }
+
+    /// The instance this context evaluates, as the engine names it
+    /// (`XAMP.A1`), for a notice the model raises about itself.
+    pub(crate) fn element_name(&self) -> &str {
+        &self.setup.element
+    }
+
+    /// Name the instance this context evaluates.
+    pub(crate) fn set_element_name(&mut self, name: &str) {
+        self.setup.element = name.to_owned();
     }
 
     /// Get connected width for a port, defaulting to scalar.

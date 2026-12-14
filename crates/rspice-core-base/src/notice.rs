@@ -51,6 +51,15 @@ pub enum EngineNotice {
         /// The resistance the DC solve gives each, in ohms.
         resistance: f64,
     },
+    /// A converter sampled with its high reference at or below its low one,
+    /// so its word clamped and its over-range flag went high.
+    ConverterReference {
+        /// The converter, as the engine names it.
+        element: String,
+        /// When it first sampled so, in seconds; `None` at an operating point
+        /// or a DC sweep point, which have no time.
+        time: Option<f64>,
+    },
 }
 
 /// Where a boundary's unstated supply came from.
@@ -176,6 +185,9 @@ enum NoticeKey {
     DcInductorLoop {
         inductors: Vec<String>,
     },
+    ConverterReference {
+        element: String,
+    },
 }
 
 impl EngineNotice {
@@ -203,6 +215,9 @@ impl EngineNotice {
                     .iter()
                     .map(|name| name.to_ascii_uppercase())
                     .collect(),
+            },
+            Self::ConverterReference { element, .. } => NoticeKey::ConverterReference {
+                element: element.to_ascii_uppercase(),
             },
         }
     }
