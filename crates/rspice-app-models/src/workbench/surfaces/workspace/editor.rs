@@ -19,10 +19,10 @@ use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::table::{CellEditor, EditOutcome, TableState};
 use crate::ui::widgets::{
     ActionPlace, Button, DockStrip, PageBar, Problem, StripTab, bar_actions, bar_button,
+    compact_page_bar_height,
 };
 use crate::workbench::app_state::UnsavedModelEdit;
 use crate::workbench::app_state::{escape_owner_was_let_go, report_escape_owner};
-use crate::workbench::design_system::section_header_words;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::framework::requests::StandardCommand;
 use crate::workbench::models::ModelsFeature;
@@ -699,7 +699,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
         EditTab::Text => {
             if let Some(file) = edit.file_shown() {
                 let file = file.to_owned();
-                section_header_words(&mut left_ui, "", Some(&file));
+                file_bar(&mut left_ui, &file);
             }
             text_page(&mut left_ui, edit, &read, messages);
         }
@@ -812,6 +812,35 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
         Some(EditorAction::Copy) => edit.copy_into_project(),
         None => {}
     }
+}
+
+/// The bar over the text that names the file it is written in: a bar's
+/// height on the panel's ground and ruled under, as the bias strip beside
+/// it is, so the two stand on one line in one tone.
+fn file_bar(ui: &mut Ui, file: &str) {
+    let t = Tokens::get(ui.ctx());
+    let size = vec2(ui.available_width(), compact_page_bar_height(ui));
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), file));
+    ui.painter().rect_filled(rect, 0.0, t.color.bg_panel);
+    ui.painter().hline(
+        rect.x_range(),
+        rect.bottom() - 0.5,
+        egui::Stroke::new(1.0, t.color.border),
+    );
+    let inset = rspice_ui_kit::panels::PANEL_INSET;
+    let font = theme::sans(tokens::FS_0, FontWeight::Regular);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(file.to_owned(), font, t.color.text_faint);
+    let at = pos2(
+        (rect.right() - inset - galley.size().x).max(rect.left() + inset),
+        rect.top() + (rect.height() - 1.0 - galley.size().y) * 0.5,
+    );
+    ui.painter()
+        .with_clip_rect(rect.intersect(ui.clip_rect()))
+        .galley(at, galley, t.color.text_faint);
 }
 
 /// The Text tab: the model's text, editable unless the model is read-only,
