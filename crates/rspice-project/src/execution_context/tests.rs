@@ -115,3 +115,46 @@ fn each_tests_model_file_choices_are_saved() {
         "{error}"
     );
 }
+
+/// A kept file is read again on reopening as it was read first: a MOSFET
+/// subcircuit whose card the file writes outside its body, named there in
+/// another case, is still a P-channel one after a save and a reopening.
+#[test]
+fn a_subcircuits_card_outside_its_body_is_read_again_on_reopening() {
+    use rspice_model_library::{ModelLibrary, ModelSourceContent, ModelSourcePin};
+
+    let root = std::path::Path::new("/kits/fets.lib");
+    let text = ".model SI_VD VDMOS(pchan Vto=-1)\n\
+                .subckt Q D G S\nM1 D G S SI_VD\n.ends Q\n\
+                .subckt R D G S\nM1 D G S si_vd\n.ends R\n";
+    let mut library = ProjectModelLibrary::from(&ModelLibrary::new("fets"));
+    library.root_path = Some(root.to_path_buf());
+    library.source_closure = vec![ModelSourcePin {
+        path: root.to_path_buf(),
+        digest: rspice_vocabulary::product::ContentDigest::from_bytes(
+            Sha256::digest(text.as_bytes()).into(),
+        ),
+    }];
+    library.source_contents = vec![ModelSourceContent {
+        path: root.to_path_buf(),
+        bytes: text.as_bytes().to_vec(),
+    }];
+    let context = ProjectExecutionContext::from_setup(SimulationSetup::new(), vec![library])
+        .expect("a context with a kept file validates");
+    let saved = serde_json::to_string(&context).expect("the context serializes");
+    let mut restored: ProjectExecutionContext =
+        serde_json::from_str(&saved).expect("the context reads back");
+    restored
+        .prepare_after_restore()
+        .expect("the kept file is read again");
+
+    let subcircuits = &restored.model_libraries[0].subcircuits;
+    for name in ["Q", "R"] {
+        let interface = subcircuits
+            .values()
+            .find(|interface| interface.name == name)
+            .expect("the file's subcircuits are read again");
+        let mosfet = interface.power_mosfet.as_ref().expect("it is one MOSFET");
+        assert!(mosfet.p_channel, "{name} is still P-channel");
+    }
+}

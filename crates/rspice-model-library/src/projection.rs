@@ -152,23 +152,43 @@ impl ModelLevel {
 }
 
 impl ModelSubcircuitInterface {
-    /// Project the callable interface using the included source's own provenance.
+    /// Project the callable interface using the included source's own
+    /// provenance. A card its body names and does not define is looked up
+    /// among `section_cards`, those of its own section, then among
+    /// `top_cards`, those outside every section, by its name in any case, as
+    /// a deck reads names.
     pub fn from_parsed(
         subcircuit: &rspice_core_netlist::library::ParsedSubcircuit,
         file_path: &Path,
         section: Option<&str>,
+        section_cards: Option<&HashMap<String, DeviceModel>>,
+        top_cards: &HashMap<String, DeviceModel>,
     ) -> Self {
-        Self::from_parsed_beside(subcircuit, file_path, section, |_| None)
-    }
-
-    /// Project the callable interface, `outer` saying of a card its body
-    /// does not define whether it is a P-channel MOSFET's.
-    fn from_parsed_beside(
-        subcircuit: &rspice_core_netlist::library::ParsedSubcircuit,
-        file_path: &Path,
-        section: Option<&str>,
-        outer: impl Fn(&str) -> Option<bool>,
-    ) -> Self {
+        fn named<'a>(
+            cards: &'a HashMap<String, DeviceModel>,
+            card: &str,
+        ) -> Option<&'a DeviceModel> {
+            cards.get(card).or_else(|| {
+                cards
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case(card))
+                    .map(|(_, model)| model)
+            })
+        }
+        let outer = |card: &str| {
+            section_cards
+                .and_then(|cards| named(cards, card))
+                .or_else(|| named(top_cards, card))
+                .and_then(|card| {
+                    let kind = card.spice_type.as_deref().unwrap_or_default();
+                    let flags = (card.parameters.keys())
+                        .chain(card.string_parameters.keys())
+                        .map(|name| name.to_ascii_lowercase())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    crate::subcircuit_body::mos_channel(kind, &flags)
+                })
+        };
         Self {
             calls: crate::subcircuit_body::calls(&subcircuit.content),
             power_mosfet: crate::subcircuit_body::lone_mosfet(
@@ -356,23 +376,13 @@ fn insert_parsed_subcircuits(
     for subcircuit in parsed {
         // A card the file defines outside the body: in the same section,
         // or outside every section.
-        let outer = |card: &str| {
-            section
-                .and_then(|section| library.section_models.get(section))
-                .and_then(|cards| cards.get(card))
-                .or_else(|| library.top_level_models.get(card))
-                .and_then(|card| {
-                    let kind = card.spice_type.as_deref().unwrap_or_default();
-                    let flags = (card.parameters.keys())
-                        .chain(card.string_parameters.keys())
-                        .map(|name| name.to_ascii_lowercase())
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    crate::subcircuit_body::mos_channel(kind, &flags)
-                })
-        };
-        let interface =
-            ModelSubcircuitInterface::from_parsed_beside(subcircuit, file_path, section, outer);
+        let interface = ModelSubcircuitInterface::from_parsed(
+            subcircuit,
+            file_path,
+            section,
+            section.and_then(|section| library.section_models.get(section)),
+            &library.top_level_models,
+        );
         let key = subcircuit_interface_key(interface.section.as_deref(), &interface.name);
         if let Some(existing) = library.subcircuits.values().find(|existing| {
             subcircuit_interface_key(existing.section.as_deref(), &existing.name)

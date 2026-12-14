@@ -2445,8 +2445,9 @@ e1 out vss in vss 1
     }
 
     /// A vendor's power MOSFET written as a subcircuit is a MOSFET part of
-    /// the channel its card states: its pins are the drain, the gate and the
-    /// source its MOSFET's leads reach, and it is placed as the MOSFET.
+    /// the channel its card states, inside the body or outside it and named
+    /// in any case: its pins are the drain, the gate and the source its
+    /// MOSFET's leads reach, and it is placed as the MOSFET.
     #[test]
     fn a_power_mosfet_subcircuit_is_a_mosfet_part() {
         use crate::state::part_placement::PinRole;
@@ -2456,7 +2457,9 @@ e1 out vss in vss 1
         let text = ".subckt NFET 2 1 3\nLdrain 2 5 1n\nRdrain 5 16 4m\nRgate 1 6 1\n\
                     Rsource 7 3 1m\nM1 16 6 7 7 inner W=1 L=1u\n.model inner NMOS(VTO=2)\n\
                     .ends NFET\n.subckt PFET D G S\nM1 D G S SI_VD\n\
-                    .model SI_VD VDMOS(pchan Vto=-1)\n.ends PFET\n";
+                    .model SI_VD VDMOS(pchan Vto=-1)\n.ends PFET\n\
+                    .model SI2301_VD VDMOS(pchan Vto=-1)\n\
+                    .subckt OUTER D G S\nM1 D G S si2301_vd\n.ends OUTER\n";
         model
             .model_library_manager
             .load_library_bytes("fets.lib", text.as_bytes().to_vec(), None)
@@ -2466,6 +2469,7 @@ e1 out vss in vss 1
         for (name, kind, channel) in [
             ("NFET", "N-channel power MOSFET", Channel::N),
             ("PFET", "P-channel power MOSFET", Channel::P),
+            ("OUTER", "P-channel power MOSFET", Channel::P),
         ] {
             let part = catalog
                 .parts

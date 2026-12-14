@@ -501,16 +501,26 @@ fn parsed_model_projection(
     projection
 }
 
+/// The closure's subcircuits, a card a body names read from `top_level_models`
+/// and `section_models` as the first read of the file reads it.
 fn parsed_subcircuit_projection(
     parsed: &rspice_core::library::LibParseResult,
     root: &std::path::Path,
+    top_level_models: &HashMap<String, DeviceModel>,
+    section_models: &HashMap<String, HashMap<String, DeviceModel>>,
 ) -> Result<HashMap<String, ModelSubcircuitInterface>, String> {
     let mut projection = HashMap::new();
     let mut canonical_names = HashMap::<String, String>::new();
     let mut insert = |subcircuit: &rspice_core::library::ParsedSubcircuit,
                       section: Option<&str>|
      -> Result<(), String> {
-        let interface = ModelSubcircuitInterface::from_parsed(subcircuit, root, section);
+        let interface = ModelSubcircuitInterface::from_parsed(
+            subcircuit,
+            root,
+            section,
+            section.and_then(|section| section_models.get(section)),
+            top_level_models,
+        );
         let key = subcircuit_interface_key(interface.section.as_deref(), &interface.name);
         let canonical = key.to_ascii_lowercase();
         if let Some(first) = canonical_names.insert(canonical, key.clone()) {
@@ -1002,10 +1012,11 @@ fn reread_kept_library(context: &str, library: &mut ProjectModelLibrary) -> Resu
         .root_path
         .clone()
         .expect("a kept library has a root path");
-    let subcircuits = parsed_subcircuit_projection(parsed, &root)
-        .map_err(|error| format!("{context}.subcircuits cannot be read: {error}"))?;
     let models = parsed_model_projection(parsed, &root);
     let (top_level_models, section_models) = parsed_complete_model_catalog(parsed, &root);
+    let subcircuits =
+        parsed_subcircuit_projection(parsed, &root, &top_level_models, &section_models)
+            .map_err(|error| format!("{context}.subcircuits cannot be read: {error}"))?;
     library.declared_sections = parsed
         .section_names()
         .into_iter()
