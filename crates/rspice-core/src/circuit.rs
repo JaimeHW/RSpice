@@ -55,6 +55,7 @@ mod terminals;
 pub use terminals::{BjtTerminalLayout, MosTerminalLayout};
 #[cfg(feature = "veriloga")]
 mod module_operating_points;
+pub(crate) mod module_variable_units;
 mod terminal_meters;
 pub(crate) use terminal_meters::{VerilogATerminalMeter, VerilogAVariableReads};
 mod boundary_edges;

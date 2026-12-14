@@ -101,7 +101,9 @@ pub struct Engine {
     /// in the circuit this engine built last, so an output can give a column
     /// that reads one its quantity. Behind a lock, and shared with an engine
     /// resolved from this one, for the reasons `convergence` is.
-    module_units: std::sync::Arc<std::sync::Mutex<crate::execution::ModuleVariableUnits>>,
+    module_units: std::sync::Arc<
+        std::sync::Mutex<crate::circuit::module_variable_units::ModuleVariableUnits>,
+    >,
     /// Startup directives already validated and flattened for one elaboration.
     ///
     /// Populated only for the duration of a [`StartupDirectiveScope`], which
@@ -432,7 +434,9 @@ impl Engine {
 
     /// The units each Verilog-A instance's module states for its variables,
     /// in the circuit this engine built last.
-    pub fn module_variable_units(&self) -> crate::execution::ModuleVariableUnits {
+    pub fn module_variable_units(
+        &self,
+    ) -> crate::circuit::module_variable_units::ModuleVariableUnits {
         self.module_units
             .lock()
             .map(|units| units.clone())

@@ -15,8 +15,10 @@ use rspice_veriloga::canonical_ir::{CanonicalIrArtifact, HirOutputScaling};
 impl CircuitData {
     /// The units each runtime Verilog-A instance's module states for its
     /// variables, empty for a variable it gives none.
-    pub(crate) fn module_variable_units(&self) -> crate::execution::ModuleVariableUnits {
-        let mut units = crate::execution::ModuleVariableUnits::default();
+    pub(crate) fn module_variable_units(
+        &self,
+    ) -> super::module_variable_units::ModuleVariableUnits {
+        let mut units = super::module_variable_units::ModuleVariableUnits::default();
         for (instance, artifact) in &self.veriloga_instance_modules {
             units.insert(
                 instance,
