@@ -476,19 +476,45 @@ fn workspace_switches_restore_independent_dock_compositions() {
     assert_eq!(state.console_height, 275.0);
 }
 
-/// The height the reader gave the Plot page is part of its workspace's
-/// composition: another workspace keeps its own, and coming back restores it.
+/// The dock stands at one height on every page: until the reader sets it, a
+/// workspace whose dock carries the plot stands it at two fifths of the
+/// stage, and once they set it, their height. It is part of its workspace's
+/// composition: another workspace keeps its own, and coming back restores
+/// it.
 #[test]
-fn the_plot_pages_height_is_kept_with_its_workspace() {
+fn the_dock_has_one_height_on_every_page_kept_with_its_workspace() {
+    let pages = [
+        ConsolePage::Plot,
+        ConsolePage::Console,
+        ConsolePage::Problems,
+    ];
     let mut state = WorkbenchSession::default();
     state.activate(Workspace::Design);
-    state.plot_height = Some(330.0);
+    state.show_plot_page();
+    for page in pages {
+        state.choose_dock_page(page, true);
+        assert_eq!(state.dock_height(1_000.0), 400.0, "{page:?}");
+    }
+
+    state.set_dock_height(Some(330.0));
+    for page in pages {
+        state.choose_dock_page(page, true);
+        assert_eq!(state.dock_height(1_000.0), 330.0, "{page:?}");
+    }
 
     state.activate(Workspace::Results);
-    assert_eq!(state.plot_height, None);
+    assert_eq!(state.dock_height(1_000.0), state.console_height);
+    assert!(!state.console_height_custom);
 
     state.activate(Workspace::Design);
-    assert_eq!(state.plot_height, Some(330.0));
+    assert_eq!(state.dock_height(1_000.0), 330.0);
+
+    state.set_dock_height(None);
+    assert_eq!(
+        state.dock_height(1_000.0),
+        400.0,
+        "a reset gives the plot its share again"
+    );
 }
 
 #[test]

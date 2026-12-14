@@ -40,8 +40,8 @@ pub struct WorkspaceLayoutState {
     pub inspector_width: f32,
     pub inspector_width_custom: bool,
     pub console_height: f32,
-    /// The dock's height on the Plot page, once the reader set it.
-    pub plot_height: Option<f32>,
+    /// True once the reader set the dock's height.
+    pub console_height_custom: bool,
 }
 
 impl Default for WorkspaceLayoutState {
@@ -55,7 +55,7 @@ impl Default for WorkspaceLayoutState {
             inspector_width: default_inspector_width(),
             inspector_width_custom: false,
             console_height: default_console_height(),
-            plot_height: None,
+            console_height_custom: false,
         }
     }
 }
@@ -685,12 +685,12 @@ pub struct WorkbenchSession {
     /// True after the user explicitly resizes the inspector. Until then the
     /// mockup's responsive 22vw clamp remains authoritative.
     pub inspector_width_custom: bool,
+    /// The dock's height, one for every page it shows.
     pub console_height: f32,
-    /// The dock's height on the Plot page, once the reader dragged it there.
-    /// Until then the page stands at [`PLOT_DOCK_STAGE_SHARE`] of the stage,
-    /// or at the dock's own height where that is taller; the Console and the
-    /// other pages keep `console_height` either way.
-    pub plot_height: Option<f32>,
+    /// True once the reader set the dock's height. Until then a workspace
+    /// whose dock carries the plot stands it at [`PLOT_DOCK_STAGE_SHARE`] of
+    /// the stage, where that is taller, so a run's plot has room to read.
+    pub console_height_custom: bool,
     /// The height of the Simulate rail's tests list over its Setup pages,
     /// once the reader dragged the divider between them. Until then the
     /// list takes the height of its tests while the Setup pages still fit
@@ -808,9 +808,9 @@ pub const fn default_console_height() -> f32 {
     208.0
 }
 
-/// The share of the stage the dock takes on its Plot page until the reader
-/// sets its height there: a run's plot needs more than the 150 points the
-/// Console's height leaves it.
+/// The share of the stage the dock takes, on every page, under a workspace
+/// whose dock carries the plot, until the reader sets its height: a run's
+/// plot needs more than the 150 points the default height leaves it.
 pub const PLOT_DOCK_STAGE_SHARE: f32 = 0.4;
 
 impl Default for WorkbenchSession {
@@ -841,7 +841,7 @@ impl Default for WorkbenchSession {
             inspector_width: default_inspector_width(),
             inspector_width_custom: false,
             console_height: default_console_height(),
-            plot_height: None,
+            console_height_custom: false,
             tests_list_height: None,
             workspace_layouts: HashMap::new(),
             workspace_preset: WorkspacePreset::default(),
@@ -1159,8 +1159,8 @@ impl WorkbenchSession {
         self.plot_put_away = false;
     }
 
-    /// Put the plot back on the dock's Plot page, at the height it had
-    /// there. Where its window stood is kept for the next pop-out. Docked
+    /// Put the plot back on the dock's Plot page, at the dock's height.
+    /// Where its window stood is kept for the next pop-out. Docked
     /// beside a page that does not plot, such as Results, that page's dock
     /// stays as it is and the pages that plot open theirs on the plot.
     pub fn dock_plot(&mut self) {
@@ -1262,36 +1262,35 @@ impl WorkbenchSession {
         }
     }
 
-    /// Whether the dock stands at its Plot page's height: Plot is the chosen
-    /// page, on a page that plots in the dock, with the plot docked.
+    /// Whether the dock carries the plot under this workspace: it is one of
+    /// the workspaces whose dock plots, and the plot is docked. Read from
+    /// the workspace, not the route, so the palette or another page over it
+    /// never moves the dock.
     #[must_use]
-    pub fn dock_on_plot(&self) -> bool {
-        self.console_page == ConsolePage::Plot && self.plots_in_dock() && !self.plot_in_window()
+    pub fn dock_carries_plot(&self) -> bool {
+        PLOTTING_WORKSPACES.contains(&self.workspace) && !self.plot_in_window()
     }
 
-    /// The height the dock asks for over a stage `stage_height` tall. On the
-    /// Plot page it is the reader's height there, else
-    /// [`PLOT_DOCK_STAGE_SHARE`] of the stage, at least the dock's own; on
-    /// every other page it is the dock's own.
+    /// The height the dock asks for over a stage `stage_height` tall, the
+    /// same on every page: a tab never moves the dock. It is the reader's
+    /// once they set it; until then, under a workspace whose dock carries
+    /// the plot, [`PLOT_DOCK_STAGE_SHARE`] of the stage where that is taller
+    /// than the dock's own.
     #[must_use]
     pub fn dock_height(&self, stage_height: f32) -> f32 {
-        if self.dock_on_plot() {
-            self.plot_height
-                .unwrap_or((stage_height * PLOT_DOCK_STAGE_SHARE).max(self.console_height))
-        } else {
+        if self.console_height_custom || !self.dock_carries_plot() {
             self.console_height
+        } else {
+            (stage_height * PLOT_DOCK_STAGE_SHARE).max(self.console_height)
         }
     }
 
     /// The reader set the dock's height to `height`, or reset it with
-    /// `None`: on the Plot page that height is the page's from now on, kept
-    /// with the workspace's composition; on any other page it is the dock's.
+    /// `None`. It holds for every page of the dock and is kept with the
+    /// workspace's composition.
     pub fn set_dock_height(&mut self, height: Option<f32>) {
-        if self.dock_on_plot() {
-            self.plot_height = height;
-        } else {
-            self.console_height = height.unwrap_or(default_console_height());
-        }
+        self.console_height = height.unwrap_or(default_console_height());
+        self.console_height_custom = height.is_some();
     }
 
     /// Whether a run that ends on this page shows its plot, in the dock or
@@ -1526,7 +1525,7 @@ impl WorkbenchSession {
             inspector_width: self.inspector_width,
             inspector_width_custom: self.inspector_width_custom,
             console_height: self.console_height,
-            plot_height: self.plot_height,
+            console_height_custom: self.console_height_custom,
         }
     }
 
@@ -1545,7 +1544,7 @@ impl WorkbenchSession {
         self.inspector_width = layout.inspector_width;
         self.inspector_width_custom = layout.inspector_width_custom;
         self.console_height = layout.console_height;
-        self.plot_height = layout.plot_height;
+        self.console_height_custom = layout.console_height_custom;
         self.close_drawer();
     }
 
@@ -1638,6 +1637,7 @@ impl WorkbenchSession {
         self.inspector_width = default_inspector_width();
         self.inspector_width_custom = false;
         self.console_height = default_console_height();
+        self.console_height_custom = false;
         self.close_drawer();
         self.capture_workspace_layout(self.workspace);
     }

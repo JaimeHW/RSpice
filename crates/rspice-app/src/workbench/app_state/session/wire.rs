@@ -262,7 +262,7 @@ pub(crate) struct WorkbenchWire {
     #[serde(default = "default_console_height")]
     console_height: f32,
     #[serde(default)]
-    plot_height: Option<f32>,
+    console_height_custom: bool,
     #[serde(default)]
     tests_list_height: Option<f32>,
     #[serde(default)]
@@ -340,7 +340,7 @@ pub(crate) struct WorkbenchWireRef<'a> {
     #[serde(default = "default_console_height")]
     console_height: &'a f32,
     #[serde(default)]
-    plot_height: &'a Option<f32>,
+    console_height_custom: &'a bool,
     #[serde(default)]
     tests_list_height: &'a Option<f32>,
     #[serde(default)]
@@ -456,7 +456,7 @@ impl<'a> WorkbenchWireRef<'a> {
             inspector_width,
             inspector_width_custom,
             console_height,
-            plot_height,
+            console_height_custom,
             tests_list_height,
             workspace_layouts,
             workspace_preset,
@@ -504,7 +504,7 @@ impl<'a> WorkbenchWireRef<'a> {
             inspector_width,
             inspector_width_custom,
             console_height,
-            plot_height,
+            console_height_custom,
             tests_list_height,
             workspace_layouts,
             workspace_preset,
@@ -545,7 +545,7 @@ impl<'a> WorkbenchWireRef<'a> {
             inspector_width: *self.inspector_width,
             inspector_width_custom: *self.inspector_width_custom,
             console_height: *self.console_height,
-            plot_height: *self.plot_height,
+            console_height_custom: *self.console_height_custom,
             tests_list_height: *self.tests_list_height,
             workspace_layouts: self.workspace_layouts.clone(),
             workspace_preset: *self.workspace_preset,
@@ -587,7 +587,7 @@ impl<'a> From<&'a WorkbenchWire> for WorkbenchWireRef<'a> {
             inspector_width: &wire.inspector_width,
             inspector_width_custom: &wire.inspector_width_custom,
             console_height: &wire.console_height,
-            plot_height: &wire.plot_height,
+            console_height_custom: &wire.console_height_custom,
             tests_list_height: &wire.tests_list_height,
             workspace_layouts: &wire.workspace_layouts,
             workspace_preset: &wire.workspace_preset,
@@ -665,7 +665,7 @@ impl WorkbenchWire {
             inspector_width,
             inspector_width_custom,
             console_height,
-            plot_height,
+            console_height_custom,
             tests_list_height,
             workspace_layouts,
             workspace_preset,
@@ -712,7 +712,7 @@ impl WorkbenchWire {
         *inspector_width = self.inspector_width;
         *inspector_width_custom = self.inspector_width_custom;
         *console_height = self.console_height;
-        *plot_height = self.plot_height;
+        *console_height_custom = self.console_height_custom;
         *tests_list_height = self.tests_list_height;
         *workspace_layouts = self.workspace_layouts;
         *workspace_preset = self.workspace_preset;

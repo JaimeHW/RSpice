@@ -77,7 +77,7 @@ fn plot_page(traces: Vec<RetainedTrace>, height: f32) -> User {
     app.state.model.simulation.select_run(0);
     app.state.workbench.activate(Workspace::Design);
     app.state.workbench.show_plot_page();
-    app.state.workbench.plot_height = Some(height);
+    app.state.workbench.set_dock_height(Some(height));
     let mut user = User::new(app);
     user.settle();
     user
@@ -267,7 +267,7 @@ fn panes_without_room_are_counted_on_a_line_that_opens_results() {
     let mut seen: Vec<(f32, usize)> = Vec::new();
     for step in 0..=24 {
         let height = 140.0 + 15.0 * step as f32;
-        user.app.state.workbench.plot_height = Some(height);
+        user.app.state.workbench.set_dock_height(Some(height));
         user.settle();
         let (drawn, counted) = (panes(&user).len(), overflow(&user).map_or(0, |(_, n)| n));
         assert_eq!(
@@ -291,7 +291,7 @@ fn panes_without_room_are_counted_on_a_line_that_opens_results() {
         .iter()
         .find(|(_, drawn)| *drawn == 2)
         .unwrap_or_else(|| panic!("no dock fits two panes: {seen:?}"));
-    user.app.state.workbench.plot_height = Some(*height);
+    user.app.state.workbench.set_dock_height(Some(*height));
     user.settle();
     let (link, counted) = overflow(&user).expect("the line counting the third");
     assert_eq!(counted, 1);
@@ -345,7 +345,7 @@ fn nothing_on_the_page_scrolls() {
     };
     let mut user = plot_page(three_units(), 140.0);
     for height in [140.0, 200.0, 260.0, 340.0, 460.0, 620.0] {
-        user.app.state.workbench.plot_height = Some(height);
+        user.app.state.workbench.set_dock_height(Some(height));
         user.settle();
         let page = page(&user);
         for (name, rect) in on_page(&user) {

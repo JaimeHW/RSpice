@@ -474,40 +474,45 @@ fn strip_tab(user: &User, name: &str) -> egui::Rect {
 }
 
 /// A run opens the Plot page tall enough to read its plot: until the reader
-/// sets the dock's height on that page, it stands at two fifths of the
-/// stage, never shorter than the dock was. Once they drag the splitter, the
-/// page keeps their height through the next run, and every other page keeps
-/// the dock's own.
+/// sets the dock's height, it stands at two fifths of the stage. The dock
+/// has one height on every page, so a tab never moves it: the Console
+/// stands where the plot did, and once the reader drags the splitter on any
+/// page, every page and the next run keep their height.
 #[test]
-fn a_run_opens_the_plot_page_tall_until_the_reader_sizes_it() {
+fn a_run_opens_the_plot_page_tall_and_a_tab_never_moves_the_dock() {
     let mut user = example_project();
     user.app.state.workbench.activate(Workspace::Design);
     user.settle();
     let own = user.app.state.workbench.console_height;
     run_to_its_end(&mut user);
     let grown = dock_top(&user);
-
-    user.press(
-        strip_tab(&user, "Console").center(),
-        egui::PointerButton::Primary,
-    );
-    user.settle();
-    // The dock's foot stays put; the Console stands at the dock's own height.
-    let foot = dock_top(&user) + own;
+    // The dock's foot: where the Plot page, the lowest thing named for it,
+    // ends.
+    let foot = user
+        .named
+        .iter()
+        .filter(|(name, _)| name == "Plot")
+        .map(|(_, rect)| rect.bottom())
+        .fold(f32::MIN, f32::max);
     let canvas = user.expect("Schematic canvas");
     let share = (foot - grown) / (foot - canvas.top());
     assert!(
         (share - 0.4).abs() < 0.03 && foot - grown > own + 1.0,
         "the Plot page stands at two fifths of the stage: {share} of it, from y={grown}"
     );
+
     user.press(
-        strip_tab(&user, "Plot").center(),
+        strip_tab(&user, "Console").center(),
         egui::PointerButton::Primary,
     );
     user.settle();
-    assert!((dock_top(&user) - grown).abs() <= 1.0);
+    assert!(
+        (dock_top(&user) - grown).abs() <= 1.0,
+        "the Console stands where the plot did: its top at y={}, the plot's at y={grown}",
+        dock_top(&user)
+    );
 
-    // The reader drags the splitter up.
+    // The reader drags the splitter up, on the Console.
     let grip = user.expect("Resize console and diagnostics").center();
     let to = grip - egui::vec2(0.0, 80.0);
     user.frame(vec![egui::Event::PointerMoved(grip)]);
@@ -531,7 +536,18 @@ fn a_run_opens_the_plot_page_tall_until_the_reader_sizes_it() {
     let dragged = dock_top(&user);
     assert!(
         dragged < grown - 60.0,
-        "the drag sets the page's height: its top at y={dragged}, from y={grown}"
+        "the drag sets the dock's height: its top at y={dragged}, from y={grown}"
+    );
+
+    user.press(
+        strip_tab(&user, "Plot").center(),
+        egui::PointerButton::Primary,
+    );
+    user.settle();
+    assert!(
+        (dock_top(&user) - dragged).abs() <= 1.0,
+        "the Plot page keeps the height dragged on the Console: its top at y={}, dragged to y={dragged}",
+        dock_top(&user)
     );
 
     run_to_its_end(&mut user);
@@ -540,15 +556,6 @@ fn a_run_opens_the_plot_page_tall_until_the_reader_sizes_it() {
         (dock_top(&user) - dragged).abs() <= 1.0,
         "the next run keeps the reader's height: its top at y={}, dragged to y={dragged}",
         dock_top(&user)
-    );
-    user.press(
-        strip_tab(&user, "Console").center(),
-        egui::PointerButton::Primary,
-    );
-    user.settle();
-    assert!(
-        (dock_top(&user) + own - foot).abs() <= 1.0,
-        "the Console still keeps the dock's own height"
     );
 }
 

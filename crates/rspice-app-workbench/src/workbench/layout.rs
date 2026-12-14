@@ -186,7 +186,7 @@ impl LayoutSpec {
                 // viewport-relative height instead of a desktop resize.
                 maximum
             } else {
-                // The Plot page asks for its own share of the stage.
+                // One height for every page of the dock.
                 state.dock_height(center_stack_height)
             };
             (minimum, maximum, requested.clamp(minimum, maximum))
