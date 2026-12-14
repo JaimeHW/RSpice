@@ -971,6 +971,11 @@ pub struct VerilogADevice {
     /// Variables the module's equations read, computed once on first use
     /// (`equation_live_variables`). Clones share the mask.
     equation_live_variables: std::sync::OnceLock<std::sync::Arc<[bool]>>,
+    /// The state slot of every named limiter the module's programs read,
+    /// resolved from the instruction stream on the first operating point
+    /// (`begin_initial_junction_limiting`) rather than at every one: a DC
+    /// sweep starts an operating point per point. Clones share the list.
+    named_limiter_slots: std::sync::OnceLock<std::sync::Arc<[usize]>>,
     /// Native compiled model. In native mode this is required: construction
     /// fails if a complete native image cannot be produced.
     #[cfg(feature = "native")]
@@ -3093,6 +3098,7 @@ impl VerilogADevice {
             )))]
             noise_gain_live_variables: std::sync::OnceLock::new(),
             equation_live_variables: std::sync::OnceLock::new(),
+            named_limiter_slots: std::sync::OnceLock::new(),
             #[cfg(feature = "native")]
             native_model,
             #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
@@ -5862,6 +5868,16 @@ impl VerilogADevice {
     /// value (`pnjlim` the junction's critical voltage) and a source-defined
     /// one with the proposal. A limiter with history keeps it.
     pub fn begin_initial_junction_limiting(&mut self) {
+        let model = &self.model;
+        let slots = self
+            .named_limiter_slots
+            .get_or_init(|| Self::named_limiter_slots_of(model));
+        self.context.begin_initial_junction_limiting(slots);
+    }
+
+    /// The state slot of every `NamedLimiterPrevious` read in the model's
+    /// assignment pass, value programs and limiter corrections.
+    fn named_limiter_slots_of(model: &CompiledModel) -> std::sync::Arc<[usize]> {
         let mut slots = Vec::new();
         let mut scan =
             |program: &crate::codegen::BytecodeProgram| {
@@ -5892,14 +5908,14 @@ impl VerilogADevice {
                 }
             }
         }
-        scan_steps(&self.model.assignment_steps, &mut scan);
-        for stamp in &self.model.stamp_programs {
+        scan_steps(&model.assignment_steps, &mut scan);
+        for stamp in &model.stamp_programs {
             scan(&stamp.value_program);
             if let Some(program) = &stamp.limiter_correction {
                 scan(program);
             }
         }
-        self.context.begin_initial_junction_limiting(&slots);
+        slots.into()
     }
 
     /// Read terminals the device was given a node for as unconnected:
@@ -12697,6 +12713,7 @@ endmodule
             )))]
             noise_gain_live_variables: std::sync::OnceLock::new(),
             equation_live_variables: std::sync::OnceLock::new(),
+            named_limiter_slots: std::sync::OnceLock::new(),
             prev_discontinuity: false,
             dynamic_charge_slots: Vec::new(),
             dynamic_charge_third_back: Vec::new(),
