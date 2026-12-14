@@ -445,12 +445,16 @@ fn a_waveform_repeat_after_a_pwl_is_not_a_resistive_load() {
 fn a_load_fed_only_by_a_current_source_takes_that_current() {
     // The load is the only path from each node, so the node settles where
     // the load sinks what the source gives: 1 mA through 1 kΩ, and 1 mA from
-    // a 2 mA load below its 0.5 V knee, 2m·u(2 - u) = 1m.
+    // a 2 mA load below its 0.5 V knee, 2m·u(2 - u) = 1m. A load is a DC
+    // path, so nothing warns that a node lacks one, and the solve starts
+    // from each load's own law, not from a system it cannot factor.
     let deck = "fed\nI0 0 a DC 1m\nI1 a 0 R=1k\n\
                 I2 0 b DC 1m\nI3 b 0 DC 2m LOAD=CC VKNEE={2*0.25}\n.end\n";
-    let op = Engine::default()
-        .run_dc_op(&parse(deck))
-        .unwrap_or_else(|error| panic!("operating point solves: {error}"));
+    let (op, warnings) = super::log_capture::lines_logged(log::LevelFilter::Warn, || {
+        Engine::default().run_dc_op(&parse(deck))
+    });
+    let op = op.unwrap_or_else(|error| panic!("operating point solves: {error}"));
+    assert!(warnings.is_empty(), "{warnings:#?}");
     assert_close("V(a)", op.try_voltage_named("a").unwrap(), 1.0, 1e-9);
     let u = 1.0 - 0.5f64.sqrt();
     assert_close("V(b)", op.try_voltage_named("b").unwrap(), 0.5 * u, 1e-9);

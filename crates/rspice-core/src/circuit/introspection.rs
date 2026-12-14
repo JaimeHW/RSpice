@@ -269,12 +269,6 @@ impl CircuitData {
                     .current_sources
                     .iter()
                     .map(|source| (source.node_pos, source.node_neg)),
-            )
-            // An electronic load conducts whatever its law sets.
-            .chain(
-                self.electronic_loads
-                    .iter()
-                    .map(|load| (load.positive, load.negative)),
             );
         for (positive, negative) in controlled_outputs {
             let component_of = |node: NodeId| {

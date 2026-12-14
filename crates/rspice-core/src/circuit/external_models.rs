@@ -3724,12 +3724,43 @@ impl CircuitData {
     /// Newton's first step from zero would see. Left out, an amplifier built
     /// from code models seeds Newton with its inputs biased and its output at
     /// zero, deep in its limiter where its gain and its feedback are gone.
+    ///
+    /// A constant-current or constant-resistance load's setpoint node is
+    /// held by its own source, so at rest it stands at that source's DC
+    /// value: the load enters as its law at zero volts, not as a load set to
+    /// nothing, and a node it alone holds up is not seeded through the
+    /// presolve's floor alone. Either law has one solution on any supply, so
+    /// the guess moves no answer. A constant-power load stays out: on a
+    /// supply it has a collapsed solution below its knee as well as the one
+    /// at full voltage that QSPICE's operating point finds, and its knee
+    /// would pull the guess onto the collapsed one.
     pub(crate) fn stamp_memoryless_xspice_at_rest(
         &self,
         matrix: &mut StaticMatrix,
         rhs: &mut [Value],
     ) {
-        let rest = vec![0.0; rhs.len()];
+        let mut rest = vec![0.0; rhs.len()];
+        let sources = &self.voltage_sources;
+        let single_solution = |load: &&crate::circuit::ElectronicLoadTerminals| {
+            matches!(
+                load.law.mode,
+                crate::device::electronic_load::LoadMode::ConstantCurrent
+                    | crate::device::electronic_load::LoadMode::ConstantResistance
+            )
+        };
+        for load in self.electronic_loads.iter().filter(single_solution) {
+            let held = (0..sources.names.len()).find(|&index| {
+                sources.node_pos[index] == load.setpoint && sources.node_neg[index] == 0
+            });
+            if let (Some(index), Some(slot)) = (
+                held,
+                load.setpoint
+                    .checked_sub(1)
+                    .and_then(|row| rest.get_mut(row)),
+            ) {
+                *slot = sources.dc_values[index];
+            }
+        }
         for slot in &self.xspice_instances {
             if slot.memoryless_sampling_refusal().is_some() {
                 continue;
@@ -3747,8 +3778,17 @@ impl CircuitData {
                 if !finite {
                     continue;
                 }
-                // The current leaves `pos` and enters `neg`; at the zero
-                // solution its linearization is the current itself.
+                // The current leaves `pos` and enters `neg`; its
+                // linearization about the rest point is the current there
+                // less the partials times that point.
+                let current = output.current
+                    - output
+                        .partials
+                        .iter()
+                        .map(|&(column, partial)| {
+                            partial * rest.get(column).copied().unwrap_or(0.0)
+                        })
+                        .sum::<Value>();
                 for (node, sign) in [(output.pos, 1.0), (output.neg, -1.0)] {
                     let Some(row) = node.checked_sub(1) else {
                         continue;
@@ -3759,7 +3799,7 @@ impl CircuitData {
                         }
                     }
                     if let Some(entry) = rhs.get_mut(row) {
-                        *entry -= sign * output.current;
+                        *entry -= sign * current;
                     }
                 }
             }

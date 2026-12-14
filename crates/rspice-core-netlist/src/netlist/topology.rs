@@ -875,8 +875,13 @@ fn dc_conduction_groups(
         | ElementKind::Cccs { .. }
         | ElementKind::Vccs { .. }
         | ElementKind::BehavioralCurrent { .. }
-        | ElementKind::ElectronicLoad { .. }
         | ElementKind::StateMachine(_) => Vec::new(),
+        // A load conducts between its terminals whatever it sinks, as a
+        // resistor does; its setpoint node is held by its own source.
+        ElementKind::ElectronicLoad { .. } => vec![
+            vec![element.nodes[0].as_str(), element.nodes[1].as_str()],
+            element.nodes[2..].iter().map(String::as_str).collect(),
+        ],
         ElementKind::Coupling { .. } => Vec::new(),
         // A controlled source's sense terminals draw no current, so only its
         // output pair can tie nodes together.
