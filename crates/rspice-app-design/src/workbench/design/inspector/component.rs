@@ -879,6 +879,9 @@ fn parameters_section_with(
     // component editor lays them out: opening the fold moves nothing above
     // it. Each headed group folds; a group a part rarely sets is folded while
     // the instance sets none of it, and the reader's choice is remembered.
+    // A module's parameters stand straight under the section's header, which
+    // already counts their changes: no group of its own folds them again.
+    let grouped = module_rows.looks.is_empty();
     let (open, folded): (Vec<_>, Vec<_>) = parameter_contract
         .iter()
         .enumerate()
@@ -894,7 +897,7 @@ fn parameters_section_with(
             if group != Some(row.group.as_str()) {
                 group = Some(row.group.as_str());
                 shown = true;
-                if !row.group.is_empty() {
+                if grouped && !row.group.is_empty() {
                     let members = rows
                         .iter()
                         .filter(|(_, member)| member.group == row.group)
