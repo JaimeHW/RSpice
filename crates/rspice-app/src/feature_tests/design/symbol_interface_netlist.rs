@@ -462,6 +462,8 @@ fn a_subcircuits_part_follows_the_subcircuits_terminals() {
             file_path: Some(source),
             source_line: Some(1),
             section: None,
+            calls: Vec::new(),
+            power_mosfet: None,
         },
     );
     let mut models = ModelLibraryManager::new();

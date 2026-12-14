@@ -158,7 +158,24 @@ impl ModelSubcircuitInterface {
         file_path: &Path,
         section: Option<&str>,
     ) -> Self {
+        Self::from_parsed_beside(subcircuit, file_path, section, |_| None)
+    }
+
+    /// Project the callable interface, `outer` saying of a card its body
+    /// does not define whether it is a P-channel MOSFET's.
+    fn from_parsed_beside(
+        subcircuit: &rspice_core_netlist::library::ParsedSubcircuit,
+        file_path: &Path,
+        section: Option<&str>,
+        outer: impl Fn(&str) -> Option<bool>,
+    ) -> Self {
         Self {
+            calls: crate::subcircuit_body::calls(&subcircuit.content),
+            power_mosfet: crate::subcircuit_body::lone_mosfet(
+                &subcircuit.content,
+                &subcircuit.pins,
+                outer,
+            ),
             name: subcircuit.name.clone(),
             ports: subcircuit.pins.clone(),
             parameter_defaults: subcircuit
@@ -229,6 +246,18 @@ impl ModelLibrary {
                 .insert(device_model.name.clone(), device_model.clone());
             self.models.insert(device_model.name.clone(), device_model);
         }
+        // The cards come first: a subcircuit's MOSFET may use one.
+        for lib_section in &result.sections {
+            let section_models = self
+                .section_models
+                .entry(lib_section.name.clone())
+                .or_default();
+            for model in &lib_section.models {
+                let device_model = DeviceModel::from_parsed(model, root, Some(&lib_section.name));
+                section_models.insert(device_model.name.clone(), device_model);
+            }
+        }
+
         // Every section's interfaces are retained, not just the selected one:
         // a subcircuit is addressable by section-qualified identity, and a
         // library that declares only `.subckt` definitions is still a library.
@@ -240,17 +269,6 @@ impl ModelLibrary {
                 root,
                 Some(&lib_section.name),
             );
-        }
-
-        for lib_section in &result.sections {
-            let section_models = self
-                .section_models
-                .entry(lib_section.name.clone())
-                .or_default();
-            for model in &lib_section.models {
-                let device_model = DeviceModel::from_parsed(model, root, Some(&lib_section.name));
-                section_models.insert(device_model.name.clone(), device_model);
-            }
         }
 
         if let Some(section_name) = selected_section.as_deref() {
@@ -337,7 +355,25 @@ fn insert_parsed_subcircuits(
     section: Option<&str>,
 ) {
     for subcircuit in parsed {
-        let interface = ModelSubcircuitInterface::from_parsed(subcircuit, file_path, section);
+        // A card the file defines outside the body: in the same section,
+        // or outside every section.
+        let outer = |card: &str| {
+            section
+                .and_then(|section| library.section_models.get(section))
+                .and_then(|cards| cards.get(card))
+                .or_else(|| library.top_level_models.get(card))
+                .and_then(|card| {
+                    let kind = card.spice_type.as_deref().unwrap_or_default();
+                    let flags = (card.parameters.keys())
+                        .chain(card.string_parameters.keys())
+                        .map(|name| name.to_ascii_lowercase())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    crate::subcircuit_body::mos_channel(kind, &flags)
+                })
+        };
+        let interface =
+            ModelSubcircuitInterface::from_parsed_beside(subcircuit, file_path, section, outer);
         let key = subcircuit_interface_key(interface.section.as_deref(), &interface.name);
         if let Some(existing) = library.subcircuits.values().find(|existing| {
             subcircuit_interface_key(existing.section.as_deref(), &existing.name)

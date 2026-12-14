@@ -648,6 +648,8 @@ mod tests {
                 file_path: None,
                 source_line: None,
                 section: Some("tt".to_owned()),
+                calls: Vec::new(),
+                power_mosfet: None,
             },
         );
         library

@@ -201,6 +201,8 @@ mod tests {
             1,
             ComponentType::CellInstance,
             rspice_design_model::Point::origin(),
+                calls: Vec::new(),
+                power_mosfet: None,
         )
         .with_library_cell(*binding);
         let block = component.instance_block();

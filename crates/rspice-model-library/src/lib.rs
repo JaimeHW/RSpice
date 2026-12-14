@@ -25,6 +25,7 @@ mod projection;
 mod section_overlap;
 pub mod source_bundle;
 pub mod source_paths;
+mod subcircuit_body;
 pub mod symbol;
 mod types;
 
@@ -43,6 +44,7 @@ pub use definition_metadata::*;
 pub use model::*;
 pub use model_files::*;
 pub use part_text_edit::{ModelEditSite, PartTextEdit, splice_part_text, splice_part_text_at};
+pub use subcircuit_body::SubcircuitMosfet;
 pub use types::*;
 
 pub use corner_expansion::RetainedClosure;

@@ -115,6 +115,8 @@ fn state_with_vendor_amplifier() -> AppState {
             file_path: Some(PathBuf::from(r"C:\models\opa.lib")),
             source_line: Some(1),
             section: None,
+            calls: Vec::new(),
+            power_mosfet: None,
         },
     );
     library.source_authority = ModelSourceAuthority::External;

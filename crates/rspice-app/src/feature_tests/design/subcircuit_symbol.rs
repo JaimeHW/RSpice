@@ -60,6 +60,8 @@ fn subckt(name: &str, ports: &[&str], params: &[(&str, &str)]) -> ModelSubcircui
         file_path: Some(vendor_file().to_path_buf()),
         source_line: Some(1),
         section: None,
+        calls: Vec::new(),
+        power_mosfet: None,
     }
 }
 

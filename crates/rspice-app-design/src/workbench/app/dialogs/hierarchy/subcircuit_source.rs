@@ -207,6 +207,8 @@ pub(crate) mod tests {
                 file_path: Some(path.clone()),
                 source_line: Some(2),
                 section: None,
+                calls: Vec::new(),
+                power_mosfet: None,
             },
         );
         library.source_contents.push(ModelSourceContent {
@@ -276,6 +278,8 @@ pub(crate) mod tests {
                     file_path: Some(path.clone()),
                     source_line: Some(line),
                     section: Some(section.to_owned()),
+                    calls: Vec::new(),
+                    power_mosfet: None,
                 },
             );
         }

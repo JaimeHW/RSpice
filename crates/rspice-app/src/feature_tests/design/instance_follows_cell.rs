@@ -661,6 +661,8 @@ fn a_model_bound_symbol_made_again_is_drawn_by_its_instance() {
                 file_path: Some(lib.clone()),
                 source_line: Some(1),
                 section: None,
+                calls: Vec::new(),
+                power_mosfet: None,
             },
         );
         let mut models = ModelLibraryManager::new();

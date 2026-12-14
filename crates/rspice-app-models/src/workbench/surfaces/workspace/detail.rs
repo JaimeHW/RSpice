@@ -520,6 +520,8 @@ fn functional_file(part: &PartRow) -> Option<rspice_model_library::ModelLibrary>
             file_path: None,
             source_line: None,
             section: None,
+            calls: Vec::new(),
+            power_mosfet: None,
         },
     );
     library.source_contents = vec![ModelSourceContent {

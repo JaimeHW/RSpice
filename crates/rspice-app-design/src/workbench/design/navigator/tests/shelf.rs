@@ -223,6 +223,8 @@ pub fn retained_model_library(name: &str) -> ModelLibrary {
                 file_path: None,
                 source_line: None,
                 section,
+                calls: Vec::new(),
+                power_mosfet: None,
             },
         );
     }

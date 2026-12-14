@@ -244,6 +244,12 @@ pub struct ModelSubcircuitInterface {
     pub file_path: Option<PathBuf>,
     pub source_line: Option<usize>,
     pub section: Option<String>,
+    /// The subcircuits its body calls, by name, each once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calls: Vec<String>,
+    /// The power MOSFET it is, when its body is one MOSFET on its pins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power_mosfet: Option<crate::SubcircuitMosfet>,
 }
 
 /// A PDK model library
@@ -806,6 +812,8 @@ mod tests {
                     file_path: None,
                     source_line: None,
                     section: section.map(str::to_owned),
+                    calls: Vec::new(),
+                    power_mosfet: None,
                 },
             );
         }
