@@ -446,9 +446,6 @@ impl ModelCatalog {
         let first_section = library.declared_sections.first().cloned();
         for section in &bound.metadata.sections {
             let mut corner = ProcessCorner::new(&section.name);
-            corner.description = format!("Project model section {}", section.name);
-            corner.nmos_corner = section.name.to_ascii_lowercase();
-            corner.pmos_corner = section.name.to_ascii_lowercase();
             corner.file_path = Some(root.clone());
             corner.is_default = first_section.as_deref() == Some(section.name.as_str());
             library.corners.insert(section.name.clone(), corner);

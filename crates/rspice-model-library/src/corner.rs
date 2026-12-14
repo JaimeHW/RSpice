@@ -76,19 +76,10 @@ impl CornerSectionBinding {
 pub struct ProcessCorner {
     /// Corner name (e.g., "tt", "ff", "ss")
     pub name: String,
-    /// Description
-    pub description: String,
-    /// NMOS corner (typical, fast, slow)
-    pub nmos_corner: String,
-    /// PMOS corner
-    pub pmos_corner: String,
-    /// Temperature
-    pub temperature: f64,
-    /// Supply voltage adjustment factor
-    pub vdd_factor: f64,
     /// Corner file path
     pub file_path: Option<PathBuf>,
-    /// Whether this is the default/typical corner
+    /// Whether this is the default/typical corner: the section the library
+    /// was read with, which reading its file again reads.
     pub is_default: bool,
     /// Named sections that compose this corner. Imported conventional
     /// libraries contain one `Composite` binding. Advanced PDKs may bind
@@ -105,11 +96,6 @@ impl Default for ProcessCorner {
     fn default() -> Self {
         Self {
             name: "tt".to_string(),
-            description: "Typical-Typical".to_string(),
-            nmos_corner: "typical".to_string(),
-            pmos_corner: "typical".to_string(),
-            temperature: 27.0,
-            vdd_factor: 1.0,
             file_path: None,
             is_default: true,
             section_bindings: Vec::new(),
@@ -138,7 +124,6 @@ impl ProcessCorner {
     ) -> Self {
         let name = name.into();
         Self {
-            description: format!("Composite process section {name}"),
             file_path: Some(file_path),
             is_default,
             section_bindings: vec![CornerSectionBinding::new(
@@ -147,7 +132,6 @@ impl ProcessCorner {
             )],
             required_domains: vec![CornerSectionDomain::Composite],
             name,
-            ..Default::default()
         }
     }
 
@@ -253,21 +237,6 @@ impl ProcessCorner {
                 "corner name contains an unsupported character: {name}"
             ));
         }
-        if !self.temperature.is_finite() {
-            errors.push("nominal temperature must be finite".to_owned());
-        } else if self.temperature < -273.15 {
-            errors.push("nominal temperature cannot be below absolute zero".to_owned());
-        }
-        if !self.vdd_factor.is_finite() || self.vdd_factor <= 0.0 {
-            errors.push("supply factor must be positive and finite".to_owned());
-        }
-        for (label, axis) in [("NMOS", &self.nmos_corner), ("PMOS", &self.pmos_corner)] {
-            if axis.trim().is_empty() {
-                errors.push(format!("{label} corner axis cannot be empty"));
-            } else if axis.chars().any(char::is_control) {
-                errors.push(format!("{label} corner axis contains a control character"));
-            }
-        }
         // A device group may read several sections of its file, as a corner's
         // value on a model file's row is a set of its sections.
         let bindings = self.effective_section_bindings();
@@ -342,7 +311,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_required_domain_and_invalid_environment_fail_closed() {
+    fn missing_required_domain_fails_closed() {
         let mut corner =
             ProcessCorner::from_composite_section("HOT", "/pdk/corners.lib".into(), false);
         corner.required_domains = vec![CornerSectionDomain::Mos, CornerSectionDomain::Aging];
@@ -350,7 +319,6 @@ mod tests {
             CornerSectionDomain::Mos,
             "mos_hot",
         )];
-        corner.vdd_factor = 0.0;
 
         let errors = corner.validate_contract().expect_err("contract is invalid");
         assert!(
@@ -358,7 +326,6 @@ mod tests {
                 .iter()
                 .any(|error| error.contains("Aging section is required"))
         );
-        assert!(errors.iter().any(|error| error.contains("supply factor")));
     }
 
     #[test]

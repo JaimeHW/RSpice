@@ -773,15 +773,6 @@ fn validate_model_libraries(libraries: &[ProjectModelLibrary]) -> Result<(), Str
                     corner.name
                 ));
             }
-            if !corner.temperature.is_finite()
-                || corner.temperature <= -273.15
-                || !corner.vdd_factor.is_finite()
-                || corner.vdd_factor <= 0.0
-            {
-                return Err(format!(
-                    "{context}.corners['{corner_key}'] contains an invalid temperature or supply scaling"
-                ));
-            }
             if !source_path_is_authorized(library, corner.file_path.as_ref()) {
                 return Err(format!(
                     "{context}.corners['{corner_key}'] source path is not a member of the authenticated library closure"

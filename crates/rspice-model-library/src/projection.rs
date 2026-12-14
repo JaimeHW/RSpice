@@ -225,9 +225,8 @@ impl ModelLibrary {
             // Build the corner through its section contract rather than by
             // field assignment: a corner with no section binding materializes
             // to nothing, so a bare name would seal an empty corner.
-            let mut corner =
+            let corner =
                 ProcessCorner::from_composite_section(section_name, root.to_path_buf(), false);
-            corner.description = format!("Process corner from {}", self.name);
             self.corners.insert(corner.name.clone(), corner);
         }
 

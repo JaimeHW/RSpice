@@ -211,8 +211,11 @@ fn design_inspection_catalog_key_moves_with_every_catalogue_input_the_deck_reads
                     .values_mut()
                     .next()
                     .expect("fixture corners exist");
-                corner.section_bindings.clear();
-                corner.description = "rebound".to_owned();
+                corner.section_bindings =
+                    vec![crate::state::model_library::CornerSectionBinding::new(
+                        crate::state::model_library::CornerSectionDomain::Composite,
+                        "rebound",
+                    )];
             }),
         ),
         (
