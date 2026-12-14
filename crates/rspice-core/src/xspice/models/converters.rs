@@ -392,8 +392,14 @@ impl MultiBitAdc {
 
     /// Report, once a run, a sample taken with `refp` at or below `refn`:
     /// the word clamped and `ovr` went high, which the circuit shows but
-    /// does not explain.
+    /// does not explain. Only an accepted timepoint reports: the iterations
+    /// of a bias point read references that are not solved yet, all of them
+    /// at zero to begin with, so a bias point's crossed references show only
+    /// as its clamped word and `ovr`.
     fn report_reference(ctx: &mut CmContext) {
+        if ctx.evaluation_phase() != EvaluationPhase::AcceptedStep {
+            return;
+        }
         let reversed = matches!(
             (ctx.input_analog("refp"), ctx.input_analog("refn")),
             (Some(refp), Some(refn)) if refp <= refn
@@ -403,16 +409,15 @@ impl MultiBitAdc {
         }
         ctx.set_int_state(ADC_REFERENCE_REPORTED, 1);
         let element = ctx.element_name().to_owned();
-        let time = ctx.is_transient().then_some(ctx.time);
-        let at = time.map_or_else(String::new, |time| format!(" at t = {time:e} s"));
+        let time = ctx.time;
         crate::notice::record(
             crate::notice::EngineNotice::ConverterReference {
                 element: element.clone(),
                 time,
             },
             crate::log_scope::warn_line!(
-                "adc {element} sampled with refp at or below refn{at}, so its word clamped \
-                 and ovr went high"
+                "adc {element} sampled with refp at or below refn at t = {time:e} s, so its \
+                 word clamped and ovr went high"
             ),
         );
     }
@@ -549,8 +554,10 @@ impl CodeModel for MultiBitAdc {
             }
             Some(now) => {
                 let previous = code_level(ctx.int_state(ADC_PREV_CLK));
+                // Every iteration of a bias point converts: an early one
+                // reads nodes that are not solved yet.
                 let convert_now = if static_point {
-                    !ctx.is_transient() || first
+                    true
                 } else {
                     is_edge(reading.edge, previous, now)
                 };

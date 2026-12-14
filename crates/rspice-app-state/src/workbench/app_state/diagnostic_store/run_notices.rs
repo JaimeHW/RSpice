@@ -510,10 +510,10 @@ impl Model {
                     let object = located
                         .as_ref()
                         .map_or_else(|| element.clone(), DrawnElement::path);
-                    let at = time.map_or_else(String::new, |time| format!(" at {}", seconds(time)));
                     let message = format!(
-                        "{object} sampled with REF+ at or below REF-{at}, so its word clamped and \
-                         OVR went high"
+                        "{object} sampled with REF+ at or below REF- at {}, so its word clamped \
+                         and OVR went high",
+                        seconds(*time)
                     );
                     let fallback = if manual_deck { Some(deck()) } else { None };
                     (DiagnosticLevel::Warning, object, located, message, fallback)

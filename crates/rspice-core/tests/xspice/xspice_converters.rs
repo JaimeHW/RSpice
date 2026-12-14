@@ -432,7 +432,7 @@ fn an_output_resistance_is_a_resistor_beside_the_converter() {
     assert!((ac - 0.5).abs() < 1e-9, "parallel: |v(out)| = {ac}");
 }
 
-fn reference_notices(collector: &NoticeCollector) -> Vec<(String, Option<f64>, usize)> {
+fn reference_notices(collector: &NoticeCollector) -> Vec<(String, f64, usize)> {
     collector
         .take()
         .into_iter()
@@ -475,7 +475,6 @@ aadc in refp refn clk [b0 b1 b2 b3] ovr null adc4
         .copied()
         .find(|edge| *edge >= 12.5e-6)
         .expect("an edge after the crossing");
-    let time = time.expect("a transient sample has a time");
     assert!(
         (time - first).abs() < 1e-9,
         "reported at {time:e}, first sample {first:e}"
@@ -488,25 +487,59 @@ aadc in refp refn clk [b0 b1 b2 b3] ovr null adc4
 }
 
 #[test]
-fn an_operating_point_with_the_references_crossed_reports_no_time() {
+fn a_bias_point_with_the_references_crossed_clamps_but_reports_nothing() {
+    // Its iterations read unsolved references, all at zero to begin with,
+    // so a bias point shows crossed references only by OVR and the word:
+    // 0.7 V is at or above REF- = 0.6 V, so the word clamps to the top,
+    // which a DAC reads back as 15/16 V.
     let deck = "\
 * references crossed at the bias
-vin in 0 dc 0.3
+vin in 0 dc 0.7
 vrefp refp 0 dc 0.4
 vrefn refn 0 dc 0.6
-aadc in refp refn null [b0 b1 b2 b3] null null adc4
+aadc in refp refn null [b0 b1 b2 b3] ovr null adc4
 .model adc4 adc
+adac [b0 b1 b2 b3] null null null out dac4
+.model dac4 dac
+rl out 0 1k
 .end
 ";
     let collector = NoticeCollector::new();
     let _installed = collector.install();
     let netlist = Netlist::parse(deck).expect("deck parses");
-    Engine::default()
+    let op = Engine::default()
         .run_dc_op(&netlist)
         .expect("the operating point solves");
-    let notices = reference_notices(&collector);
-    assert_eq!(notices.len(), 1, "{notices:?}");
-    assert_eq!(notices[0].1, None);
+    assert_eq!(reference_notices(&collector), []);
+    let out = op.try_voltage_named("out").expect("V(out)");
+    assert!((out - 0.9375).abs() < 1e-12, "V(out) = {out}");
+}
+
+#[test]
+fn a_clocked_adc_biases_from_its_solved_reference_pins() {
+    // The first iterations of the bias read REF+ and REF- at zero; the word
+    // a run starts from is the one the solved references give: 0.35 V of
+    // [0.25, 1.25] reads 1.6 LSB of 4 bits, code 2.
+    let deck = "\
+* a clocked adc on reference pins
+vin in 0 dc 0.35
+vrefp refp 0 dc 1.25
+vrefn refn 0 dc 0.25
+vcntl cntl 0 dc 1
+aclk cntl clk osc
+.model osc d_osc(cntl_array=[0 1] freq_array=[1e6 1e6] duty_cycle=0.5 init_phase=180)
+aadc in refp refn clk [b0 b1 b2 b3] ovr null adc4
+.model adc4 adc
+.end
+";
+    let collector = NoticeCollector::new();
+    let _installed = collector.install();
+    let result = run(deck, 3e-6, 0.1e-6);
+    assert_eq!(reference_notices(&collector), []);
+    let bits: Vec<_> = BITS[..4].iter().map(|bit| events(&result, bit)).collect();
+    assert_eq!(word_at(&bits, 0.0), Some(2), "the bias word");
+    assert_eq!(word_at(&bits, 2.9e-6), Some(2));
+    assert_eq!(level_at(&events(&result, "ovr"), 0.0), Some(false));
 }
 
 #[test]
@@ -527,3 +560,6 @@ aadc in null null null [b0 b1 b2 b3] null null adc4
         "{error}"
     );
 }
+
+/// PSpice's 4-bit ADC and DAC primitives in one loop, reading single-ended
+/// against a ground pin at 0.25 V and a span V(ref, gnd) of 1 V.

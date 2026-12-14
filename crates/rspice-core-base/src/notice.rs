@@ -56,9 +56,10 @@ pub enum EngineNotice {
     ConverterReference {
         /// The converter, as the engine names it.
         element: String,
-        /// When it first sampled so, in seconds; `None` at an operating point
-        /// or a DC sweep point, which have no time.
-        time: Option<f64>,
+        /// When it first sampled so, in seconds. Only a transient's accepted
+        /// timepoints report it: a bias point's iterations read references
+        /// that are not solved yet.
+        time: f64,
     },
 }
 
