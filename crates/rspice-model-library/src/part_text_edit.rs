@@ -128,8 +128,7 @@ pub fn splice_part_text(
 
     // The part's own line ending, else the file's first, else a newline.
     let ending = |line: &Line| &bytes[line.end..line.next];
-    let eol = Some(&lines[start])
-        .map(ending)
+    let eol = Some(ending(&lines[start]))
         .filter(|ending| !ending.is_empty())
         .or_else(|| lines.iter().map(ending).find(|ending| !ending.is_empty()))
         .unwrap_or(b"\n");
