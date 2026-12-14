@@ -217,21 +217,32 @@ impl CodeModel for AdcBridge {
         &self,
         ctx: &CmContext,
     ) -> CmResult<Vec<crate::xspice::AnalogInputThreshold>> {
+        // A word's bits change at every code transition, not at one pair of
+        // thresholds; like ngspice, it dates them at the timepoint.
+        if let BridgeShape::MultiBit(_) = stock_bridge_shape(ctx, "adc_bridge", "in", "out")? {
+            return Ok(Vec::new());
+        }
         adc_input_thresholds(ctx, crate::xspice::AnalogThresholdBehavior::UnknownBand)
     }
 
     fn init(&self, ctx: &mut CmContext) -> CmResult<()> {
-        let width = bridge_vector_width(ctx, "adc_bridge")?;
-        ctx.allocate_int_states(width);
-        ctx.allocate_states(width);
-        for index in 0..width {
+        let (int_states, states) = match stock_bridge_shape(ctx, "adc_bridge", "in", "out")? {
+            BridgeShape::Elementwise(width) => (width, width),
+            BridgeShape::MultiBit(bits) => (bits, 0),
+        };
+        ctx.allocate_int_states(int_states);
+        ctx.allocate_states(states);
+        for index in 0..int_states {
             ctx.set_int_state(index, ADC_UNINITIALIZED_STATE);
         }
         Ok(())
     }
 
     fn evaluate(&self, ctx: &mut CmContext) -> CmResult<()> {
-        evaluate_stock_adc_bridge(ctx, None)
+        match stock_bridge_shape(ctx, "adc_bridge", "in", "out")? {
+            BridgeShape::Elementwise(_) => evaluate_stock_adc_bridge(ctx, None),
+            BridgeShape::MultiBit(bits) => evaluate_multi_bit_adc_bridge(ctx, bits),
+        }
     }
 
     fn decides_by_located_crossing(&self) -> bool {
@@ -1391,6 +1402,149 @@ pub(super) fn bridge_vector_width(ctx: &CmContext, model_name: &str) -> CmResult
     Ok(in_width)
 }
 
+/// How a stock bridge pairs its two vectors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BridgeShape {
+    /// Element `i` of one converts element `i` of the other.
+    Elementwise(usize),
+    /// ngspice's multi-bit form: one analog element against a word of this
+    /// many bits, the first of them the most significant.
+    MultiBit(usize),
+}
+
+/// The shape of a stock bridge whose analog vector is `analog` and whose
+/// digital vector is `word`: equal widths pair element by element, and one
+/// analog element against several bits is ngspice-47's multi-bit converter
+/// (`icm/digital/adc_bridge/cfunc.mod` and `dac_bridge/cfunc.mod`).
+fn stock_bridge_shape(
+    ctx: &CmContext,
+    model_name: &str,
+    analog: &str,
+    word: &str,
+) -> CmResult<BridgeShape> {
+    let bits = ctx.port_width(word);
+    if ctx.port_width(analog) == 1 && bits > 1 {
+        return Ok(BridgeShape::MultiBit(bits));
+    }
+    bridge_vector_width(ctx, model_name).map(BridgeShape::Elementwise)
+}
+
+/// The multi-bit `adc_bridge`'s reading of its parameters.
+#[derive(Clone, Copy)]
+struct MultiBitAdcReading {
+    in_low: Value,
+    in_high: Value,
+    rise_delay: Value,
+    fall_delay: Value,
+}
+
+/// ngspice-47's multi-bit `adc_bridge`: the input's fraction of
+/// `[in_low, in_high]` read by successive halving, the first output the
+/// most significant bit. That truncates to whole-LSB bins and clamps at both
+/// ends, all zeros below `in_low` and all ones from `in_high` up, with no
+/// over-range output. The bits follow the input continuously, each dated at
+/// the timepoint that first reads it, after its rise or fall delay.
+fn evaluate_multi_bit_adc_bridge(ctx: &mut CmContext, bits: usize) -> CmResult<()> {
+    let MultiBitAdcReading {
+        in_low,
+        in_high,
+        rise_delay,
+        fall_delay,
+    } = ctx.prepared(|ctx| {
+        Ok(MultiBitAdcReading {
+            in_low: finite_bridge_param(ctx, "adc_bridge", "in_low")?,
+            in_high: finite_bridge_param(ctx, "adc_bridge", "in_high")?,
+            rise_delay: bridge_timing_param(ctx, "adc_bridge", "rise_delay")?,
+            fall_delay: bridge_timing_param(ctx, "adc_bridge", "fall_delay")?,
+        })
+    })?;
+    if ctx.evaluation_phase() == EvaluationPhase::RollbackableProbe {
+        return Ok(());
+    }
+    let mut fraction = (analog_vector_input_value(ctx, "in", 0) - in_low) / (in_high - in_low);
+    for bit in 0..bits {
+        let on = fraction >= 0.5;
+        let state = i64::from(on);
+        let previous = ctx.int_state(bit);
+        if state != previous {
+            let delay =
+                adc_bridge_delay_for_transition(ctx.time, previous, state, rise_delay, fall_delay);
+            let value = if on {
+                DigitalValue::one()
+            } else {
+                DigitalValue::zero()
+            };
+            ctx.set_output_digital_vector_element("out", bit, value, delay);
+            ctx.set_int_state(bit, state);
+        }
+        if on {
+            fraction -= 0.5;
+        }
+        fraction *= 2.0;
+    }
+    Ok(())
+}
+
+/// The level of a multi-bit `dac_bridge`'s word as a fraction of its span,
+/// the first input the most significant bit: ngspice-47's `get_out_val`,
+/// where an unknown bit counts half its weight.
+fn multi_bit_dac_fraction(bits: impl DoubleEndedIterator<Item = DigitalValue>) -> Value {
+    bits.rev().fold(0.0, |fraction, bit| {
+        let weight = if bit.state.is_high() {
+            0.5
+        } else if bit.state.is_low() {
+            0.0
+        } else {
+            0.25
+        };
+        fraction / 2.0 + weight
+    })
+}
+
+/// The multi-bit `dac_bridge`'s reading of its parameters.
+#[derive(Clone, Copy)]
+struct MultiBitDacReading {
+    ramp: DacBridgeRamp,
+    /// The level of a word of unknown bits, where the output starts.
+    unknown: Value,
+}
+
+fn multi_bit_dac_reading(ctx: &CmContext, bits: usize) -> CmResult<MultiBitDacReading> {
+    ctx.prepared(|ctx| {
+        let out_low = finite_bridge_param(ctx, "dac_bridge", "out_low")?;
+        let out_high = finite_bridge_param(ctx, "dac_bridge", "out_high")?;
+        let unknown = multi_bit_dac_fraction((0..bits).map(|_| DigitalValue::unknown()));
+        Ok(MultiBitDacReading {
+            ramp: DacBridgeRamp {
+                out_low,
+                out_high,
+                t_rise: bridge_timing_param(ctx, "dac_bridge", "t_rise")?,
+                t_fall: bridge_timing_param(ctx, "dac_bridge", "t_fall")?,
+            },
+            unknown: out_low + unknown * (out_high - out_low),
+        })
+    })
+}
+
+/// ngspice-47's multi-bit `dac_bridge`: one output at
+/// `out_low + fraction * (out_high - out_low)` of its word
+/// ([`multi_bit_dac_fraction`]), slewing to each new level at the full span
+/// per `t_rise` rising and per `t_fall` falling, from the instant the word
+/// changed, as the single-bit ramp does.
+fn evaluate_multi_bit_dac_bridge(ctx: &mut CmContext, bits: usize) -> CmResult<()> {
+    let MultiBitDacReading { ramp, unknown } = multi_bit_dac_reading(ctx, bits)?;
+    let commit_outputs = ctx.evaluation_phase() != EvaluationPhase::RollbackableProbe;
+    let fraction =
+        multi_bit_dac_fraction((0..bits).map(|bit| digital_vector_input_value(ctx, "in", bit)));
+    let target = ramp.out_low + fraction * (ramp.out_high - ramp.out_low);
+    let drive = dac_bridge_drive_toward(ctx, 0, ramp, unknown, target, |ctx| {
+        (0..bits)
+            .filter_map(|bit| ctx.input_digital_vector_event_time("in", bit))
+            .reduce(Value::max)
+    });
+    publish_dac_bridge_drive(ctx, 0, 0, drive, ramp, commit_outputs, |level| level)
+}
+
 pub(super) fn analog_vector_input_value(ctx: &CmContext, name: &str, index: usize) -> Value {
     ctx.input_analog_vector_values(name)
         .and_then(|inputs| inputs.get(index))
@@ -1504,12 +1658,16 @@ impl CodeModel for DacBridge {
     }
 
     fn init(&self, ctx: &mut CmContext) -> CmResult<()> {
-        let width = bridge_vector_width(ctx, "dac_bridge")?;
+        let (width, undef) = match stock_bridge_shape(ctx, "dac_bridge", "out", "in")? {
+            BridgeShape::Elementwise(width) => {
+                let out_low = finite_bridge_param(ctx, "dac_bridge", "out_low")?;
+                let out_high = finite_bridge_param(ctx, "dac_bridge", "out_high")?;
+                (width, dac_bridge_out_undef(ctx, out_low, out_high)?)
+            }
+            BridgeShape::MultiBit(bits) => (1, multi_bit_dac_reading(ctx, bits)?.unknown),
+        };
         let layout = dac_bridge_state_layout(width)?;
         ctx.allocate_states(layout.state_count);
-        let out_low = finite_bridge_param(ctx, "dac_bridge", "out_low")?;
-        let out_high = finite_bridge_param(ctx, "dac_bridge", "out_high")?;
-        let undef = dac_bridge_out_undef(ctx, out_low, out_high)?;
         for index in 0..width {
             let base = layout.state_base(index);
             ctx.set_initial_state(base, undef);
@@ -1521,7 +1679,10 @@ impl CodeModel for DacBridge {
     }
 
     fn evaluate(&self, ctx: &mut CmContext) -> CmResult<()> {
-        evaluate_stock_dac_bridge(ctx, None)
+        match stock_bridge_shape(ctx, "dac_bridge", "out", "in")? {
+            BridgeShape::Elementwise(_) => evaluate_stock_dac_bridge(ctx, None),
+            BridgeShape::MultiBit(bits) => evaluate_multi_bit_dac_bridge(ctx, bits),
+        }
     }
 
     fn excludes_output_from_transient_voltage_lte(&self, output_port: &str) -> bool {
@@ -1728,8 +1889,28 @@ fn dac_bridge_drive(
     } else {
         out_undef
     };
-    let base = layout.state_base(index);
+    dac_bridge_drive_toward(
+        ctx,
+        layout.state_base(index),
+        ramp,
+        out_undef,
+        v_target,
+        |ctx| ctx.input_digital_vector_event_time("in", index),
+    )
+}
 
+/// The drive of the D/A output whose ramp state starts at `base`, heading
+/// for `v_target` since `event_time` (asked only when the target moved).
+/// `initial` is the level the state starts at before any evaluation.
+fn dac_bridge_drive_toward(
+    ctx: &CmContext,
+    base: usize,
+    ramp: DacBridgeRamp,
+    initial: Value,
+    v_target: Value,
+    event_time: impl FnOnce(&CmContext) -> Option<Value>,
+) -> DacBridgeDrive {
+    let out_undef = initial;
     if !ctx.is_transient() {
         return DacBridgeDrive {
             v_out: v_target,
@@ -1752,7 +1933,7 @@ fn dac_bridge_drive(
             if first_transient_point {
                 (v_target, ctx.time, v_target)
             } else if (v_target - accepted_target).abs() > 1e-12 {
-                let event_time = ctx.input_digital_vector_event_time("in", index);
+                let event_time = event_time(ctx);
                 if initial_uncommitted_state && event_time.is_none_or(|time| time <= 0.0) {
                     (v_target, ctx.time, v_target)
                 } else {
@@ -1808,49 +1989,72 @@ fn evaluate_dac_bridge(
     let level = |v_out: Value| supply.map_or(v_out, |supply| v_out * supply);
 
     for index in 0..width {
-        let base = layout.state_base(index);
-        let DacBridgeDrive {
-            v_out,
-            target: transition_target,
-            start_time: transition_start_time,
-            start_value: transition_start_value,
-        } = dac_bridge_drive(ctx, index, layout, ramp, out_undef);
-
-        if !ctx.is_transient() {
-            ctx.set_state(base, v_out);
-            ctx.set_state(base + 1, v_out);
-            ctx.set_state(base + 2, ctx.time);
-            ctx.set_state(base + 3, v_out);
-            ctx.set_output_vector_element("out", index, level(v_out))?;
-            continue;
-        }
-
-        if commit_outputs {
-            match dac_bridge_completion_time(
-                transition_start_time,
-                transition_start_value,
-                transition_target,
-                ramp,
-            ) {
-                Some(DacBridgeCompletion::Ramp(time)) if ctx.is_ahead(time) => {
-                    ctx.request_breakpoint(time);
-                }
-                Some(DacBridgeCompletion::Edge(time)) if ctx.is_ahead(time) => {
-                    ctx.request_edge_completion(time);
-                }
-                _ => {}
-            }
-        }
-
-        if commit_outputs {
-            ctx.set_state(base, v_out);
-            ctx.set_state(base + 1, transition_target);
-            ctx.set_state(base + 2, transition_start_time);
-            ctx.set_state(base + 3, transition_start_value);
-        }
-        ctx.set_output_vector_element("out", index, level(v_out))?;
+        let drive = dac_bridge_drive(ctx, index, layout, ramp, out_undef);
+        publish_dac_bridge_drive(
+            ctx,
+            layout.state_base(index),
+            index,
+            drive,
+            ramp,
+            commit_outputs,
+            level,
+        )?;
     }
 
+    Ok(())
+}
+
+/// Drive output element `index` from `drive`, keeping its ramp state at
+/// `base` and landing the stepper on the ramp's end, outside a probe.
+/// `level` turns the ramp's value into the output's.
+fn publish_dac_bridge_drive(
+    ctx: &mut CmContext,
+    base: usize,
+    index: usize,
+    drive: DacBridgeDrive,
+    ramp: DacBridgeRamp,
+    commit_outputs: bool,
+    level: impl Fn(Value) -> Value,
+) -> CmResult<()> {
+    let DacBridgeDrive {
+        v_out,
+        target: transition_target,
+        start_time: transition_start_time,
+        start_value: transition_start_value,
+    } = drive;
+    if !ctx.is_transient() {
+        ctx.set_state(base, v_out);
+        ctx.set_state(base + 1, v_out);
+        ctx.set_state(base + 2, ctx.time);
+        ctx.set_state(base + 3, v_out);
+        ctx.set_output_vector_element("out", index, level(v_out))?;
+        return Ok(());
+    }
+
+    if commit_outputs {
+        match dac_bridge_completion_time(
+            transition_start_time,
+            transition_start_value,
+            transition_target,
+            ramp,
+        ) {
+            Some(DacBridgeCompletion::Ramp(time)) if ctx.is_ahead(time) => {
+                ctx.request_breakpoint(time);
+            }
+            Some(DacBridgeCompletion::Edge(time)) if ctx.is_ahead(time) => {
+                ctx.request_edge_completion(time);
+            }
+            _ => {}
+        }
+    }
+
+    if commit_outputs {
+        ctx.set_state(base, v_out);
+        ctx.set_state(base + 1, transition_target);
+        ctx.set_state(base + 2, transition_start_time);
+        ctx.set_state(base + 3, transition_start_value);
+    }
+    ctx.set_output_vector_element("out", index, level(v_out))?;
     Ok(())
 }
 
@@ -3073,5 +3277,20 @@ mod tests {
             "bidi_bridge should advance normalized open-circuit voltage by split event intervals, got {}",
             ctx.state(BIDI_STATE_SVOC_BASE)
         );
+    }
+
+    #[test]
+    fn a_multi_bit_word_weighs_its_first_bit_most_and_an_unknown_bit_half() {
+        let word = |bits: &[DigitalValue]| multi_bit_dac_fraction(bits.iter().copied());
+        let (one, zero, unknown) = (
+            DigitalValue::one(),
+            DigitalValue::zero(),
+            DigitalValue::unknown(),
+        );
+        assert_eq!(word(&[one, zero, zero]), 0.5);
+        assert_eq!(word(&[zero, zero, one]), 0.125);
+        assert_eq!(word(&[one, one, one]), 0.875);
+        assert_eq!(word(&[unknown, zero, zero]), 0.25);
+        assert_eq!(word(&[unknown, unknown, unknown]), 0.4375);
     }
 }

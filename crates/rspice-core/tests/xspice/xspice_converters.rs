@@ -561,5 +561,58 @@ aadc in null null null [b0 b1 b2 b3] null null adc4
     );
 }
 
+#[test]
+fn a_multi_bit_adc_bridge_truncates_into_a_word_whose_first_bit_is_the_msb() {
+    // ngspice-47's single-input, several-output adc_bridge.
+    let deck = "\
+* multi-bit adc_bridge on a ramp past both ends
+vin in 0 pwl(0 -0.05 10u 1.05)
+abr [in] [b2 b1 b0] adcb
+.model adcb adc_bridge(in_low=0 in_high=1)
+.end
+";
+    let result = run(deck, 10e-6, 10e-9);
+    let bits: Vec<_> = ["b0", "b1", "b2"]
+        .iter()
+        .map(|bit| events(&result, bit))
+        .collect();
+    // v(t) = -0.05 + 0.11 t[us]: code k spans [k/8, (k+1)/8) V.
+    for k in 0..8i64 {
+        let mid = ((k as f64 + 0.5) / 8.0 + 0.05) / 0.11 * 1e-6;
+        assert_eq!(word_at(&bits, mid), Some(k), "code {k} at {mid:e}");
+    }
+    assert_eq!(word_at(&bits, 0.2e-6), Some(0), "all zeros below in_low");
+    assert_eq!(word_at(&bits, 9.9e-6), Some(7), "all ones above in_high");
+}
+
+#[test]
+fn a_multi_bit_dac_bridge_slews_to_its_word_at_the_full_span_per_rise_time() {
+    // ngspice-47's several-input, single-output dac_bridge: 0.9 V reads code
+    // 7 of 8, and the output climbs to 7/8 V at 1 V per microsecond.
+    let deck = "\
+* multi-bit adc_bridge into a multi-bit dac_bridge
+vin in 0 pwl(0 0.1 1u 0.1 1.000001u 0.9)
+abr [in] [b2 b1 b0] adcb
+.model adcb adc_bridge(in_low=0 in_high=1)
+adb [b2 b1 b0] [out] dacb
+.model dacb dac_bridge(out_low=0 out_high=1 t_rise=1u t_fall=1u)
+rload out 0 1k
+.end
+";
+    let result = run(deck, 3e-6, 10e-9);
+    assert!(value_at(&result, "out", 0.5e-6).abs() < 1e-12, "code 0");
+    let start = 1.000001e-6 + 1e-9;
+    let mid = value_at(&result, "out", start + 0.4e-6);
+    assert!((mid - 0.4).abs() < 5e-3, "mid-slew {mid}");
+    let end = value_at(&result, "out", start + 1e-6);
+    assert!((end - 0.875).abs() < 1e-12, "settled at {end}");
+    let netlist = Netlist::parse(deck).expect("deck parses");
+    let op = Engine::default()
+        .run_dc_op(&netlist)
+        .expect("the operating point solves");
+    let bias = op.try_voltage_named("out").expect("V(out)");
+    assert!(bias.abs() < 1e-12, "code 0 at the bias: {bias}");
+}
+
 /// PSpice's 4-bit ADC and DAC primitives in one loop, reading single-ended
 /// against a ground pin at 0.25 V and a span V(ref, gnd) of 1 V.
