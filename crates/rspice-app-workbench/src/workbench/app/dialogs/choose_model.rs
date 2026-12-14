@@ -193,7 +193,7 @@ fn fitting(
     }
     let fits = |part: &PartRow| target.takes(part, manager);
     let query = PartQuery::new(filter);
-    let list = Arc::new(PartsList::new(index, &SourceKey::All, &query, None, fits));
+    let list = Arc::new(PartsList::new(index, &SourceKey::All, &query, None, fits).rated_by_type());
     let any = match held {
         Some(held) => held.any,
         None => !list.is_empty() || index.in_scope(&SourceKey::All).any(|(_, part)| fits(part)),

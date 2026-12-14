@@ -26,6 +26,24 @@ use crate::ui::widgets::table::{
     fitted_standard_width, group_band_width, scroll_room,
 };
 
+/// The columns of `heads` some row of `rows` states, each with its longest
+/// value as the table shows it.
+fn rating_columns<'a>(
+    heads: &[&'static str],
+    rows: impl Iterator<Item = &'a PartRow> + Clone,
+) -> Vec<(&'static str, String)> {
+    heads
+        .iter()
+        .filter_map(|head| {
+            let longest = (rows.clone())
+                .filter_map(|part| part.rating(head))
+                .map(|rating| rating.shown())
+                .max_by_key(|shown| shown.chars().count())?;
+            Some((*head, longest))
+        })
+        .collect()
+}
+
 /// A revision apart from every other list's.
 fn next_revision() -> u64 {
     static LISTS: AtomicU64 = AtomicU64::new(0);
@@ -107,16 +125,7 @@ impl PartsList {
         if groups.len() < 2 {
             groups.clear();
         }
-        let ratings = rating_heads(class)
-            .iter()
-            .filter_map(|head| {
-                let stated = rows().filter_map(|part| part.rating(head));
-                let longest = stated
-                    .map(|rating| rating.shown())
-                    .max_by_key(|shown| shown.chars().count())?;
-                Some((*head, longest))
-            })
-            .collect();
+        let ratings = rating_columns(rating_heads(class), rows());
         Self {
             widest: widest_rows(rows()),
             keys: rows().map(|part| RowKey::Text(part.key.clone())).collect(),
@@ -130,6 +139,20 @@ impl PartsList {
             found,
             sources,
         }
+    }
+
+    /// The list with the rating columns of the one type every row is of,
+    /// where they are all of one: Choose model lists only the parts its
+    /// component takes, so it has their columns without a type chosen.
+    #[must_use]
+    pub fn rated_by_type(mut self) -> Self {
+        let rows = || self.places.iter().filter_map(|place| self.index.at(*place));
+        let mut classes = rows().map(|part| part.class);
+        let first = classes.next();
+        if first.is_some() && classes.all(|class| Some(class) == first) {
+            self.ratings = rating_columns(rating_heads(first), rows());
+        }
+        self
     }
 
     /// Whether the list was worked out from `index`, as it stands.
