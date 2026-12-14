@@ -347,6 +347,28 @@ const SOURCES: &[ComponentPaletteEntry] = &[
         "Multi-tone Current Source",
         &["itone", "multi-tone", "two-tone"],
     ),
+    entry(
+        T::ElectronicLoad,
+        "Electronic Load",
+        &[
+            "eload",
+            "e-load",
+            "electronic load",
+            "load",
+            "dummy load",
+            "sink",
+            "constant current",
+            "constant resistance",
+            "constant power",
+            "constant voltage",
+            "cc",
+            "cr",
+            "cp",
+            "cv",
+            "dynamic load",
+            "transient load",
+        ],
+    ),
 ];
 
 const SEMICONDUCTORS: &[ComponentPaletteEntry] = &[

@@ -263,6 +263,7 @@ impl ComponentType {
                 Some("i_src_multi_tone.svg"),
                 Native,
             ),
+            ElectronicLoad => ("rspice.native.electronic_load", Some("eload.svg"), Native),
             Vcvs => ("rspice.native.vcvs", Some("vcvs.svg"), Native),
             Vccs => ("rspice.native.vccs", Some("vccs.svg"), Native),
             Ccvs => ("rspice.native.ccvs", Some("ccvs.svg"), Native),

@@ -4,6 +4,7 @@ use super::*;
 
 mod current_bias;
 mod current_transient;
+mod electronic_load;
 mod ground;
 mod loop_probe;
 mod rf_port;
@@ -79,6 +80,7 @@ impl PropertyCatalog {
                 .insert(multi_tone, Self::create_multi_tone_sheet(driven));
         }
 
+        self.register_electronic_load();
         self.register_rf_port();
         self.register_loop_probe();
         self.register_ground();

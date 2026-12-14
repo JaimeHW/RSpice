@@ -104,6 +104,10 @@ impl ComponentType {
             | ComponentType::BehavioralSource => {
                 &[("+", Point { x: 0, y: -20 }), ("-", Point { x: 0, y: 20 })]
             }
+            // (32, 60): hh 30, vertical at R0
+            ComponentType::ElectronicLoad => {
+                &[("+", Point { x: 0, y: -30 }), ("-", Point { x: 0, y: 30 })]
+            }
             // (40, 80): hw 20, hh 40
             ComponentType::NpnBjt => &[
                 ("C", Point { x: 20, y: -40 }),
@@ -336,6 +340,15 @@ impl ComponentType {
             .flatten()
     }
 
+    /// The text the type's symbol letters inside its body, upright at every
+    /// turn: none for a symbol whose artwork says what it is.
+    pub fn symbol_letters(&self) -> &'static [crate::schematic::electronic_load::SymbolLetters] {
+        match self {
+            ComponentType::ElectronicLoad => &crate::schematic::electronic_load::LOAD_LETTERS,
+            _ => &[],
+        }
+    }
+
     /// Get symbol dimensions in grid units (width, height).
     pub const fn symbol_dimensions(&self) -> (i32, i32) {
         match self {
@@ -371,6 +384,8 @@ impl ComponentType {
             | ComponentType::CurrentSourcePrbs
             | ComponentType::CurrentSourceMultiTone
             | ComponentType::BehavioralSource => (28, 40),
+            // A 32x44 box between leads of 8.
+            ComponentType::ElectronicLoad => (32, 60),
             ComponentType::Ground => (20, 20),
             ComponentType::Port => (20, 20),
             ComponentType::CellInstance => (60, 40),
@@ -464,6 +479,7 @@ mod tests {
         ComponentType::CurrentSourcePat,
         ComponentType::CurrentSourceNoise,
         ComponentType::CurrentSourceRandom,
+        ComponentType::ElectronicLoad,
         ComponentType::NpnBjt,
         ComponentType::PnpBjt,
         ComponentType::NpnBjt4,

@@ -237,6 +237,7 @@ fn component_accepts_family(component: ComponentType, family: ModelDeviceFamily)
         | Component::CurrentSourceRandom
         | Component::CurrentSourcePrbs
         | Component::CurrentSourceMultiTone
+        | Component::ElectronicLoad
         | Component::Vcvs
         | Component::Vccs
         | Component::Ccvs

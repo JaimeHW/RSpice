@@ -125,6 +125,9 @@ pub enum ComponentType {
     /// Multi-tone sine current source — a `SIN` with added `TONE`s
     /// (SPICE prefix: I)
     CurrentSourceMultiTone,
+    /// Electronic load — a current source's card that sinks by a law,
+    /// `LOAD=CC|CR|CP|CV` (SPICE prefix: I)
+    ElectronicLoad,
     /// Voltage-Controlled Voltage Source (SPICE prefix: E)
     Vcvs,
     /// Voltage-Controlled Current Source (SPICE prefix: G)
@@ -223,7 +226,7 @@ impl ComponentType {
     /// Exhaustive component-family inventory used by schema, editor, and
     /// netlist contract tests. Adding a new enum variant must update this
     /// list, making missing commercial editor coverage visible immediately.
-    pub const ALL: [Self; 90] = [
+    pub const ALL: [Self; 91] = [
         Self::Resistor,
         Self::Capacitor,
         Self::Inductor,
@@ -276,6 +279,7 @@ impl ComponentType {
         Self::CurrentSourceRandom,
         Self::CurrentSourcePrbs,
         Self::CurrentSourceMultiTone,
+        Self::ElectronicLoad,
         Self::Vcvs,
         Self::Vccs,
         Self::Ccvs,

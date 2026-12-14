@@ -58,7 +58,8 @@ impl ComponentType {
             | ComponentType::CurrentSourceNoise
             | ComponentType::CurrentSourceRandom
             | ComponentType::CurrentSourcePrbs
-            | ComponentType::CurrentSourceMultiTone => "I",
+            | ComponentType::CurrentSourceMultiTone
+            | ComponentType::ElectronicLoad => "I",
             ComponentType::Vcvs | ComponentType::OpAmp => "E",
             ComponentType::Vccs => "G",
             ComponentType::Ccvs => "H",
@@ -204,6 +205,7 @@ impl ComponentType {
             ComponentType::CurrentSourceRandom => "I Random",
             ComponentType::CurrentSourcePrbs => "I PRBS",
             ComponentType::CurrentSourceMultiTone => "I Multi-tone",
+            ComponentType::ElectronicLoad => "Electronic Load",
             ComponentType::Vcvs => "VCVS (E)",
             ComponentType::OpAmp => "Ideal Op-Amp",
             ComponentType::Vccs => "VCCS (G)",

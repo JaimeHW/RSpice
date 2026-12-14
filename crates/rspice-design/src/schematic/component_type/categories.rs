@@ -59,6 +59,7 @@ impl ComponentType {
                 | ComponentType::CurrentSourceRandom
                 | ComponentType::CurrentSourcePrbs
                 | ComponentType::CurrentSourceMultiTone
+                | ComponentType::ElectronicLoad
                 | ComponentType::Vcvs
                 | ComponentType::Vccs
                 | ComponentType::Ccvs

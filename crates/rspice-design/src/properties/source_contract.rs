@@ -335,6 +335,10 @@ pub fn source_contract_findings(
         ComponentType::VoltageSourceMultiTone | ComponentType::CurrentSourceMultiTone => {
             multi_tone_findings(kind, fields, &mut findings);
         }
+        ComponentType::ElectronicLoad => {
+            let text = |field: &str| fields.text(field);
+            load_findings(&text, &|field| fields.number(field), &mut findings);
+        }
         _ => {}
     }
     findings
@@ -1376,6 +1380,87 @@ fn trrandom_findings(fields: &SourceFields<'_>, findings: &mut Vec<SourceContrac
         "The operating point sees PARAM2: the samples are drawn, one every TS, only when a \
          transient runs.",
     ));
+}
+
+/// What a load's fields say that its sheet must refuse, or say beside them:
+/// the fields its mode and function read, through `text` and `number`, which
+/// resolve a field as the caller holds it.
+///
+/// A resistance, knee, slope or limit at or below zero is refused: the card
+/// would read a resistance as a load that sinks nothing, and the engine
+/// refuses the others. A negative current or power runs, and sinks nothing.
+pub fn load_findings(
+    text: &dyn Fn(&str) -> Option<String>,
+    number: &dyn Fn(&str) -> Option<f64>,
+    findings: &mut Vec<SourceContractFinding>,
+) {
+    use crate::schematic::electronic_load::{
+        FUNCTION, LoadFunction, LoadMode, MODE, field_default,
+    };
+    let read = |field: &str| text(field).unwrap_or_else(|| field_default(field).to_owned());
+    let Some(mode) = LoadMode::from_token(&read(MODE)) else {
+        return;
+    };
+    let levels: Vec<&'static str> = match LoadFunction::from_token(&read(FUNCTION)) {
+        Some(LoadFunction::Dc) => vec![mode.dc_field()],
+        Some(LoadFunction::Pulse) => mode.pulse_fields().to_vec(),
+        _ => Vec::new(),
+    };
+    let not_positive = |field: &str| number(field).is_some_and(|value| value <= 0.0);
+    if mode == LoadMode::Resistance {
+        for &field in &levels {
+            if not_positive(field) {
+                findings.push(SourceContractFinding::refusal(
+                    field,
+                    "The resistance must be more than zero.",
+                ));
+            }
+        }
+    }
+    if let Some(field) = mode.knee_field()
+        && not_positive(field)
+    {
+        findings.push(SourceContractFinding::refusal(
+            field,
+            "The knee voltage must be more than zero.",
+        ));
+    }
+    if mode == LoadMode::Voltage && not_positive("rslope") {
+        findings.push(SourceContractFinding::refusal(
+            "rslope",
+            "The slope resistance must be more than zero.",
+        ));
+    }
+    if let Some(field) = mode.limit_field()
+        && not_positive(field)
+    {
+        findings.push(SourceContractFinding::refusal(
+            field,
+            "The current limit must be more than zero.",
+        ));
+    }
+    let sinks = match mode {
+        LoadMode::Current => Some("current"),
+        LoadMode::Power => Some("power"),
+        LoadMode::Resistance | LoadMode::Voltage => None,
+    };
+    if let Some(quantity) = sinks {
+        for &field in &levels {
+            if number(field).is_some_and(|value| value < 0.0) {
+                findings.push(SourceContractFinding::advisory(
+                    field,
+                    format!("A negative {quantity} sinks nothing: a load never gives out power."),
+                ));
+            }
+        }
+    }
+    if mode == LoadMode::Power && text("von").is_none() {
+        findings.push(SourceContractFinding::advisory(
+            "von",
+            "A constant-power load can hold a supply that starts from 0 V near zero; a turn-on \
+             voltage lets it start.",
+        ));
+    }
 }
 
 #[cfg(test)]

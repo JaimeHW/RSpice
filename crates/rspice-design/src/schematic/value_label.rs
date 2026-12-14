@@ -162,6 +162,7 @@ fn format_source_label(component: &Component) -> String {
         ComponentType::CurrentSourcePrbs => format_prbs_label(&params, primary, false),
         ComponentType::VoltageSourceMultiTone => format_multi_tone_label(&params, primary, true),
         ComponentType::CurrentSourceMultiTone => format_multi_tone_label(&params, primary, false),
+        ComponentType::ElectronicLoad => format_load_label(component),
         _ => primary_or_default(component.value.as_str(), "0").to_string(),
     }
 }
@@ -656,6 +657,71 @@ fn format_multi_tone_label(
     if !is_default_value(offset, "0") {
         lines.push(format!("Offset: {} {}", offset, unit));
     }
+    lines.join("\n")
+}
+
+/// A load's mode in words over its function's lines, in the source label's
+/// words: "Constant current" over "DC: 2 A", a pulse's levels and width, a
+/// table's points. A current limit, an AC excitation and the parasitics follow
+/// when set.
+fn format_load_label(component: &Component) -> String {
+    use super::electronic_load::{FILE, LoadFunction, LoadSetting, PWL_DATA, field_default};
+    let setting = LoadSetting::of(component);
+    let mode = match setting.mode() {
+        Ok(mode) => mode,
+        Err(token) => return format!("LOAD={token}"),
+    };
+    let unit = mode.unit();
+    let mut lines = vec![mode.words().to_owned()];
+    match setting.function() {
+        Ok(LoadFunction::Dc) => {
+            lines.push(format!("DC: {} {unit}", setting.value(mode.dc_field())));
+        }
+        Ok(LoadFunction::Pulse) => {
+            let [initial, pulsed] = mode.pulse_fields();
+            lines.push("PULSE".to_owned());
+            lines.push(format!("Initial: {} {unit}", setting.value(initial)));
+            lines.push(format!("Pulsed: {} {unit}", setting.value(pulsed)));
+            lines.push(format!("PW: {}", setting.value("pw")));
+            // A pulse with no period fires once, and says no period.
+            if let Some(period) = setting.set("per") {
+                lines.push(format!("PER: {period}"));
+            }
+            for (field, name) in [("td", "TD"), ("tr", "TR"), ("tf", "TF")] {
+                let value = setting.value(field);
+                if !is_default_value(value, field_default(field)) {
+                    lines.push(format!("{name}: {value}"));
+                }
+            }
+        }
+        Ok(LoadFunction::Pwl) => {
+            let (points, t0, tn) = summarize_pwl(setting.value(PWL_DATA));
+            lines.push("PWL".to_owned());
+            lines.push(format!("Pts: {points}"));
+            lines.push(format!("T0: {t0}"));
+            lines.push(format!("Tn: {tn}"));
+        }
+        Ok(LoadFunction::PwlFile) => {
+            let path = setting.value(FILE);
+            let name = path.rsplit(['/', '\\']).next().unwrap_or(path).trim();
+            lines.push("PWL FILE".to_owned());
+            lines.push(if name.is_empty() {
+                "(no file)".to_owned()
+            } else {
+                name.to_owned()
+            });
+        }
+        Err(token) => lines.push(token.to_owned()),
+    }
+    if let Some(limit) = mode.limit_field().and_then(|field| setting.set(field)) {
+        lines.push(format!("Limit: {limit} A"));
+    }
+    if let Some(ac) = setting.set("ac")
+        && !is_default_value(ac, "0")
+    {
+        lines.push(format!("AC: {ac} A"));
+    }
+    push_parasitic_lines(&mut lines, setting.params());
     lines.join("\n")
 }
 

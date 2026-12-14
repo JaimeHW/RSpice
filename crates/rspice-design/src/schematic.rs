@@ -24,6 +24,7 @@ pub mod document;
 pub mod document_policy;
 pub mod documentation_shape;
 pub mod drawing_metrics;
+pub mod electronic_load;
 pub mod find_replace;
 pub mod functional_catalog;
 pub mod generated_veriloga_catalog;

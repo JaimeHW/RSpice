@@ -129,6 +129,10 @@ pub enum VisibilityCondition {
     WhenPropertyEquals { property: String, value: String },
     /// Visible when the specified property is non-empty
     WhenPropertySet(String),
+    /// Visible when every one of the conditions holds
+    WhenAll(Vec<VisibilityCondition>),
+    /// Visible when any one of the conditions holds
+    WhenAny(Vec<VisibilityCondition>),
 }
 
 // =============================================================================
