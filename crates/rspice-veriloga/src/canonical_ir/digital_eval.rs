@@ -864,6 +864,7 @@ impl DigitalResumeState {
     }
 }
 
+#[cfg(any(feature = "native", feature = "wasm-jit"))]
 impl DigitalResumeState {
     /// A state built by another executor of the same plan.
     #[allow(clippy::too_many_arguments)]
@@ -903,18 +904,21 @@ impl DigitalResumeState {
     }
 }
 
+#[cfg(any(feature = "native", feature = "wasm-jit"))]
 impl DigitalSuspension {
     pub(crate) fn new(wait: DigitalWaitRequest, resume: DigitalResumeState) -> Self {
         Self { wait, resume }
     }
 }
 
+#[cfg(any(feature = "native", feature = "wasm-jit"))]
 impl DigitalFork {
     pub(crate) fn new(branches: Vec<DigitalResumeState>, join: DigitalResumeState) -> Self {
         Self { branches, join }
     }
 }
 
+#[cfg(any(feature = "native", feature = "wasm-jit"))]
 impl DigitalDisable {
     pub(crate) fn new(target: DigitalDisableTarget, resume: DigitalResumeState) -> Self {
         Self { target, resume }

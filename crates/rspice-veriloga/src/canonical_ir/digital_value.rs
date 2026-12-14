@@ -398,6 +398,7 @@ impl FourStateValue {
 
     /// A value of at most [`INLINE_VALUE_BITS`] bits from its two planes as
     /// machine words, LSB first. Bits above `width` are cleared.
+    #[cfg(any(feature = "native", feature = "wasm-jit"))]
     pub(crate) fn from_narrow_planes(width: u32, aval: u64, bval: u64) -> Self {
         debug_assert!(width <= INLINE_VALUE_BITS);
         let mask = if width >= 64 {
@@ -417,6 +418,7 @@ impl FourStateValue {
 
     /// The two planes of a value of at most [`INLINE_VALUE_BITS`] bits as
     /// machine words, LSB first; `None` for a wider value.
+    #[cfg(any(feature = "native", feature = "wasm-jit"))]
     pub(crate) fn narrow_planes(&self) -> Option<(u64, u64)> {
         match &self.planes {
             Planes::Inline { aval, bval } => Some((
