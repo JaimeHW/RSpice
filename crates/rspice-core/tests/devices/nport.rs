@@ -727,3 +727,33 @@ fn switch_event_small_signal_through_the_block_of_a_filter_is_the_filters() {
         );
     }
 }
+
+/// PNOISE on a switch-event orbit adds white, independent sources only, so
+/// a block whose noise is on, which depends on frequency and is correlated
+/// across its ports, is refused by name rather than left out.
+#[test]
+fn switch_event_pnoise_refuses_a_noisy_block_by_name() {
+    use rspice_core::analysis::PssConfig;
+    let file = buck_filter_file("nport-buck-filter-noisy.s2p");
+    let netlist = closed_loop_buck(&format!(
+        "Sfilter sw out 0 filter relerr=1e-6 abserr=1e-9\n.model filter S TSTONEFILE={}\n",
+        file.0
+    ));
+    let engine = engine();
+    let point = engine
+        .run_pss_operating_point_with_abort(
+            &netlist,
+            PssConfig::new(100.0e3).with_tstab(300.0e-6),
+            &NoAbort,
+        )
+        .expect("the converter's orbit certifies");
+    let error = engine
+        .run_pnoise_from_pss_with_abort(&netlist, &[1.0e3], "out", None, None, 7, &point, &NoAbort)
+        .expect_err("a noisy block is refused")
+        .to_string();
+    assert!(
+        error.contains("N-port 'SFILTER'") || error.contains("N-port 'Sfilter'"),
+        "{error}"
+    );
+    assert!(error.contains("isnoisy=no"), "{error}");
+}

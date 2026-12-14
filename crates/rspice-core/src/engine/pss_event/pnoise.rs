@@ -1403,6 +1403,24 @@ impl Engine {
             ));
         }
         let circuit = &prepared.image.circuit;
+        if let Some(port) = circuit
+            .nports
+            .iter()
+            .find(|port| !matches!(port.noise, crate::device::nport::NPortNoise::Off))
+        {
+            let name = &port.name;
+            return Err(refusal(
+                EVENT_CARRIER,
+                format!(
+                    "PNOISE cannot include the noise of N-port '{name}' in a steady state in \
+                     which switches change: the block's noise depends on frequency and is \
+                     correlated across its ports, and PNOISE adds only white, independent noise \
+                     sources there. Set isnoisy=no on '{name}' to run this PNOISE without the \
+                     block's noise."
+                ),
+                Some(name),
+            ));
+        }
         #[cfg(feature = "veriloga")]
         if circuit.has_mixed_signal_hosts() {
             Self::ensure_analysis_capability(circuit, crate::engine::CapabilityAnalysis::Pnoise)?;
