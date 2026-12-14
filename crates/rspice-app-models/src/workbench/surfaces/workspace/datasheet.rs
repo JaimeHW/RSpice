@@ -42,9 +42,17 @@ pub use sheet::Sheet;
 use sheet::{Band, BandRead, BenchSheet};
 
 const TABLE_ID: &str = "workbench.models.datasheet.points";
-/// The largest file read: a datasheet's plot is a few hundred rows, and an
-/// instrument's sweep some thousands.
-const MOST_BYTES: usize = 4 * 1024 * 1024;
+
+/// The largest table of points read: what the machine's memory holds, or
+/// the browser page's reach. A datasheet's plot is a few hundred rows; an
+/// instrument's sweep is as long as it was taken.
+fn most_bytes() -> usize {
+    let bytes = rspice_simulation::execution::run_memory::machine_memory()
+        .map_or(file_exchange::BROWSER_PAGE_BYTES, |memory| {
+            memory.installed_bytes
+        });
+    usize::try_from(bytes).unwrap_or(usize::MAX)
+}
 
 /// What the tab keeps between frames.
 #[derive(Debug, Clone, Default)]
@@ -553,7 +561,7 @@ impl DatasheetView {
                     subject: "The table",
                     fallback_name: "points.csv",
                 };
-                match file_exchange::open_file(ui.ctx(), exchange_id(), kind, MOST_BYTES) {
+                match file_exchange::open_file(ui.ctx(), exchange_id(), kind, most_bytes()) {
                     Ok(()) => self.picking = true,
                     Err(refusal) => outcome = Outcome::say(refusal),
                 }
