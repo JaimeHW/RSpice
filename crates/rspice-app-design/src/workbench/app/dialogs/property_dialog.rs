@@ -148,6 +148,14 @@ impl PropertyDialog<'_> {
                 candidate.params.clear();
                 candidate.symbol_variant = None;
             }
+            // A converter's settings are refused in its own words, before
+            // the redraw they would ask for.
+            if let Some(refusal) = converter_commit_refusal(&candidate, &values) {
+                self.dialog.open = true;
+                self.dialog.draft.commit_error =
+                    Some(format!("The component was not changed: {refusal}"));
+                return ComponentPropertyDialogResult::None;
+            }
             if let Err(error) = crate::properties::property_bridge::apply_properties_to_component(
                 &mut candidate,
                 &values,
@@ -361,6 +369,32 @@ fn validate_component_identity(
         }
     }
     Ok(())
+}
+
+/// Why a converter's draft cannot be committed, if it cannot: Bits outside
+/// what the part draws, a range upside down, or a negative time.
+fn converter_commit_refusal(
+    component: &Component,
+    values: &HashMap<String, PropertyValue>,
+) -> Option<String> {
+    use rspice_design::schematic::converter_catalog::{
+        converter_shape, validate_converter_binding, validate_converter_settings,
+    };
+    let (descriptor, _) = component
+        .library_cell
+        .as_ref()
+        .filter(|binding| binding.builtin_converter.is_some())
+        .and_then(|binding| validate_converter_binding(binding).ok())?;
+    let mut params = crate::state::parse_params_string(&component.params);
+    for (name, value) in values {
+        params.insert(
+            name.to_ascii_lowercase(),
+            crate::properties::property_bridge::property_value_to_string(value),
+        );
+    }
+    converter_shape(descriptor.kind, &params)
+        .and_then(|_| validate_converter_settings(descriptor.kind, &params))
+        .err()
 }
 
 fn validate_component_contract(

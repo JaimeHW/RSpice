@@ -410,14 +410,10 @@ fn converter_property_sheet(
             .with_category(setting.category);
         let mut definition =
             match setting.form {
+                // The part refuses a count it cannot draw, in its own words.
                 SettingForm::Bits => definition
                     .with_type(PropertyType::Number)
-                    .with_default(PropertyValue::number(8.0))
-                    .integer()
-                    .with_range(
-                        1.0,
-                        rspice_design::schematic::converter_catalog::CONVERTER_BITS_MAX as f64,
-                    ),
+                    .with_default(PropertyValue::number(8.0)),
                 SettingForm::Choice(labels) => definition
                     .with_type(PropertyType::Enum)
                     .with_default(PropertyValue::enumeration(
@@ -427,17 +423,14 @@ fn converter_property_sheet(
                 SettingForm::Number {
                     unit,
                     default,
-                    time,
                     blank,
+                    ..
                 } => {
                     let mut definition = definition
                         .with_type(PropertyType::Expression)
                         .with_default(PropertyValue::expression(default))
                         .with_max_length(512)
                         .with_unit(unit);
-                    if time {
-                        definition = definition.with_min(0.0, false);
-                    }
                     if let Some(blank) = blank {
                         definition = definition.with_default_hint(blank);
                     }

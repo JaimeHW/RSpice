@@ -669,12 +669,59 @@ pub fn conform_converter(component: &mut Component) -> Result<(), String> {
     let (descriptor, shape) = validate_converter_binding(binding)?;
     let params = crate::parameters::parse_params_string(&component.params);
     let wanted = converter_shape(descriptor.kind, &params)?;
+    validate_converter_settings(descriptor.kind, &params)?;
     if wanted != shape || component.source_symbol().is_none() {
         component.library_cell = Some(converter_binding(descriptor, wanted));
         draw_converter(component);
     }
     Ok(())
 }
+
+/// Refuse settings a converter cannot run: a range whose high end is not
+/// above its low end, or a negative time. A setting the sheet hides is not
+/// read, and a value written as an expression is left to the run.
+pub fn validate_converter_settings(
+    kind: ConverterKind,
+    params: &std::collections::HashMap<String, String>,
+) -> Result<(), String> {
+    let settings = converter_settings(kind);
+    let shown = |setting: &&ConverterSetting| {
+        setting
+            .shown_when
+            .is_none_or(|(name, label)| setting_value(kind, params, name) == label)
+    };
+    let number = |setting: &ConverterSetting| {
+        rspice_vocabulary::quantity::engineering::parse_engineering_value(&setting_value(
+            kind,
+            params,
+            setting.name,
+        ))
+        .ok()
+    };
+    let row = |name: &str| {
+        settings
+            .iter()
+            .filter(shown)
+            .find(|setting| setting.name == name)
+    };
+    for (low, high) in [(RANGE_LOW, RANGE_HIGH), (CURRENT_LOW, CURRENT_HIGH)] {
+        if let (Some(low), Some(high)) = (row(low), row(high))
+            && let (Some(bottom), Some(top)) = (number(low), number(high))
+            && top <= bottom
+        {
+            return Err(format!("{} must be above {}.", high.label, low.label));
+        }
+    }
+    for setting in settings.iter().filter(shown) {
+        if let SettingForm::Number { time: true, .. } = setting.form
+            && number(setting).is_some_and(|value| value < 0.0)
+        {
+            return Err(format!("{} cannot be negative.", setting.label));
+        }
+    }
+    Ok(())
+}
+
 
 /// Give a converter placement the symbol its binding draws; leave any other
 /// part alone.
@@ -767,6 +814,35 @@ mod tests {
         assert_eq!(
             conform_converter(&mut dac),
             Err("Bits takes a whole number from 1 to 52.".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_range_upside_down_or_a_negative_time_is_refused_in_the_part_words() {
+        let mut adc = placed("rspice.converter.adc");
+        adc.params = "vmin=1 vmax=0.5".to_owned();
+        assert_eq!(
+            conform_converter(&mut adc),
+            Err("Input range high must be above Input range low.".to_owned())
+        );
+        // A range the sheet hides is not read.
+        adc.params = "vmin=1 vmax=0.5 reference=\"REF+ and REF- pins\"".to_owned();
+        assert_eq!(conform_converter(&mut adc), Ok(()));
+        adc.params = "delay=-1n".to_owned();
+        assert_eq!(
+            conform_converter(&mut adc),
+            Err("Conversion time cannot be negative.".to_owned())
+        );
+        let mut dac = placed("rspice.converter.dac");
+        dac.params = "output=Current imin=1m imax=1m".to_owned();
+        assert_eq!(
+            conform_converter(&mut dac),
+            Err("Output range high must be above Output range low.".to_owned())
+        );
+        dac.params = "settle=-5n".to_owned();
+        assert_eq!(
+            conform_converter(&mut dac),
+            Err("Settling time cannot be negative.".to_owned())
         );
     }
 }
