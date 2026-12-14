@@ -101,7 +101,7 @@ const ENGINE_ONLY_XSPICE_DEVICES: &[CatalogXspiceDeviceDescriptor] = &[
         "Analog Switch",
         "switch_voltage.svg",
         ["switch", "transmission gate", "voltage controlled resistor"],
-        Some(ComponentCategory::ControlledSourcesSwitches),
+        None,
     ),
     xspice_device!(
         "rspice.xspice.bidi_bridge",
@@ -450,7 +450,7 @@ const ENGINE_ONLY_XSPICE_DEVICES: &[CatalogXspiceDeviceDescriptor] = &[
         "P-Switch",
         "switch_voltage.svg",
         ["switch"],
-        Some(ComponentCategory::ControlledSourcesSwitches),
+        None,
     ),
     xspice_device!(
         "rspice.xspice.pwl",

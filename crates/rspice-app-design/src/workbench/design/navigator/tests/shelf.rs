@@ -99,6 +99,8 @@ fn every_built_in_part_is_filed_once_and_no_two_rows_share_a_label() {
         "cpline",
         "hyst",
         "s_h",
+        "aswitch",
+        "pswitch",
     ] {
         let descriptor = engine_only_xspice_devices()
             .iter()
