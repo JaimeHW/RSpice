@@ -1013,3 +1013,24 @@ fn digital_events_off_keeps_only_the_event_nets_the_outputs_read() {
     assert_eq!(events_kept(false, "D(dig1)"), ["dig1"]);
     assert_eq!(events_kept(false, "V(in)"), Vec::<String>::new());
 }
+
+/// Every signal inside an HDL design is asked for with OUTe's `.ESAVE all`,
+/// to the depth chosen; its ports alone write no card, as before. Digital
+/// events off still keeps the event nets the outputs read alone.
+#[test]
+fn every_hdl_signal_is_asked_for_with_esave_all_to_the_depth_chosen() {
+    let mut policy = policy(OutputSelectionMode::SaveAll);
+    let reads = [output("v", "V(in)")];
+    assert_eq!(engine_event_saves(&policy, &reads), None);
+    policy.hdl_signals = HdlSignals::Every { depth: None };
+    assert_eq!(engine_event_saves(&policy, &reads).as_deref(), Some(".ESAVE all"));
+    policy.hdl_signals = HdlSignals::Every {
+        depth: std::num::NonZeroU32::new(2),
+    };
+    assert_eq!(
+        engine_event_saves(&policy, &reads).as_deref(),
+        Some(".ESAVE all depth=2")
+    );
+    policy.digital_events = false;
+    assert_eq!(engine_event_saves(&policy, &reads).as_deref(), Some(".ESAVE none"));
+}

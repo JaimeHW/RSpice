@@ -32,7 +32,7 @@ use rspice_results::calculator::ast::CalculatorExpr;
 use rspice_results::saved_output::SavedOutputKind;
 use rspice_simulation_contract::analysis_spec::AnalysisSpec;
 use rspice_simulation_contract::output_policy::{
-    OutputSelectionMode, SavedCurrents, SavedPrecision, SimulationSavePolicy,
+    HdlSignals, OutputSelectionMode, SavedCurrents, SavedPrecision, SimulationSavePolicy,
 };
 use rspice_simulation_contract::saved_output::SavedOutput;
 use rspice_vocabulary::hierarchy_path::ProbeTarget;
@@ -113,15 +113,21 @@ fn source_patterns(level: &str) -> Vec<String> {
 }
 
 /// The deck's event save statement for a plan: `None` while it keeps every
-/// event-driven net; with digital events off, `.ESAVE` naming the event nets
-/// the outputs read, or `.ESAVE none`.
+/// event-driven net and an HDL design's ports; `.ESAVE all`, with the depth
+/// chosen, while it keeps every signal inside an HDL design too; with
+/// digital events off, `.ESAVE` naming the event nets the outputs read, or
+/// `.ESAVE none`.
 #[must_use]
 pub fn engine_event_saves(
     policy: &SimulationSavePolicy,
     outputs: &[SavedOutput],
 ) -> Option<String> {
     if policy.digital_events {
-        return None;
+        return match policy.hdl_signals {
+            HdlSignals::Ports => None,
+            HdlSignals::Every { depth: None } => Some(".ESAVE all".to_owned()),
+            HdlSignals::Every { depth: Some(depth) } => Some(format!(".ESAVE all depth={depth}")),
+        };
     }
     let mut nets: Vec<String> = Vec::new();
     for output in outputs {

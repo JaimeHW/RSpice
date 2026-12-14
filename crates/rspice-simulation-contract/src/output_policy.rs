@@ -126,6 +126,21 @@ impl KeptPoints {
     }
 }
 
+/// Which signals inside an HDL design a run records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum HdlSignals {
+    /// What a run records with no choice made: the nets an HDL instance
+    /// drives in the circuit, and every signal of a testbench the circuit
+    /// connects to nothing.
+    #[default]
+    Ports,
+    /// Every signal inside each HDL instance, down to `depth` levels of its
+    /// design, every level without one.
+    Every {
+        depth: Option<std::num::NonZeroU32>,
+    },
+}
+
 /// Plan-owned result delivery policy. These controls are part of the
 /// executable plan rather than project-global UI preferences: switching a
 /// plan switches the policy, and a prepared snapshot authenticates it. How
@@ -167,6 +182,10 @@ pub struct SimulationSavePolicy {
     /// event nets the plan's outputs read and no others.
     #[serde(default = "keeps_digital_events")]
     pub digital_events: bool,
+    /// Which signals inside an HDL design the engine keeps, beside the
+    /// event nets [`Self::digital_events`] keeps.
+    #[serde(default)]
+    pub hdl_signals: HdlSignals,
     /// Which of the points a transient solves its waveforms keep.
     #[serde(default)]
     pub kept_points: KeptPoints,
@@ -209,6 +228,7 @@ impl Default for SimulationSavePolicy {
             device_quantities: false,
             precision: SavedPrecision::Double,
             digital_events: keeps_digital_events(),
+            hdl_signals: HdlSignals::Ports,
             kept_points: KeptPoints::EverySolved,
             relative_tolerance: default_relative_tolerance(),
             absolute_tolerance: default_absolute_tolerance(),
@@ -231,12 +251,13 @@ impl SimulationSavePolicy {
     }
 
     /// Whether a choice beside the selection mode differs from its default:
-    /// what "Save all" keeps, digital events, or what is kept of the
-    /// waveforms.
+    /// what "Save all" keeps, digital events, the signals kept inside an HDL
+    /// design, or what is kept of the waveforms.
     pub fn is_custom(self) -> bool {
         let default = Self::default();
         self.narrows()
             || self.digital_events != default.digital_events
+            || self.hdl_signals != default.hdl_signals
             || self.precision != default.precision
             || self.kept_points != default.kept_points
             || self.live_streaming_enabled != default.live_streaming_enabled
