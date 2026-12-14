@@ -1,5 +1,5 @@
 //! A Verilog-A module's instance through the whole application: a module
-//! compiled, placed, wired and run, probed on its pin.
+//! compiled, placed, wired and run, probed on its pin and named in Results.
 
 use crate::workbench::app::veriloga_flow_tests::{CELL, run_plan, wired_device};
 use rspice_app_state::state::Tool;
@@ -125,3 +125,16 @@ fn a_probe_click_on_a_module_pin_asks_for_the_current_into_it() {
     );
 }
 
+/// Results names the cell the design places at an instance a run names, and
+/// knows the instance for a module's, whose internal nodes it reads as the
+/// module's; a name the design places nothing at has none.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn results_knows_the_module_placed_at_an_instance() {
+    let (user, _) = wired_device();
+    let (digest, cells) = user.app.state.model.occurrence_cells();
+    assert!(digest.is_some(), "the design projects");
+    assert_eq!(cells.get("x1"), Some(&(CELL.to_owned(), true)));
+    assert_eq!(cells.get("x9"), None);
+    assert_eq!(cells.get("x1.x2"), None);
+}

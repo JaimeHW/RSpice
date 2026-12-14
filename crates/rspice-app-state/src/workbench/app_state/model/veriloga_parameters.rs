@@ -62,6 +62,41 @@ impl Model {
             .is_some_and(|(_, view)| view.view_type.is_hdl_source())
     }
 
+    /// Each instance the design binds a cell at, by its path as a run names
+    /// it, its segments joined by `.` and folded to lower case (`x1`,
+    /// `x1.x2`): the cell, and whether the view it binds there is a
+    /// Verilog-family source, a module's instance. With the digest of the
+    /// design read, which says when it must be read again; `None` with
+    /// nothing when the design does not project.
+    pub fn occurrence_cells(
+        &self,
+    ) -> (
+        Option<crate::product::ContentDigest>,
+        std::collections::HashMap<String, (String, bool)>,
+    ) {
+        let Ok(projection) = self.plan_inspect_design_projection() else {
+            return (None, std::collections::HashMap::new());
+        };
+        let cells = projection
+            .plan()
+            .bindings()
+            .map(|binding| {
+                let reference = binding.resolved_reference();
+                let module = self
+                    .library_manager
+                    .get_library(&reference.library)
+                    .and_then(|library| library.get_cell(&reference.cell))
+                    .and_then(|cell| cell.get_view(&reference.view))
+                    .is_some_and(|view| view.view_type.is_hdl_source());
+                (
+                    binding.instance_path().segments().join(".").to_ascii_lowercase(),
+                    (reference.cell.clone(), module),
+                )
+            })
+            .collect();
+        (projection.design_digest(), cells)
+    }
+
     /// Whether `component` is an instance of a schematic view: a block whose
     /// netlist is its own drawing, with no model or value of its own.
     pub fn instantiates_schematic_view(&self, component: &Component) -> bool {
