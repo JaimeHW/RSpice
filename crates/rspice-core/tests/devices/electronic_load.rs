@@ -254,6 +254,27 @@ fn a_periodic_steady_state_carries_the_load_through_each_period() {
     }
 }
 
+/// A load whose setpoint does not repeat with the period is refused by its
+/// own name, never by the private source that carries its setpoint.
+#[test]
+fn a_periodic_steady_state_refuses_an_unrepeated_load_by_its_name() {
+    let deck = "periodic e-load\nV1 in 0 6\nR1 in out 2\n\
+                I5 out 0 PWL(0 0 1m 1 3m 1 3.2m 2) LOAD=CC\n.end\n";
+    let error = Engine::default()
+        .run_pss(&parse(deck), PssConfig::new(1e3).with_harmonics(10))
+        .expect_err("a PWL setpoint does not repeat every 1 ms");
+    let rspice_core::SimulationError::UnsupportedCapability(refusal) = error else {
+        panic!("a capability refusal, not {error}");
+    };
+    assert_eq!(refusal.capability, "analysis.pss.driven_source_waveform");
+    assert_eq!(
+        refusal.instance.as_deref(),
+        Some("I5"),
+        "{}",
+        refusal.detail
+    );
+}
+
 #[test]
 fn harmonic_balance_starts_from_the_operating_point() {
     // A 2 W load on a steady 6 V supply through 2 ohms has no solution below

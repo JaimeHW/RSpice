@@ -306,16 +306,40 @@ impl SourceTimeBasis {
 }
 
 impl crate::circuit::CircuitData {
-    /// Check the same resolved waveforms that stamping uses. Continuity is
-    /// qualified separately for topology constraints that require it.
-    pub(crate) fn independent_source_pss_properties(
+    /// Every independent source's waveform with the name its reader wrote:
+    /// the private source that carries an electronic load's setpoint goes by
+    /// the load's name, so a refusal of its waveform names the load.
+    fn independent_source_waveforms(
         &self,
-        period: Value,
-        autonomous: bool,
-    ) -> impl Iterator<Item = (&str, bool, Value, Option<Value>)> {
-        self.voltage_sources
+    ) -> impl Iterator<
+        Item = (
+            &str,
+            &crate::netlist::SourceSpec,
+            PwlSnapshot<'_>,
+            Option<TransientSourceContext>,
+        ),
+    > {
+        let sources = &self.voltage_sources;
+        let holders = self
+            .electronic_loads
+            .iter()
+            .filter_map(|load| {
+                (0..sources.names.len())
+                    .find(|&index| {
+                        sources.node_pos[index] == load.setpoint && sources.node_neg[index] == 0
+                    })
+                    .map(|index| (sources.names[index].as_str(), load.name.as_str()))
+            })
+            .collect::<Vec<_>>();
+        sources
             .transient_specs_named_with_pwl()
-            .map(|(name, spec, pwl)| (name, spec, pwl, self.voltage_sources.transient_context))
+            .map(move |(name, spec, pwl)| {
+                let name = holders
+                    .iter()
+                    .find(|(holder, _)| *holder == name)
+                    .map_or(name, |(_, load)| *load);
+                (name, spec, pwl, sources.transient_context)
+            })
             .chain(
                 self.current_sources
                     .transient_specs_named_with_pwl()
@@ -323,6 +347,16 @@ impl crate::circuit::CircuitData {
                         (name, spec, pwl, self.current_sources.transient_context)
                     }),
             )
+    }
+
+    /// Check the same resolved waveforms that stamping uses. Continuity is
+    /// qualified separately for topology constraints that require it.
+    pub(crate) fn independent_source_pss_properties(
+        &self,
+        period: Value,
+        autonomous: bool,
+    ) -> impl Iterator<Item = (&str, bool, Value, Option<Value>)> {
+        self.independent_source_waveforms()
             .map(move |(name, spec, pwl, context)| {
                 (
                     name,
@@ -353,16 +387,7 @@ impl crate::circuit::CircuitData {
         period: Value,
         start: Value,
     ) -> impl Iterator<Item = (&str, SteadyDrive)> {
-        self.voltage_sources
-            .transient_specs_named_with_pwl()
-            .map(|(name, spec, pwl)| (name, spec, pwl, self.voltage_sources.transient_context))
-            .chain(
-                self.current_sources
-                    .transient_specs_named_with_pwl()
-                    .map(|(name, spec, pwl)| {
-                        (name, spec, pwl, self.current_sources.transient_context)
-                    }),
-            )
+        self.independent_source_waveforms()
             .filter_map(move |(name, spec, pwl, context)| {
                 VoltageSources::unrepeated_drive(spec, period, start, context, pwl)
                     .map(|drive| (name, drive))
@@ -374,16 +399,7 @@ impl crate::circuit::CircuitData {
     pub(crate) fn independent_source_steady_drives(
         &self,
     ) -> impl Iterator<Item = (&str, SteadyDrive)> {
-        self.voltage_sources
-            .transient_specs_named_with_pwl()
-            .map(|(name, spec, pwl)| (name, spec, pwl, self.voltage_sources.transient_context))
-            .chain(
-                self.current_sources
-                    .transient_specs_named_with_pwl()
-                    .map(|(name, spec, pwl)| {
-                        (name, spec, pwl, self.current_sources.transient_context)
-                    }),
-            )
+        self.independent_source_waveforms()
             .map(|(name, spec, pwl, context)| {
                 (name, VoltageSources::steady_drive(spec, context, pwl))
             })
