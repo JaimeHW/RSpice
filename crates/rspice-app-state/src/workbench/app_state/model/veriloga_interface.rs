@@ -823,6 +823,12 @@ pub fn seed_veriloga_view(
         [],
     )
     .map_err(|error| format!("The Verilog-A source could not be created: {error}"))?;
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::state::workspace::keep_bundle_in_file(
+        &mut bundle,
+        None,
+        model.workspace.content.project.data_root(),
+    )?;
     let receipt = compile_project_bundle_receipt(
         model.workspace.content.project.id(),
         &bundle,

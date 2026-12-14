@@ -1130,25 +1130,64 @@ pub fn save_native(
             mut file,
             workspace_session,
         } = candidate;
-        let folders = if design {
+        let (folders, written) = if design {
             // A library kept in a folder of its own is written there first, so the project
             // file never names a revision its folder does not hold; a file that cannot be
             // written leaves the project file as it was.
             write_library_files(state, &mut file, path)?;
             // A deck kept by its path from the project's folder is kept by its
-            // path from the folder the project is saved to.
+            // path from the folder the project is saved to, and so is a
+            // Verilog-A source kept in files.
             let folders = deck_folders(state.lifecycle_parts().model, path);
             rebase_decks(&mut file.workspace.decks, &folders);
-            Some(folders)
+            file.workspace
+                .project_sources
+                .rebase_files(folders.0.as_deref(), folders.1.as_deref());
+            // Each Verilog-A file whose text is not the disk's is written
+            // before the project file, and one changed on disk since it was
+            // read is never written over: the save stops there.
+            let written = rspice_app_state::state::workspace::write_source_files(
+                &mut file.workspace.project_sources,
+            )
+            .map_err(ProjectLifecycleError::SourceFiles)?;
+            (Some(folders), written)
         } else {
-            None
+            (None, Vec::new())
         };
         // The segments the file names are in its folder before the file is written, so a
         // project on disk never names results it cannot read.
         keep_result_segments(&file, path)?;
-        let published = destination.publish(&persistence::NativeStorage, file, |candidate| {
-            prepare_post_save_registry(state, candidate, scope, SnapshotContent::Current)
-        })?;
+        // The project's Verilog-A sources stand as the saved ones do before
+        // the two are compared: kept by their path from the folder saved to,
+        // each file written known to hold what it was saved with. A file
+        // written stays written when the project file then fails.
+        if let Some(folders) = &folders {
+            let sources = &mut state
+                .lifecycle_parts()
+                .model
+                .workspace
+                .content
+                .project_sources;
+            sources.rebase_files(folders.0.as_deref(), folders.1.as_deref());
+            for (id, logical_path, disk) in written {
+                sources.record_disk_file(id, &logical_path, disk);
+            }
+        }
+        let published = destination
+            .publish(&persistence::NativeStorage, file, |candidate| {
+                prepare_post_save_registry(state, candidate, scope, SnapshotContent::Current)
+            })
+            .inspect_err(|_| {
+                if let Some(folders) = &folders {
+                    state
+                        .lifecycle_parts()
+                        .model
+                        .workspace
+                        .content
+                        .project_sources
+                        .rebase_files(folders.1.as_deref(), folders.0.as_deref());
+                }
+            })?;
         if let Some(folders) = &folders {
             rebase_decks(
                 &mut state.lifecycle_parts().model.workspace.content.decks,
@@ -1490,10 +1529,12 @@ pub fn save_project_copy_native(
     let result = (|| {
         let mut copy = snapshot(state)?;
         rebase_copied_library_references(state.model, &mut copy.file, path)?;
-        rebase_decks(
-            &mut copy.file.workspace.decks,
-            &deck_folders(state.model, path),
-        );
+        let folders = deck_folders(state.model, path);
+        rebase_decks(&mut copy.file.workspace.decks, &folders);
+        copy.file
+            .workspace
+            .project_sources
+            .rebase_files(folders.0.as_deref(), folders.1.as_deref());
         keep_result_segments(&copy.file, path)?;
         destination.publish(&persistence::NativeStorage, copy.file)
     })();

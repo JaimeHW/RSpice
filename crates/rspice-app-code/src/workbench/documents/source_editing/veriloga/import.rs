@@ -143,18 +143,7 @@ fn read_picked_source(path: &Path) -> Result<PickedSource, String> {
         .and_then(|name| name.to_str())
         .filter(|name| !name.trim().is_empty())
         .ok_or_else(|| format!("{} has no valid UTF-8 file name", path.display()))?;
-    let metadata = std::fs::metadata(path).map_err(|error| format!("{name}: {error}"))?;
-    if metadata.len() > MAX_PROJECT_CODE_SOURCE_BYTES as u64 {
-        return Err(format!(
-            "{name} exceeds the supported {MAX_PROJECT_CODE_SOURCE_BYTES}-byte limit"
-        ));
-    }
     let bytes = std::fs::read(path).map_err(|error| format!("{name}: {error}"))?;
-    if bytes.len() > MAX_PROJECT_CODE_SOURCE_BYTES {
-        return Err(format!(
-            "{name} exceeds the supported {MAX_PROJECT_CODE_SOURCE_BYTES}-byte limit"
-        ));
-    }
     let contents =
         String::from_utf8(bytes).map_err(|error| format!("{name} is not valid UTF-8: {error}"))?;
     Ok(PickedSource {
@@ -435,12 +424,11 @@ impl VerilogAImportFormState {
 }
 
 /// The file `logical` under the root's `folder`, when there is one and it
-/// holds a UTF-8 file within the source size limit. `logical` never climbs
-/// out of the folder: the walk resolves `..` inside the bundle's own tree.
+/// holds a UTF-8 file. `logical` never climbs out of the folder: the walk
+/// resolves `..` inside the bundle's own tree.
 fn read_beside_root(folder: Option<&Path>, logical: &str) -> Option<String> {
     let path = folder?.join(logical);
-    let metadata = std::fs::metadata(&path).ok()?;
-    if !metadata.is_file() || metadata.len() > MAX_PROJECT_CODE_SOURCE_BYTES as u64 {
+    if !std::fs::metadata(&path).ok()?.is_file() {
         return None;
     }
     String::from_utf8(std::fs::read(path).ok()?).ok()
@@ -469,9 +457,12 @@ pub fn import_dropped_veriloga_sources(
     if veriloga.import_requested || veriloga.compiles.busy() {
         return Err("A Verilog-A/AMS import or compile transaction is already active.".to_owned());
     }
-    if let Some(file) = dropped
-        .iter()
-        .find(|file| file.contents.len() > MAX_PROJECT_CODE_SOURCE_BYTES)
+    // The browser keeps a source in memory, so it holds each to a size;
+    // the desktop reads it from its file.
+    if cfg!(target_arch = "wasm32")
+        && let Some(file) = dropped
+            .iter()
+            .find(|file| file.contents.len() > MAX_PROJECT_CODE_SOURCE_BYTES)
     {
         return Err(format!(
             "{} exceeds the supported {}-byte limit.",

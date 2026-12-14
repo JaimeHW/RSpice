@@ -125,6 +125,9 @@ pub struct VerilogAWorkbenchState {
     pub(crate) shown_text: Option<ShownText>,
     /// What the file the editor shows marks of the other files' findings.
     pub(crate) elsewhere: Option<super::veriloga_reading::ElsewhereFindings>,
+    /// What the last reading of the sources kept in files could not read,
+    /// said in the Console once.
+    pub(crate) unread_files: Vec<String>,
 }
 
 /// A file's text as the editor shows it, with the bundle, the bundle's

@@ -94,6 +94,11 @@ pub enum ProjectLifecycleError {
     /// project file was not either. The text names each file.
     #[error("{0}")]
     LibraryFiles(String),
+    /// A Verilog-A file kept on disk could not be written, or changed on
+    /// disk since it was read, so the project file was not written either.
+    /// The text names each file.
+    #[error("{0}")]
+    SourceFiles(String),
     #[error(transparent)]
     Persistence(#[from] crate::persistence::PersistenceError),
 }

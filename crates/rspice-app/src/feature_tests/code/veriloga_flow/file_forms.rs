@@ -36,6 +36,17 @@ fn main_file(user: &User) -> String {
     bundle(user).root().logical_path().to_owned()
 }
 
+/// The logical path of the file `name` names beside the main file, as a
+/// source kept in files holds it.
+fn logical(user: &User, name: &str) -> String {
+    source_editing::beside_root(&bundle(user), name)
+}
+
+/// The file at `path` as the rail and the forms name it.
+fn shown(user: &User, path: &str) -> String {
+    bundle(user).shown_path(path)
+}
+
 fn first_line(user: &User, path: &str) -> String {
     bundle(user)
         .file_content(path)
@@ -64,23 +75,27 @@ fn new_file_on_the_rail_is_a_compact_form_and_enter_creates_the_file() {
     let main = main_file(&user);
     new_file(&mut user, "stage");
     user.expect(NEW_FORM);
-    user.expect(&format!("Adds an `include at the top of {main}"));
+    user.expect(&format!(
+        "Adds an `include at the top of {}",
+        shown(&user, &main)
+    ));
 
     user.key(Key::Enter, NONE);
     user.settle();
     assert!(user.find(NEW_FORM).is_none(), "the form closes on Create");
+    let stage = logical(&user, "stage.va");
     assert!(
-        bundle(&user).contains_file("stage.va"),
+        bundle(&user).contains_file(&stage),
         "the stem was typed over"
     );
-    assert_eq!(selected(&user), "stage.va", "the new file is the one shown");
+    assert_eq!(selected(&user), stage, "the new file is the one shown");
     assert_eq!(first_line(&user, &main), "`include \"stage.va\"");
 }
 
 #[test]
 fn a_name_the_bundle_holds_is_refused_and_create_does_nothing() {
     let mut user = op_amp();
-    let main = main_file(&user);
+    let main = shown(&user, &main_file(&user));
     let stem = main
         .rsplit_once('.')
         .map_or(main.as_str(), |(stem, _)| stem);
@@ -139,7 +154,7 @@ fn press_menu_item(user: &mut User, at: egui::Rect, name: &str) {
 #[test]
 fn a_file_rows_menu_offers_new_file() {
     let mut user = op_amp();
-    let main = main_file(&user);
+    let main = shown(&user, &main_file(&user));
     let messages = user.app.state.workbench.messages();
     let at = open_row_menu(&mut user, &main);
     press_menu_item(&mut user, at, &messages.text(MessageId::SourceNewFile));
@@ -151,17 +166,18 @@ fn a_file_rows_menu_offers_new_file() {
 #[test]
 fn the_rail_lists_the_files_that_include_the_one_in_front() {
     let mut user = op_amp();
-    let main = main_file(&user);
+    let main = shown(&user, &main_file(&user));
     new_file(&mut user, "stage");
     user.key(Key::Enter, NONE);
     user.settle();
-    assert_eq!(selected(&user), "stage.va");
+    let stage = logical(&user, "stage.va");
+    assert_eq!(selected(&user), stage);
     // The rails read the source with its new file once the writer pauses.
     wait_for_reading(&mut user);
 
     let messages = user.app.state.workbench.messages();
     let included = bundle(&user)
-        .file_content("stage.va")
+        .file_content(&stage)
         .expect("the file")
         .lines()
         .filter(|line| line.trim_start().starts_with("`include"))

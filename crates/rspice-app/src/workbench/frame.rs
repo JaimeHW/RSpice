@@ -241,6 +241,14 @@ pub fn show(root: &mut egui::Ui, app: &mut RSpiceApp) {
     // to the frame loop, so a caller never has to name the workflow to ask
     // for it. Consumed before the dialog so a blocked report opens this frame.
     if app.state.runs.preflight.take_run_and_queue_request() {
+        // A run uses the Verilog-A files as they stand on disk.
+        {
+            let cx = &mut features::cx::<SourceFeature>(app);
+            rspice_app_code::workbench::documents::source_editing::read_veriloga_files(
+                cx.model,
+                &mut cx.state.source_editing,
+            );
+        }
         preflight::start(&mut app.state, &mut app.simulation_controller, true);
         note_run_press(app);
     }

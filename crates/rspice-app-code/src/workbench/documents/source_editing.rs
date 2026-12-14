@@ -43,6 +43,7 @@ pub use page::{
     PendingVerilogACompile, SourceEditingState, SourceFileDialogState, VerilogACompileOutcome,
     VerilogAFileSelection, VerilogAImportFormState, VerilogAWorkbenchState,
 };
+pub use source_files::{beside_root, from_root_folder};
 pub use source_files::{
     commit_source_file_dialog, open_source_file_dialog, open_source_file_dialog_in_bundle,
     source_bundle_contains_document, source_bundle_document_is_editable_in,
@@ -64,6 +65,7 @@ pub use veriloga::{
 #[cfg(any(test, feature = "test-support"))]
 pub use veriloga::{complete_veriloga_file_pick, complete_veriloga_files_pick};
 pub use veriloga::{consume_veriloga_compile_request, poll_veriloga_compile, poll_veriloga_import};
+pub use veriloga::{read_veriloga_files, read_veriloga_files_when_due};
 pub use veriloga_compiles::{
     VerilogACompiles, VerilogAModuleCompile, VerilogAModuleFindings, VerilogAModuleKey,
     VerilogAModuleOutcome, VerilogAModuleRecord, VerilogAModuleStanding, WaitingVerilogACompile,

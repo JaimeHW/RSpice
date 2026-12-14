@@ -16,7 +16,6 @@ use rspice_vocabulary::product::ContentDigest;
 const VERILOGA_BUILD_PROFILE_SCHEMA: &str = "rspice.veriloga-build/v1";
 const MAX_BUILD_PROFILE_BYTES: usize = 1024 * 1024;
 const MAX_ENTRY_MODULES: usize = 4096;
-const MAX_INCLUDE_PATHS: usize = 4096;
 const MAX_PREPROCESSOR_SYMBOLS: usize = 16_384;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -214,7 +213,7 @@ impl VerilogABuildProfile {
             );
         }
         validate_unique_identifiers(&self.entry_modules, "entry module", MAX_ENTRY_MODULES)?;
-        validate_unique_paths(&self.include_paths, "include path", MAX_INCLUDE_PATHS)?;
+        validate_include_folders(&self.include_paths)?;
         if self.preprocessor.defines.len() + self.preprocessor.undefines.len()
             > MAX_PREPROCESSOR_SYMBOLS
         {
@@ -265,10 +264,19 @@ pub(super) fn project_bundle_as_virtual_with_profile(
                 rspice_veriloga::VirtualSourceFile::new(file.logical_path(), file.content())
             }),
     );
+    // A source kept in files names each file by its whole path, so an
+    // include folder is named the same way: a whole one as it is, a
+    // relative one from the main file's folder.
+    let root_folder = bundle
+        .file()
+        .and(bundle.root().logical_path().rsplit_once('/'))
+        .map(|(folder, _)| folder);
     rspice_veriloga::VirtualSourceBundle::new_with_include_paths(
         bundle.root().logical_path(),
         files,
-        profile.include_paths.iter().cloned(),
+        profile.include_paths.iter().filter_map(|folder| {
+            rspice_design::project_sources::logical_include_folder(root_folder, folder)
+        }),
     )
     .map_err(|error| error.to_string())
 }
@@ -338,10 +346,10 @@ pub fn resolve_veriloga_build_profile(
     }
 }
 
-/// Whether `value` is an include path a build profile accepts: a portable
-/// path relative to the source root, with no empty, `.` or `..` component.
-pub fn is_portable_include_path(value: &str) -> bool {
-    validate_portable_path(value, "include path").is_ok()
+/// Whether `value` is an include folder a build profile accepts: any
+/// folder, by its whole path or by its path from the main file's folder.
+pub fn is_include_folder(value: &str) -> bool {
+    validate_include_folder(value).is_ok()
 }
 
 /// Whether `value` is a preprocessor symbol a build profile accepts: letters,
@@ -414,36 +422,22 @@ fn validate_identifier(value: &str, label: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_unique_paths(values: &[String], label: &str, limit: usize) -> Result<(), String> {
-    if values.len() > limit {
-        return Err(format!(
-            "Verilog-A build profile exceeds the {limit}-{label} limit."
-        ));
-    }
+fn validate_include_folders(values: &[String]) -> Result<(), String> {
     let mut unique = BTreeSet::new();
     for value in values {
-        validate_portable_path(value, label)?;
+        validate_include_folder(value)?;
         if !unique.insert(value.to_ascii_lowercase()) {
             return Err(format!(
-                "Duplicate {label} '{value}' in Verilog-A build profile."
+                "Duplicate include folder '{value}' in Verilog-A build profile."
             ));
         }
     }
     Ok(())
 }
 
-fn validate_portable_path(value: &str, label: &str) -> Result<(), String> {
-    let invalid = value.is_empty()
-        || value.len() > MAX_PROJECT_SOURCE_LOGICAL_PATH_BYTES
-        || value.starts_with('/')
-        || value.starts_with('\\')
-        || value.contains('\\')
-        || value.contains('\0')
-        || value
-            .split('/')
-            .any(|part| part.is_empty() || part == "." || part == "..");
-    if invalid {
-        return Err(format!("Invalid portable Verilog-A {label} '{value}'."));
+fn validate_include_folder(value: &str) -> Result<(), String> {
+    if value.trim().is_empty() || value.contains('\0') {
+        return Err(format!("Invalid Verilog-A include folder '{value}'."));
     }
     Ok(())
 }
@@ -517,14 +511,14 @@ mod tests {
         let malformed = r#"
 schema = "rspice.veriloga-build/v1"
 entry_modules = ["device"]
-include_paths = ["../ambient"]
+include_paths = [""]
 
 [package]
 name = "device"
 version = "1.0.0"
 "#;
         let error = VerilogABuildProfile::parse(malformed).unwrap_err();
-        assert!(error.contains("Invalid portable Verilog-A include path"));
+        assert!(error.contains("Invalid Verilog-A include folder"));
     }
 
     #[test]

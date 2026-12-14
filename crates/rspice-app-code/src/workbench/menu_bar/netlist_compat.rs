@@ -74,13 +74,23 @@ fn relocated_sources(
         }
         if let Some(bundle) = registry.veriloga_bundle_for_source_key(project, &key) {
             let folder = source_folder(deck_stem, bundle, &mut folders);
-            let root = format!("{folder}/{}", bundle.root().logical_path());
+            // A source kept in files goes out laid out as it is around its
+            // main file.
+            let exported = |logical: &str| {
+                let shown = bundle.shown_path(logical);
+                if std::path::Path::new(&shown).is_absolute() {
+                    logical.to_owned()
+                } else {
+                    shown
+                }
+            };
+            let root = format!("{folder}/{}", exported(bundle.root().logical_path()));
             sources.push(ExportedSource {
                 relative_path: root.clone(),
                 content: bundle.root().content().to_owned(),
             });
             sources.extend(bundle.files().iter().map(|file| ExportedSource {
-                relative_path: format!("{folder}/{}", file.logical_path()),
+                relative_path: format!("{folder}/{}", exported(file.logical_path())),
                 content: file.content().to_owned(),
             }));
             // The source compiles in the project under its build profile's

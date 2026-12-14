@@ -560,6 +560,100 @@ impl ProjectSourceDependency {
     }
 }
 
+/// Where one file of a source kept in files is on disk, and the digest of
+/// the text last read from it or written to it: `None` for a file not yet
+/// written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectSourceDiskFile {
+    pub path: std::path::PathBuf,
+    pub digest: Option<ContentDigest>,
+}
+
+/// The name an `` `include `` written in `importer` gives `imported`: its
+/// path from the importer's folder.
+fn include_name(importer: &str, imported: &str) -> String {
+    let from: Vec<&str> = importer.split('/').collect();
+    let from = &from[..from.len().saturating_sub(1)];
+    let to: Vec<&str> = imported.split('/').collect();
+    let shared = from
+        .iter()
+        .zip(&to)
+        .take_while(|(one, two)| one.eq_ignore_ascii_case(two))
+        .count()
+        .min(to.len().saturating_sub(1));
+    let mut parts = vec![".."; from.len() - shared];
+    parts.extend(&to[shared..]);
+    parts.join("/")
+}
+
+/// What [`ProjectSourceBundle::authored_content`] holds for the text of a
+/// file that is what its disk holds.
+const ON_DISK: &str = "\0on disk";
+
+/// The digest a source file's text is compared to the disk by.
+#[must_use]
+pub fn source_text_digest(text: &str) -> ContentDigest {
+    ContentDigest::from_bytes(Sha256::digest(text.as_bytes()).into())
+}
+
+/// The logical path of the file at the whole path `path` in a source kept
+/// in files: the path itself, `/`-separated, its drive letter or server
+/// as the first folder, `.` and `..` resolved. `None` for a path that is
+/// not whole.
+///
+/// Every file of such a source is named this way, so an include resolves
+/// between them as it resolves between the files on disk, wherever each is.
+#[must_use]
+pub fn disk_logical_path(path: &str) -> Option<String> {
+    let path = path.replace('\\', "/");
+    let path = path.strip_prefix("//?/").unwrap_or(&path);
+    let bytes = path.as_bytes();
+    let (first, rest) = if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
+        (Some(path[..1].to_ascii_uppercase()), &path[2..])
+    } else if let Some(rest) = path.strip_prefix('/') {
+        (None, rest)
+    } else {
+        return None;
+    };
+    // A drive letter is the floor `..` never climbs past.
+    let floor = usize::from(first.is_some());
+    let mut components: Vec<String> = first.into_iter().collect();
+    for component in rest.split('/') {
+        match component {
+            "" | "." => {}
+            ".." => {
+                if components.len() > floor {
+                    components.pop();
+                }
+            }
+            component => components.push(component.to_owned()),
+        }
+    }
+    (!components.is_empty()).then(|| components.join("/"))
+}
+
+/// The logical folder a build profile's include folder `folder` names for a
+/// source whose main file's logical folder is `root_folder`, as
+/// [`disk_logical_path`] names a whole path: a relative folder is taken
+/// from the main file's folder when the source is kept in files. A source
+/// kept in the project has no folder above its own files, so a relative
+/// folder that climbs out of them names none.
+#[must_use]
+pub fn logical_include_folder(root_folder: Option<&str>, folder: &str) -> Option<String> {
+    if let Some(whole) = disk_logical_path(folder) {
+        return Some(whole);
+    }
+    match root_folder {
+        Some(root) => disk_logical_path(&format!("/{root}/{folder}")),
+        None => disk_logical_path(&format!("/{folder}")).filter(|_| {
+            !folder
+                .replace('\\', "/")
+                .split('/')
+                .any(|part| part == "..")
+        }),
+    }
+}
+
 /// A complete, portable, exact source closure owned by one product surface.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -581,6 +675,19 @@ pub struct ProjectSourceBundle {
     /// compile time, and always names a file of the bundle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     build_profile: Option<String>,
+    /// The main file on disk, for a source kept in files: by its path from
+    /// the project's folder, `/`-separated, when it is under that folder,
+    /// else by its whole path. The files are the source; the text the
+    /// bundle holds is what was read from them, with any edit not yet
+    /// saved. `None` for a source the project keeps as text, as the
+    /// browser's are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    file: Option<std::path::PathBuf>,
+    /// Where each file of a source kept in files is on disk, and the text
+    /// last read from it or written to it, by the file's logical path.
+    /// Never saved: it is what this session has seen of the disk.
+    #[serde(skip)]
+    disk: BTreeMap<String, ProjectSourceDiskFile>,
     revision: ObjectRevision,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     validated_identity: Option<ProjectSourceValidationIdentity>,
@@ -919,6 +1026,57 @@ impl ProjectSourceRegistry {
 
     pub fn iter_bundles(&self) -> impl Iterator<Item = &ProjectSourceBundle> {
         self.bundles.iter()
+    }
+
+    /// Put in the bundle `id`, a source kept in files, what was read of its
+    /// files from disk. See [`ProjectSourceBundle::replace_from_disk`].
+    pub fn replace_bundle_from_disk(
+        &mut self,
+        id: ProjectSourceId,
+        root: (String, String),
+        files: Vec<(String, String)>,
+        edges: Vec<(String, String)>,
+        disk: BTreeMap<String, ProjectSourceDiskFile>,
+    ) -> Result<bool, ProjectSourceError> {
+        self.bundles
+            .iter_mut()
+            .find(|bundle| bundle.id == id)
+            .ok_or(ProjectSourceError::MissingIdentity { id })?
+            .replace_from_disk(root, files, edges, disk)
+    }
+
+    /// Keep the bundle `id` in the file at `path`, or as text in the
+    /// project; see [`ProjectSourceBundle::set_file`].
+    pub fn set_bundle_file(
+        &mut self,
+        id: ProjectSourceId,
+        path: Option<&std::path::Path>,
+        project_folder: Option<&std::path::Path>,
+    ) {
+        if let Some(bundle) = self.bundles.iter_mut().find(|bundle| bundle.id == id) {
+            bundle.set_file(path, project_folder);
+        }
+    }
+
+    /// Record that the file at `logical_path` of the bundle `id` stands on
+    /// disk as `disk` says, as a save that wrote it does.
+    pub fn record_disk_file(
+        &mut self,
+        id: ProjectSourceId,
+        logical_path: &str,
+        disk: ProjectSourceDiskFile,
+    ) {
+        if let Some(bundle) = self.bundles.iter_mut().find(|bundle| bundle.id == id) {
+            bundle.record_disk_file(logical_path, disk);
+        }
+    }
+
+    /// Keep each source kept in files where it is when the project moves
+    /// from the folder `from` to the folder `to`, as a deck is kept.
+    pub fn rebase_files(&mut self, from: Option<&std::path::Path>, to: Option<&std::path::Path>) {
+        for bundle in &mut self.bundles {
+            bundle.rebase_file(from, to);
+        }
     }
 
     pub fn remove(&mut self) -> Option<ProjectSourceDocument> {
@@ -1750,7 +1908,9 @@ fn validate_source_content(file_name: &str, content: &str) -> Result<(), Project
             file_name: file_name.to_owned(),
         });
     }
-    if content.len() > MAX_PROJECT_CODE_SOURCE_BYTES {
+    // The desktop reads a source of any size the machine holds; the
+    // browser's memory is the one fixed bound.
+    if cfg!(target_arch = "wasm32") && content.len() > MAX_PROJECT_CODE_SOURCE_BYTES {
         return Err(ProjectSourceError::SourceTooLarge {
             file_name: file_name.to_owned(),
             bytes: content.len(),
@@ -1819,8 +1979,7 @@ fn validate_logical_path(logical_path: &str) -> Result<(), ProjectSourceError> {
             });
         }
         if component.chars().any(|character| {
-            character.is_control()
-                || matches!(character, '"' | '\'' | ':' | '*' | '?' | '<' | '>' | '|')
+            character.is_control() || matches!(character, '"' | ':' | '*' | '?' | '<' | '>' | '|')
         }) {
             return Err(ProjectSourceError::InvalidLogicalPathCharacter {
                 logical_path: logical_path.to_owned(),
@@ -1872,8 +2031,10 @@ fn include_resolves_to(importer: &str, requested: &str, imported: &str) -> bool 
     if requested.eq_ignore_ascii_case(imported) {
         return true;
     }
-    logical_parent(importer)
-        .is_some_and(|parent| format!("{parent}/{requested}").eq_ignore_ascii_case(imported))
+    logical_parent(importer).is_some_and(|parent| {
+        disk_logical_path(&format!("/{parent}/{requested}"))
+            .is_some_and(|beside| beside.eq_ignore_ascii_case(imported))
+    })
 }
 
 fn rewrite_matching_include_lines(

@@ -986,6 +986,11 @@ impl SourceFeature {
         // result belongs to the bundle, not to whichever editor host happens
         // to be on screen when the worker answers.
         poll_veriloga_compile(cx.model, &mut cx.state.source_editing, cx.wb);
+        crate::workbench::documents::source_editing::read_veriloga_files_when_due(
+            cx.model,
+            &mut cx.state.source_editing,
+            ctx,
+        );
         let deck = crate::workbench::slots::code::manual_deck_in(&cx.state.netlist);
         consume_veriloga_compile_request(cx.model, &mut cx.state.source_editing, deck, ctx);
         // Where the open module's symbol stands is measured here, once per

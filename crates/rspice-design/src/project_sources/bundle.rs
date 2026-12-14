@@ -85,6 +85,8 @@ impl ProjectSourceBundle {
             files: files.into_iter().collect(),
             dependencies: dependencies.into_iter().collect(),
             build_profile,
+            file: None,
+            disk: BTreeMap::new(),
             revision: ObjectRevision::INITIAL,
             validated_identity: None,
             qualifications: Vec::new(),
@@ -274,13 +276,222 @@ impl ProjectSourceBundle {
 
     /// This bundle as its author wrote it, without what a compile proved of
     /// it: the content whose change makes the document unsaved.
+    ///
+    /// A source kept in files is unsaved only where its text is not what is
+    /// on disk: a file read again after a change made outside, and the
+    /// revisions that reading counts, leave nothing to save.
     #[must_use]
     pub fn authored_content(&self) -> Self {
         let mut authored = self.clone();
         authored.root.validated_identity = None;
         authored.validated_identity = None;
         authored.qualifications = Vec::new();
+        if authored.file.is_some() {
+            let on_disk = |path: &str, content: &str| {
+                self.disk_file(path)
+                    .is_some_and(|disk| disk.digest == Some(source_text_digest(content)))
+            };
+            authored.revision = ObjectRevision::INITIAL;
+            authored.root.revision = ObjectRevision::INITIAL;
+            if on_disk(&self.root.file_name, &self.root.content) {
+                authored.root.content = ON_DISK.to_owned();
+            }
+            for file in &mut authored.files {
+                file.revision = ObjectRevision::INITIAL;
+                if on_disk(&file.logical_path, &file.content) {
+                    file.content = ON_DISK.to_owned();
+                }
+            }
+            authored.disk.clear();
+        }
         authored
+    }
+
+    /// Where the main file of a source kept in files is, as the project
+    /// keeps it: see [`Self::file_path`].
+    #[must_use]
+    pub fn file(&self) -> Option<&std::path::Path> {
+        self.file.as_deref()
+    }
+
+    /// Keep this source in the file at `path`, by its path from
+    /// `project_folder` when it is under that folder, else by its whole
+    /// path; `None` keeps it as text in the project.
+    pub fn set_file(
+        &mut self,
+        path: Option<&std::path::Path>,
+        project_folder: Option<&std::path::Path>,
+    ) {
+        self.file = path.map(|path| crate::deck::stored_deck_path(path, project_folder));
+        if self.file.is_none() {
+            self.disk.clear();
+        }
+    }
+
+    /// The main file on disk, resolved against `project_folder` when the
+    /// project keeps it by a relative path.
+    #[must_use]
+    pub fn file_path(
+        &self,
+        project_folder: Option<&std::path::Path>,
+    ) -> Option<std::path::PathBuf> {
+        let file = self.file.as_ref()?;
+        Some(match project_folder {
+            Some(folder) if file.is_relative() => folder.join(file),
+            _ => file.clone(),
+        })
+    }
+
+    /// Keep the main file where it is when the project moves from the
+    /// folder `from` to the folder `to`.
+    pub fn rebase_file(&mut self, from: Option<&std::path::Path>, to: Option<&std::path::Path>) {
+        let Some(file) = &self.file else {
+            return;
+        };
+        if from == to || (file.is_relative() && from.is_none()) {
+            return;
+        }
+        if let Some(path) = self.file_path(from) {
+            self.file = Some(crate::deck::stored_deck_path(&path, to));
+        }
+    }
+
+    /// How the file at `logical_path` is named to the reader. A source kept
+    /// in files names it by its path from the main file's folder when it is
+    /// in that folder or under it, else by where it is on disk; a source
+    /// kept in the project names it by its logical path.
+    #[must_use]
+    pub fn shown_path(&self, logical_path: &str) -> String {
+        if self.file.is_none() {
+            return logical_path.to_owned();
+        }
+        let folder = self
+            .root
+            .file_name
+            .rsplit_once('/')
+            .map_or("", |(folder, _)| folder);
+        if let Some(inside) = logical_path
+            .strip_prefix(folder)
+            .and_then(|rest| rest.strip_prefix('/'))
+        {
+            return inside.to_owned();
+        }
+        self.disk_file(logical_path).map_or_else(
+            || logical_path.to_owned(),
+            |disk| disk.path.display().to_string(),
+        )
+    }
+
+    /// Where the file at `logical_path` of a source kept in files is on
+    /// disk, and what was last read there.
+    #[must_use]
+    pub fn disk_file(&self, logical_path: &str) -> Option<&ProjectSourceDiskFile> {
+        self.disk.get(&path_key(logical_path))
+    }
+
+    /// Record where the file at `logical_path` is on disk and what it
+    /// holds there.
+    pub fn record_disk_file(&mut self, logical_path: &str, disk: ProjectSourceDiskFile) {
+        self.disk.insert(path_key(logical_path), disk);
+    }
+
+    /// Each file of a source kept in files whose text is not the disk's: an
+    /// edit not yet saved, or a file not yet written. The build profile is
+    /// the project's, never a file on disk.
+    #[must_use]
+    pub fn unsaved_disk_files(&self) -> Vec<(&str, &str)> {
+        if self.file.is_none() {
+            return Vec::new();
+        }
+        std::iter::once((self.root.file_name.as_str(), self.root.content.as_str()))
+            .chain(
+                self.files
+                    .iter()
+                    .map(|file| (file.logical_path.as_str(), file.content.as_str())),
+            )
+            .filter(|(path, content)| {
+                self.disk_file(path)
+                    .is_some_and(|disk| disk.digest != Some(source_text_digest(content)))
+            })
+            .collect()
+    }
+
+    /// Replace a source kept in files with what was read of its files from
+    /// disk: its main file `root`, every other file `files` holds, the
+    /// include `edges` that reach them, and where each is on disk. The build
+    /// profile stays as it is. A file already held keeps its identity; a
+    /// file no longer reached goes. Returns whether the source changed.
+    pub fn replace_from_disk(
+        &mut self,
+        root: (String, String),
+        files: Vec<(String, String)>,
+        edges: Vec<(String, String)>,
+        disk: BTreeMap<String, ProjectSourceDiskFile>,
+    ) -> Result<bool, ProjectSourceError> {
+        let before = self.closure_digest();
+        let mut candidate = self.clone();
+        let profile = candidate.build_profile.clone();
+        let is_profile = |path: &str| {
+            profile
+                .as_deref()
+                .is_some_and(|profile| path_key(profile) == path_key(path))
+        };
+        let mut held: BTreeMap<String, ProjectSourceFile> = candidate
+            .files
+            .drain(..)
+            .map(|file| (path_key(&file.logical_path), file))
+            .collect();
+        let profile_file = profile
+            .as_deref()
+            .and_then(|profile| held.remove(&path_key(profile)));
+        let (root_path, root_content) = root;
+        candidate.root.replace_imported(root_path, root_content)?;
+        for (path, content) in files {
+            if is_profile(&path) || path_key(&path) == path_key(&candidate.root.file_name) {
+                continue;
+            }
+            let file = match held.remove(&path_key(&path)) {
+                Some(mut file) => {
+                    if file.content != content {
+                        validate_source_content(&file.logical_path, &content)?;
+                        file.revision = next_revision(file.revision, &file.logical_path)?;
+                        file.content = content;
+                    }
+                    file
+                }
+                None => ProjectSourceFile::try_new(path, content)?,
+            };
+            candidate.files.push(file);
+        }
+        candidate.dependencies = edges
+            .into_iter()
+            .map(|(importer, imported)| ProjectSourceDependency::try_new(importer, imported))
+            .collect::<Result<_, _>>()?;
+        if let Some(profile_file) = profile_file {
+            candidate
+                .dependencies
+                .push(ProjectSourceDependency::try_new(
+                    candidate.root.logical_path(),
+                    profile_file.logical_path(),
+                )?);
+            candidate.files.push(profile_file);
+        }
+        candidate.disk = disk
+            .into_iter()
+            .map(|(path, file)| (path_key(&path), file))
+            .collect();
+        candidate.canonicalize();
+        candidate
+            .dependencies
+            .dedup_by(|one, two| one.canonical_key() == two.canonical_key());
+        let changed = candidate.closure_digest() != before;
+        if changed {
+            candidate.advance_revision()?;
+            candidate.invalidate_validation();
+        }
+        candidate.validate()?;
+        *self = candidate;
+        Ok(changed)
     }
 
     /// The logical path of the file holding the build profile, if any.
@@ -665,7 +876,8 @@ impl ProjectSourceBundle {
             .map(|edge| edge.importer().to_owned())
             .collect::<Vec<_>>();
         for importer in incoming {
-            candidate.rewrite_include(&importer, &canonical_current, Some(new_path))?;
+            let renamed = super::include_name(&importer, new_path);
+            candidate.rewrite_include(&importer, &canonical_current, Some(&renamed))?;
         }
 
         if path_key(candidate.root.logical_path()) == current_key {
@@ -791,7 +1003,10 @@ impl ProjectSourceBundle {
                 .ok_or_else(|| ProjectSourceError::MissingFile {
                     logical_path: importer.to_owned(),
                 })?;
-        let updated = format!("`include \"{imported}\"\n{content}");
+        let updated = format!(
+            "`include \"{}\"\n{content}",
+            super::include_name(importer, imported)
+        );
         self.replace_file_content_without_bundle_revision(importer, updated)
     }
 
@@ -945,7 +1160,7 @@ impl ProjectSourceBundle {
             }
             previous_file_key = Some(key);
         }
-        if total_bytes > MAX_PROJECT_SOURCE_BUNDLE_BYTES {
+        if cfg!(target_arch = "wasm32") && total_bytes > MAX_PROJECT_SOURCE_BUNDLE_BYTES {
             return Err(ProjectSourceError::BundleTooLarge {
                 bytes: total_bytes,
                 limit: MAX_PROJECT_SOURCE_BUNDLE_BYTES,

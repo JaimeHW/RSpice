@@ -446,11 +446,16 @@ fn a_refused_entry_is_stated_under_its_field_and_holds_save() {
         "with nothing refused, a list is followed by the ordinary row gap of {ordinary}"
     );
 
+    // Any folder is an include folder; one listed already is refused.
+    draft(&mut app).include_paths = vec!["../outside".to_owned()];
     draft(&mut app).include_draft = "../outside".to_owned();
     frame_with(&ctx, &mut app, DESKTOP, Vec::new());
     let output = frame_with(&ctx, &mut app, DESKTOP, Vec::new());
 
-    let refusal = messages().text(MessageId::VerilogABuildSettingsIncludeInvalid);
+    let refusal = messages().format(
+        MessageId::VerilogABuildSettingsIncludeTwice,
+        &[("path", "../outside")],
+    );
     let line = output
         .platform_output
         .accesskit_update
@@ -489,13 +494,13 @@ fn a_refused_entry_is_stated_under_its_field_and_holds_save() {
     );
     assert_eq!(save(&mut app).expect_err("held"), refusal);
 
-    draft(&mut app).include_draft = "include".to_owned();
+    draft(&mut app).include_draft = r"D:\shared\headers".to_owned();
     assert!(save(&mut app).unwrap());
     let selected = source_editing::selected_veriloga_source_in(&app.state.model).unwrap();
     let profile = resolve_veriloga_build_profile(selected.bundle())
         .unwrap()
         .profile;
-    assert_eq!(profile.include_paths, ["include"]);
+    assert_eq!(profile.include_paths, ["../outside", r"D:\shared\headers"]);
 }
 
 /// Save & compile saves the settings and compiles with them: a module whose

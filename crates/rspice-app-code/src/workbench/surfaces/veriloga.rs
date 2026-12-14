@@ -410,7 +410,8 @@ fn dropped_source(
             ))
         }
     }?;
-    if bytes.len() > crate::state::MAX_PROJECT_CODE_SOURCE_BYTES {
+    // The browser keeps a source in memory, so it holds each to a size.
+    if cfg!(target_arch = "wasm32") && bytes.len() > crate::state::MAX_PROJECT_CODE_SOURCE_BYTES {
         return Err(format!(
             "{name} exceeds the supported {}-byte limit.",
             crate::state::MAX_PROJECT_CODE_SOURCE_BYTES

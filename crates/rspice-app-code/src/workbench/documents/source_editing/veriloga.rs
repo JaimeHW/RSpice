@@ -667,6 +667,65 @@ pub(crate) fn compile_time_text(elapsed: Duration) -> String {
     }
 }
 
+/// Read again from disk each Verilog-A source kept in files, keeping each
+/// edit not yet saved: a file changed in another editor is what its source
+/// compiles from then on, and a compile of the old text still running is
+/// stopped. What could not be read is said in the Console once.
+pub fn read_veriloga_files(model: &mut Model, code: &mut SourceEditingState) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let folder = model
+            .workspace
+            .content
+            .project
+            .data_root()
+            .map(std::path::Path::to_path_buf);
+        let read = crate::state::workspace::read_source_files(
+            &mut model.workspace.content.project_sources,
+            folder.as_deref(),
+            true,
+        );
+        for id in read.changed {
+            code.veriloga.source_changed(id);
+        }
+        for problem in &read.problems {
+            if !code.veriloga.unread_files.contains(problem) {
+                model.record(
+                    crate::diagnostics::LogSeverity::Warning,
+                    crate::diagnostics::LogSource::VerilogA,
+                    problem.clone(),
+                );
+            }
+        }
+        code.veriloga.unread_files = read.problems;
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = (model, code);
+}
+
+/// [`read_veriloga_files`] when this frame is one to: the window got the
+/// focus back, or a compile is about to start.
+pub fn read_veriloga_files_when_due(
+    model: &mut Model,
+    code: &mut SourceEditingState,
+    ctx: &egui::Context,
+) {
+    let id = egui::Id::new("veriloga.files.focused");
+    let focused = ctx.input(|input| input.focused);
+    let was = ctx
+        .data_mut(|data| {
+            let was = data.get_temp::<bool>(id);
+            data.insert_temp(id, focused);
+            was
+        })
+        .unwrap_or(true);
+    let compile_due =
+        code.veriloga.compiles.running.is_none() && !code.veriloga.compiles.waiting.is_empty();
+    if (focused && !was) || compile_due {
+        read_veriloga_files(model, code);
+    }
+}
+
 /// Start the next compile waiting, once none runs.
 ///
 /// The frame loop starts it here, before any surface draws, with the context

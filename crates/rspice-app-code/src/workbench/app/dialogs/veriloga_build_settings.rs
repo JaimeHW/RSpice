@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 
 use egui::{Context, Id};
 use rspice_simulation::project_veriloga::build_profile::{
-    VerilogABuildProfile, VerilogACheckProfile, is_portable_include_path, is_preprocessor_symbol,
+    VerilogABuildProfile, VerilogACheckProfile, is_include_folder, is_preprocessor_symbol,
     resolve_veriloga_build_profile,
 };
 
@@ -117,7 +117,7 @@ impl VerilogABuildSettingsDraft {
         if path.is_empty() {
             return None;
         }
-        if !is_portable_include_path(path) {
+        if !is_include_folder(path) {
             return Some(messages.text(MessageId::VerilogABuildSettingsIncludeInvalid));
         }
         self.include_paths

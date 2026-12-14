@@ -159,7 +159,12 @@ pub fn open_source_file_dialog_in_bundle(
     } else {
         importer_path.to_owned()
     };
-    let proposed_path = unique_suggestion(bundle, &importer_path, default_file_name());
+    // The new file goes beside the main file, wherever the file that
+    // includes it is, and the form names it from there.
+    let proposed_path = from_root_folder(
+        bundle,
+        &unique_suggestion(bundle, bundle.root().logical_path(), default_file_name()),
+    );
     parts.code.source_file_dialog = Some(SourceFileDialogState {
         project_id: parts.model.workspace.content.project.id(),
         bundle_id,
@@ -204,15 +209,40 @@ pub fn commit_source_file_dialog(parts: &mut SourceEditingParts<'_>) -> Result<S
         return Err(messages.text(MessageId::SourceFileStale));
     }
 
-    let proposed = draft.proposed_path.trim();
+    let named = draft.proposed_path.trim();
+    let logical = beside_root(bundle, named);
+    let proposed = logical.as_str();
     let file = ProjectSourceFile::try_new(proposed, new_file_template())
         .map_err(|error| error.to_string())?;
-    let changed = parts
+    // A source kept in files has the new file on disk at once, beside its
+    // main file; a file already there is never written over.
+    #[cfg(not(target_arch = "wasm32"))]
+    let disk = match new_file_on_disk(parts.model, bundle, proposed) {
+        Some(path) => Some(
+            crate::state::workspace::write_new_source_file(&path, &new_file_template())
+                .map(|disk| (path, disk))?,
+        ),
+        None => None,
+    };
+    let added = parts
         .model
         .workspace
         .content
-        .add_project_source_bundle_file(draft.bundle_id, &draft.importer_path, file)
-        .map_err(|error| error.to_string())?;
+        .add_project_source_bundle_file(draft.bundle_id, &draft.importer_path, file);
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some((path, disk)) = disk {
+        if added.is_err() {
+            let _ = std::fs::remove_file(path);
+        } else {
+            parts
+                .model
+                .workspace
+                .content
+                .project_sources
+                .record_disk_file(draft.bundle_id, proposed, disk);
+        }
+    }
+    let changed = added.map_err(|error| error.to_string())?;
     if !changed {
         parts.code.source_file_dialog = None;
         return Ok(messages.text(MessageId::SourceFileNothingChanged));
@@ -223,16 +253,62 @@ pub fn commit_source_file_dialog(parts: &mut SourceEditingParts<'_>) -> Result<S
     });
     super::veriloga::invalidate_veriloga_evidence_in(parts.model, parts.code, draft.bundle_id);
     parts.code.source_file_dialog = None;
-    let message = messages.format(MessageId::SourceFileCreated, &[("file", proposed)]);
+    let message = messages.format(MessageId::SourceFileCreated, &[("file", named)]);
     parts
         .model
         .record(LogSeverity::Info, LogSource::Studio, message.clone());
     Ok(message)
 }
 
+/// Where on disk the file `logical_path` of `bundle` goes, when the source
+/// is kept in files: by its path from the main file's folder.
+#[cfg(not(target_arch = "wasm32"))]
+fn new_file_on_disk(
+    model: &crate::workbench::app_state::Model,
+    bundle: &crate::state::ProjectSourceBundle,
+    logical_path: &str,
+) -> Option<std::path::PathBuf> {
+    let root = bundle.file_path(model.workspace.content.project.data_root())?;
+    let folder = bundle
+        .root()
+        .logical_path()
+        .rsplit_once('/')
+        .map_or("", |(folder, _)| folder);
+    let relative = if folder.is_empty() {
+        logical_path
+    } else {
+        logical_path.strip_prefix(folder)?.strip_prefix('/')?
+    };
+    Some(root.parent()?.join(relative))
+}
+
 /// `file` is no longer one of the project's source files.
 fn not_in_project(messages: MessageCatalog, file: &str) -> String {
     messages.format(MessageId::SourceNotInProject, &[("file", file)])
+}
+
+/// The logical path of the file `name` names from the folder of `bundle`'s
+/// main file.
+pub fn beside_root(bundle: &ProjectSourceBundle, name: &str) -> String {
+    match bundle.root().logical_path().rsplit_once('/') {
+        Some((folder, _)) => format!("{folder}/{name}"),
+        None => name.to_owned(),
+    }
+}
+
+/// The file at `logical_path` named from the folder of `bundle`'s main
+/// file, or by its file name when it is elsewhere.
+pub fn from_root_folder(bundle: &ProjectSourceBundle, logical_path: &str) -> String {
+    match bundle.root().logical_path().rsplit_once('/') {
+        Some((folder, _)) => logical_path
+            .strip_prefix(folder)
+            .and_then(|path| path.strip_prefix('/'))
+            .map_or_else(
+                || crate::workbench::app::dialogs::source_document::leaf_name(logical_path),
+                str::to_owned,
+            ),
+        None => logical_path.to_owned(),
+    }
 }
 
 fn default_file_name() -> &'static str {
@@ -291,10 +367,9 @@ pub fn veriloga_include_hosts(bundle: &ProjectSourceBundle) -> Vec<String> {
         .collect()
 }
 
-/// What a new file starts with. A Verilog-A file is included ahead of
-/// everything in the file that includes it, so it brings the standard
-/// headers it needs with it and compiles on its own terms; the reader's
-/// caret goes under them.
+/// What a new file starts with: the standard headers it needs, so it
+/// compiles on its own terms wherever it is included; the reader's caret
+/// goes under them.
 fn new_file_template() -> String {
     "`include \"constants.vams\"\n`include \"disciplines.vams\"\n\n".to_owned()
 }

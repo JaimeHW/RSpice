@@ -184,7 +184,7 @@ fn authoring_add_rename_and_delete_keep_source_and_dependency_graph_atomic() {
         bundle
             .root()
             .content()
-            .starts_with("`include \"shared/constants.vams\"\n")
+            .starts_with("`include \"../shared/constants.vams\"\n")
     );
     assert_eq!(
         bundle.dependencies(),
@@ -209,7 +209,7 @@ fn authoring_add_rename_and_delete_keep_source_and_dependency_graph_atomic() {
         bundle
             .root()
             .content()
-            .starts_with("`include \"shared/physical.vams\"\n")
+            .starts_with("`include \"../shared/physical.vams\"\n")
     );
     assert_eq!(
         bundle.dependencies(),
@@ -899,4 +899,46 @@ fn compile_evidence_is_not_authored_content() {
         !working.same_authored_content(&saved),
         "an edit is authored"
     );
+}
+
+/// A source kept in files is unsaved only where its text is not its
+/// file's: reading a change made outside leaves nothing to save, and an
+/// edit in RSpice does.
+#[test]
+fn a_source_kept_in_files_is_unsaved_only_where_its_text_differs_from_disk() {
+    let disk = |text: &str| ProjectSourceDiskFile {
+        path: std::path::PathBuf::from("/work/amp.va"),
+        digest: Some(source_text_digest(text)),
+    };
+    let mut saved = owned_bundle("user", "amp", "veriloga");
+    saved.set_file(Some(std::path::Path::new("/work/amp.va")), None);
+    saved.record_disk_file("amp.va", disk("module device; endmodule\n"));
+
+    let mut read_again = saved.clone();
+    let outside = "module device; // changed outside\nendmodule\n";
+    read_again
+        .replace_file_content("amp.va", outside.to_owned())
+        .unwrap();
+    read_again.record_disk_file("amp.va", disk(outside));
+    assert_eq!(
+        read_again.authored_content(),
+        saved.authored_content(),
+        "a change read from disk is no edit"
+    );
+
+    let mut edited = saved.clone();
+    edited
+        .replace_file_content("amp.va", "module device; endmodule // edited\n".to_owned())
+        .unwrap();
+    assert_ne!(edited.authored_content(), saved.authored_content());
+    assert_eq!(edited.unsaved_disk_files().len(), 1);
+}
+
+/// The desktop holds a source of any size; the browser, which keeps it in
+/// memory, holds it to a size.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_desktop_holds_a_source_of_any_size() {
+    let large = "x".repeat(MAX_PROJECT_CODE_SOURCE_BYTES + 1);
+    assert!(ProjectSourceDocument::try_new("large.va", large).is_ok());
 }

@@ -333,7 +333,7 @@ pub(super) fn generated_project_source_dependencies(
         if bundle.closure_digest() != binding.source_closure_digest() {
             return Err(messages.format(
                 MessageId::NetlistGenerationSourceChanged,
-                &[("file", bundle.root().logical_path())],
+                &[("file", &bundle.shown_path(bundle.root().logical_path()))],
             ));
         }
         let include_index = include_directives
@@ -377,7 +377,7 @@ pub(super) fn generated_project_source_dependencies(
                     MessageId::NetlistGenerationMainFileUnread,
                     &[
                         ("instance", &execution.instance_path().to_string()),
-                        ("file", bundle.root().logical_path()),
+                        ("file", &bundle.shown_path(bundle.root().logical_path())),
                     ],
                 )
             })?;
@@ -404,8 +404,8 @@ pub(super) fn generated_project_source_dependencies(
                     messages.format(
                         MessageId::NetlistGenerationIncludingFileUnread,
                         &[
-                            ("file", &edge.including_path),
-                            ("included", &edge.included_path),
+                            ("file", &bundle.shown_path(&edge.including_path)),
+                            ("included", &bundle.shown_path(&edge.included_path)),
                         ],
                     )
                 })?;
@@ -421,8 +421,8 @@ pub(super) fn generated_project_source_dependencies(
                     messages.format(
                         MessageId::NetlistGenerationIncludedFileUnread,
                         &[
-                            ("file", &edge.included_path),
-                            ("including", &edge.including_path),
+                            ("file", &bundle.shown_path(&edge.included_path)),
+                            ("including", &bundle.shown_path(&edge.including_path)),
                         ],
                     )
                 })?;

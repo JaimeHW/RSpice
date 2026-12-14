@@ -664,7 +664,11 @@ fn compact_models_import_from_their_source_folders_compile_and_place() {
             (module, "veriloga")
         );
 
-        compile(&mut user);
+        // The import compiles each module it made a cell for.
+        user.wait_for("the import's compiles", |app| {
+            !app.state.code.source_editing.veriloga.compiles.busy()
+        });
+        user.settle();
         let veriloga = &user.app.state.code.source_editing.veriloga;
         assert!(
             veriloga.compiles.latest_receipt().is_some(),

@@ -669,6 +669,26 @@ impl AppState {
         binding: Option<PersistenceBinding>,
         transaction: TransactionId,
     ) -> bool {
+        // A Verilog-A source kept in files is read from them, so the project
+        // opens on what the disk holds; the text the project file keeps is
+        // what it holds when a file cannot be read.
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut project = project;
+        #[cfg(not(target_arch = "wasm32"))]
+        let unread = {
+            let folder = project
+                .file
+                .workspace
+                .project
+                .data_root()
+                .map(std::path::Path::to_path_buf);
+            rspice_app_state::state::workspace::read_source_files(
+                &mut project.file.workspace.project_sources,
+                folder.as_deref(),
+                false,
+            )
+            .problems
+        };
         let lifecycle = LifecycleParts {
             model: &mut self.model,
             platform: &mut self.platform,
@@ -709,6 +729,11 @@ impl AppState {
         );
         self.model.report_missing_model_files();
         services_access::accept_loaded_project(self, accepted_baseline, binding);
+        #[cfg(not(target_arch = "wasm32"))]
+        for problem in unread {
+            self.model
+                .record(LogSeverity::Warning, LogSource::VerilogA, problem);
+        }
         // What the stored rule deck holds that this build does not apply, on the
         // page before anything is checked under it.
         self.publish_rule_deck_issues();

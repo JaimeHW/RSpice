@@ -110,7 +110,13 @@ impl VerilogACompileLog {
                         })
                     });
                 let message = match &place {
-                    Some(place) => format!("{} ({}:{})", finding.message, place.file, place.line),
+                    Some(place) => {
+                        let file = sources.get_bundle(bundle).map_or_else(
+                            || place.file.clone(),
+                            |held| held.shown_path(&place.file),
+                        );
+                        format!("{} ({file}:{})", finding.message, place.line)
+                    }
                     None => finding.message.clone(),
                 };
                 if place.is_some() {

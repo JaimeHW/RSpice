@@ -53,6 +53,15 @@ pub(in crate::workbench) fn render(
     });
     let stale_text = messages.text(MessageId::SourceFileStale);
     let hosts = bundle.map_or_else(Vec::new, source_editing::veriloga_include_hosts);
+    // Each file is named from the main file's folder, as the name field
+    // names the new one.
+    let named = |path: &str| {
+        bundle.map_or_else(
+            || path.to_owned(),
+            |bundle| source_editing::from_root_folder(bundle, path),
+        )
+    };
+    let host_names = hosts.iter().map(|host| named(host)).collect::<Vec<_>>();
     let name = check_name(bundle, &draft, messages);
 
     let title = messages.text(MessageId::SourceFileNewTitle);
@@ -77,7 +86,7 @@ pub(in crate::workbench) fn render(
     });
     let adds = messages.format(
         MessageId::SourceFileAddsInclude,
-        &[("file", &draft.importer_path)],
+        &[("file", &named(&draft.importer_path))],
     );
 
     let mut proposed = draft.proposed_path.clone();
@@ -103,15 +112,16 @@ pub(in crate::workbench) fn render(
             };
             rows.field_line(Some(field), line);
             let label = messages.text(MessageId::SourceFileIncludedFrom);
+            let shown = named(&importer);
             if hosts.len() >= 2 {
-                if let Some(index) = rows.select(&label, INCLUDED_FROM, &importer, &hosts)
+                if let Some(index) = rows.select(&label, INCLUDED_FROM, &shown, &host_names)
                     && let Some(host) = hosts.get(index)
                 {
                     edited |= *host != importer;
                     importer.clone_from(host);
                 }
             } else {
-                rows.value_mono(&label, &importer);
+                rows.value_mono(&label, &shown);
             }
             rows.field_line(None, FieldLine::Derived(&adds));
             Some(field)
@@ -149,10 +159,15 @@ fn check_name(
     draft: &SourceFileDialogState,
     messages: MessageCatalog,
 ) -> NameCheck {
-    let name = draft.proposed_path.trim();
-    if name.is_empty() {
+    let typed = draft.proposed_path.trim();
+    if typed.is_empty() {
         return NameCheck::Empty;
     }
+    let logical = bundle.map_or_else(
+        || typed.to_owned(),
+        |bundle| source_editing::beside_root(bundle, typed),
+    );
+    let name = logical.as_str();
     let refused =
         |error: ProjectSourceError| NameCheck::Refused(name_error(&error, name, messages));
     if let Err(error) = ProjectSourceFile::try_new(name, String::new()) {
@@ -165,8 +180,9 @@ fn check_name(
             .chain(bundle.files().iter().map(ProjectSourceFile::logical_path))
             .find(|path| project_source_paths_equal(path, name))
             .unwrap_or(name);
+        let existing = source_editing::from_root_folder(bundle, existing);
         return NameCheck::Refused(
-            messages.format(MessageId::SourceFileExists, &[("name", existing)]),
+            messages.format(MessageId::SourceFileExists, &[("name", &existing)]),
         );
     }
     NameCheck::Ready

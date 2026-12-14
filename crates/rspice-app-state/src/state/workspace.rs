@@ -17,11 +17,19 @@ pub use plan_configuration::{
 mod reference_preparation;
 mod schematic_buffers;
 mod veriloga_cells;
+#[cfg(not(target_arch = "wasm32"))]
+mod veriloga_disk;
 mod veriloga_starter;
 pub use veriloga_cells::{
     DeclaredModule, ImportClosure, ImportClosureFile, ImportedInclude, VERILOGA_VIEW,
     declared_cell_interface, hdl_cell_for_module, hdl_view, place_veriloga_view,
     resolve_veriloga_import, survey_veriloga_bundle, veriloga_view,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub use veriloga_disk::{
+    DiskClosure, DiskInclude, DiskIncludeLine, SourceFilesRead, disk_include_folders,
+    keep_bundle_in_file, read_disk_closure, read_source_file, read_source_files,
+    write_new_source_file, write_source_files,
 };
 
 pub use veriloga_starter::{

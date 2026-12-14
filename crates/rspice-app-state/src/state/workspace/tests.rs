@@ -1679,6 +1679,7 @@ fn project_source_names_are_portable_and_extensions_are_case_insensitive() {
     ));
 }
 
+#[cfg(target_arch = "wasm32")]
 #[test]
 fn project_source_payload_limit_is_enforced_before_compilation() {
     let oversized = "x".repeat(MAX_PROJECT_CODE_SOURCE_BYTES + 1);

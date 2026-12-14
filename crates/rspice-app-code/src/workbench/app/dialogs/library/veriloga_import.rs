@@ -21,7 +21,6 @@ use std::path::Path;
 
 use egui::Context;
 
-use crate::state::MAX_PROJECT_CODE_SOURCE_BYTES;
 use crate::state::workspace::DeclaredModule;
 use crate::state::workspace::ImportedInclude;
 use crate::state::{
@@ -551,12 +550,6 @@ fn read_source(path: &Path) -> Result<PickedSource, String> {
         .ok_or_else(|| format!("{} has no file name.", path.display()))?;
     let bytes =
         std::fs::read(path).map_err(|error| format!("{name} could not be read: {error}"))?;
-    if bytes.len() > MAX_PROJECT_CODE_SOURCE_BYTES {
-        return Err(format!(
-            "{name} is larger than the {} bytes a project keeps a source at.",
-            MAX_PROJECT_CODE_SOURCE_BYTES
-        ));
-    }
     let contents =
         String::from_utf8(bytes).map_err(|error| format!("{name} is not UTF-8 text: {error}"))?;
     Ok(PickedSource {
