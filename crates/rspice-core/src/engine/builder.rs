@@ -7514,13 +7514,27 @@ impl Engine {
             circuit
                 .generated_simulation_parameters
                 .set_gmin(self.config.convergence_config.junction_gmin_target);
-            circuit
-                .generated_simulation_parameters
-                .try_set(
-                    rspice_veriloga_runtime::SimulationParameter::Tnom,
-                    Some(nominal_temperature),
-                )
-                .map_err(|error| SimulationError::Circuit(error.into()))?;
+            // Every other value the deck fixes for the whole run that
+            // `$simparam` has a name for (LRM 2.4 section 9.15 leaves the list
+            // to the simulator). "reltol" stays unknown, so a model takes its own
+            // default: HICUM/L2 skips a charge correction smaller than this
+            // value, and the deck's 1e-3 puts a 2.6 % step in its current.
+            use rspice_veriloga_runtime::SimulationParameter;
+            for (parameter, value) in [
+                (SimulationParameter::Tnom, nominal_temperature),
+                (
+                    SimulationParameter::Scale,
+                    netlist.options.scale.unwrap_or(1.0),
+                ),
+                (SimulationParameter::Abstol, self.current_abstol()),
+                (SimulationParameter::Vntol, self.voltage_abstol()),
+                (SimulationParameter::Chgtol, self.charge_abstol()),
+            ] {
+                circuit
+                    .generated_simulation_parameters
+                    .try_set(parameter, Some(value))
+                    .map_err(|error| SimulationError::Circuit(error.into()))?;
+            }
         }
         let gshunt = netlist.options.gshunt.unwrap_or(0.0);
         circuit.global_shunt_conductance = self.nodal_shunt_conductance() + gshunt;
@@ -13348,6 +13362,36 @@ mod tests {
             assert_eq!(
                 circuit.generated_simulation_parameters.get("pnjmaxi"),
                 option
+            );
+        }
+    }
+
+    /// `$simparam` answers every value the deck fixes for the run.
+    #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
+    #[test]
+    fn simparam_environment_receives_the_deck_tolerances_and_scale() {
+        let netlist = Netlist::parse(
+            "tolerances\nR1 out 0 1k\n.options scale=1e-6 abstol=1e-10 reltol=1e-4 \
+             vntol=1e-5 chgtol=1e-13\n.end\n",
+        )
+        .unwrap();
+        let engine = Engine::new(crate::engine::resolve_simulation_config(
+            &SimulationConfig::default(),
+            Some(&netlist.options),
+            &crate::engine::SimulationConfigOverrides::default(),
+        ));
+        let circuit = engine.build_circuit(&netlist).unwrap();
+        assert_eq!(circuit.generated_simulation_parameters.get("reltol"), None);
+        for (name, value) in [
+            ("scale", 1e-6),
+            ("abstol", 1e-10),
+            ("vntol", 1e-5),
+            ("chgtol", 1e-13),
+        ] {
+            assert_eq!(
+                circuit.generated_simulation_parameters.get(name),
+                Some(value),
+                "{name}"
             );
         }
     }

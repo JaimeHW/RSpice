@@ -25,10 +25,16 @@ pub enum SimulationParameter {
     SourceScaleFactor,
     TimeUnit,
     TimePrecision,
+    /// The absolute current tolerance (`.options abstol`).
+    Abstol,
+    /// The absolute voltage tolerance (`.options vntol`).
+    Vntol,
+    /// The absolute charge tolerance (`.options chgtol`).
+    Chgtol,
 }
 
 impl SimulationParameter {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 17] = [
         Self::Gmin,
         Self::Pnjmaxi,
         Self::Tnom,
@@ -43,6 +49,9 @@ impl SimulationParameter {
         Self::SourceScaleFactor,
         Self::TimeUnit,
         Self::TimePrecision,
+        Self::Abstol,
+        Self::Vntol,
+        Self::Chgtol,
     ];
     pub const COUNT: usize = Self::ALL.len();
 
@@ -62,6 +71,9 @@ impl SimulationParameter {
             Self::SourceScaleFactor => "sourceScaleFactor",
             Self::TimeUnit => "timeUnit",
             Self::TimePrecision => "timePrecision",
+            Self::Abstol => "abstol",
+            Self::Vntol => "vntol",
+            Self::Chgtol => "chgtol",
         }
     }
 
