@@ -63,14 +63,15 @@ pub struct FitOptions {
     pub order: Option<usize>,
     /// Take each entry's delay out before fitting it.
     pub extract_delay: bool,
-    /// Make the model passive when the change keeps it within its tolerance
-    /// of the fit.
+    /// Make the model passive: always when the data is passive, within its
+    /// tolerance, and otherwise only when the change keeps the model within
+    /// its tolerance of the fit.
     pub enforce_passivity: bool,
 }
 
 impl Default for FitOptions {
     /// Spectre's `relerr` and `abserr`, the automatic order, delay
-    /// extraction, and passivity enforced where it costs no accuracy.
+    /// extraction, and passivity enforced.
     fn default() -> Self {
         Self {
             relative_tolerance: 0.01,
@@ -171,12 +172,14 @@ pub enum ModelPassivity {
     Passive,
     /// The fit was not passive, and small residue changes made it so;
     /// `change` is the largest change at a sample, as a share of that
-    /// sample's tolerance.
+    /// sample's tolerance. It exceeds 1 only for passive data: a model of a
+    /// passive network is made passive whatever the cost.
     Enforced { change: f64 },
     /// The model is not passive: its largest singular value is
     /// `worst_singular_value` at `frequency_hz`. `kept_out` says enforcement
-    /// was tried and would have moved the model further from the fit than its
-    /// tolerance, so the fit was kept.
+    /// was tried and either failed or, for data that is not passive, would
+    /// have moved the model further from the fit than its tolerance, so the
+    /// fit was kept.
     NotPassive {
         worst_singular_value: f64,
         frequency_hz: f64,
@@ -281,6 +284,9 @@ struct Problem {
     dc: Option<Vec<f64>>,
     /// Each entry's delay in scaled time.
     delays: Vec<f64>,
+    /// Whether no sample's largest singular value exceeds 1 by more than
+    /// the relative tolerance.
+    passive_data: bool,
 }
 
 impl Problem {
@@ -361,6 +367,15 @@ impl Problem {
             );
             delays.push(tau);
         }
+        let limit = 1.0 + options.relative_tolerance;
+        let passive_data = samples
+            .matrices
+            .iter()
+            .all(|matrix| dense::top_singular(matrix, ports).value <= limit)
+            && samples.dc.is_none_or(|dc| {
+                let dc: Vec<Complex64> = dc.iter().map(|&d| Complex64::new(d, 0.0)).collect();
+                dense::top_singular(&dc, ports).value <= limit
+            });
         Ok(Self {
             ports,
             omega_scale,
@@ -369,6 +384,7 @@ impl Problem {
             weights,
             dc: samples.dc.map(<[f64]>::to_vec),
             delays,
+            passive_data,
         })
     }
 

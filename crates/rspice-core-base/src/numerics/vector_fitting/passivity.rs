@@ -14,11 +14,15 @@
 //! **Enforcing.** At each peak the largest singular value moves, to first
 //! order, by `Re(uᴴ·ΔS·v)` for its singular vectors. The residue change that
 //! brings every peak just under 1 while changing the response least over the
-//! data's band is a small constrained least-squares problem, solved in closed
+//! data's band, each sample measured against its own tolerance so a small
+//! entry is not made to carry the change, and that keeps a given DC value
+//! exactly, is a small constrained least-squares problem, solved in closed
 //! form; it is repeated until no band is left or the peaks stop falling.
-//! The change is kept only when it moves no sample by more than its
-//! tolerance: an amplifier's file stays active, and a filter measured a
-//! little above 1 is made passive at no cost in accuracy.
+//! A model of passive data is always made passive, at whatever cost to its
+//! accuracy, as a model that gains where its network cannot would let a
+//! time-domain run grow without bound. For data that is not passive the
+//! change is kept only when it moves no sample by more than its tolerance:
+//! an amplifier's file stays active.
 
 use super::dense::{TopSingular, solve_square, top_singular};
 use super::*;
@@ -67,7 +71,7 @@ pub(super) fn settle(
         return Ok(not_passive(true));
     }
     let change = change(problem, model, &candidate);
-    if change > 1.0 {
+    if change > 1.0 && !problem.passive_data {
         return Ok(not_passive(true));
     }
     *model = candidate;
@@ -344,24 +348,8 @@ fn enforce(
     if order == 0 {
         return Ok(find(problem, model, abort)?.is_empty());
     }
-    // The change's size is its energy over the data's band: G = Σ Re(φφᴴ).
-    let basis_rows = problem.basis_rows(&model.poles);
-    let mut gram = vec![vec![0.0; order]; order];
-    for row in &basis_rows {
-        for (i, gi) in gram.iter_mut().enumerate() {
-            for (j, g) in gi.iter_mut().enumerate() {
-                *g += (row[i] * row[j].conj()).re;
-            }
-        }
-    }
-    let trace: f64 = (0..order).map(|i| gram[i][i]).sum();
-    for (i, row) in gram.iter_mut().enumerate() {
-        row[i] += 1e-9 * trace / order as f64 + f64::MIN_POSITIVE;
-    }
-    let eye: Vec<Vec<f64>> = (0..order)
-        .map(|i| (0..order).map(|j| if i == j { 1.0 } else { 0.0 }).collect())
-        .collect();
-    let Some(gram_inv) = solve_square(gram, eye) else {
+    let metrics = metrics(problem, model, &d_complex);
+    let Some(metrics) = metrics else {
         return Ok(false);
     };
     let delays: Vec<f64> = model
@@ -410,15 +398,16 @@ fn enforce(
             gradients.push(gradient);
             targets.push(vec![(1.0 - MARGIN) - violation.top.value]);
         }
-        // δ = G⁻¹·Σ λ_l·a_l, with Σ_entries a_m·G⁻¹·a_l·λ_l = t_m.
+        // δ_e = P_e·Σ λ_l·a_le, with Σ_e a_me·P_e·a_le·λ_l = t_m.
         let scaled: Vec<Vec<Vec<f64>>> = gradients
             .iter()
             .map(|gradient| {
                 gradient
                     .iter()
-                    .map(|a| {
+                    .zip(&metrics)
+                    .map(|(a, metric)| {
                         (0..order)
-                            .map(|i| (0..order).map(|j| gram_inv[i][j] * a[j]).sum())
+                            .map(|i| (0..order).map(|j| metric[i][j] * a[j]).sum())
                             .collect()
                     })
                     .collect()
@@ -451,6 +440,65 @@ fn enforce(
             }
         }
     }
+}
+
+/// Each entry's inverse metric for a residue change `δ`: the change's energy
+/// over the data's samples, each weighted by its tolerance,
+/// `G_e = Σ w²·Re(φφᴴ)`, restricted, when the DC value is given, to the
+/// changes that keep it, `φ(0)ᵀ·δ = 0`. A constant term `enforce` scaled is
+/// paid back from the residues first, so the DC value stays exact.
+fn metrics(
+    problem: &Problem,
+    model: &mut RationalModel,
+    original_constant: &[Complex64],
+) -> Option<Vec<Vec<Vec<f64>>>> {
+    let order = model.order();
+    let basis_rows = problem.basis_rows(&model.poles);
+    let mut at_dc = Vec::new();
+    basis::evaluate(&model.poles, Complex64::new(0.0, 0.0), &mut at_dc);
+    let h: Vec<f64> = at_dc.iter().map(|value| value.re).collect();
+    let eye: Vec<Vec<f64>> = (0..order)
+        .map(|i| (0..order).map(|j| if i == j { 1.0 } else { 0.0 }).collect())
+        .collect();
+    let mut metrics = Vec::with_capacity(problem.weights.len());
+    for (entry, weights) in problem.weights.iter().enumerate() {
+        let mut gram = vec![vec![0.0; order]; order];
+        for (row, &w) in basis_rows.iter().zip(weights) {
+            let w2 = w * w;
+            for (i, gi) in gram.iter_mut().enumerate() {
+                for (j, g) in gi.iter_mut().enumerate() {
+                    *g += w2 * (row[i] * row[j].conj()).re;
+                }
+            }
+        }
+        let trace: f64 = (0..order).map(|i| gram[i][i]).sum();
+        for (i, row) in gram.iter_mut().enumerate() {
+            row[i] += 1e-9 * trace / order as f64 + f64::MIN_POSITIVE;
+        }
+        let mut inverse = solve_square(gram, eye.clone())?;
+        if problem.dc.is_some() {
+            // P = G⁻¹ − G⁻¹h·hᵀG⁻¹ / (hᵀG⁻¹h), and the constant's change
+            // paid back by the least change along G⁻¹h.
+            let gh: Vec<f64> = (0..order)
+                .map(|i| (0..order).map(|j| inverse[i][j] * h[j]).sum())
+                .collect();
+            let hgh: f64 = h.iter().zip(&gh).map(|(a, b)| a * b).sum();
+            if !(hgh.is_finite() && hgh > 0.0) {
+                return None;
+            }
+            let owed = original_constant[entry].re - model.constant[entry];
+            for (value, g) in model.coefficients[entry].iter_mut().zip(&gh) {
+                *value += owed * g / hgh;
+            }
+            for (i, row) in inverse.iter_mut().enumerate() {
+                for (j, value) in row.iter_mut().enumerate() {
+                    *value -= gh[i] * gh[j] / hgh;
+                }
+            }
+        }
+        metrics.push(inverse);
+    }
+    Some(metrics)
 }
 
 /// The largest change between two models at the data's samples, as a share
