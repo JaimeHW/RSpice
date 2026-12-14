@@ -89,10 +89,11 @@ const TABLE_COLUMN_GAP: f32 = 16.0;
 pub struct ListWords<'a> {
     /// The add field's hint: the shape of one entry.
     pub hint: &'a str,
-    /// The add button's name.
-    pub add: &'a str,
     /// The remove buttons' verb; each is named this and the entry it removes.
     pub remove: &'a str,
+    /// A button at the end of the field that picks an entry, such as a
+    /// folder, by its icon and its name.
+    pub pick: Option<(WorkbenchIcon, &'a str)>,
 }
 
 /// What the reader did to a list row this frame. See [`FormRows::list`].
@@ -101,11 +102,13 @@ pub struct ListEdit {
     /// The field that takes the next entry. Its line, written by
     /// [`FormRows::field_line`], names it.
     pub field: Response,
-    /// The reader asked to add what the field holds: Enter in the field, or
-    /// its add button. Whether it may be added is the caller's to judge.
+    /// The reader pressed Enter in the field to add what it holds. Whether
+    /// it may be added is the caller's to judge.
     pub add: bool,
     /// The entry whose remove button was pressed.
     pub remove: Option<usize>,
+    /// The field's pick button was pressed.
+    pub pick: bool,
 }
 
 /// What the one-line slot under a field says. See [`FormRows::field_line`].
@@ -1123,7 +1126,8 @@ impl<'u> FormRows<'u> {
 
     /// A list of short values the reader adds to and removes from: each entry
     /// on its own line with a remove button at the line's end, then the field
-    /// that takes the next entry and its add button. Past
+    /// that takes the next entry, which Enter adds, with a pick button at its
+    /// end when the row offers one. Past
     /// [`LIST_VISIBLE_ENTRIES`] the entries scroll inside the row, so a long
     /// list never pushes the footer away.
     ///
@@ -1142,8 +1146,8 @@ impl<'u> FormRows<'u> {
     ) -> ListEdit {
         let ListWords {
             hint,
-            add: add_label,
             remove: remove_label,
+            pick: pick_button,
         } = words;
         let t = Tokens::get(self.ui.ctx());
         let line_h = mark_line_height(self.ui);
@@ -1173,14 +1177,19 @@ impl<'u> FormRows<'u> {
             if !entries.is_empty() {
                 ui.add_space(LIST_ADD_GAP);
             }
-            let (field, add) = ui
+            let (field, add, pick) = ui
                 .allocate_ui_with_layout(
                     vec2(width, ctl_h),
                     Layout::left_to_right(Align::Center),
                     |ui| {
                         ui.spacing_mut().item_spacing.x = LIST_BUTTON_GAP;
+                        let button_room = if pick_button.is_some() {
+                            ctl_h + LIST_BUTTON_GAP
+                        } else {
+                            0.0
+                        };
                         let field = ui.add_sized(
-                            vec2((width - ctl_h - LIST_BUTTON_GAP).max(1.0), ctl_h),
+                            vec2((width - button_room).max(1.0), ctl_h),
                             egui::TextEdit::singleline(draft)
                                 .id(id)
                                 .font(theme::field_mono())
@@ -1200,22 +1209,19 @@ impl<'u> FormRows<'u> {
                             ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
                             field.request_focus();
                         }
-                        let button = ui
-                            .add_enabled_ui(typed, |ui| {
-                                icon_button(
-                                    ui,
-                                    WorkbenchIcon::Add,
-                                    add_label,
-                                    false,
-                                    vec2(ctl_h, ctl_h),
-                                )
-                            })
-                            .inner;
-                        (field, entered || (typed && button.clicked()))
+                        let pick = pick_button.is_some_and(|(icon, name)| {
+                            icon_button(ui, icon, name, false, vec2(ctl_h, ctl_h)).clicked()
+                        });
+                        (field, entered, pick)
                     },
                 )
                 .inner;
-            ListEdit { field, add, remove }
+            ListEdit {
+                field,
+                add,
+                remove,
+                pick,
+            }
         })
     }
 
@@ -2142,8 +2148,8 @@ mod tests {
                             draft,
                             ListWords {
                                 hint: "",
-                                add: "Add path",
                                 remove: "Remove",
+                                pick: None,
                             },
                         )
                         .add;

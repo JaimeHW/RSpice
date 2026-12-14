@@ -28,6 +28,7 @@ use rspice_simulation::project_veriloga::build_profile::{
     resolve_veriloga_build_profile,
 };
 
+use crate::ui::panels::WorkbenchIcon;
 use crate::ui::widgets::{CommandForm, DialogChoice, FieldLine, FormRows, ListWords};
 use crate::workbench::app_state::{
     Model, PlatformState, VerilogABuildSettingsHistoryEntry, VerilogAModuleBinding,
@@ -425,6 +426,20 @@ fn refusal_line(rows: &mut FormRows<'_>, field: Id, refusal: Option<&String>) {
     }
 }
 
+/// The folder the reader picks for Include folders. A test opens no picker
+/// on the screen it runs on.
+#[cfg(all(not(any(test, feature = "test-support")), not(target_arch = "wasm32")))]
+fn pick_include_folder(title: &str) -> Option<std::path::PathBuf> {
+    crate::io::native_window::FileDialog::new()
+        .set_title(title)
+        .pick_folder()
+}
+
+#[cfg(any(test, feature = "test-support", target_arch = "wasm32"))]
+fn pick_include_folder(_: &str) -> Option<std::path::PathBuf> {
+    None
+}
+
 /// Draw Build settings while it is open, over its draft, the model and the
 /// reader's messages. Returns `Some(compile)` when the reader saved a draft
 /// that can be saved, with the draft kept open for the save: `compile` when
@@ -518,9 +533,9 @@ fn form_body(
     }
 
     let remove = text(MessageId::VerilogABuildSettingsRemove);
-    let (include_hint, add_include) = (
+    let (include_hint, choose_folder) = (
         text(MessageId::VerilogABuildSettingsIncludeHint),
-        text(MessageId::VerilogABuildSettingsAddInclude),
+        text(MessageId::VerilogABuildSettingsChooseFolder),
     );
     let entries = draft.include_paths.clone();
     let edit = rows.list(
@@ -530,8 +545,9 @@ fn form_body(
         &mut draft.include_draft,
         ListWords {
             hint: &include_hint,
-            add: &add_include,
             remove: &remove,
+            pick: (!cfg!(target_arch = "wasm32"))
+                .then_some((WorkbenchIcon::Folder, choose_folder.as_str())),
         },
     );
     edited |= edit.field.changed() || edit.add || edit.remove.is_some();
@@ -541,12 +557,18 @@ fn form_body(
     if edit.add {
         let _ = draft.add_include(messages);
     }
+    // The folder picked goes in as typed, so a folder the list holds is
+    // refused the same way.
+    if edit.pick
+        && let Some(folder) = pick_include_folder(&choose_folder)
+    {
+        draft.include_draft = folder.display().to_string();
+        let _ = draft.add_include(messages);
+        edited = true;
+    }
     refusal_line(rows, include_id(), refusals.include.as_ref());
 
-    let (define_hint, add_define) = (
-        text(MessageId::VerilogABuildSettingsDefineHint),
-        text(MessageId::VerilogABuildSettingsAddDefine),
-    );
+    let define_hint = text(MessageId::VerilogABuildSettingsDefineHint);
     let entries = draft.defines.iter().map(define_entry).collect::<Vec<_>>();
     let edit = rows.list(
         &text(MessageId::VerilogABuildSettingsDefines),
@@ -555,8 +577,8 @@ fn form_body(
         &mut draft.define_draft,
         ListWords {
             hint: &define_hint,
-            add: &add_define,
             remove: &remove,
+            pick: None,
         },
     );
     edited |= edit.field.changed() || edit.add || edit.remove.is_some();
@@ -568,10 +590,7 @@ fn form_body(
     }
     refusal_line(rows, define_id(), refusals.define.as_ref());
 
-    let (undefine_hint, add_undefine) = (
-        text(MessageId::VerilogABuildSettingsUndefineHint),
-        text(MessageId::VerilogABuildSettingsAddUndefine),
-    );
+    let undefine_hint = text(MessageId::VerilogABuildSettingsUndefineHint);
     let entries = draft.undefines.clone();
     let edit = rows.list(
         &text(MessageId::VerilogABuildSettingsUndefines),
@@ -580,8 +599,8 @@ fn form_body(
         &mut draft.undefine_draft,
         ListWords {
             hint: &undefine_hint,
-            add: &add_undefine,
             remove: &remove,
+            pick: None,
         },
     );
     edited |= edit.field.changed() || edit.add || edit.remove.is_some();
