@@ -13,6 +13,9 @@ pub struct SavedOutputValidationRef<'a, I> {
     pub analysis_type: AnalysisType,
     pub waveforms: I,
     pub dc_op: Option<&'a DcOpResult>,
+    /// The operating point's device report, whose quantities an output may
+    /// read beside the point's voltages and currents.
+    pub device_op: Option<&'a rspice_core::circuit::DeviceOpReport>,
     pub result_payload: Option<&'a AnalysisResultPayload>,
     pub saved_output_receipts: &'a [SavedOutputReceipt],
     pub success: bool,

@@ -193,16 +193,25 @@ fn source_waveforms<W: OutputWaveform>(analysis: &AnalysisResult<W>) -> Result<V
         return Ok(analysis.waveforms.clone());
     };
     let axis = Arc::new(vec![0.0]);
+    let point = |name: &str, value: f64, unit: &str| {
+        W::from_retained(
+            RetainedWaveform::new(name, Arc::clone(&axis), vec![value]).with_unit(unit),
+        )
+    };
+    // The devices' own reports answer what the point solved at a pin or
+    // inside a module, `@m1[id]`, `@x1[iout]`, `X1:vdiff`, as the point's
+    // table answers its nets and branches.
+    let devices = analysis
+        .device_op
+        .iter()
+        .flat_map(rspice_results::operating_point::report::device_report_signals)
+        .map(|(name, value, unit)| point(&name, value, &unit));
     Ok(op
         .node_voltages
         .iter()
         .chain(&op.branch_currents)
-        .map(|value| {
-            W::from_retained(
-                RetainedWaveform::new(&value.name, Arc::clone(&axis), vec![value.value])
-                    .with_unit(&value.unit),
-            )
-        })
+        .map(|value| point(&value.name, value.value, &value.unit))
+        .chain(devices)
         .collect())
 }
 

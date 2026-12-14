@@ -53,6 +53,7 @@ impl<W: AsRef<RetainedWaveform>> AnalysisResult<W> {
             analysis_type: self.analysis_type,
             waveforms: self.waveforms.iter().map(AsRef::as_ref).map(trace_view),
             dc_op: self.dc_op.as_ref(),
+            device_op: self.device_op.as_ref(),
             result_payload: self.result_payload.as_ref(),
             saved_output_receipts: &self.saved_output_receipts,
             success: self.success,

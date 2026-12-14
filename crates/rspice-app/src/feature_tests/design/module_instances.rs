@@ -7,7 +7,8 @@ use rspice_app_state::state::Tool;
 /// A Probe-tool click on a module's pin asks for the current into that pin,
 /// shown `I(X1:out)` and asked of the engine as the module's own meter on
 /// the port, `@x1[iout]`, as a click on a transistor's pin asks for its own;
-/// the next run's transient keeps it as a trace.
+/// the next run answers it at the operating point and keeps it as a trace
+/// in the transient.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_probe_click_on_a_module_pin_asks_for_the_current_into_it() {
@@ -75,7 +76,7 @@ fn a_probe_click_on_a_module_pin_asks_for_the_current_into_it() {
     );
 
     // A transient keeps a terminal current as a trace; an operating point
-    // keeps its nodes' voltages alone, for a transistor's pin as well.
+    // answers it from the point's device report.
     {
         use rspice_app_state::simulation::plan::{AnalysisDraft, AnalysisKind};
         let plan = user
@@ -107,24 +108,27 @@ fn a_probe_click_on_a_module_pin_asks_for_the_current_into_it() {
         .iter()
         .max_by_key(|run| run.id)
         .expect("the run");
-    let receipts = run
-        .analyses
-        .iter()
-        .filter(|analysis| {
-            analysis.analysis_type == rspice_app_state::state::AnalysisType::Transient
-        })
-        .flat_map(|analysis| analysis.saved_output_receipts.iter())
-        .filter(|receipt| receipt.source_expression.eq_ignore_ascii_case(&asked))
-        .map(|receipt| receipt.status.clone())
-        .collect::<Vec<_>>();
-    assert!(
-        matches!(
-            receipts.as_slice(),
-            [rspice_results::saved_output::SavedOutputMaterializationStatus::Materialized { .. }]
-        ),
-        "the transient keeps the pin's current: {receipts:?}\n{}",
-        outcome.deck
-    );
+    use rspice_app_state::state::AnalysisType;
+    for kind in [AnalysisType::DcOp, AnalysisType::Transient] {
+        let receipts = run
+            .analyses
+            .iter()
+            .filter(|analysis| analysis.analysis_type == kind)
+            .flat_map(|analysis| analysis.saved_output_receipts.iter())
+            .filter(|receipt| receipt.source_expression.eq_ignore_ascii_case(&asked))
+            .map(|receipt| receipt.status.clone())
+            .collect::<Vec<_>>();
+        assert!(
+            matches!(
+                receipts.as_slice(),
+                [
+                    rspice_results::saved_output::SavedOutputMaterializationStatus::Materialized { .. }
+                ]
+            ),
+            "the {kind:?} answers the pin's current: {receipts:?}\n{}",
+            outcome.deck
+        );
+    }
 }
 
 /// Results names the cell the design places at an instance a run names, and

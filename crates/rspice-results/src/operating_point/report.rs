@@ -35,6 +35,34 @@ pub fn annotation_label(annotation: OperatingPointAnnotationEvidence) -> &'stati
     }
 }
 
+/// What an operating point's device report answers beside its node voltages
+/// and branch currents, each with its value and unit: every quantity a device
+/// reports, as `@m1[id]` and `@x1[iout]` read it, and each quantity a module
+/// reports also under the name a deck reads its variable by, `X1:vdiff`.
+pub fn device_report_signals(
+    report: &rspice_core::circuit::DeviceOpReport,
+) -> impl Iterator<Item = (String, f64, String)> + '_ {
+    report.entries.iter().flat_map(|entry| {
+        let params = entry.params.iter().map(move |(name, value)| {
+            (
+                format!("@{}[{name}]", entry.name),
+                *value,
+                device_param_unit(entry.device_kind, name).to_owned(),
+            )
+        });
+        let module = entry.module.iter().flat_map(move |module| {
+            module.quantities.iter().flat_map(move |quantity| {
+                [
+                    format!("@{}[{}]", entry.name, quantity.name),
+                    format!("{}:{}", entry.name, quantity.name),
+                ]
+                .map(|name| (name, quantity.value, quantity.units.clone()))
+            })
+        });
+        params.chain(module)
+    })
+}
+
 /// Unit of a reported operating-point quantity, or `""` for one without.
 ///
 /// A label means one physical quantity whichever family reports it, so only

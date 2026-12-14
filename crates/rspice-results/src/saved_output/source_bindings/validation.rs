@@ -49,6 +49,10 @@ impl SavedOutputSourceBindings {
                         .iter()
                         .chain(&op.branch_currents)
                         .any(|value| value.name == name)
+                        || analysis.device_op.is_some_and(|report| {
+                            crate::operating_point::report::device_report_signals(report)
+                                .any(|(signal, _, _)| signal == name)
+                        })
                 },
             )
         };

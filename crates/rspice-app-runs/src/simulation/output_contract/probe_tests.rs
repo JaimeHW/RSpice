@@ -395,6 +395,27 @@ fn assert_ground(spec: AnalysisSpec, members: usize) {
     }
 }
 
+/// An operating point answers the current into a device's pin from the
+/// point's device report, as a transient answers it from its trace: all the
+/// drain takes, the drain supply gives.
+#[test]
+fn an_operating_point_answers_a_terminal_current() {
+    let run = run(
+        "Pin current\nVD d 0 DC 2\nVG g 0 DC 1.5\nM1 d g 0 0 nm\n\
+         .model nm nmos level=1 vto=0.5 kp=1e-4\n.end\n",
+        AnalysisSpec::dc_op(),
+        &[output("Drain", "@m1[id]"), output("Supply", "I(VD)")],
+        OutputSelectionMode::ExplicitOnly,
+    );
+    let value = |name: &str| {
+        let wave = materialized(&run, name, 1)[0];
+        wave.y.read_whole().unwrap()[0]
+    };
+    let drain = value("Drain");
+    assert!(drain > 1e-6, "the transistor conducts: {drain}");
+    assert_close(drain, -value("Supply"));
+}
+
 #[test]
 fn operating_point_ground_probes_use_the_solved_scalar_basis() {
     assert_ground(AnalysisSpec::dc_op(), 1);
