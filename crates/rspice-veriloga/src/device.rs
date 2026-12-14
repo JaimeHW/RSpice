@@ -911,10 +911,10 @@ pub struct VerilogADevice {
     /// Runtime execution context
     context: VmContext,
     /// Mapping from terminal index to circuit node ID (0 = ground)
-    node_mapping: Vec<usize>,
+    node_mapping: std::sync::Arc<Vec<usize>>,
     /// Mapping from internal node index to circuit node ID
     /// When the solver allocates circuit nodes for internal nodes, this maps them
-    internal_node_indices: Vec<usize>,
+    internal_node_indices: std::sync::Arc<Vec<usize>>,
     /// The module's own declaration name for each internal node, index-aligned
     /// with `internal_node_indices`.
     ///
@@ -934,7 +934,7 @@ pub struct VerilogADevice {
     /// Mapping from branch-current unknown ordinal to circuit node ID
     /// (the engine allocates one extra system unknown per potential
     /// contribution branch)
-    branch_current_indices: Vec<usize>,
+    branch_current_indices: std::sync::Arc<Vec<usize>>,
     /// Per stamp program: instance-static activation (parameter-only
     /// guards evaluated after parameter resolution)
     program_active: Vec<bool>,
@@ -942,9 +942,9 @@ pub struct VerilogADevice {
     /// (an undriven branch is forced to zero current)
     branch_active: Vec<bool>,
     /// Parameter-resolved tolerances; zero slots for direct branch equations.
-    branch_equation_abstols: Vec<f64>,
+    branch_equation_abstols: std::sync::Arc<Vec<f64>>,
     /// Pre-computed matrix indices for O(1) stamping
-    matrix_indices: MatrixIndices,
+    matrix_indices: std::sync::Arc<MatrixIndices>,
     /// Preallocated transaction buffer for one matrix-stamp pass. Solver
     /// callbacks are invoked only after the complete pass validates.
     stamp_matrix_buffer: Vec<(usize, usize, f64)>,
@@ -992,7 +992,7 @@ pub struct VerilogADevice {
     /// calls them, so this is the whole of what a charge-truncation walk has
     /// to look at, and it is fixed by the compiled program: resolving it once
     /// here keeps the walk off the instruction stream.
-    dynamic_charge_slots: Vec<usize>,
+    dynamic_charge_slots: std::sync::Arc<Vec<usize>>,
     /// `Q` three accepted points back, one entry per
     /// [`Self::dynamic_charge_slots`] entry.
     ///
@@ -1034,7 +1034,10 @@ impl Clone for VerilogADevice {
             fused_stamp_jacobians,
             canonical_noise_plan,
             negative_noise_reports,
-            #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
+            #[cfg(not(any(
+                feature = "native",
+                all(feature = "wasm-jit", target_arch = "wasm32")
+            )))]
             noise_gain_live_variables,
             equation_live_variables,
             named_limiter_slots,
@@ -1070,7 +1073,10 @@ impl Clone for VerilogADevice {
             fused_stamp_jacobians: fused_stamp_jacobians.clone(),
             canonical_noise_plan: canonical_noise_plan.clone(),
             negative_noise_reports: negative_noise_reports.clone(),
-            #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
+            #[cfg(not(any(
+                feature = "native",
+                all(feature = "wasm-jit", target_arch = "wasm32")
+            )))]
             noise_gain_live_variables: noise_gain_live_variables.clone(),
             equation_live_variables: equation_live_variables.clone(),
             named_limiter_slots: named_limiter_slots.clone(),
@@ -1109,7 +1115,10 @@ impl Clone for VerilogADevice {
             fused_stamp_jacobians,
             canonical_noise_plan,
             negative_noise_reports,
-            #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
+            #[cfg(not(any(
+                feature = "native",
+                all(feature = "wasm-jit", target_arch = "wasm32")
+            )))]
             noise_gain_live_variables,
             equation_live_variables,
             named_limiter_slots,
@@ -1123,7 +1132,8 @@ impl Clone for VerilogADevice {
             dynamic_charge_third_back,
             dynamic_charge_rotation_scratch,
         } = source;
-        self.one_step_dae_split_safe.clone_from(one_step_dae_split_safe);
+        self.one_step_dae_split_safe
+            .clone_from(one_step_dae_split_safe);
         self.name.clone_from(name);
         self.model.clone_from(model);
         self.context.clone_from(context);
@@ -1131,10 +1141,12 @@ impl Clone for VerilogADevice {
         self.internal_node_indices.clone_from(internal_node_indices);
         self.internal_node_names.clone_from(internal_node_names);
         self.num_internal_nodes.clone_from(num_internal_nodes);
-        self.branch_current_indices.clone_from(branch_current_indices);
+        self.branch_current_indices
+            .clone_from(branch_current_indices);
         self.program_active.clone_from(program_active);
         self.branch_active.clone_from(branch_active);
-        self.branch_equation_abstols.clone_from(branch_equation_abstols);
+        self.branch_equation_abstols
+            .clone_from(branch_equation_abstols);
         self.matrix_indices.clone_from(matrix_indices);
         self.stamp_matrix_buffer.clone_from(stamp_matrix_buffer);
         self.stamp_rhs_buffer.clone_from(stamp_rhs_buffer);
@@ -1143,10 +1155,13 @@ impl Clone for VerilogADevice {
         #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
         self.fused_stamp_jacobians.clone_from(fused_stamp_jacobians);
         self.canonical_noise_plan.clone_from(canonical_noise_plan);
-        self.negative_noise_reports.clone_from(negative_noise_reports);
+        self.negative_noise_reports
+            .clone_from(negative_noise_reports);
         #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
-        self.noise_gain_live_variables.clone_from(noise_gain_live_variables);
-        self.equation_live_variables.clone_from(equation_live_variables);
+        self.noise_gain_live_variables
+            .clone_from(noise_gain_live_variables);
+        self.equation_live_variables
+            .clone_from(equation_live_variables);
         self.named_limiter_slots.clone_from(named_limiter_slots);
         #[cfg(feature = "native")]
         self.native_model.clone_from(native_model);
@@ -1155,8 +1170,10 @@ impl Clone for VerilogADevice {
         self.discontinuity_slot.clone_from(discontinuity_slot);
         self.prev_discontinuity.clone_from(prev_discontinuity);
         self.dynamic_charge_slots.clone_from(dynamic_charge_slots);
-        self.dynamic_charge_third_back.clone_from(dynamic_charge_third_back);
-        self.dynamic_charge_rotation_scratch.clone_from(dynamic_charge_rotation_scratch);
+        self.dynamic_charge_third_back
+            .clone_from(dynamic_charge_third_back);
+        self.dynamic_charge_rotation_scratch
+            .clone_from(dynamic_charge_rotation_scratch);
     }
 }
 
@@ -1815,7 +1832,7 @@ impl<'a> CheckpointWordDecoder<'a> {
 }
 
 /// Pre-computed matrix indices for fast stamping
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct MatrixIndices {
     /// Jacobian mappings grouped per stamp program.
     pub jacobian: Vec<Vec<JacobianIndex>>,
@@ -1827,37 +1844,6 @@ pub struct MatrixIndices {
     /// instance binds to one circuit node; see
     /// [`crate::codegen::CompiledShortingSwitch`].
     pub self_shorted_switches: Vec<(usize, usize)>,
-}
-
-/// Field by field, so that [`Clone::clone_from`] reuses the index tables.
-impl Clone for MatrixIndices {
-    fn clone(&self) -> Self {
-        let Self {
-            jacobian,
-            reactive,
-            rhs,
-            self_shorted_switches,
-        } = self;
-        Self {
-            jacobian: jacobian.clone(),
-            reactive: reactive.clone(),
-            rhs: rhs.clone(),
-            self_shorted_switches: self_shorted_switches.clone(),
-        }
-    }
-
-    fn clone_from(&mut self, source: &Self) {
-        let Self {
-            jacobian,
-            reactive,
-            rhs,
-            self_shorted_switches,
-        } = source;
-        self.jacobian.clone_from(jacobian);
-        self.reactive.clone_from(reactive);
-        self.rhs.clone_from(rhs);
-        self.self_shorted_switches.clone_from(self_shorted_switches);
-    }
 }
 
 /// Single Jacobian matrix entry index
@@ -3272,15 +3258,15 @@ impl VerilogADevice {
                 .position(|name| name == "$discontinuity"),
             model,
             context,
-            node_mapping,
-            internal_node_indices: vec![0; num_internal_nodes],
+            node_mapping: std::sync::Arc::new(node_mapping),
+            internal_node_indices: std::sync::Arc::new(vec![0; num_internal_nodes]),
             internal_node_names: std::sync::Arc::from([]),
             num_internal_nodes,
-            branch_current_indices: vec![0; num_branch_unknowns],
+            branch_current_indices: std::sync::Arc::new(vec![0; num_branch_unknowns]),
             program_active: vec![true; num_stamp_programs],
             branch_active: vec![true; num_branch_unknowns],
-            branch_equation_abstols: Vec::new(),
-            matrix_indices: MatrixIndices::default(),
+            branch_equation_abstols: std::sync::Arc::default(),
+            matrix_indices: std::sync::Arc::default(),
             stamp_matrix_buffer: Vec::new(),
             stamp_rhs_buffer: Vec::new(),
             #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
@@ -3302,7 +3288,7 @@ impl VerilogADevice {
             #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
             wasm_jit_model,
             prev_discontinuity: false,
-            dynamic_charge_slots: Vec::new(),
+            dynamic_charge_slots: std::sync::Arc::default(),
             dynamic_charge_third_back: Vec::new(),
             dynamic_charge_rotation_scratch: Vec::new(),
         };
@@ -4439,7 +4425,7 @@ impl VerilogADevice {
         }
         // Publish both derived configuration tables only after validation.
         self.try_refresh_static_conditions()?;
-        self.branch_equation_abstols = equation_abstols;
+        self.branch_equation_abstols = std::sync::Arc::new(equation_abstols);
 
         Ok(())
     }
@@ -5028,7 +5014,7 @@ impl VerilogADevice {
         }
         self.dynamic_charge_third_back = vec![0.0; slots.len()];
         self.dynamic_charge_rotation_scratch = vec![DynamicChargeRotation::default(); slots.len()];
-        self.dynamic_charge_slots = slots;
+        self.dynamic_charge_slots = std::sync::Arc::new(slots);
     }
 
     /// Visit every bytecode program a compiled model can execute.
@@ -5384,7 +5370,7 @@ impl VerilogADevice {
         for (scratch, &slot) in self
             .dynamic_charge_rotation_scratch
             .iter_mut()
-            .zip(&self.dynamic_charge_slots)
+            .zip(self.dynamic_charge_slots.iter())
         {
             *scratch = DynamicChargeRotation {
                 older: self
@@ -5433,7 +5419,7 @@ impl VerilogADevice {
             .dynamic_charge_third_back
             .iter_mut()
             .zip(&self.dynamic_charge_rotation_scratch)
-            .zip(&self.dynamic_charge_slots)
+            .zip(self.dynamic_charge_slots.iter())
         {
             let DynamicChargeRotation {
                 older,
@@ -5969,7 +5955,7 @@ impl VerilogADevice {
             hasher.update(&value.to_bits().to_le_bytes());
         }
         hasher.update(&self.context.param_given);
-        for value in &self.node_mapping {
+        for value in self.node_mapping.iter() {
             hasher.update(&(*value as u64).to_le_bytes());
         }
         SmolStr::new(hasher.finalize().to_hex().as_str())
@@ -6012,7 +5998,7 @@ impl VerilogADevice {
     /// Checked internal-node mapping update.
     pub fn try_set_internal_node_indices(&mut self, indices: &[usize]) -> Result<(), VmError> {
         Self::validate_solver_indices("internal-node", indices, self.internal_node_indices.len())?;
-        self.internal_node_indices.copy_from_slice(indices);
+        std::sync::Arc::make_mut(&mut self.internal_node_indices).copy_from_slice(indices);
         self.rebuild_matrix_indices();
         Ok(())
     }
@@ -6041,7 +6027,7 @@ impl VerilogADevice {
             indices,
             self.node_mapping.len() - connected,
         )?;
-        self.node_mapping[connected..].copy_from_slice(indices);
+        std::sync::Arc::make_mut(&mut self.node_mapping)[connected..].copy_from_slice(indices);
         self.rebuild_matrix_indices();
         Ok(())
     }
@@ -6055,7 +6041,7 @@ impl VerilogADevice {
     pub fn try_with_terminal_nodes(&self, nodes: &[usize]) -> Result<Self, VmError> {
         Self::validate_solver_indices("terminal", nodes, self.node_mapping.len())?;
         let mut copy = self.clone();
-        copy.node_mapping.copy_from_slice(nodes);
+        std::sync::Arc::make_mut(&mut copy.node_mapping).copy_from_slice(nodes);
         copy.rebuild_matrix_indices();
         Ok(copy)
     }
@@ -6186,7 +6172,7 @@ impl VerilogADevice {
             indices,
             self.branch_current_indices.len(),
         )?;
-        self.branch_current_indices.copy_from_slice(indices);
+        std::sync::Arc::make_mut(&mut self.branch_current_indices).copy_from_slice(indices);
         self.rebuild_matrix_indices();
         Ok(())
     }
@@ -6347,7 +6333,6 @@ impl VerilogADevice {
             }
         } else {
             for program in &model.stamp_programs {
-    #[cold]
                 if let Some(ordinal) = program.branch_ordinal
                     && ordinal < branch_active.len()
                 {
@@ -6355,7 +6340,6 @@ impl VerilogADevice {
                 }
             }
         }
-    #[cold]
         self.program_active = program_active;
         self.sync_fused_program_active();
         self.branch_active = branch_active;
@@ -6483,6 +6467,7 @@ impl VerilogADevice {
     }
 
     #[cfg(feature = "native")]
+    #[cold]
     fn missing_native_port_connected_storage(required: usize, available: usize) -> VmError {
         VmError::NativeJit(format!(
             "native JIT port-connected storage has {available} slot(s), but compiled image requires {required}; no interpreter fallback"
@@ -6490,6 +6475,7 @@ impl VerilogADevice {
     }
 
     #[cfg(feature = "native")]
+    #[cold]
     fn missing_native_runtime_storage(label: &str, required: usize, available: usize) -> VmError {
         VmError::NativeJit(format!(
             "native JIT {label} has {available} slot(s), but compiled image requires {required}; no interpreter fallback"
@@ -6927,12 +6913,12 @@ impl VerilogADevice {
             .filter(|switch| node(&switch.pos) == node(&switch.neg))
             .filter_map(|switch| Some((node(&switch.state)?, switch.kind)))
             .collect();
-        self.matrix_indices = MatrixIndices {
+        self.matrix_indices = std::sync::Arc::new(MatrixIndices {
             jacobian,
             reactive,
             rhs,
             self_shorted_switches,
-        };
+        });
         let matrix_capacity = self
             .model
             .branch_sources
@@ -7761,7 +7747,6 @@ impl VerilogADevice {
         record_tasks: bool,
     ) {
         self.context.evaluation_mode = mode;
-    #[inline]
         self.context
             .begin_stateful_evaluation_with_tasks(record_tasks);
     }
@@ -7776,6 +7761,7 @@ impl VerilogADevice {
     /// native entry by another road would otherwise have generated code
     /// addressing the array by a compile-time index it cannot check.
     #[cfg(feature = "native")]
+    #[inline]
     fn ensure_native_prelude_slots(
         context: &mut VmContext,
         native: &NativeModel,
@@ -7915,7 +7901,6 @@ impl VerilogADevice {
             NativeValueEntry::ReactiveJacobian { stamp, entry } => native
                 .run_reactive_jacobian(stamp, entry, &ctx, vars_ptr)
                 .ok_or_else(|| Self::missing_native_reactive_jacobian_entry(stamp, entry))?,
-    #[inline]
             NativeValueEntry::NoisePsd(index) => native
                 .run_noise_psd(index, &ctx, vars_ptr)
                 .ok_or_else(|| Self::missing_native_noise_psd_entry(index))?,
@@ -7930,6 +7915,7 @@ impl VerilogADevice {
     }
 
     #[cfg(feature = "native")]
+    #[inline]
     fn validate_native_current_pairs(
         context: &VmContext,
         compiled_terminal_count: usize,
@@ -7950,7 +7936,6 @@ impl VerilogADevice {
             return Err(Self::missing_native_terminal_pair_current_slot(0));
         }
         for pair_index in current_pairs {
-    #[inline]
             let Some((pos, neg)) =
                 terminal_pair_current_endpoints(*pair_index, compiled_terminal_count)
             else {
@@ -7965,6 +7950,7 @@ impl VerilogADevice {
     }
 
     #[cfg(feature = "native")]
+    #[inline]
     fn validate_native_current_pair_storage(
         context: &VmContext,
         compiled_terminal_count: usize,
@@ -7980,7 +7966,6 @@ impl VerilogADevice {
                 compiled_terminal_count,
                 terminal_count,
             ));
-    #[inline]
         }
         let available = context.terminal_pair_currents_len();
         for pair_index in current_pairs {
@@ -7995,6 +7980,7 @@ impl VerilogADevice {
     }
 
     #[cfg(feature = "native")]
+    #[inline]
     fn validate_native_terminal_pair_table(
         context: &VmContext,
         compiled_terminal_count: usize,
@@ -8008,7 +7994,6 @@ impl VerilogADevice {
         }
         let expected = terminal_pair_current_len(compiled_terminal_count).ok_or_else(|| {
             VmError::NativeJit(
-    #[inline]
                 "native terminal-pair current table dimensions overflow; no interpreter fallback"
                     .into(),
             )
@@ -8021,9 +8006,9 @@ impl VerilogADevice {
         }
         Ok(())
     }
-    #[inline]
 
     #[cfg(feature = "native")]
+    #[inline]
     fn validate_native_storage(context: &VmContext, native: &NativeModel) -> Result<(), VmError> {
         Self::validate_native_voltage_storage(
             context,
@@ -8036,6 +8021,7 @@ impl VerilogADevice {
     }
 
     #[cfg(feature = "native")]
+    #[inline]
     fn validate_native_voltage_storage(
         context: &VmContext,
         required_terminals: usize,
@@ -8056,7 +8042,6 @@ impl VerilogADevice {
         if context.internal_voltages.len() < required_internal_nodes {
             return Err(Self::missing_native_internal_voltage_storage(
                 required_internal_nodes,
-    #[inline]
                 context.internal_voltages.len(),
             ));
         }
@@ -8071,6 +8056,7 @@ impl VerilogADevice {
     }
 
     #[cfg(feature = "native")]
+    #[inline]
     fn validate_native_parameter_storage(
         context: &VmContext,
         required: usize,
@@ -8078,7 +8064,6 @@ impl VerilogADevice {
         if context.parameters.len() < required {
             return Err(Self::missing_native_parameter_storage(
                 required,
-    #[inline]
                 context.parameters.len(),
             ));
         }
@@ -8093,8 +8078,8 @@ impl VerilogADevice {
     }
 
     #[cfg(feature = "native")]
-    fn validate_native_variable_storage(
     #[inline]
+    fn validate_native_variable_storage(
         context: &VmContext,
         required: usize,
     ) -> Result<(), VmError> {
@@ -8109,6 +8094,7 @@ impl VerilogADevice {
     }
 
     #[cfg(feature = "native")]
+    #[inline]
     fn validate_native_runtime_storage(
         context: &VmContext,
         required: NativeRequiredStorage,
@@ -8185,7 +8171,6 @@ impl VerilogADevice {
             "slew filter storage",
             required.slew_filters,
             context.slew_filters.len(),
-    #[inline]
         )?;
         Self::validate_native_runtime_storage_len(
             "delay-buffer storage",
@@ -8200,8 +8185,8 @@ impl VerilogADevice {
     }
 
     #[cfg(feature = "native")]
-    fn validate_native_runtime_storage_len(
     #[inline]
+    fn validate_native_runtime_storage_len(
         label: &str,
         required: usize,
         available: usize,
@@ -8216,10 +8201,10 @@ impl VerilogADevice {
     }
 
     #[cfg(feature = "native")]
+    #[inline]
     fn validate_native_prior_currents(
         context: &VmContext,
         prior_currents: &[usize],
-    #[inline]
     ) -> Result<(), VmError> {
         for current_index in prior_currents {
             if *current_index >= context.currents.len() {
@@ -8234,6 +8219,7 @@ impl VerilogADevice {
     }
 
     #[cfg(feature = "native")]
+    #[inline]
     fn validate_native_branch_unknowns(
         context: &VmContext,
         branch_unknowns: &[usize],
@@ -12910,15 +12896,15 @@ endmodule
                 .position(|name| name == "$discontinuity"),
             model,
             context,
-            node_mapping: vec![0; num_terminals],
-            internal_node_indices: vec![0; num_internal_nodes],
+            node_mapping: std::sync::Arc::new(vec![0; num_terminals]),
+            internal_node_indices: std::sync::Arc::new(vec![0; num_internal_nodes]),
             internal_node_names: std::sync::Arc::from([]),
             num_internal_nodes,
-            branch_current_indices: vec![0; num_branch_unknowns],
+            branch_current_indices: std::sync::Arc::new(vec![0; num_branch_unknowns]),
             program_active: vec![true; num_stamp_programs],
             branch_active: vec![true; num_branch_unknowns],
-            branch_equation_abstols: Vec::new(),
-            matrix_indices: MatrixIndices::default(),
+            branch_equation_abstols: std::sync::Arc::default(),
+            matrix_indices: std::sync::Arc::default(),
             stamp_matrix_buffer: Vec::new(),
             stamp_rhs_buffer: Vec::new(),
             native_model: Arc::new(NativeModel::new_for_test_with_shape(
@@ -12942,7 +12928,7 @@ endmodule
             equation_live_variables: std::sync::OnceLock::new(),
             named_limiter_slots: std::sync::OnceLock::new(),
             prev_discontinuity: false,
-            dynamic_charge_slots: Vec::new(),
+            dynamic_charge_slots: std::sync::Arc::default(),
             dynamic_charge_third_back: Vec::new(),
             dynamic_charge_rotation_scratch: Vec::new(),
         };
