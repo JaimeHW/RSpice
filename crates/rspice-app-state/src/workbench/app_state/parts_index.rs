@@ -299,14 +299,31 @@ pub struct Catalog {
 impl Catalog {
     /// Note every part's place and what a search reads of it, once the parts
     /// are listed.
-    fn place_parts(&mut self) {
-        let rows = || self.undefined.iter().chain(&*self.parts);
-        self.search = Arc::new(search::PartsSearch::of(rows()));
-        let mut places = HashMap::with_capacity(self.undefined.len() + self.parts.len());
-        for (place, part) in rows().enumerate() {
-            places.entry(part.key.clone()).or_insert(place);
+    ///
+    /// `held`, an index built on the same listing, lends its search and
+    /// places when its rows are these: what a search reads of a row is the
+    /// same for the same key, and so is an undefined name's for the same
+    /// spelling.
+    fn place_parts(&mut self, held: Option<&Self>) {
+        let same_rows = |held: &&Self| {
+            held.undefined.len() == self.undefined.len()
+                && held.parts.len() == self.parts.len()
+                && (held.undefined.iter().zip(&self.undefined))
+                    .all(|(held, row)| held.key == row.key && held.name == row.name)
+                && (held.parts.iter().zip(self.parts.iter())).all(|(held, row)| held.key == row.key)
+        };
+        if let Some(held) = held.filter(same_rows) {
+            self.search = Arc::clone(&held.search);
+            self.places = Arc::clone(&held.places);
+        } else {
+            let rows = || self.undefined.iter().chain(&*self.parts);
+            self.search = Arc::new(search::PartsSearch::of(rows()));
+            let mut places = HashMap::with_capacity(self.undefined.len() + self.parts.len());
+            for (place, part) in rows().enumerate() {
+                places.entry(part.key.clone()).or_insert(place);
+            }
+            self.places = Arc::new(places);
         }
-        self.places = Arc::new(places);
         self.in_design = self.in_scope(&SourceKey::UsedInDesign).count();
     }
 
@@ -562,11 +579,41 @@ fn is_transistor_of(interface: &ModelSubcircuitInterface, kind: ComponentType) -
 /// none and builds its own.
 #[derive(Default)]
 pub struct PartsIndexMemo {
-    /// The index, by the key of what it was built from and that of the
-    /// library folders' snapshot beside it.
-    index: std::cell::RefCell<Option<(u64, u64, Arc<Catalog>)>>,
+    /// The index, with the keys of what it was built from.
+    index: std::cell::RefCell<Option<HeldIndex>>,
+    /// What the model files list, by the key of what it was read from.
+    listing: std::cell::RefCell<Option<(u64, Arc<Listing>)>>,
     /// What it read of the drawings.
     drawings: std::cell::RefCell<DrawingsRead>,
+}
+
+/// An index the memo holds, by the keys of what it was built from.
+struct HeldIndex {
+    /// The key of what it was built from.
+    made: u64,
+    /// The key of the library folders' snapshot beside it.
+    beside: u64,
+    /// The key of the listing it was built on.
+    listed: u64,
+    index: Arc<Catalog>,
+}
+
+/// What the index lists of the project's model files, and the names the
+/// RSpice library defines, which no drawing changes: an edit to a drawing
+/// gives the parts their users again and lists nothing again.
+struct Listing {
+    /// The model files, in lookup order, each with no users yet.
+    sources: Vec<SourceRow>,
+    /// Their parts, in lookup order, each with no users yet.
+    parts: Vec<PartRow>,
+    /// The key of the first part of each name, by the name in upper case.
+    first_source: Arc<BTreeMap<String, String>>,
+    /// The sources that define each name, by the name in upper case, in
+    /// lookup order: the model files, then the RSpice library.
+    definitions: BTreeMap<String, Vec<String>>,
+    /// The places among `parts` of each name's copies, in lookup order, by
+    /// the name in upper case.
+    copies: HashMap<String, Vec<usize>>,
 }
 
 /// What the index reads of the project's drawings.
@@ -616,24 +663,51 @@ impl Model {
     /// file at a time, stand beside what is built from the project and are
     /// taken in without building that again.
     pub fn parts_index(&self) -> Arc<Catalog> {
-        let made = revision(self);
+        let listed = listing_revision(self);
+        let made = revision(self, listed);
         let folders = self.library_folder_reading.published();
         let snapshot = LibraryFolderReading::key(&folders);
         let mut memo = self.parts_index_memo.index.borrow_mut();
         let mut index = match memo.take() {
-            Some((held, beside, index)) if held == made => {
-                if beside == snapshot {
-                    *memo = Some((held, beside, Arc::clone(&index)));
+            Some(held) if held.made == made => {
+                if held.beside == snapshot {
+                    let index = Arc::clone(&held.index);
+                    *memo = Some(held);
                     return index;
                 }
-                Arc::unwrap_or_clone(index)
+                Arc::unwrap_or_clone(held.index)
             }
-            _ => build(self),
+            held => {
+                // An index built on the same listing lends its search to
+                // one whose rows are the same.
+                let held = held.filter(|held| held.listed == listed);
+                let held = held.as_ref().map(|held| &*held.index);
+                catalog_of(self, &self.listing(listed), held)
+            }
         };
         index.folders = folders::Folders::of(folders, &self.model_library_manager);
         let index = Arc::new(index);
-        *memo = Some((made, snapshot, Arc::clone(&index)));
+        *memo = Some(HeldIndex {
+            made,
+            beside: snapshot,
+            listed,
+            index: Arc::clone(&index),
+        });
         index
+    }
+
+    /// What the model files list, read again only when `key`, the key of
+    /// what it reads, has moved.
+    fn listing(&self, key: u64) -> Arc<Listing> {
+        let mut memo = self.parts_index_memo.listing.borrow_mut();
+        match memo.as_ref() {
+            Some((held, listing)) if *held == key => Arc::clone(listing),
+            _ => {
+                let listing = Arc::new(listing(self));
+                *memo = Some((key, Arc::clone(&listing)));
+                listing
+            }
+        }
     }
 
     /// Read the folders of Preferences > Libraries that have not been read,
@@ -649,8 +723,8 @@ impl Model {
     }
 }
 
-/// A key that moves whenever anything the catalog reads changes.
-pub fn revision(model: &Model) -> u64 {
+/// A key that moves whenever anything the listing reads changes.
+fn listing_revision(model: &Model) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     // The model files and what each says: a card edited in place moves it
@@ -662,6 +736,15 @@ pub fn revision(model: &Model) -> u64 {
     for library in model.model_library_manager.lookup_order() {
         model.sections_read(library).hash(&mut hasher);
     }
+    hasher.finish()
+}
+
+/// A key that moves whenever anything the catalog reads changes, over
+/// `listed`, the key of the listing it is built on.
+fn revision(model: &Model, listed: u64) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    listed.hash(&mut hasher);
     model.workspace.content.project.path.hash(&mut hasher);
     // The cells, which say whether a part is an instance of one or was
     // placed from a model file, and what its symbol was made from.
@@ -754,6 +837,13 @@ impl DrawingRead {
 
 /// Build the catalog from the project.
 pub fn build(model: &Model) -> Catalog {
+    catalog_of(model, &listing(model), None)
+}
+
+/// The catalog over `listing`, the project's drawings giving its parts their
+/// users. `held`, an index built on the same listing, lends its search when
+/// the rows are the same.
+fn catalog_of(model: &Model, listing: &Listing, held: Option<&Catalog>) -> Catalog {
     let drawings = model.drawings();
     let mut used: BTreeMap<String, Vec<PartUser>> = BTreeMap::new();
     // The first spelling the design gives each name a run can only look up
@@ -790,6 +880,8 @@ pub fn build(model: &Model) -> Catalog {
         }
     }
     let mut catalog = Catalog {
+        sources: listing.sources.clone(),
+        parts: Arc::new(listing.parts.clone()),
         project_folder: model
             .workspace
             .content
@@ -798,8 +890,108 @@ pub fn build(model: &Model) -> Catalog {
             .as_deref()
             .and_then(std::path::Path::parent)
             .map(std::path::Path::to_path_buf),
+        read_first: Arc::clone(&listing.first_source),
         ..Catalog::default()
     };
+    give_users(&mut catalog, &listing.copies, &used, &named, model);
+    // The RSpice library: the functional parts, each bare device, run at
+    // SPICE's defaults, then the Verilog-A models.
+    let first_source = &listing.first_source;
+    let placed = users::BuiltInPlacements::of(&drawings);
+    let mut library = functional_parts(model, &placed.functional, first_source);
+    let generic = rspice_core::library::GenericDeviceFamily::ALL
+        .iter()
+        .map(|family| {
+            let name = family.model_name().to_owned();
+            let upper = name.to_ascii_uppercase();
+            let runs = !first_source.contains_key(&upper);
+            PartRow {
+                key: format!("rspice\u{1f}{name}"),
+                card: name.clone(),
+                bins: 1,
+                name: name.clone(),
+                library: None,
+                source: SourceKey::RSpiceLibrary,
+                source_name: RSPICE_LIBRARY.to_owned(),
+                form: PartForm::Generic,
+                class: class_of_type(family.model_type()),
+                kind: generic_kind(family.model_type(), family.level()),
+                description: "SPICE defaults: every parameter at the engine's default.".to_owned(),
+                section: None,
+                path: None,
+                line: None,
+                text: Some(family.card_source().trim().to_owned()),
+                also_in: Vec::new(),
+                runs,
+                read: true,
+                used_by: used.get(&upper).cloned().unwrap_or_default(),
+                ratings: Vec::new(),
+                datasheet: Default::default(),
+                keywords: device_class_keywords(&type_device(
+                    &family.model_type().to_ascii_lowercase(),
+                )),
+                functional: None,
+                older: Vec::new(),
+                in_folder: None,
+            }
+        })
+        .collect::<Vec<_>>();
+    library.extend(generic);
+    library.extend(veriloga::parts(&placed.veriloga));
+    catalog.sources.push(SourceRow {
+        key: SourceKey::RSpiceLibrary,
+        name: RSPICE_LIBRARY.to_owned(),
+        order: Some(listing.sources.len() + 1),
+        parts: library.len(),
+        kept: Kept::Library,
+        path: None,
+        sections: Vec::new(),
+        includes: Vec::new(),
+        about: "The functional parts placed from the Component shelf; the devices SPICE \
+                defines, each at the engine's defaults, for a part no model file defines; and \
+                the compact models RSpice compiles from their Verilog-A source."
+            .to_owned(),
+        used: library.iter().map(|part| part.used_by.len()).sum(),
+    });
+    // No run looks a Verilog-A model up by name, so no file defines it too.
+    for part in (library.iter_mut()).filter(|part| part.form != PartForm::VerilogA) {
+        part.also_in = also_in(&listing.definitions, part);
+    }
+    Arc::make_mut(&mut catalog.parts).extend(library);
+    // A size bin of a family a source defines is defined with it.
+    let definitions = &listing.definitions;
+    catalog.undefined = used
+        .into_iter()
+        .filter(|(name, _)| {
+            !definitions.contains_key(name)
+                && !bin_base(name).is_some_and(|family| definitions.contains_key(family))
+        })
+        .filter_map(|(name, used_by)| Some(PartRow::undefined(looked_up.remove(&name)?, used_by)))
+        .collect();
+    users::in_order(&mut catalog);
+    catalog.place_parts(held);
+    catalog
+}
+
+/// Every other source that defines `part`'s name, in lookup order.
+fn also_in(definitions: &BTreeMap<String, Vec<String>>, part: &PartRow) -> Vec<String> {
+    let upper = part.looked_up_as().to_ascii_uppercase();
+    definitions
+        .get(&upper)
+        .map(|sources| {
+            sources
+                .iter()
+                .filter(|source| **source != part.source_name)
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// What the project's model files list, in lookup order, and the names the
+/// RSpice library defines after them.
+fn listing(model: &Model) -> Listing {
+    let mut sources = Vec::new();
     let mut listed = Vec::new();
     let mut first_source: BTreeMap<String, String> = BTreeMap::new();
     let mut definitions: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -838,7 +1030,7 @@ pub fn build(model: &Model) -> Catalog {
             .filter(|name| Some(*name) != root_name)
             .map(|name| name.to_string_lossy().into_owned())
             .collect();
-        catalog.sources.push(SourceRow {
+        sources.push(SourceRow {
             key,
             name,
             order: Some(index + 1),
@@ -852,100 +1044,38 @@ pub fn build(model: &Model) -> Catalog {
         });
         listed.extend(parts);
     }
-    catalog.parts = Arc::new(listed);
-    give_users(&mut catalog, &used, &named, model);
-    // The RSpice library: the functional parts, each bare device, run at
-    // SPICE's defaults, then the Verilog-A models.
-    catalog.read_first = Arc::new(first_source);
-    let first_source = Arc::clone(&catalog.read_first);
-    let placed = users::BuiltInPlacements::of(&drawings);
-    let mut library = functional_parts(model, &placed.functional, &first_source, &mut definitions);
-    let generic = rspice_core::library::GenericDeviceFamily::ALL
-        .iter()
-        .map(|family| {
-            let name = family.model_name().to_owned();
-            let upper = name.to_ascii_uppercase();
-            let runs = !first_source.contains_key(&upper);
-            definitions
-                .entry(upper.clone())
-                .or_default()
-                .push(RSPICE_LIBRARY.to_owned());
-            PartRow {
-                key: format!("rspice\u{1f}{name}"),
-                card: name.clone(),
-                bins: 1,
-                name: name.clone(),
-                library: None,
-                source: SourceKey::RSpiceLibrary,
-                source_name: RSPICE_LIBRARY.to_owned(),
-                form: PartForm::Generic,
-                class: class_of_type(family.model_type()),
-                kind: generic_kind(family.model_type(), family.level()),
-                description: "SPICE defaults: every parameter at the engine's default.".to_owned(),
-                section: None,
-                path: None,
-                line: None,
-                text: Some(family.card_source().trim().to_owned()),
-                also_in: Vec::new(),
-                runs,
-                read: true,
-                used_by: used.get(&upper).cloned().unwrap_or_default(),
-                ratings: Vec::new(),
-                datasheet: Default::default(),
-                keywords: device_class_keywords(&type_device(
-                    &family.model_type().to_ascii_lowercase(),
-                )),
-                functional: None,
-                older: Vec::new(),
-                in_folder: None,
-            }
-        })
-        .collect::<Vec<_>>();
-    library.extend(generic);
-    library.extend(veriloga::parts(&placed.veriloga));
-    catalog.sources.push(SourceRow {
-        key: SourceKey::RSpiceLibrary,
-        name: RSPICE_LIBRARY.to_owned(),
-        order: Some(libraries.len() + 1),
-        parts: library.len(),
-        kept: Kept::Library,
-        path: None,
-        sections: Vec::new(),
-        includes: Vec::new(),
-        about: "The functional parts placed from the Component shelf; the devices SPICE \
-                defines, each at the engine's defaults, for a part no model file defines; and \
-                the compact models RSpice compiles from their Verilog-A source."
-            .to_owned(),
-        used: library.iter().map(|part| part.used_by.len()).sum(),
-    });
-    let parts = Arc::make_mut(&mut catalog.parts);
-    parts.extend(library);
-    // No run looks a Verilog-A model up by name, so no file defines it too.
-    for part in (parts.iter_mut()).filter(|part| part.form != PartForm::VerilogA) {
-        let upper = part.looked_up_as().to_ascii_uppercase();
-        part.also_in = definitions
-            .get(&upper)
-            .map(|sources| {
-                sources
-                    .iter()
-                    .filter(|source| **source != part.source_name)
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
+    // The RSpice library's names: the functional parts, then each bare
+    // device.
+    for (part, _) in functional_library_parts() {
+        definitions
+            .entry(part.name.to_ascii_uppercase())
+            .or_default()
+            .push(RSPICE_LIBRARY.to_owned());
     }
-    // A size bin of a family a source defines is defined with it.
-    catalog.undefined = used
-        .into_iter()
-        .filter(|(name, _)| {
-            !definitions.contains_key(name)
-                && !bin_base(name).is_some_and(|family| definitions.contains_key(family))
-        })
-        .filter_map(|(name, used_by)| Some(PartRow::undefined(looked_up.remove(&name)?, used_by)))
-        .collect();
-    users::in_order(&mut catalog);
-    catalog.place_parts();
-    catalog
+    for family in rspice_core::library::GenericDeviceFamily::ALL {
+        definitions
+            .entry(family.model_name().to_ascii_uppercase())
+            .or_default()
+            .push(RSPICE_LIBRARY.to_owned());
+    }
+    for part in &mut listed {
+        part.also_in = also_in(&definitions, part);
+    }
+    // The copies of each name in the model files, in lookup order.
+    let mut copies: HashMap<String, Vec<usize>> = HashMap::new();
+    for (index, part) in listed.iter().enumerate() {
+        copies
+            .entry(part.name.to_ascii_uppercase())
+            .or_default()
+            .push(index);
+    }
+    Listing {
+        sources,
+        parts: listed,
+        first_source: Arc::new(first_source),
+        definitions,
+        copies,
+    }
 }
 
 /// Each name's users given to the copy of it a run reads, as
@@ -956,20 +1086,11 @@ pub fn build(model: &Model) -> Catalog {
 /// count follows.
 fn give_users(
     catalog: &mut Catalog,
+    defined: &HashMap<String, Vec<usize>>,
     used: &BTreeMap<String, Vec<PartUser>>,
     named: &BTreeMap<String, String>,
     model: &Model,
 ) {
-    // The copies of each name in the model files, in lookup order.
-    let mut defined: HashMap<String, Vec<usize>> = HashMap::new();
-    for (index, part) in catalog.parts.iter().enumerate() {
-        if part.library.is_some() {
-            defined
-                .entry(part.name.to_ascii_uppercase())
-                .or_default()
-                .push(index);
-        }
-    }
     let copies_of = |name: &str| {
         let copies = defined.get(&name.to_ascii_uppercase());
         copies.into_iter().flatten().copied()
@@ -1014,13 +1135,12 @@ fn give_users(
                 .extend(parts.iter().cloned());
         }
     }
+    let mut counts: HashMap<&SourceKey, usize> = HashMap::new();
+    for part in catalog.parts.iter().filter(|part| !part.used_by.is_empty()) {
+        *counts.entry(&part.source).or_default() += part.used_by.len();
+    }
     for source in &mut catalog.sources {
-        source.used = catalog
-            .parts
-            .iter()
-            .filter(|part| part.source == source.key)
-            .map(|part| part.used_by.len())
-            .sum();
+        source.used = counts.get(&source.key).copied().unwrap_or_default();
     }
 }
 
@@ -1031,23 +1151,14 @@ fn functional_parts(
     model: &Model,
     placed: &BTreeMap<String, Vec<PartUser>>,
     first_source: &BTreeMap<String, String>,
-    definitions: &mut BTreeMap<String, Vec<String>>,
 ) -> Vec<PartRow> {
     let older = Arc::clone(&drawings_read(model).older);
-    rspice_core::netlist::functional_library()
-        .iter()
-        .filter_map(|part| {
-            let descriptor = crate::state::functional_parts()
-                .iter()
-                .find(|descriptor| descriptor.subcircuit.eq_ignore_ascii_case(&part.name))?;
+    functional_library_parts()
+        .map(|(part, descriptor)| {
             let upper = part.name.to_ascii_uppercase();
-            definitions
-                .entry(upper.clone())
-                .or_default()
-                .push(RSPICE_LIBRARY.to_owned());
             let op_amp = functional_op_amp(part);
             let used_by = placed.get(&upper).cloned().unwrap_or_default();
-            Some(PartRow {
+            PartRow {
                 key: format!("rspice\u{1f}{}", part.name),
                 name: descriptor.display_name.to_owned(),
                 card: part.name.clone(),
@@ -1081,9 +1192,27 @@ fn functional_parts(
                     .cloned()
                     .collect(),
                 in_folder: None,
-            })
+            }
         })
         .collect()
+}
+
+/// The parts of the RSpice library's functional library that the
+/// Component shelf places, each with its descriptor, in the library's order.
+fn functional_library_parts() -> impl Iterator<
+    Item = (
+        &'static rspice_core::netlist::FunctionalLibraryPart,
+        &'static FunctionalPartDescriptor,
+    ),
+> {
+    rspice_core::netlist::functional_library()
+        .iter()
+        .filter_map(|part| {
+            let descriptor = crate::state::functional_parts()
+                .iter()
+                .find(|descriptor| descriptor.subcircuit.eq_ignore_ascii_case(&part.name))?;
+            Some((part, descriptor))
+        })
 }
 
 /// Whether a functional part is an op-amp, measured on the op-amp's bench.
@@ -1224,19 +1353,13 @@ fn library_parts(
                 })
         })
     };
-    cards.sort_by(|left, right| {
+    cards.sort_by_cached_key(|(card, section)| {
         (
-            order(&left.1),
-            elsewhere(&left.0.name, &left.1),
-            left.1.as_deref(),
-            left.0.name.to_ascii_lowercase(),
+            order(section),
+            elsewhere(&card.name, section),
+            section.clone(),
+            card.name.to_ascii_lowercase(),
         )
-            .cmp(&(
-                order(&right.1),
-                elsewhere(&right.0.name, &right.1),
-                right.1.as_deref(),
-                right.0.name.to_ascii_lowercase(),
-            ))
     });
     // A foundry writes one device as size bins, `nmos_3p3.0` to `.15`: the
     // bins are one part, under the name a design gives it, which a run
@@ -1294,7 +1417,7 @@ fn library_parts(
         });
     }
     let mut subcircuits = library.subcircuits.values().collect::<Vec<_>>();
-    subcircuits.sort_by_key(|interface| {
+    subcircuits.sort_by_cached_key(|interface| {
         (
             interface.name.to_ascii_lowercase(),
             order(&interface.section),
