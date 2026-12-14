@@ -24,8 +24,8 @@ use std::collections::BTreeMap;
 
 use egui::{Context, Id};
 use rspice_simulation::project_veriloga::build_profile::{
-    VerilogABuildProfile, VerilogACheckProfile, VerilogAFallbackPolicy, is_portable_include_path,
-    is_preprocessor_symbol, resolve_veriloga_build_profile,
+    VerilogABuildProfile, VerilogACheckProfile, is_portable_include_path, is_preprocessor_symbol,
+    resolve_veriloga_build_profile,
 };
 
 use crate::ui::widgets::{CommandForm, DialogChoice, FieldLine, FormRows, ListWords};
@@ -70,18 +70,12 @@ pub struct VerilogABuildSettingsDraft {
     /// The top modules the source declares: the entry module's choices.
     pub modules: Vec<String>,
     pub entry_module: String,
-    pub generated_rust: bool,
-    pub native_x64_jit: bool,
-    pub reject_fallback: bool,
     pub include_paths: Vec<String>,
     pub include_draft: String,
     pub defines: Vec<(String, String)>,
     pub define_draft: String,
     pub(crate) undefines: Vec<String>,
     pub(crate) undefine_draft: String,
-    /// Whether the profile carried undefines when the form opened. The row is
-    /// shown only then: almost no profile has one.
-    show_undefines: bool,
     pub checks: VerilogACheckProfile,
     /// Why the last save was refused, when no field owns the reason.
     pub error: Option<String>,
@@ -97,13 +91,6 @@ impl VerilogABuildSettingsDraft {
         if draft.modules.len() > 1 {
             profile.entry_modules = vec![draft.entry_module];
         }
-        profile.targets.generated_rust = draft.generated_rust;
-        profile.targets.native_x64_jit = draft.native_x64_jit;
-        profile.targets.fallback = if draft.reject_fallback {
-            VerilogAFallbackPolicy::Reject
-        } else {
-            VerilogAFallbackPolicy::Allow
-        };
         profile.include_paths = draft.include_paths;
         profile.preprocessor.defines = draft.defines.into_iter().collect::<BTreeMap<_, _>>();
         profile.preprocessor.undefines = draft.undefines;
@@ -280,9 +267,6 @@ pub fn open_veriloga_build_settings(
     *form = Some(VerilogABuildSettingsDraft {
         modules,
         entry_module,
-        generated_rust: profile.targets.generated_rust,
-        native_x64_jit: profile.targets.native_x64_jit,
-        reject_fallback: profile.targets.fallback == VerilogAFallbackPolicy::Reject,
         include_paths: profile.include_paths.clone(),
         include_draft: String::new(),
         defines: profile
@@ -292,7 +276,6 @@ pub fn open_veriloga_build_settings(
             .map(|(name, value)| (name.clone(), value.clone()))
             .collect(),
         define_draft: String::new(),
-        show_undefines: !profile.preprocessor.undefines.is_empty(),
         undefines: profile.preprocessor.undefines.clone(),
         undefine_draft: String::new(),
         checks: profile.checks,
@@ -585,32 +568,30 @@ fn form_body(
     }
     refusal_line(rows, define_id(), refusals.define.as_ref());
 
-    if draft.show_undefines {
-        let (undefine_hint, add_undefine) = (
-            text(MessageId::VerilogABuildSettingsUndefineHint),
-            text(MessageId::VerilogABuildSettingsAddUndefine),
-        );
-        let entries = draft.undefines.clone();
-        let edit = rows.list(
-            &text(MessageId::VerilogABuildSettingsUndefines),
-            undefine_id(),
-            &entries,
-            &mut draft.undefine_draft,
-            ListWords {
-                hint: &undefine_hint,
-                add: &add_undefine,
-                remove: &remove,
-            },
-        );
-        edited |= edit.field.changed() || edit.add || edit.remove.is_some();
-        if let Some(index) = edit.remove {
-            draft.undefines.remove(index);
-        }
-        if edit.add {
-            let _ = draft.add_undefine(messages);
-        }
-        refusal_line(rows, undefine_id(), refusals.undefine.as_ref());
+    let (undefine_hint, add_undefine) = (
+        text(MessageId::VerilogABuildSettingsUndefineHint),
+        text(MessageId::VerilogABuildSettingsAddUndefine),
+    );
+    let entries = draft.undefines.clone();
+    let edit = rows.list(
+        &text(MessageId::VerilogABuildSettingsUndefines),
+        undefine_id(),
+        &entries,
+        &mut draft.undefine_draft,
+        ListWords {
+            hint: &undefine_hint,
+            add: &add_undefine,
+            remove: &remove,
+        },
+    );
+    edited |= edit.field.changed() || edit.add || edit.remove.is_some();
+    if let Some(index) = edit.remove {
+        draft.undefines.remove(index);
     }
+    if edit.add {
+        let _ = draft.add_undefine(messages);
+    }
+    refusal_line(rows, undefine_id(), refusals.undefine.as_ref());
 
     let [units, convergence, discontinuities, hidden, portability] = [
         MessageId::VerilogABuildSettingsUnitsRanges,
@@ -631,47 +612,5 @@ fn form_body(
             (portability.as_str(), &mut checks.portability),
         ],
     );
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        edited |= advanced_rows(rows, draft, messages);
-    }
-    edited
-}
-
-/// What the compile also produces and what happens when one of those builds
-/// fails. These choose among native-code back ends, which the browser build
-/// does not have.
-#[cfg(not(target_arch = "wasm32"))]
-fn advanced_rows(
-    rows: &mut FormRows<'_>,
-    draft: &mut VerilogABuildSettingsDraft,
-    messages: &MessageCatalog,
-) -> bool {
-    let text = |id| messages.text(id);
-    rows.section(&text(MessageId::VerilogABuildSettingsAdvanced));
-    let (generated, jit) = (
-        text(MessageId::VerilogABuildSettingsGeneratedRust),
-        text(MessageId::VerilogABuildSettingsNativeJit),
-    );
-    let mut edited = rows.check_columns(
-        &text(MessageId::VerilogABuildSettingsTargets),
-        &mut [
-            (generated.as_str(), &mut draft.generated_rust),
-            (jit.as_str(), &mut draft.native_x64_jit),
-        ],
-    );
-    let (interpreter, fail) = (
-        text(MessageId::VerilogABuildSettingsUseInterpreter),
-        text(MessageId::VerilogABuildSettingsFailCompile),
-    );
-    let mut fallback = usize::from(draft.reject_fallback);
-    if rows.choice(
-        &text(MessageId::VerilogABuildSettingsFallback),
-        &[interpreter.as_str(), fail.as_str()],
-        &mut fallback,
-    ) {
-        draft.reject_fallback = fallback == 1;
-        edited = true;
-    }
     edited
 }

@@ -17,9 +17,7 @@ use rspice_app_code::workbench::code::commands::SourceCommand;
 use rspice_app_code::workbench::documents::source_editing;
 use rspice_app_workbench::workbench::framework::command_registry::ids;
 use rspice_app_workbench::workbench::localization::{MessageId, UiTextLocale};
-use rspice_simulation::project_veriloga::build_profile::{
-    VerilogAFallbackPolicy, resolve_veriloga_build_profile,
-};
+use rspice_simulation::project_veriloga::build_profile::resolve_veriloga_build_profile;
 
 /// Two top modules in one file, so the entry module is a real choice.
 const TWO_MODULES: &str = "module gain(p, n);\n  inout p, n;\n  electrical p, n;\n  parameter real g = 1m;\n  analog I(p, n) <+ g * V(p, n);\nendmodule\n\nmodule gain_fast(p, n);\n  inout p, n;\n  electrical p, n;\n  parameter real g = 2m;\n  analog I(p, n) <+ g * V(p, n);\nendmodule\n";
@@ -146,9 +144,6 @@ fn build_settings_round_trips_every_field_through_the_profile_document() {
     assert_eq!(form.modules, ["gain", "gain_fast"]);
     assert_eq!(form.entry_module, "gain", "the module the view binds");
     form.entry_module = "gain_fast".to_owned();
-    form.generated_rust = true;
-    form.native_x64_jit = true;
-    form.reject_fallback = true;
     form.include_paths = vec!["include".to_owned(), "models/common".to_owned()];
     form.defines = vec![("WIDTH".to_owned(), "8".to_owned())];
     // Still in its field: Save takes it rather than dropping it.
@@ -173,10 +168,6 @@ fn build_settings_round_trips_every_field_through_the_profile_document() {
     );
     let profile = resolved.profile;
     assert_eq!(profile.entry_modules, ["gain_fast"]);
-    assert!(profile.targets.portable_interpreter);
-    assert!(profile.targets.generated_rust);
-    assert!(profile.targets.native_x64_jit);
-    assert_eq!(profile.targets.fallback, VerilogAFallbackPolicy::Reject);
     assert_eq!(profile.include_paths, ["include", "models/common"]);
     assert_eq!(
         profile.preprocessor.defines,
@@ -200,7 +191,6 @@ fn build_settings_round_trips_every_field_through_the_profile_document() {
     app.execute_command_key(SourceCommand::VerilogABuildSettings.key());
     let reread = draft(&mut app);
     assert_eq!(reread.entry_module, "gain_fast");
-    assert!(reread.generated_rust && reread.native_x64_jit && reread.reject_fallback);
     assert_eq!(reread.include_paths, ["include", "models/common"]);
     assert_eq!(
         reread.defines,
@@ -389,7 +379,7 @@ fn build_settings_save_is_refused_on_a_read_only_project() {
     assert!(app.command_key_enabled(SourceCommand::VerilogABuildSettings.key()));
     app.execute_command_key(SourceCommand::VerilogABuildSettings.key());
     let before = source_editing::selected_veriloga_source_in(&app.state.model).unwrap();
-    draft(&mut app).generated_rust = true;
+    draft(&mut app).checks.convergence = false;
 
     let refusal = save(&mut app).expect_err("read-only refuses");
     assert_eq!(
@@ -444,23 +434,13 @@ fn a_refused_entry_is_stated_under_its_field_and_holds_save() {
     let ctx = themed_context();
     frame_with(&ctx, &mut app, DESKTOP, Vec::new());
     let output = frame_with(&ctx, &mut app, DESKTOP, Vec::new());
-    // The form's own check and radio marks: the inspector behind the dialog
-    // names its build targets with the same words.
-    let mark = |output: &egui::FullOutput, id| {
-        use egui::accesskit::Role;
-        node_rect(
-            named_nodes(output, &messages().text(id))
-                .find(|node| matches!(node.role(), Role::CheckBox | Role::RadioButton))
-                .unwrap_or_else(|| panic!("{id:?} mark")),
-        )
-    };
-    let ordinary = mark(&output, MessageId::VerilogABuildSettingsUseInterpreter).top()
-        - mark(&output, MessageId::VerilogABuildSettingsGeneratedRust).bottom();
-    assert!(ordinary > 0.0, "rows stand apart: {ordinary}");
     let (include, defines) = (
         MessageId::VerilogABuildSettingsIncludePaths,
         MessageId::VerilogABuildSettingsDefines,
     );
+    // Two lists with nothing refused stand the ordinary row gap apart.
+    let ordinary = gap_between_fields(&output, defines, MessageId::VerilogABuildSettingsUndefines);
+    assert!(ordinary > 0.0, "rows stand apart: {ordinary}");
     assert!(
         (gap_between_fields(&output, include, defines) - ordinary).abs() < 0.5,
         "with nothing refused, a list is followed by the ordinary row gap of {ordinary}"
