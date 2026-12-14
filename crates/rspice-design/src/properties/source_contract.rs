@@ -1470,8 +1470,7 @@ pub fn load_findings(
     if mode == LoadMode::Power && text("von").is_none() {
         findings.push(SourceContractFinding::advisory(
             "von",
-            "A constant-power load can hold a supply that starts from 0 V near zero; a turn-on \
-             voltage lets it start.",
+            "A supply rising from 0 V can stall near zero; a turn-on voltage lets it start.",
         ));
     }
 }
