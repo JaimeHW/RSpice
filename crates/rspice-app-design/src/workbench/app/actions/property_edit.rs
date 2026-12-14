@@ -38,6 +38,9 @@ fn authoritative_cell_instance_sheet(
     if binding.is_builtin_functional() {
         return functional_property_sheet(binding).map(Some);
     }
+    if binding.is_builtin_converter() {
+        return converter_property_sheet(binding).map(Some);
+    }
     if binding.is_generated_veriloga() {
         return generated_veriloga_property_sheet(binding).map(Some);
     }
@@ -382,6 +385,70 @@ fn functional_property_sheet(
             if !described.unit.is_empty() {
                 definition = definition.with_unit(described.unit);
             }
+        }
+        sheet.add(definition);
+    }
+    Ok(sheet)
+}
+
+/// A converter's sheet: its settings in words, in the order and categories
+/// its catalog gives them, each mode's own fields shown only in that mode.
+fn converter_property_sheet(
+    binding: &crate::state::LibraryCellInstance,
+) -> Result<PropertySheet, String> {
+    use rspice_design::schematic::converter_catalog::{
+        SettingForm, converter_settings, validate_converter_binding,
+    };
+    use rspice_vocabulary::property::VisibilityCondition;
+    let (descriptor, _) = validate_converter_binding(binding)?;
+    let mut sheet = cell_instance_identity_sheet();
+    for (index, setting) in converter_settings(descriptor.kind).iter().enumerate() {
+        let definition = PropertyDefinition::new(setting.name)
+            .with_display_name(setting.label)
+            .with_description(setting.description)
+            .with_order(index as i32)
+            .with_category(setting.category);
+        let mut definition =
+            match setting.form {
+                SettingForm::Bits => definition
+                    .with_type(PropertyType::Number)
+                    .with_default(PropertyValue::number(8.0))
+                    .integer()
+                    .with_range(
+                        1.0,
+                        rspice_design::schematic::converter_catalog::CONVERTER_BITS_MAX as f64,
+                    ),
+                SettingForm::Choice(labels) => definition
+                    .with_type(PropertyType::Enum)
+                    .with_default(PropertyValue::enumeration(
+                        labels[0],
+                        labels.iter().map(|label| (*label).to_owned()).collect(),
+                    )),
+                SettingForm::Number {
+                    unit,
+                    default,
+                    time,
+                    blank,
+                } => {
+                    let mut definition = definition
+                        .with_type(PropertyType::Expression)
+                        .with_default(PropertyValue::expression(default))
+                        .with_max_length(512)
+                        .with_unit(unit);
+                    if time {
+                        definition = definition.with_min(0.0, false);
+                    }
+                    if let Some(blank) = blank {
+                        definition = definition.with_default_hint(blank);
+                    }
+                    definition
+                }
+            };
+        if let Some((property, value)) = setting.shown_when {
+            definition = definition.with_visibility(VisibilityCondition::WhenPropertyEquals {
+                property: property.to_owned(),
+                value: value.to_owned(),
+            });
         }
         sheet.add(definition);
     }

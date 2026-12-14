@@ -41,6 +41,9 @@ use rspice_vocabulary::hierarchy_path::InstancePath;
 
 mod added_lines;
 mod connectivity;
+#[cfg(test)]
+mod converter_tests;
+mod converters;
 mod directive_notes;
 mod formatting;
 #[cfg(test)]

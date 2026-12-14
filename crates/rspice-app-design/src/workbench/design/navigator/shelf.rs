@@ -28,6 +28,9 @@ use library_parts::{
 use std::collections::BTreeMap;
 
 use egui::{Response, ScrollArea, Ui};
+use rspice_design::schematic::converter_catalog::{
+    ConverterDescriptor, converter_library_binding, converter_part,
+};
 use rspice_design::schematic::device_catalog::CatalogXspiceDeviceDescriptor;
 
 use crate::schematic::symbols::SymbolLibrary;
@@ -506,6 +509,8 @@ pub enum ShelfEntry {
     BuiltinXspice(String),
     /// A functional part, by its catalog stable id.
     Functional(String),
+    /// A multi-bit converter, by its catalog stable id.
+    Converter(String),
     /// A build-time generated Verilog-A model, by its model name.
     GeneratedVerilogA(String),
     /// A project-library cell view.
@@ -530,6 +535,9 @@ impl ShelfEntry {
         }
         if let Some(functional) = binding.builtin_functional.as_ref() {
             return Self::Functional(functional.stable_id.clone());
+        }
+        if let Some(converter) = binding.builtin_converter.as_ref() {
+            return Self::Converter(converter.stable_id.clone());
         }
         if let Some(veriloga) = binding.generated_veriloga.as_ref() {
             return Self::GeneratedVerilogA(veriloga.model_name.clone());
@@ -561,6 +569,7 @@ impl ShelfEntry {
             }
             Self::BuiltinXspice(id) => format!("xspice{SHELF_ENTRY_FIELD}{id}"),
             Self::Functional(id) => format!("functional{SHELF_ENTRY_FIELD}{id}"),
+            Self::Converter(id) => format!("converter{SHELF_ENTRY_FIELD}{id}"),
             Self::GeneratedVerilogA(model) => format!("veriloga{SHELF_ENTRY_FIELD}{model}"),
             Self::Supply(name) => format!("supply{SHELF_ENTRY_FIELD}{name}"),
             Self::Cell {
@@ -589,6 +598,7 @@ impl ShelfEntry {
             },
             "xspice" => Self::BuiltinXspice(fields.next()?.to_owned()),
             "functional" => Self::Functional(fields.next()?.to_owned()),
+            "converter" => Self::Converter(fields.next()?.to_owned()),
             "veriloga" => Self::GeneratedVerilogA(fields.next()?.to_owned()),
             "supply" => Self::Supply(fields.next()?.to_owned()),
             "cell" => Self::Cell {
@@ -920,6 +930,17 @@ fn resolve_shelf_entry(
                 arm: ShelfArm::Cell(Box::new(functional_library_binding(descriptor))),
             })
         }
+        ShelfEntry::Converter(id) => {
+            let descriptor = converter_part(id)?;
+            Some(ShelfEntryRow {
+                entry: entry.clone(),
+                glyph: ShelfGlyph::Event,
+                label: descriptor.display_name.to_owned(),
+                meta: None,
+                selected: placing_cell && converter_armed(pending, descriptor),
+                arm: ShelfArm::Cell(Box::new(converter_library_binding(descriptor))),
+            })
+        }
         ShelfEntry::GeneratedVerilogA(model) => {
             let descriptor = generated_veriloga_devices()
                 .iter()
@@ -1165,6 +1186,7 @@ pub fn component_catalog(
                 let clicked = match row {
                     PaletteRow::Primitive(entry) => primitive_row(ui, model, entry, 2, symbols),
                     PaletteRow::Functional(descriptor) => functional_row(ui, model, descriptor, 2),
+                    PaletteRow::Converter(descriptor) => converter_row(ui, model, descriptor, 2),
                     PaletteRow::Xspice(descriptor) => xspice_row(ui, model, descriptor, 2),
                     PaletteRow::Supply(entry) => supply_row(ui, model, entry, 2),
                 };
@@ -1700,6 +1722,53 @@ fn functional_armed(
     pending
         .and_then(|binding| binding.builtin_functional.as_ref())
         .is_some_and(|binding| binding.stable_id == descriptor.stable_id)
+}
+
+fn converter_armed(
+    pending: Option<&LibraryCellInstance>,
+    descriptor: &ConverterDescriptor,
+) -> bool {
+    pending
+        .and_then(|binding| binding.builtin_converter.as_ref())
+        .is_some_and(|binding| binding.stable_id == descriptor.stable_id)
+}
+
+fn converter_row(
+    ui: &mut Ui,
+    model: &mut Model,
+    descriptor: &'static ConverterDescriptor,
+    level: usize,
+) -> Option<ShelfArm> {
+    let editor = &model.schematic.session.editor;
+    let selected = editor.tool == Tool::Place(ComponentType::CellInstance)
+        && converter_armed(
+            editor
+                .pending_library_cell
+                .as_ref()
+                .map(|pending| &pending.binding),
+            descriptor,
+        );
+    let response = shelf_part_row(
+        ui,
+        ShelfGlyph::Event,
+        descriptor.display_name,
+        selected,
+        None,
+        level,
+    );
+    let binding = converter_library_binding(descriptor);
+    carry_to_canvas(
+        &response,
+        SchematicShelfDragPayload::library_cell(binding.clone()),
+    );
+    shelf_pin_context_menu(
+        &response,
+        model,
+        &ShelfEntry::Converter(descriptor.stable_id.to_owned()),
+    );
+    response
+        .clicked()
+        .then(|| ShelfArm::Cell(Box::new(binding)))
 }
 
 fn functional_row(
@@ -2318,6 +2387,18 @@ fn answers(
             }
             // Found in the parts index, as every list of parts finds it.
             PaletteRow::Functional(_) => {}
+            PaletteRow::Converter(descriptor) => {
+                let rank = query.rank(&SearchTerms {
+                    label: descriptor.display_name,
+                    keywords: descriptor.keywords,
+                    part_numbers: &[descriptor.model_type],
+                });
+                offer(
+                    &mut others,
+                    rank,
+                    ShelfEntry::Converter(descriptor.stable_id.to_owned()),
+                );
+            }
             PaletteRow::Xspice(descriptor) => {
                 let mut part_numbers = vec![descriptor.model_type];
                 part_numbers.extend_from_slice(descriptor.aliases);

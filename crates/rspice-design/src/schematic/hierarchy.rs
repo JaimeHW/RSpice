@@ -1297,6 +1297,11 @@ impl HierarchySource<'_> {
 /// requires project/library authority unavailable to the schematic core.
 pub fn hierarchy_terminal_discipline(component: &Component, terminal_name: &str) -> PortDiscipline {
     if let Some(binding) = component.library_cell.as_ref()
+        && binding.is_builtin_converter()
+    {
+        return super::converter_catalog::converter_pin_discipline(terminal_name);
+    }
+    if let Some(binding) = component.library_cell.as_ref()
         && binding.is_generated_veriloga()
         && let Ok(descriptor) =
             super::generated_veriloga_catalog::validate_generated_veriloga_binding(binding)

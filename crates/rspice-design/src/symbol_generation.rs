@@ -57,6 +57,9 @@ const CLOCK_WEDGE_HALF: i32 = 3;
 const CLOCK_WEDGE_DEPTH: i32 = 4;
 /// Half-width of a thermal tap's bar and its distance from the body.
 const THERMAL_BAR_HALF: i32 = 3;
+/// A current output's arrow: its half width and its length along the lead.
+const CURRENT_ARROW_HALF: i32 = 3;
+const CURRENT_ARROW_LENGTH: i32 = 6;
 const THERMAL_BAR_INSET: i32 = 4;
 
 /// How wide a column of pin names is, in symbol units.
@@ -105,6 +108,9 @@ pub enum PinMark {
     Clock,
     /// A thermal tap: the bar across the lead of a temperature node.
     Thermal,
+    /// A current output: a filled arrow on the lead, pointing out of the
+    /// body.
+    CurrentOut,
 }
 
 /// What a generated symbol knows about one port besides its name and
@@ -211,6 +217,8 @@ pub struct GeneratedSymbol {
     pub labels: Vec<PinLabel>,
     /// What each pin draws besides its lead, parallel to `pins`.
     pub marks: Vec<PinMark>,
+    /// What the body letters at its centre, as a converter's "ADC".
+    pub title: Option<String>,
 }
 
 impl GeneratedSymbol {
@@ -230,6 +238,7 @@ impl GeneratedSymbol {
             ),
             labels: vec![PinLabel::Inside; count],
             marks: vec![PinMark::Plain; count],
+            title: None,
         }
     }
 
@@ -273,7 +282,11 @@ impl GeneratedSymbol {
                 .chain([(mosfet_arrow(channel).to_vec(), true)])
                 .collect(),
         };
-        outline.extend(self.mark_outlines(clock_wedges));
+        outline.extend(
+            self.mark_outlines(clock_wedges)
+                .into_iter()
+                .map(|(points, closed, _)| (points, closed)),
+        );
         outline
     }
 
@@ -312,22 +325,41 @@ impl GeneratedSymbol {
                 }])
                 .collect(),
         };
+        let title = self.title.iter().map(|title| {
+            let (min, max) = self.body_extent;
+            SymbolShape::Text {
+                anchor: Point::new((min.x + max.x) / 2, (min.y + max.y) / 2),
+                text: title.clone(),
+                size: rspice_design_model::symbol_geometry::SymbolTextSize::Normal,
+                align: rspice_design_model::symbol_geometry::SymbolTextAlign::Center,
+                rotation: Default::default(),
+            }
+        });
         body.into_iter()
             .chain(
                 self.mark_outlines(false)
                     .into_iter()
-                    .map(|(points, closed)| SymbolShape::Polyline {
+                    .map(|(points, closed, filled)| SymbolShape::Polyline {
                         points,
                         closed,
-                        style: Default::default(),
+                        style: if filled {
+                            SymbolStyle {
+                                fill: SymbolFill::Solid,
+                                ..Default::default()
+                            }
+                        } else {
+                            Default::default()
+                        },
                     }),
             )
+            .chain(title)
             .collect()
     }
 
     /// The thermal bars the pins carry, and their clock wedges when
     /// `clock_wedges` asks for them.
-    fn mark_outlines(&self, clock_wedges: bool) -> Vec<(Vec<Point>, bool)> {
+    /// Each mark's points, whether they close and whether they fill.
+    fn mark_outlines(&self, clock_wedges: bool) -> Vec<(Vec<Point>, bool, bool)> {
         let mut outline = Vec::new();
         for (pin, mark) in self.pins.iter().zip(&self.marks) {
             let at = lead_inner(pin.offset, pin.side, Some(self.body_extent));
@@ -349,6 +381,7 @@ impl GeneratedSymbol {
                         point(0, -CLOCK_WEDGE_HALF),
                     ],
                     false,
+                    false,
                 )),
                 PinMark::Thermal => outline.push((
                     vec![
@@ -356,6 +389,16 @@ impl GeneratedSymbol {
                         point(-THERMAL_BAR_INSET, -THERMAL_BAR_HALF),
                     ],
                     false,
+                    false,
+                )),
+                PinMark::CurrentOut => outline.push((
+                    vec![
+                        point(0, CURRENT_ARROW_HALF),
+                        point(-CURRENT_ARROW_LENGTH, 0),
+                        point(0, -CURRENT_ARROW_HALF),
+                    ],
+                    true,
+                    true,
                 )),
             }
         }
@@ -593,6 +636,7 @@ fn generate_amplifier(ports: &[PortSpec], pins: &AmplifierPins) -> GeneratedSymb
         body_extent: (Point::new(-half_body, -half), Point::new(half_body, half)),
         labels: vec![PinLabel::Hidden; ports.len()],
         marks: vec![PinMark::Plain; ports.len()],
+        title: None,
     }
 }
 
@@ -684,6 +728,7 @@ pub fn generate_transistor(
         ),
         labels: vec![PinLabel::Hidden; ports.len()],
         marks: vec![PinMark::Plain; ports.len()],
+        title: None,
     })
 }
 
@@ -1076,6 +1121,7 @@ pub fn generate_interface_symbol(ports: &[PortSpec], pins: &[InterfacePin]) -> G
             // A wedge marks a clock where it enters the body from the side.
             (PinMark::Clock, SymbolPinSide::Left | SymbolPinSide::Right) => PinMark::Clock,
             (PinMark::Thermal, _) => PinMark::Thermal,
+            (PinMark::CurrentOut, _) => PinMark::CurrentOut,
             _ => PinMark::Plain,
         })
         .collect::<Vec<_>>();
@@ -1085,7 +1131,7 @@ pub fn generate_interface_symbol(ports: &[PortSpec], pins: &[InterfacePin]) -> G
             PinMark::Clock => {
                 PinLabel::InsideFrom(GENERATED_STUB + CLOCK_WEDGE_DEPTH + GENERATED_LABEL_GUTTER)
             }
-            PinMark::Plain | PinMark::Thermal => PinLabel::Inside,
+            PinMark::Plain | PinMark::Thermal | PinMark::CurrentOut => PinLabel::Inside,
         })
         .collect();
     GeneratedSymbol {
@@ -1109,6 +1155,7 @@ pub fn generate_interface_symbol(ports: &[PortSpec], pins: &[InterfacePin]) -> G
         ),
         labels,
         marks,
+        title: None,
     }
 }
 

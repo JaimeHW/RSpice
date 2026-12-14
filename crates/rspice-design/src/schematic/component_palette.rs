@@ -63,6 +63,7 @@ pub enum PaletteRow {
     Functional(&'static FunctionalPartDescriptor),
     Xspice(&'static CatalogXspiceDeviceDescriptor),
     Supply(&'static SupplyPaletteEntry),
+    Converter(&'static super::converter_catalog::ConverterDescriptor),
 }
 
 impl PaletteRow {
@@ -72,6 +73,7 @@ impl PaletteRow {
             Self::Functional(descriptor) => descriptor.display_name,
             Self::Xspice(descriptor) => descriptor.display_name,
             Self::Supply(entry) => entry.name,
+            Self::Converter(descriptor) => descriptor.display_name,
         }
     }
 }
@@ -977,6 +979,18 @@ pub fn palette_rows(category: ComponentCategory) -> Vec<PaletteRow> {
         .filter(|section| section.category == category)
         .flat_map(|section| section.entries.iter().map(PaletteRow::Primitive))
         .collect::<Vec<_>>();
+    // The multi-bit converters stand just before the one-bit bridges, so a
+    // search for "adc" lists the converter first.
+    if let Some(bridges) = rows.iter().position(|row| {
+        matches!(row, PaletteRow::Primitive(entry) if entry.kind == ComponentType::XspiceAdcBridge)
+    }) {
+        rows.splice(
+            bridges..bridges,
+            super::converter_catalog::converter_parts()
+                .iter()
+                .map(PaletteRow::Converter),
+        );
+    }
     rows.extend(
         functional_parts()
             .iter()

@@ -797,6 +797,15 @@ impl<'a> NetlistGenerator<'a> {
                         &instance_name,
                     );
                 }
+                if binding.is_builtin_converter() {
+                    return self.generate_converter_instance(
+                        component,
+                        &binding,
+                        &node_names,
+                        &terminal_points,
+                        &instance_name,
+                    );
+                }
                 if binding.is_builtin_functional() {
                     return self.generate_functional_instance(
                         component,

@@ -15,6 +15,7 @@ pub mod component_edit;
 pub mod component_palette;
 pub mod component_references;
 pub mod component_type;
+pub mod converter_catalog;
 pub mod deletion;
 pub mod design_note;
 pub mod device_catalog;

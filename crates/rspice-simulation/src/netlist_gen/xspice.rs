@@ -176,7 +176,7 @@ impl<'a> NetlistGenerator<'a> {
         ))
     }
 
-    fn catalog_terminal_is_connected(&self, component_id: u64, point: Point) -> bool {
+    pub(super) fn catalog_terminal_is_connected(&self, component_id: u64, point: Point) -> bool {
         let Some(net_id) = self.point_to_net.get(&point).copied() else {
             return false;
         };
