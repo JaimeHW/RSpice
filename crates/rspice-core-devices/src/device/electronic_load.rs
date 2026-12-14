@@ -25,7 +25,9 @@
 //! `Vsat=`, which scales a current of either sign.
 //!
 //! A turn-on voltage holds the current, resistance and power laws off below
-//! it and opens them over one knee above it with the cubic `3w² - 2w³`.
+//! it and opens them over one knee above it with the cubic `3w² - 2w³`. A
+//! current limit bends the resistance and power laws onto it by the same
+//! hyperbolic tangent as the regulator's.
 
 use crate::Value;
 
@@ -67,7 +69,8 @@ pub struct LoadLaw {
     pub current_knee: CurrentKnee,
     /// The regulator's resistance above its setpoint. Positive.
     pub slope: Value,
-    /// The regulator's current limit, when it has one. Positive.
+    /// The current the resistance, power and voltage laws bend onto, when
+    /// the load has one. Positive.
     pub current_limit: Option<Value>,
     /// The voltage the current, resistance and power laws stay off below,
     /// when the load has one.
@@ -112,8 +115,8 @@ impl LoadLaw {
     pub fn sink(&self, voltage: Value, setpoint: Value, latched: bool) -> Sink {
         let law = match self.mode {
             LoadMode::ConstantCurrent => self.constant_current(voltage, setpoint),
-            LoadMode::ConstantResistance => constant_resistance(voltage, setpoint),
-            LoadMode::ConstantPower => self.constant_power(voltage, setpoint),
+            LoadMode::ConstantResistance => self.limited(constant_resistance(voltage, setpoint)),
+            LoadMode::ConstantPower => self.limited(self.constant_power(voltage, setpoint)),
             LoadMode::ConstantVoltage => return self.constant_voltage(voltage, setpoint),
         };
         match self.turn_on {
@@ -131,6 +134,21 @@ impl LoadLaw {
     pub fn turned_on(&self, voltage: Value) -> bool {
         self.turn_on
             .is_none_or(|turn_on| voltage >= turn_on + self.knee)
+    }
+
+    /// `sink` bent onto the current limit, when the load has one, by the
+    /// hyperbolic tangent the regulator's limit bends with.
+    fn limited(&self, sink: Sink) -> Sink {
+        let Some(limit) = self.current_limit else {
+            return sink;
+        };
+        let bent = (sink.current / limit).tanh();
+        let slope = 1.0 - bent * bent;
+        Sink {
+            current: limit * bent,
+            d_voltage: slope * sink.d_voltage,
+            d_setpoint: slope * sink.d_setpoint,
+        }
     }
 
     fn constant_current(&self, voltage: Value, setpoint: Value) -> Sink {
@@ -346,6 +364,38 @@ mod tests {
         }
     }
 
+    /// A current limit bends the resistance and power laws onto it: well
+    /// under it they are unchanged, and no voltage takes them past it.
+    #[test]
+    fn a_current_limit_bends_the_resistance_and_power_laws_onto_it() {
+        // A setpoint that sinks a tenth of an ampere or so at 12 V, and one
+        // that would sink far past the limit at low voltage.
+        for (mode, light, heavy) in [
+            (LoadMode::ConstantResistance, 100.0, 0.5),
+            (LoadMode::ConstantPower, 2.0, 20.0),
+        ] {
+            let load = LoadLaw {
+                current_limit: Some(3.0),
+                ..law(mode, 1.0)
+            };
+            let free = law(mode, 1.0);
+            let small = free.sink(12.0, light, false).current;
+            let found = load.sink(12.0, light, false).current;
+            assert!(
+                (found - small).abs() <= 0.02 * small,
+                "{mode:?}: {found} against {small}"
+            );
+            for step in -500..=500 {
+                let voltage = Value::from(step) * 0.02;
+                let current = load.sink(voltage, heavy, false).current;
+                assert!(
+                    current.abs() < 3.0,
+                    "{mode:?} passes its limit at {voltage} V"
+                );
+            }
+        }
+    }
+
     #[test]
     fn constant_voltage_sinks_only_above_its_setpoint_and_bends_onto_its_limit() {
         let load = LoadLaw {
@@ -423,6 +473,14 @@ mod tests {
             },
             LoadLaw {
                 turn_on: Some(2.0),
+                ..law(LoadMode::ConstantPower, 1.0)
+            },
+            LoadLaw {
+                current_limit: Some(3.0),
+                ..law(LoadMode::ConstantResistance, 0.5)
+            },
+            LoadLaw {
+                current_limit: Some(3.0),
                 ..law(LoadMode::ConstantPower, 1.0)
             },
         ];
