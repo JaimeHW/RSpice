@@ -261,10 +261,7 @@ pub fn property_form(
     let (advanced, open): (Vec<_>, Vec<_>) = sheet
         .iter()
         .filter(|definition| definition.name != "name")
-        .filter(|definition| {
-            !(definition.name == "pwl_data"
-                && (kind.is_pwl_source() || kind == ComponentType::ElectronicLoad))
-        })
+        .filter(|definition| !(kind.is_pwl_source() && definition.name == "pwl_data"))
         .filter(|definition| !(is_multi_tone(kind) && definition.name == "tones"))
         .filter(|definition| definition.display_mode != DisplayMode::Hidden)
         .filter(|definition| {
@@ -433,9 +430,16 @@ fn parameters_contents(
     let advanced_count = form.advanced_count();
     let PropertyForm {
         identity: identity_rows,
-        groups,
+        mut groups,
         advanced: advanced_groups,
     } = form;
+    // A load's points are the table drawn after the groups; the inspector,
+    // which has no table, keeps them as a row of its Setting group.
+    if component_type == ComponentType::ElectronicLoad {
+        for group in &mut groups {
+            group.rows.retain(|row| row.name != "pwl_data");
+        }
+    }
 
     // Every control the form draws, by property, in order: the form opens on
     // the part's own value (a resistor's resistance, a transistor's model)

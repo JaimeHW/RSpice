@@ -264,12 +264,15 @@ pub(super) fn simulation_exclusion_row(ui: &mut Ui, cx: &mut Cx<'_, DesignFeatur
     }
 }
 
-/// Whether the instance's card takes a value at all. A ground is node 0,
-/// and a schematic block's card names its cell and its parameters; neither
-/// has a value to set, unless an older drawing left one to read.
+/// Whether the instance's card takes a value at all. A ground is node 0, an
+/// electronic load's card is written from its setting alone, and a
+/// schematic block's card names its cell and its parameters; none has a
+/// value to set, unless an older drawing left one to read.
 fn takes_a_value(model: &Model, component: &Component) -> bool {
-    component.kind != ComponentType::Ground
-        && (!component.value.trim().is_empty() || !model.instantiates_schematic_view(component))
+    !matches!(
+        component.kind,
+        ComponentType::Ground | ComponentType::ElectronicLoad
+    ) && (!component.value.trim().is_empty() || !model.instantiates_schematic_view(component))
 }
 
 /// What the title band's buttons and menu can do for one instance.
@@ -1536,13 +1539,18 @@ fn choice_row(
         .cloned()
         .unwrap_or_else(|| current.trim().to_owned());
     let skins = is_symbol_choice(component, &row.key);
-    // A drawing and a switch's initial state are named in words, as the
-    // Properties dialog names them; any other option is the netlist's token.
+    // A drawing, a switch's initial state and a load's choices are named in
+    // words, as the Properties dialog names them; any other option is the
+    // netlist's token.
     let named = |option: &str| {
         if skins {
             rspice_schematic_editor::part_kind_name(component.kind, Some(option)).into_owned()
         } else if row.key == "state" {
             rspice_schematic_editor::property_values::initial_state_word(option)
+                .unwrap_or(option)
+                .to_owned()
+        } else if component.kind == ComponentType::ElectronicLoad {
+            rspice_design::schematic::electronic_load::option_words(&row.key, option)
                 .unwrap_or(option)
                 .to_owned()
         } else {

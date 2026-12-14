@@ -108,10 +108,11 @@ impl PropertyCatalog {
                 .with_category(setting)
                 .with_visibility(driven_by(LoadFunction::PwlFile)),
         );
-        // The points are the table the form draws after the groups.
+        // The points are the table the form draws after the groups, and the
+        // inspector's row named as a PWL source's is.
         sheet.add(
             PropertyDefinition::new(PWL_DATA)
-                .with_display_name("PWL points")
+                .with_display_name("PWL data")
                 .with_type(PropertyType::String)
                 .with_default(PropertyValue::string(field_default(PWL_DATA)))
                 .with_order(5)
