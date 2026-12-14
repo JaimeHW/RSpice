@@ -2822,7 +2822,7 @@ impl VerilogADevice {
 
     /// Audit one fused-driver result before any solver callback observes it.
     #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
-    #[inline]
+    #[inline(always)]
     fn finite_stamp_value(
         value: f64,
         model: &CompiledModel,
@@ -2833,6 +2833,19 @@ impl VerilogADevice {
         if value.is_finite() {
             return Ok(value);
         }
+        Err(Self::non_finite_stamp_value(value, model, stamp, entry, phase))
+    }
+
+    #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
+    #[cold]
+    #[inline(never)]
+    fn non_finite_stamp_value(
+        value: f64,
+        model: &CompiledModel,
+        stamp: usize,
+        entry: Option<usize>,
+        phase: &'static str,
+    ) -> VmError {
         let mut context = match entry {
             Some(entry) => format!("{phase} {stamp}:{entry}"),
             None => format!("{phase} {stamp}"),
@@ -2840,9 +2853,7 @@ impl VerilogADevice {
         if let Some(source) = model.contribution_source(stamp) {
             context.push_str(&format!(" ({source})"));
         }
-        Err(VmError::InvalidNumericResult(format!(
-            "{context} evaluated to {value}"
-        )))
+        VmError::InvalidNumericResult(format!("{context} evaluated to {value}"))
     }
 
     /// A noise source's power at the operating point.
