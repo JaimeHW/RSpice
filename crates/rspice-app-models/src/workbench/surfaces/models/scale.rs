@@ -26,7 +26,7 @@ use crate::workbench::models::tests::harness;
 /// Libraries a project at the top of its range binds at once.
 pub(super) const LIBRARIES: usize = 40;
 /// Models in each of them.
-pub(super) const MODELS_PER_LIBRARY: usize = 125;
+pub(super) const MODELS_PER_LIBRARY: usize = 500;
 /// Libraries the project itself owns — the ones every page must authenticate.
 ///
 /// A project owning four whole model libraries is already past what a real one
@@ -369,8 +369,8 @@ pub(super) struct FrameReport {
 /// holds.
 ///
 /// Generous — this is not a layout assertion, it is the difference between "a
-/// screenful" and "the corpus". The fixture holds 5,000 models, so a page that
-/// builds a widget per model lands two orders of magnitude above this.
+/// screenful" and "the corpus". The fixture holds 20,000 models, so a page
+/// that builds a widget per model lands forty times above this.
 const WIDGET_CEILING: usize = 500;
 
 #[test]
