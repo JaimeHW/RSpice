@@ -1,18 +1,15 @@
-//! File > Import Verilog/Verilog-A/AMS: a root file and every file its
-//! includes reach become cell views of their own, whatever view is in front.
-//! The views are of the root's language: a `.v` root makes `verilog` views,
-//! a `.va` root `veriloga` views and a `.vams` root `verilogams` views.
-//! Replacing an open view's source from a file is the Verilog-A editor's own
-//! command, and waits for the confirmation below.
+//! File > Import Verilog-A/AMS: a root file and every file its includes
+//! reach become cell views of their own, whatever view is in front. The
+//! views are of the root's language: a `.v` root makes `verilog` views, a
+//! `.va` root `veriloga` views and a `.vams` root `verilogams` views.
 //!
-//! The dialog, titled for the file's language, states the file's location,
-//! asks which library and, when the file declares several, which top modules
-//! get a cell, and names the cells the answer makes. Each module lands in the
-//! cell named after it, or the first free suffixed name. Its Includes band
-//! lists what the root's includes reach and where each comes from: beside the
-//! file, or supplied by RSpice as a standard header. A file still missing is
-//! listed among them in the warning tone, with Locate… at its row's end.
-//! Nothing is created while a file is missing or the source cannot be read.
+//! The dialog names the file, by its path from the project folder when it
+//! is inside it. A file outside it is copied in with the includes beside
+//! it, unless the reader unticks the copy and the view uses the file where
+//! it is; nothing is ever written over. It asks which library and, when the
+//! file declares several, which top modules get a cell. Each include not
+//! yet found is a row with Locate… at its end, and nothing is created while
+//! one is missing or the source cannot be read.
 //!
 //! Add model files brings a Verilog-A file in without this dialog: its sheet
 //! asks the same questions, and [`import_veriloga_file`] makes the cells.
@@ -29,10 +26,10 @@ use crate::state::{
 };
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
-use crate::ui::widgets::table::{Cell, Column, DataTable, TextRun, Tone};
+use crate::ui::widgets::table::{Cell, Column, DataTable, TextRun};
 use crate::ui::widgets::{
-    CheckState, Dialog, DialogChoice, DialogHintTone, DialogSize, PROBLEM_MARK_SIDE, Problem,
-    SettingGrid, band_header, paint_problem_mark, select, setting_value,
+    CheckState, Dialog, DialogChoice, DialogHintTone, DialogSize, SettingGrid, band_header, select,
+    setting_value,
 };
 use crate::workbench::app_state::Model;
 use crate::workbench::documents::source_editing::{
@@ -84,15 +81,168 @@ fn imported_edges(form: &VerilogAImportFormState) -> Result<Vec<ProjectSourceDep
         .collect()
 }
 
+/// What a copy into the project folder takes: the root and each include
+/// found beside it, from where each is to where it goes. Headers from
+/// include folders and the built-in headers stay where they are.
+#[derive(Debug, Clone)]
+pub(in crate::workbench) struct CopyPlan {
+    /// The project folder's name.
+    pub project: String,
+    /// Each file by the path the import names it by, with where it is read
+    /// from and where it is written.
+    pub files: Vec<(String, std::path::PathBuf, std::path::PathBuf)>,
+}
+
+impl CopyPlan {
+    /// The first file the project folder already has, by its name there.
+    fn clash(&self) -> Option<&str> {
+        self.files
+            .iter()
+            .find(|(_, _, to)| to.exists())
+            .map(|(name, _, _)| name.as_str())
+    }
+}
+
+/// Whether `path` is inside `folder`, compared as the disk resolves both.
+fn is_inside(path: &Path, folder: &Path) -> bool {
+    let resolved = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    resolved(path).starts_with(resolved(folder))
+}
+
+/// The copy the form offers: for a file read from a folder outside the
+/// project folder, when the project has one.
+pub(in crate::workbench) fn copy_plan(
+    form: &VerilogAImportFormState,
+    project_folder: Option<&Path>,
+) -> Option<CopyPlan> {
+    let folder = form.folder.as_deref()?;
+    let project = project_folder?;
+    if is_inside(folder, project) {
+        return None;
+    }
+    let names = std::iter::once(form.file_name.clone()).chain(
+        form.closure
+            .files
+            .iter()
+            .filter(|file| {
+                file.include == ImportedInclude::Found && !form.from_folders.contains(&file.path)
+            })
+            .map(|file| file.path.clone()),
+    );
+    Some(CopyPlan {
+        project: project.file_name().map_or_else(
+            || project.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        ),
+        files: names
+            .map(|name| {
+                let (from, to) = (folder.join(&name), project.join(&name));
+                (name, from, to)
+            })
+            .collect(),
+    })
+}
+
+/// Copy each file of `copy`, never over a file already there. A copy that
+/// fails part way takes back what it wrote. Returns the files written.
+#[cfg(not(target_arch = "wasm32"))]
+fn copy_into_project(copy: &CopyPlan) -> Result<Vec<std::path::PathBuf>, String> {
+    let mut written = Vec::new();
+    for (name, from, to) in &copy.files {
+        let copied = (|| -> std::io::Result<()> {
+            if let Some(folder) = to.parent() {
+                std::fs::create_dir_all(folder)?;
+            }
+            let mut source = std::fs::File::open(from)?;
+            let mut target = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(to)?;
+            std::io::copy(&mut source, &mut target).map(|_| ())
+        })();
+        if let Err(error) = copied {
+            if error.kind() != std::io::ErrorKind::AlreadyExists {
+                let _ = std::fs::remove_file(to);
+            }
+            for path in &written {
+                let _ = std::fs::remove_file(path);
+            }
+            return Err(format!(
+                "{name} could not be copied into {}: {error}",
+                copy.project
+            ));
+        }
+        written.push(to.clone());
+    }
+    Ok(written)
+}
+
+/// Keep `bundle` in its file on disk when the form's file was read from
+/// one: the copy in the project folder when the reader asked for it, else
+/// the file where it is. The folders Locate found includes in become the
+/// source's include folders. Returns the files the copy wrote.
+#[cfg(not(target_arch = "wasm32"))]
+fn keep_in_file(
+    model: &Model,
+    form: &VerilogAImportFormState,
+    module: &str,
+    bundle: &mut ProjectSourceBundle,
+) -> Result<Vec<std::path::PathBuf>, String> {
+    let Some(folder) = form.folder.as_deref() else {
+        return Ok(Vec::new());
+    };
+    let project_folder = model.workspace.content.project.data_root();
+    if !form.include_folders.is_empty() {
+        let mut profile =
+            rspice_simulation::project_veriloga::build_profile::VerilogABuildProfile::starter(
+                module,
+            );
+        // Every module of the file is a cell's, so none is singled out.
+        profile.entry_modules.clear();
+        profile.include_paths = form
+            .include_folders
+            .iter()
+            .map(|folder| folder.display().to_string())
+            .collect();
+        let file = ProjectSourceFile::try_new(".rspice/veriloga-build.toml", profile.to_toml()?)
+            .map_err(|error| error.to_string())?;
+        bundle
+            .add_build_profile_file(&form.file_name, file)
+            .map_err(|error| error.to_string())?;
+    }
+    let (target, written) = match copy_plan(form, project_folder).filter(|_| form.copy) {
+        Some(copy) => (
+            project_folder.map_or_else(
+                || folder.join(&form.file_name),
+                |project| project.join(&form.file_name),
+            ),
+            copy_into_project(&copy)?,
+        ),
+        None => (folder.join(&form.file_name), Vec::new()),
+    };
+    if let Err(error) =
+        crate::state::workspace::keep_bundle_in_file(bundle, Some(&target), project_folder)
+    {
+        for path in &written {
+            let _ = std::fs::remove_file(path);
+        }
+        return Err(error);
+    }
+    Ok(written)
+}
+
 /// Why the form cannot create its cells yet, when it cannot: the source does
-/// not parse, a file is missing, no library can be written, or no module is
-/// chosen. A missing file is stated before a parse failure it may cause.
+/// not parse, a file is missing, no library can be written, no module is
+/// chosen, or the copy would write over a file the project folder has. A
+/// missing file is stated before a parse failure it may cause.
 fn import_refusal(
     messages: crate::workbench::MessageCatalog,
     form: &VerilogAImportFormState,
     libraries: &[String],
+    copy: Option<&CopyPlan>,
 ) -> Option<String> {
     let missing = form.closure.missing().collect::<Vec<_>>();
+    let clash = copy.filter(|_| form.copy).and_then(CopyPlan::clash);
     match (missing.as_slice(), &form.closure.modules) {
         ([], Err(reason)) => Some(messages.format(
             MessageId::VerilogAImportRefused,
@@ -104,7 +254,9 @@ fn import_refusal(
         ([], Ok(_)) if form.chosen_modules().is_empty() => {
             Some(messages.text(MessageId::VerilogAImportNoModuleChosen))
         }
-        ([], Ok(_)) => form.error.clone(),
+        ([], Ok(_)) => clash
+            .map(|file| messages.format(MessageId::VerilogAImportCopyClash, &[("file", file)]))
+            .or_else(|| form.error.clone()),
         ([file], _) => Some(messages.format(
             MessageId::VerilogAImportMissingOne,
             &[("file", &file.path), ("including", included_by(file))],
@@ -124,60 +276,116 @@ fn included_by(file: &crate::state::workspace::ImportClosureFile) -> &str {
     }
 }
 
-/// The dialog's width: a file's folder and a few cell names whole on a line.
+/// The dialog's width: a file's whole path on a line.
 const DIALOG_WIDTH: f32 = 600.0;
 /// The least the label column is, so a help line wraps to two lines at most.
 const LABEL_LEAST: f32 = 180.0;
-/// The tallest the list of includes grows before it scrolls.
-const INCLUDE_LIST_HEIGHT: f32 = 8.0 * 28.0;
-
-/// The dialog's title, naming the language of the file it imports.
-fn import_title(messages: &MessageCatalog, file_name: &str) -> String {
-    let language = match crate::state::ViewType::of_hdl_root(file_name) {
-        Some(crate::state::ViewType::Verilog) => "Verilog",
-        Some(crate::state::ViewType::VerilogAms) => "Verilog-AMS",
-        _ => "Verilog-A",
-    };
-    messages.format(MessageId::VerilogAImportTitle, &[("language", language)])
-}
+/// The tallest the list of modules grows before it scrolls.
+const MODULE_LIST_HEIGHT: f32 = 8.0 * 28.0;
 
 fn mono() -> egui::FontId {
     theme::mono(tokens::FS_1, FontWeight::Regular)
-}
-
-/// An include that is not found: its name in the warning tone, behind the
-/// warning's mark.
-fn missing_include(path: &str) -> Cell {
-    Cell::text(path)
-        .toned(Tone::Caution)
-        .mark(|painter, square, _| {
-            let mark =
-                egui::Rect::from_center_size(square.center(), egui::Vec2::splat(PROBLEM_MARK_SIDE));
-            paint_problem_mark(painter, mark, Problem::Warning);
-        })
 }
 
 fn sans() -> egui::FontId {
     theme::sans(tokens::FS_1, FontWeight::Regular)
 }
 
-fn text_format(font: egui::FontId, color: egui::Color32) -> egui::TextFormat {
-    egui::TextFormat {
-        font_id: font,
-        color,
-        valign: egui::Align::Center,
-        ..Default::default()
+/// The file the dialog imports, as the File row names it: by its path from
+/// the project folder when it is inside it, else whole.
+fn shown_path(form: &VerilogAImportFormState, project_folder: Option<&Path>) -> String {
+    let Some(folder) = form.folder.as_deref() else {
+        return form.file_name.clone();
+    };
+    let whole = folder.join(&form.file_name);
+    let resolved = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    project_folder
+        .and_then(|project| {
+            resolved(&whole)
+                .strip_prefix(resolved(project))
+                .ok()
+                .map(|inside| inside.display().to_string())
+        })
+        .unwrap_or_else(|| whole.display().to_string())
+}
+
+/// What the copy's tooltip says goes into the project folder.
+fn copy_hint(messages: &MessageCatalog, form: &VerilogAImportFormState, copy: &CopyPlan) -> String {
+    let leaf = |name: &str| name.rsplit('/').next().unwrap_or(name).to_owned();
+    let includes = copy
+        .files
+        .iter()
+        .skip(1)
+        .map(|(name, _, _)| leaf(name))
+        .collect::<Vec<_>>();
+    let root = leaf(&form.file_name);
+    match includes.split_last() {
+        None => messages.format(
+            MessageId::VerilogAImportCopyHintAlone,
+            &[("file", &root), ("project", &copy.project)],
+        ),
+        Some((last, [])) => messages.format(
+            MessageId::VerilogAImportCopyHint,
+            &[
+                ("file", &root),
+                ("includes", last),
+                ("project", &copy.project),
+            ],
+        ),
+        Some((last, rest)) => messages.format(
+            MessageId::VerilogAImportCopyHint,
+            &[
+                ("file", &root),
+                ("includes", &format!("{} and {last}", rest.join(", "))),
+                ("project", &copy.project),
+            ],
+        ),
     }
 }
 
-/// Draw Import Verilog/Verilog-A/AMS… while it is open, over the Verilog-A views'
+/// A check box with `words` beside it on the control's height, the whole
+/// line its target. Returns its response.
+fn check_line(ui: &mut egui::Ui, words: &str, on: bool) -> egui::Response {
+    let t = Tokens::get(ui.ctx());
+    let galley = ui
+        .painter()
+        .layout_no_wrap(words.to_owned(), sans(), t.color.text);
+    let side = crate::ui::widgets::CHECK_BOX_SIDE;
+    let gap = tokens::SP_2;
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(side + gap + galley.size().x, t.metrics.ctl_h),
+        egui::Sense::click(),
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), on, words)
+    });
+    let mark = egui::Rect::from_min_size(
+        egui::pos2(rect.left(), rect.center().y - side * 0.5),
+        egui::Vec2::splat(side),
+    );
+    crate::ui::widgets::paint_check_box(
+        ui.painter(),
+        mark,
+        on.into(),
+        ui.is_enabled(),
+        response.hovered(),
+    );
+    ui.painter().galley(
+        egui::pos2(mark.right() + gap, rect.center().y - galley.size().y * 0.5),
+        galley,
+        t.color.text,
+    );
+    response
+}
+
+/// Draw Import Verilog-A/AMS while it is open, over the Verilog-A views'
 /// state, the model and the reader's messages. Returns whether the reader
 /// asked to import a plan that is ready.
 ///
-/// The file's band says where it is, which library its cells are made in,
-/// which modules become cells and which cells they become; the Includes band
-/// lists each file its includes reach and where it comes from, a missing one
-/// with Locate… at the end of its row.
+/// Its rows name the file and, for a file outside the project folder,
+/// whether it is copied in; the library its cells are made in; which
+/// modules become cells; and each include not yet found, with Locate… at
+/// its end.
 pub(in crate::workbench) fn render_veriloga_import_dialog(
     veriloga: &mut VerilogAWorkbenchState,
     model: &Model,
@@ -189,43 +397,28 @@ pub(in crate::workbench) fn render_veriloga_import_dialog(
     };
     let libraries = writable_libraries(&model.library_manager);
     let plan = planned_cells(model, &form);
-    let refusal = import_refusal(*messages, &form, &libraries);
+    let project_folder = model.workspace.content.project.data_root();
+    let copy = copy_plan(&form, project_folder);
+    let refusal = import_refusal(*messages, &form, &libraries, copy.as_ref());
     let ready = refusal.is_none() && !plan.is_empty();
-    let title = import_title(messages, &form.file_name);
+    let title = messages.text(MessageId::VerilogAImportTitle);
     let primary = messages.text(MessageId::VerilogAImportPrimary);
     let description = messages.text(MessageId::VerilogAImportDescription);
-    let location_label = messages.text(MessageId::VerilogAImportLocation);
-    let file_header = messages.text(MessageId::VerilogAImportFile);
+    let file_label = messages.text(MessageId::VerilogAImportFile);
+    let copy_label = messages.text(MessageId::VerilogAImportCopy);
     let library_label = messages.text(MessageId::VerilogAImportLibrary);
     let modules_label = messages.text(MessageId::VerilogAImportModules);
     let module_header = messages.text(MessageId::VerilogAImportModule);
     let ports_header = messages.text(MessageId::VerilogAImportPorts);
-    let creates_label = messages.text(MessageId::VerilogAImportCreates);
+    let not_found_label = messages.text(MessageId::VerilogAImportNotFound);
     let locate = messages.text(MessageId::VerilogAImportLocate);
-    let include_header = messages.text(MessageId::VerilogAImportIncludes);
-    let source_header = messages.text(MessageId::VerilogAImportIncludeSource);
-    let found = messages.text(MessageId::VerilogAImportIncludeFound);
-    let built_in = messages.text(MessageId::VerilogAImportIncludeBuiltIn);
-    // Each file the includes reach, where it comes from, and whether it is
-    // missing.
-    let includes = form
+    let hint = copy.as_ref().map(|copy| copy_hint(messages, &form, copy));
+    let path = shown_path(&form, project_folder);
+    let missing = form
         .closure
-        .files
-        .iter()
-        .map(|file| match &file.include {
-            ImportedInclude::Found => (file.path.clone(), found.clone(), false),
-            ImportedInclude::BuiltIn => (file.path.clone(), built_in.clone(), false),
-            ImportedInclude::Missing { included_by } => (
-                file.path.clone(),
-                messages.format(
-                    MessageId::VerilogAImportMissingFile,
-                    &[("including", included_by)],
-                ),
-                true,
-            ),
-        })
+        .missing()
+        .map(|file| file.path.clone())
         .collect::<Vec<_>>();
-    let any_missing = includes.iter().any(|(_, _, missing)| *missing);
     let modules = form
         .closure
         .modules
@@ -235,6 +428,7 @@ pub(in crate::workbench) fn render_veriloga_import_dialog(
         .iter()
         .map(|module| form.chosen.contains(&module.name))
         .collect::<Vec<_>>();
+    let mut copy_on = form.copy;
     let mut picked = None;
     let mut locate_path = None;
     let mut chosen_changed = false;
@@ -253,32 +447,42 @@ pub(in crate::workbench) fn render_veriloga_import_dialog(
         let t = Tokens::get(ui.ctx());
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         let labels = [
-            location_label.as_str(),
+            file_label.as_str(),
             library_label.as_str(),
             modules_label.as_str(),
-            creates_label.as_str(),
+            not_found_label.as_str(),
         ];
         let grid = SettingGrid::new(ui, &labels, LABEL_LEAST);
-        band_header(ui, &form.file_name, None);
-        grid.row(ui, &location_label, None, |ui| {
-            // The whole path shortened from the front, its folder muted and
-            // its name in the primary text; whole on hover.
-            let name = form.file_name.as_str();
-            let whole = form.folder.as_ref().map_or_else(
-                || name.to_owned(),
-                |folder| folder.join(name).display().to_string(),
-            );
+        grid.row(ui, &file_label, None, |ui| {
+            // A long path is shortened from the front, whole on hover.
             let shown =
-                crate::ui::panels::elide_path_front(ui, &whole, &sans(), ui.available_width());
-            let folder = shown.strip_suffix(name).unwrap_or(&shown);
+                crate::ui::panels::elide_path_front(ui, &path, &mono(), ui.available_width());
             let mut job = egui::text::LayoutJob::default();
-            job.append(folder, 0.0, text_format(sans(), t.color.text_dim));
-            job.append(name, 0.0, text_format(sans(), t.color.text));
+            job.append(
+                &shown,
+                0.0,
+                egui::TextFormat {
+                    font_id: mono(),
+                    color: t.color.text,
+                    valign: egui::Align::Center,
+                    ..Default::default()
+                },
+            );
             let response = setting_value(ui, job);
-            if shown != whole {
-                response.on_hover_text(whole);
+            if shown != path {
+                response.on_hover_text(&path);
             }
         });
+        if let Some(hint) = hint.as_deref() {
+            grid.row(ui, "", None, |ui| {
+                if check_line(ui, &copy_label, copy_on)
+                    .on_hover_text(hint)
+                    .clicked()
+                {
+                    copy_on = !copy_on;
+                }
+            });
+        }
         grid.row(
             ui,
             &library_label,
@@ -296,32 +500,6 @@ pub(in crate::workbench) fn render_veriloga_import_dialog(
                 });
             },
         );
-        if !plan.is_empty() {
-            grid.row(ui, &creates_label, None, |ui| {
-                let mut job = egui::text::LayoutJob::default();
-                for (index, (module, reference, new_cell)) in plan.iter().enumerate() {
-                    if index > 0 {
-                        job.append(", ", 0.0, text_format(sans(), t.color.text_dim));
-                    }
-                    job.append(&reference.cell, 0.0, text_format(mono(), t.color.text));
-                    if module.name != reference.cell {
-                        job.append(
-                            &format!(" for module {}", module.name),
-                            0.0,
-                            text_format(sans(), t.color.text_dim),
-                        );
-                    }
-                    if !new_cell {
-                        job.append(
-                            ", an existing cell",
-                            0.0,
-                            text_format(sans(), t.color.text_dim),
-                        );
-                    }
-                }
-                setting_value(ui, job);
-            });
-        }
         // One module is chosen by importing at all; several are each the
         // reader's choice.
         if modules.len() > 1 {
@@ -336,7 +514,7 @@ pub(in crate::workbench) fn render_veriloga_import_dialog(
             let response =
                 DataTable::new("workbench.veriloga-import.modules", &columns, modules.len())
                     .standard_rows()
-                    .max_height(INCLUDE_LIST_HEIGHT)
+                    .max_height(MODULE_LIST_HEIGHT)
                     .show(ui, |index| {
                         let module = &modules[index];
                         vec![
@@ -355,47 +533,35 @@ pub(in crate::workbench) fn render_veriloga_import_dialog(
                 chosen_changed = true;
             }
         }
-        if !includes.is_empty() {
-            band_header(ui, &include_header, Some(&includes.len().to_string()));
-            // A missing file's row ends in Locate…, in a column of its own.
-            let mut columns = vec![
-                Column::name(file_header.clone(), 200.0),
-                Column::reading(source_header.clone(), 240.0),
-            ];
-            if any_missing {
-                columns.push(Column::name("", 0.0).unsortable());
-            }
-            let response = DataTable::new(
-                "workbench.veriloga-import.includes",
-                &columns,
-                includes.len(),
-            )
-            .standard_rows()
-            .max_height(INCLUDE_LIST_HEIGHT)
-            .show(ui, |index| {
-                let (path, from, missing) = &includes[index];
-                let mut cells = vec![
-                    if *missing {
-                        missing_include(path)
-                    } else {
-                        Cell::text(path.clone())
-                    },
-                    Cell::runs(vec![TextRun::Muted(from.clone())]),
-                ];
-                if any_missing {
-                    cells.push(if *missing {
-                        Cell::button(locate.clone())
-                    } else {
-                        Cell::empty()
+        for (index, name) in missing.iter().enumerate() {
+            let label = if index == 0 {
+                not_found_label.as_str()
+            } else {
+                ""
+            };
+            grid.row(ui, label, None, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = tokens::SP_3;
+                    let galley = ui
+                        .painter()
+                        .layout_no_wrap(name.clone(), mono(), t.color.text);
+                    let (rect, response) = ui.allocate_exact_size(
+                        egui::vec2(galley.size().x, t.metrics.ctl_h),
+                        egui::Sense::hover(),
+                    );
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Label, true, name)
                     });
-                }
-                cells
+                    ui.painter().galley(
+                        egui::pos2(rect.left(), rect.center().y - galley.size().y * 0.5),
+                        galley,
+                        t.color.text,
+                    );
+                    if crate::ui::widgets::Button::new(&locate).show(ui).clicked() {
+                        locate_path = Some(name.clone());
+                    }
+                });
             });
-            if let Some((index, _)) = response.pressed
-                && let Some((path, _, _)) = includes.get(index)
-            {
-                locate_path = Some(path.clone());
-            }
         }
     });
     if let Some(form) = veriloga.import_form.as_mut() {
@@ -412,6 +578,10 @@ pub(in crate::workbench) fn render_veriloga_import_dialog(
                 .filter(|(_, on)| **on)
                 .map(|(module, _)| module.name.clone())
                 .collect();
+            form.error = None;
+        }
+        if copy_on != form.copy {
+            form.copy = copy_on;
             form.error = None;
         }
     }
@@ -455,6 +625,16 @@ pub fn publish_veriloga_import(
     if let Err(reason) = &form.closure.modules {
         return Err(format!("{} cannot be read: {reason}", form.file_name));
     }
+    let project_folder = model.workspace.content.project.data_root();
+    if form.copy
+        && let Some(file) = copy_plan(&form, project_folder)
+            .as_ref()
+            .and_then(CopyPlan::clash)
+    {
+        return Err(format!(
+            "The project folder already has {file}, and nothing is written over it."
+        ));
+    }
     if !writable_libraries(&model.library_manager).contains(&form.library) {
         return Err(format!("Library '{}' cannot be written.", form.library));
     }
@@ -470,7 +650,8 @@ pub fn publish_veriloga_import(
     // One source for every module: the first cell's view owns it, and
     // each other cell's view shares it, so an edit made through any of
     // them is the source all of them compile.
-    let bundle = ProjectSourceBundle::try_new(
+    #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+    let mut bundle = ProjectSourceBundle::try_new(
         ProjectSourceOwner::cell_view(first.clone()),
         form.file_name.as_str(),
         root.as_str(),
@@ -478,8 +659,18 @@ pub fn publish_veriloga_import(
         imported_edges(&form)?,
     )
     .map_err(|error| error.to_string())?;
+    // A file read from this computer stays a file: the source is read from
+    // it, and saved to it.
+    #[cfg(not(target_arch = "wasm32"))]
+    let written = keep_in_file(model, &form, &plan[0].0.name, &mut bundle)?;
     let bundle_id = bundle.id();
-    model.publish_veriloga_cells(&plan, first_is_new, bundle, None)?;
+    if let Err(error) = model.publish_veriloga_cells(&plan, first_is_new, bundle, None) {
+        #[cfg(not(target_arch = "wasm32"))]
+        for path in &written {
+            let _ = std::fs::remove_file(path);
+        }
+        return Err(error);
+    }
     // Every module the import made a cell for is compiled, so each has the
     // symbol and the parameters its module declares, not only the one
     // opened first.
@@ -500,10 +691,7 @@ pub fn publish_veriloga_import(
         .join(", ");
     Ok(ImportedVerilogACells {
         first,
-        record: format!(
-            "Imported {} as {created}; compile it before use.",
-            form.file_name
-        ),
+        record: format!("Imported {} as {created}.", form.file_name),
     })
 }
 

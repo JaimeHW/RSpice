@@ -1,7 +1,9 @@
 //! File > Import Verilog-A/AMS reads a root file with every file its
 //! includes reach: from the files picked or dropped with it, then from the
-//! folder it was read from. A file still missing is a row the reader locates,
-//! and the import waits for it rather than refusing.
+//! folder it was read from, then from the folders Locate found missing ones
+//! in. A file still missing is a row the reader locates, and the import
+//! waits for it rather than refusing. A file read from disk stays a file:
+//! copied into the project folder, or used where it is.
 
 use crate::workbench::RSpiceApp;
 use crate::workbench::app::veriloga_design_tests::{
@@ -104,11 +106,12 @@ fn bundle_files(app: &RSpiceApp, reference: &CellViewRef) -> Vec<(String, String
 
 /// A root picked from its folder brings the files it includes from beside
 /// it. One its folder lacks is listed as missing, the import waits for it,
-/// and Locate supplies it under the name the include asks for, whatever the
-/// picked file is called.
+/// and Locate makes the folder it is found in an include folder of the
+/// source. The view is kept in the file it was read from.
 #[test]
 fn a_root_import_reads_its_includes_from_its_folder_and_a_missing_one_is_located() {
     let folder = folder_with("locate", &[("gainer.va", ROOT), ("params.inc", PARAMS)]);
+    let elsewhere = folder_with("locate-elsewhere", &[("body.inc", BODY)]);
     let mut app = open_project_app();
     let ctx = themed_context();
     let sources = app.state.model.workspace.content.project_sources.clone();
@@ -142,11 +145,7 @@ fn a_root_import_reads_its_includes_from_its_folder_and_a_missing_one_is_located
     frame(&ctx, &mut app, DESKTOP);
     let output = frame(&ctx, &mut app, DESKTOP);
     assert!(
-        named(
-            &output,
-            "Locate body.inc, which gainer.va includes, before importing."
-        )
-        .is_some(),
+        named(&output, "Locate body.inc, which gainer.va includes.").is_some(),
         "the status says which file the import waits for"
     );
     assert!(app.commit_veriloga_import().is_err());
@@ -155,30 +154,112 @@ fn a_root_import_reads_its_includes_from_its_folder_and_a_missing_one_is_located
     click(&ctx, &mut app, "Locate…");
     assert!(app.state.code.source_editing.veriloga.import_requested);
     assert_eq!(form(&app).locating.as_deref(), Some("body.inc"));
-    source_editing::complete_veriloga_file_pick(
+    source_editing::complete_veriloga_files_pick(
         &mut app.source_editing_parts(),
-        "body_from_elsewhere.inc",
-        BODY,
+        &[("body.inc", BODY)],
+        Some(&elsewhere),
     );
 
     let located = form(&app);
     assert_eq!(located.closure.missing().count(), 0);
-    assert_eq!(
-        located.files.get("body.inc").map(String::as_str),
-        Some(BODY)
-    );
+    assert_eq!(located.include_folders, [elsewhere.clone()]);
     let first = app.commit_veriloga_import().expect("the cell is created");
     assert_eq!(first.cell, "gainer");
-    let mut files = bundle_files(&app, &first);
-    files.sort();
+    let bundle = app
+        .state
+        .model
+        .workspace
+        .content
+        .project_sources
+        .bundle_for_owner(&ProjectSourceOwner::cell_view(first.clone()))
+        .expect("the view has a source");
+    // An unsaved project has no folder to copy into: the view uses the
+    // file where it is.
+    assert_eq!(bundle.file(), Some(folder.join("gainer.va").as_path()));
+    let texts = bundle_files(&app, &first)
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect::<Vec<_>>();
+    assert!(texts.iter().any(|text| text == PARAMS), "{texts:?}");
+    assert!(texts.iter().any(|text| text == BODY), "{texts:?}");
+    let _ = std::fs::remove_dir_all(folder);
+    let _ = std::fs::remove_dir_all(elsewhere);
+}
+
+/// A file outside the project folder is copied in with the include beside
+/// it, and the view refers to the copy; a file the project folder already
+/// has is never written over, and the dialog says how to go on.
+#[test]
+fn an_import_copies_into_the_project_folder_and_never_writes_over_a_file() {
+    let folder = folder_with(
+        "copy",
+        &[
+            ("gainer.va", ROOT),
+            ("params.inc", PARAMS),
+            ("body.inc", BODY),
+        ],
+    );
+    let project = folder_with("copy-project", &[]);
+    let mut app = open_project_app();
+    app.state
+        .model
+        .workspace
+        .content
+        .project
+        .set_path(project.join("copy.rspiceproj"));
+    let ctx = themed_context();
+
+    app.execute_command_key(SourceCommand::ImportVerilogA.key());
+    source_editing::complete_veriloga_files_pick(
+        &mut app.source_editing_parts(),
+        &[("gainer.va", ROOT)],
+        Some(&folder),
+    );
+    assert!(form(&app).copy, "the copy is ticked at first");
+    let first = app.commit_veriloga_import().expect("the cell is created");
+    for file in ["gainer.va", "params.inc", "body.inc"] {
+        assert!(project.join(file).is_file(), "{file} is copied");
+    }
+    let bundle = app
+        .state
+        .model
+        .workspace
+        .content
+        .project_sources
+        .bundle_for_owner(&ProjectSourceOwner::cell_view(first))
+        .expect("the view has a source");
     assert_eq!(
-        files,
-        [
-            ("body.inc".to_owned(), BODY.to_owned()),
-            ("params.inc".to_owned(), PARAMS.to_owned()),
-        ]
+        bundle.file(),
+        Some(std::path::Path::new("gainer.va")),
+        "the copy, by its path from the project folder"
+    );
+
+    std::fs::write(folder.join("gainer.va"), ROOT.replace("gainer", "again")).unwrap();
+    let held = std::fs::read_to_string(project.join("gainer.va")).unwrap();
+    app.execute_command_key(SourceCommand::ImportVerilogA.key());
+    source_editing::complete_veriloga_files_pick(
+        &mut app.source_editing_parts(),
+        &[("gainer.va", &ROOT.replace("gainer", "again"))],
+        Some(&folder),
+    );
+    frame(&ctx, &mut app, DESKTOP);
+    let output = frame(&ctx, &mut app, DESKTOP);
+    assert!(
+        named(
+            &output,
+            "The project folder already has gainer.va. Untick the copy to use this file where it is."
+        )
+        .is_some(),
+        "the dialog names the clash"
+    );
+    assert!(app.commit_veriloga_import().is_err());
+    assert_eq!(
+        std::fs::read_to_string(project.join("gainer.va")).unwrap(),
+        held,
+        "nothing is written over"
     );
     let _ = std::fs::remove_dir_all(folder);
+    let _ = std::fs::remove_dir_all(project);
 }
 
 /// A drop of several files is one import per root: a file a dropped root

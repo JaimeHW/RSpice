@@ -143,6 +143,9 @@ const OUTSIDE_THE_APPLICATION_GATE: &[GateRow] = &[
                 chosen: Vec::new(),
                 error: None,
                 locating: None,
+                include_folders: Vec::new(),
+                from_folders: std::collections::BTreeSet::new(),
+                copy: true,
             },
         );
     }),

@@ -200,6 +200,17 @@ pub struct VerilogAImportFormState {
     pub error: Option<String>,
     /// The missing file a Locate pick is for, while one is open.
     pub locating: Option<String>,
+    /// The folders Locate found missing includes in. They are looked in
+    /// after the root's folder, and the source keeps them as its include
+    /// folders.
+    pub include_folders: Vec<std::path::PathBuf>,
+    /// The files among `files` an include folder supplied, which a copy
+    /// leaves where they are.
+    pub from_folders: std::collections::BTreeSet<String>,
+    /// Whether the root, and each include found beside it, is copied into
+    /// the project folder. Only a file outside that folder is offered the
+    /// copy.
+    pub copy: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

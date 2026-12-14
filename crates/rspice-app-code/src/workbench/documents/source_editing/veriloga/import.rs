@@ -203,7 +203,10 @@ fn apply_import(
         && let Some(path) = form.locating.take()
     {
         if let Some(file) = picked.into_iter().next() {
-            form.locate(path, file.contents);
+            match &file.folder {
+                Some(folder) => form.locate_folder(&path, &folder.join(&file.name)),
+                None => form.locate(path, file.contents),
+            }
         }
         return;
     }
@@ -365,6 +368,9 @@ impl VerilogAImportFormState {
             chosen: Vec::new(),
             error: None,
             locating: None,
+            include_folders: Vec::new(),
+            from_folders: BTreeSet::new(),
+            copy: true,
         };
         form.resolve();
         form.chosen = form
@@ -377,11 +383,24 @@ impl VerilogAImportFormState {
         form
     }
 
-    /// Walk the root's includes again: over the files the import holds, and
-    /// the root's folder for any it does not hold yet.
+    /// Walk the root's includes again: over the files the import holds, then
+    /// the root's folder and each include folder for any it does not hold
+    /// yet.
     fn resolve(&mut self) {
         let folder = self.folder.clone();
-        let read = |logical: &str| read_beside_root(folder.as_deref(), logical);
+        let folders = self.include_folders.clone();
+        let from_folders = std::cell::RefCell::new(BTreeSet::new());
+        let read = |logical: &str| {
+            read_beside_root(folder.as_deref(), logical).or_else(|| {
+                let found = folders
+                    .iter()
+                    .find_map(|folder| read_beside_root(Some(folder), logical));
+                if found.is_some() {
+                    from_folders.borrow_mut().insert(logical.to_owned());
+                }
+                found
+            })
+        };
         let before = self
             .closure
             .modules
@@ -390,6 +409,7 @@ impl VerilogAImportFormState {
             .map(|module| module.name.clone())
             .collect::<Vec<_>>();
         self.closure = resolve_veriloga_import(&self.file_name, &mut self.files, &read);
+        self.from_folders.extend(from_folders.into_inner());
         // A module the walk reads for the first time, once a located file
         // completes the source, is chosen like every module was at first.
         let arrived = self
@@ -405,9 +425,21 @@ impl VerilogAImportFormState {
     }
 
     /// `contents` is the missing file `path`: keep it and walk the includes
-    /// again, which may reach files it includes in turn.
+    /// again, which may reach files it includes in turn. A file read from
+    /// this computer is found through its folder instead.
     pub(crate) fn locate(&mut self, path: String, contents: String) {
         self.files.insert(path, contents);
+        self.resolve();
+    }
+
+    /// The missing file `path` is the file at `located`: the folder that
+    /// holds it under the name the include asks for becomes an include
+    /// folder, and the includes are walked again.
+    pub(crate) fn locate_folder(&mut self, path: &str, located: &Path) {
+        let folder = include_folder_of(path, located);
+        if !self.include_folders.contains(&folder) {
+            self.include_folders.push(folder);
+        }
         self.resolve();
     }
 
@@ -432,6 +464,29 @@ fn read_beside_root(folder: Option<&Path>, logical: &str) -> Option<String> {
         return None;
     }
     String::from_utf8(std::fs::read(path).ok()?).ok()
+}
+
+/// The folder an include of `path` finds the file at `located` from: the
+/// folder above as many of `path`'s parts as `located` ends in.
+fn include_folder_of(path: &str, located: &Path) -> PathBuf {
+    let mut folder = located.to_path_buf();
+    for part in path.rsplit('/') {
+        let named = folder
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case(part));
+        if !named {
+            break;
+        }
+        folder.pop();
+    }
+    if folder == located {
+        located
+            .parent()
+            .map_or_else(PathBuf::new, Path::to_path_buf)
+    } else {
+        folder
+    }
 }
 
 /// The libraries a cell can be created in, by name.
