@@ -1605,7 +1605,7 @@ fn library_parts(
 /// as TI's op-amp models call twenty-five. Subcircuits that call one another
 /// in a ring are not helpers of one another, so a file whose every
 /// subcircuit is called still has its top ones, and one with no calls has
-/// no helper.
+/// no helper; a ring any subcircuit outside it calls is helpers as a whole.
 fn helpers(library: &ModelLibrary) -> std::collections::BTreeSet<String> {
     let mut names = Vec::<String>::new();
     let mut at = HashMap::<String, usize>::new();
@@ -1633,14 +1633,16 @@ fn helpers(library: &ModelLibrary) -> std::collections::BTreeSet<String> {
         return std::collections::BTreeSet::new();
     }
     let ring = rings(&calls, &called_by);
+    let mut called = std::collections::BTreeSet::new();
+    for (node, callers) in called_by.iter().enumerate() {
+        if callers.iter().any(|caller| ring[*caller] != ring[node]) {
+            called.insert(ring[node]);
+        }
+    }
     names
         .into_iter()
         .enumerate()
-        .filter(|(node, _)| {
-            called_by[*node]
-                .iter()
-                .any(|caller| ring[*caller] != ring[*node])
-        })
+        .filter(|(node, _)| called.contains(&ring[*node]))
         .map(|(_, name)| name)
         .collect()
 }
@@ -2396,6 +2398,11 @@ e1 out vss in vss 1
                 ".subckt ping a b\nx1 a b pong\n.ends ping\n.subckt pong a b\nx1 a b ping\n.ends pong\n",
             ),
             (
+                "called_ring.lib",
+                ".subckt top a b\nx1 a b tick\n.ends top\n.subckt tick a b\nx1 a b tock\n\
+                 .ends tick\n.subckt tock a b\nx1 a b tick\n.ends tock\n",
+            ),
+            (
                 "blocks.lib",
                 ".subckt one a b\nr1 a b 1k\n.ends one\n.subckt two a b\nr1 a b 2k\n.ends two\n",
             ),
@@ -2418,6 +2425,8 @@ e1 out vss in vss 1
             listed(&SourceKey::File("ring".to_owned())),
             ["ping", "pong"]
         );
+        // A ring that `top` calls into is its helpers, both of them.
+        assert_eq!(listed(&SourceKey::File("called_ring".to_owned())), ["top"]);
         assert_eq!(
             listed(&SourceKey::File("blocks".to_owned())),
             ["one", "two"]
