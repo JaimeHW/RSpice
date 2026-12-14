@@ -597,13 +597,6 @@ fn module_section(
             None => (status, problem),
         }
     });
-    let line_endings = crate::workbench::documents::deck_files::LineEnding::detect(
-        selected
-            .bundle()
-            .file_content(shown_file(state, selected))
-            .unwrap_or_default(),
-    )
-    .label(messages);
     code_inspector_section(
         ui,
         &messages.text(MessageId::VerilogAModuleSection),
@@ -612,7 +605,6 @@ fn module_section(
         |ui| {
             let module_label = messages.text(MessageId::VerilogAModuleRow);
             let compile_label = messages.text(MessageId::SourceCompile);
-            let line_endings_label = messages.text(MessageId::SourceLineEndings);
             // The Compile row wraps: its count of what was found is at its
             // end, where eliding would cut it.
             let compile = compile
@@ -623,14 +615,10 @@ fn module_section(
                 .map(|(status, problem)| Fact::new(&compile_label, status).marked(*problem));
             let label_width = fact_label_width(
                 ui,
-                [
-                    Some(&module_label),
-                    compile.map(|_| &compile_label),
-                    Some(&line_endings_label),
-                ]
-                .into_iter()
-                .flatten()
-                .map(String::as_str),
+                [Some(&module_label), compile.map(|_| &compile_label)]
+                    .into_iter()
+                    .flatten()
+                    .map(String::as_str),
             ) + if compile.is_some_and(|fact| fact.problem.is_some()) {
                 FACT_MARK_ROOM
             } else {
@@ -640,11 +628,6 @@ fn module_section(
             if let Some(compile) = &compile {
                 fact_row_wrapped_on(ui, compile, label_width);
             }
-            let _ = fact_rows_on(
-                ui,
-                &[Fact::new(&line_endings_label, &line_endings)],
-                label_width,
-            );
             // A compile that produced no bytecode leaves nothing a run can
             // execute; every other build target is the engine's concern.
             if receipt.is_some_and(|receipt| !receipt.bytecode_available) {
@@ -675,24 +658,6 @@ fn counts_kept_whole(text: &str) -> String {
             kept
         })
         .collect()
-}
-
-/// The file of the bundle the editor shows: the one chosen on the Files
-/// rail, else the main file.
-fn shown_file<'a>(
-    state: &'a VerilogAWorkbenchState,
-    selected: &'a SelectedVerilogASource,
-) -> &'a str {
-    let bundle = selected.bundle();
-    state
-        .selected_file
-        .as_ref()
-        .filter(|chosen| {
-            chosen.bundle_id == bundle.id() && bundle.contains_file(&chosen.logical_path)
-        })
-        .map_or(bundle.root().logical_path(), |chosen| {
-            chosen.logical_path.as_str()
-        })
 }
 
 fn muted_row(ui: &mut Ui, text: &str) {

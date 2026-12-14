@@ -180,12 +180,16 @@ fn the_rail_lists_the_files_that_include_the_one_in_front() {
     );
 }
 
-/// The inspector states the file in front's line endings and where the
-/// source stands with the compiler, as facts beside its module.
+/// The inspector states where the source stands with the compiler beside
+/// its module, and no line endings: a file keeps the endings it has.
 #[test]
-fn the_inspector_states_the_line_endings_and_the_compile() {
+fn the_inspector_states_the_compile_and_no_line_endings() {
     let user = op_amp();
     let messages = user.app.state.workbench.messages();
-    user.expect(&messages.text(MessageId::SourceLineEndings));
     user.expect(&messages.text(MessageId::SourceCompile));
+    assert!(
+        user.find(&messages.text(MessageId::SourceLineEndings))
+            .is_none(),
+        "no Line endings row"
+    );
 }
