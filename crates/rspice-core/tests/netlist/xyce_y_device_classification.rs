@@ -211,7 +211,6 @@ fn power_grid_short_and_long_spellings_name_the_same_family() {
 #[test]
 fn digital_and_mixed_signal_families_name_the_owning_effort() {
     for (line, family) in [
-        ("YADC adc1 1 0 2 0 ADCMOD", "analog-to-digital converter"),
         ("YDAC dac1 1 0 2 0 DACMOD", "digital-to-analog converter"),
         ("YBUF b1 in out DMOD", "digital buffer"),
         ("YJKFF ff1 j k clk q qb DMOD", "digital JK flip-flop"),

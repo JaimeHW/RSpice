@@ -1243,6 +1243,8 @@ fn parse_netlist_impl(
         abort,
     )?;
     netlist.skip_unreferenced_models = options.skip_unreferenced_models;
+    // Every card is read now, so a Xyce `YADC` can take its width from its card.
+    elements::lower_xyce_adcs(&mut netlist)?;
     if let Some(redefinitions) = replay.redefinitions {
         *redefinitions = root_redefinitions;
     }
@@ -3907,6 +3909,11 @@ fn normalize_pspice_u_timing_aliases_with_abort(
     abort: &dyn AbortSignal,
 ) -> Result<(), ParseWithAbortError> {
     ensure_parse_not_aborted(abort)?;
+    if let Some(note) =
+        elements::pspice_converter_io_model_note(&state.elements, &state.subcircuits)
+    {
+        state.diagnostics.push(note);
+    }
     let source_models = state.models.clone();
     let mut existing_names: HashSet<String> = state
         .models
@@ -4096,6 +4103,8 @@ fn pspice_u_timing_model_supported(code_model: &str, timing_model: &ModelDef) ->
             && pspice_u_latch_model_accepts_ugff_timing(code_model))
         || (timing_model.model_type.eq_ignore_ascii_case("UDLY")
             && pspice_u_delay_line_model_accepts_udly_timing(code_model))
+        || (timing_model.model_type.eq_ignore_ascii_case("UADC") && code_model == "adc")
+        || (timing_model.model_type.eq_ignore_ascii_case("UDAC") && code_model == "dac")
 }
 
 fn pspice_u_timing_alias_model(
@@ -4159,7 +4168,78 @@ fn pspice_u_timing_alias_model(
         ));
     }
 
+    if timing_model.model_type.eq_ignore_ascii_case("UADC") && code_model == "adc"
+        || timing_model.model_type.eq_ignore_ascii_case("UDAC") && code_model == "dac"
+    {
+        return Some(pspice_converter_alias_model(
+            alias_name,
+            code_model,
+            timing_model,
+            delay_mode,
+        ));
+    }
+
     None
+}
+
+/// The `adc` or `dac` card of a PSpice `UADC` or `UDAC` timing card
+/// (PSpice Reference Guide, "Multi-bit A/D converter timing model" and the
+/// `UDAC` table). The word follows the convert edge by TPCS + TPSD and
+/// status falls TPDS later, so `delay` is their sum and `rdy_delay` is TPDS;
+/// a DAC settles in TSW. Unset delays take PSpice's defaults, 0 and 10 ns.
+fn pspice_converter_alias_model(
+    alias_name: &str,
+    code_model: &str,
+    timing_model: &ModelDef,
+    delay_mode: PspiceUTimingMode,
+) -> ModelDef {
+    let delay = |stem: &str, default: Value| {
+        let [typical, minimum, maximum] = ["TY", "MN", "MX"].map(|mode| format!("{stem}{mode}"));
+        pspice_timing_delay_estimate(timing_model, &[&typical, &minimum, &maximum], delay_mode)
+            .unwrap_or(PspiceTimingDelay::Numeric(default))
+    };
+    let mut params = Vec::new();
+    let mut expr_params = Vec::new();
+    if code_model == "adc" {
+        let text = |delay: PspiceTimingDelay| match delay {
+            PspiceTimingDelay::Numeric(value) => format!("{value:e}"),
+            PspiceTimingDelay::Expr(expr) => expr,
+        };
+        let sample = match (delay("TPCS", 0.0), delay("TPSD", 0.0)) {
+            (PspiceTimingDelay::Numeric(convert), PspiceTimingDelay::Numeric(data)) => {
+                PspiceTimingDelay::Numeric(convert + data)
+            }
+            (convert, data) => {
+                PspiceTimingDelay::Expr(format!("({})+({})", text(convert), text(data)))
+            }
+        };
+        push_pspice_timing_delay("delay", sample, &mut params, &mut expr_params);
+        push_pspice_timing_delay(
+            "rdy_delay",
+            delay("TPDS", 0.0),
+            &mut params,
+            &mut expr_params,
+        );
+    } else {
+        push_pspice_timing_delay(
+            "settle",
+            delay("TSW", 10.0e-9),
+            &mut params,
+            &mut expr_params,
+        );
+    }
+
+    ModelDef {
+        name: alias_name.to_string(),
+        model_type: code_model.to_string(),
+        params,
+        expr_params,
+        string_params: Vec::new(),
+        string_vector_params: Vec::new(),
+        real_vector_params: Vec::new(),
+        real_vector_expr_params: Vec::new(),
+        integer_vector_params: Vec::new(),
+    }
 }
 
 fn pspice_u_gate_model_accepts_ugate_timing(model: &str) -> bool {

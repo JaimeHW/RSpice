@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::netlist::lexer::Token;
-use crate::netlist::{ElementProvenance, GeneratedPassiveHelperRole, XspicePort};
+use crate::netlist::{
+    DiagnosticSeverity, ElementProvenance, GeneratedPassiveHelperRole, XspicePort,
+};
 
 /// Reads `Rname node node value` straight from its fields when the value is
 /// a literal and nothing follows it, the form every resistor of a generated
@@ -2027,6 +2029,24 @@ pub(super) fn parse_pspice_u_device(
 
     let (kind, count) = parse_pspice_u_kind_and_count(&fields[1]);
     match kind.as_str() {
+        "ADC" => parse_pspice_u_converter(
+            &name,
+            &fields,
+            PspiceConverter::Adc,
+            count,
+            line_num,
+            elements,
+            params,
+        ),
+        "DAC" => parse_pspice_u_converter(
+            &name,
+            &fields,
+            PspiceConverter::Dac,
+            count,
+            line_num,
+            elements,
+            params,
+        ),
         "ADD" => parse_pspice_u_add(&name, &fields, line_num, elements, params),
         "BUF3" | "BUF3A" => parse_pspice_u_tristate(
             &name,
@@ -2361,11 +2381,180 @@ pub(super) fn parse_pspice_u_device(
         _ => Err(urc::unbound_line(&fields, line_num).unwrap_or_else(|| ParseError::Syntax {
             line: line_num,
             message: format!(
-                "Unsupported PSpice U-device type '{}'; supported frontend lowerings are simple gates, CONSTRAINT, DFF, DLTCH, DLYLINE, JKFF, TFF, LOGICEXP, PINDLY, PULLUP, PULLDN, SRFF, STIM, BUFA, INVA, ANDA, NANDA, ORA, NORA, XORA, NXORA, BUF3, INV3, AND3, NAND3, OR3, NOR3, XOR3, NXOR3, BUF3A, INV3A, AND3A, NAND3A, OR3A, NOR3A, XOR3A, NXOR3A, AO, AOI, OA, and OAI",
+                "Unsupported PSpice U-device type '{}'; supported frontend lowerings are simple gates, ADC, DAC, CONSTRAINT, DFF, DLTCH, DLYLINE, JKFF, TFF, LOGICEXP, PINDLY, PULLUP, PULLDN, SRFF, STIM, BUFA, INVA, ANDA, NANDA, ORA, NORA, XORA, NXORA, BUF3, INV3, AND3, NAND3, OR3, NOR3, XOR3, NXOR3, BUF3A, INV3A, AND3A, NAND3A, OR3A, NOR3A, XOR3A, NXOR3A, AO, AOI, OA, and OAI",
                 fields[1]
             ),
         })),
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PspiceConverter {
+    Adc,
+    Dac,
+}
+
+/// The widest word the `adc` and `dac` code models take.
+const PSPICE_CONVERTER_BITS_MAX: usize = 52;
+
+/// PSpice's `ADC(n)` and `DAC(n)` primitives as the `adc` and `dac` code
+/// models (PSpice Reference Guide, "Multi-bit A/D converter" and "Multi-bit
+/// digital-to-analog converter").
+///
+/// `ADC(n) dpwr dgnd in ref gnd convert status over-range msb..lsb` reads
+/// `in` single-ended against `[V(gnd), V(ref)]`, which is PSpice's
+/// `V(in,gnd)/V(ref,gnd)`, rounded to the nearest code and sampled on the
+/// rising edge of `convert`; `over-range` is `ovr` and `status`, high while
+/// a conversion is busy, is `~rdy`. `DAC(n) dpwr dgnd out ref gnd msb..lsb`
+/// drives `out` over the same span. The bits are listed least significant
+/// first, so PSpice's order is reversed. The builder takes the delays from
+/// the `UADC`/`UDAC` timing card. The power pins and the I/O model are
+/// dropped: the digital pins convert at analog boundaries as every other
+/// digital pin does, which [`note_pspice_converter_io_models`] states.
+fn parse_pspice_u_converter(
+    name: &str,
+    fields: &[String],
+    converter: PspiceConverter,
+    bits: Option<usize>,
+    line_num: usize,
+    elements: &mut Vec<Element>,
+    params: &ParamContext,
+) -> Result<(), ParseError> {
+    let kind = match converter {
+        PspiceConverter::Adc => "ADC",
+        PspiceConverter::Dac => "DAC",
+    };
+    let Some(bits) = bits.filter(|bits| (1..=PSPICE_CONVERTER_BITS_MAX).contains(bits)) else {
+        return Err(ParseError::Syntax {
+            line: line_num,
+            message: format!(
+                "PSpice {kind} U-device '{name}' needs a bit count from 1 to \
+                 {PSPICE_CONVERTER_BITS_MAX}, as {kind}(8)"
+            ),
+        });
+    };
+    let pins = &fields[4..];
+    let analog_pins = match converter {
+        PspiceConverter::Adc => 6,
+        PspiceConverter::Dac => 3,
+    };
+    if pins.len() < analog_pins + bits + 1 {
+        return Err(ParseError::Syntax {
+            line: line_num,
+            message: match converter {
+                PspiceConverter::Adc => format!(
+                    "PSpice ADC U-device '{name}' needs in, ref, gnd, convert, status and \
+                     over-range nodes, {bits} output nodes and a timing model"
+                ),
+                PspiceConverter::Dac => format!(
+                    "PSpice DAC U-device '{name}' needs out, ref and gnd nodes, {bits} input \
+                     nodes and a timing model"
+                ),
+            },
+        });
+    }
+    let node = |raw: &String| normalize_pspice_u_node(raw);
+    let word_pins = &pins[analog_pins..analog_pins + bits];
+    let timing = pspice_u_timing_from_token(&pins[analog_pins + bits], fields, params, line_num);
+    let (model, ports) = match converter {
+        PspiceConverter::Adc => {
+            let convert = pspice_u_required_digital_port(
+                &pins[3],
+                "convert input",
+                fields,
+                line_num,
+                elements,
+            )?;
+            let status = if pspice_u_is_no_connect(&pins[4]) {
+                XspicePort::Null
+            } else {
+                XspicePort::DigitalInverted(node(&pins[4]))
+            };
+            // An output PSpice leaves unconnected still holds its bit.
+            let outputs = word_pins
+                .iter()
+                .enumerate()
+                .rev()
+                .map(|(index, raw)| {
+                    if pspice_u_is_no_connect(raw) {
+                        format!("{name}#{}", bits - 1 - index)
+                    } else {
+                        node(raw)
+                    }
+                })
+                .collect();
+            (
+                "adc",
+                vec![
+                    XspicePort::Analog(node(&pins[0])),
+                    XspicePort::Analog(node(&pins[1])),
+                    XspicePort::Analog(node(&pins[2])),
+                    convert,
+                    XspicePort::DigitalVector(outputs),
+                    pspice_u_nullable_output_port(&pins[5]),
+                    status,
+                ],
+            )
+        }
+        PspiceConverter::Dac => {
+            let mut inputs = Vec::with_capacity(bits);
+            for raw in word_pins.iter().rev() {
+                inputs.push(pspice_u_required_digital_node(
+                    raw, "input", fields, line_num, elements,
+                )?);
+            }
+            (
+                "dac",
+                vec![
+                    XspicePort::DigitalVector(inputs),
+                    XspicePort::Null,
+                    XspicePort::Analog(node(&pins[1])),
+                    XspicePort::Analog(node(&pins[2])),
+                    XspicePort::Analog(node(&pins[0])),
+                ],
+            )
+        }
+    };
+    push_pspice_u_xspice_element_with_timing(elements, name.to_string(), model, ports, timing);
+    Ok(())
+}
+
+/// The note a deck with PSpice `ADC`/`DAC` primitives gets once, naming
+/// each: their power pins and I/O models are dropped. Read before the
+/// timing cards are resolved, while the converters still carry them.
+pub(super) fn pspice_converter_io_model_note(
+    elements: &[Element],
+    subcircuits: &[SubcircuitDef],
+) -> Option<ParseDiagnostic> {
+    let mut every = elements.iter().collect();
+    subcircuit_elements(subcircuits, &mut every);
+    let converters: Vec<&str> = every
+        .into_iter()
+        .filter_map(|element| match &element.kind {
+            ElementKind::Xspice {
+                model,
+                pspice_u_timing: Some(_),
+                ..
+            } if model == "adc" || model == "dac" => Some(element.name.as_str()),
+            _ => None,
+        })
+        .collect();
+    let (last, others) = converters.split_last()?;
+    let names = if others.is_empty() {
+        (*last).to_owned()
+    } else {
+        format!("{} and {last}", others.join(", "))
+    };
+    let mut note = ParseDiagnostic::warning(
+        0,
+        "pspice-converter-io-model",
+        format!(
+            "RSpice converts the digital pins of {names} at analog boundaries from vcc or the \
+             rail that reaches them, not from PSpice I/O models"
+        ),
+    );
+    note.severity = DiagnosticSeverity::Note;
+    Some(note)
 }
 
 fn parse_pspice_u_add(
@@ -6089,6 +6278,8 @@ pub(super) enum XyceYDeviceLowering {
     /// rail-referenced six-field form.
     Inverter,
     LegacyFlipFlopD,
+    /// `YADC`, the multi-bit `adc` code model once its card is read.
+    AnalogToDigital,
 }
 
 impl XyceYDeviceFamily {
@@ -6295,9 +6486,11 @@ impl XyceYDeviceFamily {
             | Self::GateXor => Ownership::DigitalXspiceBridge(Lowering::LegacyGate),
             Self::Inverter => Ownership::DigitalXspiceBridge(Lowering::Inverter),
             Self::FlipFlopD => Ownership::DigitalXspiceBridge(Lowering::LegacyFlipFlopD),
+            Self::AnalogToDigitalConverter => {
+                Ownership::DigitalXspiceBridge(Lowering::AnalogToDigital)
+            }
 
-            Self::AnalogToDigitalConverter
-            | Self::Buffer
+            Self::Buffer
             | Self::DigitalAdder
             | Self::DigitalToAnalogConverter
             | Self::DLatch
@@ -6386,6 +6579,9 @@ fn lower_xyce_ydevice(
             }
             XyceYDeviceLowering::LegacyFlipFlopD => {
                 parse_xyce_y_legacy_dff(stream, line_num, elements, params)
+            }
+            XyceYDeviceLowering::AnalogToDigital => {
+                parse_xyce_yadc(stream, line_num, elements, params, defer_simple_param_refs)
             }
         },
         XyceYDeviceOwnership::AnalogModelProgramMissing => Err(ParseError::UnsupportedCapability {
@@ -6694,6 +6890,363 @@ fn parse_xyce_y_not(
         provenance: crate::netlist::ElementProvenance::Authored,
     });
     Ok(())
+}
+
+/// The prefix Xyce qualifies a `YADC` instance's name with, as it prints the
+/// converter's state: `N(YADC!ADC1_STATE)`.
+const YADC_PREFIX: &str = "YADC!";
+
+/// Xyce's `YADC` defaults (Xyce Mixed-Signal app note, tables 5-1 and 5-2).
+const YADC_DEFAULT_R: Value = 1.0e12;
+const YADC_DEFAULT_UPPER: Value = 5.0;
+const YADC_DEFAULT_LOWER: Value = 0.0;
+const YADC_DEFAULT_WIDTH: Value = 1.0;
+
+/// The widest word the `adc` code model takes.
+const YADC_WIDTH_MAX: Value = 52.0;
+
+/// Parse Xyce's `YADC name n+ n- [model] [R=value] [WIDTH=value]`.
+///
+/// Its word width and span come from the model card, which the deck may
+/// write after the instance, so this records the instance against its card
+/// and [`lower_xyce_adcs`] finishes it once every card is read. Until then it
+/// is an `adc` element with the input port alone.
+fn parse_xyce_yadc(
+    stream: &mut TokenStream,
+    line_num: usize,
+    elements: &mut Vec<Element>,
+    params: &ParamContext,
+    defer_simple_param_refs: bool,
+) -> Result<(), ParseError> {
+    let instance_name = expect_element_name(stream, line_num)?;
+    let pos = expect_node(stream, line_num)?;
+    let neg = expect_node(stream, line_num)?;
+    skip_commas(stream);
+    let names_model = matches!(stream.peek().kind, TokenKind::Ident(_)) && {
+        let mut ahead = stream.clone();
+        ahead.advance();
+        !matches!(ahead.peek().kind, TokenKind::Equals)
+    };
+    let model = if names_model {
+        expect_model_name(stream, line_num)?
+    } else {
+        String::new()
+    };
+    let mut instance_params: Vec<(String, Value)> = Vec::new();
+    let mut expr_params: Vec<(String, String)> = Vec::new();
+    while !matches!(stream.peek().kind, TokenKind::Newline | TokenKind::Eof) {
+        skip_commas(stream);
+        if matches!(stream.peek().kind, TokenKind::Newline | TokenKind::Eof) {
+            break;
+        }
+        let raw_name = expect_ident(stream, line_num)?;
+        let name = raw_name.to_ascii_lowercase();
+        if name != "r" && name != "width" {
+            return Err(ParseError::Syntax {
+                line: line_num,
+                message: format!(
+                    "YADC {instance_name} takes the instance parameters R and WIDTH, not \
+                     {raw_name}"
+                ),
+            });
+        }
+        if !stream.consume(&TokenKind::Equals) {
+            return Err(ParseError::Syntax {
+                line: line_num,
+                message: format!("YADC {instance_name} parameter {raw_name} needs a value"),
+            });
+        }
+        instance_params.retain(|(known, _)| *known != name);
+        expr_params.retain(|(known, _)| *known != name);
+        match take_deferrable_value(stream, params, defer_simple_param_refs) {
+            Some(DeferrableValue::Resolved(value)) => instance_params.push((name, value)),
+            Some(DeferrableValue::Deferred(expression)) => expr_params.push((name, expression)),
+            None => {
+                return Err(ParseError::Syntax {
+                    line: line_num,
+                    message: format!("YADC {instance_name} parameter {raw_name} needs a value"),
+                });
+            }
+        }
+    }
+    elements.push(Element {
+        name: format!("{YADC_PREFIX}{instance_name}"),
+        kind: ElementKind::Xspice {
+            model,
+            pspice_u_timing: None,
+            ports: vec![XspicePort::DifferentialVoltage { pos, neg }],
+            params: instance_params,
+            expr_params,
+            string_params: Vec::new(),
+            string_expr_params: Vec::new(),
+            string_vector_params: Vec::new(),
+            string_vector_expr_params: Vec::new(),
+            real_vector_params: Vec::new(),
+            real_vector_expr_params: Vec::new(),
+        },
+        nodes: Vec::new(),
+        provenance: crate::netlist::ElementProvenance::Authored,
+    });
+    Ok(())
+}
+
+/// Finish every `YADC` instance [`parse_xyce_yadc`] recorded, now that every
+/// model card is read: an `adc` converting the difference of its two nodes
+/// continuously, truncating, over `0` to `UPPERVOLTAGELIMIT -
+/// LOWERVOLTAGELIMIT` (Xyce's `vFrac`, N_DEV_ADC.C), into `WIDTH` bits on
+/// internal nodes `YADC!name#0` (least significant) upward, with `R` a
+/// resistor across the input. `SETTLINGTIME` only paces the breakpoints Xyce
+/// hands an external simulator, so it changes nothing here.
+///
+/// Xyce's `ADC` card type is the `adc` code model's name, so each card a
+/// `YADC` names is rewritten in place into that model's parameters.
+pub(super) fn lower_xyce_adcs(netlist: &mut Netlist) -> Result<(), ParseError> {
+    let mut every = netlist.elements.iter().collect();
+    subcircuit_elements(&netlist.subcircuits, &mut every);
+    let mut cards: Vec<(String, usize)> = Vec::new();
+    for element in every
+        .into_iter()
+        .filter(|element| is_recorded_yadc(element))
+    {
+        let ElementKind::Xspice { model, .. } = &element.kind else {
+            continue;
+        };
+        if model.is_empty()
+            || cards
+                .iter()
+                .any(|(card, _)| card.eq_ignore_ascii_case(model))
+        {
+            continue;
+        }
+        let instance = &element.name[YADC_PREFIX.len()..];
+        let index = netlist
+            .models
+            .iter()
+            .position(|card| card.name.eq_ignore_ascii_case(model))
+            .ok_or_else(|| yadc_refusal(instance, format!("the deck defines no model {model}")))?;
+        cards.push((model.clone(), index));
+    }
+    let mut widths: Vec<(String, Value)> = Vec::new();
+    for (name, index) in cards {
+        let card = &mut netlist.models[index];
+        let width = xyce_adc_card_value(card, "width").unwrap_or(YADC_DEFAULT_WIDTH);
+        widths.push((name, width));
+        rewrite_xyce_adc_card(card)?;
+    }
+    lower_xyce_adcs_in(&mut netlist.elements, &widths)?;
+    lower_xyce_adcs_in_subcircuits(&mut netlist.subcircuits, &widths)
+}
+
+/// Every element of `subcircuits`, nested ones included, onto `every`.
+fn subcircuit_elements<'a>(subcircuits: &'a [SubcircuitDef], every: &mut Vec<&'a Element>) {
+    for subcircuit in subcircuits {
+        every.extend(&subcircuit.elements);
+        subcircuit_elements(&subcircuit.nested_subcircuits, every);
+    }
+}
+
+fn lower_xyce_adcs_in_subcircuits(
+    subcircuits: &mut [SubcircuitDef],
+    widths: &[(String, Value)],
+) -> Result<(), ParseError> {
+    for subcircuit in subcircuits {
+        lower_xyce_adcs_in(&mut subcircuit.elements, widths)?;
+        lower_xyce_adcs_in_subcircuits(&mut subcircuit.nested_subcircuits, widths)?;
+    }
+    Ok(())
+}
+
+fn yadc_refusal(instance: &str, message: String) -> ParseError {
+    ParseError::InvalidValue(format!("YADC {instance}: {message}"))
+}
+
+fn is_recorded_yadc(element: &Element) -> bool {
+    element.name.starts_with(YADC_PREFIX)
+        && matches!(&element.kind, ElementKind::Xspice { ports, .. } if ports.len() == 1)
+}
+
+/// The card's own value of `parameter`, if it states one.
+fn xyce_adc_card_value(card: &ModelDef, parameter: &str) -> Option<Value> {
+    card.params
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(parameter))
+        .map(|(_, value)| *value)
+}
+
+/// Rewrite an Xyce `ADC` card into the `adc` code model's parameters.
+fn rewrite_xyce_adc_card(card: &mut ModelDef) -> Result<(), ParseError> {
+    let refuse =
+        |message: String| ParseError::InvalidValue(format!("model {}: {message}", card.name));
+    if !card.model_type.eq_ignore_ascii_case("adc") {
+        return Err(refuse(format!(
+            "a YADC names it, but it is a {} card, not an ADC card",
+            card.model_type
+        )));
+    }
+    if let Some((parameter, _)) = card.expr_params.first() {
+        return Err(refuse(format!("parameter {parameter} must be a number")));
+    }
+    if let Some((parameter, _)) = card.params.iter().find(|(parameter, _)| {
+        ![
+            "uppervoltagelimit",
+            "lowervoltagelimit",
+            "settlingtime",
+            "width",
+        ]
+        .iter()
+        .any(|known| parameter.eq_ignore_ascii_case(known))
+    }) {
+        return Err(refuse(format!(
+            "an ADC card takes UPPERVOLTAGELIMIT, LOWERVOLTAGELIMIT, SETTLINGTIME and WIDTH, \
+             not {parameter}"
+        )));
+    }
+    let span = xyce_adc_span(
+        xyce_adc_card_value(card, "uppervoltagelimit").unwrap_or(YADC_DEFAULT_UPPER),
+        xyce_adc_card_value(card, "lowervoltagelimit").unwrap_or(YADC_DEFAULT_LOWER),
+    )
+    .map_err(refuse)?;
+    card.params = vec![("vmin".to_owned(), 0.0), ("vmax".to_owned(), span)];
+    card.string_params = vec![("quantize".to_owned(), "floor".to_owned())];
+    Ok(())
+}
+
+fn xyce_adc_span(upper: Value, lower: Value) -> Result<Value, String> {
+    let span = upper - lower;
+    if span > 0.0 {
+        Ok(span)
+    } else {
+        Err(format!(
+            "UPPERVOLTAGELIMIT must be above LOWERVOLTAGELIMIT, a span of {span} V"
+        ))
+    }
+}
+
+/// `widths` holds the `WIDTH` of every card a `YADC` names, by card name.
+fn lower_xyce_adcs_in(
+    elements: &mut Vec<Element>,
+    widths: &[(String, Value)],
+) -> Result<(), ParseError> {
+    if !elements.iter().any(is_recorded_yadc) {
+        return Ok(());
+    }
+    let mut lowered = Vec::with_capacity(elements.len() + 1);
+    for element in std::mem::take(elements) {
+        if !is_recorded_yadc(&element) {
+            lowered.push(element);
+            continue;
+        }
+        let (converter, load) = lower_xyce_adc(element, widths)?;
+        lowered.push(converter);
+        lowered.push(load);
+    }
+    *elements = lowered;
+    Ok(())
+}
+
+fn lower_xyce_adc(
+    element: Element,
+    widths: &[(String, Value)],
+) -> Result<(Element, Element), ParseError> {
+    let Element {
+        name,
+        kind:
+            ElementKind::Xspice {
+                model,
+                ports,
+                params,
+                expr_params,
+                ..
+            },
+        provenance,
+        ..
+    } = element
+    else {
+        unreachable!("only a recorded YADC is lowered");
+    };
+    let instance = name[YADC_PREFIX.len()..].to_owned();
+    let refuse = |message: String| yadc_refusal(&instance, message);
+    let instance_value = |parameter: &str| {
+        params
+            .iter()
+            .find(|(name, _)| name == parameter)
+            .map(|(_, value)| *value)
+    };
+    if expr_params
+        .iter()
+        .any(|(parameter, _)| parameter == "width")
+    {
+        return Err(refuse("WIDTH must be a number".to_owned()));
+    }
+    let card_width = widths
+        .iter()
+        .find(|(card, _)| card.eq_ignore_ascii_case(&model))
+        .map_or(YADC_DEFAULT_WIDTH, |(_, width)| *width);
+    let width = instance_value("width").unwrap_or(card_width);
+    if !(width.fract() == 0.0 && (1.0..=YADC_WIDTH_MAX).contains(&width)) {
+        return Err(refuse(format!(
+            "WIDTH takes a whole number of bits from 1 to {YADC_WIDTH_MAX}, got {width}"
+        )));
+    }
+    let Some(XspicePort::DifferentialVoltage { pos, neg }) = ports.into_iter().next() else {
+        unreachable!("a recorded YADC holds its input pair");
+    };
+    let bits = (0..width as usize)
+        .map(|bit| format!("{name}#{bit}"))
+        .collect();
+    let load = Element {
+        name: format!("{name}!R"),
+        kind: ElementKind::Resistor {
+            value: instance_value("r").unwrap_or(YADC_DEFAULT_R),
+            value_expr: expr_params
+                .iter()
+                .find(|(parameter, _)| parameter == "r")
+                .map(|(_, expression)| expression.clone()),
+            model: None,
+            instance_params: Vec::new(),
+            deferred_params: Vec::new(),
+        },
+        nodes: vec![pos.clone(), neg.clone()],
+        provenance: provenance.clone(),
+    };
+    // With no card, the code model itself at Xyce's default span.
+    let (model, params, string_params) = if model.is_empty() {
+        let span = xyce_adc_span(YADC_DEFAULT_UPPER, YADC_DEFAULT_LOWER).map_err(refuse)?;
+        (
+            "adc".to_owned(),
+            vec![("vmin".to_owned(), 0.0), ("vmax".to_owned(), span)],
+            vec![("quantize".to_owned(), "floor".to_owned())],
+        )
+    } else {
+        (model, Vec::new(), Vec::new())
+    };
+    let converter = Element {
+        name,
+        kind: ElementKind::Xspice {
+            model,
+            pspice_u_timing: None,
+            ports: vec![
+                XspicePort::DifferentialVoltage { pos, neg },
+                XspicePort::Null,
+                XspicePort::Null,
+                XspicePort::Null,
+                XspicePort::DigitalVector(bits),
+                XspicePort::Null,
+                XspicePort::Null,
+            ],
+            params,
+            expr_params: Vec::new(),
+            string_params,
+            string_expr_params: Vec::new(),
+            string_vector_params: Vec::new(),
+            string_vector_expr_params: Vec::new(),
+            real_vector_params: Vec::new(),
+            real_vector_expr_params: Vec::new(),
+        },
+        nodes: Vec::new(),
+        provenance,
+    };
+    Ok((converter, load))
 }
 
 /// Parse Xyce's keyword-style memristor instance.
@@ -10950,7 +11503,9 @@ mod literal_resistor_tests {
 
 #[cfg(test)]
 mod xyce_ydevice_table_tests {
-    use super::{XyceYDeviceFamily, XyceYDeviceOwnership, xyce_legacy_y_gate_spec};
+    use super::{
+        XyceYDeviceFamily, XyceYDeviceLowering, XyceYDeviceOwnership, xyce_legacy_y_gate_spec,
+    };
 
     #[test]
     fn every_family_appears_in_the_table_exactly_once() {
@@ -11009,6 +11564,13 @@ mod xyce_ydevice_table_tests {
         for family in XyceYDeviceFamily::ALL {
             let has_gate_spec = xyce_legacy_y_gate_spec(family).is_some();
             match family.ownership() {
+                // A YADC is lowered onto the adc code model after the parse.
+                XyceYDeviceOwnership::DigitalXspiceBridge(XyceYDeviceLowering::AnalogToDigital) => {
+                    assert!(
+                        !has_gate_spec,
+                        "{family:?} is lowered onto the adc code model"
+                    );
+                }
                 XyceYDeviceOwnership::DigitalXspiceBridge(_) => assert!(
                     has_gate_spec || family == XyceYDeviceFamily::FlipFlopD,
                     "{family:?} is routed to the XSPICE digital bridge without a lowering"

@@ -562,6 +562,82 @@ aadc in null null null [b0 b1 b2 b3] null null adc4
 }
 
 #[test]
+fn a_xyce_yadc_converts_like_xyce_into_bits_of_its_own() {
+    // Xyce 7.10 ran this deck and printed N(YADC!ADC1_STATE) = floor(256 V)
+    // at all 2561 of its points: whole-LSB bins over the span 1 V - 0 V. The
+    // card comes after the instance, as Xyce allows.
+    let deck = "\
+* Xyce YADC: 8-bit state of a 0..1 V ramp over 256 us
+VIN in 0 PWL(0 0.9765625m 256u 1.0009765625)
+YADC ADC1 in 0 adc8 R=1T
+.model adc8 ADC(settlingtime=10ns uppervoltagelimit=1 lowervoltagelimit=0 width=8)
+.end
+";
+    let result = run(deck, 256e-6, 0.1e-6);
+    let bits: Vec<_> = (0..8)
+        .map(|bit| events(&result, &format!("YADC!ADC1#{bit}")))
+        .collect();
+    // v(t) * 256 = t[us] + 0.25: mid-bin at every whole microsecond plus a half.
+    for step in 1..255 {
+        let time = (step as f64 + 0.5) * 1e-6;
+        assert_eq!(
+            word_at(&bits, time),
+            Some(step as i64),
+            "the word at {time:e}"
+        );
+    }
+    assert_eq!(word_at(&bits, 255.9e-6), Some(255), "clamped at the top");
+}
+
+#[test]
+fn a_yadc_takes_its_width_from_the_instance_over_the_card_and_loads_its_input() {
+    let deck = "\
+* YADC defaults and an instance WIDTH
+VIN in 0 DC 3.1
+RS in a 1k
+YADC ADC1 a 0 adcm R=1k WIDTH=2
+.model adcm ADC(width=8)
+.end
+";
+    let netlist = Netlist::parse(deck).expect("deck parses");
+    let op = Engine::default()
+        .run_dc_op(&netlist)
+        .expect("the operating point solves");
+    // R loads the input: 1 kΩ against the 1 kΩ source resistance.
+    let v_a = op.try_voltage_named("a").expect("V(a)");
+    assert!((v_a - 1.55).abs() < 1e-9, "V(a) = {v_a}");
+    // The default span is 5 V - 0 V: 1.55 V of it in 2 bits is code 1.
+    let result = run(deck, 1e-6, 0.1e-6);
+    let bits: Vec<_> = (0..2)
+        .map(|bit| events(&result, &format!("YADC!ADC1#{bit}")))
+        .collect();
+    assert_eq!(word_at(&bits, 0.5e-6), Some(1));
+    assert!(result.digital_trace_named("YADC!ADC1#2").is_none());
+}
+
+#[test]
+fn a_yadc_naming_a_card_that_is_not_an_adc_is_refused_and_ydac_still_is() {
+    let wrong = "\
+* YADC naming a diode card
+VIN in 0 DC 1
+YADC ADC1 in 0 dmod
+.model dmod D
+.end
+";
+    let error = Netlist::parse(wrong).expect_err("a diode card is not an ADC card");
+    assert!(error.to_string().contains("not an ADC card"), "{error}");
+    let missing = "* YADC naming no card\nVIN in 0 DC 1\nYADC ADC1 in 0 nomodel\n.end\n";
+    let error = Netlist::parse(missing).expect_err("the card is missing");
+    assert!(error.to_string().contains("no model NOMODEL"), "{error}");
+    let ydac = "* YDAC\nYDAC dac1 out 0 dacm\n.model dacm DAC(tr=5n tf=5n)\n.end\n";
+    let error = Netlist::parse(ydac).expect_err("YDAC stays refused");
+    assert!(
+        error.to_string().contains("digital-to-analog converter"),
+        "{error}"
+    );
+}
+
+#[test]
 fn a_multi_bit_adc_bridge_truncates_into_a_word_whose_first_bit_is_the_msb() {
     // ngspice-47's single-input, several-output adc_bridge.
     let deck = "\
@@ -616,3 +692,94 @@ rload out 0 1k
 
 /// PSpice's 4-bit ADC and DAC primitives in one loop, reading single-ended
 /// against a ground pin at 0.25 V and a span V(ref, gnd) of 1 V.
+const PSPICE_CONVERTERS: &str = "\
+* PSpice ADC(4) into DAC(4)
+VG g 0 DC 0.25
+VREF ref 0 DC 1.25
+VIN in 0 PWL(0 0.2875 16u 1.2875)
+VCK ck 0 PULSE(0 1 1u 1n 1n 0.5u 1u)
+ACK [ck] [conv] clkb
+.model clkb adc_bridge(in_low=0.5 in_high=0.5)
+U1 ADC(4) $G_DPWR $G_DGND in ref g conv stat over d3 d2 d1 d0 ADCMOD IO_STD
+.model ADCMOD UADC(TPCSTY=10n TPSDTY=20n TPDSTY=5n)
+U2 DAC(4) $G_DPWR $G_DGND out ref g d3 d2 d1 d0 DACMOD IO_STD
+.model DACMOD UDAC(TSWTY=100n)
+RL out 0 10k
+.end
+";
+
+#[test]
+fn a_pspice_adc_rounds_its_sample_and_a_pspice_dac_rebuilds_it() {
+    let result = run(PSPICE_CONVERTERS, 16.5e-6, 20e-9);
+    let bits: Vec<_> = ["d0", "d1", "d2", "d3"]
+        .iter()
+        .map(|bit| events(&result, bit))
+        .collect();
+    let (status, over) = (events(&result, "stat"), events(&result, "over"));
+    let convert = edges(&result, "conv", true);
+    assert_eq!(convert.len(), 16, "{convert:?}");
+    assert_eq!(word_at(&bits, 0.0), Some(1), "the bias reads 0.6 LSB");
+    // At edge k the input reads (k + 0.6)/16 of the span: nearest code k + 1,
+    // past the top at k = 15.
+    for k in 1..=15i64 {
+        let edge = convert[k as usize - 1];
+        let code = (k + 1).min(15);
+        assert_eq!(
+            word_at(&bits, edge + 31e-9),
+            Some(code),
+            "word after edge {k}"
+        );
+        // The word before stands until TPCS + TPSD after the edge.
+        assert_eq!(
+            word_at(&bits, edge + 29e-9),
+            Some(k),
+            "word before TPCS + TPSD"
+        );
+        assert_eq!(
+            level_at(&status, edge + 20e-9),
+            Some(true),
+            "busy at edge {k}"
+        );
+        assert_eq!(
+            level_at(&status, edge + 40e-9),
+            Some(false),
+            "done after TPDS"
+        );
+        assert_eq!(
+            level_at(&over, edge + 31e-9),
+            Some(k == 15),
+            "over-range {k}"
+        );
+        if k < 15 {
+            let out = value_at(&result, "out", edge + 0.5e-6);
+            let expected = 0.25 + code as f64 / 16.0;
+            assert!((out - expected).abs() < 1e-9, "V(out) {out} after edge {k}");
+        }
+    }
+}
+
+#[test]
+fn a_pspice_converter_import_says_once_that_its_io_models_are_dropped() {
+    let netlist = Netlist::parse(PSPICE_CONVERTERS).expect("the deck parses");
+    let notes: Vec<_> = netlist
+        .diagnostics
+        .iter()
+        .filter(|note| note.code == "pspice-converter-io-model")
+        .map(|note| note.message.as_str())
+        .collect();
+    assert_eq!(
+        notes,
+        [
+            "RSpice converts the digital pins of U1 and U2 at analog boundaries from vcc or the \
+          rail that reaches them, not from PSpice I/O models"
+        ]
+    );
+}
+
+#[test]
+fn a_pspice_converter_without_a_bit_count_is_refused() {
+    let deck =
+        "* no bit count\nU1 ADC $G_DPWR $G_DGND in ref 0 conv stat over d0 ADCMOD IO_STD\n.end\n";
+    let error = Netlist::parse(deck).expect_err("ADC needs a bit count");
+    assert!(error.to_string().contains("as ADC(8)"), "{error}");
+}
