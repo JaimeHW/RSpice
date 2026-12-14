@@ -2833,7 +2833,9 @@ impl VerilogADevice {
         if value.is_finite() {
             return Ok(value);
         }
-        Err(Self::non_finite_stamp_value(value, model, stamp, entry, phase))
+        Err(Self::non_finite_stamp_value(
+            value, model, stamp, entry, phase,
+        ))
     }
 
     #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
@@ -6345,6 +6347,7 @@ impl VerilogADevice {
             }
         } else {
             for program in &model.stamp_programs {
+    #[cold]
                 if let Some(ordinal) = program.branch_ordinal
                     && ordinal < branch_active.len()
                 {
@@ -6352,6 +6355,7 @@ impl VerilogADevice {
                 }
             }
         }
+    #[cold]
         self.program_active = program_active;
         self.sync_fused_program_active();
         self.branch_active = branch_active;
@@ -6359,6 +6363,7 @@ impl VerilogADevice {
     }
 
     #[cfg(feature = "native")]
+    #[cold]
     fn missing_native_static_condition_entry(index: usize) -> VmError {
         VmError::NativeJit(format!(
             "native JIT missing static-condition entry for stamp {index}; no interpreter fallback"
@@ -6366,6 +6371,7 @@ impl VerilogADevice {
     }
 
     #[cfg(feature = "native")]
+    #[cold]
     fn missing_native_parameter_default_entry(index: usize) -> VmError {
         VmError::NativeJit(format!(
             "native JIT missing parameter-default entry for parameter {index}; no interpreter fallback"
@@ -6373,6 +6379,7 @@ impl VerilogADevice {
     }
 
     #[cfg(feature = "native")]
+    #[cold]
     fn missing_native_noise_exponent_entry(index: usize) -> VmError {
         VmError::NativeJit(format!(
             "native JIT missing noise exponent entry for source {index}; no interpreter fallback"
@@ -6380,6 +6387,7 @@ impl VerilogADevice {
     }
 
     #[cfg(feature = "native")]
+    #[cold]
     fn missing_native_stamp_value_entry(index: usize) -> VmError {
         VmError::NativeJit(format!(
             "native JIT missing stamp-value entry {index}; no interpreter fallback"
@@ -6387,6 +6395,7 @@ impl VerilogADevice {
     }
 
     #[cfg(feature = "native")]
+    #[cold]
     fn missing_native_jacobian_entry(stamp: usize, entry: usize) -> VmError {
         VmError::NativeJit(format!(
             "native JIT missing Jacobian entry {stamp}.{entry}; no interpreter fallback"
@@ -6394,6 +6403,7 @@ impl VerilogADevice {
     }
 
     #[cfg(feature = "native")]
+    #[cold]
     fn missing_native_reactive_jacobian_entry(stamp: usize, entry: usize) -> VmError {
         VmError::NativeJit(format!(
             "native JIT missing reactive-Jacobian entry {stamp}.{entry}; no interpreter fallback"
@@ -6401,6 +6411,7 @@ impl VerilogADevice {
     }
 
     #[cfg(feature = "native")]
+    #[cold]
     fn missing_native_noise_psd_entry(index: usize) -> VmError {
         VmError::NativeJit(format!(
             "native JIT missing noise PSD entry for source {index}; no interpreter fallback"
@@ -6408,6 +6419,7 @@ impl VerilogADevice {
     }
 
     #[cfg(feature = "native")]
+    #[cold]
     fn missing_native_terminal_pair_current_slot(pair_index: usize) -> VmError {
         VmError::NativeJit(format!(
             "native JIT missing terminal-pair current slot {pair_index}; no interpreter fallback"
@@ -6415,6 +6427,7 @@ impl VerilogADevice {
     }
 
     #[cfg(feature = "native")]
+    #[cold]
     fn missing_native_branch_current_unknown(index: usize, available: usize) -> VmError {
         VmError::NativeJit(format!(
             "native JIT missing branch-current unknown {index}; only {available} branch-current unknown(s) available; no interpreter fallback"
@@ -6422,6 +6435,7 @@ impl VerilogADevice {
     }
 
     #[cfg(feature = "native")]
+    #[cold]
     fn missing_native_parameter_storage(required: usize, available: usize) -> VmError {
         VmError::NativeJit(format!(
             "native JIT parameter storage has {available} slot(s), but compiled image requires {required}; no interpreter fallback"
@@ -6429,6 +6443,7 @@ impl VerilogADevice {
     }
 
     #[cfg(feature = "native")]
+    #[cold]
     fn missing_native_param_given_storage(required: usize, available: usize) -> VmError {
         VmError::NativeJit(format!(
             "native JIT parameter-given storage has {available} slot(s), but compiled image requires {required}; no interpreter fallback"
@@ -6436,6 +6451,7 @@ impl VerilogADevice {
     }
 
     #[cfg(feature = "native")]
+    #[cold]
     fn missing_native_variable_storage(required: usize, available: usize) -> VmError {
         VmError::NativeJit(format!(
             "native JIT variable storage has {available} slot(s), but compiled image requires {required}; no interpreter fallback"
@@ -6443,6 +6459,7 @@ impl VerilogADevice {
     }
 
     #[cfg(feature = "native")]
+    #[cold]
     fn missing_native_voltage_storage(required: usize, available: usize) -> VmError {
         VmError::NativeJit(format!(
             "native JIT voltage storage has {available} terminal slot(s), but compiled image requires {required}; no interpreter fallback"
@@ -6450,6 +6467,7 @@ impl VerilogADevice {
     }
 
     #[cfg(feature = "native")]
+    #[cold]
     fn mismatched_native_terminal_context(required: usize, available: usize) -> VmError {
         VmError::NativeJit(format!(
             "native JIT terminal context has {available} terminal slot(s), but compiled image requires exactly {required}; no interpreter fallback"
@@ -6457,6 +6475,7 @@ impl VerilogADevice {
     }
 
     #[cfg(feature = "native")]
+    #[cold]
     fn missing_native_internal_voltage_storage(required: usize, available: usize) -> VmError {
         VmError::NativeJit(format!(
             "native JIT internal-voltage storage has {available} slot(s), but compiled image requires {required}; no interpreter fallback"
@@ -7742,6 +7761,7 @@ impl VerilogADevice {
         record_tasks: bool,
     ) {
         self.context.evaluation_mode = mode;
+    #[inline]
         self.context
             .begin_stateful_evaluation_with_tasks(record_tasks);
     }
@@ -7895,6 +7915,7 @@ impl VerilogADevice {
             NativeValueEntry::ReactiveJacobian { stamp, entry } => native
                 .run_reactive_jacobian(stamp, entry, &ctx, vars_ptr)
                 .ok_or_else(|| Self::missing_native_reactive_jacobian_entry(stamp, entry))?,
+    #[inline]
             NativeValueEntry::NoisePsd(index) => native
                 .run_noise_psd(index, &ctx, vars_ptr)
                 .ok_or_else(|| Self::missing_native_noise_psd_entry(index))?,
@@ -7929,6 +7950,7 @@ impl VerilogADevice {
             return Err(Self::missing_native_terminal_pair_current_slot(0));
         }
         for pair_index in current_pairs {
+    #[inline]
             let Some((pos, neg)) =
                 terminal_pair_current_endpoints(*pair_index, compiled_terminal_count)
             else {
@@ -7958,6 +7980,7 @@ impl VerilogADevice {
                 compiled_terminal_count,
                 terminal_count,
             ));
+    #[inline]
         }
         let available = context.terminal_pair_currents_len();
         for pair_index in current_pairs {
@@ -7985,6 +8008,7 @@ impl VerilogADevice {
         }
         let expected = terminal_pair_current_len(compiled_terminal_count).ok_or_else(|| {
             VmError::NativeJit(
+    #[inline]
                 "native terminal-pair current table dimensions overflow; no interpreter fallback"
                     .into(),
             )
@@ -7997,6 +8021,7 @@ impl VerilogADevice {
         }
         Ok(())
     }
+    #[inline]
 
     #[cfg(feature = "native")]
     fn validate_native_storage(context: &VmContext, native: &NativeModel) -> Result<(), VmError> {
@@ -8031,6 +8056,7 @@ impl VerilogADevice {
         if context.internal_voltages.len() < required_internal_nodes {
             return Err(Self::missing_native_internal_voltage_storage(
                 required_internal_nodes,
+    #[inline]
                 context.internal_voltages.len(),
             ));
         }
@@ -8052,6 +8078,7 @@ impl VerilogADevice {
         if context.parameters.len() < required {
             return Err(Self::missing_native_parameter_storage(
                 required,
+    #[inline]
                 context.parameters.len(),
             ));
         }
@@ -8067,6 +8094,7 @@ impl VerilogADevice {
 
     #[cfg(feature = "native")]
     fn validate_native_variable_storage(
+    #[inline]
         context: &VmContext,
         required: usize,
     ) -> Result<(), VmError> {
@@ -8157,6 +8185,7 @@ impl VerilogADevice {
             "slew filter storage",
             required.slew_filters,
             context.slew_filters.len(),
+    #[inline]
         )?;
         Self::validate_native_runtime_storage_len(
             "delay-buffer storage",
@@ -8172,6 +8201,7 @@ impl VerilogADevice {
 
     #[cfg(feature = "native")]
     fn validate_native_runtime_storage_len(
+    #[inline]
         label: &str,
         required: usize,
         available: usize,
@@ -8189,6 +8219,7 @@ impl VerilogADevice {
     fn validate_native_prior_currents(
         context: &VmContext,
         prior_currents: &[usize],
+    #[inline]
     ) -> Result<(), VmError> {
         for current_index in prior_currents {
             if *current_index >= context.currents.len() {
