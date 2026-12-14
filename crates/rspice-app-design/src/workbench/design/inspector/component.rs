@@ -2163,7 +2163,15 @@ pub(super) fn operating_point_rows(
     };
     let mut rows = Vec::new();
     if let Some(region) = entry.region {
-        rows.push(("Region".to_owned(), region.to_owned()));
+        let mut region = region.to_owned();
+        // A load's region is a phrase ("below the knee"), read as words from
+        // its capital: "Regulating", "Current-limited".
+        if entry.device_kind == "ELECTRONIC_LOAD"
+            && let Some(first) = region.get_mut(..1)
+        {
+            first.make_ascii_uppercase();
+        }
+        rows.push(("Region".to_owned(), region));
     }
     match op_quantity_set(entry.device_kind) {
         Some(set) => {
