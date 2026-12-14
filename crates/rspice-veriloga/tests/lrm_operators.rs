@@ -1,0 +1,170 @@
+//! Small LRM 2.4 operators and functions in analog code, each against the
+//! value the standard gives it.
+
+mod support;
+
+use support::DeviceFixture;
+
+/// The current into `o` from `analog` at `V(a) = x`.
+fn current(declarations: &str, analog: &str, x: f64) -> f64 {
+    let fixture = DeviceFixture::compile(&format!(
+        "`include \"disciplines.vams\"\nmodule m(a, o); inout a, o; electrical a, o; \
+         {declarations}\nanalog begin\n{analog}\nend\nendmodule\n"
+    ));
+    let mut device = fixture.device("X", &[1, 2]);
+    device.update_voltages(&[x, 0.0]);
+    device.try_evaluate().expect("the module evaluates")[0]
+}
+
+/// LRM 2.4 table 9-11 admits the IEEE 1364 math functions in analog code,
+/// on run-time values as well as constants.
+#[test]
+fn math_system_functions_read_run_time_values() {
+    for (call, expected) in [
+        ("$ln(V(a))", 2.0_f64.ln()),
+        ("$log10(V(a))", 2.0_f64.log10()),
+        ("$exp(V(a))", 2.0_f64.exp()),
+        ("$sqrt(V(a))", 2.0_f64.sqrt()),
+        ("$pow(V(a), 3)", 8.0),
+        ("$floor(V(a) + 0.5)", 2.0),
+        ("$ceil(V(a) + 0.5)", 3.0),
+        ("$sin(V(a))", 2.0_f64.sin()),
+        ("$atan2(V(a), 1.0)", 2.0_f64.atan2(1.0)),
+        ("$hypot(V(a), 1.5)", 2.5),
+        ("$tanh(V(a))", 2.0_f64.tanh()),
+    ] {
+        let value = current("", &format!("I(o) <+ {call};"), 2.0);
+        assert!(
+            (value - expected).abs() <= 1e-12 * expected.abs().max(1.0),
+            "{call}: {value}, expected {expected}"
+        );
+    }
+}
+
+#[test]
+fn clog2_reads_a_run_time_integer() {
+    for (n, expected) in [(1, 0.0), (2, 1.0), (3, 2.0), (8, 3.0), (9, 4.0)] {
+        let value = current(
+            "integer n;",
+            "n = V(a); I(o) <+ $clog2(n);",
+            f64::from(n),
+        );
+        assert_eq!(value, expected, "$clog2({n})");
+    }
+}
+
+/// XNOR, the reduction operators and the arithmetic right shift on
+/// integers (IEEE 1364-2005 sections 5.1.4, 5.1.11 and 5.1.12).
+#[test]
+fn integer_bitwise_operators_follow_ieee_1364() {
+    for (expression, x, expected) in [
+        ("n ~^ 6", 5, !(5 ^ 6)),
+        ("n ^~ 6", 5, !(5 ^ 6)),
+        ("|n", 4, 1),
+        ("|n", 0, 0),
+        ("~|n", 0, 1),
+        ("&n", -1, 1),
+        ("&n", 7, 0),
+        ("~&n", 7, 1),
+        ("^n", 7, 1),
+        ("^n", 6, 0),
+        ("~^n", 6, 1),
+        ("n >>> 1", -8, -4),
+        ("n >>> 2", -7, -2),
+        ("n >>> 1", 9, 4),
+        ("n >>> 40", -3, -1),
+        ("n >>> 40", 3, 0),
+    ] {
+        let value = current(
+            "integer n, r;",
+            &format!("n = V(a); r = {expression}; I(o) <+ r;"),
+            f64::from(x),
+        );
+        assert_eq!(value, f64::from(expected), "{expression} at n = {x}");
+    }
+}
+
+#[test]
+fn a_bitwise_operator_on_a_real_says_to_convert_it() {
+    let error = rspice_veriloga::VerilogACompiler::default()
+        .compile_runtime(
+            "`include \"disciplines.vams\"\nmodule m(a, o); inout a, o; electrical a, o; \
+             analog I(o) <+ |V(a); endmodule\n",
+            None,
+        )
+        .map(|_| ())
+        .expect_err("a reduction of a real refuses");
+    assert!(error.to_string().contains("works on integers"), "{error}");
+}
+
+/// LRM 2.4 syntax 5-13: `,` separates the events of an event list as `or`
+/// does.
+#[test]
+fn a_comma_separates_analog_events() {
+    for separator in [",", " or "] {
+        assert_eq!(
+            current(
+                "integer hits;",
+                &format!(
+                    "@(cross(V(a) - 1, 0){separator}timer(1.0)) hits = hits + 1;\n\
+                     I(o) <+ hits + V(a);"
+                ),
+                2.0,
+            ),
+            2.0,
+            "separator {separator:?}"
+        );
+    }
+}
+
+/// IEEE 1364-2005 A.8.3 lets an operand carry attributes.
+#[test]
+fn an_operand_may_carry_attributes() {
+    assert_eq!(
+        current("", "I(o) <+ V(a) + (* note = \"gain\" *) 2.0;", 1.0),
+        3.0
+    );
+}
+
+/// LRM 2.4 section 5.3.2: a named block may declare parameters, constants of
+/// the block.
+#[test]
+fn a_block_declares_its_own_parameters() {
+    assert_eq!(
+        current(
+            "",
+            "begin : scaled\n parameter real k = 3;\n localparam integer n = 2;\n \
+             I(o) <+ k * n * V(a);\nend",
+            2.0,
+        ),
+        12.0
+    );
+}
+
+#[test]
+fn a_block_parameter_that_changes_during_the_run_is_refused() {
+    let error = rspice_veriloga::VerilogACompiler::default()
+        .compile_runtime(
+            "`include \"disciplines.vams\"\nmodule m(a, o); inout a, o; electrical a, o; \
+             analog begin : b parameter real k = V(a); I(o) <+ k; end endmodule\n",
+            None,
+        )
+        .map(|_| ())
+        .expect_err("a run-time block parameter refuses");
+    assert!(error.to_string().contains("changes during the run"), "{error}");
+}
+
+/// LRM 2.4 section 6.3.6: a netlist places no instance, so the placement
+/// functions read their defaults.
+#[test]
+fn placement_functions_read_their_defaults() {
+    assert_eq!(
+        current(
+            "",
+            "I(o) <+ $xposition + $yposition + $angle + 10 * $hflip + 100 * $vflip;",
+            0.0
+        ),
+        110.0
+    );
+}
+

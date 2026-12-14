@@ -198,6 +198,7 @@ impl SemanticAnalyzer {
                     AnalogStatement::Assignment((*loop_.update).clone()),
                 ],
                 variables: Vec::new(),
+                parameters: Vec::new(),
                 span: loop_.span,
             })),
             else_branch: None,

@@ -2902,6 +2902,7 @@ impl<'a> Parser<'a> {
 
         let mut statements = Vec::new();
         let mut variables = Vec::new();
+        let mut parameters = Vec::new();
         while !self.check(TokenKind::End) {
             if self.at_block_closer() {
                 // `endmodule` or the end of the file cannot start a statement:
@@ -2935,6 +2936,14 @@ impl<'a> Parser<'a> {
                     Ok(declaration) => variables.push(declaration),
                     Err(error) => self.recover(error, start)?,
                 }
+            } else if matches!(
+                self.current().kind,
+                TokenKind::Parameter | TokenKind::Localparam
+            ) {
+                match self.parse_parameter(&[]) {
+                    Ok(declarations) => parameters.extend(declarations),
+                    Err(error) => self.recover(error, start)?,
+                }
             } else {
                 match self.parse_analog_statement() {
                     Ok(statement) => statements.push(statement),
@@ -2948,6 +2957,7 @@ impl<'a> Parser<'a> {
             name,
             statements,
             variables,
+            parameters,
             span: start.extend(self.previous_span()),
         }))
     }

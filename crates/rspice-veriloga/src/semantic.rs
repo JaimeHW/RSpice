@@ -568,6 +568,7 @@ mod inline_noise;
 mod source_warnings;
 pub use analog_events::AnalogEventBinding;
 mod array_coordinates;
+mod block_parameters;
 mod bounded_loop;
 mod branch_equations;
 mod builtin_limiters;
@@ -3670,6 +3671,7 @@ impl SemanticAnalyzer {
                 }
                 self.symbols.enter_scope();
                 self.subst_stack.push(HashMap::new());
+                self.bind_block_parameters(&block.parameters, &mut declared)?;
                 self.array_bound_shadows.push(
                     block
                         .variables
@@ -7263,6 +7265,7 @@ impl SemanticAnalyzer {
                 AnalogStatement::Block(BlockStmt {
                     name: None,
                     span: func.span,
+                    parameters: Vec::new(),
                     variables: std::mem::take(&mut func.locals),
                     statements: std::mem::take(&mut func.body.statements),
                 })
@@ -7473,6 +7476,7 @@ impl SemanticAnalyzer {
                     assign(&taken, flag(1)),
                 ],
                 variables: Vec::new(),
+                parameters: Vec::new(),
                 span: arm.span,
             });
             let mut statement = when((*arm.condition).clone(), body);

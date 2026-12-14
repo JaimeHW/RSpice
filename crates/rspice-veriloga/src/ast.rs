@@ -1520,6 +1520,10 @@ pub struct BlockStmt {
     pub statements: Vec<AnalogStatement>,
     /// Local variables
     pub variables: Vec<VariableDecl>,
+    /// Local parameters (LRM 2.4 section 5.3.2 admits `parameter` and
+    /// `localparam` among a block's declarations). Both are constants of the
+    /// block: nothing outside it can override one.
+    pub parameters: Vec<ParameterDecl>,
     /// Source span
     pub span: Span,
 }

@@ -427,6 +427,7 @@ pub(super) fn group_analog_items(module: &mut Module, span: Span) {
         block.statements.push(AnalogStatement::Block(BlockStmt {
             name: None,
             variables: Vec::new(),
+            parameters: Vec::new(),
             statements,
             span,
         }));
