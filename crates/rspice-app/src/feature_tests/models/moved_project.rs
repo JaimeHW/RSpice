@@ -251,11 +251,15 @@ fn linked_files_not_found_on_open_are_said_once_and_located_from_the_notice() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     e.press("Locate 1 file", Role::Button);
-    for _ in 0..4 {
+    // Locating the others reads them again, which takes more than a few
+    // frames on a busy machine, as the first did.
+    let started = std::time::Instant::now();
+    while !located(&e, &linked[1]) {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(60),
+            "the file that moved with it is located too"
+        );
         e.step(Vec::new());
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    assert!(
-        located(&e, &linked[1]),
-        "the file that moved with it is located too"
-    );
 }
