@@ -224,6 +224,57 @@ fn a_multi_file_drop_imports_each_root_with_the_files_it_includes() {
     assert!(app.state.code.source_editing.veriloga.import_form.is_none());
 }
 
+/// An import of a file declaring two modules compiles both: each cell has
+/// the symbol and the parameters its module declares, not only the one
+/// opened first.
+#[test]
+fn an_import_compiles_every_module_it_makes_a_cell_for() {
+    let mut app = open_project_app();
+    let two = "`include \"disciplines.vams\"\nmodule first_gain(a, b);\n  inout a, b;\n  electrical a, b;\n  parameter real g = 2;\n  analog I(a, b) <+ g * V(a, b);\nendmodule\nmodule second_gain(p, n);\n  inout p, n;\n  electrical p, n;\n  parameter real k = 3;\n  analog I(p, n) <+ k * V(p, n);\nendmodule\n";
+    source_editing::import_dropped_veriloga_sources(
+        &app.state.model,
+        &mut app.state.code.source_editing.veriloga,
+        vec![source_editing::PickedSource {
+            name: "two.va".to_owned(),
+            contents: two.to_owned(),
+            folder: None,
+        }],
+    )
+    .expect("the drop is read");
+    let form = app
+        .state
+        .code
+        .source_editing
+        .veriloga
+        .import_form
+        .as_mut()
+        .expect("the import form opens");
+    form.chosen = vec!["first_gain".to_owned(), "second_gain".to_owned()];
+    let library = form.library.clone();
+    app.commit_veriloga_import().expect("the cells are created");
+    let ctx = themed_context();
+    crate::feature_tests::code::veriloga_design::wait_for_compile(&ctx, &mut app);
+    for cell in ["first_gain", "second_gain"] {
+        let cell_record = app
+            .state
+            .model
+            .library_manager
+            .get_library(&library)
+            .and_then(|library| library.get_cell(cell))
+            .expect("the cell exists");
+        assert!(
+            cell_record.get_view("symbol").is_some(),
+            "{cell} has the symbol its compile drew"
+        );
+        let view = cell_record.get_view("veriloga").expect("the view exists");
+        assert!(
+            view.metadata.keys().any(|key| key.contains("parameter")),
+            "{cell} keeps its module's parameters: {:?}",
+            view.metadata.keys().collect::<Vec<_>>()
+        );
+    }
+}
+
 /// Add files on the Files rail adds the picked files to the source in
 /// front, beside the file being edited.
 #[test]

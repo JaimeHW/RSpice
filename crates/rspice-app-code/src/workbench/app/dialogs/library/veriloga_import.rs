@@ -518,7 +518,20 @@ pub fn publish_veriloga_import(
         imported_edges(&form)?,
     )
     .map_err(|error| error.to_string())?;
+    let bundle_id = bundle.id();
     model.publish_veriloga_cells(&plan, first_is_new, bundle, None)?;
+    // Every module the import made a cell for is compiled, so each has the
+    // symbol and the parameters its module declares, not only the one
+    // opened first.
+    for (module, reference, _) in &plan {
+        veriloga.compiles.ask(
+            reference.clone(),
+            crate::workbench::documents::source_editing::VerilogAModuleKey {
+                bundle_id,
+                module: Some(module.name.clone()),
+            },
+        );
+    }
     close_veriloga_import_form(veriloga);
     if form.library == VERILOGA_LIBRARY_NAME {
         persist_global_veriloga_library(model);
