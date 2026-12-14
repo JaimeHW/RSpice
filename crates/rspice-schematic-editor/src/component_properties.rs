@@ -254,6 +254,7 @@ impl ComponentPropertyDraft {
             self.values.remove(name);
             self.modified.remove(name);
             self.validation_errors.remove(name);
+            self.settle_load_refusals();
             self.commit_error = None;
             self.refresh_validation_summary();
             return;
@@ -272,8 +273,20 @@ impl ComponentPropertyDraft {
 
         self.values.insert(name.to_string(), value);
         self.validation_errors.remove(name);
+        self.settle_load_refusals();
         self.commit_error = None;
         self.refresh_validation_summary();
+    }
+
+    /// A load's refusals are read across its fields when Apply is pressed,
+    /// so any edit may settle one: an edit takes them down, and the next
+    /// Apply reads them again. A field's own parse error stays.
+    fn settle_load_refusals(&mut self) {
+        if self.component_type == Some(ComponentType::ElectronicLoad) {
+            let parse_errors = &self.numeric_draft_errors;
+            self.validation_errors
+                .retain(|name, _| parse_errors.contains_key(name));
+        }
     }
 
     /// Write the values a preset's chosen setting fills in, replacing each
@@ -309,6 +322,9 @@ impl ComponentPropertyDraft {
             .get(name)
             .is_none_or(|current| current != &text);
         self.numeric_text_drafts.insert(name.to_owned(), text);
+        if source_changed {
+            self.settle_load_refusals();
+        }
 
         if let Some(error) = parse_error {
             self.numeric_draft_errors
@@ -317,7 +333,11 @@ impl ComponentPropertyDraft {
             self.modified.insert(name.to_owned());
         } else {
             self.numeric_draft_errors.remove(name);
-            self.validation_errors.remove(name);
+            // What Apply refused stands under the field until its text
+            // changes; the editor reports its text every frame.
+            if source_changed {
+                self.validation_errors.remove(name);
+            }
             // A parameter the instance never authored is absent from both
             // maps. That is the schema default, not an edit: treating the
             // missing pair as a difference marked every unauthored field
@@ -801,6 +821,32 @@ mod tests {
                 .preset_values(&expression("50"))
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_refused_load_setting_stands_under_its_field_until_an_edit() {
+        let registry = PropertyCatalog::new();
+        let kind = ComponentType::ElectronicLoad;
+        let mut component = Component::new(1, kind, Point::origin());
+        component.params = "mode=CR cr=0".to_owned();
+        let sheet = registry.get(kind).expect("the load's sheet");
+        let values = collect_properties_with_sheet(&component, Some(sheet));
+        let mut draft = ComponentPropertyDraft::default();
+        draft.reset(kind, sheet, values);
+        // The field's editor reports its text on every frame it draws.
+        let frame = |draft: &mut ComponentPropertyDraft, text: &str| {
+            draft.update_numeric_text_draft("cr", text.to_owned(), None);
+        };
+
+        frame(&mut draft, "0");
+        assert!(!draft.prepare_commit(sheet));
+        frame(&mut draft, "0");
+        assert!(
+            draft.validation_errors.contains_key("cr"),
+            "the refusal stands while the field is unchanged"
+        );
+        frame(&mut draft, "5");
+        assert!(draft.validation_errors.is_empty(), "an edit takes it down");
     }
 
     #[test]
