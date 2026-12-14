@@ -59,8 +59,8 @@ pub struct ModelEdit {
     pub source_name: String,
     pub path: Option<PathBuf>,
     pub subcircuit: bool,
-    /// A part of a file the project reads but does not own: its text is
-    /// shown, and editing it starts a copy in the project.
+    /// A part RSpice may not write where it is kept, one RSpice ships: its
+    /// text is shown, and editing it starts a copy in the project.
     pub read_only: bool,
     /// Written here and never saved.
     pub new: bool,
@@ -340,7 +340,7 @@ pub(super) fn recover(
             .unwrap_or_default(),
         path: part.and_then(|part| part.path.clone()),
         subcircuit: recovered.subcircuit,
-        read_only: part.is_some_and(|part| !owned(catalog, part)),
+        read_only: part.is_some_and(|part| !writable(catalog, part)),
         new: recovered.new || part.is_none(),
         saved: recovered.saved,
         text: TextSnapshot::from(recovered.text),
@@ -366,8 +366,23 @@ fn owned(catalog: &Catalog, part: &PartRow) -> bool {
         .is_some_and(|source| source.kept == Kept::Project)
 }
 
+/// Whether RSpice may write `part` where it is kept: in the project's own
+/// models, in the copy the project keeps of a model file, or in a model
+/// file the project links on this computer. A part RSpice ships, or one of
+/// a library folder, is read-only.
+pub(super) fn writable(catalog: &Catalog, part: &PartRow) -> bool {
+    catalog
+        .source(&part.source)
+        .is_some_and(|source| match source.kept {
+            Kept::Project | Kept::Copied => true,
+            Kept::Linked => cfg!(not(target_arch = "wasm32")),
+            Kept::Library | Kept::Folder => false,
+        })
+}
+
 /// `part` as it opens for editing: as a copy in this project when `copy`
-/// and the project does not own it, else read-only where it does not.
+/// and the project does not own it, else where it is kept, read-only where
+/// RSpice may not write it.
 fn edit_of(catalog: &Catalog, part: &PartRow, copy: bool) -> ModelEdit {
     let text = part.text.clone().unwrap_or_default();
     let owned = owned(catalog, part);
@@ -384,7 +399,7 @@ fn edit_of(catalog: &Catalog, part: &PartRow, copy: bool) -> ModelEdit {
         },
         path: if copied { None } else { part.path.clone() },
         subcircuit: part.form == PartForm::Subcircuit,
-        read_only: !owned && !copied,
+        read_only: !copied && !writable(catalog, part),
         new: copied,
         saved: text.clone(),
         text: TextSnapshot::from(text),
@@ -436,7 +451,7 @@ pub fn open_part(workspace: &mut ModelsWorkspace, catalog: &Catalog, part: &Part
     if let Some(held) = workspace.editing.as_mut()
         && held.key == part.key
     {
-        if copy && held.read_only {
+        if copy && !held.new && !owned(catalog, part) {
             held.copy_into_project();
         }
         workspace.editor_shown = true;
@@ -512,18 +527,27 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
     let kind_line = card_kind_line(edit, &read);
     let (said, problem) = report(edit, &read);
     let (undo, redo, unsaved) = (!edit.undo.is_empty(), !edit.redo.is_empty(), edit.unsaved());
+    // A part of a model file can be copied into the project rather than
+    // written where it is; a model the project owns is its own already.
+    let copyable = edit.read_only
+        || !edit.new
+            && !edit
+                .library
+                .as_deref()
+                .and_then(|name| cx.model.model_library_manager.get_library(name))
+                .is_some_and(|library| library.source_authority.is_project_owned());
     let actions: &[EditorAction] = if edit.read_only && !(undo || redo || unsaved) {
         &[EditorAction::Copy]
     } else {
-        // A part the project does not own comes here once its points have
-        // changed: a copy of it is still the way to change its text.
+        // A part RSpice ships comes here once its points have changed: a
+        // copy of it is still the way to change its text.
         &[
             EditorAction::Undo,
             EditorAction::Redo,
             EditorAction::Discard,
             EditorAction::Save,
             EditorAction::Copy,
-        ][..if edit.read_only { 5 } else { 4 }]
+        ][..if copyable { 5 } else { 4 }]
     };
     let name = edit.name.clone();
     let subcircuit = edit.subcircuit;

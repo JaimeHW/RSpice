@@ -223,16 +223,22 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
     let project_owned = catalog
         .source(&part.source)
         .is_some_and(|source| source.kept == Kept::Project);
+    // Edit changes the part where it is kept, when RSpice may write it
+    // there; a part of a model file can also be copied into the project.
+    let writable = super::editor::writable(catalog, part);
     // The part's own edit, waiting with changes not saved: Edit picks it
-    // up where it was left.
+    // up where it was left, a copy in this project or not.
     let waiting = cx
         .state
         .workspace
         .editing
         .as_ref()
-        .is_some_and(|edit| edit.key == part.key && edit.unsaved());
+        .filter(|edit| edit.key == part.key && edit.unsaved());
+    let waiting_copy = waiting.is_some_and(|edit| edit.new);
+    let waiting = waiting.is_some();
     let mut place = false;
     let mut edit = false;
+    let mut edit_copy = false;
     let mut update = false;
     let mut copy = false;
     let placement = super::in_hand::placement(part, catalog, cx.model);
@@ -251,12 +257,16 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
                 .show(ui)
                 .clicked();
         } else {
-            let edit_label = if project_owned || waiting {
-                "Edit"
-            } else {
-                "Edit a copy in this project"
-            };
-            edit = Button::new(edit_label).show(ui).clicked();
+            // Laid out from the right: Edit at the end, where a model the
+            // project owns has it, and the copy beside it.
+            if writable || waiting {
+                edit = Button::new("Edit").show(ui).clicked();
+            }
+            if !project_owned && !waiting_copy {
+                edit_copy = Button::new("Edit a copy in this project")
+                    .show(ui)
+                    .clicked();
+            }
         }
         let refusal = placement.as_ref().err().cloned();
         let mut button = Button::new("Place");
@@ -443,7 +453,10 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
         let _ = super::copy_part_in_hand_into_project(cx);
     }
     if edit {
-        super::editor::open_part(&mut cx.state.workspace, catalog, part, !project_owned);
+        super::editor::open_part(&mut cx.state.workspace, catalog, part, !writable);
+    }
+    if edit_copy {
+        super::editor::open_part(&mut cx.state.workspace, catalog, part, true);
     }
     if update {
         cx.state.workspace.updating = Some(part.key.clone());
