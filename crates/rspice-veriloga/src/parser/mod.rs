@@ -3109,14 +3109,19 @@ impl<'a> Parser<'a> {
         }))
     }
 
-    /// Parse event expression (with `or` lists)
+    /// Parse event expression (with `or` lists, or `,` lists: LRM 2.4
+    /// syntax 5-13 makes the two separators the same)
     fn parse_event_expr(&mut self) -> Result<EventExpr, ParseError> {
         let start = self.current_span();
         let mut left = self.parse_event_primary()?;
 
         // `or` is not a reserved word; it arrives as an identifier
-        while self.check(TokenKind::Identifier) && self.current().text.as_deref() == Some("or") {
-            self.advance();
+        loop {
+            if self.check(TokenKind::Identifier) && self.current().text.as_deref() == Some("or") {
+                self.advance();
+            } else if !self.match_token(TokenKind::Comma) {
+                break;
+            }
             let right = self.parse_event_primary()?;
             left = EventExpr::Or {
                 left: Box::new(left),
@@ -3911,6 +3916,12 @@ impl<'a> Parser<'a> {
 
     /// Parse unary (`-` `+` `!` `~`) and the reduction operators.
     fn parse_unary(&mut self) -> Result<Expression, ParseError> {
+        // An operand may carry attributes after its operator (IEEE 1364-2005
+        // A.8.3: `a + (* name *) b`). No expression begins with `(*`, and
+        // none of the attributes the standards define applies to an operand.
+        if self.check(TokenKind::LParen) && self.peek_is(TokenKind::Star) {
+            self.parse_attributes()?;
+        }
         let start = self.current_span();
 
         if let Some(op) = self.reduction_operator() {
