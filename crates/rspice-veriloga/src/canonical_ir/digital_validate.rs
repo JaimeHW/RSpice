@@ -1154,7 +1154,7 @@ impl CanonicalDigitalPlan {
                         } if dimensions.len() != indices.len()
                             || crate::array_index::UnpackedArrayLayout::new(
                                 dimensions,
-                                crate::semantic::MAX_PARAMETER_ARRAY_ELEMENTS as usize,
+                                crate::semantic::max_array_elements(),
                             )
                             .is_err()
                             || value.value_type != (CfgValueType::FourState { width: 64 })
@@ -1290,7 +1290,7 @@ impl CanonicalDigitalPlan {
                             if let Some(selection) = array_index {
                                 if selection.len == 0
                                     || u64::from(selection.len)
-                                        > crate::semantic::MAX_PARAMETER_ARRAY_ELEMENTS
+                                        > crate::semantic::max_array_elements() as u64
                                     || selection
                                         .lower
                                         .checked_add(i64::from(selection.len) - 1)
@@ -1329,7 +1329,7 @@ impl CanonicalDigitalPlan {
                                     }
                                     selection.dimensions.clone()
                                 };
-                                let layout = crate::array_index::UnpackedArrayLayout::new(&dimensions, crate::semantic::MAX_PARAMETER_ARRAY_ELEMENTS as usize)
+                                let layout = crate::array_index::UnpackedArrayLayout::new(&dimensions, crate::semantic::max_array_elements())
                                     .map_err(|_| error("digital analog array read has an invalid coordinate layout"))?;
                                 if layout.len() != selection.len as usize {
                                     return Err(error(

@@ -92,7 +92,7 @@ pub(crate) fn read(name: &str, text: &str, log: bool) -> Result<Vec<(f64, f64)>,
         if count < 2 {
             return Err(error(2, "missing power density"));
         }
-        if points.len() == crate::semantic::MAX_PARAMETER_ARRAY_ELEMENTS as usize / 2 {
+        if points.len() == crate::semantic::max_array_elements() / 2 {
             return Err(error(1, "spectrum exceeds the parameter array size limit"));
         }
         points.push((fields[0], fields[1]));

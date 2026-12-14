@@ -416,7 +416,7 @@ fn element_binding_name(
         .collect();
     let layout = crate::array_index::UnpackedArrayLayout::new(
         &bounds,
-        super::SemanticAnalyzer::MAX_ARRAY_ELEMENTS,
+        crate::semantic::max_array_elements(),
     )
     .map_err(|_| {
         internal_error(format!(

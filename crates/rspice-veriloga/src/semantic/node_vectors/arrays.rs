@@ -148,7 +148,7 @@ pub(super) fn expand(
                 continue;
             }
             let shape: Vec<_> = axes.iter().map(|axis| (axis.msb, axis.lsb)).collect();
-            let layout = UnpackedArrayLayout::new(&shape, SemanticAnalyzer::MAX_ARRAY_ELEMENTS)
+            let layout = UnpackedArrayLayout::new(&shape, crate::semantic::max_array_elements())
                 .map_err(|_| {
                     error(
                         "physical array exceeds the supported element limit",
@@ -158,7 +158,7 @@ pub(super) fn expand(
             count = count
                 .checked_add(layout.len() as u64)
                 .ok_or_else(|| error("physical lane count overflows", declaration.span))?;
-            if count > MAX_PARAMETER_ARRAY_ELEMENTS {
+            if count > crate::semantic::max_array_elements() as u64 {
                 return Err(error(
                     "physical declarations exceed the module lane limit",
                     declaration.span,

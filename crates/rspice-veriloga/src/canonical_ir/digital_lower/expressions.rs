@@ -1519,7 +1519,7 @@ fn apply(
         Operation::Unary(op, context, real) => match op {
             UnaryOp::ArrayIndex { lower, len } => {
                 let Some(upper) = lower.checked_add(i64::from(len) - 1).filter(|_| {
-                    len > 0 && u64::from(len) <= crate::semantic::MAX_PARAMETER_ARRAY_ELEMENTS
+                    len > 0 && u64::from(len) <= crate::semantic::max_array_elements() as u64
                 }) else {
                     lowerer.error(
                         "invalid internal array coordinate bounds",

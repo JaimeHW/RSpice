@@ -917,7 +917,7 @@ impl AssignmentEvents {
             } else {
                 layout.dimensions.clone()
             };
-            let shape = crate::array_index::UnpackedArrayLayout::new(&dimensions, 65_536)
+            let shape = crate::array_index::UnpackedArrayLayout::new(&dimensions, crate::semantic::max_array_elements())
                 .expect("validated source shape");
             let mut cells = Vec::with_capacity(layout.len);
             for offset in 0..layout.len {

@@ -688,7 +688,7 @@ pub(crate) fn array_offset<O: DigitalOperands + ?Sized>(
     if !layouts.contains_key(dimensions) {
         let layout = crate::array_index::UnpackedArrayLayout::new(
             dimensions,
-            crate::semantic::MAX_PARAMETER_ARRAY_ELEMENTS as usize,
+            crate::semantic::max_array_elements(),
         )
         .map_err(|_| DigitalEvalError::InvalidArrayShape(id))?;
         layouts.insert(dimensions.clone(), layout);

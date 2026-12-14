@@ -529,7 +529,7 @@ impl HirArray {
         };
         // Numeric parameter arrays and packed projection banks can exceed
         // the smaller source-variable admission limit.
-        let limit = crate::semantic::MAX_PARAMETER_ARRAY_ELEMENTS as usize;
+        let limit = crate::semantic::max_array_elements();
         let layout = crate::array_index::UnpackedArrayLayout::new(&bounds, limit).ok()?;
         (layout.len() == self.len as usize).then_some(layout)
     }
@@ -2065,7 +2065,7 @@ impl HirModel {
             } => {
                 self.validate_expression_child(diagnostics, expression, "operand", *operand);
                 if *len == 0
-                    || u64::from(*len) > crate::semantic::MAX_PARAMETER_ARRAY_ELEMENTS
+                    || u64::from(*len) > crate::semantic::max_array_elements() as u64
                     || lower.checked_add(i64::from(*len) - 1).is_none()
                 {
                     diagnostics.push(IrDiagnostic::error(
@@ -4074,8 +4074,8 @@ impl HirLowerer {
         elements: &[ArrayLiteralElement],
         depth: usize,
     ) -> Vec<ExprId> {
-        const MAX_ELEMENTS: usize = 1_048_576;
-        const MAX_WORK: usize = 4_194_304;
+        let max_elements = crate::semantic::max_array_elements();
+        let max_work = crate::semantic::max_replication_work();
         const MAX_DEPTH: usize = 128;
 
         if depth >= MAX_DEPTH {
@@ -4116,7 +4116,7 @@ impl HirLowerer {
                         lowered.push(self.lower_invalid_replication(replication.span));
                         continue;
                     };
-                    if projected > MAX_ELEMENTS || projected_work > MAX_WORK {
+                    if projected > max_elements || projected_work > max_work {
                         lowered.push(self.lower_invalid_replication(replication.span));
                         continue;
                     }

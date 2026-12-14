@@ -44,7 +44,7 @@ impl ProcessLowerer<'_> {
         } else {
             crate::array_index::UnpackedArrayLayout::new(
                 &variable.declared_dimensions,
-                crate::semantic::MAX_PARAMETER_ARRAY_ELEMENTS as usize,
+                crate::semantic::max_array_elements(),
             )
             .ok()?
         };
@@ -124,9 +124,12 @@ impl ProcessLowerer<'_> {
             };
             axes.push(bounds);
         }
-        let Ok(layout) = crate::array_index::UnpackedArrayLayout::new(&axes, 65536) else {
+        let Ok(layout) = crate::array_index::UnpackedArrayLayout::new(
+            &axes,
+            crate::semantic::max_array_elements(),
+        ) else {
             self.error(
-                "process-local arrays support at most 65536 elements with representable indices",
+                "a process-local array holds more elements than this computer's memory holds",
                 span,
             );
             return;

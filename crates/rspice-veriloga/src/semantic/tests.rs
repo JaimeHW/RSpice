@@ -909,7 +909,7 @@ fn filter_replication_counts_and_operand_budgets_fail_before_allocation() {
             "4611686018427387904",
             "replication element count overflows u64",
         ),
-        ("1021", "supported safety limit is 1020"),
+        ("1021", "holds at most 1020"),
     ] {
         let source = module_src(&format!(
             "analog I(p, n) <+ laplace_nd(V(p, n), '{{{count}{{1.0, 1.0, 1.0, 1.0, 1.0}}}}, '{{1.0, 1.0, 1.0, 1.0, 1.0}});"
@@ -1528,7 +1528,12 @@ fn parameter_array_zero_and_unsafe_replication_counts_are_diagnostic() {
             "4611686018427387904",
             "replication element count overflows u64",
         ),
-        ("1048577", "supported safety limit is 1048576"),
+        (
+            (crate::semantic::max_array_elements() / 5 + 1)
+                .to_string()
+                .as_str(),
+            "but holds at most",
+        ),
     ] {
         let error = analyze(&module_src(&format!(
             "parameter real taps[0:0] = '{{{count}{{1.0, 2.0, 3.0, 4.0, 5.0}}}};\nanalog I(p, n) <+ V(p, n);"
@@ -1558,7 +1563,10 @@ fn parameter_array_shape_uses_transitive_declared_defaults() {
 fn parameter_array_bound_shifts_and_storage_limits_fail_closed() {
     for (bound, expected) in [
         ("1 << 1.0e100", "expected integer"),
-        ("0:1048576", "supported safety limit is 1048576"),
+        (
+            format!("0:{}", crate::semantic::max_array_elements()).as_str(),
+            "more than this computer's memory holds",
+        ),
     ] {
         let range = if bound.contains(':') {
             bound.to_string()

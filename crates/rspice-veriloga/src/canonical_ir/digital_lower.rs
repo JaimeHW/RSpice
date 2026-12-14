@@ -340,7 +340,7 @@ impl AnalogVariable {
         };
         let layout = crate::array_index::UnpackedArrayLayout::new(
             &dimensions,
-            crate::semantic::MAX_PARAMETER_ARRAY_ELEMENTS as usize,
+            crate::semantic::max_array_elements(),
         )
         .ok()?;
         (layout.len() == len as usize).then_some(layout)

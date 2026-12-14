@@ -172,7 +172,7 @@ pub(super) fn declarations<'a>(
     for (name, range) in ranges {
         let Some(range) = range else { continue };
         count += u64::from(range.width());
-        if count > MAX_PARAMETER_ARRAY_ELEMENTS {
+        if count > crate::semantic::max_array_elements() as u64 {
             return Err(error(
                 "physical vector declarations exceed the module lane limit",
                 module.span,

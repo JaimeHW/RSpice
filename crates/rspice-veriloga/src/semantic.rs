@@ -27,9 +27,20 @@ pub(crate) const LIMEXP_LIMITER: &str = "$limexp";
 /// one is lowered flat (see `materialize_conditional_chain`).
 const FLAT_CHAIN_ARMS: usize = 256;
 pub(crate) const MAX_PARAMETER_ARRAY_RANK: usize = 16;
-pub(crate) const MAX_PARAMETER_ARRAY_ELEMENTS: u64 = 1_048_576;
+/// The most elements one array holds: as many as this machine's memory
+/// holds.
+pub(crate) fn max_array_elements() -> usize {
+    crate::compile_stack::array_element_limit()
+}
 use crate::array_values::MAX_REPLICATION_NESTING;
-const MAX_REPLICATION_MATERIALIZATION_WORK: usize = 4_194_304;
+/// Memory allowed for each syntax-tree item a replication writes out.
+const REPLICATION_ITEM_BYTES: u64 = 256;
+
+/// The most syntax-tree items the replications of one value write out: as
+/// many as this machine's memory holds.
+pub(crate) fn max_replication_work() -> usize {
+    crate::compile_stack::machine_count(REPLICATION_ITEM_BYTES)
+}
 const MAX_ANALOG_FILTER_VECTOR_ELEMENTS: usize =
     crate::zfilter::MAX_ZI_RUNTIME_OPERANDS - crate::zfilter::ZI_FIXED_RUNTIME_OPERANDS;
 
@@ -569,10 +580,10 @@ mod source_warnings;
 pub use analog_events::AnalogEventBinding;
 mod array_coordinates;
 mod block_parameters;
-mod constant_calls;
 mod bounded_loop;
 mod branch_equations;
 mod builtin_limiters;
+mod constant_calls;
 mod interconnect;
 mod loop_contributions;
 mod monitors;
@@ -1084,7 +1095,8 @@ impl SemanticAnalyzer {
                 let defaulted = continuous_default.as_ref().and_then(|discipline| {
                     default_discipline::with_default_discipline(module, discipline)
                 });
-                match self.analyze_module(defaulted.as_ref().unwrap_or(module), default_transition) {
+                match self.analyze_module(defaulted.as_ref().unwrap_or(module), default_transition)
+                {
                     Ok(mut analyzed) => {
                         analyzed.default_discipline = default_discipline.clone();
                         modules.insert(module.name.clone(), analyzed);
@@ -2304,8 +2316,8 @@ impl SemanticAnalyzer {
                     .map(|default| {
                         self.materialize_replication_expression(
                             default,
-                            MAX_PARAMETER_ARRAY_ELEMENTS as usize,
-                            MAX_REPLICATION_MATERIALIZATION_WORK,
+                            max_array_elements(),
+                            max_replication_work(),
                             &format!("default of parameter array '{}'", param.name),
                             false,
                         )
@@ -3454,10 +3466,6 @@ impl SemanticAnalyzer {
         Ok(())
     }
 
-    /// Hard cap on array storage so a typo in a bound cannot silently
-    /// allocate gigabytes of per-instance state
-    const MAX_ARRAY_ELEMENTS: usize = 65_536;
-
     /// Register an array variable: its elements become contiguous storage
     /// slots named by their complete source coordinates. `storage_name`
     /// differs from the declared name for hoisted block locals.
@@ -3529,21 +3537,15 @@ impl SemanticAnalyzer {
             }
             axes.push((start, end));
         }
-        let limit = if self.parameter_arrays.contains(&item.name) {
-            MAX_PARAMETER_ARRAY_ELEMENTS as usize
-        } else {
-            Self::MAX_ARRAY_ELEMENTS
-        };
-        let Ok(shape) = crate::array_index::UnpackedArrayLayout::new(&axes, limit) else {
-            let detail = if let [(left, right)] = axes.as_slice() {
-                format!("has {} elements", u128::from(left.abs_diff(*right)) + 1)
-            } else {
-                "exceeds the supported element count".into()
-            };
+        let Ok(shape) = crate::array_index::UnpackedArrayLayout::new(&axes, max_array_elements())
+        else {
+            let elements = axes.iter().fold(1_u128, |elements, (left, right)| {
+                elements.saturating_mul(u128::from(left.abs_diff(*right)) + 1)
+            });
             self.record_error_at(
                 SemanticErrorKind::UnsupportedFeature(format!(
-                    "array '{}' {detail} (limit {})",
-                    item.name, limit
+                    "Array '{}' has {elements} elements, more than this computer's memory holds",
+                    item.name
                 )),
                 item.span,
             );
@@ -9176,7 +9178,7 @@ impl SemanticAnalyzer {
                             if matches!(a, Expression::ArrayLiteral(_))
                                 || matches!(a, Expression::Identifier(id) if self.parameter_arrays.contains(&id.name)) {
                                 let mut data=a.clone();
-                                self.freeze_parameter_vector(&mut data, "$table_model", MAX_PARAMETER_ARRAY_ELEMENTS as usize)?;
+                                self.freeze_parameter_vector(&mut data, "$table_model", max_array_elements())?;
                                 return self.lower_expression(&data);
                             }
                         }
@@ -9536,7 +9538,7 @@ impl SemanticAnalyzer {
         self.freeze_parameter_vector(
             &mut vector,
             "noise_table",
-            MAX_PARAMETER_ARRAY_ELEMENTS as usize,
+            max_array_elements(),
         )?;
         self.lower_expression(&vector)
     }
@@ -11995,7 +11997,7 @@ impl SemanticAnalyzer {
         if elements > max_elements_per_pattern {
             return Err(CompileError::Semantic(SemanticError::new(
                 SemanticErrorKind::UnsupportedFeature(format!(
-                    "{owner} materializes {elements} elements in one assignment-pattern dimension; the supported safety limit is {max_elements_per_pattern}"
+                    "{owner} writes out {elements} elements in one dimension of an assignment pattern, but holds at most {max_elements_per_pattern}"
                 )),
                 array.span,
             )));
@@ -12003,7 +12005,7 @@ impl SemanticAnalyzer {
         if work > max_work {
             return Err(CompileError::Semantic(SemanticError::new(
                 SemanticErrorKind::UnsupportedFeature(format!(
-                    "{owner} replication materialization requires {work} syntax-tree items; the work budget is {max_work}"
+                    "{owner} has replications that write out {work} items, more than the {max_work} it can hold; write the value with fewer repeats"
                 )),
                 array.span,
             )));
@@ -12108,7 +12110,7 @@ impl SemanticAnalyzer {
                     if expanded_len > max_elements_per_pattern as u64 {
                         return Err(CompileError::Semantic(SemanticError::new(
                             SemanticErrorKind::UnsupportedFeature(format!(
-                                "{owner} materializes {expanded_len} elements in one assignment-pattern dimension; the supported safety limit is {max_elements_per_pattern}"
+                                "{owner} writes out {expanded_len} elements in one dimension of an assignment pattern, but holds at most {max_elements_per_pattern}"
                             )),
                             replication.span,
                         )));
@@ -12116,7 +12118,7 @@ impl SemanticAnalyzer {
                     if expanded_work > max_work as u64 {
                         return Err(CompileError::Semantic(SemanticError::new(
                             SemanticErrorKind::UnsupportedFeature(format!(
-                                "{owner} replication materialization requires {expanded_work} syntax-tree items; the work budget is {max_work}"
+                                "{owner} has replications that write out {expanded_work} items, more than the {max_work} it can hold; write the value with fewer repeats"
                             )),
                             replication.span,
                         )));
@@ -12162,7 +12164,7 @@ impl SemanticAnalyzer {
             if output_len > max_elements_per_pattern {
                 return Err(CompileError::Semantic(SemanticError::new(
                     SemanticErrorKind::UnsupportedFeature(format!(
-                        "{owner} materializes {output_len} elements in one assignment-pattern dimension; the supported safety limit is {max_elements_per_pattern}"
+                        "{owner} writes out {output_len} elements in one dimension of an assignment pattern, but holds at most {max_elements_per_pattern}"
                     )),
                     span,
                 )));
@@ -12170,7 +12172,7 @@ impl SemanticAnalyzer {
             if work > max_work {
                 return Err(CompileError::Semantic(SemanticError::new(
                     SemanticErrorKind::UnsupportedFeature(format!(
-                        "{owner} replication materialization requires more than {max_work} syntax-tree items"
+                        "{owner} has replications that write out more than the {max_work} items it can hold; write the value with fewer repeats"
                     )),
                     span,
                 )));
@@ -12533,10 +12535,10 @@ impl SemanticAnalyzer {
                 );
                 return None;
             };
-            if next_total > MAX_PARAMETER_ARRAY_ELEMENTS {
+            if next_total > max_array_elements() as u64 {
                 self.record_error_at(
                     SemanticErrorKind::UnsupportedFeature(format!(
-                        "parameter array '{}' declares {next_total} elements; the supported safety limit is {MAX_PARAMETER_ARRAY_ELEMENTS}",
+                        "Parameter array '{}' declares {next_total} elements, more than this computer's memory holds",
                         parameter.name
                     )),
                     parameter.span,

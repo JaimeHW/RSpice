@@ -80,7 +80,7 @@ pub(super) fn expand(
             None
         };
         count += width as u64;
-        if count > MAX_PARAMETER_ARRAY_ELEMENTS {
+        if count > crate::semantic::max_array_elements() as u64 {
             return Err(error(
                 "physical declarations exceed the module lane limit",
                 branch.span,

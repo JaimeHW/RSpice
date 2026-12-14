@@ -1143,7 +1143,7 @@ fn validate_expressions(
                     *operand,
                 );
                 if *len == 0
-                    || u64::from(*len) > crate::semantic::MAX_PARAMETER_ARRAY_ELEMENTS
+                    || u64::from(*len) > crate::semantic::max_array_elements() as u64
                     || lower.checked_add(i64::from(*len) - 1).is_none()
                 {
                     diagnostics.push(IrDiagnostic::error(

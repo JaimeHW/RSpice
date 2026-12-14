@@ -1306,7 +1306,7 @@ impl SemanticAnalyzer {
                         .collect();
                     let shape = crate::array_index::UnpackedArrayLayout::new(
                         &axes,
-                        Self::MAX_ARRAY_ELEMENTS,
+                        crate::semantic::max_array_elements(),
                     )
                     .expect("analyzed array");
                     for offset in 0..layout.len {
@@ -2502,9 +2502,10 @@ impl SemanticAnalyzer {
             axes.push(axis);
         }
         let bounds: Vec<_> = axes.iter().map(|axis| (axis.msb, axis.lsb)).collect();
-        let Ok(layout) =
-            crate::array_index::UnpackedArrayLayout::new(&bounds, Self::MAX_ARRAY_ELEMENTS)
-        else {
+        let Ok(layout) = crate::array_index::UnpackedArrayLayout::new(
+            &bounds,
+            crate::semantic::max_array_elements(),
+        ) else {
             // The limit is on entries, whatever each entry's width.
             let entries = axes.iter().fold(1_u128, |entries, axis| {
                 entries.saturating_mul(u128::from(axis.msb.abs_diff(axis.lsb)) + 1)
@@ -2512,9 +2513,8 @@ impl SemanticAnalyzer {
             let ranges: String = axes.iter().map(|axis| axis.spelling()).collect();
             self.record_error_at(
                 SemanticErrorKind::UnsupportedFeature(format!(
-                    "unpacked array `{name}` {ranges} has {entries} entries; this compiler \
-                     supports at most {} entries per array",
-                    Self::MAX_ARRAY_ELEMENTS
+                    "Unpacked array `{name}` {ranges} has {entries} entries, more than this \
+                     computer's memory holds"
                 )),
                 dimensions[0].span,
             );

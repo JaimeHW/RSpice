@@ -35,7 +35,7 @@ impl SemanticAnalyzer {
         }
         let shape = crate::array_index::UnpackedArrayLayout::new(
             &layout.declared_dimensions,
-            MAX_PARAMETER_ARRAY_ELEMENTS as usize,
+            max_array_elements(),
         )
         .map_err(|_| error("invalid table array shape"))?;
         let mut values = vec![None; layout.len];

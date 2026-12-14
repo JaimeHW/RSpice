@@ -5,7 +5,7 @@ use smol_str::SmolStr;
 
 use crate::integer_runtime::{IntegerBinaryOperation, integer_binary, real_to_integer};
 use crate::numeric_literal::{exact_integer_as_f64, parse_integer_literal};
-use crate::semantic::{MAX_PARAMETER_ARRAY_ELEMENTS, MAX_PARAMETER_ARRAY_RANK};
+use crate::semantic::MAX_PARAMETER_ARRAY_RANK;
 
 use super::hir::conditional_chain;
 
@@ -281,11 +281,11 @@ pub(super) fn validate_parameter_array_contract<P: CanonicalParameterMetadata>(
                 shape_valid = false;
                 continue;
             };
-            if next_total > MAX_PARAMETER_ARRAY_ELEMENTS {
+            if next_total > crate::semantic::max_array_elements() as u64 {
                 diagnostics.push(IrDiagnostic::error(
                     phase,
                     format!(
-                        "{context} declares {next_total} elements; the supported safety limit is {MAX_PARAMETER_ARRAY_ELEMENTS}"
+                        "{context} declares {next_total} elements, more than this computer's memory holds"
                     ),
                     dimension.span,
                 ));

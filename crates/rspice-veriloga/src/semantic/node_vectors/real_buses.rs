@@ -18,7 +18,7 @@ impl RealBus {
             .iter()
             .map(|axis| (axis.msb, axis.lsb))
             .collect();
-        let layout = UnpackedArrayLayout::new(&axes, SemanticAnalyzer::MAX_ARRAY_ELEMENTS)
+        let layout = UnpackedArrayLayout::new(&axes, crate::semantic::max_array_elements())
             .expect("validated real bus shape");
         let offset = layout.slot(coordinates, 0).map_err(|_| {
             error(
@@ -94,7 +94,7 @@ pub(super) fn expand(
             }
             dimensions.push(bus_bounds);
             let axes: Vec<_> = dimensions.iter().map(|axis| (axis.msb, axis.lsb)).collect();
-            let layout = UnpackedArrayLayout::new(&axes, SemanticAnalyzer::MAX_ARRAY_ELEMENTS)
+            let layout = UnpackedArrayLayout::new(&axes, crate::semantic::max_array_elements())
                 .map_err(|_| {
                     error(
                         "real bus array exceeds the supported element limit",
@@ -104,7 +104,7 @@ pub(super) fn expand(
             count = count
                 .checked_add(layout.len())
                 .ok_or_else(|| error("real bus lane count overflows", item.span))?;
-            if count > MAX_PARAMETER_ARRAY_ELEMENTS as usize {
+            if count > crate::semantic::max_array_elements() {
                 return Err(error(
                     "real bus declarations exceed the module lane limit",
                     item.span,

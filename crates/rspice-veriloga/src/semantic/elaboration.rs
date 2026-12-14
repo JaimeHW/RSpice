@@ -10,7 +10,7 @@ use super::{
     AnalogSiteGuard, AnalogSiteId, AnalyzedArray, AnalyzedAssignment, AnalyzedBranch,
     AnalyzedContribution, AnalyzedFile, AnalyzedInternalNode, AnalyzedLoop, AnalyzedModule,
     AnalyzedParameter, AnalyzedRegion, AnalyzedStatement, AnalyzedVariable, ConstantValue,
-    MAX_PARAMETER_ARRAY_ELEMENTS, MAX_PARAMETER_ARRAY_RANK, SemanticAnalyzer, ValueType,
+    MAX_PARAMETER_ARRAY_RANK, SemanticAnalyzer, ValueType,
 };
 use crate::ast::{
     AccessKind, AnalogOperator, ArrayAccessExpr, ArrayLiteralElement, ArrayLiteralExpr, BinaryExpr,
@@ -1153,7 +1153,7 @@ impl<'a> HierarchyElaborator<'a> {
                 };
                 let layout = crate::array_index::UnpackedArrayLayout::new(
                     &dimensions,
-                    MAX_PARAMETER_ARRAY_ELEMENTS as usize,
+                    crate::semantic::max_array_elements(),
                 )
                 .map_err(|_| {
                     internal_error("hierarchy array shape exceeds supported storage".into())
@@ -1600,8 +1600,8 @@ impl<'a> HierarchyElaborator<'a> {
             })?;
             let materialized = SemanticAnalyzer::new().materialize_replication_expression(
                 &closed,
-                MAX_PARAMETER_ARRAY_ELEMENTS as usize,
-                super::MAX_REPLICATION_MATERIALIZATION_WORK,
+                crate::semantic::max_array_elements(),
+                crate::semantic::max_replication_work(),
                 &format!(
                     "override of parameter array '{}' at instance '{path}'",
                     parameter.name
@@ -1804,10 +1804,10 @@ fn resolve_parameter_array_shape(
                 dimension.span,
             )
         })?;
-        if total_elements > MAX_PARAMETER_ARRAY_ELEMENTS {
+        if total_elements > crate::semantic::max_array_elements() as u64 {
             return Err(semantic_error(
                 SemanticErrorKind::UnsupportedFeature(format!(
-                    "{value_kind} shape of parameter array '{}' at instance '{path}' declares {total_elements} elements; the supported safety limit is {MAX_PARAMETER_ARRAY_ELEMENTS}",
+                    "The {value_kind} parameter array '{}' at instance '{path}' declares {total_elements} elements, more than this computer's memory holds",
                     parameter.name,
                 )),
                 dimension.span,

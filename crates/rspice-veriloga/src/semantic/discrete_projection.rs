@@ -427,7 +427,7 @@ impl SemanticAnalyzer {
                 .discrete_projection
                 .cells
                 .checked_add(cells)
-                .filter(|total| *total <= MAX_PARAMETER_ARRAY_ELEMENTS as usize)
+                .filter(|total| *total <= crate::semantic::max_array_elements())
                 .ok_or_else(|| {
                     error("packed analog projections exceed the supported storage limit".into())
                 })?;
@@ -515,8 +515,11 @@ impl SemanticAnalyzer {
                 self.discrete_projection
                     .dimensions(&projection.signal)
                     .map(|axes| {
-                        crate::array_index::UnpackedArrayLayout::new(axes, Self::MAX_ARRAY_ELEMENTS)
-                            .expect("projection source shape")
+                        crate::array_index::UnpackedArrayLayout::new(
+                            axes,
+                            crate::semantic::max_array_elements(),
+                        )
+                        .expect("projection source shape")
                     });
             let is_array = projection.packed.is_some() || projection.shape.unpacked.is_some();
             let (lower, len) = if let Some(layout) = projection.packed {

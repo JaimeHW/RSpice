@@ -41,7 +41,7 @@ impl SemanticAnalyzer {
         Some(ArrayType {
             layout: crate::array_index::UnpackedArrayLayout::new(
                 &dimensions,
-                MAX_PARAMETER_ARRAY_ELEMENTS as usize,
+                crate::semantic::max_array_elements(),
             )
             .ok()?,
             element,
@@ -167,7 +167,7 @@ impl SemanticAnalyzer {
         }
         let shape = crate::array_index::UnpackedArrayLayout::new(
             &array.dimensions,
-            MAX_PARAMETER_ARRAY_ELEMENTS as usize,
+            crate::semantic::max_array_elements(),
         )
         .expect("validated array shape");
         crate::array_index::element_name(name, &shape, index as usize).into()
@@ -210,7 +210,7 @@ impl SemanticAnalyzer {
         }
         let shape = crate::array_index::UnpackedArrayLayout::new(
             &bounds,
-            MAX_PARAMETER_ARRAY_ELEMENTS as usize,
+            crate::semantic::max_array_elements(),
         )
         .map_err(|_| {
             self.array_coordinate_error(&item.name, "has an invalid initializer shape", item.span)
@@ -278,7 +278,7 @@ impl SemanticAnalyzer {
     ) -> CompileResult<Expression> {
         let shape = crate::array_index::UnpackedArrayLayout::new(
             dimensions,
-            MAX_PARAMETER_ARRAY_ELEMENTS as usize,
+            crate::semantic::max_array_elements(),
         )
         .map_err(|_| self.array_coordinate_error(name, "has an invalid coordinate layout", span))?;
         if indices.len() != dimensions.len() {

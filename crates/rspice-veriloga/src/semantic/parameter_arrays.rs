@@ -63,7 +63,7 @@ impl SemanticAnalyzer {
                 Ok::<_, CompileError>((bound(&dimension.start)?, bound(&dimension.end)?))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let shape = UnpackedArrayLayout::new(&bounds, MAX_PARAMETER_ARRAY_ELEMENTS as usize)
+        let shape = UnpackedArrayLayout::new(&bounds, max_array_elements())
             .map_err(|_| array_error(&parameter.name, "has an invalid shape", parameter.span))?;
         // The declaration validator has already materialized replications.
         let values = crate::array_values::initializer_elements(initializer, &shape, |_| None)
@@ -251,8 +251,8 @@ impl SemanticAnalyzer {
             .map(|default| {
                 let materialized = self.materialize_replication_expression(
                     default,
-                    MAX_PARAMETER_ARRAY_ELEMENTS as usize,
-                    MAX_REPLICATION_MATERIALIZATION_WORK,
+                    crate::semantic::max_array_elements(),
+                    crate::semantic::max_replication_work(),
                     &format!("default of localparam array '{}'", parameter.name),
                     false,
                 )?;

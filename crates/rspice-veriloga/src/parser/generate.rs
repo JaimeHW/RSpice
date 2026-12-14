@@ -48,14 +48,6 @@ use crate::source::Span;
 use smol_str::SmolStr;
 use std::collections::HashMap;
 
-/// Ceiling on the iterations one generate loop may produce.
-///
-/// A loop whose update never reaches its bound describes an infinite design,
-/// and the only thing to do with one is say so. Chosen large enough that no
-/// hand-written design reaches it and small enough that hitting it is a
-/// diagnostic rather than an out-of-memory.
-const MAX_GENERATE_ITERATIONS: usize = 65_536;
-
 impl Parser<'_> {
     // ------------------------------------------------------------------
     // Grammar
@@ -691,15 +683,14 @@ impl Unroller<'_> {
                 ));
             }
             iterations += 1;
-            if iterations > MAX_GENERATE_ITERATIONS {
+            if iterations > crate::compile_stack::unroll_limit() {
                 self.bindings.remove(&genvar);
                 return Err(ParseError::new(
                     ParseErrorKind::UnsupportedConstruct {
                         context: "generate for".to_string(),
-                        found: format!(
-                            "more than {MAX_GENERATE_ITERATIONS} iterations; a loop whose \
-                             update never reaches its bound describes an infinite design"
-                        ),
+                        found: "more iterations than this computer's memory holds; a loop \
+                                whose update never reaches its bound describes an infinite design"
+                            .to_owned(),
                     },
                     loop_.span,
                 ));

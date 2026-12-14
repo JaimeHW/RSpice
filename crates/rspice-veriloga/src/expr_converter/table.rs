@@ -3,8 +3,18 @@
 use super::*;
 use crate::codegen::grid::{MAX_DIMENSIONS, TableGrid};
 
-const MAX_ROWS: usize = 1 << 20;
-const MAX_CELLS: usize = 1 << 23;
+/// Memory allowed for each number of a table: the row that reads it and the
+/// grid that keeps it.
+const CELL_BYTES: u64 = 64;
+
+/// The most numbers one table holds: as many as this machine's memory holds.
+fn max_cells() -> usize {
+    crate::compile_stack::machine_count(CELL_BYTES)
+}
+
+fn too_large(limit: usize) -> String {
+    format!("has more than {limit} numbers, which is all this machine's memory holds")
+}
 
 struct Layout {
     inputs: Vec<usize>,
@@ -114,8 +124,8 @@ impl Layout {
         }
         let output = columns
             .checked_add(selector - 1)
-            .filter(|&i| i < MAX_CELLS)
-            .ok_or("dependent selector exceeds the table size limit")?;
+            .filter(|&i| i < max_cells())
+            .ok_or("selects an output column past the last one a table can have")?;
         Ok(Self {
             inputs,
             controls,
@@ -137,6 +147,7 @@ impl Layout {
         let mut rows = Vec::new();
         let mut width = None;
         let mut cells = 0;
+        let limit = max_cells();
         for (line, src) in text.lines().enumerate() {
             let src = src.split(['#', '!']).next().unwrap_or("");
             for segment in src.split(';') {
@@ -154,8 +165,8 @@ impl Layout {
                     .enumerate()
                 {
                     cells += 1;
-                    if cells > MAX_CELLS {
-                        return Err(format!("more than {MAX_CELLS} numeric cells"));
+                    if cells > limit {
+                        return Err(too_large(limit));
                     }
                     let number=token.parse::<f64>().ok().filter(|n|n.is_finite()).ok_or_else(||
                         format!("row {row_number}, column {} requires a finite number, found '{token}'",j+1))?;
@@ -171,9 +182,6 @@ impl Layout {
                         row.len()
                     ));
                 }
-                if rows.len() == MAX_ROWS {
-                    return Err(format!("more than {MAX_ROWS} rows"));
-                }
                 self.check_width(row.len())?;
                 rows.push(row);
             }
@@ -187,9 +195,6 @@ impl Layout {
             && rows[0].len().is_multiple_of(2)
         {
             let flat = rows.pop().unwrap();
-            if flat.len() / 2 > MAX_ROWS {
-                return Err(format!("more than {MAX_ROWS} rows"));
-            }
             rows.extend(flat.chunks_exact(2).map(|pair| pair.to_vec()));
         }
         Ok(rows)
@@ -198,11 +203,6 @@ impl Layout {
     fn build(self, mut rows: Vec<Vec<f64>>) -> Result<TableData, String> {
         if rows.len() < 2 {
             return Err("requires at least two table points".into());
-        }
-        if rows.len() > MAX_ROWS || rows.len().saturating_mul(rows[0].len()) > MAX_CELLS {
-            return Err(format!(
-                "table exceeds {MAX_ROWS} rows or {MAX_CELLS} numeric cells"
-            ));
         }
         self.check_width(rows[0].len())?;
         let n = self.inputs.len();
@@ -367,8 +367,9 @@ impl ExprConverter<'_> {
                         columns[index].len()
                     )));
                 }
-                if len > MAX_ROWS || len.saturating_mul(columns.len()) > MAX_CELLS {
-                    return Err(invalid("array table exceeds the row or cell limit".into()));
+                let limit = max_cells();
+                if len.saturating_mul(columns.len()) > limit {
+                    return Err(invalid(too_large(limit)));
                 }
                 (0..len)
                     .map(|row| columns.iter().map(|c| c[row]).collect())

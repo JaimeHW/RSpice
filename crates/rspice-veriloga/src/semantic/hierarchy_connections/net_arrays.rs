@@ -64,7 +64,7 @@ pub(super) fn prepare(
                             .collect();
                         let layout = UnpackedArrayLayout::new(
                             &bounds,
-                            super::super::SemanticAnalyzer::MAX_ARRAY_ELEMENTS,
+                            crate::semantic::max_array_elements(),
                         )
                         .map_err(|_| {
                             error("invalid net array connection shape", expression.span())
@@ -76,7 +76,7 @@ pub(super) fn prepare(
                                 view.clone()
                             } else {
                                 if aliases.len().saturating_add(declared.width as usize)
-                                    > super::super::MAX_PARAMETER_ARRAY_ELEMENTS as usize
+                                    > crate::semantic::max_array_elements()
                                 {
                                     return Err(error(
                                         "wire array connections exceed the module bit-alias limit",

@@ -333,6 +333,29 @@ const UNROLLED_ITERATION_BYTES: u64 = 16 * 1024;
 /// how much memory it has, as a browser cannot.
 const UNROLL_ITERATIONS_UNKNOWN_MEMORY: usize = 65_536;
 
+/// Memory allowed for each element of an array: its slot, its name and the
+/// statement that gives it its first value.
+const ARRAY_ELEMENT_BYTES: u64 = 1024;
+
+/// The memory a browser is taken to have, as it cannot say: about what one
+/// tab holds before the browser stops it.
+const BROWSER_MEMORY_BYTES: u64 = 1 << 30;
+
+/// How many items of `bytes_each` bytes this machine's memory holds.
+pub(crate) fn machine_count(bytes_each: u64) -> usize {
+    static INSTALLED: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let installed =
+        *INSTALLED.get_or_init(|| installed_memory_bytes().unwrap_or(BROWSER_MEMORY_BYTES));
+    usize::try_from(installed / bytes_each.max(1)).unwrap_or(usize::MAX)
+}
+
+/// The most elements one array holds, a parameter array or a net or
+/// variable array: as many as this machine's memory holds.
+pub(crate) fn array_element_limit() -> usize {
+    static LIMIT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *LIMIT.get_or_init(|| machine_count(ARRAY_ELEMENT_BYTES))
+}
+
 /// The most iterations the loops of one module unroll to: as many as this
 /// machine's memory holds.
 pub(crate) fn unroll_limit() -> usize {
