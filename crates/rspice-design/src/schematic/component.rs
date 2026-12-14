@@ -343,9 +343,9 @@ impl LibraryCellInstance {
 
     /// The block the catalog sets for this binding, for `ports`, its bound
     /// interface: a functional part's own pin geometry; a shipped compact
-    /// model's device glyph; for catalog artwork, the block the artwork's
-    /// terminals were drawn against. None for a binding the catalog does not
-    /// draw.
+    /// model's device glyph; a code model's terminals as its artwork places
+    /// them; for other catalog artwork, the block the artwork's terminals
+    /// were drawn against. None for a binding the catalog does not draw.
     pub fn catalog_block(
         &self,
         ports: &[super::port::PortSpec],
@@ -356,9 +356,20 @@ impl LibraryCellInstance {
                     .map(|glyph| glyph.block(ports))
             })
             .or_else(|| {
-                self.builtin_symbol_asset()
-                    .map(|_| crate::symbol_generation::generate_artwork_block(ports))
+                self.builtin_symbol_asset()?;
+                Some(self.catalog_artwork(ports.len()).map_or_else(
+                    || crate::symbol_generation::generate_artwork_block(ports),
+                    |artwork| artwork.block(ports),
+                ))
             })
+    }
+
+    /// The artwork a code model of the catalog draws, with its terminals
+    /// placed on it, when the catalog places them for an interface of
+    /// `terminals` terminals.
+    fn catalog_artwork(&self, terminals: usize) -> Option<super::device_catalog::CatalogArtwork> {
+        super::device_catalog::catalog_artwork(self)
+            .filter(|artwork| artwork.terminal_count() == terminals)
     }
 
     /// The block an instance of this binding draws for `ports`: the one the
@@ -1162,6 +1173,9 @@ impl Component {
         if let Some(glyph) = self.device_glyph() {
             return glyph.artwork_size();
         }
+        if let Some(artwork) = self.catalog_artwork() {
+            return artwork.artwork_size();
+        }
         let (width, height) = self.symbol_dimensions();
         (width.min(crate::symbol_generation::GENERATED_WIDTH), height)
     }
@@ -1170,6 +1184,13 @@ impl Component {
     /// compact model.
     pub fn device_glyph(&self) -> Option<super::generated_veriloga_catalog::DeviceGlyph> {
         super::generated_veriloga_catalog::compact_model_glyph(self.library_cell.as_ref()?)
+    }
+
+    /// The artwork this instance draws, with its terminals placed on it,
+    /// when it places a code model whose terminals the catalog places.
+    pub fn catalog_artwork(&self) -> Option<super::device_catalog::CatalogArtwork> {
+        let binding = self.library_cell.as_ref()?;
+        binding.catalog_artwork(binding.interface()?.len())
     }
 
     /// The authored artwork this instance of a compiled built-in draws: its
@@ -1184,23 +1205,34 @@ impl Component {
     }
 
     /// The terminal names the artwork letters beside its terminals: a
-    /// device glyph's back gates, thermal nodes and extras.
+    /// device glyph's back gates, thermal nodes and extras; the terminals a
+    /// code model's artwork does not draw.
     pub fn artwork_terminal_names(&self) -> Vec<super::generated_veriloga_catalog::GlyphName> {
-        self.device_glyph()
-            .zip(
-                self.library_cell
-                    .as_ref()
-                    .and_then(LibraryCellInstance::interface),
-            )
-            .map(|(glyph, ports)| glyph.names(&ports))
+        let Some(ports) = self
+            .library_cell
+            .as_ref()
+            .and_then(LibraryCellInstance::interface)
+        else {
+            return Vec::new();
+        };
+        if let Some(glyph) = self.device_glyph() {
+            return glyph.names(&ports);
+        }
+        self.catalog_artwork()
+            .map(|artwork| artwork.names(&ports))
             .unwrap_or_default()
     }
 
     /// Terminal offsets as authored artwork draws them, in interface order;
-    /// for a device glyph, the terminals its core artwork reaches.
+    /// for a device glyph, the terminals its core artwork reaches; for a code
+    /// model whose terminals the catalog places, the points its artwork's
+    /// leads reach, each once.
     pub fn artwork_pin_offsets(&self) -> Vec<Point> {
         if let Some(glyph) = self.device_glyph() {
             return glyph.core_offsets();
+        }
+        if let Some(artwork) = self.catalog_artwork() {
+            return artwork.lead_offsets();
         }
         let (artwork_width, _) = self.artwork_dimensions();
         self.instance_block_pins()
@@ -1220,10 +1252,15 @@ impl Component {
 
     /// Leads that carry authored artwork out to terminals it does not reach,
     /// as `(artwork edge, terminal)` pairs in unrotated symbol coordinates;
-    /// for a device glyph, the extras drawn beside its core artwork.
+    /// for a device glyph, the extras drawn beside its core artwork; for a
+    /// code model whose terminals the catalog places, the leads, body edges
+    /// and contact bars drawn beside its artwork.
     pub fn artwork_lead_extensions(&self) -> Vec<(Point, Point)> {
         if let Some(glyph) = self.device_glyph() {
             return glyph.extra_segments();
+        }
+        if let Some(artwork) = self.catalog_artwork() {
+            return artwork.extra_segments();
         }
         self.artwork_pin_offsets()
             .into_iter()

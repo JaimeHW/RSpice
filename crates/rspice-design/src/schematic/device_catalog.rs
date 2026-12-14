@@ -23,6 +23,10 @@ use super::{
     port::{PortDirection, PortSpec},
 };
 
+mod artwork_layout;
+
+pub use artwork_layout::{CatalogArtwork, catalog_artwork};
+
 #[cfg(test)]
 use super::component_type::ComponentType;
 
@@ -699,7 +703,7 @@ pub fn builtin_xspice_vector_ports(
         .iter()
         .filter(|port| port.is_vector)
         .map(|port| {
-            let minimum = effective_vector_minimum(port);
+            let minimum = effective_vector_minimum(descriptor, port);
             CatalogXspiceVectorPort {
                 name: port.name.clone(),
                 minimum,
@@ -780,12 +784,12 @@ fn materialize_builtin_xspice_binding(
                 .iter()
                 .find(|(name, _)| name.eq_ignore_ascii_case(&port.name))
                 .map(|(_, width)| *width)
-                .unwrap_or_else(|| effective_vector_minimum(port).max(1))
+                .unwrap_or_else(|| effective_vector_minimum(descriptor, port).max(1))
         } else {
             1
         };
         let minimum = if port.is_vector {
-            effective_vector_minimum(port)
+            effective_vector_minimum(descriptor, port)
         } else {
             1
         };
@@ -867,13 +871,23 @@ fn materialize_builtin_xspice_binding(
     Ok(binding)
 }
 
-fn effective_vector_minimum(port: &CorePortSpec) -> usize {
+/// The fewest elements a vector port of `descriptor` takes: what the code
+/// model declares, at least one unless the port may be null, and never fewer
+/// than the leads the device's artwork draws for it.
+fn effective_vector_minimum(
+    descriptor: &CatalogXspiceDeviceDescriptor,
+    port: &CorePortSpec,
+) -> usize {
     let declared = port.vector_min_len.unwrap_or(0);
-    if port.null_allowed {
+    let declared = if port.null_allowed {
         declared
     } else {
         declared.max(1)
-    }
+    };
+    declared.max(artwork_layout::drawn_elements(
+        descriptor.stable_id,
+        &port.name,
+    ))
 }
 
 /// Validate that a persisted built-in XSPICE placement still exactly matches

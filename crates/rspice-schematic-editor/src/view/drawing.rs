@@ -1909,89 +1909,96 @@ mod tests {
     #[test]
     fn catalog_svg_is_used_only_when_its_leads_match_every_electrical_terminal() {
         let library = SymbolLibrary::load_embedded().expect("symbol library");
-        let component = |model_type: &str| {
+        let binding = |model_type: &str| {
             let descriptor = rspice_design::schematic::device_catalog::engine_only_xspice_devices()
                 .iter()
                 .find(|descriptor| descriptor.model_type == model_type)
                 .expect("catalog descriptor");
-            let binding = rspice_design::schematic::device_catalog::builtin_xspice_library_binding(
-                descriptor,
-            )
-            .expect("catalog binding");
+            rspice_design::schematic::device_catalog::builtin_xspice_library_binding(descriptor)
+                .expect("catalog binding")
+        };
+        let component = |binding| {
             Component::new(1, ComponentType::CellInstance, Point::origin())
                 .with_library_cell(binding)
         };
 
-        assert!(compatible_builtin_xspice_asset(&component("astate"), &library).is_some());
+        assert!(compatible_builtin_xspice_asset(&component(binding("astate")), &library).is_some());
+        let nco = component(binding("nco"));
+        assert!(compatible_builtin_xspice_asset(&nco, &library).is_some());
+        assert_eq!(
+            nco.artwork_pin_offsets().len(),
+            8,
+            "the NCO draws a lead for each of its seven control bits and its output"
+        );
+        let mut mismatched = binding("astate");
+        mismatched
+            .builtin_xspice
+            .as_mut()
+            .expect("built-in contract")
+            .symbol_asset = "xspice_nco.svg".to_owned();
         assert!(
-            compatible_builtin_xspice_asset(&component("nco"), &library).is_none(),
-            "the compact NCO bus artwork must not impersonate seven scalar wire terminals"
+            compatible_builtin_xspice_asset(&component(mismatched), &library).is_none(),
+            "artwork whose leads miss the terminals must not impersonate them"
         );
     }
 
-    /// Every catalog device whose artwork was authored for its own interface
-    /// must keep drawing that artwork. Interface-derived terminal spacing must
-    /// never cost a device its glyph, and must never stretch one.
+    /// Every code model the Component shelf offers draws its own artwork at
+    /// every width it takes: each of its leads ends on a terminal, every
+    /// terminal is on the grid, and none is left without a lead.
     #[test]
-    fn every_catalog_device_with_matching_artwork_still_draws_it_undistorted() {
-        const ARTWORK_DEVICES: [&str; 25] = [
-            "astate",
-            "cmeter",
-            "d_fdiv",
-            "d_open_c",
-            "d_open_e",
-            "d_osc",
-            "d_pwm",
-            "d_source",
-            "d_xnor",
-            "file_source",
-            "hyst",
-            "lmeter",
-            "pspice_d_stim",
-            "pwl",
-            "pwlts",
-            "real_gain",
-            "real_to_v",
-            "s_xfer",
-            "sine",
-            "slew",
-            "square",
-            "table2d",
-            "triangle",
-            "v_to_real",
-            "xfer",
-        ];
+    fn every_shelf_code_model_draws_its_artwork_at_every_width_it_takes() {
+        use rspice_design::schematic::device_catalog::{
+            builtin_xspice_library_binding_with_vector_widths, builtin_xspice_vector_ports,
+            engine_only_xspice_devices,
+        };
+        use std::collections::BTreeMap;
 
         let library = SymbolLibrary::load_embedded().expect("symbol library");
-        let mut matched = Vec::new();
-        for descriptor in rspice_design::schematic::device_catalog::engine_only_xspice_devices() {
-            let Ok(binding) =
-                rspice_design::schematic::device_catalog::builtin_xspice_library_binding(
-                    descriptor,
-                )
-            else {
-                continue;
-            };
-            let component = Component::new(1, ComponentType::CellInstance, Point::origin())
-                .with_library_cell(binding);
-            if compatible_builtin_xspice_asset(&component, &library).is_none() {
-                continue;
+        let mut shelf = 0;
+        for descriptor in engine_only_xspice_devices()
+            .iter()
+            .filter(|descriptor| descriptor.category.is_some())
+        {
+            shelf += 1;
+            let vectors = builtin_xspice_vector_ports(descriptor).expect("vector contract");
+            // The catalog's own widths, then each vector port alone at each
+            // width from its fewest past every lead its artwork draws, and at
+            // its most.
+            let mut placements = vec![BTreeMap::new()];
+            for port in &vectors {
+                let most = port.maximum.unwrap_or(port.default_width);
+                let widths = (port.minimum..=most.min(port.minimum + 8)).chain([most]);
+                placements.extend(widths.map(|width| BTreeMap::from([(port.name.clone(), width)])));
             }
-            matched.push(descriptor.model_type);
-            let (artwork_width, artwork_height) = component.artwork_dimensions();
-            let (_, height) = component.symbol_dimensions();
-            assert_eq!(
-                (artwork_width, artwork_height),
-                (rspice_design::symbol_generation::GENERATED_WIDTH, height),
-                "{} artwork must be drawn in the box it was authored for",
-                descriptor.model_type
-            );
+            for widths in placements {
+                let binding =
+                    builtin_xspice_library_binding_with_vector_widths(descriptor, &widths)
+                        .unwrap_or_else(|error| panic!("{}: {error}", descriptor.model_type));
+                let component = Component::new(1, ComponentType::CellInstance, Point::origin())
+                    .with_library_cell(binding);
+                let name = format!("{} at {widths:?}", descriptor.model_type);
+                assert!(
+                    compatible_builtin_xspice_asset(&component, &library).is_some(),
+                    "{name}: its artwork must end its leads on its terminals"
+                );
+                let pins = component.instance_block_pins();
+                assert_eq!(
+                    pins.len(),
+                    component
+                        .library_cell
+                        .as_ref()
+                        .map_or(0, |cell| cell.terminal_order.len())
+                );
+                for pin in pins {
+                    assert_eq!(
+                        (pin.offset.x % 10, pin.offset.y % 10),
+                        (0, 0),
+                        "{name}: {pin:?} is off the grid"
+                    );
+                }
+            }
         }
-
-        assert_eq!(
-            matched, ARTWORK_DEVICES,
-            "the set of catalog devices drawn with authored artwork changed"
-        );
+        assert!(shelf > 0, "the shelf offers code models");
     }
 
     /// Every functional part, drawn with each input count it takes, is drawn
