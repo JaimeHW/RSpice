@@ -1968,19 +1968,27 @@ pub fn parameter_names(path: &Path, content: &str) -> Vec<String> {
     let Ok(adapted) = super::adapt_spectre_model_library(path, &content) else {
         return Vec::new();
     };
-    let cards = join_continuations(adapted.lines().enumerate().map(|(index, text)| SourceLine {
-        file: None,
-        line: index + 1,
-        text: text.to_owned(),
-    }));
+    // A comment or a blank line between a card and its continuations, as
+    // GF180's design.ngspice has, does not end the card.
+    let cards = join_continuations(
+        adapted
+            .lines()
+            .enumerate()
+            .filter(|(_, text)| {
+                let text = text.trim_start();
+                !text.is_empty() && !text.starts_with('*')
+            })
+            .map(|(index, text)| SourceLine {
+                file: None,
+                line: index + 1,
+                text: text.to_owned(),
+            }),
+    );
     let mut names = Vec::new();
     let mut seen = HashSet::new();
     let mut depth = 0usize;
     for card in cards {
         let line = card.text.trim();
-        if line.starts_with('*') {
-            continue;
-        }
         if LibParser::directive_rest(line, ".subckt").is_some() {
             depth += 1;
             continue;
@@ -2013,14 +2021,18 @@ mod tests {
     use super::*;
 
     /// A foundry's switches file sets its parameters on one `.param` card
-    /// and its continuations; a section sets more, one of them again; a
-    /// subcircuit's own `.param` is not the file's.
+    /// and its continuations, with comments and blank lines among them; a
+    /// section sets more, one of them again; a subcircuit's own `.param` is
+    /// not the file's.
     #[test]
     fn a_files_parameters_are_named_once_outside_its_subcircuits() {
         let text = "* statistical switches\n\
 .param\n\
 +  sw_stat_global = 1\n\
 +  sw_stat_mismatch = 1\n\
+**\n\
+********* Default mc skew value *********\n\
+\n\
 + mc_skew = 3 ; a comment\n\
 .lib typical\n\
 .param corner_vth = 0.1 MC_SKEW=2\n\
