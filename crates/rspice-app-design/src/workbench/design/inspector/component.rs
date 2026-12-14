@@ -1497,9 +1497,7 @@ fn parameter_row(
         InlineEditor::Check if editable => check_row(ui, cx, component, row),
         InlineEditor::Choice(options) if editable => choice_row(ui, cx, component, row, options),
         _ if module_look.is_some() => {
-            let Some(look) = module_look else {
-                return None;
-            };
+            let look = module_look?;
             let (rejection, sweep, reset) = super::inline_instance::edit_module_parameter_row(
                 ui,
                 cx,
