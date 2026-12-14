@@ -2434,7 +2434,7 @@ impl Engine {
         if !super::pss_event::takes_event_shooting(&circuit) {
             return Ok(PssRoute::Native(Box::new(circuit)));
         }
-        match super::pss_event::admission_refusal(&circuit, netlist, config) {
+        match super::pss_event::admission_refusal(&circuit, config) {
             Some(refusal) => Err(refusal),
             None => Ok(PssRoute::Event(Box::new(circuit))),
         }

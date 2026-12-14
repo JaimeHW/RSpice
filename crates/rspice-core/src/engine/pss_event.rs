@@ -549,7 +549,6 @@ pub(in crate::engine) fn takes_event_shooting(circuit: &CircuitData) -> bool {
 /// not take, and by name each piece of state no coordinate carries.
 pub(in crate::engine) fn admission_refusal(
     circuit: &CircuitData,
-    netlist: &Netlist,
     config: &PssConfig,
 ) -> Option<SimulationError> {
     #[cfg(feature = "veriloga")]
