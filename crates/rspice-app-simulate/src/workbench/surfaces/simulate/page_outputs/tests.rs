@@ -489,6 +489,35 @@ fn the_save_menu_choices_are_the_tests_and_each_is_one_step() {
     assert!(!policy.retain_failure_diagnostics);
 }
 
+/// Setup's Digital signals and Depth choose what a run records inside an
+/// HDL design, as the test's own choice: its ports, as with nothing chosen,
+/// or every signal, to a depth or at every level.
+#[test]
+fn what_a_run_records_inside_an_hdl_design_is_the_tests_choice() {
+    use rspice_simulation_contract::output_policy::HdlSignals;
+    let mut harness = SimulateTestHost::harness();
+    assert_eq!(
+        harness.model.sim_setup.save_policy.hdl_signals,
+        HdlSignals::Ports
+    );
+    let before = revision(&harness);
+    let two = HdlSignals::Every {
+        depth: std::num::NonZeroU32::new(2),
+    };
+    edit::apply_save_choice(&mut harness.cx(), SaveChoice::HdlSignals(two));
+    assert_eq!(harness.model.sim_setup.save_policy.hdl_signals, two);
+    assert_ne!(revision(&harness), before);
+    edit::apply_save_choice(
+        &mut harness.cx(),
+        SaveChoice::HdlSignals(HdlSignals::Every { depth: None }),
+    );
+    edit::apply_save_choice(&mut harness.cx(), SaveChoice::HdlSignals(HdlSignals::Ports));
+    assert_eq!(
+        harness.model.sim_setup.save_policy.hdl_signals,
+        HdlSignals::Ports
+    );
+}
+
 /// The Save panel's Storage section sets what this project keeps of its
 /// runs: a count and a cap typed are the project's own, emptied they follow
 /// Preferences again, and Restore defaults returns both to Preferences.

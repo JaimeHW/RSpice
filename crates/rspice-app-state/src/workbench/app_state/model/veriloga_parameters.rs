@@ -97,6 +97,29 @@ impl Model {
         (projection.design_digest(), cells)
     }
 
+    /// Whether the design the open test runs places an instance of a Verilog
+    /// or Verilog-AMS view on the open drawing or at any level below the
+    /// design's top: a design whose signals a run may record inside it.
+    pub fn design_holds_hdl(&self) -> bool {
+        let hdl = |component: &Component| {
+            self.bound_view(component).is_some_and(|(_, view)| {
+                matches!(
+                    view.view_type,
+                    crate::state::ViewType::Verilog | crate::state::ViewType::VerilogAms
+                )
+            })
+        };
+        self.schematic.document().components.iter().any(hdl)
+            || self
+                .plan_inspect_design_projection()
+                .is_ok_and(|projection| {
+                    projection
+                        .schematic_buffers()
+                        .values()
+                        .any(|schematic| schematic.document().components.iter().any(hdl))
+                })
+    }
+
     /// Whether `component` is an instance of a schematic view: a block whose
     /// netlist is its own drawing, with no model or value of its own.
     pub fn instantiates_schematic_view(&self, component: &Component) -> bool {

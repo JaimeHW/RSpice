@@ -186,6 +186,7 @@ pub fn show(cx: &mut Cx<'_, SimulateFeature>, ui: &mut Ui) {
     analyses_table(ui, cx, &analyses, &analysis_cells, first, &mut acts);
     variables_table(ui, cx, &variables, &variable_cells, first, &mut acts);
     outputs_table(ui, cx, &outputs, &output_cells, first, &mut acts);
+    hdl_signal_rows(ui, cx);
     row_menu(ui, cx, &analyses, &variables, &outputs, &mut acts);
     section_menu(ui, cx, &acts);
     if !acts.is_empty() {
@@ -193,6 +194,65 @@ pub fn show(cx: &mut Cx<'_, SimulateFeature>, ui: &mut Ui) {
     }
     for act in acts {
         apply(cx, act, &variables);
+    }
+}
+
+/// What a run records inside an HDL design, for a design that places one:
+/// its ports, as a run records them with nothing chosen, or every signal,
+/// down to a depth of the design.
+fn hdl_signal_rows(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
+    use rspice_simulation_contract::output_policy::HdlSignals;
+    use std::num::NonZeroU32;
+    if !cx.model.design_holds_hdl() {
+        return;
+    }
+    let held = cx.model.sim_setup.save_policy.hdl_signals;
+    crate::workbench::design_system::section_block_gap(ui);
+    let mut picked = crate::workbench::design_system::property_row_choice(
+        ui,
+        "Digital signals",
+        "workbench.design.setup.hdl-signals",
+        match held {
+            HdlSignals::Ports => "Ports",
+            HdlSignals::Every { .. } => "Every signal",
+        },
+        true,
+        || {
+            vec![
+                (HdlSignals::Ports, "Ports".to_owned()),
+                (HdlSignals::Every { depth: None }, "Every signal".to_owned()),
+            ]
+        },
+    )
+    .filter(|picked| {
+        // Every signal again keeps the depth it holds.
+        std::mem::discriminant(picked) != std::mem::discriminant(&held)
+    });
+    if let HdlSignals::Every { depth } = held {
+        let words = |depth: Option<NonZeroU32>| match depth {
+            None => "All levels".to_owned(),
+            Some(depth) => depth.to_string(),
+        };
+        // One level past the depth chosen is always offered, so a design is
+        // recorded as deep as its reader steps.
+        let deepest = depth.map_or(3, |depth| depth.get().saturating_add(1).max(3));
+        picked = picked.or(crate::workbench::design_system::property_row_choice(
+            ui,
+            "Depth",
+            "workbench.design.setup.hdl-depth",
+            &words(depth),
+            true,
+            || {
+                std::iter::once(None)
+                    .chain((1..=deepest).map(NonZeroU32::new))
+                    .map(|depth| (HdlSignals::Every { depth }, words(depth)))
+                    .collect()
+            },
+        )
+        .filter(|picked| *picked != held));
+    }
+    if let Some(picked) = picked {
+        page_outputs::apply_save_choice(cx, page_outputs::SaveChoice::HdlSignals(picked));
     }
 }
 

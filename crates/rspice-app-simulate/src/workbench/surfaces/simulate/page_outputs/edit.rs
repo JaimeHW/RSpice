@@ -2,7 +2,7 @@
 
 use rspice_results::specification::SpecificationComparison;
 use rspice_simulation_contract::output_policy::{
-    KeptPoints, SavedCurrents, SavedPrecision, SimulationSavePolicy,
+    HdlSignals, KeptPoints, SavedCurrents, SavedPrecision, SimulationSavePolicy,
 };
 use rspice_simulation_contract::save_blocks::{SaveBlockKeep, SaveBlockTarget, with_rule};
 use rspice_simulation_contract::saved_output::SavedOutputDisplayIntent;
@@ -49,6 +49,8 @@ pub enum SaveChoice {
     KeepFailedWaveforms(bool),
     /// Whether a run keeps every change on an event-driven net.
     DigitalEvents(bool),
+    /// Which signals inside an HDL design a run keeps.
+    HdlSignals(HdlSignals),
     /// Which of the points a transient solves its waveforms keep.
     KeptPoints(KeptPoints),
     /// The tolerances "Within a tolerance" keeps points to: a fraction and
@@ -169,6 +171,18 @@ pub fn apply_save_choice(cx: &mut Cx<'_, SimulateFeature>, choice: SaveChoice) {
                 "A run saves every change on an event-driven net.".to_owned()
             } else {
                 "A run saves the event-driven nets its outputs read alone.".to_owned()
+            }
+        }
+        SaveChoice::HdlSignals(signals) => {
+            policy.hdl_signals = signals;
+            match signals {
+                HdlSignals::Ports => "A run records the ports of each HDL design.".to_owned(),
+                HdlSignals::Every { depth: None } => {
+                    "A run records every signal inside each HDL design.".to_owned()
+                }
+                HdlSignals::Every { depth: Some(depth) } => format!(
+                    "A run records every signal inside each HDL design to a depth of {depth}."
+                ),
             }
         }
         SaveChoice::KeptPoints(kept) => {
