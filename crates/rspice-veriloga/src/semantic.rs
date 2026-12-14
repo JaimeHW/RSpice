@@ -569,6 +569,7 @@ mod source_warnings;
 pub use analog_events::AnalogEventBinding;
 mod array_coordinates;
 mod block_parameters;
+mod constant_calls;
 mod bounded_loop;
 mod branch_equations;
 mod builtin_limiters;
@@ -2582,6 +2583,9 @@ impl SemanticAnalyzer {
                                 // parameters it depends on; the constant
                                 // system functions it may call are legal in
                                 // a declaration (IEEE 1364-2005 17.11).
+                                let expression = self
+                                    .default_with_function_calls(&expression)?
+                                    .unwrap_or(expression);
                                 let expression =
                                     self.normalize_integer_expression_in(&expression, true)?;
                                 self.coerce_assignment_expression(expression, value_type)
@@ -9288,6 +9292,15 @@ impl SemanticAnalyzer {
                             SemanticErrorKind::UnknownFunction(call.name.to_string()),
                             call.span,
                         );
+                    }
+                    // A digital constant function folds here when its
+                    // arguments are fixed; otherwise the digital elaboration
+                    // says why it cannot.
+                    if self.lowering_declaration_constant
+                        && self.digital_function_names.contains(&call.name)
+                        && let Some(folded) = self.digital_constant_call(&call)
+                    {
+                        return Ok(folded);
                     }
                     let mut args = call
                         .args
