@@ -835,47 +835,50 @@ impl Optimizer {
         }
 
         // Which merge a value is, so that reaching one can reach back through
-        // the edges that supply it.
-        let mut merges: HashMap<ValueId, (usize, usize)> = HashMap::new();
+        // the edges that supply it, and which edges enter each block, so that
+        // doing so visits those edges rather than every terminator in the
+        // function once per merge.
+        let mut merges: Vec<Option<(usize, usize)>> = vec![None; self.values.len()];
         for (block, data) in self.blocks.iter().enumerate() {
             for (position, param) in data.params.iter().enumerate() {
-                merges.insert(*param, (block, position));
+                merges[usize::from(*param)] = Some((block, position));
+            }
+        }
+        let mut edges_into: Vec<Vec<(usize, bool)>> = vec![Vec::new(); self.blocks.len()];
+        for (source, data) in self.blocks.iter().enumerate() {
+            match &data.terminator {
+                CfgTerminator::Jump { target, .. } => {
+                    edges_into[usize::from(*target)].push((source, true));
+                }
+                CfgTerminator::Branch {
+                    then_target,
+                    else_target,
+                    ..
+                } => {
+                    edges_into[usize::from(*then_target)].push((source, true));
+                    edges_into[usize::from(*else_target)].push((source, false));
+                }
+                _ => {}
             }
         }
 
-        let mut incoming = Vec::new();
         while let Some(id) = worklist.pop() {
             for operand in self.values[usize::from(id)].kind.operands() {
                 mark(operand, &mut live, &mut worklist);
             }
-            let Some((block, position)) = merges.get(&id).copied() else {
+            let Some((block, position)) = merges[usize::from(id)] else {
                 continue;
             };
-            incoming.clear();
-            for source in &self.blocks {
-                match &source.terminator {
-                    CfgTerminator::Jump { target, args } if usize::from(*target) == block => {
-                        incoming.extend(args.get(position).copied());
-                    }
-                    CfgTerminator::Branch {
-                        then_target,
-                        then_args,
-                        else_target,
-                        else_args,
-                        ..
-                    } => {
-                        if usize::from(*then_target) == block {
-                            incoming.extend(then_args.get(position).copied());
-                        }
-                        if usize::from(*else_target) == block {
-                            incoming.extend(else_args.get(position).copied());
-                        }
-                    }
-                    _ => {}
+            for &(source, first) in &edges_into[block] {
+                let args = match &self.blocks[source].terminator {
+                    CfgTerminator::Jump { args, .. } => args,
+                    CfgTerminator::Branch { then_args, .. } if first => then_args,
+                    CfgTerminator::Branch { else_args, .. } => else_args,
+                    _ => continue,
+                };
+                if let Some(&argument) = args.get(position) {
+                    mark(argument, &mut live, &mut worklist);
                 }
-            }
-            for argument in incoming.drain(..) {
-                mark(argument, &mut live, &mut worklist);
             }
         }
 
