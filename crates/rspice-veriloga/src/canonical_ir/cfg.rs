@@ -3307,6 +3307,12 @@ pub struct SsaBuilder {
     values: Vec<CfgValue>,
     /// Latest definition of a variable within a block.
     definitions: FxHashMap<(CfgVariable, BlockId), ValueId>,
+    /// What one [`Self::read_final_values`] walk has learned, block by
+    /// block; empty between walks.
+    walk_definitions: FxHashMap<BlockId, ValueId>,
+    /// The finished graph's dominators, held while
+    /// [`Self::read_final_values`] runs and dropped when it returns.
+    final_reads: Option<Box<FinalReadIndex>>,
     /// Parameters created for a variable in a block that was not yet sealed.
     incomplete: Vec<(BlockId, CfgVariable, ValueId)>,
     sealed: FxHashSet<BlockId>,
@@ -3360,6 +3366,8 @@ impl SsaBuilder {
             blocks: Vec::new(),
             values: Vec::new(),
             definitions: FxHashMap::default(),
+            walk_definitions: FxHashMap::default(),
+            final_reads: None,
             incomplete: Vec::new(),
             sealed: FxHashSet::default(),
             predecessors: FxHashMap::default(),
@@ -3593,6 +3601,51 @@ impl SsaBuilder {
     /// diamonds, and reading a variable below their joins would otherwise take
     /// native frames in proportion to the chain.
     pub fn read_variable(&mut self, variable: CfgVariable, block: BlockId) -> Option<ValueId> {
+        self.read_variable_in(variable, block, false)
+    }
+
+    /// [`Self::read_variable`] of each of `variables` at `block`, for reads
+    /// nothing will repeat: every variable's value at the exit of a finished
+    /// function, which a lowering that keeps every final value asks once.
+    ///
+    /// An ordinary read walks back from the exit to the variable's last
+    /// assignment, and leaves a merge parameter at every join on the way
+    /// (collapsed, but still allocated) and a definition at every block. Over
+    /// a few thousand variables and a model of tens of thousands of blocks
+    /// that was gigabytes, all of it dead, and the walks were most of a
+    /// HiSIM-HV compile. Here what a walk learns is kept only for that walk,
+    /// and it does not walk where nothing can merge: a block that neither
+    /// defines the variable nor lies on the iterated dominance frontier of the
+    /// blocks that do has, on entry, the value its immediate dominator ends
+    /// with, and no block between the two defines or merges it either, so the
+    /// walk goes straight to the nearest dominator that does. Every merge that
+    /// survives is still made at the same point and in the same order, so the
+    /// finished function is the same.
+    pub fn read_final_values(
+        &mut self,
+        entry: BlockId,
+        block: BlockId,
+        variables: &[CfgVariable],
+    ) -> Vec<Option<ValueId>> {
+        self.final_reads = FinalReadIndex::build(self, entry, variables).map(Box::new);
+        let mut values = Vec::with_capacity(variables.len());
+        for &variable in variables {
+            if let Some(index) = &mut self.final_reads {
+                index.prepare(variable);
+            }
+            values.push(self.read_variable_in(variable, block, true));
+            self.walk_definitions.clear();
+        }
+        self.final_reads = None;
+        values
+    }
+
+    fn read_variable_in(
+        &mut self,
+        variable: CfgVariable,
+        block: BlockId,
+        once: bool,
+    ) -> Option<ValueId> {
         /// A lookup waiting on the one it started in a predecessor.
         enum Waiting {
             /// A single-predecessor block, defined as whatever its
@@ -3609,13 +3662,29 @@ impl SsaBuilder {
         }
         let mut waiting = Vec::new();
         let mut target = block;
+        // Parameters made by this read that a lookup returned while still
+        // unsettled (a loop's back edge reaching its own merge does): an edge
+        // or a definition may name them, so none is taken back.
+        let fresh_from = self.values.len();
+        let mut named_early: FxHashSet<ValueId> = FxHashSet::default();
         'read: loop {
             let mut value = loop {
-                if let Some(value) = self.definitions.get(&(variable, target)) {
+                let known = if once {
+                    self.walk_definitions
+                        .get(&target)
+                        .or_else(|| self.definitions.get(&(variable, target)))
+                } else {
+                    self.definitions.get(&(variable, target))
+                };
+                if let Some(value) = known {
                     // Resolved on the way out rather than rewritten in place:
                     // the definition table is large and a collapse would
                     // otherwise have to sweep it.
-                    break Some(self.resolve(*value));
+                    let value = self.resolve(*value);
+                    if once && usize::from(value) >= fresh_from {
+                        named_early.insert(value);
+                    }
+                    break Some(value);
                 }
                 if !self.sealed.contains(&target) {
                     // Predecessors are still arriving. Reserve a parameter now
@@ -3627,6 +3696,17 @@ impl SsaBuilder {
                     self.incomplete.push((target, variable, value));
                     self.write_variable(variable, target, value);
                     break Some(value);
+                }
+                if let Some(place) = self
+                    .final_reads
+                    .as_deref()
+                    .and_then(|index| index.skip_from(target))
+                {
+                    // Nothing between here and the nearest dominator that
+                    // defines or merges the variable can change it.
+                    waiting.push(Waiting::Single(target));
+                    target = place;
+                    continue;
                 }
                 match self.predecessors.get(&target).map(Vec::as_slice) {
                     // Unreachable or the entry block: the variable has no
@@ -3647,7 +3727,11 @@ impl SsaBuilder {
                         // Written before reading the predecessors so a cycle
                         // terminates here rather than spinning through the loop
                         // body forever.
-                        self.write_variable(variable, target, parameter);
+                        if once {
+                            self.walk_definitions.insert(target, parameter);
+                        } else {
+                            self.write_variable(variable, target, parameter);
+                        }
                         let first = predecessors[0];
                         waiting.push(Waiting::Merge {
                             block: target,
@@ -3664,7 +3748,11 @@ impl SsaBuilder {
                     None => return value,
                     Some(Waiting::Single(block)) => {
                         if let Some(value) = value {
-                            self.write_variable(variable, block, value);
+                            if once {
+                                self.walk_definitions.insert(block, value);
+                            } else {
+                                self.write_variable(variable, block, value);
+                            }
                         }
                     }
                     Some(Waiting::Merge {
@@ -3689,6 +3777,18 @@ impl SsaBuilder {
                             continue 'read;
                         }
                         value = self.try_remove_trivial_parameter(block, parameter);
+                        if once
+                            && let Some(collapsed) = value
+                            && collapsed != parameter
+                            && usize::from(parameter) + 1 == self.values.len()
+                            && !named_early.contains(&parameter)
+                        {
+                            // Collapsed, last made, and named by nothing but
+                            // this walk's own table: take it back.
+                            self.walk_definitions.insert(block, collapsed);
+                            self.values.pop();
+                            self.redirect.pop();
+                        }
                     }
                 }
             }
@@ -4126,6 +4226,283 @@ impl SsaBuilder {
             }
         }
         self.values = compacted;
+    }
+}
+
+/// The dominator tree and dominance frontiers of a finished graph, and, for
+/// the variable [`SsaBuilder::read_final_values`] is reading, the blocks
+/// where its value can change: those that define it and those on the
+/// iterated dominance frontier of those, where a merge may be needed.
+struct FinalReadIndex {
+    /// Each block's pre-order number in the dominator tree; [`Self::NONE`]
+    /// when the entry does not reach it.
+    pre: Vec<u32>,
+    /// The largest pre-order number in each block's dominator subtree.
+    last: Vec<u32>,
+    /// The block with each pre-order number.
+    order: Vec<u32>,
+    frontier: Vec<Vec<u32>>,
+    /// The reachable blocks that hold a definition of each variable read.
+    defining: FxHashMap<CfgVariable, Vec<u32>>,
+    entry: u32,
+    /// Whether the current variable is defined on entry, so that every path
+    /// defines it. A path that does not would make a walk's answer depend on
+    /// the order it visits a merge in, which only the full walk reproduces.
+    defined_on_entry: bool,
+    /// Blocks where the current variable can change, marked with `stamp`.
+    mark: Vec<u32>,
+    stamp: u32,
+    /// The marked blocks' pre-order numbers, ascending, and for each the
+    /// position in this list of its nearest marked dominator.
+    places: Vec<u32>,
+    parents: Vec<u32>,
+    work: Vec<u32>,
+}
+
+impl FinalReadIndex {
+    const NONE: u32 = u32::MAX;
+
+    /// `None` when the shortcut would not be sound: a block still open, a
+    /// resumption (whose merges never collapse), or a block the entry does
+    /// not reach feeding one it does.
+    fn build(builder: &SsaBuilder, entry: BlockId, variables: &[CfgVariable]) -> Option<Self> {
+        let count = builder.blocks.len();
+        let entry = usize::from(entry);
+        if entry >= count
+            || !builder.resume_targets.is_empty()
+            || !builder.incomplete.is_empty()
+            || builder.sealed.len() < count
+        {
+            return None;
+        }
+        let predecessors = |block: usize| {
+            builder
+                .predecessors
+                .get(&BlockId::from(block))
+                .map(Vec::as_slice)
+                .unwrap_or(&[])
+        };
+        let mut successors = vec![Vec::new(); count];
+        for block in 0..count {
+            for &predecessor in predecessors(block) {
+                successors[usize::from(predecessor)].push(block);
+            }
+        }
+
+        let mut postorder = Vec::with_capacity(count);
+        let mut reached = vec![false; count];
+        reached[entry] = true;
+        let mut stack = vec![(entry, 0_usize)];
+        while let Some(&(block, next)) = stack.last() {
+            if let Some(&successor) = successors[block].get(next) {
+                if let Some(top) = stack.last_mut() {
+                    top.1 += 1;
+                }
+                if !reached[successor] {
+                    reached[successor] = true;
+                    stack.push((successor, 0));
+                }
+            } else {
+                postorder.push(block);
+                stack.pop();
+            }
+        }
+        if postorder.iter().any(|&block| {
+            predecessors(block)
+                .iter()
+                .any(|predecessor| !reached[usize::from(*predecessor)])
+        }) {
+            return None;
+        }
+
+        // Cooper, Harvey and Kennedy's iteration over reverse postorder.
+        let mut position = vec![Self::NONE; count];
+        for (index, &block) in postorder.iter().enumerate() {
+            position[block] = index as u32;
+        }
+        let mut idom = vec![Self::NONE; count];
+        idom[entry] = entry as u32;
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for &block in postorder.iter().rev() {
+                if block == entry {
+                    continue;
+                }
+                let mut candidate = Self::NONE;
+                for &predecessor in predecessors(block) {
+                    let mut other = usize::from(predecessor) as u32;
+                    if idom[other as usize] == Self::NONE {
+                        continue;
+                    }
+                    if candidate != Self::NONE {
+                        while other != candidate {
+                            while position[other as usize] < position[candidate as usize] {
+                                other = idom[other as usize];
+                            }
+                            while position[candidate as usize] < position[other as usize] {
+                                candidate = idom[candidate as usize];
+                            }
+                        }
+                    }
+                    candidate = other;
+                }
+                if idom[block] != candidate {
+                    idom[block] = candidate;
+                    changed = true;
+                }
+            }
+        }
+        idom[entry] = Self::NONE;
+
+        let mut children = vec![Vec::new(); count];
+        for &block in postorder.iter().rev() {
+            if block != entry {
+                children[idom[block] as usize].push(block);
+            }
+        }
+        let mut pre = vec![Self::NONE; count];
+        let mut last = vec![Self::NONE; count];
+        let mut order = Vec::with_capacity(postorder.len());
+        pre[entry] = 0;
+        order.push(entry as u32);
+        let mut stack = vec![(entry, 0_usize)];
+        while let Some(&(block, next)) = stack.last() {
+            if let Some(&child) = children[block].get(next) {
+                if let Some(top) = stack.last_mut() {
+                    top.1 += 1;
+                }
+                pre[child] = order.len() as u32;
+                order.push(child as u32);
+                stack.push((child, 0));
+            } else {
+                last[block] = order.len() as u32 - 1;
+                stack.pop();
+            }
+        }
+
+        let mut frontier = vec![Vec::new(); count];
+        for &block in &postorder {
+            let incoming = predecessors(block);
+            if incoming.len() < 2 {
+                continue;
+            }
+            for &predecessor in incoming {
+                let mut runner = usize::from(predecessor) as u32;
+                while runner != idom[block] {
+                    let entries: &mut Vec<u32> = &mut frontier[runner as usize];
+                    if entries.last() != Some(&(block as u32)) {
+                        entries.push(block as u32);
+                    }
+                    runner = idom[runner as usize];
+                }
+            }
+        }
+
+        let wanted: FxHashSet<CfgVariable> = variables.iter().copied().collect();
+        let mut defining: FxHashMap<CfgVariable, Vec<u32>> = FxHashMap::default();
+        for &(variable, block) in builder.definitions.keys() {
+            if wanted.contains(&variable) && reached[usize::from(block)] {
+                defining
+                    .entry(variable)
+                    .or_default()
+                    .push(usize::from(block) as u32);
+            }
+        }
+
+        Some(Self {
+            pre,
+            last,
+            order,
+            frontier,
+            defining,
+            entry: entry as u32,
+            defined_on_entry: false,
+            mark: vec![0; count],
+            stamp: 0,
+            places: Vec::new(),
+            parents: Vec::new(),
+            work: Vec::new(),
+        })
+    }
+
+    /// Mark where `variable` can change, for the walk about to read it.
+    fn prepare(&mut self, variable: CfgVariable) {
+        let Self {
+            pre,
+            last,
+            order,
+            frontier,
+            defining,
+            entry,
+            defined_on_entry,
+            mark,
+            stamp,
+            places,
+            parents,
+            work,
+        } = self;
+        *stamp += 1;
+        let stamp = *stamp;
+        *defined_on_entry = false;
+        places.clear();
+        work.clear();
+        for &block in defining.get(&variable).map(Vec::as_slice).unwrap_or(&[]) {
+            *defined_on_entry |= block == *entry;
+            if mark[block as usize] != stamp {
+                mark[block as usize] = stamp;
+                places.push(pre[block as usize]);
+                work.push(block);
+            }
+        }
+        while let Some(block) = work.pop() {
+            for &merge in &frontier[block as usize] {
+                if mark[merge as usize] != stamp {
+                    mark[merge as usize] = stamp;
+                    places.push(pre[merge as usize]);
+                    work.push(merge);
+                }
+            }
+        }
+        places.sort_unstable();
+        parents.clear();
+        // A stack of positions whose subtrees are still open.
+        work.clear();
+        for (index, &number) in places.iter().enumerate() {
+            while let Some(&top) = work.last() {
+                if number <= last[order[places[top as usize] as usize] as usize] {
+                    break;
+                }
+                work.pop();
+            }
+            parents.push(work.last().copied().unwrap_or(Self::NONE));
+            work.push(index as u32);
+        }
+    }
+
+    /// Where a walk at `block` can go instead of through its predecessors:
+    /// the nearest block strictly dominating it that defines or merges the
+    /// variable. `None` when the walk must take `block` itself: it merges the
+    /// variable, the entry does not reach it, or the variable is not defined
+    /// on entry.
+    fn skip_from(&self, block: BlockId) -> Option<BlockId> {
+        let block = usize::from(block);
+        let number = self.pre[block];
+        if !self.defined_on_entry || number == Self::NONE || self.mark[block] == self.stamp {
+            return None;
+        }
+        let mut index = self.places.partition_point(|&place| place <= number);
+        while index > 0 {
+            let candidate = self.order[self.places[index - 1] as usize] as usize;
+            if number <= self.last[candidate] {
+                return Some(BlockId::from(candidate));
+            }
+            index = match self.parents[index - 1] {
+                Self::NONE => 0,
+                parent => parent as usize + 1,
+            };
+        }
+        None
     }
 }
 
@@ -4593,5 +4970,194 @@ mod tests {
                 found: 1,
             })
         );
+    }
+
+    /// A small deterministic program generator: straight-line assignments,
+    /// copies, reads, `if` with and without `else`, and loops, nested.
+    struct ProgramShape {
+        state: u64,
+    }
+
+    impl ProgramShape {
+        fn next(&mut self, bound: u64) -> u64 {
+            self.state = self
+                .state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (self.state >> 33) % bound
+        }
+
+        fn statements(
+            &mut self,
+            builder: &mut SsaBuilder,
+            mut block: BlockId,
+            depth: u32,
+            zero: ValueId,
+        ) -> BlockId {
+            for _ in 0..1 + self.next(4) {
+                let target = variable(self.next(8) as usize);
+                let source = variable(self.next(8) as usize);
+                match self.next(7) {
+                    0 => {
+                        let value = constant(builder, self.next(5) as f64);
+                        builder.write_variable(target, block, value);
+                    }
+                    1 | 2 => {
+                        let read = builder.read_variable(source, block).unwrap_or(zero);
+                        let one = constant(builder, 1.0);
+                        let sum = builder.push(
+                            block,
+                            CfgValueType::Real,
+                            CfgValueKind::Binary {
+                                op: CfgBinaryOp::Add,
+                                left: read,
+                                right: one,
+                            },
+                        );
+                        builder.write_variable(target, block, sum);
+                    }
+                    3 => {
+                        // A copy, which is what makes a merge of two arms trivial.
+                        if let Some(read) = builder.read_variable(source, block) {
+                            builder.write_variable(target, block, read);
+                        }
+                    }
+                    4 | 5 if depth < 3 => {
+                        let condition = builder
+                            .push_leaf(CfgValueType::Boolean, CfgValueKind::BooleanConstant(true));
+                        let then_block = builder.create_block();
+                        let join = builder.create_block();
+                        let has_else = self.next(2) == 0;
+                        let else_block = if has_else {
+                            builder.create_block()
+                        } else {
+                            join
+                        };
+                        builder.set_terminator(
+                            block,
+                            CfgTerminator::Branch {
+                                condition,
+                                then_target: then_block,
+                                then_args: Vec::new(),
+                                else_target: else_block,
+                                else_args: Vec::new(),
+                            },
+                        );
+                        builder.seal_block(then_block);
+                        let then_end = self.statements(builder, then_block, depth + 1, zero);
+                        builder.set_terminator(
+                            then_end,
+                            CfgTerminator::Jump {
+                                target: join,
+                                args: Vec::new(),
+                            },
+                        );
+                        if has_else {
+                            builder.seal_block(else_block);
+                            let else_end = self.statements(builder, else_block, depth + 1, zero);
+                            builder.set_terminator(
+                                else_end,
+                                CfgTerminator::Jump {
+                                    target: join,
+                                    args: Vec::new(),
+                                },
+                            );
+                        }
+                        builder.seal_block(join);
+                        block = join;
+                    }
+                    6 if depth < 3 => {
+                        let header = builder.create_block();
+                        let body = builder.create_block();
+                        let after = builder.create_block();
+                        builder.set_terminator(
+                            block,
+                            CfgTerminator::Jump {
+                                target: header,
+                                args: Vec::new(),
+                            },
+                        );
+                        let condition = builder
+                            .push_leaf(CfgValueType::Boolean, CfgValueKind::BooleanConstant(true));
+                        builder.set_terminator(
+                            header,
+                            CfgTerminator::Branch {
+                                condition,
+                                then_target: body,
+                                then_args: Vec::new(),
+                                else_target: after,
+                                else_args: Vec::new(),
+                            },
+                        );
+                        builder.seal_block(body);
+                        let body_end = self.statements(builder, body, depth + 1, zero);
+                        builder.set_terminator(
+                            body_end,
+                            CfgTerminator::Jump {
+                                target: header,
+                                args: Vec::new(),
+                            },
+                        );
+                        builder.seal_block(header);
+                        builder.seal_block(after);
+                        block = after;
+                    }
+                    _ => {}
+                }
+            }
+            block
+        }
+    }
+
+    /// Reading every variable at the exit through the dominator shortcut
+    /// finishes into the same function, value for value and id for id, as
+    /// reading each one the ordinary way.
+    #[test]
+    fn final_reads_finish_into_the_function_ordinary_reads_build() {
+        let variables: Vec<_> = (0..8).map(variable).collect();
+        let build = |seed: u64, shortcut: bool| {
+            let mut builder = SsaBuilder::new();
+            let entry = builder.create_block();
+            builder.seal_block(entry);
+            let zero = constant(&mut builder, 0.0);
+            // The lowering defines every variable on entry; odd seeds leave
+            // them undefined, which the shortcut must step aside for.
+            if seed % 2 == 0 {
+                for &variable in &variables {
+                    builder.write_variable(variable, entry, zero);
+                }
+            }
+            let mut shape = ProgramShape { state: seed };
+            let exit = shape.statements(&mut builder, entry, 0, zero);
+            let outputs: Vec<_> = if shortcut {
+                builder
+                    .read_final_values(entry, exit, &variables)
+                    .into_iter()
+                    .map(|value| value.unwrap_or(zero))
+                    .collect()
+            } else {
+                variables
+                    .iter()
+                    .map(|&variable| builder.read_variable(variable, exit).unwrap_or(zero))
+                    .collect()
+            };
+            builder.set_terminator(exit, CfgTerminator::Return);
+            builder
+                .finish_with_outputs(entry, &outputs)
+                .expect("valid function")
+        };
+        let mut merges = 0;
+        for seed in 0..400 {
+            let ordinary = build(seed, false);
+            let shortcut = build(seed, true);
+            assert_eq!(ordinary, shortcut, "seed {seed}");
+            merges += ordinary
+                .0
+                .blocks
+                .iter()
+                .map(|block| block.params.len())
+                .sum::<usize>();
+        }
+        assert!(merges > 400, "the programs must merge something: {merges}");
     }
 }

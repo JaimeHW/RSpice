@@ -1433,14 +1433,16 @@ impl<'a> CfgLowerer<'a> {
         });
         outputs.extend(controls.into_iter().flatten());
         let observation_roots: Vec<_> = if self.record_observations {
-            self.hir
+            let variables: Vec<_> = self
+                .hir
                 .variables
                 .iter()
-                .map(|variable| {
-                    self.builder
-                        .read_variable(CfgVariable::Local(variable.id), exit)
-                        .unwrap_or(zero)
-                })
+                .map(|variable| CfgVariable::Local(variable.id))
+                .collect();
+            self.builder
+                .read_final_values(entry, exit, &variables)
+                .into_iter()
+                .map(|value| value.unwrap_or(zero))
                 .collect()
         } else {
             Vec::new()
