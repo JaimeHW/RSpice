@@ -423,6 +423,33 @@ impl ComponentPropertyDraft {
         }
     }
 
+    /// What a load's contract refuses in the draft, by field: a resistance,
+    /// knee, slope or limit at or below zero. Each stands under its field.
+    fn load_refusals(&self) -> Vec<(String, String)> {
+        use rspice_design::properties::{ContractStrength, load_findings};
+        let text = |field: &str| {
+            self.values
+                .get(field)
+                .map(PropertyValue::display_string)
+                .filter(|text| !text.trim().is_empty())
+        };
+        let number = |field: &str| {
+            self.values.get(field).and_then(|value| {
+                value.as_number().or_else(|| {
+                    rspice_vocabulary::quantity::parse_engineering_value(&value.display_string())
+                        .ok()
+                })
+            })
+        };
+        let mut findings = Vec::new();
+        load_findings(&text, &number, &mut findings);
+        findings
+            .into_iter()
+            .filter(|finding| finding.strength == ContractStrength::Refusal)
+            .map(|finding| (finding.field.to_owned(), finding.message))
+            .collect()
+    }
+
     /// Mirror the PWL editor's live validity into the parent transaction.
     ///
     /// The point editor retains invalid raw drafts independently of the typed
@@ -487,6 +514,11 @@ impl ComponentPropertyDraft {
                     .clone()
                     .unwrap_or_else(|| "PWL waveform data is invalid".to_owned()),
             );
+        }
+        if self.component_type == Some(ComponentType::ElectronicLoad) {
+            for (field, message) in self.load_refusals() {
+                self.validation_errors.entry(field).or_insert(message);
+            }
         }
         // An Apply refused over an advanced field opens the section, so the
         // field the footer counts is one the reader can see.
