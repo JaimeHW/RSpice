@@ -898,7 +898,7 @@ impl NegativeNoiseReports {
 /// A Verilog-A device instance in a circuit
 ///
 /// Holds the compiled model, runtime context, and circuit connectivity.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct VerilogADevice {
     /// Compiler-proven eligibility for externally weighted F/Q integration.
     one_step_dae_split_safe: bool,
@@ -1004,6 +1004,160 @@ pub struct VerilogADevice {
     /// Pre-rotation image of each charge slot, kept across steps so an
     /// acceptance allocates nothing.
     dynamic_charge_rotation_scratch: Vec<DynamicChargeRotation>,
+}
+
+/// Field by field, so that [`Clone::clone_from`] reuses every buffer the
+/// destination already holds (see the same impl on [`VmContext`]): the engine
+/// refreshes its rollback copy of every instance once per transient step.
+impl Clone for VerilogADevice {
+    #[allow(clippy::clone_on_copy)]
+    fn clone(&self) -> Self {
+        let Self {
+            one_step_dae_split_safe,
+            name,
+            model,
+            context,
+            node_mapping,
+            internal_node_indices,
+            internal_node_names,
+            num_internal_nodes,
+            branch_current_indices,
+            program_active,
+            branch_active,
+            branch_equation_abstols,
+            matrix_indices,
+            stamp_matrix_buffer,
+            stamp_rhs_buffer,
+            #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
+            fused_program_active,
+            #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
+            fused_stamp_jacobians,
+            canonical_noise_plan,
+            negative_noise_reports,
+            #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
+            noise_gain_live_variables,
+            equation_live_variables,
+            named_limiter_slots,
+            #[cfg(feature = "native")]
+            native_model,
+            #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
+            wasm_jit_model,
+            discontinuity_slot,
+            prev_discontinuity,
+            dynamic_charge_slots,
+            dynamic_charge_third_back,
+            dynamic_charge_rotation_scratch,
+        } = self;
+        Self {
+            one_step_dae_split_safe: one_step_dae_split_safe.clone(),
+            name: name.clone(),
+            model: model.clone(),
+            context: context.clone(),
+            node_mapping: node_mapping.clone(),
+            internal_node_indices: internal_node_indices.clone(),
+            internal_node_names: internal_node_names.clone(),
+            num_internal_nodes: num_internal_nodes.clone(),
+            branch_current_indices: branch_current_indices.clone(),
+            program_active: program_active.clone(),
+            branch_active: branch_active.clone(),
+            branch_equation_abstols: branch_equation_abstols.clone(),
+            matrix_indices: matrix_indices.clone(),
+            stamp_matrix_buffer: stamp_matrix_buffer.clone(),
+            stamp_rhs_buffer: stamp_rhs_buffer.clone(),
+            #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
+            fused_program_active: fused_program_active.clone(),
+            #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
+            fused_stamp_jacobians: fused_stamp_jacobians.clone(),
+            canonical_noise_plan: canonical_noise_plan.clone(),
+            negative_noise_reports: negative_noise_reports.clone(),
+            #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
+            noise_gain_live_variables: noise_gain_live_variables.clone(),
+            equation_live_variables: equation_live_variables.clone(),
+            named_limiter_slots: named_limiter_slots.clone(),
+            #[cfg(feature = "native")]
+            native_model: native_model.clone(),
+            #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
+            wasm_jit_model: wasm_jit_model.clone(),
+            discontinuity_slot: discontinuity_slot.clone(),
+            prev_discontinuity: prev_discontinuity.clone(),
+            dynamic_charge_slots: dynamic_charge_slots.clone(),
+            dynamic_charge_third_back: dynamic_charge_third_back.clone(),
+            dynamic_charge_rotation_scratch: dynamic_charge_rotation_scratch.clone(),
+        }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        let Self {
+            one_step_dae_split_safe,
+            name,
+            model,
+            context,
+            node_mapping,
+            internal_node_indices,
+            internal_node_names,
+            num_internal_nodes,
+            branch_current_indices,
+            program_active,
+            branch_active,
+            branch_equation_abstols,
+            matrix_indices,
+            stamp_matrix_buffer,
+            stamp_rhs_buffer,
+            #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
+            fused_program_active,
+            #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
+            fused_stamp_jacobians,
+            canonical_noise_plan,
+            negative_noise_reports,
+            #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
+            noise_gain_live_variables,
+            equation_live_variables,
+            named_limiter_slots,
+            #[cfg(feature = "native")]
+            native_model,
+            #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
+            wasm_jit_model,
+            discontinuity_slot,
+            prev_discontinuity,
+            dynamic_charge_slots,
+            dynamic_charge_third_back,
+            dynamic_charge_rotation_scratch,
+        } = source;
+        self.one_step_dae_split_safe.clone_from(one_step_dae_split_safe);
+        self.name.clone_from(name);
+        self.model.clone_from(model);
+        self.context.clone_from(context);
+        self.node_mapping.clone_from(node_mapping);
+        self.internal_node_indices.clone_from(internal_node_indices);
+        self.internal_node_names.clone_from(internal_node_names);
+        self.num_internal_nodes.clone_from(num_internal_nodes);
+        self.branch_current_indices.clone_from(branch_current_indices);
+        self.program_active.clone_from(program_active);
+        self.branch_active.clone_from(branch_active);
+        self.branch_equation_abstols.clone_from(branch_equation_abstols);
+        self.matrix_indices.clone_from(matrix_indices);
+        self.stamp_matrix_buffer.clone_from(stamp_matrix_buffer);
+        self.stamp_rhs_buffer.clone_from(stamp_rhs_buffer);
+        #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
+        self.fused_program_active.clone_from(fused_program_active);
+        #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
+        self.fused_stamp_jacobians.clone_from(fused_stamp_jacobians);
+        self.canonical_noise_plan.clone_from(canonical_noise_plan);
+        self.negative_noise_reports.clone_from(negative_noise_reports);
+        #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
+        self.noise_gain_live_variables.clone_from(noise_gain_live_variables);
+        self.equation_live_variables.clone_from(equation_live_variables);
+        self.named_limiter_slots.clone_from(named_limiter_slots);
+        #[cfg(feature = "native")]
+        self.native_model.clone_from(native_model);
+        #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
+        self.wasm_jit_model.clone_from(wasm_jit_model);
+        self.discontinuity_slot.clone_from(discontinuity_slot);
+        self.prev_discontinuity.clone_from(prev_discontinuity);
+        self.dynamic_charge_slots.clone_from(dynamic_charge_slots);
+        self.dynamic_charge_third_back.clone_from(dynamic_charge_third_back);
+        self.dynamic_charge_rotation_scratch.clone_from(dynamic_charge_rotation_scratch);
+    }
 }
 
 /// The accepted-state payload's own version, independent of the outer
@@ -1661,7 +1815,7 @@ impl<'a> CheckpointWordDecoder<'a> {
 }
 
 /// Pre-computed matrix indices for fast stamping
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct MatrixIndices {
     /// Jacobian mappings grouped per stamp program.
     pub jacobian: Vec<Vec<JacobianIndex>>,
@@ -1673,6 +1827,37 @@ pub struct MatrixIndices {
     /// instance binds to one circuit node; see
     /// [`crate::codegen::CompiledShortingSwitch`].
     pub self_shorted_switches: Vec<(usize, usize)>,
+}
+
+/// Field by field, so that [`Clone::clone_from`] reuses the index tables.
+impl Clone for MatrixIndices {
+    fn clone(&self) -> Self {
+        let Self {
+            jacobian,
+            reactive,
+            rhs,
+            self_shorted_switches,
+        } = self;
+        Self {
+            jacobian: jacobian.clone(),
+            reactive: reactive.clone(),
+            rhs: rhs.clone(),
+            self_shorted_switches: self_shorted_switches.clone(),
+        }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        let Self {
+            jacobian,
+            reactive,
+            rhs,
+            self_shorted_switches,
+        } = source;
+        self.jacobian.clone_from(jacobian);
+        self.reactive.clone_from(reactive);
+        self.rhs.clone_from(rhs);
+        self.self_shorted_switches.clone_from(self_shorted_switches);
+    }
 }
 
 /// Single Jacobian matrix entry index

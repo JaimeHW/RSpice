@@ -123,13 +123,18 @@ fn stamp_failure(
 /// Collection of Verilog-A devices in a circuit
 ///
 /// This provides efficient storage and stamping for multiple Verilog-A devices.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct VerilogADevices {
     /// Device instances
     devices: Instances,
     /// The linear model each device's latest limited Newton stamp put on its
-    /// terminal rows, one per device; empty after any other kind of stamp.
+    /// terminal rows, one per device, while [`Self::newton_models_current`]
+    /// says that stamp was the latest; the buffers are kept across other
+    /// stamps so a Newton iteration allocates nothing.
     newton_models: Vec<TerminalCurrentModel>,
+    /// Whether the latest stamp was a limited Newton stamp, so
+    /// [`Self::newton_models`] describes it.
+    newton_models_current: bool,
     /// Whether the operating-point iterate solved from those stamps moves some
     /// terminal current by more than the tolerance allows.
     newton_currents_unsettled: bool,
@@ -138,10 +143,47 @@ pub struct VerilogADevices {
     source_corner: bool,
 }
 
+/// Field by field, so that [`Clone::clone_from`] reuses every buffer of every
+/// instance: the transient stepper refreshes its rollback copy of the whole
+/// collection once per step.
+impl Clone for VerilogADevices {
+    fn clone(&self) -> Self {
+        let Self {
+            devices,
+            newton_models,
+            newton_models_current,
+            newton_currents_unsettled,
+            source_corner,
+        } = self;
+        Self {
+            devices: devices.clone(),
+            newton_models: newton_models.clone(),
+            newton_models_current: *newton_models_current,
+            newton_currents_unsettled: *newton_currents_unsettled,
+            source_corner: *source_corner,
+        }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        let Self {
+            devices,
+            newton_models,
+            newton_models_current,
+            newton_currents_unsettled,
+            source_corner,
+        } = source;
+        self.devices.clone_from(devices);
+        self.newton_models.clone_from(newton_models);
+        self.newton_models_current = *newton_models_current;
+        self.newton_currents_unsettled = *newton_currents_unsettled;
+        self.source_corner = *source_corner;
+    }
+}
+
 /// The instances, readable freely and writable only through
 /// [`Self::edit`], which forgets every small-signal linearization measured
 /// from them: whatever the edit changes, a sweep never stamps a stale one.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 struct Instances {
     devices: Vec<VerilogADevice>,
     small_signal: rspice_veriloga::small_signal::SmallSignalCache,
@@ -174,6 +216,40 @@ impl std::ops::Deref for Instances {
     }
 }
 
+impl Clone for Instances {
+    fn clone(&self) -> Self {
+        let Self {
+            devices,
+            small_signal,
+            noise,
+            stimulus,
+            point,
+        } = self;
+        Self {
+            devices: devices.clone(),
+            small_signal: small_signal.clone(),
+            noise: noise.clone(),
+            stimulus: stimulus.clone(),
+            point: *point,
+        }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        let Self {
+            devices,
+            small_signal,
+            noise,
+            stimulus,
+            point,
+        } = source;
+        self.devices.clone_from(devices);
+        self.small_signal.clone_from(small_signal);
+        self.noise.clone_from(noise);
+        self.stimulus.clone_from(stimulus);
+        self.point = *point;
+    }
+}
+
 impl Instances {
     fn edit(&mut self) -> &mut Vec<VerilogADevice> {
         self.small_signal.forget();
@@ -195,7 +271,7 @@ impl Instances {
 /// currents. It is what keeps a solution off a Jacobian that disagrees with
 /// the currents: Newton then steps to wherever that Jacobian says KCL holds,
 /// which predicts a change as large as the current it fails to balance.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 struct TerminalCurrentModel {
     /// Each terminal row with the current the device carried on it.
     rows: Vec<(usize, Value)>,
@@ -205,6 +281,36 @@ struct TerminalCurrentModel {
     /// The stamp's raw matrix entries and sources, empty between stamps.
     entries: Vec<(usize, usize, Value)>,
     sources: Vec<(usize, Value)>,
+}
+
+impl Clone for TerminalCurrentModel {
+    fn clone(&self) -> Self {
+        let Self {
+            rows,
+            conductances,
+            entries,
+            sources,
+        } = self;
+        Self {
+            rows: rows.clone(),
+            conductances: conductances.clone(),
+            entries: entries.clone(),
+            sources: sources.clone(),
+        }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        let Self {
+            rows,
+            conductances,
+            entries,
+            sources,
+        } = source;
+        self.rows.clone_from(rows);
+        self.conductances.clone_from(conductances);
+        self.entries.clone_from(entries);
+        self.sources.clone_from(sources);
+    }
 }
 
 impl TerminalCurrentModel {
@@ -495,8 +601,8 @@ impl VerilogADevices {
         R: FnMut(usize, Value),
     {
         self.newton_currents_unsettled = false;
-        if mode != VerilogAEvaluationMode::NewtonLimited {
-            self.newton_models.clear();
+        self.newton_models_current = mode == VerilogAEvaluationMode::NewtonLimited;
+        if !self.newton_models_current {
             for device in self.devices.edit() {
                 device
                     .try_stamp_with_mode(circuit_voltages, &mut matrix_add, &mut rhs_add, mode)
@@ -510,6 +616,9 @@ impl VerilogADevices {
             let TerminalCurrentModel {
                 entries, sources, ..
             } = model;
+            // A failed stamp leaves its entries behind; they are not this one's.
+            entries.clear();
+            sources.clear();
             device
                 .try_stamp_with_mode(
                     circuit_voltages,
@@ -666,10 +775,11 @@ impl VerilogADevices {
         solution: &[Value],
         criteria: crate::device::NonlinearConvergenceCriteria,
     ) {
-        self.newton_currents_unsettled = !self
-            .newton_models
-            .iter()
-            .all(|model| model.settled(solution, criteria));
+        self.newton_currents_unsettled = self.newton_models_current
+            && !self
+                .newton_models
+                .iter()
+                .all(|model| model.settled(solution, criteria));
     }
 
     /// Whether every device's named limiters accepted their proposal during

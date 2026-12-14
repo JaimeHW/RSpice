@@ -300,7 +300,7 @@ impl VerilogAEvaluationMode {
 }
 
 /// Execution context providing runtime state to the VM.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct VmContext {
     /// Node voltages (indexed by terminal)
     pub voltages: Vec<f64>,
@@ -489,6 +489,274 @@ pub struct VmContext {
     pub(crate) accepted_event_step: Option<f64>,
     /// The origin the mixed host stated for the trial.
     host_input_step_origin: Option<f64>,
+}
+
+/// Field by field, so that [`Clone::clone_from`] reuses every buffer the
+/// destination already holds: a transient step refreshes its rollback copy of
+/// each instance this way, and a copy that allocated its two dozen vectors
+/// afresh was most of a small module's cost per step. Both functions name
+/// every field, so a new one cannot be left out of either.
+impl Clone for VmContext {
+    #[allow(clippy::clone_on_copy)]
+    fn clone(&self) -> Self {
+        let Self {
+            voltages,
+            internal_voltages,
+            currents,
+            branch_current_values,
+            terminal_pair_currents,
+            port_connected,
+            parameters,
+            param_given,
+            variables,
+            analysis_initialized,
+            numerical_evaluation_valid,
+            event_state_indices,
+            evaluation_input_slots,
+            evaluation_input_derivatives,
+            event_state_derivatives,
+            accepted_event_variables,
+            evaluation_state_inputs,
+            analog_effects,
+            analog_occurrences,
+            analog_files,
+            analog_system,
+            record_task_effects,
+            time,
+            temperature,
+            thermal_voltage_per_kelvin,
+            simulation_parameters,
+            state_values,
+            state_values_prev,
+            state_values_older,
+            state_derivatives,
+            state_derivatives_prev,
+            state_initialized,
+            state_candidate_valid,
+            state_older_candidate,
+            idtmod_origins,
+            prelude_slots,
+            timestep,
+            integration,
+            state_integration,
+            lookup_tables,
+            delay_buffers,
+            transition_filters,
+            slew_filters,
+            cross_detectors,
+            analysis_type,
+            analysis_phase,
+            evaluation_mode,
+            periodic_frame,
+            small_signal_tape,
+            limiter_active,
+            analysis_initial_step,
+            analysis_final_step,
+            laplace_filters,
+            multiplicity,
+            zi_filters,
+            timer_event_bound,
+            event_deferral,
+            event_pass,
+            event_lane_after,
+            event_lane_stepped,
+            accepted_event_step,
+            host_input_step_origin,
+        } = self;
+        Self {
+            voltages: voltages.clone(),
+            internal_voltages: internal_voltages.clone(),
+            currents: currents.clone(),
+            branch_current_values: branch_current_values.clone(),
+            terminal_pair_currents: terminal_pair_currents.clone(),
+            port_connected: port_connected.clone(),
+            parameters: parameters.clone(),
+            param_given: param_given.clone(),
+            variables: variables.clone(),
+            analysis_initialized: analysis_initialized.clone(),
+            numerical_evaluation_valid: numerical_evaluation_valid.clone(),
+            event_state_indices: event_state_indices.clone(),
+            evaluation_input_slots: evaluation_input_slots.clone(),
+            evaluation_input_derivatives: evaluation_input_derivatives.clone(),
+            event_state_derivatives: event_state_derivatives.clone(),
+            accepted_event_variables: accepted_event_variables.clone(),
+            evaluation_state_inputs: evaluation_state_inputs.clone(),
+            analog_effects: analog_effects.clone(),
+            analog_occurrences: analog_occurrences.clone(),
+            analog_files: analog_files.clone(),
+            analog_system: analog_system.clone(),
+            record_task_effects: record_task_effects.clone(),
+            time: time.clone(),
+            temperature: temperature.clone(),
+            thermal_voltage_per_kelvin: thermal_voltage_per_kelvin.clone(),
+            simulation_parameters: simulation_parameters.clone(),
+            state_values: state_values.clone(),
+            state_values_prev: state_values_prev.clone(),
+            state_values_older: state_values_older.clone(),
+            state_derivatives: state_derivatives.clone(),
+            state_derivatives_prev: state_derivatives_prev.clone(),
+            state_initialized: state_initialized.clone(),
+            state_candidate_valid: state_candidate_valid.clone(),
+            state_older_candidate: state_older_candidate.clone(),
+            idtmod_origins: idtmod_origins.clone(),
+            prelude_slots: prelude_slots.clone(),
+            timestep: timestep.clone(),
+            integration: integration.clone(),
+            state_integration: state_integration.clone(),
+            lookup_tables: lookup_tables.clone(),
+            delay_buffers: delay_buffers.clone(),
+            transition_filters: transition_filters.clone(),
+            slew_filters: slew_filters.clone(),
+            cross_detectors: cross_detectors.clone(),
+            analysis_type: analysis_type.clone(),
+            analysis_phase: analysis_phase.clone(),
+            evaluation_mode: evaluation_mode.clone(),
+            periodic_frame: periodic_frame.clone(),
+            small_signal_tape: small_signal_tape.clone(),
+            limiter_active: limiter_active.clone(),
+            analysis_initial_step: analysis_initial_step.clone(),
+            analysis_final_step: analysis_final_step.clone(),
+            laplace_filters: laplace_filters.clone(),
+            multiplicity: multiplicity.clone(),
+            zi_filters: zi_filters.clone(),
+            timer_event_bound: timer_event_bound.clone(),
+            event_deferral: event_deferral.clone(),
+            event_pass: event_pass.clone(),
+            event_lane_after: event_lane_after.clone(),
+            event_lane_stepped: event_lane_stepped.clone(),
+            accepted_event_step: accepted_event_step.clone(),
+            host_input_step_origin: host_input_step_origin.clone(),
+        }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        let Self {
+            voltages,
+            internal_voltages,
+            currents,
+            branch_current_values,
+            terminal_pair_currents,
+            port_connected,
+            parameters,
+            param_given,
+            variables,
+            analysis_initialized,
+            numerical_evaluation_valid,
+            event_state_indices,
+            evaluation_input_slots,
+            evaluation_input_derivatives,
+            event_state_derivatives,
+            accepted_event_variables,
+            evaluation_state_inputs,
+            analog_effects,
+            analog_occurrences,
+            analog_files,
+            analog_system,
+            record_task_effects,
+            time,
+            temperature,
+            thermal_voltage_per_kelvin,
+            simulation_parameters,
+            state_values,
+            state_values_prev,
+            state_values_older,
+            state_derivatives,
+            state_derivatives_prev,
+            state_initialized,
+            state_candidate_valid,
+            state_older_candidate,
+            idtmod_origins,
+            prelude_slots,
+            timestep,
+            integration,
+            state_integration,
+            lookup_tables,
+            delay_buffers,
+            transition_filters,
+            slew_filters,
+            cross_detectors,
+            analysis_type,
+            analysis_phase,
+            evaluation_mode,
+            periodic_frame,
+            small_signal_tape,
+            limiter_active,
+            analysis_initial_step,
+            analysis_final_step,
+            laplace_filters,
+            multiplicity,
+            zi_filters,
+            timer_event_bound,
+            event_deferral,
+            event_pass,
+            event_lane_after,
+            event_lane_stepped,
+            accepted_event_step,
+            host_input_step_origin,
+        } = source;
+        self.voltages.clone_from(voltages);
+        self.internal_voltages.clone_from(internal_voltages);
+        self.currents.clone_from(currents);
+        self.branch_current_values.clone_from(branch_current_values);
+        self.terminal_pair_currents.clone_from(terminal_pair_currents);
+        self.port_connected.clone_from(port_connected);
+        self.parameters.clone_from(parameters);
+        self.param_given.clone_from(param_given);
+        self.variables.clone_from(variables);
+        self.analysis_initialized.clone_from(analysis_initialized);
+        self.numerical_evaluation_valid.clone_from(numerical_evaluation_valid);
+        self.event_state_indices.clone_from(event_state_indices);
+        self.evaluation_input_slots.clone_from(evaluation_input_slots);
+        self.evaluation_input_derivatives.clone_from(evaluation_input_derivatives);
+        self.event_state_derivatives.clone_from(event_state_derivatives);
+        self.accepted_event_variables.clone_from(accepted_event_variables);
+        self.evaluation_state_inputs.clone_from(evaluation_state_inputs);
+        self.analog_effects.clone_from(analog_effects);
+        self.analog_occurrences.clone_from(analog_occurrences);
+        self.analog_files.clone_from(analog_files);
+        self.analog_system.clone_from(analog_system);
+        self.record_task_effects.clone_from(record_task_effects);
+        self.time.clone_from(time);
+        self.temperature.clone_from(temperature);
+        self.thermal_voltage_per_kelvin.clone_from(thermal_voltage_per_kelvin);
+        self.simulation_parameters.clone_from(simulation_parameters);
+        self.state_values.clone_from(state_values);
+        self.state_values_prev.clone_from(state_values_prev);
+        self.state_values_older.clone_from(state_values_older);
+        self.state_derivatives.clone_from(state_derivatives);
+        self.state_derivatives_prev.clone_from(state_derivatives_prev);
+        self.state_initialized.clone_from(state_initialized);
+        self.state_candidate_valid.clone_from(state_candidate_valid);
+        self.state_older_candidate.clone_from(state_older_candidate);
+        self.idtmod_origins.clone_from(idtmod_origins);
+        self.prelude_slots.clone_from(prelude_slots);
+        self.timestep.clone_from(timestep);
+        self.integration.clone_from(integration);
+        self.state_integration.clone_from(state_integration);
+        self.lookup_tables.clone_from(lookup_tables);
+        self.delay_buffers.clone_from(delay_buffers);
+        self.transition_filters.clone_from(transition_filters);
+        self.slew_filters.clone_from(slew_filters);
+        self.cross_detectors.clone_from(cross_detectors);
+        self.analysis_type.clone_from(analysis_type);
+        self.analysis_phase.clone_from(analysis_phase);
+        self.evaluation_mode.clone_from(evaluation_mode);
+        self.periodic_frame.clone_from(periodic_frame);
+        self.small_signal_tape.clone_from(small_signal_tape);
+        self.limiter_active.clone_from(limiter_active);
+        self.analysis_initial_step.clone_from(analysis_initial_step);
+        self.analysis_final_step.clone_from(analysis_final_step);
+        self.laplace_filters.clone_from(laplace_filters);
+        self.multiplicity.clone_from(multiplicity);
+        self.zi_filters.clone_from(zi_filters);
+        self.timer_event_bound.clone_from(timer_event_bound);
+        self.event_deferral.clone_from(event_deferral);
+        self.event_pass.clone_from(event_pass);
+        self.event_lane_after.clone_from(event_lane_after);
+        self.event_lane_stepped.clone_from(event_lane_stepped);
+        self.accepted_event_step.clone_from(accepted_event_step);
+        self.host_input_step_origin.clone_from(host_input_step_origin);
+    }
 }
 
 /// [`VmContext::gate_analog_event`] on a deferral byte the native helpers reach

@@ -288,10 +288,14 @@ impl<'a> Vm<'a> {
     }
 
     /// Create a new VM with the given context.
+    ///
+    /// The operand stack is reserved by the first program executed, not here:
+    /// a compiled route builds a VM around its context for every evaluation
+    /// and executes no bytecode on it.
     pub fn new(context: &'a mut VmContext) -> Self {
         Self {
             context,
-            stack: Vec::with_capacity(32),
+            stack: Vec::new(),
             locals: Vec::new(),
         }
     }
@@ -299,6 +303,7 @@ impl<'a> Vm<'a> {
     /// Execute a bytecode program and return the result.
     pub fn execute(&mut self, program: &BytecodeProgram) -> Result<f64, VmError> {
         self.stack.clear();
+        self.stack.reserve(32);
 
         let mut pc = 0;
         let mut until_poll = rspice_veriloga_runtime::loop_abort::POLL_INTERVAL;
