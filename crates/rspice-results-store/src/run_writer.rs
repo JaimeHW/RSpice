@@ -179,7 +179,9 @@ mod threaded {
         Events(Vec<EventChange>),
         Chunk(Batch),
         Sync(Batch),
-        Finish(Batch, RunStatus, Annotations),
+        /// The last chunk is boxed: sent once a run, it would otherwise make every message the
+        /// size of a batch, a status and the annotations together.
+        Finish(Box<Batch>, RunStatus, Annotations),
     }
 
     /// How the writer thread ended.
@@ -260,7 +262,7 @@ mod threaded {
                         last_sync = Instant::now();
                     }
                     Ok(Message::Finish(batch, status, annotations)) => {
-                        return Ok((batch, status, annotations));
+                        return Ok((*batch, status, annotations));
                     }
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => return Err(StoreError::WriterStopped),
@@ -545,7 +547,7 @@ mod threaded {
                 self.hand_off_events().and_then(|()| {
                     let last = std::mem::replace(&mut self.open, Batch::new(0, 0));
                     let annotations = std::mem::take(&mut self.annotations);
-                    self.send(Message::Finish(last, status, annotations))
+                    self.send(Message::Finish(Box::new(last), status, annotations))
                 })
             };
             if let Err(error) = sent {
