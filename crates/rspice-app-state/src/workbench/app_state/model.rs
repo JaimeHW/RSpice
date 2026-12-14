@@ -80,7 +80,7 @@ pub use veriloga_interface::{
     port_electrical_type, seed_veriloga_view, with_interface_outcome,
 };
 pub use veriloga_parameters::{
-    binds_model_card, cell_instance_identity_sheet, compiled_parameter_sheet,
+    ModuleParameterFacts, binds_model_card, cell_instance_identity_sheet, compiled_parameter_sheet,
     instance_multiplicity_definition, is_instance_multiplicity, states_compiled_parameters,
 };
 pub use veriloga_run_sources::VerilogARunSources;

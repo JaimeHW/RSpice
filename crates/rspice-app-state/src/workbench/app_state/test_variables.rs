@@ -40,6 +40,50 @@ impl Model {
             .collect()
     }
 
+    /// Whether a run of the open test finds a value for the parameter
+    /// `name`: a name the engine defines itself, one of the test's
+    /// variables, a `.param` card on the open drawing or on the drawing the
+    /// test runs, or one of the open block's own parameters.
+    #[must_use]
+    pub fn knows_parameter(&self, name: &str) -> bool {
+        use rspice_simulation::netlist_gen::defined_parameters;
+        use rspice_simulation_contract::design_variable_resolution::is_known_to_the_engine;
+        let folded = name.to_ascii_uppercase();
+        if is_known_to_the_engine(&folded) || self.test_variables().named(name).is_some() {
+            return true;
+        }
+        if crate::simulation::design_parameter_uses::parameters_defined_in(
+            self.schematic.document(),
+        )
+        .contains(&folded)
+        {
+            return true;
+        }
+        if self.deck_param_cards().iter().any(|card| {
+            defined_parameters(card)
+                .iter()
+                .any(|defined| defined.eq_ignore_ascii_case(name))
+        }) {
+            return true;
+        }
+        let open = &self.workspace.content.active_view;
+        self.library_manager
+            .get_library(&open.library)
+            .and_then(|library| library.get_cell(&open.cell))
+            .and_then(|cell| {
+                rspice_design::library::metadata::cell_parameter_contract(
+                    cell,
+                    cell.get_view(&open.view),
+                )
+                .ok()
+            })
+            .is_some_and(|contract| {
+                contract
+                    .iter()
+                    .any(|parameter| parameter.name.eq_ignore_ascii_case(name))
+            })
+    }
+
     /// The variables of the test `plan` as its runs read them.
     #[must_use]
     pub fn variables_of_test(&self, plan: SimulationPlanId) -> EffectiveDesignVariables {

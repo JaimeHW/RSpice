@@ -521,7 +521,43 @@ pub fn edit_row_with_hint(
     hint: &str,
     caption: PropertyRowCaption<'_>,
 ) -> Option<String> {
-    edit_row_in(ui, cx, component, field, label, hint, caption, None, None).0
+    edit_row_in(ui, cx, component, field, label, hint, caption, None, None, None).0
+}
+
+/// A module parameter's row: the field short, the note after it, and the
+/// reset arrow while the value differs from the module's default; `menu`
+/// names the one row of the field's right-click menu, if any. Returns the
+/// row's refusal, whether the menu row was taken, and whether the reset
+/// arrow was pressed.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the row's component, field and label, what its empty field shows, how it looks and its menu"
+)]
+pub fn edit_module_parameter_row(
+    ui: &mut Ui,
+    cx: &mut Cx<'_, DesignFeature>,
+    component: &Component,
+    field: InlineEditField,
+    label: &str,
+    hint: &str,
+    caption: PropertyRowCaption<'_>,
+    look: crate::workbench::design_system::ParameterRow<'_>,
+    menu: Option<&str>,
+) -> (Option<String>, bool, bool) {
+    let mut reset = false;
+    let (rejection, acted) = edit_row_in(
+        ui,
+        cx,
+        component,
+        field,
+        label,
+        hint,
+        caption,
+        None,
+        menu,
+        Some((look, &mut reset)),
+    );
+    (rejection, acted, reset)
 }
 
 /// [`edit_row_with_hint`] whose field's right-click menu holds the one row
@@ -547,6 +583,7 @@ pub fn edit_row_with_menu(
         caption,
         None,
         Some(menu),
+        None,
     )
 }
 
@@ -602,6 +639,7 @@ pub fn edit_row_with_action(
         PropertyRowCaption::default(),
         Some((action, note, empty)),
         None,
+        None,
     )
 }
 
@@ -619,6 +657,7 @@ fn edit_row_in(
         EmptyValue<'_>,
     )>,
     menu: Option<&str>,
+    module: Option<(crate::workbench::design_system::ParameterRow<'_>, &mut bool)>,
 ) -> (Option<String>, bool) {
     let captioned = caption.unit.is_some() || caption.description.is_some();
     let editable = !cx.model.schematic_edit_read_only();
@@ -701,6 +740,18 @@ fn edit_row_in(
                     ),
                 };
                 (response, action.clicked())
+            } else if let Some((look, reset)) = module {
+                let shown = crate::workbench::design_system::property_row_input_parameter(
+                    ui,
+                    label,
+                    &mut buffer,
+                    crate::workbench::design_system::ParameterRow {
+                        invalid: rejection.is_some(),
+                        ..look
+                    },
+                );
+                *reset = shown.reset;
+                (shown.field, false)
             } else if captioned {
                 let response = property_row_input_captioned(
                     ui,

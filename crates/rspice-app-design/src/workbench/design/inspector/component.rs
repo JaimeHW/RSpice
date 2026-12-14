@@ -188,7 +188,14 @@ fn identity_section_with(
         .library_cell
         .as_ref()
         .is_some_and(|binding| binding.is_executable_builtin());
+    // An instance of a module is its cell, which the Cell row names: its
+    // value is that name, not a value of its own.
+    let module_cell = cx
+        .model
+        .module_instance_cell(component)
+        .map(|(cell, library, view)| (cell.to_owned(), library.to_owned(), view.to_owned()));
     if !runs_contract
+        && module_cell.is_none()
         && takes_a_value(cx.model, component)
         && !value_is_a_parameter(cx.state, cx.model, component)
     {
@@ -207,22 +214,32 @@ fn identity_section_with(
             );
         }
     }
-    if let Some(binding) = component.library_cell.as_ref() {
-        property_row(
+    if let Some((cell, library, view)) = module_cell {
+        crate::workbench::design_system::property_row_noted(
             ui,
-            "Library cell",
-            &format!("{}/{}", binding.library, binding.master_name()),
+            "Cell",
+            &cell,
+            &format!("\u{b7} {library}"),
         );
-    }
-    if let Some(view) = instance_view(component) {
-        property_row(ui, "View", view);
+        property_row(ui, "View", &view);
+    } else {
+        if let Some(binding) = component.library_cell.as_ref() {
+            property_row(
+                ui,
+                "Library cell",
+                &format!("{}/{}", binding.library, binding.master_name()),
+            );
+        }
+        if let Some(view) = instance_view(component) {
+            property_row(ui, "View", view);
+        }
     }
     sheet_row(ui, cx.model, component.id);
     // The symbol it is drawn with says what the part is, not how it
     // behaves, and stands with its name rather than among its parameters.
     // Its rows are the sheet's own, never an undeclared value to remove.
     for row in contract.iter().filter(|row| row.is_identity()) {
-        parameter_row(ui, cx, component, row);
+        parameter_row(ui, cx, component, row, &ModuleRows::default());
     }
 }
 
@@ -776,14 +793,36 @@ fn parameters_section_with(
     // A ground, and a schematic block that declares no parameter, has nothing
     // to set: no section, rather than a box of raw text it does not hold.
     let holds_raw_text = !component.params.trim().is_empty() || raw_editor_active;
+    // A module that declares no parameter an instance sets has none to show
+    // either.
+    let parameterless_module = cx.model.has_compiled_parameter_sheet(component)
+        && !crate::workbench::app_state::model::binds_model_card(component);
     if parameter_contract.is_empty()
         && !holds_raw_text
         && (component.kind == ComponentType::Ground
+            || parameterless_module
             || cx.model.instantiates_schematic_view(component))
     {
         return;
     }
-    section_header_words(ui, "Parameters", (!editable).then_some("read-only"));
+    // A module's rows, read once for the section; its header counts the
+    // values its instance changes from the module's defaults.
+    let module_rows = ModuleRows::of(ui, cx.model, component);
+    let changed = module_rows
+        .looks
+        .iter()
+        .filter(|look| look.changed)
+        .count();
+    let changed = (changed > 0).then(|| format!("{changed} changed"));
+    section_header_words(
+        ui,
+        "Parameters",
+        if editable {
+            changed.as_deref()
+        } else {
+            Some("read-only")
+        },
+    );
     // A follower's drive is its stimulus's: the row that says so leads, and
     // the function and every field the stimulus sets read as facts.
     let follows = follower_of(cx.model, component.id);
@@ -877,7 +916,7 @@ fn parameters_section_with(
             }
             if model_row == Some(*index) {
                 model_binding(ui, cx, component, evidence, Some(row));
-            } else if let Some(key) = parameter_row(ui, cx, component, row) {
+            } else if let Some(key) = parameter_row(ui, cx, component, row, &module_rows) {
                 removed = Some(key);
             }
         }
@@ -1388,6 +1427,7 @@ fn parameter_row(
     cx: &mut Cx<'_, DesignFeature>,
     component: &Component,
     row: &InlineParameterContract,
+    module_rows: &ModuleRows,
 ) -> Option<String> {
     let editable = !cx.model.schematic_edit_read_only();
     let field = row.field();
@@ -1449,9 +1489,58 @@ fn parameter_row(
     let sweepable = crate::schematic::view::part_sweep::sweepable(cx.model, component)
         .iter()
         .any(|(name, _)| name.eq_ignore_ascii_case(&parameter));
+    let module_look = matches!(row.editor, InlineEditor::Text)
+        .then(|| {
+            module_rows
+                .looks
+                .iter()
+                .find(|look| look.facts.key.eq_ignore_ascii_case(&row.key))
+        })
+        .flatten();
     let rejection = match &row.editor {
         InlineEditor::Check if editable => check_row(ui, cx, component, row),
         InlineEditor::Choice(options) if editable => choice_row(ui, cx, component, row, options),
+        _ if module_look.is_some() => {
+            let Some(look) = module_look else {
+                return None;
+            };
+            let (rejection, sweep, reset) = super::inline_instance::edit_module_parameter_row(
+                ui,
+                cx,
+                component,
+                field.clone(),
+                &row.label,
+                &row.hint,
+                caption,
+                look.row(
+                    module_rows.name_width,
+                    &row.hint,
+                    row.description.as_deref(),
+                ),
+                sweepable.then_some("Sweep value\u{2026}"),
+            );
+            if sweep {
+                crate::schematic::view::part_sweep::open(
+                    &mut crate::schematic::view::canvas_parts_in(cx),
+                    component.id,
+                    Some(&parameter),
+                );
+            }
+            if reset && commit_pending_inspector_edit(cx.model, cx.wb) {
+                match cx.model.reset_module_parameter(component.id, &row.key) {
+                    Ok(true) => rspice_app_runs::workbench::preflight::invalidate(
+                        &mut cx.runs.preflight,
+                        &mut *cx.handles.run_controller,
+                    ),
+                    Ok(false) => {}
+                    Err(error) => cx.wb.prompt(format!(
+                        "{} was not reset on {}: {error}",
+                        row.label, component.name
+                    )),
+                }
+            }
+            rejection
+        }
         _ if sweepable => {
             let (rejection, sweep) = super::inline_instance::edit_row_with_menu(
                 ui,
@@ -1484,6 +1573,142 @@ fn parameter_row(
     };
     field_rejection_slot(ui, cx.wb, component.id, &field, rejection.as_deref());
     None
+}
+
+/// The rows of a module's parameters, read once for the section, and the
+/// width of their name column. Empty for any other part.
+#[derive(Default)]
+struct ModuleRows {
+    looks: Vec<ModuleParameterLook>,
+    name_width: f32,
+}
+
+impl ModuleRows {
+    fn of(ui: &Ui, model: &Model, component: &Component) -> Self {
+        let looks = module_parameter_looks(model, component);
+        let name_width = crate::workbench::design_system::parameter_name_width(
+            ui,
+            looks.iter().map(|look| look.facts.name.as_str()),
+        );
+        Self { looks, name_width }
+    }
+}
+
+/// How one module parameter's row reads: what the module says of it, and
+/// what the value the instance writes is beside the module's default.
+struct ModuleParameterLook {
+    facts: crate::workbench::app_state::model::ModuleParameterFacts,
+    /// The instance writes a value other than the module's default.
+    changed: bool,
+    /// Why the written text is no value a run reads.
+    refusal: Option<&'static str>,
+    /// `default 5`, for a changed value.
+    default_note: Option<String>,
+    /// `Default 5.`, for the card.
+    default_line: String,
+}
+
+impl ModuleParameterLook {
+    fn row<'a>(
+        &'a self,
+        name_width: f32,
+        hint: &'a str,
+        spoken: Option<&'a str>,
+    ) -> crate::workbench::design_system::ParameterRow<'a> {
+        use crate::workbench::design_system::{ParameterCard, ParameterNote, ParameterRow};
+        let note = match (self.refusal, &self.default_note, &self.facts.units) {
+            (Some(refusal), ..) => Some(ParameterNote::Refused(refusal)),
+            (None, Some(default), _) if self.changed => Some(ParameterNote::Muted(default)),
+            (None, _, Some(units)) => Some(ParameterNote::Muted(units)),
+            _ => None,
+        };
+        ParameterRow {
+            name_width,
+            hint,
+            invalid: false,
+            changed: self.changed,
+            unit: self.facts.units.as_deref(),
+            spoken,
+            note,
+            card: ParameterCard {
+                kind: &self.facts.kind,
+                description: self.facts.description.as_deref(),
+                default: Some(&self.default_line),
+            },
+        }
+    }
+}
+
+/// The row of each parameter `component`'s compiled module declares, read
+/// against the values the instance writes. Empty for any other part.
+fn module_parameter_looks(model: &Model, component: &Component) -> Vec<ModuleParameterLook> {
+    let written = crate::state::parse_params_string(&component.params);
+    model
+        .module_parameter_facts(component)
+        .into_iter()
+        .map(|facts| {
+            let value = written
+                .get(&facts.key)
+                .map(|value| value.trim())
+                .unwrap_or_default();
+            let number = rspice_vocabulary::quantity::engineering::parse_engineering_value(value)
+                .ok()
+                .or_else(|| rspice_results::spice_value::parse_spice_value_checked(value).ok());
+            // A string or a list is read as its module reads it.
+            let refusal = (facts.numeric
+                && number.is_none()
+                && !value.is_empty()
+                && !reads_as_a_value(model, value))
+            .then_some(NOT_A_NUMBER_OR_PARAMETER);
+            // A value no run reads changes nothing yet: its row says why
+            // instead.
+            let changed = !value.is_empty()
+                && refusal.is_none()
+                && match (number, facts.default_number) {
+                    (Some(number), Some(default)) => {
+                        (number - default).abs() > 1e-12 * default.abs().max(f64::MIN_POSITIVE)
+                    }
+                    _ => true,
+                };
+            let default_note = facts
+                .default
+                .as_deref()
+                .map(|default| format!("default {default}"));
+            let default_line = facts.default.as_deref().map_or_else(
+                || "Its module computes the default from other parameters.".to_owned(),
+                |default| format!("Default {default}."),
+            );
+            ModuleParameterLook {
+                facts,
+                changed,
+                refusal,
+                default_note,
+                default_line,
+            }
+        })
+        .collect()
+}
+
+/// What a module parameter's row says of a value that is no number and
+/// names a parameter no run of the open test defines.
+const NOT_A_NUMBER_OR_PARAMETER: &str = "not a number or parameter";
+
+/// Whether `text`, a value that is no number, is an expression a run reads:
+/// one the deck parses, every parameter it names one the open test defines.
+fn reads_as_a_value(model: &Model, text: &str) -> bool {
+    let inner = text
+        .strip_prefix('{')
+        .and_then(|rest| rest.strip_suffix('}'))
+        .or_else(|| {
+            text.strip_prefix('\'')
+                .and_then(|rest| rest.strip_suffix('\''))
+        })
+        .unwrap_or(text)
+        .trim();
+    rspice_core::netlist::expr::parse_expression(inner).is_ok()
+        && rspice_simulation_contract::design_variable_resolution::parameters_named_in(inner)
+            .iter()
+            .all(|name| model.knows_parameter(name))
 }
 
 /// Whether a yes/no value's text says yes, in any spelling the gate takes.
@@ -2266,8 +2491,14 @@ pub(super) fn operating_point(ui: &mut Ui, cx: &Cx<'_, DesignFeature>, component
     else {
         return;
     };
+    // A module's operating point is its own quantities: the current into
+    // each terminal and the variables it describes, as `.op` solved them.
+    let module = entry
+        .module
+        .as_ref()
+        .filter(|_| op_quantity_set(entry.device_kind).is_none());
     if active_run_matches_design(cx.model) {
-        section_header(ui, "Operating point", None);
+        section_header(ui, "Operating point", module.map(|_| ".op"));
     } else {
         let earlier = if cx.model.veriloga_changed_since_shown_run() {
             "a Verilog-A module this schematic uses"
@@ -2281,10 +2512,42 @@ pub(super) fn operating_point(ui: &mut Ui, cx: &Cx<'_, DesignFeature>, component
             &format!("Run {} solved an earlier version of {earlier}.", run.id),
         );
     }
+    if let Some(module) = module {
+        for (label, value) in module_operating_point_rows(module) {
+            crate::workbench::design_system::property_row_reading(ui, &label, &value);
+        }
+        return;
+    }
     let policy = cx.model.preferences.quantity_presentation_policy();
     for (label, value) in operating_point_rows(entry, policy) {
         property_row(ui, &label, &value);
     }
+}
+
+/// A module instance's operating-point rows: `I(port)` for the current into
+/// each terminal, then each variable the module describes, by its own name,
+/// each with its value and units.
+fn module_operating_point_rows(
+    module: &rspice_core::circuit::ModuleOpReport,
+) -> Vec<(String, String)> {
+    use crate::workbench::docks::inspector::compact_readout;
+    module
+        .quantities
+        .iter()
+        .filter_map(|quantity| {
+            let description = quantity.description.as_str();
+            let label = match description
+                .strip_prefix("Current into terminal ")
+                .or_else(|| description.strip_prefix("Flow into terminal "))
+            {
+                Some(port) => format!("I({port})"),
+                // A named branch's current is read from the Results browser.
+                None if description.starts_with("Current through branch ") => return None,
+                None => quantity.name.clone(),
+            };
+            Some((label, compact_readout(quantity.value, &quantity.units)))
+        })
+        .collect()
 }
 
 /// This instance's own findings from a check of the drawing as it stands,

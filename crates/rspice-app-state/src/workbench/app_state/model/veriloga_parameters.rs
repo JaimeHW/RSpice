@@ -143,6 +143,64 @@ impl Model {
         undeclared
     }
 
+    /// The cell `component` is an instance of, the library holding it, and
+    /// its view as the reader names it (`Verilog-A`), when the view is a
+    /// Verilog-family source.
+    pub fn module_instance_cell<'a>(
+        &'a self,
+        component: &'a Component,
+    ) -> Option<(&'a str, &'a str, &'a str)> {
+        let binding = component.library_cell.as_ref()?;
+        let (cell, view) = self
+            .bound_view(component)
+            .filter(|(_, view)| view.view_type.is_hdl_source())?;
+        Some((
+            cell.name.as_str(),
+            binding.library.as_str(),
+            view.view_type.caption_for(&view.name),
+        ))
+    }
+
+    /// Each parameter of `component`'s compiled module the instance may set
+    /// on its own line, as its row in the inspector presents it, in the
+    /// module's order. Empty for any other part.
+    pub fn module_parameter_facts(&self, component: &Component) -> Vec<ModuleParameterFacts> {
+        let Some((cell, view)) = self
+            .bound_view(component)
+            .filter(|(cell, view)| states_compiled_parameters(cell, view))
+        else {
+            return Vec::new();
+        };
+        let on_a_card = binds_model_card(component);
+        cell_parameter_contract(cell, Some(view))
+            .unwrap_or_default()
+            .iter()
+            .filter(|parameter| !on_a_card || is_instance_parameter(parameter))
+            .map(ModuleParameterFacts::of)
+            .collect()
+    }
+
+    /// Set `key` of instance `component_id` back to its module's default, as
+    /// one step of Undo: the instance stops writing it. Returns whether the
+    /// design changed.
+    pub fn reset_module_parameter(&mut self, component_id: u64, key: &str) -> Result<bool, String> {
+        let component = self
+            .schematic
+            .document()
+            .components
+            .iter()
+            .find(|component| component.id == component_id)
+            .cloned()
+            .ok_or_else(|| "The selected instance no longer exists.".to_owned())?;
+        let mut candidate = component.clone();
+        candidate.params =
+            crate::state::params_string::set_parameter_value(&component.params, key, "")?;
+        if candidate.params == component.params {
+            return Ok(false);
+        }
+        self.edit_component_transaction(&component, candidate, &format!("reset {key}"))
+    }
+
     /// Each parameter of `component`'s compiled module that the instance may
     /// set on its own line and whose module gives it a number for a default,
     /// with that default as the module states it: where a sweep of a
@@ -213,6 +271,71 @@ impl Model {
         candidate.params =
             crate::state::params_string::set_parameter_value(&component.params, key, "")?;
         self.edit_component_transaction(&component, candidate, &format!("remove {key}"))
+    }
+}
+
+/// One parameter of a compiled module as its instance's row presents it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModuleParameterFacts {
+    /// The parameter's name as the module spells it.
+    pub name: String,
+    /// The lower-case key an instance's parameter text stores it under.
+    pub key: String,
+    /// The default as the module states it; `None` when the module computes
+    /// it from other parameters.
+    pub default: Option<String>,
+    /// The default's number, which a value equal to it is no change from.
+    pub default_number: Option<f64>,
+    /// The units the module states, if any.
+    pub units: Option<String>,
+    /// Its type and declared range as the module writes them: `real,
+    /// (0:inf)`.
+    pub kind: String,
+    /// What the module says the parameter is.
+    pub description: Option<String>,
+    /// It takes one number, a real or an integer, not a string or a list.
+    pub numeric: bool,
+}
+
+impl ModuleParameterFacts {
+    fn of(parameter: &CellParameter) -> Self {
+        let declaration = parameter.declaration.as_ref();
+        let kind = declaration.map_or_else(String::new, |declaration| {
+            let value_type = match declaration.value_type {
+                ParameterValueType::Real => "real",
+                ParameterValueType::Integer => "integer",
+                ParameterValueType::String => "string",
+            };
+            match declaration.range.as_ref() {
+                Some(range) => {
+                    let range = range.source_text();
+                    let range = range.strip_prefix("from ").unwrap_or(&range);
+                    format!("{value_type}, {range}")
+                }
+                None => value_type.to_owned(),
+            }
+        });
+        let text = |value: Option<&String>| {
+            value
+                .map(|text| text.trim().to_owned())
+                .filter(|text| !text.is_empty())
+        };
+        Self {
+            name: parameter.name.clone(),
+            key: parameter.name.to_ascii_lowercase(),
+            default: parameter.default_display(),
+            default_number: parameter
+                .default_value
+                .as_deref()
+                .and_then(|text| text.parse::<f64>().ok())
+                .filter(|value| value.is_finite()),
+            units: text(declaration.and_then(|declaration| declaration.units.as_ref())),
+            kind,
+            description: text(declaration.and_then(|declaration| declaration.description.as_ref())),
+            numeric: declaration.is_none_or(|declaration| {
+                declaration.value_type != ParameterValueType::String && !declaration.is_array
+            }),
+        }
     }
 }
 

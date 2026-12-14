@@ -395,8 +395,8 @@ fn an_undeclared_parameter_value_is_flagged_and_removable() {
 }
 
 /// An instance of a module says what it is and nothing a model library
-/// would: its view is a Verilog-A module, it runs that module, and no model
-/// card or library section is offered. A current compile is not a warning.
+/// would: its cell and the library it is in, its view as a Verilog-A one,
+/// and no model card or library section. A current compile is not a warning.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_module_instance_states_its_view_and_module_and_no_model_library_rows() {
@@ -407,10 +407,16 @@ fn a_module_instance_states_its_view_and_module_and_no_model_library_rows() {
     assert_eq!(evidence.problem, None, "a current compile says nothing");
 
     let identity = painted_panel(|ui| identity_section(ui, &mut app.design_cx(), &component));
-    assert!(
-        identity.lines().any(|line| line == "veriloga"),
-        "{identity}"
-    );
+    let lines = identity.lines().collect::<Vec<_>>();
+    for (label, value) in [("Cell", "amp"), ("View", "Verilog-A")] {
+        assert!(
+            lines
+                .windows(2)
+                .any(|pair| pair == [label, value]),
+            "{identity}"
+        );
+    }
+    assert!(lines.contains(&"\u{b7} behavioral"), "{identity}");
     assert!(!identity.contains("spice"), "{identity}");
     // The title band's menu routes to the module's view, not to a model
     // source.
