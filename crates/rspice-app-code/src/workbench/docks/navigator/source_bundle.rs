@@ -446,9 +446,12 @@ fn show_rail(ui: &mut Ui, parts: &mut SourceRail<'_>, rail: Rail) -> Option<Rail
                 if rail.active.is_none() {
                     break 'rows;
                 }
+                clear_last_row(ui, true);
                 includes_section(ui, &navigation, &importers, header, messages, &mut request);
+                clear_last_row(ui, !navigation.includes.is_empty() || !importers.is_empty());
                 outline_section(ui, &navigation, messages, &mut request);
                 if let Some(used_in) = &rail.used_in {
+                    clear_last_row(ui, !navigation.outline.is_empty());
                     used_in_section(ui, used_in, messages, &mut request);
                 }
             }
@@ -793,12 +796,13 @@ fn design_row(
     schematic_nav_row_indented_response(ui, icon, label, selected, meta, 0, false, false, false)
 }
 
-/// A group's caption, taking exactly one row of the list in the faint
-/// caption tone, so the outline keeps the pitch of every row around it.
+/// A group's caption in the faint caption tone, on a row shorter than the
+/// rows it heads: on a whole row it stood as far from its own rows as from the
+/// group above, and the gap above it read as a hole in the list.
 fn group_caption(ui: &mut Ui, text: &str) {
     let t = Tokens::get(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(
-        Vec2::new(ui.available_width().max(1.0), SCHEMATIC_NAV_ROW_HEIGHT),
+        Vec2::new(ui.available_width().max(1.0), GROUP_CAPTION_HEIGHT),
         egui::Sense::hover(),
     );
     ui.painter().text(
@@ -815,6 +819,22 @@ fn group_caption(ui: &mut Ui, text: &str) {
 /// Where a group caption's text starts: the inset a navigator's message row
 /// keeps, left of the rows' icon column, so a caption heads its group.
 const GROUP_CAPTION_LEFT: f32 = 10.0;
+
+/// A group caption's height: four points short of a row.
+const GROUP_CAPTION_HEIGHT: f32 = 20.0;
+
+/// The space under a section's last row, so the row clears the next section's
+/// header by about as much as a header clears the row under it. A row's own
+/// padding alone left its text nearly touching the header below.
+const SECTION_END_GAP: f32 = 4.0;
+
+/// Leave [`SECTION_END_GAP`] under a section that drew rows; a section with
+/// none is its header alone, which the next header follows directly.
+fn clear_last_row(ui: &mut Ui, drew_rows: bool) {
+    if drew_rows {
+        ui.add_space(SECTION_END_GAP);
+    }
+}
 
 const fn outline_group_title(group: SourceOutlineGroup) -> MessageId {
     match group {
