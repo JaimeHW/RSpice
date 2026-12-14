@@ -220,3 +220,16 @@ fn a_discipline_cannot_override_an_access_function() {
     assert!(error.to_string().contains("cannot override the access"), "{error}");
 }
 
+/// A continuous `` `default_discipline `` gives its discipline to every
+/// port that declares none, as LRM 2.2 and Spectre do (LRM 2.4 section 10.2
+/// limits the directive to discrete disciplines).
+#[test]
+fn a_continuous_default_discipline_types_undeclared_ports() {
+    let fixture = DeviceFixture::compile(
+        "`include \"disciplines.vams\"\n`default_discipline electrical\n\
+         module m(a, o); inout a, o;\nanalog I(o) <+ 2 * V(a);\nendmodule\n",
+    );
+    let mut device = fixture.device("X", &[1, 2]);
+    device.update_voltages(&[1.5, 0.0]);
+    assert_eq!(device.try_evaluate().expect("the module evaluates")[0], 3.0);
+}

@@ -579,6 +579,7 @@ use builtin_limiters::{BUILTIN_LIMITER_NAMES, BuiltinLimiter};
 mod concatenation_operands;
 mod constant_dependencies;
 mod declaration_rules;
+mod default_discipline;
 pub(crate) mod defparam;
 mod digital;
 mod digital_elaborate;
@@ -983,11 +984,16 @@ impl SemanticAnalyzer {
         // the file-scoped default-transition and default-discipline settings.
         let mut default_transition = Self::SIMULATOR_DEFAULT_TRANSITION;
         let mut default_discipline: Option<SmolStr> = None;
+        // A continuous default discipline, which the ports that declare none
+        // take (`default_discipline`).
+        let mut continuous_default: Option<SmolStr> = None;
         for item in &source.items {
             if let Item::DefaultDiscipline(directive) = item {
-                // Section 10.2 makes this "a default discrete discipline",
-                // and Annex F.2.1 step 4b only applies it where the net's
-                // domain matches, so a continuous one could never take effect.
+                continuous_default = None;
+                // The discrete default the mixed-signal ports take: a
+                // continuous directive replaces it with none, so a `reg`
+                // port falls back to `logic`.
+                default_discipline = directive.discipline.clone();
                 if let Some(name) = &directive.discipline {
                     match self.disciplines.get_discipline(name) {
                         None => {
@@ -999,19 +1005,12 @@ impl SemanticAnalyzer {
                         Some(discipline)
                             if discipline.domain != crate::disciplines::Domain::Discrete =>
                         {
-                            return Err(CompileError::Semantic(SemanticError::new(
-                                SemanticErrorKind::UnsupportedFeature(format!(
-                                    "`default_discipline {name}` names a continuous discipline; \
-                                     Verilog-AMS LRM 2.4 section 10.2 makes the default a \
-                                     discrete discipline"
-                                )),
-                                directive.span,
-                            )));
+                            continuous_default = Some(name.clone());
+                            default_discipline = None;
                         }
                         Some(_) => {}
                     }
                 }
-                default_discipline = directive.discipline.clone();
             } else if let Item::DefaultTransition(directive) = item {
                 let Some(value) = Self::eval_const_with(&directive.value, &HashMap::new()) else {
                     return Err(CompileError::Semantic(SemanticError::new(
@@ -1074,7 +1073,10 @@ impl SemanticAnalyzer {
                 self.next_noise_process = 0;
                 self.ac_stimuli.clear();
 
-                match self.analyze_module(module, default_transition) {
+                let defaulted = continuous_default.as_ref().and_then(|discipline| {
+                    default_discipline::with_default_discipline(module, discipline)
+                });
+                match self.analyze_module(defaulted.as_ref().unwrap_or(module), default_transition) {
                     Ok(mut analyzed) => {
                         analyzed.default_discipline = default_discipline.clone();
                         modules.insert(module.name.clone(), analyzed);

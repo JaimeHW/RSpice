@@ -581,9 +581,10 @@ endmodule
 /// `cmos2` statement's 2.2 V level drives the node, and with no directive, or
 /// after a bare one that clears it, the port is `logic` and takes 3.3 V. So
 /// for a deck-level port, a port that meets a continuous net inside the
-/// design, and a `reg` a deck cell's port reads. A continuous discipline is
-/// no default: section 3.8 makes the default a discrete one, and the
-/// directive naming `electrical` is refused.
+/// design, and a `reg` a deck cell's port reads. A continuous directive
+/// (`` `default_discipline electrical ``, as LRM 2.2 and Spectre allow) types
+/// only the ports that declare no net or variable type, so the `reg` is
+/// still `logic` under it.
 #[test]
 fn a_port_with_no_discipline_converts_as_its_default_discipline() {
     const FAMILIES: &str = r#"
@@ -650,6 +651,11 @@ endconnectrules
             ("`default_discipline cmos2", "c2e", 2.2),
             ("", "l2e", 3.3),
             ("`default_discipline cmos2\n`default_discipline", "l2e", 3.3),
+            (
+                "`default_discipline cmos2\n`default_discipline electrical",
+                "l2e",
+                3.3,
+            ),
         ] {
             let (converters, high) = run(form, directive);
             // The deck-level port's converter is on the build's record; the
@@ -661,12 +667,6 @@ endconnectrules
             assert!((high - level).abs() < 1e-9, "{form} {directive:?}: {high}");
         }
     }
-    let (refused, _) = run("deck", "`default_discipline electrical");
-    let refused = refused.expect_err("a continuous default").to_string();
-    assert!(
-        refused.contains("`default_discipline electrical` names a continuous discipline"),
-        "{refused}"
-    );
 }
 
 /// Section 7.8.4 insertion rule 3: the ports on one net that select one
