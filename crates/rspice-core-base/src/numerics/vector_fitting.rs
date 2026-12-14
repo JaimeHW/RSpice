@@ -259,16 +259,29 @@ pub fn clip_singular_values(matrix: &[Complex64], n: usize, limit: f64) -> Vec<C
 /// Fit `samples` within `options`.
 ///
 /// A fixed order that does not meet the tolerance still returns its model;
-/// the report says how far off it is. Polls `abort` throughout.
+/// the report says how far off it is. A model that misses the tolerance has
+/// its passivity checked and enforced as one that meets it does. Polls
+/// `abort` throughout.
 pub fn fit(
     samples: &Samples<'_>,
     options: &FitOptions,
     abort: &dyn AbortSignal,
 ) -> Result<(RationalModel, FitReport), FitError> {
     let problem = Problem::new(samples, options)?;
-    let (mut model, mut report) = problem.fit_order(options, abort)?;
-    report.passivity = passivity::settle(&problem, &mut model, options, abort)?;
-    Ok((model, report))
+    match problem.fit_order(options, abort) {
+        Ok((mut model, mut report)) => {
+            report.passivity = passivity::settle(&problem, &mut model, options, abort)?;
+            Ok((model, report))
+        }
+        Err(FitError::NotReached {
+            mut model,
+            mut report,
+        }) => {
+            report.passivity = passivity::settle(&problem, &mut model, options, abort)?;
+            Err(FitError::NotReached { model, report })
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// The scaled data the fit works on.
