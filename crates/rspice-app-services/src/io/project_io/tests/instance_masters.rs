@@ -9,6 +9,95 @@ use super::*;
 
 use crate::state::{LibraryCellInstance, Point, SchematicState};
 
+/// Place the catalog converter `stable_id` at `at` with `params`.
+fn place_converter(
+    schematic: &mut SchematicState,
+    stable_id: &str,
+    params: &str,
+    at: Point,
+) -> u64 {
+    use rspice_design::schematic::converter_catalog::{
+        conform_converter, converter_library_binding, converter_part,
+    };
+    let descriptor = converter_part(stable_id).expect("a catalog converter");
+    let id = schematic.add_library_cell_component(at, converter_library_binding(descriptor));
+    let component = schematic
+        .document_mut_for_test()
+        .components
+        .iter_mut()
+        .find(|component| component.id == id)
+        .expect("placed");
+    component.params = params.to_owned();
+    conform_converter(component).expect("settings the part takes");
+    id
+}
+
+/// A converter names no master in any library, so the load has nothing to
+/// repair: it opens as it was saved, with its settings, the pins they draw
+/// and the wires on those pins.
+#[test]
+fn a_placed_converter_opens_as_it_was_saved() {
+    let mut libraries = LibraryManager::with_primitives();
+    let mut workspace = ProjectWorkspace::new_bootstrapped(&mut libraries);
+    let top = workspace.content.active_view.clone();
+    {
+        let mut handle = workspace
+            .schematic_editor_mut(&top.key())
+            .expect("the bootstrapped top buffer");
+        let schematic = &mut handle.editor;
+        let adc = place_converter(
+            schematic,
+            "rspice.converter.adc",
+            "bits=12 reference=\"REF+ and REF- pins\" sampling=Continuously",
+            Point::new(0, 0),
+        );
+        let dac = place_converter(
+            schematic,
+            "rspice.converter.dac",
+            "bits=12 output=Current",
+            Point::new(400, 0),
+        );
+        let pin = |schematic: &SchematicState, id: u64, name: &str| {
+            schematic
+                .document()
+                .components
+                .iter()
+                .find(|component| component.id == id)
+                .expect("placed")
+                .terminal_positions_resolved(None)
+                .into_iter()
+                .find(|(pin, _)| pin == name)
+                .map(|(_, point)| point)
+                .expect("the pin its settings draw")
+        };
+        for bit in 0..12 {
+            let name = format!("D{bit}");
+            let from = pin(schematic, adc, &name);
+            let to = pin(schematic, dac, &name);
+            schematic.add_wire(vec![from, to]).expect("a wire");
+        }
+    }
+    let saved = workspace.content.schematic_buffers[&top.key()]
+        .document()
+        .clone();
+    let json = serialize_project_file(&ProjectSnapshot::new(workspace, libraries))
+        .expect("the project saves");
+
+    let loaded = load_project_text(&json, None).expect("the project opens");
+
+    assert_eq!(loaded.file.load_repair_warning, None);
+    let restored = loaded.file.workspace.schematic_buffers[&top.key()].document();
+    assert_eq!(restored.components, saved.components);
+    assert_eq!(restored.wires, saved.wires);
+    let pins = restored
+        .components
+        .iter()
+        .map(|component| component.terminal_positions_resolved(None).len())
+        .collect::<Vec<_>>();
+    // IN, REF+, REF-, D11..D0 and OVR; D11..D0 and OUT.
+    assert_eq!(pins, [16, 13]);
+}
+
 #[test]
 fn load_repairs_missing_instance_master() {
     let mut libraries = LibraryManager::with_primitives();
