@@ -30,7 +30,7 @@ use crate::diagnostics::{LogSeverity, LogSource};
 use crate::state::model_library::file_reading::{
     HandedModelFiles, ModelFileRead, ModelFileReading, ReadModelFile, SkippedDefinition,
 };
-use crate::state::model_library::{ModelLibrary, ModelSourceAuthority};
+use crate::state::model_library::{ModelLibrary, ModelLibraryManager, ModelSourceAuthority};
 use crate::ui::panels::elide_text;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
@@ -365,10 +365,9 @@ impl ModelsFeature {
             // The count moves and the files arrive without a pointer moving.
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
-        let refusals = state
-            .read
-            .as_ref()
-            .map_or_else(Vec::new, |read| refusals(read, &writable));
+        let refusals = state.read.as_ref().map_or_else(Vec::new, |read| {
+            refusals(read, &writable, &cx.model.model_library_manager)
+        });
         let addable = refusals.iter().filter(|refused| refused.is_none()).count();
         let listed = state
             .read
@@ -542,13 +541,31 @@ fn linkable(file: &ModelFileRead) -> Option<&ReadModelFile> {
 
 /// Why each of the files `read` together is not added, for those that are
 /// not. The project names a model library by its file's name without the
-/// extension, so of two files with one such name only the first is added.
-fn refusals(read: &[ModelFileRead], writable: &[String]) -> Vec<Option<String>> {
+/// extension, so of two files with one such name only the first is added,
+/// and a file whose name the project's model files, `held`, already give is
+/// not added over the one it holds.
+fn refusals(
+    read: &[ModelFileRead],
+    writable: &[String],
+    held: &ModelLibraryManager,
+) -> Vec<Option<String>> {
     let mut named: Vec<(&str, &Path)> = Vec::new();
     read.iter()
         .map(|file| {
             refusal(file, writable).or_else(|| {
                 let library = file.outcome.as_ref().ok()?.library.as_ref()?;
+                if let Some(kept) = held.get_library(&library.name) {
+                    return Some(if kept.root_path == library.root_path {
+                        "It is already in the project.".to_owned()
+                    } else {
+                        format!(
+                            "Its name without the extension, {}, is that of a model file the \
+                             project already holds. The project holds one model file of a \
+                             name, so rename one of the two files and add it again.",
+                            library.name
+                        )
+                    });
+                }
                 let first = named.iter().find(|(name, _)| *name == library.name);
                 if let Some((name, first)) = first {
                     return Some(format!(
@@ -1166,7 +1183,7 @@ fn add_read_files(cx: &mut Cx<'_, ModelsFeature>) {
     let writable = writable_libraries(cx.model);
     let mut added = Vec::new();
     let mut veriloga = Vec::new();
-    let refusals = refusals(&read, &writable);
+    let refusals = refusals(&read, &writable, &cx.model.model_library_manager);
     for (file, refused) in read.into_iter().zip(refusals) {
         let name = file_name(&file.path);
         if let Some(refused) = refused {

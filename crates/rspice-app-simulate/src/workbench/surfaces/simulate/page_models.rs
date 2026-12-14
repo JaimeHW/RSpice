@@ -13,10 +13,9 @@
 //! Alt+Up, Alt+Down and Space do the same from the table. Each change is one
 //! undo step.
 //!
-//! A file is read off the interface thread through `model_file`, the same
-//! import the Models workspace runs.
-
-mod model_file;
+//! Add file… is the Models workspace's Add model file…, one command with
+//! several doors: its sheet lists what each file holds, and whether it is
+//! copied into the project or linked where it is, before Add brings it in.
 
 use egui::{Key, Modifiers, Ui};
 
@@ -309,7 +308,6 @@ fn columns(widths: &[f32; 4]) -> Vec<Column> {
 }
 
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
-    model_file::finish_read(ui.ctx(), cx);
     // What each file holds on disk is looked at on events, never on a
     // frame: opening the page is one, as is a change to the project or its
     // catalogue. The frame the page last drew on, which tells the two apart,
@@ -353,7 +351,11 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         apply_model_file_action(cx, ModelFileAction::Remove(selected));
     }
     if pressed.add {
-        model_file::start_add(ui.ctx(), cx);
+        cx.wb
+            .outbox
+            .push(crate::workbench::framework::feature::Execute(
+                crate::workbench::framework::command_registry::ids::ADD_MODEL_FILE,
+            ));
     }
     if let Some(library) = pressed.locate {
         locate_file(cx, &library);
@@ -392,10 +394,9 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
     let listed = cx.model.model_library_manager.lookup_order();
     let count = listed.len();
     let selected = selected_rows(&cx.state.models.table, count);
-    let reading = model_file::unavailable(ui.ctx());
     let locked = files_locked(cx.model);
     let add = Button::new("Add file\u{2026}")
-        .unavailable(locked.or(reading))
+        .unavailable(locked)
         .show(ui)
         .on_hover_text("Add model files to the project; a run reads them in list order.")
         .clicked();

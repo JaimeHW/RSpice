@@ -691,16 +691,18 @@ impl Engineer {
     }
 
     /// Simulate > Setup > Models > Add file…, the picker answered with
-    /// `file`. The library the file became, once the project lists it, or
-    /// what the refusal says instead.
+    /// `file` and the sheet with Add as it stands. The library the file
+    /// became, once the project lists it, or what the sheet says instead.
     pub(super) fn add_model_file(&mut self, file: &Path) -> Result<String, String> {
         self.add_model_files(&[file.to_owned()])
             .map(|mut names| names.remove(0))
     }
 
-    /// Simulate > Setup > Models > Add file…, the picker answered with
-    /// every one of `files` at once. The libraries they became, in the
-    /// order the project lists them, or what the refusal says instead.
+    /// Simulate > Setup > Models > Add file…, which is Add model file…:
+    /// the picker answered with every one of `files` at once, and the sheet
+    /// that lists them with Add as it stands. The libraries they became, in
+    /// the order the project lists them, or what the sheet says of the first
+    /// file it cannot add instead.
     pub(super) fn add_model_files(&mut self, files: &[PathBuf]) -> Result<Vec<String>, String> {
         use rspice_app_services::io::file_exchange::{
             ScriptedChoice, script_next_choice, take_pickers_opened,
@@ -718,46 +720,67 @@ impl Engineer {
                 .map(|library| library.name.clone())
                 .collect::<Vec<_>>()
         };
-        // A refusal is a notice, whose line the Console keeps.
-        let refusals = |engineer: &Self| {
-            engineer
-                .replay
-                .app
-                .state
-                .model
-                .log_buffer
-                .entries()
-                .filter(|entry| entry.message.contains(" was not added: "))
-                .map(|entry| entry.message.clone())
-                .collect::<Vec<_>>()
-        };
         let before = listed(self);
-        let said = refusals(self).len();
         take_pickers_opened();
         script_next_choice(match files {
             [file] => ScriptedChoice::Chose(file.clone()),
             files => ScriptedChoice::ChoseSeveral(files.to_vec()),
         });
         self.press("Add file\u{2026}", Role::Button);
+        let started = Instant::now();
+        while !self.replay.app.state.models.model_files.is_read() {
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "{files:?} were never listed on the sheet"
+            );
+            self.step(Vec::new());
+            std::thread::sleep(Duration::from_millis(20));
+        }
         assert_eq!(
             take_pickers_opened(),
             ["Model file"],
             "Add file\u{2026} asks for model files"
         );
+        // The row of a file the sheet cannot add says so, and why.
+        let refused = self
+            .step(Vec::new())
+            .iter()
+            .filter_map(|control| {
+                let (name, why) = control
+                    .label
+                    .strip_prefix("Warning: ")?
+                    .split_once(", Not added. ")?;
+                Some(format!("{name} was not added. {why}"))
+            })
+            .collect::<Vec<_>>();
+        let add = self
+            .shown
+            .iter()
+            .find(|control| {
+                control.role == Role::Button
+                    && (control.label == "Add file"
+                        || (control.label.starts_with("Add ") && control.label.ends_with(" files")))
+            })
+            .map(|control| control.label.clone())
+            .expect("the sheet offers Add");
+        if refused.len() == files.len() {
+            self.press("Cancel", Role::Button);
+            return Err(refused[0].clone());
+        }
+        self.press(&add, Role::Button);
         let started = Instant::now();
         loop {
             self.step(Vec::new());
-            let now = refusals(self);
-            if let Some(refusal) = now.get(said) {
-                return Err(refusal.clone());
-            }
             let after = listed(self);
-            if after.len() >= before.len() + files.len() {
-                return Ok(after[before.len()..].to_vec());
+            if after.len() >= before.len() + files.len() - refused.len() {
+                return match refused.first() {
+                    Some(refused) => Err(refused.clone()),
+                    None => Ok(after[before.len()..].to_vec()),
+                };
             }
             assert!(
                 started.elapsed() < Duration::from_secs(60),
-                "{files:?} were neither added nor refused: {now:?}"
+                "{files:?} were not added: {after:?}"
             );
             std::thread::sleep(Duration::from_millis(20));
         }

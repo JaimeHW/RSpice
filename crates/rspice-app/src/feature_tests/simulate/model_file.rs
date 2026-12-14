@@ -379,7 +379,7 @@ fn a_model_file_that_cannot_be_read_is_refused_by_name() {
     let mut e = Engineer::new_project("refused");
     let refusal = e.add_model_file(&file.0).expect_err("the file is refused");
     assert!(
-        refusal.contains("notes.lib was not added: ") && refusal.contains("absent.lib"),
+        refusal.contains("notes.lib was not added. ") && refusal.contains("absent.lib"),
         "{refusal}"
     );
     assert!(listed(&e).is_empty(), "nothing is listed");
@@ -434,7 +434,7 @@ fn several_files_are_added_at_once_and_one_already_listed_is_refused() {
         .add_model_file(&first.0)
         .expect_err("a file already listed is refused");
     assert!(
-        refusal.contains("diodes.lib was not added: it is already in the project"),
+        refusal.contains("diodes.lib was not added. It is already in the project."),
         "{refusal}"
     );
     assert_eq!(listed(&e).len(), 2);
