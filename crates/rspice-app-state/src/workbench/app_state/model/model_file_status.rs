@@ -459,9 +459,9 @@ fn spelling(library: &ModelLibrary, kind: DefinitionKind, name: &str) -> String 
 /// the order a run reads them: its title, and what happened and what to do,
 /// or, under `refusal`, why the first cannot be located now.
 fn missing_files_words(files: &[String], refusal: Option<&str>) -> (&'static str, String) {
-    let (title, them, are) = match files {
-        [_] => ("Model file not found", "it", "is"),
-        _ => ("Model files not found", "them", "are"),
+    let (title, they, them, are) = match files {
+        [_] => ("Model file not found", "It", "it", "is"),
+        _ => ("Model files not found", "They", "them", "are"),
     };
     let named = match files {
         [] => String::new(),
@@ -477,14 +477,13 @@ fn missing_files_words(files: &[String], refusal: Option<&str>) -> (&'static str
          cannot start."
     );
     let next = match (refusal, files) {
-        (Some(refusal), _) => format!("{refusal} The files cannot be located now."),
+        (Some(refusal), _) => format!("{refusal} {they} cannot be located now."),
         (None, [_]) => {
             "Use Locate\u{2026} to point the project at the file where it is now.".to_owned()
         }
-        (None, [first, ..]) => format!(
-            "Use Locate\u{2026} to point the project at {first} where it is now, and the \
-             others that moved with it are offered next."
-        ),
+        (None, [_, ..]) => {
+            "Use Locate\u{2026} to point the project at them where they are now.".to_owned()
+        }
         (None, []) => String::new(),
     };
     (title, format!("{happened} {next}"))
