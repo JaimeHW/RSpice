@@ -27,6 +27,7 @@ pub use power_law::{power_product_binary_normalization, scaled_power_law};
 pub use split_mix::{SPLIT_MIX_GAMMA, fnv1a, split_mix64_at, split_mix64_output};
 pub mod integration;
 pub mod rustfft_qualification;
+pub mod vector_fitting;
 
 use crate::Value;
 

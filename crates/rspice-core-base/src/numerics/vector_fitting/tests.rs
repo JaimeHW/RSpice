@@ -1,0 +1,546 @@
+//! The fit against networks whose response is known in closed form.
+
+use super::*;
+use crate::abort_signal::{ImmediateAbort, NoAbort};
+
+fn c(re: f64, im: f64) -> Complex64 {
+    Complex64::new(re, im)
+}
+
+/// A lumped part between two nodes (0 is ground).
+#[derive(Debug, Clone, Copy)]
+enum Part {
+    R(usize, usize, f64),
+    L(usize, usize, f64),
+    C(usize, usize, f64),
+    /// A current `gm·v(control)` from the first output node to the second.
+    Gm {
+        control: (usize, usize),
+        output: (usize, usize),
+        gm: f64,
+    },
+}
+
+/// Solve the complex square system `a·x = b` (both by rows).
+#[allow(clippy::needless_range_loop)] // Elimination reads two rows at once.
+fn solve(mut a: Vec<Vec<Complex64>>, mut b: Vec<Vec<Complex64>>) -> Vec<Vec<Complex64>> {
+    let n = a.len();
+    for k in 0..n {
+        let pivot = (k..n)
+            .max_by(|&i, &j| a[i][k].norm().total_cmp(&a[j][k].norm()))
+            .unwrap();
+        a.swap(k, pivot);
+        b.swap(k, pivot);
+        for i in k + 1..n {
+            let factor = a[i][k] / a[k][k];
+            for j in k..n {
+                let v = a[k][j];
+                a[i][j] -= factor * v;
+            }
+            for j in 0..b[i].len() {
+                let v = b[k][j];
+                b[i][j] -= factor * v;
+            }
+        }
+    }
+    for k in (0..n).rev() {
+        for j in 0..b[k].len() {
+            let mut sum = b[k][j];
+            for i in k + 1..n {
+                sum -= a[k][i] * b[i][j];
+            }
+            b[k][j] = sum / a[k][k];
+        }
+    }
+    b
+}
+
+/// The scattering matrix (by rows) of a lumped network with `nodes` nodes
+/// besides ground, seen at `ports` (each a node against ground), at `f` Hz.
+fn network_s(parts: &[Part], nodes: usize, ports: &[usize], z0: f64, f: f64) -> Vec<Complex64> {
+    let s = c(0.0, std::f64::consts::TAU * f);
+    let mut y = vec![vec![c(0.0, 0.0); nodes + 1]; nodes + 1];
+    let mut stamp = |a: usize, b: usize, g: Complex64| {
+        y[a][a] += g;
+        y[b][b] += g;
+        y[a][b] -= g;
+        y[b][a] -= g;
+    };
+    for &part in parts {
+        match part {
+            Part::R(a, b, r) => stamp(a, b, c(1.0 / r, 0.0)),
+            Part::L(a, b, l) => stamp(a, b, 1.0 / (s * l)),
+            Part::C(a, b, cap) => stamp(a, b, s * cap),
+            Part::Gm { .. } => {}
+        }
+    }
+    for &part in parts {
+        if let Part::Gm {
+            control: (cp, cn),
+            output: (op, on),
+            gm,
+        } = part
+        {
+            y[op][cp] += gm;
+            y[op][cn] -= gm;
+            y[on][cp] -= gm;
+            y[on][cn] += gm;
+        }
+    }
+    let internal: Vec<usize> = (1..=nodes).filter(|n| !ports.contains(n)).collect();
+    let np = ports.len();
+    // Y_port = Y_pp - Y_pi·Y_ii⁻¹·Y_ip.
+    let mut y_port: Vec<Vec<Complex64>> = ports
+        .iter()
+        .map(|&p| ports.iter().map(|&q| y[p][q]).collect())
+        .collect();
+    if !internal.is_empty() {
+        let y_ii: Vec<Vec<Complex64>> = internal
+            .iter()
+            .map(|&i| internal.iter().map(|&j| y[i][j]).collect())
+            .collect();
+        let y_ip: Vec<Vec<Complex64>> = internal
+            .iter()
+            .map(|&i| ports.iter().map(|&q| y[i][q]).collect())
+            .collect();
+        let x = solve(y_ii, y_ip);
+        for (pi, &p) in ports.iter().enumerate() {
+            for qi in 0..np {
+                let sum: Complex64 = internal
+                    .iter()
+                    .zip(&x)
+                    .map(|(&i, row)| y[p][i] * row[qi])
+                    .sum();
+                y_port[pi][qi] -= sum;
+            }
+        }
+    }
+    // S = (I + z0·Y)⁻¹·(I - z0·Y).
+    let eye = |i: usize, j: usize| if i == j { c(1.0, 0.0) } else { c(0.0, 0.0) };
+    let plus: Vec<Vec<Complex64>> = (0..np)
+        .map(|i| (0..np).map(|j| eye(i, j) + y_port[i][j] * z0).collect())
+        .collect();
+    let minus: Vec<Vec<Complex64>> = (0..np)
+        .map(|i| (0..np).map(|j| eye(i, j) - y_port[i][j] * z0).collect())
+        .collect();
+    solve(plus, minus).into_iter().flatten().collect()
+}
+
+fn log_grid(start: f64, stop: f64, count: usize) -> Vec<f64> {
+    (0..count)
+        .map(|i| start * (stop / start).powf(i as f64 / (count - 1) as f64))
+        .collect()
+}
+
+fn linear_grid(start: f64, stop: f64, count: usize) -> Vec<f64> {
+    (0..count)
+        .map(|i| start + (stop - start) * i as f64 / (count - 1) as f64)
+        .collect()
+}
+
+/// Fit sampled data and return the model and report, checking the fit is
+/// within its tolerance at every sample.
+fn fit_within(
+    frequencies: &[f64],
+    matrices: &[Vec<Complex64>],
+    ports: usize,
+    dc: Option<&[f64]>,
+    options: &FitOptions,
+) -> (RationalModel, FitReport) {
+    let samples = Samples {
+        ports,
+        frequencies_hz: frequencies,
+        matrices,
+        dc,
+    };
+    let (model, report) = fit(&samples, options, &NoAbort).unwrap_or_else(|e| panic!("{e}"));
+    assert!(report.worst_error <= 1.0, "{report:?}");
+    // Recheck the tolerance from the model itself, delays included.
+    for (f, data) in frequencies.iter().zip(matrices) {
+        let fitted = model.at_frequency(*f);
+        for (a, b) in fitted.iter().zip(data) {
+            let tolerance = options.relative_tolerance * b.norm() + options.absolute_tolerance;
+            // Passivity enforcement may move a sample by up to its tolerance
+            // again.
+            assert!(
+                (a - b).norm() <= 2.0 * tolerance * (1.0 + 1e-9),
+                "{f} Hz: {a} vs {b}"
+            );
+        }
+    }
+    if let Some(dc) = dc {
+        for (a, b) in model.dc().iter().zip(dc) {
+            assert!((a - b).abs() <= 1e-9 * b.abs().max(1.0), "DC {a} vs {b}");
+        }
+    }
+    (model, report)
+}
+
+#[test]
+fn a_rational_network_is_recovered_exactly() {
+    let poles = [
+        Pole::Real(-0.2),
+        Pole::Pair(c(-0.05, 0.3)),
+        Pole::Pair(c(-0.02, 0.7)),
+    ];
+    let residues = [
+        [c(0.1, 0.0), c(0.02, 0.0), c(0.02, 0.0), c(0.05, 0.0)],
+        [
+            c(0.01, 0.03),
+            c(-0.02, 0.01),
+            c(-0.02, 0.01),
+            c(0.015, -0.01),
+        ],
+        [
+            c(0.005, 0.004),
+            c(0.008, -0.002),
+            c(0.008, -0.002),
+            c(-0.004, 0.006),
+        ],
+    ];
+    let constant = [0.1, 0.4, 0.4, 0.2];
+    let scale = std::f64::consts::TAU * 1e9;
+    let frequencies = linear_grid(1e6, 1e9, 400);
+    let matrices: Vec<Vec<Complex64>> = frequencies
+        .iter()
+        .map(|f| {
+            let s = c(0.0, std::f64::consts::TAU * f / scale);
+            (0..4)
+                .map(|e| {
+                    let mut sum = c(constant[e], 0.0);
+                    for (pole, r) in poles.iter().zip(&residues) {
+                        let a = pole.value();
+                        sum += r[e] / (s - a);
+                        if let Pole::Pair(_) = pole {
+                            sum += r[e].conj() / (s - a.conj());
+                        }
+                    }
+                    sum
+                })
+                .collect()
+        })
+        .collect();
+    let options = FitOptions {
+        order: Some(5),
+        extract_delay: false,
+        enforce_passivity: false,
+        relative_tolerance: 1e-9,
+        absolute_tolerance: 1e-12,
+    };
+    let samples = Samples {
+        ports: 2,
+        frequencies_hz: &frequencies,
+        matrices: &matrices,
+        dc: None,
+    };
+    let (model, report) = fit(&samples, &options, &NoAbort).unwrap();
+    assert_eq!(model.order(), 5);
+    assert!(report.worst_error <= 1.0, "{report:?}");
+    for pole in poles {
+        let expected = pole.value();
+        let nearest = model
+            .poles
+            .iter()
+            .map(|p| (p.value() - expected).norm() / expected.norm())
+            .fold(f64::INFINITY, f64::min);
+        assert!(nearest < 1e-9, "{expected}: {nearest}");
+    }
+}
+
+#[test]
+fn circuit_1_a_capacitor_with_esr_and_esl() {
+    let parts = [
+        Part::R(1, 2, 0.05),
+        Part::L(2, 3, 1e-9),
+        Part::C(3, 0, 100e-9),
+    ];
+    let frequencies = log_grid(1e3, 1e9, 200);
+    let matrices: Vec<_> = frequencies
+        .iter()
+        .map(|&f| network_s(&parts, 3, &[1], 50.0, f))
+        .collect();
+    let (_, report) = fit_within(
+        &frequencies,
+        &matrices,
+        1,
+        Some(&[1.0]),
+        &FitOptions::default(),
+    );
+    assert!(matches!(
+        report.passivity,
+        ModelPassivity::Passive | ModelPassivity::Enforced { .. }
+    ));
+}
+
+/// A fifth-order Butterworth low-pass at 1 GHz with lossy inductors.
+fn circuit_2() -> Vec<Part> {
+    vec![
+        Part::C(1, 0, 1.967e-12),
+        Part::L(1, 4, 12.88e-9),
+        Part::R(4, 2, 0.5),
+        Part::C(2, 0, 6.366e-12),
+        Part::L(2, 5, 12.88e-9),
+        Part::R(5, 3, 0.5),
+        Part::C(3, 0, 1.967e-12),
+    ]
+}
+
+#[test]
+fn circuit_2_a_fifth_order_low_pass() {
+    let parts = circuit_2();
+    let frequencies = linear_grid(10e6, 3e9, 300);
+    let matrices: Vec<_> = frequencies
+        .iter()
+        .map(|&f| network_s(&parts, 5, &[1, 3], 50.0, f))
+        .collect();
+    // Two 0.5 Ω resistors in series between 50 Ω ports.
+    let s11 = 1.0 / 101.0;
+    let s21 = 100.0 / 101.0;
+    let dc = [s11, s21, s21, s11];
+    let (model, report) = fit_within(
+        &frequencies,
+        &matrices,
+        2,
+        Some(&dc),
+        &FitOptions::default(),
+    );
+    assert!(model.order() >= 5, "{report:?}");
+    assert!(
+        matches!(
+            report.passivity,
+            ModelPassivity::Passive | ModelPassivity::Enforced { .. }
+        ),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn circuit_3_a_thru_a_short_and_an_open_need_no_poles() {
+    let frequencies = linear_grid(1e6, 1e9, 50);
+    for (ports, matrix) in [
+        (2, vec![c(0.0, 0.0), c(1.0, 0.0), c(1.0, 0.0), c(0.0, 0.0)]),
+        (1, vec![c(-1.0, 0.0)]),
+        (1, vec![c(1.0, 0.0)]),
+    ] {
+        let matrices = vec![matrix.clone(); frequencies.len()];
+        let dc: Vec<f64> = matrix.iter().map(|v| v.re).collect();
+        let (model, report) = fit_within(
+            &frequencies,
+            &matrices,
+            ports,
+            Some(&dc),
+            &FitOptions::default(),
+        );
+        assert_eq!(model.order(), 0);
+        assert_eq!(report.passivity, ModelPassivity::Passive);
+    }
+}
+
+#[test]
+fn circuit_4_a_long_lossy_line_has_its_delay_taken_out() {
+    // 1 m of 50 Ω line at 2e8 m/s (5 ns) with 2 Ω/m, up to 1 GHz: five
+    // wavelengths.
+    let (r, l, cap, length, z0) = (2.0, 250e-9, 100e-12, 1.0, 50.0);
+    let frequencies = linear_grid(1e6, 1e9, 250);
+    let line = |f: f64| -> Vec<Complex64> {
+        let s = c(0.0, std::f64::consts::TAU * f);
+        let series = c(r, 0.0) + s * l;
+        let shunt = s * cap;
+        let gamma = (series * shunt).sqrt();
+        let zc = (series / shunt).sqrt();
+        let (a, b, cc, d) = (
+            (gamma * length).cosh(),
+            zc * (gamma * length).sinh(),
+            (gamma * length).sinh() / zc,
+            (gamma * length).cosh(),
+        );
+        let delta = a + b / z0 + cc * z0 + d;
+        vec![
+            (a + b / z0 - cc * z0 - d) / delta,
+            2.0 * (a * d - b * cc) / delta,
+            2.0 / delta,
+            (-a + b / z0 - cc * z0 + d) / delta,
+        ]
+    };
+    let matrices: Vec<_> = frequencies.iter().map(|&f| line(f)).collect();
+    let dc = [2.0 / 102.0, 100.0 / 102.0, 100.0 / 102.0, 2.0 / 102.0];
+    let (model, report) = fit_within(
+        &frequencies,
+        &matrices,
+        2,
+        Some(&dc),
+        &FitOptions::default(),
+    );
+    assert!(report.delay_extracted, "{report:?}");
+    let transmission_delay = model.delays_s[1];
+    assert!(
+        (4.5e-9..=5.0e-9).contains(&transmission_delay),
+        "{transmission_delay}"
+    );
+}
+
+#[test]
+fn circuit_5_a_resistive_splitter_and_coupled_lines() {
+    let third = 50.0 / 3.0;
+    let splitter = [
+        Part::R(1, 4, third),
+        Part::R(2, 4, third),
+        Part::R(3, 4, third),
+    ];
+    let frequencies = linear_grid(1e6, 1e9, 40);
+    let matrices: Vec<_> = frequencies
+        .iter()
+        .map(|&f| network_s(&splitter, 4, &[1, 2, 3], 50.0, f))
+        .collect();
+    let dc: Vec<f64> = matrices[0].iter().map(|v| v.re).collect();
+    let (model, _) = fit_within(
+        &frequencies,
+        &matrices,
+        3,
+        Some(&dc),
+        &FitOptions::default(),
+    );
+    assert_eq!(model.order(), 0);
+
+    // Two coupled lines of four lumped sections: line one on nodes 1-5,
+    // line two on 6-10, with series losses on 11 onwards.
+    let sections = 4;
+    let mut parts = Vec::new();
+    let mut next = 2 * (sections + 1) + 1;
+    for line in 0..2 {
+        let base = 1 + line * (sections + 1);
+        for k in 0..sections {
+            parts.push(Part::L(base + k, next, 2.5e-9));
+            parts.push(Part::R(next, base + k + 1, 0.2));
+            next += 1;
+            parts.push(Part::C(base + k + 1, 0, 0.8e-12));
+        }
+        parts.push(Part::C(base, 0, 0.4e-12));
+    }
+    for k in 0..=sections {
+        parts.push(Part::C(1 + k, 1 + sections + 1 + k, 0.15e-12));
+    }
+    let nodes = next - 1;
+    let ports = [1, 1 + sections, sections + 2, 2 * sections + 2];
+    let frequencies = linear_grid(10e6, 4e9, 150);
+    let matrices: Vec<_> = frequencies
+        .iter()
+        .map(|&f| network_s(&parts, nodes, &ports, 50.0, f))
+        .collect();
+    let (model, report) = fit_within(&frequencies, &matrices, 4, None, &FitOptions::default());
+    assert!(model.order() > 0, "{report:?}");
+}
+
+/// A hybrid-π stage: 50 Ω base resistance, rπ = 1 kΩ, Cπ = 1 pF, Cμ = 0.1
+/// pF, gm = 40 mS, ro = 10 kΩ.
+fn circuit_6() -> Vec<Part> {
+    vec![
+        Part::R(1, 2, 50.0),
+        Part::R(2, 0, 1e3),
+        Part::C(2, 0, 1e-12),
+        Part::C(2, 3, 0.1e-12),
+        Part::Gm {
+            control: (2, 0),
+            output: (3, 0),
+            gm: 0.04,
+        },
+        Part::R(3, 0, 10e3),
+    ]
+}
+
+#[test]
+fn circuit_6_an_amplifier_stays_active() {
+    let parts = circuit_6();
+    let frequencies = log_grid(1e6, 5e9, 200);
+    let matrices: Vec<_> = frequencies
+        .iter()
+        .map(|&f| network_s(&parts, 3, &[1, 3], 50.0, f))
+        .collect();
+    let dc: Vec<f64> = network_s(&parts, 3, &[1, 3], 50.0, 1.0)
+        .iter()
+        .map(|v| v.re)
+        .collect();
+    let (_, report) = fit_within(
+        &frequencies,
+        &matrices,
+        2,
+        Some(&dc),
+        &FitOptions::default(),
+    );
+    assert!(
+        matches!(
+            report.passivity,
+            ModelPassivity::NotPassive { kept_out: true, worst_singular_value, .. }
+                if worst_singular_value > 1.0
+        ),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn circuit_7_noisy_data_without_dc_still_fits() {
+    let parts = circuit_2();
+    let frequencies = linear_grid(10e6, 3e9, 300);
+    let mut seed = 0u64;
+    let mut noise = || {
+        seed += 1;
+        let bits = crate::numerics::split_mix64_at(7, seed);
+        (bits >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
+    };
+    let matrices: Vec<Vec<Complex64>> = frequencies
+        .iter()
+        .map(|&f| {
+            network_s(&parts, 5, &[1, 3], 50.0, f)
+                .into_iter()
+                .map(|v| v * c(1.0 + 0.003 * noise(), 0.003 * noise()))
+                .collect()
+        })
+        .collect();
+    fit_within(&frequencies, &matrices, 2, None, &FitOptions::default());
+}
+
+#[test]
+fn the_hamiltonian_finds_a_known_crossing() {
+    // S(s) = k·a/(s + a) with k = 2: |S(jω)| = 1 at ω = a·√(k² - 1).
+    let a = 0.3;
+    let model = RationalModel {
+        ports: 1,
+        omega_scale: 1.0,
+        poles: vec![Pole::Real(-a)],
+        coefficients: vec![vec![2.0 * a]],
+        constant: vec![0.0],
+        delays_s: vec![0.0],
+    };
+    let crossings = passivity::tests_support::crossings(&model);
+    let expected = a * 3.0_f64.sqrt();
+    assert!(
+        crossings.iter().any(|w| (w - expected).abs() < 1e-9),
+        "{crossings:?} vs {expected}"
+    );
+}
+
+#[test]
+fn an_abort_stops_the_fit() {
+    let frequencies = linear_grid(1e6, 1e9, 50);
+    let matrices = vec![vec![c(0.5, 0.1)]; frequencies.len()];
+    let samples = Samples {
+        ports: 1,
+        frequencies_hz: &frequencies,
+        matrices: &matrices,
+        dc: None,
+    };
+    assert_eq!(
+        fit(&samples, &FitOptions::default(), &ImmediateAbort),
+        Err(FitError::Aborted)
+    );
+}
+
+#[test]
+fn clipping_brings_every_singular_value_to_the_limit() {
+    let matrix = [c(1.2, 0.1), c(0.3, -0.2), c(0.1, 0.4), c(1.05, 0.0)];
+    let clipped = clip_singular_values(&matrix, 2, 1.0);
+    assert!(largest_singular_value(&clipped, 2) <= 1.0 + 1e-12);
+    // A matrix already under the limit is left as it is.
+    let small: Vec<Complex64> = matrix.iter().map(|v| v * 0.3).collect();
+    assert_eq!(clip_singular_values(&small, 2, 1.0), small);
+}
