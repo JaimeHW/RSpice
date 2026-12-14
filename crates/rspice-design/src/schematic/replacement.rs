@@ -374,6 +374,9 @@ pub struct SchematicReplacementPreview {
     pub component: Component,
     pub connections: Vec<WireConnection>,
     pub wire_edits: Vec<SchematicReplacementWireEdit>,
+    /// Each net label that stands on a pin that moves, by its id, and where
+    /// it goes with the pin.
+    pub label_moves: Vec<(u64, Point)>,
     pub compatibility: SchematicReplacementCompatibility,
     pub impact: SchematicReplacementImpact,
 }

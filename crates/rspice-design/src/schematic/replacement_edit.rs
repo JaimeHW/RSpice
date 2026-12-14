@@ -74,6 +74,7 @@ pub struct InstanceReplacement<'a> {
     replacement: Component,
     replacement_counter: Option<(&'static str, u32)>,
     wire_edits: Vec<SchematicReplacementWireEdit>,
+    label_moves: Vec<(u64, Point)>,
     affected_connections: Vec<WireConnection>,
 }
 
@@ -96,6 +97,7 @@ impl<'a> InstanceReplacement<'a> {
             .and_then(|suffix| suffix.parse::<u32>().ok())
             .map(|number| (replacement.kind.spice_prefix(), number));
         let wire_edits = preview.wire_edits;
+        let label_moves = preview.label_moves;
         let affected_connections = preview.connections;
 
         Ok(Self {
@@ -104,6 +106,7 @@ impl<'a> InstanceReplacement<'a> {
             replacement,
             replacement_counter,
             wire_edits,
+            label_moves,
             affected_connections,
         })
     }
@@ -124,6 +127,7 @@ impl<'a> InstanceReplacement<'a> {
             impact,
             replacement,
             wire_edits,
+            label_moves,
             affected_connections,
             ..
         } = self;
@@ -142,6 +146,15 @@ impl<'a> InstanceReplacement<'a> {
                     && connection.point_index == replacement_connection.point_index
             }) {
                 connection.terminal_name = replacement_connection.terminal_name;
+            }
+        }
+        for (label_id, to) in label_moves {
+            if let Some(label) = state
+                .net_labels
+                .iter_mut()
+                .find(|label| label.id == label_id)
+            {
+                label.pos = to;
             }
         }
         for edit in wire_edits {
@@ -300,6 +313,7 @@ fn build_instance_replacement(
         model_status,
         netlist_status,
     };
+    let label_moves = label_moves(document, &source_terminals, &terminal_map);
     let connections_changed = wire_result.connections.iter().any(|candidate| {
         document.connections.iter().find(|connection| {
             connection.component_id == source.id
@@ -316,12 +330,14 @@ fn build_instance_replacement(
         dropped_no_connects,
         topology_changed: replacement != *source
             || !wire_result.edits.is_empty()
+            || !label_moves.is_empty()
             || connections_changed,
     };
     Ok(SchematicReplacementPreview {
         component: replacement,
         connections: wire_result.connections,
         wire_edits: wire_result.edits,
+        label_moves,
         compatibility,
         impact,
     })
@@ -477,6 +493,31 @@ fn map_parameters(
         preserved_value_count,
         dropped_value_count,
     })
+}
+
+/// Each net label standing on a source pin that moves, by its id, and the
+/// place the pin goes, where the label goes with it: the label is the pin's
+/// connection, as a wire end on it is.
+fn label_moves(
+    state: &SchematicDocument,
+    source_terminals: &[TerminalPlacement<'_>],
+    terminal_map: &HashMap<String, &TerminalPlacement<'_>>,
+) -> Vec<(u64, Point)> {
+    let mut moves = Vec::new();
+    for source_terminal in source_terminals {
+        let Some(target) = terminal_map.get(&normalized(source_terminal.terminal.name())) else {
+            continue;
+        };
+        if source_terminal.world == target.world {
+            continue;
+        }
+        moves.extend(
+            (state.net_labels.iter())
+                .filter(|label| label.pos == source_terminal.world)
+                .map(|label| (label.id, target.world)),
+        );
+    }
+    moves
 }
 
 pub(super) struct WireBuildResult {
@@ -801,6 +842,7 @@ pub(super) fn connected_source_terminals(
             .wires
             .iter()
             .any(|wire| wire.contains_point(terminal.world))
+            || (state.net_labels.iter()).any(|label| label.pos == terminal.world)
         {
             connected.insert(normalized(terminal.terminal.name()));
         }
@@ -818,8 +860,9 @@ fn validate_movable_terminal_anchor(
     let fixed = || SchematicReplacementError::FixedElectricalAnchor {
         terminal: terminal.to_owned(),
     };
+    // A net label on the pin goes with it (`label_moves`), so it holds
+    // nothing in place.
     if state.junctions.iter().any(|junction| junction.pos == point)
-        || state.net_labels.iter().any(|label| label.pos == point)
         || state
             .bus_taps
             .iter()
