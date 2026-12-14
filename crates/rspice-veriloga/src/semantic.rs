@@ -10012,8 +10012,9 @@ impl SemanticAnalyzer {
         {
             return Err(CompileError::Semantic(SemanticError::new(
                 SemanticErrorKind::InvalidAnalogOperator(format!(
-                    "named $limit function '{selector}' requires numeric formal '{}', found {:?}",
-                    param.name, param.param_type
+                    "Named $limit function '{selector}' takes numbers, but its argument '{}' is \
+                     a string; declare it real or integer",
+                    param.name
                 )),
                 function.span,
             )));

@@ -2510,7 +2510,7 @@ impl Parser<'_> {
             .current()
             .text
             .clone()
-            .unwrap_or_else(|| format!("{:?}", self.current().kind).to_lowercase());
+            .unwrap_or_else(|| self.current().kind.spelling().trim_matches('\'').to_owned());
         ParseError::new(
             ParseErrorKind::UnsupportedAmsConstruct { keyword },
             self.current_span(),

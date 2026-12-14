@@ -255,3 +255,22 @@ fn a_nested_module_is_refused_once_by_name() {
         "{message}"
     );
 }
+
+/// A parse error names the token as the source holds it, never the
+/// parser's own name for the token's kind.
+#[test]
+fn an_empty_brace_list_names_the_brace_it_found() {
+    let error = rspice_veriloga::VerilogACompiler::default()
+        .compile_runtime(
+            "`include \"disciplines.vams\"\nmodule m(a); inout a; electrical a;\n\
+             integer k; analog begin k = {}; I(a) <+ k; end\nendmodule\n",
+            None,
+        )
+        .map(|_| ())
+        .expect_err("an empty brace list is an error");
+    let message = error.to_string();
+    assert!(
+        message.contains("found '}'") && !message.contains("RBrace"),
+        "{message}"
+    );
+}

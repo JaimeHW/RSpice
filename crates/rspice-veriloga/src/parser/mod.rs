@@ -793,11 +793,9 @@ impl<'a> Parser<'a> {
     fn expect_discipline_name(&mut self, context: &str) -> Result<SmolStr, ParseError> {
         match self.current().kind {
             TokenKind::Electrical | TokenKind::Voltage | TokenKind::Current => {
-                let text = self
-                    .current()
-                    .text
-                    .clone()
-                    .unwrap_or_else(|| format!("{:?}", self.current().kind).to_lowercase());
+                let text = self.current().text.clone().unwrap_or_else(|| {
+                    self.current().kind.spelling().trim_matches('\'').to_owned()
+                });
                 self.advance();
                 Ok(text.into())
             }
@@ -4328,11 +4326,9 @@ impl<'a> Parser<'a> {
             TokenKind::AmsDigital => Err(self.unsupported_ams_construct()),
             // Handle keywords used as identifiers (e.g., 'voltage' as a variable name)
             _ if self.current().kind.is_keyword() => {
-                let name = self
-                    .current()
-                    .text
-                    .clone()
-                    .unwrap_or_else(|| format!("{:?}", self.current().kind).to_lowercase());
+                let name = self.current().text.clone().unwrap_or_else(|| {
+                    self.current().kind.spelling().trim_matches('\'').to_owned()
+                });
                 self.advance();
 
                 // Check if it's a function call
@@ -4362,7 +4358,7 @@ impl<'a> Parser<'a> {
         if self.check(TokenKind::RBrace) {
             return Err(ParseError::expected(
                 "one or more brace elements",
-                "RBrace",
+                self.current().describe(),
                 self.current_span(),
             ));
         }
@@ -4389,7 +4385,7 @@ impl<'a> Parser<'a> {
             if self.check(TokenKind::RBrace) {
                 return Err(ParseError::expected(
                     "brace element after comma",
-                    "RBrace",
+                    self.current().describe(),
                     self.current_span(),
                 ));
             }
@@ -4687,7 +4683,7 @@ impl<'a> Parser<'a> {
             // Allow keywords as identifiers - use preserved text from lexer
             let text = self.current().text.clone().unwrap_or_else(|| {
                 // Fallback to formatting kind name if text not preserved
-                format!("{:?}", self.current().kind).to_lowercase()
+                self.current().kind.spelling().trim_matches('\'').to_owned()
             });
             self.advance();
             Ok(text)
@@ -4736,7 +4732,7 @@ impl<'a> Parser<'a> {
             .current()
             .text
             .clone()
-            .unwrap_or_else(|| format!("{:?}", self.current().kind).to_lowercase());
+            .unwrap_or_else(|| self.current().kind.spelling().trim_matches('\'').to_owned());
         ParseError::new(
             ParseErrorKind::UnsupportedGenerate { keyword },
             self.current_span(),
@@ -4754,7 +4750,7 @@ impl<'a> Parser<'a> {
             .current()
             .text
             .clone()
-            .unwrap_or_else(|| format!("{:?}", self.current().kind).to_lowercase());
+            .unwrap_or_else(|| self.current().kind.spelling().trim_matches('\'').to_owned());
         ParseError::new(
             ParseErrorKind::UnsupportedAmsConstruct { keyword },
             self.current_span(),
