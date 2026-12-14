@@ -866,6 +866,9 @@ pub(super) struct VerilogASourceKey {
     /// The macros the deck line predefined for the source, by identity;
     /// `None` when it defined none.
     defines: Option<[u8; 32]>,
+    /// Those macros themselves, which the preprocessor reads the source
+    /// under when the store looks for its module.
+    define_values: Vec<(String, Option<String>)>,
 }
 
 #[cfg(feature = "veriloga")]
@@ -880,6 +883,7 @@ impl VerilogASourceKey {
             external_cells: None,
             delay_select: Default::default(),
             defines: None,
+            define_values: Vec::new(),
         }
     }
 
@@ -889,6 +893,7 @@ impl VerilogASourceKey {
         self.external_cells = deck.cells_identity();
         self.delay_select = deck.delay_select;
         self.defines = deck.defines_identity();
+        self.define_values.clone_from(&deck.defines);
         self
     }
 
@@ -1354,25 +1359,74 @@ pub(super) fn veriloga_cache_root() -> PathBuf {
     std::env::temp_dir().join("rspice-veriloga-cache")
 }
 
+/// The files a compile of `source` reads, as the preprocessor reaches them
+/// under the deck's macros: each named from the source's folder, with its
+/// text. The standard headers are the compiler build's, which names the
+/// store's file already. `None` when the preprocessor cannot read the
+/// source, which the compile that follows reports.
+#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
+fn deck_source_closure(source: &VerilogASourceKey, limits: ResourceLimits) -> Option<[u8; 32]> {
+    let path = source.source_path.as_path();
+    let folder = path.parent()?;
+    let mut preprocessor = rspice_veriloga::Preprocessor::new();
+    for (name, value) in &source.define_values {
+        preprocessor.define(
+            name,
+            rspice_veriloga::preprocessor::MacroDef::simple(value.as_deref().unwrap_or("")),
+        );
+    }
+    preprocessor
+        .preprocess_file_with_limits(
+            path,
+            rspice_veriloga::SourceProviderLimits {
+                max_dependencies: usize::MAX,
+                max_total_source_bytes: limits.max_dependency_source_bytes,
+                max_include_depth: limits.max_include_depth,
+                max_expanded_bytes: limits.max_expanded_source_bytes,
+            },
+        )
+        .ok()?;
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"rspice.deck-closure\0");
+    let mut text = |text: &str| {
+        hash.update(&(text.len() as u64).to_le_bytes());
+        hash.update(text.as_bytes());
+    };
+    for document in preprocessor.dependency_documents() {
+        if document.origin == rspice_veriloga::SourceDocumentOrigin::BuiltIn {
+            continue;
+        }
+        text(&stored_file_name(
+            folder,
+            &canonicalize_for_cache(&document.logical_path),
+        ));
+        text(&document.source);
+    }
+    Some(*hash.finalize().as_bytes())
+}
+
 /// What the module a deck compiles from `source` is filed under in the
 /// compiled-module store: the name of the file the deck names and a digest of
-/// its bytes (`content`), the module it selects, and everything the deck
-/// gives the compile beyond its sources. The file's folder is not part of it,
-/// so a deck moved with its sources finds what its first run filed; the other
-/// files the compile read are kept with the module and checked when it is
-/// found. The compiler build names the file the store keeps it in.
+/// its bytes (`content`), the files its compile reads (`closure`), the module
+/// it selects, and everything the deck gives the compile beyond its sources.
+/// The files are named from the source's folder, so a deck moved with its
+/// sources finds what its first run filed, and two copies of one file beside
+/// different headers are filed apart. The compiler build names the file the
+/// store keeps it in.
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 fn deck_store_key(
     source: &VerilogASourceKey,
     file_name: &str,
     content: &[u8; 32],
+    closure: &[u8; 32],
 ) -> super::veriloga_store::CompiledModuleKey {
     let identity = |identity: &Option<[u8; 32]>| -> Vec<u8> {
         identity.map_or_else(Vec::new, |identity| identity.to_vec())
     };
-    let fields: [Vec<u8>; 9] = [
+    let fields: [Vec<u8>; 10] = [
         file_name.as_bytes().to_vec(),
         content.to_vec(),
+        closure.to_vec(),
         // Module names retain Verilog's case sensitivity, independently of
         // SPICE aliases; none selects the file's only module.
         source
@@ -1389,7 +1443,7 @@ fn deck_store_key(
         identity(&source.defines),
     ];
     super::veriloga_store::CompiledModuleKey::of_fields(
-        "rspice.deck-module/v1",
+        "rspice.deck-module/v2",
         fields.iter().map(Vec::as_slice),
     )
 }
@@ -2076,6 +2130,9 @@ fn persist_model_to_store(
                 path.display()
             )
         })?;
+    let Some(closure) = deck_source_closure(source, limits) else {
+        return Ok(());
+    };
     let files = entry
         .dependencies
         .iter()
@@ -2098,7 +2155,7 @@ fn persist_model_to_store(
         .collect();
     super::veriloga_store::store_deck_module(
         store,
-        deck_store_key(source, file_name, &content),
+        deck_store_key(source, file_name, &content, &closure),
         &entry.model,
         canonical_ir,
         files,
@@ -2162,8 +2219,14 @@ fn load_model_from_store(
         Err(VerilogADependencyReadError::ResourceLimit(error)) => return Err(error.into()),
         Err(VerilogADependencyReadError::Cancelled) => return Err(SimulationError::Aborted),
     };
-    let file =
-        super::veriloga_store::deck_module_path(store, deck_store_key(source, file_name, &content));
+    // The compile that follows says why the source cannot be read.
+    let Some(closure) = deck_source_closure(source, limits) else {
+        return Ok(None);
+    };
+    let file = super::veriloga_store::deck_module_path(
+        store,
+        deck_store_key(source, file_name, &content, &closure),
+    );
     let bytes = match read_cache_file_with_limits_and_abort(&file, limits, abort) {
         Ok(bytes) => bytes,
         Err(VerilogACacheRecordReadError::Missing) => return Ok(None),
@@ -3900,8 +3963,32 @@ endmodule
                 source,
                 path.file_name().and_then(|name| name.to_str()).unwrap(),
                 content.as_bytes(),
+                &deck_source_closure(source, ResourceLimits::default()).expect("read the source"),
             ),
         )
+    }
+
+    /// Two copies of one file beside different headers are filed apart,
+    /// and a source moved with its headers is filed as it was.
+    #[test]
+    fn a_deck_module_is_filed_under_the_files_its_compile_reads() {
+        let root = unique_test_root("deck-closure-key");
+        let folder = |name: &str, gain: &str| {
+            let folder = root.join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(
+                folder.join("amp.va"),
+                "`include \"gain.inc\"\nmodule amp; endmodule\n",
+            )
+            .unwrap();
+            std::fs::write(folder.join("gain.inc"), format!("`define GAIN {gain}\n")).unwrap();
+            VerilogASourceKey::new(&folder.join("amp.va"), None)
+        };
+        let (two, three, moved) = (folder("a", "2"), folder("b", "3"), folder("c", "2"));
+        let store = root.join("store");
+        assert_ne!(store_file(&two, &store), store_file(&three, &store));
+        assert_eq!(store_file(&two, &store), store_file(&moved, &store));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -4015,7 +4102,12 @@ endmodule
         let content = blake3::hash(&std::fs::read(&source).unwrap());
         super::super::veriloga_store::store_deck_module(
             &store,
-            deck_store_key(&key, "stamp.va", content.as_bytes()),
+            deck_store_key(
+                &key,
+                "stamp.va",
+                content.as_bytes(),
+                &deck_source_closure(&key, ResourceLimits::default()).unwrap(),
+            ),
             &entry.model,
             &damaged,
             vec![super::super::veriloga_store::StoredSourceFile {
