@@ -2294,6 +2294,20 @@ pub mod autodiff {
     /// All-axes mask (saturation value)
     const ALL_AXES: AxisMask = !0;
 
+    /// The axes one `ddx` differentiates along.
+    fn ddx_axis_mask(axis: DdxAxis, num_nodes: usize) -> AxisMask {
+        match axis {
+            DdxAxis::Potential { pos, neg } => pos
+                .into_iter()
+                .chain(neg)
+                .map(|node| axis_bit(&DerivativeWrt::Voltage(node), num_nodes))
+                .fold(0, |mask, bit| mask | bit),
+            DdxAxis::BranchCurrent { ordinal, .. } => {
+                axis_bit(&DerivativeWrt::BranchCurrent(ordinal), num_nodes)
+            }
+        }
+    }
+
     /// Bit for one differentiation axis
     fn axis_bit(wrt: &DerivativeWrt, num_nodes: usize) -> AxisMask {
         let ordinal = match wrt {
@@ -2964,6 +2978,12 @@ pub mod autodiff {
         families: HashMap<SmolStr, SmolStr>,
         deps: &'a HashMap<SmolStr, AxisMask>,
         orders: HashMap<SmolStr, usize>,
+        num_nodes: usize,
+        /// Every axis a `ddx` differentiates along where its own derivative
+        /// is demanded. A second-order jet is read only as the derivative of
+        /// such a `ddx`, `d/db (d/da y)` with `a` its axis, so these are the
+        /// only first axes a second-order layer needs.
+        second_axes: AxisMask,
     }
 
     impl ShadowDemand<'_> {
@@ -3028,7 +3048,13 @@ pub mod autodiff {
                     }
                     self.expression(index, 0, pending);
                 }
-                Node::Ddx { expr, .. } => self.expression(expr, order + 1, pending),
+                Node::Ddx { expr, axis } => {
+                    if order > 0 {
+                        self.second_axes |=
+                            ddx_axis_mask(self.arena.ddx_axis(axis), self.num_nodes);
+                    }
+                    self.expression(expr, order + 1, pending)
+                }
                 Node::FreezeDerivative(expr) => self.expression(expr, 0, pending),
                 Node::Conditional(..) => {
                     let (arms, tail) = self.arena.conditional_chain(expr);
@@ -3043,8 +3069,20 @@ pub mod autodiff {
                     arena::for_each_child(arena, &node, &mut |child| {
                         self.expression(child, order, pending);
                     });
+                    // A noise source is zero in the Jacobian whatever its
+                    // power (`derivative_axes`), so its operands are read for
+                    // their values alone and demand no derivative.
+                    let operand_order = match node {
+                        Node::Heavy(_, id) => match arena.heavy(id) {
+                            Heavy::WhiteNoise { .. }
+                            | Heavy::FlickerNoise { .. }
+                            | Heavy::NoiseTable { .. } => 0,
+                            _ => order,
+                        },
+                        _ => order,
+                    };
                     for child in arena::operator_operands(arena, &node) {
-                        self.expression(child, order, pending);
+                        self.expression(child, operand_order, pending);
                     }
                 }
             }
@@ -3344,6 +3382,8 @@ pub mod autodiff {
             families,
             deps: &deps,
             orders: HashMap::new(),
+            num_nodes,
+            second_axes: 0,
         };
         let mut pending = HashMap::new();
         for &expr in contributions {
@@ -3353,10 +3393,12 @@ pub mod autodiff {
         demand.assignments(assignments, &mut pending, &mut plans)?;
         let orders = demand.orders;
         let families = demand.families;
+        let second_axes = demand.second_axes;
         span.finish(&format!(
-            "live={} max_order={}",
+            "live={} max_order={} second_axes={}",
             orders.len(),
-            orders.values().copied().max().unwrap_or(0)
+            orders.values().copied().max().unwrap_or(0),
+            second_axes.count_ones()
         ));
         if orders.is_empty() {
             return Ok(ShadowContext::default());
@@ -3397,7 +3439,7 @@ pub mod autodiff {
                         .collect::<Vec<_>>()
                 }),
             )];
-            for _ in 0..order {
+            for depth in 0..order {
                 let mut next = Vec::new();
                 for (name, members) in layer {
                     ctx.shadowed.insert(name.clone(), mask);
@@ -3436,6 +3478,17 @@ pub mod autodiff {
                                 is_state: false,
                                 evaluation_input,
                             });
+                        }
+                        // A second-order jet is differentiated again only
+                        // along a `ddx` axis (`ShadowDemand::second_axes`), so
+                        // a first-order shadow on any other axis gets no
+                        // shadows of its own: a model whose contributions
+                        // read one `ddx` of a charge no longer carries the
+                        // whole Hessian of everything upstream of it. A third
+                        // order or higher keeps every axis.
+                        if order == 2 && depth == 0 && second_axes & axis_bit(&wrt, num_nodes) == 0
+                        {
+                            continue;
                         }
                         next.push((shadow, shadow_members));
                     }
