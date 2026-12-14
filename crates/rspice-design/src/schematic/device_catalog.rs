@@ -334,7 +334,7 @@ const ENGINE_ONLY_XSPICE_DEVICES: &[CatalogXspiceDeviceDescriptor] = &[
         "Analog File Source",
         "xspice_file_source.svg",
         ["file", "waveform file", "csv"],
-        Some(ComponentCategory::Sources),
+        None,
     ),
     xspice_device!(
         "rspice.xspice.hyst",
@@ -470,7 +470,7 @@ const ENGINE_ONLY_XSPICE_DEVICES: &[CatalogXspiceDeviceDescriptor] = &[
         "PWL Time-Series Source",
         "xspice_pwlts.svg",
         ["pwl", "time series", "piecewise linear"],
-        Some(ComponentCategory::Sources),
+        None,
     ),
     xspice_device!(
         "rspice.xspice.real_delay",
