@@ -25,6 +25,9 @@ pub struct Nature {
     /// The nature this is derived from (for ddt/idt)
     pub idt_nature: Option<String>,
     pub ddt_nature: Option<String>,
+    /// Numeric attributes beyond the predefined ones (`maxval`, `huge`,
+    /// `blowup`), inherited from the base nature unless redeclared.
+    pub attributes: std::collections::BTreeMap<String, f64>,
     /// Source location (for user-defined natures)
     pub span: Option<Span>,
 }
@@ -40,6 +43,7 @@ impl Nature {
             access: access.to_string(),
             idt_nature: None,
             ddt_nature: None,
+            attributes: std::collections::BTreeMap::new(),
             span: None,
         }
     }

@@ -4153,6 +4153,9 @@ impl<'a> Parser<'a> {
                         span,
                     }));
                 }
+                if let Some(reference) = self.parse_nature_attribute_reference() {
+                    return Ok(reference);
+                }
                 let name = self.parse_reference_name("identifier")?;
                 // IEEE 1364-2005 A.8.2: attributes may stand between a
                 // function's name and its arguments; they carry no meaning
@@ -4398,9 +4401,27 @@ impl<'a> Parser<'a> {
         let mut potential = None;
         let mut flow = None;
         let mut domain = None;
+        let mut overrides = Vec::new();
 
         while !self.check(TokenKind::Enddiscipline) && !self.at_end() {
-            if self.match_token(TokenKind::Potential) {
+            if (self.check(TokenKind::Potential) || self.check(TokenKind::Flow))
+                && self.peek_is(TokenKind::Dot)
+            {
+                let start = self.current_span();
+                let flow = self.check(TokenKind::Flow);
+                self.advance();
+                self.advance();
+                let attribute = self.nature_attribute_name()?;
+                self.expect(TokenKind::Assign_)?;
+                let value = self.parse_expression()?;
+                self.expect(TokenKind::Semicolon)?;
+                overrides.push(NatureOverride {
+                    flow,
+                    attribute,
+                    value,
+                    span: start.extend(self.previous_span()),
+                });
+            } else if self.match_token(TokenKind::Potential) {
                 potential = Some(self.expect_identifier("potential nature")?.into());
                 self.expect(TokenKind::Semicolon)?;
             } else if self.match_token(TokenKind::Flow) {
@@ -4424,8 +4445,24 @@ impl<'a> Parser<'a> {
             potential,
             flow,
             domain,
+            overrides,
             span: start.extend(self.previous_span()),
         })
+    }
+
+    /// The name of a nature attribute: a predefined one, which the lexer
+    /// reads as a keyword, or any other identifier.
+    fn nature_attribute_name(&mut self) -> Result<SmolStr, ParseError> {
+        let name = match self.current().kind {
+            TokenKind::Abstol => "abstol".into(),
+            TokenKind::Units => "units".into(),
+            TokenKind::Access => "access".into(),
+            TokenKind::Idt_Nature => "idt_nature".into(),
+            TokenKind::Ddt_Nature => "ddt_nature".into(),
+            _ => return Ok(self.expect_identifier("nature attribute")?.into()),
+        };
+        self.advance();
+        Ok(name)
     }
 
     /// Parse nature definition
@@ -4440,6 +4477,7 @@ impl<'a> Parser<'a> {
         let mut abstol = None;
         let mut idt_nature = None;
         let mut ddt_nature = None;
+        let mut attributes = Vec::new();
 
         // Optional base nature: nature Voltage : base_nature
         if self.match_token(TokenKind::Colon) {
@@ -4474,6 +4512,11 @@ impl<'a> Parser<'a> {
                 self.expect(TokenKind::Assign_)?;
                 ddt_nature = Some(self.expect_identifier("ddt_nature")?.into());
                 self.expect(TokenKind::Semicolon)?;
+            } else if self.check(TokenKind::Identifier) && self.peek_is(TokenKind::Assign_) {
+                let name = self.nature_attribute_name()?;
+                self.expect(TokenKind::Assign_)?;
+                attributes.push((name, self.parse_expression()?));
+                self.expect(TokenKind::Semicolon)?;
             } else {
                 return Err(self.unsupported_current("nature property"));
             }
@@ -4488,6 +4531,7 @@ impl<'a> Parser<'a> {
             abstol,
             idt_nature,
             ddt_nature,
+            attributes,
             span: start.extend(self.previous_span()),
         })
     }
@@ -4846,6 +4890,56 @@ impl<'a> Parser<'a> {
                 .get(self.pos + 2 + close)
                 .is_some_and(|token| token.kind == TokenKind::Contribute)
         })
+    }
+
+    /// `net.potential.abstol` or `branch.flow.attribute` (LRM 2.4 section
+    /// 5.5.3), as the internal call the analyzer folds to the attribute's
+    /// value once the net's discipline is known.
+    fn parse_nature_attribute_reference(&mut self) -> Option<Expression> {
+        let token = |offset: usize| self.tokens.get(self.pos + offset);
+        let quantity = match token(2)?.kind {
+            TokenKind::Potential => "potential",
+            TokenKind::Flow => "flow",
+            _ => return None,
+        };
+        if token(0)?.kind != TokenKind::Identifier
+            || token(1)?.kind != TokenKind::Dot
+            || token(3)?.kind != TokenKind::Dot
+        {
+            return None;
+        }
+        let attribute = token(4)?;
+        let attribute_name: SmolStr = match attribute.kind {
+            TokenKind::Abstol => "abstol".into(),
+            TokenKind::Units => "units".into(),
+            TokenKind::Access => "access".into(),
+            TokenKind::Idt_Nature => "idt_nature".into(),
+            TokenKind::Ddt_Nature => "ddt_nature".into(),
+            TokenKind::Identifier => attribute.text.clone()?.into(),
+            _ => return None,
+        };
+        let attribute_span = attribute.span;
+        let start = self.current_span();
+        let net: SmolStr = self.current().text.clone()?.into();
+        for _ in 0..5 {
+            self.advance();
+        }
+        let span = start.extend(self.previous_span());
+        Some(Expression::SystemFunction(SystemFunction {
+            name: NATURE_ATTRIBUTE_REFERENCE.into(),
+            args: vec![
+                Expression::Identifier(Identifier { name: net, span: start }),
+                Expression::StringLit(StringLit {
+                    value: quantity.into(),
+                    span,
+                }),
+                Expression::StringLit(StringLit {
+                    value: attribute_name,
+                    span: attribute_span,
+                }),
+            ],
+            span,
+        }))
     }
 
     fn peek_is(&self, kind: TokenKind) -> bool {

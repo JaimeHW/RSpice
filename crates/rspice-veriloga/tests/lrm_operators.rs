@@ -168,3 +168,55 @@ fn placement_functions_read_their_defaults() {
     );
 }
 
+/// LRM 2.4 section 3.6.1: a nature may declare attributes of its own, and a
+/// derived nature inherits them; section 5.5.3 reads one through a net.
+#[test]
+fn nature_attributes_are_declared_inherited_and_read_through_a_net() {
+    let fixture = DeviceFixture::compile(
+        "`include \"disciplines.vams\"\n\
+         nature HiVoltage : Voltage;\n  abstol = 1e-3;\n  maxval = 1e4;\n  huge = 2.5e26;\nendnature\n\
+         nature HigherVoltage : HiVoltage;\n  maxval = 2e4;\nendnature\n\
+         discipline hv; potential HigherVoltage; flow Current; enddiscipline\n\
+         module m(a, o); inout a, o; electrical o; hv a;\n\
+         analog I(o) <+ a.potential.abstol + a.potential.maxval + o.flow.abstol \
+         + a.potential.huge * 0;\nendmodule\n",
+    );
+    let mut device = fixture.device("X", &[1, 2]);
+    device.update_voltages(&[0.0, 0.0]);
+    let value = device.try_evaluate().expect("the module evaluates")[0];
+    assert_eq!(value, 1e-3 + 2e4 + 1e-12);
+}
+
+/// LRM 2.4 section 3.6.2.5: a discipline overrides an attribute of a nature
+/// it binds, for its own nets only.
+#[test]
+fn a_discipline_overrides_the_attributes_of_its_natures() {
+    let fixture = DeviceFixture::compile(
+        "`include \"disciplines.vams\"\n\
+         discipline lowv;\n  potential Voltage;\n  potential.abstol = 1e-9;\n  flow Current;\n  \
+         flow.abstol = 1e-15;\nenddiscipline\n\
+         module m(a, o); inout a, o; lowv a; electrical o;\n\
+         analog I(o) <+ a.potential.abstol + a.flow.abstol + o.potential.abstol;\nendmodule\n",
+    );
+    let mut device = fixture.device("X", &[1, 2]);
+    device.update_voltages(&[0.0, 0.0]);
+    assert_eq!(
+        device.try_evaluate().expect("the module evaluates")[0],
+        1e-9 + 1e-15 + 1e-6
+    );
+}
+
+#[test]
+fn a_discipline_cannot_override_an_access_function() {
+    let error = rspice_veriloga::VerilogACompiler::default()
+        .compile_runtime(
+            "`include \"disciplines.vams\"\n\
+             discipline odd; potential Voltage; potential.access = Q; flow Current; enddiscipline\n\
+             module m(a); inout a; odd a; analog V(a) <+ 1; endmodule\n",
+            None,
+        )
+        .map(|_| ())
+        .expect_err("an access override refuses");
+    assert!(error.to_string().contains("cannot override the access"), "{error}");
+}
+

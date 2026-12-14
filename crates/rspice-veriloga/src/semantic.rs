@@ -1361,11 +1361,32 @@ impl SemanticAnalyzer {
             })?
         };
 
+        let mut attributes = base.map(|base| base.attributes.clone()).unwrap_or_default();
+        for (name, value) in &nature.attributes {
+            match value {
+                // A text attribute has no numeric value to read.
+                Expression::StringLit(_) => {}
+                value => {
+                    let value = Self::eval_const_with(value, &HashMap::new()).ok_or_else(|| {
+                        CompileError::Semantic(SemanticError::new(
+                            SemanticErrorKind::InvalidExpression(format!(
+                                "The value of attribute '{name}' of nature '{}' must be a \
+                                 constant.",
+                                nature.name
+                            )),
+                            value.span(),
+                        ))
+                    })?;
+                    attributes.insert(name.to_string(), value);
+                }
+            }
+        }
         self.disciplines.add_nature(Nature {
             name: nature.name.to_string(),
             base: nature.base.as_ref().map(ToString::to_string),
             units,
             abstol,
+            attributes,
             access,
             idt_nature: nature
                 .idt_nature
@@ -1402,14 +1423,191 @@ impl SemanticAnalyzer {
             DomainKind::Continuous => Domain::Continuous,
             DomainKind::Discrete => Domain::Discrete,
         };
+        let potential = self.overridden_nature(discipline, false)?;
+        let flow = self.overridden_nature(discipline, true)?;
         self.disciplines.add_discipline(Discipline {
             name: discipline.name.to_string(),
             domain,
-            potential: discipline.potential.as_ref().map(|s| s.to_string()),
-            flow: discipline.flow.as_ref().map(|s| s.to_string()),
+            potential,
+            flow,
             span: Some(discipline.span),
         });
         Ok(())
+    }
+
+    /// The nature `discipline` binds to its flow (or potential). Where the
+    /// discipline overrides attributes of it (LRM 2.4 section 3.6.2.5), a
+    /// nature derived from the bound one with those attributes, named
+    /// `discipline.flow`, so every reader of the discipline's nature sees the
+    /// override.
+    fn overridden_nature(
+        &mut self,
+        discipline: &DisciplineDef,
+        flow: bool,
+    ) -> CompileResult<Option<String>> {
+        let (bound, quantity) = if flow {
+            (discipline.flow.as_ref(), "flow")
+        } else {
+            (discipline.potential.as_ref(), "potential")
+        };
+        let overrides: Vec<_> = discipline
+            .overrides
+            .iter()
+            .filter(|item| item.flow == flow)
+            .collect();
+        let Some(first) = overrides.first() else {
+            return Ok(bound.map(ToString::to_string));
+        };
+        let refuse = |message: String, span: Span| {
+            CompileError::Semantic(SemanticError::new(
+                SemanticErrorKind::InvalidExpression(message),
+                span,
+            ))
+        };
+        let Some(base) = bound.and_then(|name| self.disciplines.get_nature(name)) else {
+            return Err(refuse(
+                format!(
+                    "Discipline '{}' overrides an attribute of its {quantity} nature, but binds \
+                     no {quantity} nature. Bind one with `{quantity} <nature>;` first.",
+                    discipline.name
+                ),
+                first.span,
+            ));
+        };
+        let mut nature = base.clone();
+        nature.name = format!("{}.{quantity}", discipline.name);
+        nature.base = Some(base.name.clone());
+        nature.span = Some(discipline.span);
+        for item in overrides {
+            match item.attribute.as_str() {
+                "access" | "idt_nature" | "ddt_nature" => {
+                    return Err(refuse(
+                        format!(
+                            "A discipline cannot override the {} of a nature. Declare a nature \
+                             with the {} you need and bind it instead.",
+                            item.attribute, item.attribute
+                        ),
+                        item.span,
+                    ));
+                }
+                "units" => match &item.value {
+                    Expression::StringLit(units) => nature.units = units.value.to_string(),
+                    other => {
+                        return Err(refuse(
+                            "The units of a nature are a string, such as \"V\".".into(),
+                            other.span(),
+                        ));
+                    }
+                },
+                attribute => {
+                    let value = Self::eval_const_with(&item.value, &HashMap::new())
+                        .filter(|value| value.is_finite())
+                        .ok_or_else(|| {
+                            refuse(
+                                format!(
+                                    "The value discipline '{}' gives {quantity}.{attribute} \
+                                     must be a finite constant.",
+                                    discipline.name
+                                ),
+                                item.value.span(),
+                            )
+                        })?;
+                    if attribute == "abstol" {
+                        if value < 0.0 {
+                            return Err(refuse(
+                                format!(
+                                    "An abstol cannot be negative, but discipline '{}' sets \
+                                     {quantity}.abstol to {value}.",
+                                    discipline.name
+                                ),
+                                item.value.span(),
+                            ));
+                        }
+                        nature.abstol = value;
+                    } else {
+                        nature.attributes.insert(attribute.to_string(), value);
+                    }
+                }
+            }
+        }
+        let name = nature.name.clone();
+        self.disciplines.add_nature(nature);
+        Ok(Some(name))
+    }
+
+    /// The value of `net.potential.attribute` or `net.flow.attribute` (LRM
+    /// 2.4 section 5.5.3): the attribute of the nature the net's discipline
+    /// binds.
+    fn nature_attribute_value(&self, call: &SystemFunction) -> CompileResult<Expression> {
+        let refuse = |message: String| {
+            CompileError::Semantic(SemanticError::new(
+                SemanticErrorKind::InvalidExpression(message),
+                call.span,
+            ))
+        };
+        let [
+            Expression::Identifier(net),
+            Expression::StringLit(quantity),
+            Expression::StringLit(attribute),
+        ] = call.args.as_slice()
+        else {
+            return Err(refuse("A nature attribute reference is malformed.".into()));
+        };
+        let resolved = self.resolve_substituted_name(&net.name);
+        let discipline = match self.symbols.lookup(&resolved) {
+            Some(symbol)
+                if matches!(
+                    symbol.kind,
+                    SymbolKind::Node | SymbolKind::Port | SymbolKind::Branch
+                ) =>
+            {
+                symbol
+                    .attrs
+                    .discipline
+                    .clone()
+                    .unwrap_or_else(|| "electrical".into())
+            }
+            _ => {
+                return Err(refuse(format!(
+                    "'{}' is not a net or a branch, so it has no {} attributes to read.",
+                    net.name, quantity.value
+                )));
+            }
+        };
+        let nature = self
+            .disciplines
+            .get_discipline(&discipline)
+            .and_then(|discipline| {
+                if quantity.value == "flow" {
+                    discipline.flow.as_deref()
+                } else {
+                    discipline.potential.as_deref()
+                }
+            })
+            .and_then(|name| self.disciplines.get_nature(name))
+            .ok_or_else(|| {
+                refuse(format!(
+                    "The discipline '{discipline}' of '{}' binds no {} nature.",
+                    net.name, quantity.value
+                ))
+            })?;
+        let value = match attribute.value.as_str() {
+            "abstol" => nature.abstol,
+            "access" | "idt_nature" | "ddt_nature" | "units" => {
+                return Err(refuse(format!(
+                    "The {} of a nature has no numeric value to read; only abstol and the \
+                     numeric attributes a nature declares can be read this way.",
+                    attribute.value
+                )));
+            }
+            other => *nature.attributes.get(other).ok_or_else(|| {
+                refuse(format!(
+                    "Nature '{}' has no attribute '{other}'.",
+                    nature.name
+                ))
+            })?,
+        };
+        Ok(Self::number_expr(value, call.span))
     }
 
     fn require_discipline(&self, name: &str, span: Span) -> CompileResult<()> {
@@ -8914,6 +9112,9 @@ impl SemanticAnalyzer {
                     {
                         return Ok(value);
                     }
+                }
+                if f.name == NATURE_ATTRIBUTE_REFERENCE {
+                    return self.nature_attribute_value(f);
                 }
                 self.validate_limit_call(f)?;
                 if let Some(limit) = self.lower_custom_limit_call(f)? {

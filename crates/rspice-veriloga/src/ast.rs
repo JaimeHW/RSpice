@@ -2482,8 +2482,25 @@ pub struct DisciplineDef {
     pub potential: Option<SmolStr>,
     pub flow: Option<SmolStr>,
     pub domain: Option<DomainKind>,
+    /// `potential.abstol = 1e-9;`: attributes of a bound nature the
+    /// discipline overrides (LRM 2.4 section 3.6.2.5).
+    pub overrides: Vec<NatureOverride>,
     pub span: Span,
 }
+
+/// One attribute a discipline overrides on the nature it binds.
+#[derive(Debug, Clone)]
+pub struct NatureOverride {
+    /// The flow nature's attribute, else the potential nature's.
+    pub flow: bool,
+    pub attribute: SmolStr,
+    pub value: Expression,
+    pub span: Span,
+}
+
+/// The internal call `net.potential.abstol` parses to (LRM 2.4 section
+/// 5.5.3): the net, `"potential"` or `"flow"`, and the attribute's name.
+pub(crate) const NATURE_ATTRIBUTE_REFERENCE: &str = "$rspice_nature_attribute";
 
 /// Domain kind
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2502,6 +2519,9 @@ pub struct NatureDef {
     pub abstol: Option<Expression>,
     pub idt_nature: Option<SmolStr>,
     pub ddt_nature: Option<SmolStr>,
+    /// Attributes beyond the predefined ones (`maxval = 1e4;`), which LRM
+    /// 2.4 section 3.6.1 lets a nature declare.
+    pub attributes: Vec<(SmolStr, Expression)>,
     pub span: Span,
 }
 

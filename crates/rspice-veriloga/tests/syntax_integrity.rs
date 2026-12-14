@@ -376,21 +376,6 @@ endmodule
 }
 
 #[test]
-fn unsupported_nature_properties_are_not_silently_discarded() {
-    assert_unsupported(
-        r#"
-nature custom_potential;
-    access = CP;
-    unsupported_property = 1;
-endnature
-module invalid_nature;
-endmodule
-"#,
-        "Unsupported nature property: unsupported_property",
-    );
-}
-
-#[test]
 fn analog_functions_accept_direct_body_statements() {
     let model = DeviceFixture::compile(
         r#"
