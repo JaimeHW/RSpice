@@ -306,6 +306,22 @@ impl SourceTimeBasis {
 }
 
 impl crate::circuit::CircuitData {
+    /// Each electronic load's private setpoint source by its name, beside the
+    /// load's own name.
+    pub(crate) fn electronic_load_holders(&self) -> Vec<(&str, &str)> {
+        let sources = &self.voltage_sources;
+        self.electronic_loads
+            .iter()
+            .filter_map(|load| {
+                (0..sources.names.len())
+                    .find(|&index| {
+                        sources.node_pos[index] == load.setpoint && sources.node_neg[index] == 0
+                    })
+                    .map(|index| (sources.names[index].as_str(), load.name.as_str()))
+            })
+            .collect()
+    }
+
     /// Every independent source's waveform with the name its reader wrote:
     /// the private source that carries an electronic load's setpoint goes by
     /// the load's name, so a refusal of its waveform names the load.
@@ -320,17 +336,7 @@ impl crate::circuit::CircuitData {
         ),
     > {
         let sources = &self.voltage_sources;
-        let holders = self
-            .electronic_loads
-            .iter()
-            .filter_map(|load| {
-                (0..sources.names.len())
-                    .find(|&index| {
-                        sources.node_pos[index] == load.setpoint && sources.node_neg[index] == 0
-                    })
-                    .map(|index| (sources.names[index].as_str(), load.name.as_str()))
-            })
-            .collect::<Vec<_>>();
+        let holders = self.electronic_load_holders();
         sources
             .transient_specs_named_with_pwl()
             .map(move |(name, spec, pwl)| {

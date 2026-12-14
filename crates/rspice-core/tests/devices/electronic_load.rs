@@ -276,6 +276,33 @@ fn a_periodic_steady_state_refuses_an_unrepeated_load_by_its_name() {
 }
 
 #[test]
+fn a_periodic_tone_list_names_a_load_by_its_name() {
+    // A load whose pulse repeats every period is one of the circuit's
+    // periodic sources, so a driven tone list names it, by its own name.
+    let deck = "tones e-load\nV1 in 0 SIN(6 0.5 1k)\nR1 in out 2\n\
+                I5 out 0 PULSE(0.5 1 0 10u 10u 400u 1m) LOAD=CC\n.end\n";
+    let netlist = parse(deck);
+    let engine = Engine::default();
+    let names = |list: &[&str]| {
+        list.iter()
+            .map(|name| (*name).to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        engine.driven_pss_tone_sources(&netlist).expect("the tones"),
+        names(&["I5", "V1"])
+    );
+    engine
+        .validate_periodic_source_contract(&netlist, &names(&["V1", "I5"]), 1e3)
+        .unwrap_or_else(|error| panic!("the load completes the tone list: {error}"));
+    let refusal = engine
+        .validate_periodic_source_contract(&netlist, &names(&["V1"]), 1e3)
+        .expect_err("a tone list without the load is incomplete")
+        .to_string();
+    assert!(refusal.ends_with("omitted: I5"), "{refusal}");
+}
+
+#[test]
 fn harmonic_balance_starts_from_the_operating_point() {
     // A 2 W load on a steady 6 V supply through 2 ohms has no solution below
     // its knee, so harmonic balance has to start from the operating point,

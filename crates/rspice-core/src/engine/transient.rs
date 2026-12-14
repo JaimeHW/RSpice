@@ -3645,11 +3645,12 @@ impl Engine {
     }
 
     fn elaborated_transient_source_names(circuit: &crate::circuit::CircuitData) -> Vec<String> {
+        let holders = circuit.electronic_load_holders();
         let mut names = circuit
             .voltage_sources
             .transient_specs_named_with_pwl()
             .chain(circuit.current_sources.transient_specs_named_with_pwl())
-            .map(|(name, _, _)| name.to_owned())
+            .map(|(name, _, _)| Self::source_name_as_written(&holders, name).to_owned())
             .collect::<Vec<_>>();
         names.sort_by(|left, right| {
             left.to_ascii_lowercase()
@@ -3744,10 +3745,11 @@ impl Engine {
             .map(|(name, _, _)| name.to_ascii_lowercase())
             .collect::<std::collections::HashSet<_>>();
         if selected != available {
+            let holders = circuit.electronic_load_holders();
             let mut omitted = sources
                 .iter()
                 .filter(|(name, _, _)| !selected.contains(&name.to_ascii_lowercase()))
-                .map(|(name, _, _)| (*name).to_owned())
+                .map(|(name, _, _)| Self::source_name_as_written(&holders, name).to_owned())
                 .collect::<Vec<_>>();
             omitted.sort_by_key(|name| name.to_ascii_lowercase());
             return Err(SimulationError::Circuit(format!(
@@ -3785,10 +3787,23 @@ impl Engine {
         Ok(())
     }
 
+    /// The name a source's reader wrote: an electronic load's private
+    /// setpoint source goes by the load's name.
+    fn source_name_as_written<'a>(holders: &[(&'a str, &'a str)], name: &'a str) -> &'a str {
+        holders
+            .iter()
+            .find(|(holder, _)| *holder == name)
+            .map_or(name, |(_, load)| *load)
+    }
+
+    /// Validate a source selection and answer it in the circuit's own names.
+    /// An electronic load is selected by its name, which stands for the
+    /// private source that carries its setpoint.
     fn validated_transient_source_selection(
         circuit: &crate::circuit::CircuitData,
         source_names: &[String],
     ) -> Result<std::collections::HashSet<String>, SimulationError> {
+        let holders = circuit.electronic_load_holders();
         let available = circuit
             .voltage_sources
             .names
@@ -3810,17 +3825,24 @@ impl Engine {
                     "transient source selection contains an empty source name".to_string(),
                 ));
             }
-            if !selected.insert(normalized.clone()) {
+            let circuit_name = holders
+                .iter()
+                .find(|(_, load)| load.eq_ignore_ascii_case(&normalized))
+                .map_or_else(
+                    || normalized.clone(),
+                    |(holder, _)| holder.to_ascii_lowercase(),
+                );
+            if !selected.insert(circuit_name.clone()) {
                 return Err(SimulationError::Circuit(format!(
                     "transient source selection repeats independent source '{normalized}'"
                 )));
             }
-            if !available.contains(&normalized) {
+            if !available.contains(&circuit_name) {
                 return Err(SimulationError::Circuit(format!(
                     "transient source selection references unknown independent source '{normalized}'"
                 )));
             }
-            if !transient.contains(&normalized) {
+            if !transient.contains(&circuit_name) {
                 return Err(SimulationError::Circuit(format!(
                     "transient source selection '{normalized}' has no time-varying waveform"
                 )));
