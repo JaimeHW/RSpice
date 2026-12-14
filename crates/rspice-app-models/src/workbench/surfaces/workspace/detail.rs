@@ -241,6 +241,21 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
     let mut edit_copy = false;
     let mut update = false;
     let mut copy = false;
+    let mut locate = false;
+    // A part whose file is not where the project expects it says so, in the
+    // words every place gives the file, and offers Locate… as the file's
+    // own pane does: a run cannot read the part until the file is found.
+    let missing = match &part.source {
+        SourceKey::File(name) => cx
+            .model
+            .model_file_status(name)
+            .filter(|status| matches!(status.state, ModelFileState::NotFound { .. })),
+        _ => None,
+    };
+    let locate_refusal = match &part.source {
+        SourceKey::File(name) if missing.is_some() => cx.model.model_file_locate_refusal(name),
+        _ => None,
+    };
     let placement = super::in_hand::placement(part, catalog, cx.model);
     let line = match part.bins {
         1 => format!("{} \u{b7} {}", part.kind, written_at(part)),
@@ -272,10 +287,19 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
         let mut button = Button::new("Place");
         // The accent marks the page's one action while it can be taken; a
         // refused Place is the kit's disabled button, whatever its accent.
-        if refusal.is_none() {
+        // Locate… takes it while the part's file is not found.
+        if refusal.is_none() && missing.is_none() {
             button = button.accent();
         }
         place = button.unavailable(refusal).show(ui).clicked();
+        if missing.is_some() {
+            locate = Button::new("Locate\u{2026}")
+                .accent()
+                .unavailable(locate_refusal.clone())
+                .show(ui)
+                .on_hover_text("Point the project at the part's file where it is now.")
+                .clicked();
+        }
         if !part.older.is_empty() {
             update = Button::new("Update\u{2026}")
                 .show(ui)
@@ -297,7 +321,12 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
             .map(|path| shown_path(path, catalog.project_folder.as_deref()))
     };
     if let Some(path) = path.as_deref() {
-        facts.push(Fact::path("File", path));
+        let fact = Fact::path("File", path);
+        facts.push(if missing.is_some() {
+            fact.problem(Problem::Failure)
+        } else {
+            fact
+        });
     }
     let section;
     if let Some(name) = part.section.as_deref() {
@@ -305,6 +334,12 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
         facts.push(Fact::new("Section", &section));
     }
     let where_written = std::mem::take(&mut facts);
+    let said = missing
+        .as_ref()
+        .map(|status| format!("{}: {}", status.label(), status.detail()));
+    if let Some(said) = said.as_deref() {
+        facts.push(Fact::new("Status", said).problem(Problem::Failure));
+    }
     let newer = newer_model_fact(part);
     if let Some(newer) = newer.as_deref() {
         facts.push(Fact::new("Newer model", newer));
@@ -460,6 +495,9 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
     }
     if update {
         cx.state.workspace.updating = Some(part.key.clone());
+    }
+    if locate && let SourceKey::File(name) = &part.source {
+        crate::workbench::models::ModelsFeature::locate_model_file(cx, name);
     }
 }
 
