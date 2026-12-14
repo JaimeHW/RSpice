@@ -1007,6 +1007,31 @@ impl<'u> FormRows<'u> {
         })
     }
 
+    /// One check whose effect is said on hover, for a choice whose words
+    /// name it and whose reach (what it copies, say) depends on the draft.
+    /// Returns `true` when it changed.
+    pub fn check_with_hint(
+        &mut self,
+        label: &str,
+        words: &str,
+        value: &mut bool,
+        hint: &str,
+    ) -> bool {
+        let line_h = mark_line_height(self.ui);
+        let trim = mark_block_trim(self.ui, line_h);
+        let id = self.ui.id().with(("command-form.check", label, words));
+        self.block(label, line_h - 2.0 * trim, |ui, width| {
+            let mark_line = allocate_mark_line(ui, width, line_h, trim, 0, 1);
+            let left = mark_line.line.left();
+            let response = mark_control(ui, id, left, mark_line, words, *value, MarkKind::Check)
+                .on_hover_text(hint);
+            if response.clicked() {
+                *value = !*value;
+            }
+            response.clicked()
+        })
+    }
+
     /// A set of on/off choices on one line of the form's grid, each check in
     /// an equal share of the control column. Rows of as many checks line up
     /// column by column, and with a [`Self::segmented_columns`] row of as
