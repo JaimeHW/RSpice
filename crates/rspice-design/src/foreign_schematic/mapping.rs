@@ -495,6 +495,12 @@ pub(super) fn source_value(voltage: bool, text: &str) -> SourceValue {
         }
         index += 1;
     }
+    // LTspice's `load` flag on a DC, pulse or PWL current is RSpice's
+    // constant-current load, whose knee is LTspice's.
+    if !voltage && let Some(load) = electronic_load_value(kind, &value, &arguments, &params, &extra)
+    {
+        return load;
+    }
     // The engine reads LTspice's `load` as a current source's last word, and
     // the netlister writes an AC field after the value, so a load's AC stays
     // with the words ahead of its flag.
@@ -526,6 +532,65 @@ pub(super) fn source_value(voltage: bool, text: &str) -> SourceValue {
         params,
         extra,
     }
+}
+
+/// A current source carrying LTspice's `load` flag as an electronic load in
+/// constant current, when everything it says has a field there: a DC level,
+/// a pulse that gives at least its width, or a plain PWL list, with an AC
+/// excitation and parallel parasitics. `None` for anything else, which stays
+/// a current source with the flag on its card.
+fn electronic_load_value(
+    kind: ComponentType,
+    value: &str,
+    arguments: &[String],
+    params: &[(String, String)],
+    extra: &[String],
+) -> Option<SourceValue> {
+    use crate::schematic::electronic_load::{FUNCTION, LoadFunction, PWL_DATA};
+    use ComponentType as T;
+    let [flag] = extra else {
+        return None;
+    };
+    if !flag.eq_ignore_ascii_case("load")
+        || params
+            .iter()
+            .any(|(key, _)| !matches!(key.as_str(), "ac" | "acphase" | "rp" | "cpar"))
+    {
+        return None;
+    }
+    let plain = arguments
+        .iter()
+        .all(|argument| !argument.contains(',') && is_number_word(argument));
+    let function = |function: LoadFunction| (FUNCTION.to_owned(), function.token().to_owned());
+    let mut fields = match kind {
+        T::CurrentSource if is_number_word(value) => vec![("cc".to_owned(), value.to_owned())],
+        T::CurrentSourcePulse if plain && (6..=8).contains(&arguments.len()) => {
+            std::iter::once(function(LoadFunction::Pulse))
+                .chain(
+                    ["i1", "i2", "td", "tr", "tf", "pw", "per", "np"]
+                        .into_iter()
+                        .zip(arguments)
+                        .map(|(name, argument)| (name.to_owned(), argument.clone())),
+                )
+                .collect()
+        }
+        T::CurrentSourcePwl
+            if plain && arguments.len() >= 2 && arguments.len().is_multiple_of(2) =>
+        {
+            vec![
+                function(LoadFunction::Pwl),
+                (PWL_DATA.to_owned(), format!("\"{}\"", arguments.join(" "))),
+            ]
+        }
+        _ => return None,
+    };
+    fields.extend(params.iter().cloned());
+    Some(SourceValue {
+        kind: T::ElectronicLoad,
+        value: String::new(),
+        params: fields,
+        extra: Vec::new(),
+    })
 }
 
 /// A positional `PULSE` or `SIN` as the named fields RSpice's own sources

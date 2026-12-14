@@ -425,15 +425,11 @@ fn a_waveform_keeps_the_words_of_its_card_with_load_last() {
     use super::mapping::source_value;
     use crate::schematic::component_type::ComponentType;
 
-    let load = source_value(false, "PULSE(.2 5 300u 100n 100n 300u 600u) load");
-    assert_eq!(load.kind, ComponentType::CurrentSourcePulse);
-    assert_eq!(load.value, "PULSE(.2 5 300u 100n 100n 300u 600u)");
-    assert_eq!(load.extra, ["load"]);
-    assert!(load.params.is_empty(), "{:?}", load.params);
-
-    // An AC magnitude on a load is written ahead of the flag.
-    let ac = source_value(false, "PWL(0 0 1u 1) AC 2 45 load");
-    assert_eq!(ac.value, "PWL(0 0 1u 1)");
+    // A load whose waveform the electronic load has no function for stays a
+    // current source, its AC magnitude written ahead of the flag.
+    let ac = source_value(false, "SINE(1 1 1k) AC 2 45 load");
+    assert_eq!(ac.kind, ComponentType::CurrentSourceSin);
+    assert_eq!(ac.value, "SIN(1 1 1k)");
     assert_eq!(ac.extra, ["AC", "2", "45", "load"]);
     assert!(ac.params.is_empty(), "{:?}", ac.params);
 
@@ -442,6 +438,53 @@ fn a_waveform_keeps_the_words_of_its_card_with_load_last() {
     assert_eq!(level.kind, ComponentType::VoltageSourcePulse);
     assert_eq!(level.value, "pulse(-75 75 0 .1n .1n 10n 20n)");
     assert_eq!(level.extra, ["DC", "0"]);
+}
+
+/// LTspice's `load` on a DC, pulse or PWL current is an electronic load in
+/// constant current, with every word of its card in a field.
+#[test]
+fn an_ltspice_load_is_an_electronic_load() {
+    use super::mapping::source_value;
+    use crate::schematic::component_type::ComponentType;
+
+    let dc = source_value(false, "DC 2 load");
+    assert_eq!(dc.kind, ComponentType::ElectronicLoad);
+    assert_eq!(dc.params, named(&[("cc", "2")]));
+
+    let pulse = source_value(false, "PULSE(.2 5 300u 100n 100n 300u 600u) load");
+    assert_eq!(pulse.kind, ComponentType::ElectronicLoad);
+    assert_eq!(
+        pulse.params,
+        named(&[
+            ("function", "PULSE"),
+            ("i1", ".2"),
+            ("i2", "5"),
+            ("td", "300u"),
+            ("tr", "100n"),
+            ("tf", "100n"),
+            ("pw", "300u"),
+            ("per", "600u"),
+        ])
+    );
+    assert!(pulse.extra.is_empty() && pulse.value.is_empty());
+
+    let pwl = source_value(false, "PWL(0 0 1u 1) AC 2 45 Rpar=1Meg load");
+    assert_eq!(pwl.kind, ComponentType::ElectronicLoad);
+    assert_eq!(
+        pwl.params,
+        named(&[
+            ("function", "PWL"),
+            ("pwl_data", "\"0 0 1u 1\""),
+            ("ac", "2"),
+            ("acphase", "45"),
+            ("rp", "1Meg"),
+        ])
+    );
+
+    // A series resistance has no field on a load: the card stays a source's.
+    let series = source_value(false, "DC 2 Rser=1 load");
+    assert_eq!(series.kind, ComponentType::CurrentSource);
+    assert_eq!(series.extra, ["load"]);
 }
 
 fn named(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
