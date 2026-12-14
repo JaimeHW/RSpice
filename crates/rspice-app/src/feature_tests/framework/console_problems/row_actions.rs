@@ -113,12 +113,6 @@ fn the_tooltip_states_a_waiver_a_stale_batch_and_a_route_that_cannot_be_followed
         hovered.has("Stale Error"),
         "and its row says so in the severity column",
     );
-    assert!(
-        hovered.has("Hover over one to see what moved") && !hovered.has("Run the checks"),
-        "the note under the rows says where to read it and names no remedy that only some \
-         producers take: {:?}",
-        hovered.texts,
-    );
 }
 
 /// A finding with nothing of its own to offer has a menu of copying alone: no

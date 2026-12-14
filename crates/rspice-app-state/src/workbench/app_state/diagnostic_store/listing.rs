@@ -389,11 +389,6 @@ impl<'a> DiagnosticListing<'a> {
         })
     }
 
-    /// Whether anything in the list is about a design that has since changed.
-    pub const fn has_stale(&self) -> bool {
-        self.counts.stale > 0
-    }
-
     pub fn row(&self, index: usize) -> Option<DiagnosticRow<'a>> {
         let (segment, index) = self.locate(index)?;
         segment_row(segment, index)

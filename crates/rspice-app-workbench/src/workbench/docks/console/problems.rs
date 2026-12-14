@@ -950,26 +950,14 @@ pub(super) fn route_refusal(state: &impl ConsoleHost, route: &DiagnosticRoute) -
     }
 }
 
-/// What the page says under the rows when something qualifies all of them.
-///
-/// A check that cannot run says why in its producer's words: "some checks
-/// cannot run" alone leaves the reader nothing to repair.
-///
-/// Stale findings come from producers that are refreshed in different ways —
-/// a rule check is re-run, a failed run is run again, a dispatch is checked
-/// again at the next run, a netlist is validated as it is edited — so the
-/// note names no remedy. What moved under a finding, which is what says which
-/// of those it needs, is stated in the finding's own tooltip.
+/// What the page says under the rows when something qualifies all of them:
+/// a check that cannot run, in its producer's words, since "some checks
+/// cannot run" alone leaves the reader nothing to repair. A stale finding
+/// needs no note: its row says Stale in the severity column, draws faint, and
+/// states what moved under it in its own tooltip.
 fn note(listed: &DiagnosticListing<'_>) -> Option<String> {
-    if let Some(reason) = listed.unavailable() {
-        return Some(format!(
-            "Some checks cannot run: {reason}. The findings listed are what the rest reported."
-        ));
-    }
-    listed.has_stale().then(|| {
-        "Faint findings were reported against inputs that have since changed. \
-         Hover over one to see what moved."
-            .to_owned()
+    listed.unavailable().map(|reason| {
+        format!("Some checks cannot run: {reason}. The findings listed are what the rest reported.")
     })
 }
 
