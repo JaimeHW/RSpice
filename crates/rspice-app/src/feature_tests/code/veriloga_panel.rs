@@ -351,13 +351,13 @@ fn a_built_in_include_is_read_in_place_and_a_file_returns_to_editing() {
     assert!(reader.shows(&editor) && !reader.shows(&viewer));
 }
 
-/// An include nothing holds is marked as an error beside its neutral name,
-/// and pressing it puts the caret on its directive.
+/// An include nothing holds is a Files row that says it was not found, and
+/// pressing it puts the caret on its directive.
 #[test]
 fn a_missing_include_takes_the_reader_to_its_directive() {
     let (mut reader, _, bundle_id, _) = Reader::new();
 
-    reader.click("Error: missing.vams");
+    reader.click("missing.vams, not found");
 
     assert_eq!(reader.caret(bundle_id, ROOT), Some(line_start(2)));
 }

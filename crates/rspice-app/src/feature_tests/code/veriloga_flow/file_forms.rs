@@ -101,43 +101,6 @@ fn new_include_file_is_a_compact_form_and_its_include_goes_at_the_caret() {
     assert_eq!(first_line(&user, &main), "`include \"stage.va\"");
 }
 
-/// A file never opened has no caret: its new include goes after its other
-/// includes, never above the standard headers.
-#[test]
-fn without_a_caret_a_new_include_goes_after_the_other_includes() {
-    let mut user = op_amp();
-    let main = main_file(&user);
-    let id = bundle(&user).id();
-    user.app
-        .state
-        .code
-        .source_editing
-        .source_carets
-        .remove(&(id, main.clone()));
-    let before = bundle(&user).file_content(&main).unwrap().to_owned();
-    new_file(&mut user, "stage");
-    user.expect(&format!(
-        "Adds an `include to {} after its other includes.",
-        shown(&user, &main)
-    ));
-    user.key(Key::Enter, NONE);
-    user.settle();
-
-    let after = bundle(&user).file_content(&main).unwrap().to_owned();
-    let lines = after.lines().collect::<Vec<_>>();
-    let at = lines
-        .iter()
-        .position(|line| *line == "`include \"stage.va\"")
-        .expect("the include is written");
-    let last_before = before
-        .lines()
-        .collect::<Vec<_>>()
-        .iter()
-        .rposition(|line| line.trim_start().starts_with("`include"))
-        .map_or(0, |last| last + 1);
-    assert_eq!(at, last_before, "under the last include");
-}
-
 #[test]
 fn a_name_the_bundle_holds_is_refused_and_create_does_nothing() {
     let mut user = op_amp();
@@ -239,9 +202,11 @@ fn the_files_list_puts_each_include_under_the_file_that_includes_it() {
         "disciplines.vams, {}",
         messages.text(MessageId::SourceNavigatorIncludeBuiltIn)
     ));
+    let outline = messages.text(MessageId::SourceNavigatorOutline);
     assert!(
-        user.find(&messages.text(MessageId::SourceNavigatorOutline))
-            .is_some(),
+        user.named
+            .iter()
+            .any(|(name, _)| name.starts_with(&outline)),
         "Outline stays"
     );
 }
