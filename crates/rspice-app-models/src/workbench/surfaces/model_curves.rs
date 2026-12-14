@@ -104,6 +104,9 @@ type PartBench = (u64, Fixture);
 /// What the Curves view keeps between frames.
 #[derive(Debug, Clone, Default)]
 pub struct ModelCurvesState {
+    /// Whether the panes draw the minor grid between the labelled ticks, as
+    /// a new Results waveform view does by the same preference.
+    pub(crate) minor_grid: bool,
     /// The bench the reader chose, kept as they move between parts of the
     /// same kind.
     fixture: Option<Fixture>,
@@ -593,6 +596,7 @@ pub fn show_model_curves(
                         .and_then(|original| original.as_ref().ok()),
                     datasheet: &subject.datasheet,
                     marked,
+                    minor_grid: state.minor_grid,
                 },
             ),
             Some(Err(error)) => {

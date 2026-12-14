@@ -75,6 +75,8 @@ pub(super) struct Shown<'a> {
     /// curves, in order; a press on a point is answered by that list, so
     /// there is none of either where no list stands beside them.
     pub(super) marked: Option<&'a [PointPlace]>,
+    /// The minor grid between the labelled ticks.
+    pub(super) minor_grid: bool,
 }
 
 /// Datasheet points under one entry of the legend: those of every curve
@@ -599,6 +601,7 @@ fn show_pane(
     let mut spec = PlotSpec::new(x_axis, x_scale, y_axis)
         .accessible_name(&name)
         .with_right_margin(MARK_REACH);
+    spec.minor_grid = shown.minor_grid;
     if !place.x_row {
         spec = spec.without_x_axis_chrome();
     }

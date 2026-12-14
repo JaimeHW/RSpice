@@ -348,6 +348,12 @@ fn top_bar_height(ui: &Ui) -> f32 {
 /// The workspace's stage: the model being edited, or the parts.
 pub(crate) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>) {
     look_at_model_files(ui.ctx(), cx.model);
+    // The curves start with the minor grid as a new Results waveform view
+    // does.
+    cx.state.model_curves.minor_grid = cx
+        .model
+        .preferences
+        .toggle(rspice_app_state::workbench::preferences::TogglePreference::WaveMinorGrid);
     keep_library_folders_read(ui.ctx(), cx.model, "workbench.models");
     let catalog = catalog_of(cx);
     let workspace = &mut cx.state.workspace;
