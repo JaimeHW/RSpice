@@ -233,3 +233,25 @@ fn a_continuous_default_discipline_types_undeclared_ports() {
     device.update_voltages(&[1.5, 0.0]);
     assert_eq!(device.try_evaluate().expect("the module evaluates")[0], 3.0);
 }
+
+/// A module declared inside another is SystemVerilog (IEEE 1800 section
+/// 23.4); it is refused once, by name, and the outer module's later items
+/// are not reported as stray text.
+#[test]
+fn a_nested_module_is_refused_once_by_name() {
+    let error = rspice_veriloga::VerilogACompiler::default()
+        .compile_runtime(
+            "`include \"disciplines.vams\"\nmodule outer(a); inout a; electrical a;\n\
+             module inner(b); inout b; electrical b; analog I(b) <+ 0; endmodule\n\
+             analog I(a) <+ 0;\nendmodule\n",
+            None,
+        )
+        .map(|_| ())
+        .expect_err("a nested module is refused");
+    let message = error.to_string();
+    assert!(
+        message.contains("module 'inner' is declared inside module 'outer'")
+            && !message.contains("Unexpected token"),
+        "{message}"
+    );
+}

@@ -1128,6 +1128,9 @@ impl<'a> Parser<'a> {
 
     /// Parse a module item (declaration or statement)
     fn parse_module_item(&mut self, module: &mut Module) -> Result<(), ParseError> {
+        if self.check(TokenKind::Module) || self.check(TokenKind::Macromodule) {
+            return self.refuse_nested_module(module);
+        }
         if self.check_identifier_text("__rspice_default_nettype") {
             return self.parse_default_nettype();
         }
@@ -1377,6 +1380,37 @@ impl<'a> Parser<'a> {
 
     /// Merge an analog block into an optional slot (the LRM allows multiple
     /// analog blocks; they execute in declaration order).
+    /// A module declared inside another: SystemVerilog nests modules (IEEE
+    /// 1800 section 23.4), Verilog and Verilog-AMS do not. The inner module
+    /// is read to its `endmodule` and set aside, so the outer module's own
+    /// items after it are read as its items, not as stray text.
+    fn refuse_nested_module(&mut self, module: &Module) -> Result<(), ParseError> {
+        let span = self.current_span();
+        self.advance();
+        let inner = self.current().text.clone().unwrap_or_default();
+        let mut depth = 1_usize;
+        while !self.at_end() && depth > 0 {
+            match self.current().kind {
+                TokenKind::Module | TokenKind::Macromodule => depth += 1,
+                TokenKind::Endmodule => depth -= 1,
+                _ => {}
+            }
+            self.advance();
+        }
+        self.recovered.push(ParseError::new(
+            ParseErrorKind::UnsupportedConstruct {
+                context: "module item".into(),
+                found: format!(
+                    "module '{inner}' is declared inside module '{}'; declare it at file level, \
+                     after the endmodule of '{}', and instantiate it there",
+                    module.name, module.name
+                ),
+            },
+            span,
+        ));
+        Ok(())
+    }
+
     fn merge_analog_block(slot: &mut Option<AnalogBlock>, block: AnalogBlock) {
         match slot {
             Some(existing) => {
