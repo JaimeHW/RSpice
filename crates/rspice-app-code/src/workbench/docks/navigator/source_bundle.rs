@@ -47,7 +47,7 @@ pub(crate) enum RailAction {
         path: String,
     },
     /// Show `folder` in the computer's file manager.
-    RevealInFolder(std::path::PathBuf),
+    ShowInFolder(std::path::PathBuf),
     /// Open the schematic an instance of the cell is placed in.
     OpenInstance(CellInstanceUse),
 }
@@ -170,7 +170,7 @@ fn header_file_actions(
         .then(|| RailRequest::NewFile(active.to_owned()))
 }
 
-/// A file row's menu: Open, Reveal in folder for a file on this computer,
+/// A file row's menu: Open, Show in folder for a file on this computer,
 /// and Copy path. A standard header has no folder to reveal.
 fn file_row_menu(
     response: &Response,
@@ -189,10 +189,10 @@ fn file_row_menu(
         }
         if let Some(folder) = &row.folder
             && ui
-                .button(messages.text(MessageId::SourceFileRevealInFolder))
+                .button(messages.text(MessageId::SourceFileShowInFolder))
                 .clicked()
         {
-            requested = Some(RailRequest::RevealInFolder(folder.clone()));
+            requested = Some(RailRequest::ShowInFolder(folder.clone()));
             ui.close();
         }
         if ui
@@ -470,7 +470,7 @@ enum RailRequest {
     /// Open the New file form over the file at the path.
     NewFile(String),
     /// Show the folder in the computer's file manager.
-    RevealInFolder(std::path::PathBuf),
+    ShowInFolder(std::path::PathBuf),
     /// Put the path on the clipboard.
     CopyPath(String),
     /// Edit `path` with its caret on `line`.
@@ -544,8 +544,8 @@ fn show_rail(ui: &mut Ui, parts: &mut SourceRail<'_>, rail: Rail) -> Option<Rail
                 });
             }
         }
-        Some(RailRequest::RevealInFolder(folder)) => {
-            return Some(RailAction::RevealInFolder(folder));
+        Some(RailRequest::ShowInFolder(folder)) => {
+            return Some(RailAction::ShowInFolder(folder));
         }
         Some(RailRequest::CopyPath(path)) => ui.ctx().copy_text(path),
         Some(RailRequest::Reveal { path, line }) => {

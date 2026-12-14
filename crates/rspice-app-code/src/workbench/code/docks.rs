@@ -101,7 +101,7 @@ fn answer_rail(cx: &mut Cx<'_, SourceFeature>, asked: Option<RailAction>) {
         Some(RailAction::OpenInstance(usage)) => {
             cx.wb.outbox.push(SourceRequest::OpenCellInstance(usage));
         }
-        Some(RailAction::RevealInFolder(folder)) => {
+        Some(RailAction::ShowInFolder(folder)) => {
             #[cfg(not(target_arch = "wasm32"))]
             if let Err(error) = reveal(&folder) {
                 let title = cx.wb.messages().text(MessageId::SourceFolderNotShownTitle);

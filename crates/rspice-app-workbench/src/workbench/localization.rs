@@ -403,7 +403,7 @@ define_messages! {
     SourceCompile => "Compile",
     SourceNewIncludeFile => "New include file…",
     SourceFileOpen => "Open",
-    SourceFileRevealInFolder => "Reveal in folder",
+    SourceFileShowInFolder => "Show in folder",
     SourceFileCopyPath => "Copy path",
     SourceFolderNotShownTitle => "The folder could not be shown",
     NetlistInspectorTitle => "Netlist details",
