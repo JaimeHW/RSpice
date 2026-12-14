@@ -237,37 +237,10 @@ impl ParsedSubcircuit {
             let Some(rest) = LibParser::directive_rest(card, ".param") else {
                 continue;
             };
-            let fields = LibParser::tokenize_subcircuit_header(rest);
-            let mut index = 0;
-            while index < fields.len() {
-                let (key, value) = match fields[index].split_once('=') {
-                    Some((key, "")) => {
-                        index += 1;
-                        (key, fields.get(index).map(String::as_str).unwrap_or(""))
-                    }
-                    Some((key, value)) => (key, value),
-                    None if fields.get(index + 1).is_some_and(|field| field == "=") => {
-                        index += 2;
-                        (
-                            fields[index - 2].as_str(),
-                            fields.get(index).map(String::as_str).unwrap_or(""),
-                        )
-                    }
-                    None => {
-                        index += 1;
-                        continue;
-                    }
-                };
-                index += 1;
-                let (key, value) = (key.trim(), value.trim());
-                if key.is_empty() {
-                    continue;
-                }
-                if let Ok(number) = LibParser::parse_spice_number(value) {
-                    self.parameter_defaults
-                        .entry(key.to_owned())
-                        .or_insert_with(|| value.to_owned());
-                    self.parameters.entry(key.to_owned()).or_insert(number);
+            for (key, value) in LibParser::param_assignments(rest) {
+                if let Ok(number) = LibParser::parse_spice_number(&value) {
+                    self.parameter_defaults.entry(key.clone()).or_insert(value);
+                    self.parameters.entry(key).or_insert(number);
                 }
             }
         }
@@ -1367,6 +1340,41 @@ impl LibParser {
         Ok(subckt)
     }
 
+    /// The `name = value` pairs of a `.param` card's text after the
+    /// directive, `a=1 b = {a*2}`, each name with its value as written. A
+    /// pair with no name is left out.
+    fn param_assignments(rest: &str) -> Vec<(String, String)> {
+        let fields = Self::tokenize_subcircuit_header(rest);
+        let mut pairs = Vec::new();
+        let mut index = 0;
+        while index < fields.len() {
+            let (key, value) = match fields[index].split_once('=') {
+                Some((key, "")) => {
+                    index += 1;
+                    (key, fields.get(index).map(String::as_str).unwrap_or(""))
+                }
+                Some((key, value)) => (key, value),
+                None if fields.get(index + 1).is_some_and(|field| field == "=") => {
+                    index += 2;
+                    (
+                        fields[index - 2].as_str(),
+                        fields.get(index).map(String::as_str).unwrap_or(""),
+                    )
+                }
+                None => {
+                    index += 1;
+                    continue;
+                }
+            };
+            index += 1;
+            let (key, value) = (key.trim(), value.trim());
+            if !key.is_empty() {
+                pairs.push((key.to_owned(), value.to_owned()));
+            }
+        }
+        pairs
+    }
+
     /// Split one folded `.SUBCKT` header while keeping quoted, braced, and
     /// parenthesized parameter expressions intact.
     fn tokenize_subcircuit_header(header: &str) -> Vec<String> {
@@ -1948,6 +1956,54 @@ pub fn enumerate_lib_sections(source: &[u8]) -> Vec<LibSectionSummary> {
         .collect()
 }
 
+/// The parameters the model file at `path`, whose text is `content`, sets
+/// with `.param` where a run reads them: at its top level and in its `.lib`
+/// sections, each name once, in the order it is first set. A `.param` inside
+/// a subcircuit is that subcircuit's own and is left out, as is an
+/// encrypted block. An `.include` is not followed: the names are this
+/// file's own.
+#[must_use]
+pub fn parameter_names(path: &Path, content: &str) -> Vec<String> {
+    let (content, _) = excise_encrypted(content, Some(path));
+    let Ok(adapted) = super::adapt_spectre_model_library(path, &content) else {
+        return Vec::new();
+    };
+    let cards = join_continuations(adapted.lines().enumerate().map(|(index, text)| SourceLine {
+        file: None,
+        line: index + 1,
+        text: text.to_owned(),
+    }));
+    let mut names = Vec::new();
+    let mut seen = HashSet::new();
+    let mut depth = 0usize;
+    for card in cards {
+        let line = card.text.trim();
+        if line.starts_with('*') {
+            continue;
+        }
+        if LibParser::directive_rest(line, ".subckt").is_some() {
+            depth += 1;
+            continue;
+        }
+        if LibParser::directive_rest(line, ".ends").is_some() {
+            depth = depth.saturating_sub(1);
+            continue;
+        }
+        if depth > 0 {
+            continue;
+        }
+        let Some(rest) = LibParser::directive_rest(line, ".param") else {
+            continue;
+        };
+        for (name, _) in LibParser::param_assignments(rest) {
+            if seen.insert(name.to_ascii_lowercase()) {
+                names.push(name);
+            }
+        }
+    }
+    names
+}
+
 //=============================================================================
 // Tests
 //=============================================================================
@@ -1955,6 +2011,34 @@ pub fn enumerate_lib_sections(source: &[u8]) -> Vec<LibSectionSummary> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A foundry's switches file sets its parameters on one `.param` card
+    /// and its continuations; a section sets more, one of them again; a
+    /// subcircuit's own `.param` is not the file's.
+    #[test]
+    fn a_files_parameters_are_named_once_outside_its_subcircuits() {
+        let text = "* statistical switches\n\
+.param\n\
++  sw_stat_global = 1\n\
++  sw_stat_mismatch = 1\n\
++ mc_skew = 3 ; a comment\n\
+.lib typical\n\
+.param corner_vth = 0.1 MC_SKEW=2\n\
+.endl typical\n\
+.subckt cap a b\n\
+.param local = 4\n\
+c1 a b {local*1p}\n\
+.ends cap\n";
+        assert_eq!(
+            parameter_names(Path::new("design.ngspice"), text),
+            [
+                "sw_stat_global",
+                "sw_stat_mismatch",
+                "mc_skew",
+                "corner_vth"
+            ]
+        );
+    }
 
     fn unique_lib_parser_temp_dir(label: &str) -> PathBuf {
         std::env::temp_dir().join(format!(

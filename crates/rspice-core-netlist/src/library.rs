@@ -15,6 +15,7 @@ pub use importable::importable_source_text;
 pub use lib_parser::{
     LibParseResult, LibParser, LibSection, LibSectionSummary, ParseError, ParsedModel,
     ParsedSubcircuit, ResolvedLibDependency, ResolvedLibSource, enumerate_lib_sections,
+    parameter_names,
 };
 pub use manager::ModelType;
 pub use model_defaults::{
