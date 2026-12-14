@@ -84,8 +84,17 @@ pub(in crate::workbench) fn render(
         NameCheck::Refused(reason) => Some(reason.clone()),
         _ => None,
     });
+    // The include goes where the importer's caret is, or after its other
+    // includes when it has never been opened.
+    let at_caret = code
+        .source_carets
+        .contains_key(&(draft.bundle_id, draft.importer_path.clone()));
     let adds = messages.format(
-        MessageId::SourceFileAddsInclude,
+        if at_caret {
+            MessageId::SourceFileAddsInclude
+        } else {
+            MessageId::SourceFileAddsIncludeAfter
+        },
         &[("file", &named(&draft.importer_path))],
     );
 
