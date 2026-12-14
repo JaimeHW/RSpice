@@ -420,6 +420,27 @@ impl DrcChecker {
                     ),
                 );
             }
+            // A setting the part's own contract refuses writes no card; one it
+            // warns of runs, as a value out of its range does.
+            for finding in &component.setting_findings {
+                let id = self.next_id();
+                self.add_violation(
+                    result,
+                    DrcViolation::new(
+                        id,
+                        if finding.refused {
+                            DrcViolationType::RefusedSetting
+                        } else {
+                            DrcViolationType::ValueOutOfRange
+                        },
+                        finding.message.clone(),
+                        DrcLocation::Component {
+                            id: component.id,
+                            name: component.name.clone(),
+                        },
+                    ),
+                );
+            }
             let mut range_issues = component.out_of_range_parameters.iter().collect::<Vec<_>>();
             range_issues.sort_by(|left, right| left.name.cmp(&right.name));
             for issue in range_issues {

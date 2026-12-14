@@ -17,7 +17,7 @@ pub use extraction::{
     CheckReach, CheckReads, HIERARCHY_RULES, LIVE_RULES, append_unused_cellviews, check_reads,
     live_check_reads, run_check_of_cellview, run_check_with_hierarchy, run_live_check,
 };
-pub use input::{BrokenReference, ComponentInfo, ParameterRangeIssue, PinInfo};
+pub use input::{BrokenReference, ComponentInfo, ParameterRangeIssue, PinInfo, SettingFinding};
 pub use rule_deck::{DESIGN_RULE_DECK_SCHEMA_VERSION, DeckEditRefusal, DeckIssue, DesignRuleDeck};
 pub use rules::{DrcFloor, DrcRule};
 pub use types::{

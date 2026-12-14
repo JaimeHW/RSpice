@@ -9,7 +9,7 @@ use super::checker::{
     append_off_sheet_connector_violations, append_vector_width_violations, component_identity,
     diagnostic_location,
 };
-use super::input::{BrokenReference, ComponentInfo, ParameterRangeIssue, PinInfo};
+use super::input::{BrokenReference, ComponentInfo, ParameterRangeIssue, PinInfo, SettingFinding};
 use super::source_loops::{self, GROUND_KEY};
 use super::types::{
     DrcLocation, DrcRelated, DrcRelation, DrcResult, DrcSeverity, DrcViolation, DrcViolationType,
@@ -1033,6 +1033,7 @@ fn extract_components(
             component_known: component_known(comp, hierarchy, context),
             missing_parameters: missing_parameters(comp, &property_registry),
             out_of_range_parameters: out_of_range_parameters(comp, &property_registry, context),
+            setting_findings: setting_findings(comp, &property_registry),
             broken_references: broken_references(comp, &schematic.components),
             model_required: match comp.unchosen_model() {
                 Some(UnchosenModel::MustBeChosen(requirement)) => Some(requirement),
@@ -1406,6 +1407,34 @@ fn out_of_range_parameters(
         .collect::<Vec<_>>();
     issues.sort_by(|left, right| left.name.cmp(&right.name));
     issues
+}
+
+/// What an electronic load's setting contract refuses or warns of, field by
+/// field: the sentences its property sheet shows under the fields.
+fn setting_findings(component: &Component, registry: &PropertyCatalog) -> Vec<SettingFinding> {
+    use crate::properties::ContractStrength;
+    if component.kind != ComponentType::ElectronicLoad {
+        return Vec::new();
+    }
+    let Some((sheet, values)) = effective_component_properties(component, registry) else {
+        return Vec::new();
+    };
+    crate::properties::component::component_source_contract(component, &values, sheet)
+        .into_iter()
+        .filter_map(|finding| {
+            let refused = match finding.strength {
+                ContractStrength::Refusal => true,
+                // A turn-on hint speaks to the sheet's reader, not the check.
+                ContractStrength::Advisory if finding.field != "von" => false,
+                _ => return None,
+            };
+            Some(SettingFinding {
+                field: finding.field.to_owned(),
+                message: finding.message,
+                refused,
+            })
+        })
+        .collect()
 }
 
 fn exact_numeric_constant(definition: &PropertyDefinition, value: &PropertyValue) -> Option<f64> {

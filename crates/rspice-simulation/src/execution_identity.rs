@@ -1103,6 +1103,7 @@ fn drc_violation_type_tag(violation_type: DrcViolationType) -> u8 {
         DrcViolationType::ConnectedNoConnect => 41,
         DrcViolationType::MissingModel => 42,
         DrcViolationType::PinOrderChanged => 43,
+        DrcViolationType::RefusedSetting => 44,
     }
 }
 

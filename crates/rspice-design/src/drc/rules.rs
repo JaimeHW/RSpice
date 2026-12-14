@@ -479,6 +479,18 @@ impl DrcViolationType {
                 max_severity: DrcSeverity::Critical,
                 waivable: true,
             },
+            Self::RefusedSetting => &DrcRule {
+                code: "DRC-REFUSED-SETTING",
+                title: "Refused setting",
+                explanation: "A part's setting is one the part cannot run with, such as an \
+                    electronic load's resistance, knee voltage or current limit at or below \
+                    zero. The netlister writes no card for the part, so the run is refused. \
+                    The property sheet says the same under the field. Correct the setting.",
+                default_severity: DrcSeverity::Error,
+                floor: ENGINE_REFUSES,
+                max_severity: DrcSeverity::Critical,
+                waivable: false,
+            },
             Self::UnknownComponent => &DrcRule {
                 code: "DRC-UNKNOWN-COMPONENT",
                 title: "Unknown component",
@@ -658,6 +670,7 @@ mod tests {
             DrcViolationType::CaseCollidingNetNames => "DRC-CASE-COLLIDING-NET-NAMES",
             DrcViolationType::MissingParameter => "DRC-MISSING-PARAMETER",
             DrcViolationType::ValueOutOfRange => "DRC-VALUE-OUT-OF-RANGE",
+            DrcViolationType::RefusedSetting => "DRC-REFUSED-SETTING",
             DrcViolationType::UnknownComponent => "DRC-UNKNOWN-COMPONENT",
             DrcViolationType::UnresolvedReference => "DRC-UNRESOLVED-REFERENCE",
             DrcViolationType::MissingModel => "DRC-MISSING-MODEL",

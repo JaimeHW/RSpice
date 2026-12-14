@@ -69,6 +69,10 @@ pub struct ComponentInfo {
     /// Definite numeric constants outside explicit canonical schema bounds.
     /// Symbolic expressions and values without a registered range are omitted.
     pub out_of_range_parameters: Vec<ParameterRangeIssue>,
+    /// What the part's own setting contract says about its fields, as its
+    /// property sheet shows it under each field: an electronic load's
+    /// resistance at zero is refused, a negative current is warned of.
+    pub setting_findings: Vec<SettingFinding>,
     /// References this instance makes to another instance by name that do
     /// not name exactly one instance of its cellview, so the deck cannot
     /// write them as an element the engine has.
@@ -109,6 +113,17 @@ pub struct ParameterRangeIssue {
     pub value: f64,
     pub min: Option<f64>,
     pub max: Option<f64>,
+}
+
+/// One sentence a part's setting contract states about one of its fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingFinding {
+    /// The field it is about.
+    pub field: String,
+    /// The sentence, as the property sheet shows it under the field.
+    pub message: String,
+    /// The netlister writes no card for the part while it stands.
+    pub refused: bool,
 }
 
 /// Simplified pin info.
