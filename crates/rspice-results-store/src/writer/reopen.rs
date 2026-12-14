@@ -99,6 +99,7 @@ impl<I: SegmentIo> Encoder<I> {
         let mut batch = Batch::new(chunk_rows, layout.slots);
         batch.first_row = rows;
         let kept_rows = last + 1;
+        batch.hold_rows(kept_rows);
         let mut column = Vec::new();
         for (row, &value) in x[..kept_rows].iter().enumerate() {
             batch.x[row] = value;

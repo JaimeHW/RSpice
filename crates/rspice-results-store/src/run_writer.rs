@@ -417,7 +417,7 @@ mod threaded {
                 });
             }
             self.open.push(x, values);
-            if self.open.rows == self.open.x.len() {
+            if self.open.is_full() {
                 self.hand_off_rows()
             } else if self.sync_due.load(Ordering::Relaxed) {
                 self.timed_sync()

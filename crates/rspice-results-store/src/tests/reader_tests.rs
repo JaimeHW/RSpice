@@ -5,8 +5,8 @@ use std::io;
 use super::support::{meta, mixed_schema, rows, u64_at, walk};
 use crate::format::{FRAME_HEADER_LEN, FrameKind, POINTERS_AT};
 use crate::{
-    ColumnDigest, MemoryIo, RunStatus, SegmentIo, SegmentReader, SegmentState, SegmentWriter,
-    StopReason,
+    ColumnDigest, MemoryIo, RunStatus, Schema, SegmentIo, SegmentReader, SegmentState,
+    SegmentWriter, Signal, SignalKind, StopReason,
 };
 
 /// A segment I/O that logs every mutation, so a test can rebuild the bytes a crash at any point
@@ -125,6 +125,51 @@ fn every_row_reads_back_bit_for_bit_with_the_status_and_digest() {
     );
     assert!(reader.read_x(4990, 11).is_err());
     assert_eq!(reader.x_range(), Some((x[0], x[4999])));
+}
+
+/// A row of 5,000 slots: the writer's chunk buffers start below the 256-row chunk and grow as
+/// rows arrive. Pushes of every size, and flushes of a part chunk before and after the buffers
+/// grow, give the same bytes, and every row reads back.
+#[test]
+fn a_run_wider_than_the_writers_starting_buffers_reads_back_whatever_its_rows_arrive_in() {
+    let schema = Schema {
+        x: crate::Axis {
+            name: "time".into(),
+            unit: "s".into(),
+        },
+        signals: (0..5000)
+            .map(|n| Signal::new(format!("v(n{n})"), "V", SignalKind::Real))
+            .collect(),
+    };
+    let slots = schema.slots();
+    let (x, values) = rows(600, slots, 3);
+    let write = |take: usize, syncs: &[usize]| {
+        let mut writer = SegmentWriter::create(MemoryIo::new(), &schema, &meta()).unwrap();
+        let mut row = 0;
+        while row < x.len() {
+            let take = take.min(x.len() - row);
+            if syncs.iter().any(|&s| s >= row && s < row + take) {
+                writer.sync().unwrap();
+            }
+            writer
+                .push_rows(
+                    &x[row..row + take],
+                    &values[row * slots..(row + take) * slots],
+                )
+                .unwrap();
+            row += take;
+        }
+        let (receipt, io) = writer.finish(RunStatus::Completed).unwrap();
+        (io.into_bytes(), receipt)
+    };
+    let (reference, receipt) = write(600, &[]);
+    assert_eq!(receipt.chunks, 3, "two 256-row chunks and a part one");
+    for (take, syncs) in [(1, &[][..]), (7, &[100, 200, 300, 599][..])] {
+        let (bytes, other) = write(take, syncs);
+        assert_eq!(other, receipt);
+        assert!(bytes == reference, "pushes of {take} changed the bytes");
+    }
+    assert_eq!(readable_prefix(&reference, &x, &values, slots), Some(600));
 }
 
 #[test]

@@ -25,8 +25,8 @@ use crate::format::{
     BLOCK_ENTRY_LEN, FLAG_PARTIAL, FORMAT_VERSION, FRAME_HEADER_LEN, FrameBuf, FrameKind,
     INDEX_CHUNKS, INDEX_ENTRY_LIMIT, LEVEL1_ROWS, POINTERS_AT, POINTERS_LEN, SEGMENT_MAGIC,
     SUMMARY_FRAME_BUCKETS, SUPERBLOCK_LEN, bucket_rows, canonical, chunk_crcs_at, chunk_rows,
-    chunk_summaries_at, fold_max, fold_min, summary_buckets_at, summary_crcs_len,
-    summary_frame_rows,
+    chunk_summaries_at, fold_max, fold_min, grown_chunk_rows, starting_chunk_rows,
+    summary_buckets_at, summary_crcs_len, summary_frame_rows,
 };
 use crate::summary::Pyramid;
 use crate::watch::CLOSING_RESERVE;
@@ -90,33 +90,58 @@ pub struct StoreReceipt {
 }
 
 /// The open chunk: x and the value slots of up to `chunk_rows` rows, row-major as the engine
-/// produces them. Two of these exist per writer; neither is ever reallocated.
+/// produces them. Two of these exist per writer. Each starts with room for about 1 Mi values
+/// ([`starting_chunk_rows`]), which is the whole chunk unless a row is wider than 4,096 slots,
+/// and grows to the chunk only as a wide run's rows arrive.
 pub(crate) struct Batch {
     pub(crate) first_row: u64,
     pub(crate) rows: usize,
     pub(crate) slots: usize,
+    /// Rows a chunk holds: the batch is full, and written, at this many.
+    pub(crate) chunk_rows: usize,
     pub(crate) x: Vec<f64>,
     pub(crate) values: Vec<f64>,
 }
 
 impl Batch {
     pub(crate) fn new(chunk_rows: usize, slots: usize) -> Self {
+        let rows = starting_chunk_rows(chunk_rows, slots);
         Self {
             first_row: 0,
             rows: 0,
             slots,
-            x: vec![0.0; chunk_rows],
-            values: vec![0.0; chunk_rows * slots],
+            chunk_rows,
+            x: vec![0.0; rows],
+            values: vec![0.0; rows * slots],
         }
     }
 
     #[inline(always)]
     pub(crate) fn push(&mut self, x: f64, values: &[f64]) {
         let row = self.rows;
+        if row == self.x.len() {
+            self.hold_rows(row + 1);
+        }
         let slots = self.slots;
         self.x[row] = x;
         self.values[row * slots..row * slots + slots].copy_from_slice(values);
         self.rows = row + 1;
+    }
+
+    /// Make room for `rows` rows.
+    #[cold]
+    pub(crate) fn hold_rows(&mut self, rows: usize) {
+        if rows > self.x.len() {
+            let rows = grown_chunk_rows(rows, self.chunk_rows);
+            self.x.resize(rows, 0.0);
+            self.values.resize(rows * self.slots, 0.0);
+        }
+    }
+
+    /// Whether the batch holds a whole chunk.
+    #[inline(always)]
+    pub(crate) fn is_full(&self) -> bool {
+        self.rows == self.chunk_rows
     }
 
     /// Start the next chunk after this one was handed off.
@@ -128,6 +153,7 @@ impl Batch {
     /// Copy `other`'s rows into this buffer of the same shape.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn copy_from(&mut self, other: &Batch) {
+        self.hold_rows(other.rows);
         self.first_row = other.first_row;
         self.rows = other.rows;
         self.x[..other.rows].copy_from_slice(&other.x[..other.rows]);
@@ -292,9 +318,12 @@ pub(crate) struct Encoder<I: SegmentIo> {
     io: I,
     layout: Layout,
     frame: FrameBuf,
-    /// The chunk transposed: `slots` columns of `chunk_rows` values, `column_stride` apart.
+    /// Rows the chunk buffers below hold: as many as a [`Batch`] starts with, growing to the
+    /// chunk only as a wide run's chunks do.
+    chunk_capacity: usize,
+    /// The chunk transposed: `slots` columns of `chunk_capacity` values, `column_stride` apart.
     columns: Vec<f64>,
-    /// Shuffle scratch, `chunk_rows * 8` bytes.
+    /// Shuffle scratch, `chunk_capacity * 8` bytes.
     planes: Vec<u8>,
     /// |z| scratch for complex columns' level-1 summaries.
     scratch: Vec<f64>,
@@ -360,7 +389,7 @@ impl<I: SegmentIo> Encoder<I> {
     /// An encoder on `io` for `layout` that has written nothing: its buffers, and every count at
     /// zero.
     fn with_layout(io: I, layout: Layout, compress: bool) -> Self {
-        let chunk_rows = layout.chunk_rows;
+        let chunk_rows = starting_chunk_rows(layout.chunk_rows, layout.slots);
         let block_bytes = codec::max_encoded_len(chunk_rows * 8);
         let buckets = chunk_rows.div_ceil(LEVEL1_ROWS);
         let chunk_frame = 64
@@ -371,6 +400,7 @@ impl<I: SegmentIo> Encoder<I> {
             + HASH_STATE_LEN * (layout.slots + 3);
         Self {
             frame: FrameBuf::with_capacity(chunk_frame),
+            chunk_capacity: chunk_rows,
             columns: vec![0.0; layout.slots * column_stride(chunk_rows)],
             planes: vec![0; chunk_rows * 8],
             scratch: vec![0.0; chunk_rows],
@@ -496,12 +526,25 @@ impl<I: SegmentIo> Encoder<I> {
         Ok(())
     }
 
+    /// Make the chunk buffers hold `rows` rows.
+    fn hold_chunk_rows(&mut self, rows: usize) {
+        if rows > self.chunk_capacity {
+            let capacity = grown_chunk_rows(rows, self.layout.chunk_rows);
+            self.columns
+                .resize(self.layout.slots * column_stride(capacity), 0.0);
+            self.planes.resize(capacity * 8, 0);
+            self.scratch.resize(capacity, 0.0);
+            self.chunk_capacity = capacity;
+        }
+    }
+
     /// Encode `batch` as a `CHUNK` frame into `self.frame`, leaving its level-1 summaries in
     /// `self.level1_x` / `self.level1`. Returns the chunk's x range.
     fn encode_chunk(&mut self, batch: &Batch, chunk_index: u64, flags: u8) -> (f64, f64) {
         let rows = batch.rows;
         let slots = self.layout.slots;
-        let stride = column_stride(self.layout.chunk_rows);
+        self.hold_chunk_rows(rows);
+        let stride = column_stride(self.chunk_capacity);
         transpose(&batch.values, rows, slots, &mut self.columns, stride);
         let buckets = rows.div_ceil(LEVEL1_ROWS);
 
@@ -597,7 +640,7 @@ impl<I: SegmentIo> Encoder<I> {
         let mark = (self.digest.rows_mark(), self.digest.summaries_mark());
         self.digest
             .rows(&batch.x, &batch.values, self.layout.slots, batch.rows);
-        let stride = column_stride(self.layout.chunk_rows);
+        let stride = column_stride(self.chunk_capacity);
         let columns = &self.columns;
         self.digest.column_values(
             &batch.x[..batch.rows],
@@ -1021,7 +1064,7 @@ impl<I: SegmentIo> SegmentWriter<I> {
             });
         }
         self.open.push(x, values);
-        if self.open.rows == self.open.x.len() {
+        if self.open.is_full() {
             let result = self.encoder.write_batch(&self.open);
             self.guard(result)?;
             let next = self.open.first_row + self.open.rows as u64;

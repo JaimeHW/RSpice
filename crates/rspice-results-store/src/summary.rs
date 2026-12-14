@@ -18,8 +18,12 @@ const PAIRS: usize = 2 * SUMMARY_FRAME_BUCKETS;
 struct Level {
     /// `(x_min, x_max)` per bucket.
     x: Vec<f64>,
-    /// Signal-major `(min, max)` per bucket, `PAIRS` values per signal.
+    /// Signal-major `(min, max)` per bucket, `pairs` values per signal.
     values: Vec<f64>,
+    /// Values each signal has room for: two per bucket, at most `PAIRS`. A level starts with room
+    /// for one bucket and grows as its frame's buckets open, so a short run of many signals holds
+    /// the buckets it has rather than 64 per signal.
+    pairs: usize,
     /// Completed buckets in the open frame.
     buckets: usize,
     /// Children folded into the open bucket.
@@ -32,18 +36,37 @@ impl Level {
     fn new(signals: usize) -> Self {
         Self {
             x: vec![f64::NAN; PAIRS],
-            values: vec![f64::NAN; signals * PAIRS],
+            values: vec![f64::NAN; signals * 2],
+            pairs: 2,
             buckets: 0,
             children: 0,
             frames: 0,
         }
+    }
+
+    /// Make room for bucket `bucket` of the open frame.
+    fn hold_bucket(&mut self, signals: usize, bucket: usize) {
+        let needed = 2 * (bucket + 1);
+        if needed <= self.pairs {
+            return;
+        }
+        let pairs = needed.next_power_of_two().min(PAIRS);
+        let mut values = vec![f64::NAN; signals * pairs];
+        for (grown, held) in values
+            .chunks_exact_mut(pairs)
+            .zip(self.values.chunks_exact(self.pairs))
+        {
+            grown[..self.pairs].copy_from_slice(held);
+        }
+        self.values = values;
+        self.pairs = pairs;
     }
 }
 
 /// One stored bucket: its x range and each signal's `(min, max)`.
 pub(crate) type StoredBucket = (f64, f64, Vec<f64>);
 
-/// The writer's summary levels 2 and up. Memory is one 64-bucket frame per level.
+/// The writer's summary levels 2 and up. Memory is one frame per level, of at most 64 buckets.
 pub(crate) struct Pyramid {
     signals: usize,
     /// `levels[0]` is level 2.
@@ -79,8 +102,8 @@ impl Pyramid {
             x_lo = level.x[at];
             x_hi = level.x[at + 1];
             for signal in 0..self.signals {
-                self.child[2 * signal] = level.values[signal * PAIRS + at];
-                self.child[2 * signal + 1] = level.values[signal * PAIRS + at + 1];
+                self.child[2 * signal] = level.values[signal * level.pairs + at];
+                self.child[2 * signal + 1] = level.values[signal * level.pairs + at + 1];
             }
             index += 1;
         }
@@ -103,17 +126,18 @@ impl Pyramid {
             debug_assert!(level.buckets < SUMMARY_FRAME_BUCKETS);
             let at = 2 * level.buckets;
             if level.children == 0 {
+                level.hold_bucket(signals, level.buckets);
                 level.x[at] = x_lo;
                 level.x[at + 1] = x_hi;
                 for signal in 0..signals {
-                    level.values[signal * PAIRS + at] = child[2 * signal];
-                    level.values[signal * PAIRS + at + 1] = child[2 * signal + 1];
+                    level.values[signal * level.pairs + at] = child[2 * signal];
+                    level.values[signal * level.pairs + at + 1] = child[2 * signal + 1];
                 }
             } else {
                 level.x[at] = fold_min(level.x[at], x_lo);
                 level.x[at + 1] = fold_max(level.x[at + 1], x_hi);
                 for signal in 0..signals {
-                    let slot = signal * PAIRS + at;
+                    let slot = signal * level.pairs + at;
                     level.values[slot] = fold_min(level.values[slot], child[2 * signal]);
                     level.values[slot + 1] =
                         fold_max(level.values[slot + 1], child[2 * signal + 1]);
@@ -164,7 +188,7 @@ impl Pyramid {
                     let at = 2 * bucket;
                     let pairs = (0..signals)
                         .flat_map(|signal| {
-                            let slot = signal * PAIRS + at;
+                            let slot = signal * below.pairs + at;
                             [below.values[slot], below.values[slot + 1]]
                         })
                         .collect();
@@ -215,8 +239,8 @@ impl Pyramid {
             let at = 2 * (level.buckets - 1);
             let (x_lo, x_hi) = (level.x[at], level.x[at + 1]);
             for signal in 0..self.signals {
-                self.child[2 * signal] = level.values[signal * PAIRS + at];
-                self.child[2 * signal + 1] = level.values[signal * PAIRS + at + 1];
+                self.child[2 * signal] = level.values[signal * level.pairs + at];
+                self.child[2 * signal + 1] = level.values[signal * level.pairs + at + 1];
             }
             self.push(index + 1, x_lo, x_hi);
         }
@@ -256,7 +280,8 @@ impl Pyramid {
             x_max = fold_max(x_max, pair[1]);
         }
         for signal in 0..self.signals {
-            for &value in &level.values[signal * PAIRS..signal * PAIRS + 2 * buckets] {
+            let at = signal * level.pairs;
+            for &value in &level.values[at..at + 2 * buckets] {
                 frame.put_f64(value);
             }
         }

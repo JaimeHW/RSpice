@@ -109,9 +109,26 @@ pub(crate) fn summary_frame_rows(level: u8) -> u64 {
 /// A design constant derived from the value count, so one chunk buffer stays near 1 Mi values
 /// (8 MiB) however wide the row is. It is never a limit on what a run can save.
 pub(crate) fn chunk_rows(slots: usize) -> usize {
+    rows_near_one_mi_values(slots).clamp(256, 4096)
+}
+
+/// The rows a writer's chunk buffers start with: as many as hold about 1 Mi values, and never
+/// more than a chunk. A row wider than 4,096 slots makes a chunk hold more than that (its rows
+/// never fall below 256), so the buffers grow to the chunk only as rows arrive: a run of a million
+/// signals and two rows holds two rows, not 256.
+pub(crate) fn starting_chunk_rows(chunk_rows: usize, slots: usize) -> usize {
+    rows_near_one_mi_values(slots).min(chunk_rows)
+}
+
+fn rows_near_one_mi_values(slots: usize) -> usize {
     let per_chunk = ((1usize << 20) / slots.max(1)).max(1);
-    let floor_pow2 = 1usize << (usize::BITS - 1 - per_chunk.leading_zeros());
-    floor_pow2.clamp(256, 4096)
+    1usize << (usize::BITS - 1 - per_chunk.leading_zeros())
+}
+
+/// The rows a chunk buffer grows to so that it holds `rows`: the next power of two, and never
+/// more than the chunk.
+pub(crate) fn grown_chunk_rows(rows: usize, chunk_rows: usize) -> usize {
+    rows.next_power_of_two().min(chunk_rows.max(rows))
 }
 
 pub(crate) fn align8(offset: u64) -> u64 {
