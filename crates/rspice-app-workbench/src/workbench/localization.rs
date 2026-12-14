@@ -451,8 +451,6 @@ define_messages! {
     VerilogAImportMissingOne => "Locate {file}, which {including} includes.",
     VerilogAImportMissingMany => "{count} included files are missing; locate each before importing.",
     VerilogAImportModules => "Modules",
-    VerilogAImportModule => "Module",
-    VerilogAImportPorts => "Ports",
     VerilogAImportNoModuleChosen => "Choose at least one module to import.",
     VerilogAImportCopyClash => "The project folder already has {file}. Untick the copy to use this file where it is.",
     VerilogADeviceTitle => "New Verilog-A device",

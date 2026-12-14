@@ -24,13 +24,7 @@ use crate::state::{
     CellViewRef, ProjectSourceBundle, ProjectSourceDependency, ProjectSourceFile,
     ProjectSourceOwner,
 };
-use crate::ui::theme::{self, FontWeight};
-use crate::ui::tokens::{self, Tokens};
-use crate::ui::widgets::table::{Cell, Column, DataTable, TextRun};
-use crate::ui::widgets::{
-    CheckState, Dialog, DialogChoice, DialogHintTone, DialogSize, SettingGrid, band_header, select,
-    setting_value,
-};
+use crate::ui::widgets::{CommandForm, DialogChoice};
 use crate::workbench::app_state::Model;
 use crate::workbench::documents::source_editing::{
     PickedSource, VerilogAImportFormState, VerilogAWorkbenchState, close_veriloga_import_form,
@@ -276,20 +270,8 @@ fn included_by(file: &crate::state::workspace::ImportClosureFile) -> &str {
     }
 }
 
-/// The dialog's width: a file's whole path on a line.
-const DIALOG_WIDTH: f32 = 600.0;
-/// The least the label column is, so a help line wraps to two lines at most.
-const LABEL_LEAST: f32 = 180.0;
-/// The tallest the list of modules grows before it scrolls.
-const MODULE_LIST_HEIGHT: f32 = 8.0 * 28.0;
-
-fn mono() -> egui::FontId {
-    theme::mono(tokens::FS_1, FontWeight::Regular)
-}
-
-fn sans() -> egui::FontId {
-    theme::sans(tokens::FS_1, FontWeight::Regular)
-}
+/// The library choice's id.
+const LIBRARY_ID: &str = "workbench.veriloga-import.library";
 
 /// The file the dialog imports, as the File row names it: by its path from
 /// the project folder when it is inside it, else whole.
@@ -343,41 +325,6 @@ fn copy_hint(messages: &MessageCatalog, form: &VerilogAImportFormState, copy: &C
     }
 }
 
-/// A check box with `words` beside it on the control's height, the whole
-/// line its target. Returns its response.
-fn check_line(ui: &mut egui::Ui, words: &str, on: bool) -> egui::Response {
-    let t = Tokens::get(ui.ctx());
-    let galley = ui
-        .painter()
-        .layout_no_wrap(words.to_owned(), sans(), t.color.text);
-    let side = crate::ui::widgets::CHECK_BOX_SIDE;
-    let gap = tokens::SP_2;
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(side + gap + galley.size().x, t.metrics.ctl_h),
-        egui::Sense::click(),
-    );
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), on, words)
-    });
-    let mark = egui::Rect::from_min_size(
-        egui::pos2(rect.left(), rect.center().y - side * 0.5),
-        egui::Vec2::splat(side),
-    );
-    crate::ui::widgets::paint_check_box(
-        ui.painter(),
-        mark,
-        on.into(),
-        ui.is_enabled(),
-        response.hovered(),
-    );
-    ui.painter().galley(
-        egui::pos2(mark.right() + gap, rect.center().y - galley.size().y * 0.5),
-        galley,
-        t.color.text,
-    );
-    response
-}
-
 /// Draw Import Verilog-A/AMS while it is open, over the Verilog-A views'
 /// state, the model and the reader's messages. Returns whether the reader
 /// asked to import a plan that is ready.
@@ -408,8 +355,6 @@ pub(in crate::workbench) fn render_veriloga_import_dialog(
     let copy_label = messages.text(MessageId::VerilogAImportCopy);
     let library_label = messages.text(MessageId::VerilogAImportLibrary);
     let modules_label = messages.text(MessageId::VerilogAImportModules);
-    let module_header = messages.text(MessageId::VerilogAImportModule);
-    let ports_header = messages.text(MessageId::VerilogAImportPorts);
     let not_found_label = messages.text(MessageId::VerilogAImportNotFound);
     let locate = messages.text(MessageId::VerilogAImportLocate);
     let hint = copy.as_ref().map(|copy| copy_hint(messages, &form, copy));
@@ -432,138 +377,52 @@ pub(in crate::workbench) fn render_veriloga_import_dialog(
     let mut picked = None;
     let mut locate_path = None;
     let mut chosen_changed = false;
-    let mut shell = Dialog::new(title, primary)
-        .description(description)
-        .size(DialogSize::Transaction)
-        .width_from_content(DIALOG_WIDTH)
-        .flush_body()
-        .overlay_scrollbar()
-        .ghost("Cancel")
-        .primary_enabled(ready);
-    if let Some(reason) = refusal.as_deref() {
-        shell = shell.hint(reason).hint_tone(DialogHintTone::Error);
-    }
-    let choice = shell.show(ctx, |ui| {
-        let t = Tokens::get(ui.ctx());
-        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-        let labels = [
-            file_label.as_str(),
-            library_label.as_str(),
-            modules_label.as_str(),
-            not_found_label.as_str(),
-        ];
-        let grid = SettingGrid::new(ui, &labels, LABEL_LEAST);
-        grid.row(ui, &file_label, None, |ui| {
-            // A long path is shortened from the front, whole on hover.
-            let shown =
-                crate::ui::panels::elide_path_front(ui, &path, &mono(), ui.available_width());
-            let mut job = egui::text::LayoutJob::default();
-            job.append(
-                &shown,
-                0.0,
-                egui::TextFormat {
-                    font_id: mono(),
-                    color: t.color.text,
-                    valign: egui::Align::Center,
-                    ..Default::default()
-                },
-            );
-            let response = setting_value(ui, job);
-            if shown != path {
-                response.on_hover_text(&path);
+    let labels = [
+        file_label.as_str(),
+        library_label.as_str(),
+        modules_label.as_str(),
+        not_found_label.as_str(),
+    ];
+    let choice = CommandForm::new(&title, &primary)
+        .describe(&description)
+        .fit_labels(ctx, &labels)
+        .primary_enabled(ready)
+        .status(match refusal.as_deref() {
+            Some(reason) => Err(reason),
+            None => Ok(None),
+        })
+        .show(ctx, |rows| {
+            rows.value_mono(&file_label, &path);
+            if let Some(hint) = hint.as_deref() {
+                rows.check_with_hint("", &copy_label, &mut copy_on, hint);
             }
-        });
-        if let Some(hint) = hint.as_deref() {
-            grid.row(ui, "", None, |ui| {
-                if check_line(ui, &copy_label, copy_on)
-                    .on_hover_text(hint)
-                    .clicked()
-                {
-                    copy_on = !copy_on;
-                }
-            });
-        }
-        grid.row(
-            ui,
-            &library_label,
-            Some("The design library the cells are made in."),
-            |ui| {
-                ui.add_enabled_ui(!libraries.is_empty(), |ui| {
-                    picked = select(
-                        ui,
-                        "workbench.veriloga-import.library",
-                        &library_label,
-                        &form.library,
-                        &libraries,
-                        grid.control_width(ui),
-                    );
-                });
-            },
-        );
-        // One module is chosen by importing at all; several are each the
-        // reader's choice.
-        if modules.len() > 1 {
-            band_header(ui, &modules_label, Some(&modules.len().to_string()));
-            let ticked = chosen.iter().filter(|on| **on).count();
-            let columns = [
-                Column::name(module_header.clone(), 200.0)
-                    .checks(CheckState::of(ticked, modules.len()))
-                    .unsortable(),
-                Column::reading(ports_header.clone(), 240.0).unsortable(),
-            ];
-            let response =
-                DataTable::new("workbench.veriloga-import.modules", &columns, modules.len())
-                    .standard_rows()
-                    .max_height(MODULE_LIST_HEIGHT)
-                    .show(ui, |index| {
-                        let module = &modules[index];
-                        vec![
-                            Cell::code(module.name.clone()).check(chosen[index]),
-                            Cell::runs(vec![TextRun::Muted(module.ports.join(", "))]),
-                        ]
-                    });
-            if let Some((index, on)) = response.checked
-                && let Some(chosen) = chosen.get_mut(index)
-            {
-                *chosen = on;
-                chosen_changed = true;
-            }
-            if let Some((_, on)) = response.checked_all {
-                chosen.iter_mut().for_each(|chosen| *chosen = on);
-                chosen_changed = true;
-            }
-        }
-        for (index, name) in missing.iter().enumerate() {
-            let label = if index == 0 {
-                not_found_label.as_str()
+            if libraries.is_empty() {
+                rows.value(&library_label, &form.library);
             } else {
-                ""
-            };
-            grid.row(ui, label, None, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = tokens::SP_3;
-                    let galley = ui
-                        .painter()
-                        .layout_no_wrap(name.clone(), mono(), t.color.text);
-                    let (rect, response) = ui.allocate_exact_size(
-                        egui::vec2(galley.size().x, t.metrics.ctl_h),
-                        egui::Sense::hover(),
-                    );
-                    response.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::WidgetType::Label, true, name)
-                    });
-                    ui.painter().galley(
-                        egui::pos2(rect.left(), rect.center().y - galley.size().y * 0.5),
-                        galley,
-                        t.color.text,
-                    );
-                    if crate::ui::widgets::Button::new(&locate).show(ui).clicked() {
-                        locate_path = Some(name.clone());
-                    }
-                });
-            });
-        }
-    });
+                picked = rows.select(&library_label, LIBRARY_ID, &form.library, &libraries);
+            }
+            // One module is chosen by importing at all; several are each the
+            // reader's choice.
+            if modules.len() > 1 {
+                let mut items = modules
+                    .iter()
+                    .zip(chosen.iter_mut())
+                    .map(|(module, on)| (module.name.as_str(), on))
+                    .collect::<Vec<_>>();
+                chosen_changed = rows.checks(&modules_label, &mut items);
+            }
+            for (index, name) in missing.iter().enumerate() {
+                let label = if index == 0 {
+                    not_found_label.as_str()
+                } else {
+                    ""
+                };
+                if rows.value_action(label, name, &locate) {
+                    locate_path = Some(name.clone());
+                }
+            }
+            None
+        });
     if let Some(form) = veriloga.import_form.as_mut() {
         if let Some(index) = picked
             && let Some(library) = libraries.get(index)
