@@ -616,6 +616,7 @@ mod resettable_integral;
 mod retained_inputs;
 pub(crate) mod source_references;
 mod string_parameters;
+mod string_values;
 mod string_variables;
 mod switch_branches;
 mod symbols;
@@ -694,6 +695,10 @@ pub struct SemanticAnalyzer {
     string_parameter_values: HashMap<SmolStr, SmolStr>,
     noise_resources: Option<std::sync::Arc<crate::noise_spectrum::Resources>>,
     noise_file_error: Option<Box<(String, Span)>>,
+    /// Every text each string variable can hold.
+    string_texts: string_values::StringTexts,
+    /// The string variables that can hold the name of the instance.
+    instance_named_strings: std::collections::BTreeSet<SmolStr>,
     /// Every string the module's string variables can hold. A string
     /// variable's slot holds the index of its string here, so a variable that
     /// was never assigned holds the empty string.
@@ -851,6 +856,8 @@ impl SemanticAnalyzer {
             string_parameter_values: HashMap::new(),
             noise_resources: None,
             noise_file_error: None,
+            string_texts: Default::default(),
+            instance_named_strings: Default::default(),
             string_table: vec![SmolStr::default()],
             instance_string_slot: None,
             external_parameter_names: HashMap::new(),
@@ -1635,6 +1642,7 @@ impl SemanticAnalyzer {
         self.noise_resources.clone_from(&module.noise_resources);
         self.noise_file_error = None;
         self.string_table = vec![SmolStr::default()];
+        self.intern_assigned_strings(module)?;
         let original_source = module;
         self.in_connect_module = self.connect_modules.contains(&module.name);
         let (expanded, mut physical_nodes) = node_vectors::declarations(module, &self.disciplines)?;
@@ -4509,6 +4517,10 @@ impl SemanticAnalyzer {
             // through hidden per-evaluation variables; the output tasks
             // ($strobe, $display, ...) journal their arguments, and the host
             // prints the calls of accepted evaluations only
+            AnalogStatement::Call(call) if Self::string_write_assignment(call).is_some() => {
+                let assignment = Self::string_write_assignment(call).expect("checked");
+                self.analyze_statement(&AnalogStatement::Assignment(assignment), module, sink)?;
+            }
             AnalogStatement::Call(call) => match call.name.as_str() {
                 "$finish" | "$stop" => self.analyze_control_task(call, module, sink)?,
                 "$monitoroff" | "$monitoron" => {
@@ -9121,6 +9133,22 @@ impl SemanticAnalyzer {
                 }
                 if f.name == NATURE_ATTRIBUTE_REFERENCE {
                     return self.nature_attribute_value(f);
+                }
+                if f.name == STRING_METHOD {
+                    return match f.args.get(1) {
+                        Some(Expression::StringLit(method)) if method.value == "len" => {
+                            self.string_length(f)
+                        }
+                        _ => Err(CompileError::Semantic(SemanticError::new(
+                            SemanticErrorKind::InvalidExpression(
+                                "`substr` gives a string, which can be compared with `==` or \
+                                 `!=`, assigned to a string variable, or printed with %s, but \
+                                 not used as a number."
+                                    .into(),
+                            ),
+                            f.span,
+                        ))),
+                    };
                 }
                 self.validate_limit_call(f)?;
                 if let Some(limit) = self.lower_custom_limit_call(f)? {

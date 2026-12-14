@@ -4156,6 +4156,9 @@ impl<'a> Parser<'a> {
                 if let Some(reference) = self.parse_nature_attribute_reference() {
                     return Ok(reference);
                 }
+                if let Some(call) = self.parse_string_method_call()? {
+                    return Ok(call);
+                }
                 let name = self.parse_reference_name("identifier")?;
                 // IEEE 1364-2005 A.8.2: attributes may stand between a
                 // function's name and its arguments; they carry no meaning
@@ -4940,6 +4943,55 @@ impl<'a> Parser<'a> {
             ],
             span,
         }))
+    }
+
+    /// `s.len()` or `s.substr(i, j)`, the SystemVerilog string methods
+    /// (IEEE 1800-2017 section 6.16), as the internal call the analyzer
+    /// lowers once it knows `s` is a string.
+    fn parse_string_method_call(&mut self) -> Result<Option<Expression>, ParseError> {
+        let token = |offset: usize| self.tokens.get(self.pos + offset);
+        let is_method = token(0).is_some_and(|t| t.kind == TokenKind::Identifier)
+            && token(1).is_some_and(|t| t.kind == TokenKind::Dot)
+            && token(2).is_some_and(|t| {
+                t.kind == TokenKind::Identifier
+                    && matches!(t.text.as_deref(), Some("len" | "substr"))
+            })
+            && token(3).is_some_and(|t| t.kind == TokenKind::LParen);
+        if !is_method {
+            return Ok(None);
+        }
+        let start = self.current_span();
+        let target: SmolStr = self.current().text.clone().unwrap_or_default().into();
+        self.advance();
+        self.advance();
+        let method_span = self.current_span();
+        let method: SmolStr = self.current().text.clone().unwrap_or_default().into();
+        self.advance();
+        self.expect(TokenKind::LParen)?;
+        let mut args = vec![
+            Expression::Identifier(Identifier {
+                name: target,
+                span: start,
+            }),
+            Expression::StringLit(StringLit {
+                value: method,
+                span: method_span,
+            }),
+        ];
+        if !self.check(TokenKind::RParen) {
+            loop {
+                args.push(self.parse_expression()?);
+                if !self.match_token(TokenKind::Comma) {
+                    break;
+                }
+            }
+        }
+        self.expect(TokenKind::RParen)?;
+        Ok(Some(Expression::SystemFunction(SystemFunction {
+            name: STRING_METHOD.into(),
+            args,
+            span: start.extend(self.previous_span()),
+        })))
     }
 
     fn peek_is(&self, kind: TokenKind) -> bool {

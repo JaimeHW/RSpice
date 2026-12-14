@@ -2502,6 +2502,10 @@ pub struct NatureOverride {
 /// 5.5.3): the net, `"potential"` or `"flow"`, and the attribute's name.
 pub(crate) const NATURE_ATTRIBUTE_REFERENCE: &str = "$rspice_nature_attribute";
 
+/// The internal call `s.len()` and `s.substr(i, j)` parse to (IEEE
+/// 1800-2017 section 6.16): the string, the method's name, its arguments.
+pub(crate) const STRING_METHOD: &str = "$rspice_string_method";
+
 /// Domain kind
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DomainKind {

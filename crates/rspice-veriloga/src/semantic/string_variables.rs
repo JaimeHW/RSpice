@@ -17,7 +17,7 @@
 
 use super::{AnalyzedModule, AnalyzedRegion, AnalyzedStatement, SemanticAnalyzer, SymbolKind};
 use crate::analog_tasks::{AnalogSystemCall, AnalogTaskCall, AnalogTaskOperand};
-use crate::ast::{ConditionalExpr, Expression, Identifier, NumberLit};
+use crate::ast::{AnalogStatement, ConditionalExpr, Expression, Identifier, LValue, Module, NumberLit, VarType, VariableDecl};
 use crate::error::{CompileError, CompileResult, SemanticError, SemanticErrorKind};
 use crate::source::Span;
 use crate::types::ValueType;
@@ -39,7 +39,7 @@ fn refuse(detail: String, span: Span) -> CompileError {
     ))
 }
 
-fn instance_query(expression: &Expression) -> bool {
+pub(super) fn instance_query(expression: &Expression) -> bool {
     matches!(expression, Expression::SystemFunction(function)
         if function.name == "$simparam$str"
         && matches!(function.args.as_slice(), [Expression::StringLit(query)] if query.value == "instance"))
@@ -56,7 +56,7 @@ impl SemanticAnalyzer {
     }
 
     /// The index of `string` in the module's string table, added if new.
-    fn intern_string(&mut self, string: &str, span: Span) -> Expression {
+    pub(super) fn intern_string(&mut self, string: &str, span: Span) -> Expression {
         let index = match self.string_table.iter().position(|held| held == string) {
             Some(index) => index,
             None => {
@@ -118,6 +118,7 @@ impl SemanticAnalyzer {
                 else_expr: Box::new(self.string_variable_value(&conditional.else_expr)?),
                 span: conditional.span,
             })),
+            other if self.is_built_string(other) => self.built_string_index(other, true),
             other => Err(refuse(
                 "a string variable is assigned a string literal, a string parameter or another \
                  string variable"
@@ -132,10 +133,10 @@ impl SemanticAnalyzer {
     pub(super) fn is_string_operand(&self, expression: &Expression) -> bool {
         match expression {
             Expression::StringLit(_) => true,
-            Expression::SystemFunction(_) => instance_query(expression),
+            _ if instance_query(expression) => true,
             Expression::Identifier(identifier) => self.string_symbol(identifier).is_some(),
             Expression::Conditional(conditional) => self.is_string_operand(&conditional.then_expr),
-            _ => false,
+            other => self.is_built_string(other),
         }
     }
 
@@ -162,8 +163,95 @@ impl SemanticAnalyzer {
                 else_expr: Box::new(self.string_comparison_operand(&conditional.else_expr)?),
                 span: conditional.span,
             })),
+            other if self.is_built_string(other) => self.built_string_index(other, false),
             _ => self.string_variable_value(expression),
         }
+    }
+
+    /// Add every text a string variable of `module` is assigned to the
+    /// string table before any statement is read, so that the table is whole
+    /// wherever a call reads a variable: an assignment later in the source
+    /// can set the variable before the call runs again.
+    pub(super) fn intern_assigned_strings(&mut self, module: &Module) -> CompileResult<()> {
+        fn declared(variables: &[VariableDecl], names: &mut Vec<SmolStr>) {
+            names.extend(
+                variables
+                    .iter()
+                    .filter(|declaration| declaration.var_type == VarType::String)
+                    .flat_map(|declaration| &declaration.items)
+                    .map(|item| item.name.clone()),
+            );
+        }
+        fn walk(
+            statement: &AnalogStatement,
+            names: &mut Vec<SmolStr>,
+            found: &mut Vec<(SmolStr, Expression)>,
+        ) {
+            match statement {
+                AnalogStatement::Assignment(assignment) => {
+                    if let LValue::Variable { name, .. } = &assignment.target
+                        && names.contains(name)
+                    {
+                        found.push((name.clone(), assignment.value.clone()));
+                    }
+                }
+                AnalogStatement::Call(call) => {
+                    if let Some(assignment) = SemanticAnalyzer::string_write_assignment(call)
+                        && let LValue::Variable { name, .. } = &assignment.target
+                        && names.contains(name)
+                    {
+                        found.push((name.clone(), assignment.value));
+                    }
+                }
+                AnalogStatement::Block(block) => {
+                    declared(&block.variables, names);
+                    for statement in &block.statements {
+                        walk(statement, names, found);
+                    }
+                }
+                AnalogStatement::Conditional(conditional) => {
+                    walk(&conditional.then_branch, names, found);
+                    if let Some(otherwise) = &conditional.else_branch {
+                        walk(otherwise, names, found);
+                    }
+                }
+                AnalogStatement::Case(case) => {
+                    for item in &case.items {
+                        walk(&item.statement, names, found);
+                    }
+                    if let Some(default) = &case.default {
+                        walk(default, names, found);
+                    }
+                }
+                AnalogStatement::For(statement) => walk(&statement.body, names, found),
+                AnalogStatement::While(statement) => {
+                    walk(&statement.body, names, found);
+                }
+                AnalogStatement::Repeat(statement) => {
+                    walk(&statement.body, names, found);
+                }
+                AnalogStatement::EventControl(statement) => {
+                    walk(&statement.statement, names, found);
+                }
+                _ => {}
+            }
+        }
+        let mut names = Vec::new();
+        declared(&module.variables, &mut names);
+        let mut found = Vec::new();
+        for block in [
+            &module.analog_initial,
+            &module.analog_block,
+            &module.analog_final,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            for statement in &block.statements {
+                walk(statement, &mut names, &mut found);
+            }
+        }
+        self.close_string_texts(&found, &names)
     }
 
     /// Complete the string table after lowering the whole module. An output
