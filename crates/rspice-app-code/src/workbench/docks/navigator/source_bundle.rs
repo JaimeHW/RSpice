@@ -1,19 +1,12 @@
 //! The Verilog-A source navigator.
 //!
-//! It shows one file at a time out of a project-owned bundle, so the rail's
-//! first job is choosing which. Before this existed the selection had no UI
-//! writer at all: a bundle's included files and build profile were authored
-//! and then unreachable, because only the bundle root was ever opened.
-//!
-//! Rows state the role the bundle records, never a guess from the filename,
-//! and only a role other than ordinary source: a label every row wears tells
-//! the reader nothing.
-//!
-//! Every operation on a file is its row's: its menu holds them all, and F2
-//! and Delete do the two a list's keys always do. Below the files, the
-//! Verilog-A rail states what the file in front of the reader includes and
-//! where each include resolved, which files include it, what it declares,
-//! and where the cell is placed.
+//! Its Files section lists the source's files as its includes reach them:
+//! the main file first, and each file, standard header or missing name
+//! under the file whose `` `include `` reaches it, with the line of that
+//! include. Choosing a file shows it in the editor, a standard header is
+//! read in the same well, and a missing name takes the reader to the
+//! include that asks for it. Below the files, the rail lists what the file
+//! in front declares and where the cell is placed.
 
 use super::rail;
 use super::*;
@@ -27,10 +20,10 @@ use crate::state::{ProjectSourceBundle, ProjectSourceId};
 use crate::workbench::app::dialogs::source_document::leaf_name;
 use crate::workbench::app_state::PlatformState;
 use crate::workbench::app_state::cell_usage::CellInstanceUse;
-use crate::workbench::design_system::{PANEL_SECTION_H, Problem, elide_text, paint_problem_mark};
+use crate::workbench::design_system::{PANEL_SECTION_H, elide_text};
 use crate::workbench::documents::source_editing::{
-    self, SourceEditingState, SourceIncludeTarget, SourceNavigation, SourceOutlineGroup,
-    VerilogAHeaderView, document_navigation,
+    self, SourceEditingState, SourceNavigation, SourceOutlineGroup, VerilogAHeaderView,
+    document_navigation,
 };
 use crate::workbench::{MessageCatalog, MessageId};
 use rspice_app_state::workbench::app_state::model::Model;
@@ -47,11 +40,14 @@ pub(crate) struct SourceRail<'a> {
 /// What a rail asked of the whole application once it had drawn.
 #[derive(Debug)]
 pub(crate) enum RailAction {
-    /// Open the New file form over the file at `path`.
+    /// Open the New file form over the file at `path`, to make a file
+    /// beside the main file that `path` includes.
     NewFile {
         bundle_id: ProjectSourceId,
         path: String,
     },
+    /// Show `folder` in the computer's file manager.
+    RevealInFolder(std::path::PathBuf),
     /// Open the schematic an instance of the cell is placed in.
     OpenInstance(CellInstanceUse),
 }
@@ -77,10 +73,22 @@ pub(super) fn veriloga(ui: &mut Ui, parts: &mut SourceRail<'_>) -> Option<RailAc
     });
     let rail = Rail {
         id_salt: "workbench.veriloga.navigator",
-        // One list: the build profile is a file of the bundle like any
-        // other, and its row says what it is.
         files_title: MessageId::SourceNavigatorFiles,
-        files: bundle_rows(parts.model),
+        files: active_bundle(parts.model).map_or_else(Vec::new, |bundle| {
+            let read = parts
+                .source_editing
+                .veriloga
+                .reading
+                .as_ref()
+                .filter(|reading| reading.bundle().id() == bundle.id())
+                .map(|reading| reading.reading());
+            file_rows(
+                bundle,
+                read,
+                parts.model.workspace.content.project.data_root(),
+                messages,
+            )
+        }),
         active: active_path(parts.model, parts.source_editing),
         actions,
         used_in: Some(
@@ -96,15 +104,15 @@ pub(super) fn veriloga(ui: &mut Ui, parts: &mut SourceRail<'_>) -> Option<RailAc
 struct Rail {
     id_salt: &'static str,
     files_title: MessageId,
-    files: Vec<BundleRow>,
+    files: Vec<FileRow>,
     active: Option<String>,
     actions: Option<FileActions>,
     /// The cell's placed instances, for a rail whose bundle is a cell view's.
     used_in: Option<Vec<CellInstanceUse>>,
 }
 
-/// New file, offered by the rail that lists the files: in its header, and in
-/// every file row's menu, which includes the new file from that row's file.
+/// New include file, offered in the header of the section that lists the
+/// files.
 struct FileActions {
     bundle_id: ProjectSourceId,
     /// Why no file can change now, when none can: what holds every file
@@ -126,8 +134,8 @@ fn file_action_side(ctx: &egui::Context) -> f32 {
     }
 }
 
-/// New file as an icon at the right of a section header that spans
-/// `header`, its new file included from the file in front of the reader.
+/// New include file as an icon at the right of a section header that spans
+/// `header`, its `` `include `` written into the file in front of the reader.
 fn header_file_actions(
     ui: &mut Ui,
     header: egui::Rect,
@@ -141,7 +149,7 @@ fn header_file_actions(
             .max_rect(header.shrink2(Vec2::new(6.0, 0.0)))
             .layout(egui::Layout::right_to_left(egui::Align::Center)),
     );
-    let label = messages.text(MessageId::SourceNewFile);
+    let label = messages.text(MessageId::SourceNewIncludeFile);
     let response = strip
         .add_enabled_ui(actions.held.is_none(), |ui| {
             crate::workbench::design_system::icon_button(
@@ -162,54 +170,284 @@ fn header_file_actions(
         .then(|| RailRequest::NewFile(active.to_owned()))
 }
 
-/// A file row's menu: New file, included from the row's file. Held, with
-/// its hover saying why, while no file can change.
-fn row_file_menu(
+/// A file row's menu: Open, Reveal in folder for a file on this computer,
+/// and Copy path. A standard header has no folder to reveal.
+fn file_row_menu(
     response: &Response,
-    actions: &FileActions,
-    path: &str,
+    row: &FileRow,
     messages: MessageCatalog,
 ) -> Option<RailRequest> {
     let mut requested = None;
     let (popup, _) = row_context_menu(response);
     popup.show(|ui| {
-        let item = ui.add_enabled(
-            actions.held.is_none(),
-            egui::Button::new(messages.text(MessageId::SourceNewFile)),
-        );
-        let item = match &actions.held {
-            Some(reason) => item.on_disabled_hover_text(reason),
-            None => item,
-        };
-        if item.clicked() {
-            requested = Some(RailRequest::NewFile(path.to_owned()));
+        if ui
+            .button(messages.text(MessageId::SourceFileOpen))
+            .clicked()
+        {
+            requested = row.open();
+            ui.close();
+        }
+        if let Some(folder) = &row.folder
+            && ui
+                .button(messages.text(MessageId::SourceFileRevealInFolder))
+                .clicked()
+        {
+            requested = Some(RailRequest::RevealInFolder(folder.clone()));
+            ui.close();
+        }
+        if ui
+            .button(messages.text(MessageId::SourceFileCopyPath))
+            .clicked()
+        {
+            requested = Some(RailRequest::CopyPath(row.path.clone()));
             ui.close();
         }
     });
     requested
 }
 
-/// One selectable file in a project-owned source bundle.
-struct BundleRow {
-    logical_path: String,
-    label: String,
+/// One row of the Files section: the main file, a file an include reaches,
+/// a standard header, or a name nothing holds.
+struct FileRow {
+    /// How many includes deep it is: the main file is 0.
+    depth: usize,
+    target: FileTarget,
+    /// The file's name, a header's, or the name a missing include asks for.
+    name: String,
+    /// What the row states at its right: the include's line, `built-in`
+    /// or `not found`.
+    meta: Option<String>,
+    /// The file's whole path, a header's identity, or where a missing
+    /// include was looked for: what the row says under the pointer.
+    hover: String,
+    /// What Copy path copies.
+    path: String,
+    /// The include that reached it: the file that writes it, and its line.
+    include: Option<(String, usize)>,
+    /// The folder holding the file on this computer.
+    folder: Option<std::path::PathBuf>,
 }
 
-/// The bundle's source files. Its build profile is Build settings' to edit,
-/// so it is no row of its own.
-fn bundle_rows(model: &Model) -> Vec<BundleRow> {
-    let Some(bundle) = active_bundle(model) else {
-        return Vec::new();
+/// What a Files row stands for.
+enum FileTarget {
+    /// A file of the source, by its logical path.
+    File(String),
+    /// A standard header built into RSpice, by its identity.
+    BuiltIn(&'static str),
+    /// A name nothing holds.
+    Missing,
+}
+
+impl FileRow {
+    /// What choosing the row asks for: the file in the editor, the header
+    /// in the same well, or the include that asks for a missing name.
+    fn open(&self) -> Option<RailRequest> {
+        match &self.target {
+            FileTarget::File(path) => Some(RailRequest::Select(path.clone())),
+            FileTarget::BuiltIn(identity) => Some(RailRequest::ViewHeader(identity)),
+            FileTarget::Missing => self
+                .include
+                .as_ref()
+                .map(|(path, line)| RailRequest::Reveal {
+                    path: path.clone(),
+                    line: *line,
+                }),
+        }
+    }
+}
+
+/// What the rows of one source are read with.
+struct RowSource<'a> {
+    bundle: &'a ProjectSourceBundle,
+    project_folder: Option<&'a std::path::Path>,
+    messages: MessageCatalog,
+}
+
+impl RowSource<'_> {
+    fn file(&self, path: &str, depth: usize, include: Option<(String, usize)>) -> FileRow {
+        let disk = self.bundle.disk_file(path).map(|disk| disk.path.clone());
+        let whole = disk
+            .as_ref()
+            .map_or_else(|| path.to_owned(), |disk| disk.display().to_string());
+        FileRow {
+            depth,
+            target: FileTarget::File(path.to_owned()),
+            name: leaf_name(path),
+            meta: include.as_ref().map(|(_, line)| {
+                self.messages.format(
+                    MessageId::SourceNavigatorIncludeLine,
+                    &[("line", &line.to_string())],
+                )
+            }),
+            hover: whole.clone(),
+            path: whole,
+            include,
+            folder: if cfg!(target_arch = "wasm32") {
+                None
+            } else {
+                disk.and_then(|disk| disk.parent().map(std::path::Path::to_path_buf))
+            },
+        }
+    }
+
+    fn built_in(&self, identity: &'static str, depth: usize, include: (String, usize)) -> FileRow {
+        FileRow {
+            depth,
+            target: FileTarget::BuiltIn(identity),
+            name: leaf_name(identity),
+            meta: Some(self.messages.text(MessageId::SourceNavigatorIncludeBuiltIn)),
+            hover: identity.to_owned(),
+            path: identity.to_owned(),
+            include: Some(include),
+            folder: None,
+        }
+    }
+
+    fn missing(&self, requested: &str, depth: usize, including: &str, line: usize) -> FileRow {
+        let places = self.looked_in(including, requested);
+        FileRow {
+            depth,
+            target: FileTarget::Missing,
+            name: requested.to_owned(),
+            meta: Some(self.messages.text(MessageId::SourceNavigatorIncludeMissing)),
+            hover: self.messages.format(
+                MessageId::SourceNavigatorIncludeLookedFor,
+                &[("name", requested), ("places", &places.join("\n"))],
+            ),
+            path: requested.to_owned(),
+            include: Some((including.to_owned(), line)),
+            folder: None,
+        }
+    }
+
+    /// Where an include of `requested` written in `including` was looked
+    /// for, before the standard headers: beside the file that writes it,
+    /// then in each include folder of Build settings.
+    fn looked_in(&self, including: &str, requested: &str) -> Vec<String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let (Some(root), Some(disk)) = (
+            self.bundle.file_path(self.project_folder),
+            self.bundle.disk_file(including),
+        ) {
+            return disk
+                .path
+                .parent()
+                .map(|folder| folder.join(requested))
+                .into_iter()
+                .chain(
+                    crate::state::workspace::disk_include_folders(self.bundle, &root)
+                        .into_iter()
+                        .map(|folder| folder.join(requested)),
+                )
+                .map(|path| path.display().to_string())
+                .collect();
+        }
+        let beside = including.rsplit_once('/').map_or_else(
+            || requested.to_owned(),
+            |(folder, _)| format!("{folder}/{requested}"),
+        );
+        let folders =
+            rspice_simulation::project_veriloga::build_profile::resolve_veriloga_build_profile(
+                self.bundle,
+            )
+            .map(|resolved| resolved.profile.include_paths)
+            .unwrap_or_default();
+        std::iter::once(beside)
+            .chain(
+                folders
+                    .into_iter()
+                    .map(|folder| format!("{folder}/{requested}")),
+            )
+            .collect()
+    }
+}
+
+/// The rows of the Files section: the main file, then each include as the
+/// reading of the source reaches it, under the file that writes it. Before
+/// the source has been read, the includes the bundle records stand in for
+/// it, without their lines.
+fn file_rows(
+    bundle: &ProjectSourceBundle,
+    read: Option<&rspice_veriloga::source_reading::SourceReading>,
+    project_folder: Option<&std::path::Path>,
+    messages: MessageCatalog,
+) -> Vec<FileRow> {
+    let source = RowSource {
+        bundle,
+        project_folder,
+        messages,
     };
-    let root = bundle.root();
-    std::iter::once(root.logical_path())
-        .chain(bundle.files().iter().map(|file| file.logical_path()))
-        .filter(|logical_path| !bundle.is_build_profile(logical_path))
-        .map(|logical_path| BundleRow {
-            label: leaf_name(logical_path),
-            logical_path: logical_path.to_owned(),
-        })
-        .collect()
+    let root = bundle.root().logical_path();
+    let mut rows = vec![source.file(root, 0, None)];
+    match read.and_then(|read| Some((read, read.file_index(root)?))) {
+        Some((read, file)) => {
+            walk_reading(&source, read, file, 1, &mut vec![file], &mut rows);
+        }
+        None => walk_edges(&source, root, 1, &mut vec![root.to_owned()], &mut rows),
+    }
+    rows
+}
+
+fn walk_reading(
+    source: &RowSource<'_>,
+    read: &rspice_veriloga::source_reading::SourceReading,
+    file: u32,
+    depth: usize,
+    walked: &mut Vec<u32>,
+    rows: &mut Vec<FileRow>,
+) {
+    let Some(including) = read.file(file) else {
+        return;
+    };
+    for include in &including.includes {
+        let line = include.line as usize;
+        match include
+            .file
+            .and_then(|index| Some((index, read.file(index)?)))
+        {
+            None => rows.push(source.missing(&include.requested, depth, &including.path, line)),
+            Some((_, header)) if header.built_in => {
+                if let Some((identity, _)) = source_editing::builtin_header(&header.path) {
+                    rows.push(source.built_in(identity, depth, (including.path.clone(), line)));
+                }
+            }
+            Some((index, reached)) => {
+                rows.push(source.file(&reached.path, depth, Some((including.path.clone(), line))));
+                if !walked.contains(&index) {
+                    walked.push(index);
+                    walk_reading(source, read, index, depth + 1, walked, rows);
+                }
+            }
+        }
+    }
+}
+
+/// The files `importer` includes, as the bundle records them, each under
+/// the file that includes it. The build profile is Build settings' to
+/// edit, so it is no row.
+fn walk_edges(
+    source: &RowSource<'_>,
+    importer: &str,
+    depth: usize,
+    walked: &mut Vec<String>,
+    rows: &mut Vec<FileRow>,
+) {
+    for dependency in source.bundle.dependencies() {
+        let imported = dependency.imported();
+        if !crate::state::project_source_paths_equal(dependency.importer(), importer)
+            || source.bundle.is_build_profile(imported)
+        {
+            continue;
+        }
+        rows.push(source.file(imported, depth, None));
+        if !walked
+            .iter()
+            .any(|walked| crate::state::project_source_paths_equal(walked, imported))
+        {
+            walked.push(imported.to_owned());
+            walk_edges(source, imported, depth + 1, walked, rows);
+        }
+    }
 }
 
 /// The bundle this rail lists: the one every editor host and command resolves,
@@ -231,6 +469,10 @@ enum RailRequest {
     Select(String),
     /// Open the New file form over the file at the path.
     NewFile(String),
+    /// Show the folder in the computer's file manager.
+    RevealInFolder(std::path::PathBuf),
+    /// Put the path on the clipboard.
+    CopyPath(String),
     /// Edit `path` with its caret on `line`.
     Reveal {
         path: String,
@@ -253,10 +495,6 @@ fn show_rail(ui: &mut Ui, parts: &mut SourceRail<'_>, rail: Rail) -> Option<Rail
             path,
         ),
         _ => SourceNavigation::default(),
-    };
-    let importers = match (rail.active.as_deref(), bundle) {
-        (Some(path), Some(bundle)) => importers(bundle, path),
-        _ => Vec::new(),
     };
     let header = bundle_id
         .zip(rail.active.as_deref())
@@ -282,8 +520,6 @@ fn show_rail(ui: &mut Ui, parts: &mut SourceRail<'_>, rail: Rail) -> Option<Rail
                     break 'rows;
                 }
                 clear_last_row(ui, true);
-                includes_section(ui, &navigation, &importers, header, messages, &mut request);
-                clear_last_row(ui, !navigation.includes.is_empty() || !importers.is_empty());
                 outline_section(ui, &navigation, messages, &mut request);
                 if let Some(used_in) = &rail.used_in {
                     clear_last_row(ui, !navigation.outline.is_empty());
@@ -308,6 +544,10 @@ fn show_rail(ui: &mut Ui, parts: &mut SourceRail<'_>, rail: Rail) -> Option<Rail
                 });
             }
         }
+        Some(RailRequest::RevealInFolder(folder)) => {
+            return Some(RailAction::RevealInFolder(folder));
+        }
+        Some(RailRequest::CopyPath(path)) => ui.ctx().copy_text(path),
         Some(RailRequest::Reveal { path, line }) => {
             select(parts.model, parts.source_editing, &path);
             if let Some(bundle_id) = bundle_id {
@@ -334,8 +574,8 @@ fn show_rail(ui: &mut Ui, parts: &mut SourceRail<'_>, rail: Rail) -> Option<Rail
     None
 }
 
-/// The bundle's files, with the file operations in the section's header: the
-/// files are what they create, rename and delete.
+/// The source's files as its includes reach them, with New include file in
+/// the section's header.
 fn files_section(
     ui: &mut Ui,
     rail: &Rail,
@@ -353,14 +593,7 @@ fn files_section(
         0.0
     };
     ui.add_space(lead);
-    section_header(
-        ui,
-        &messages.text(rail.files_title),
-        rail.actions
-            .is_none()
-            .then(|| rail.files.len().to_string())
-            .as_deref(),
-    );
+    section_header(ui, &messages.text(rail.files_title), None);
     ui.add_space(lead);
     if let (Some(file_actions), Some(path)) = (rail.actions.as_ref(), rail.active.as_deref()) {
         let band = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top());
@@ -369,124 +602,103 @@ fn files_section(
         }
     }
     for row in &rail.files {
-        // A header open in the editor is what the reader is looking at; no
-        // file row claims the editor then.
-        let is_active =
-            header.is_none() && rail.active.as_deref() == Some(row.logical_path.as_str());
-        let response = design_row(ui, WorkbenchIcon::Code, &row.label, is_active, None);
-        if response.clicked() {
-            *request = Some(RailRequest::Select(row.logical_path.clone()));
-        }
-        if let Some(file_actions) = rail.actions.as_ref()
-            && let Some(chosen) =
-                row_file_menu(&response, file_actions, &row.logical_path, messages)
-        {
-            *request = Some(chosen);
-        }
-    }
-}
-
-/// The files of `bundle` that include `logical_path`, as the bundle records
-/// them: persisted dependency records, never a re-parse of the text, so the
-/// rail cannot claim an edge the project does not hold.
-fn importers(bundle: &ProjectSourceBundle, logical_path: &str) -> Vec<String> {
-    let mut importers: Vec<String> = bundle
-        .dependencies()
-        .iter()
-        .filter(|dependency| {
-            crate::state::project_source_paths_equal(dependency.imported(), logical_path)
-        })
-        .map(|dependency| dependency.importer().to_owned())
-        .collect();
-    importers.sort();
-    importers.dedup();
-    importers
-}
-
-/// Every include the file pulls in and where it resolved, then the files
-/// that include it. A project file opens for editing, a built-in header
-/// opens read-only in the same well, and a name nothing holds is marked and
-/// takes the reader to its directive. The header counts the files included;
-/// the files that include this one are listed under their own caption.
-fn includes_section(
-    ui: &mut Ui,
-    navigation: &SourceNavigation,
-    importers: &[String],
-    header: Option<&'static str>,
-    messages: MessageCatalog,
-    request: &mut Option<RailRequest>,
-) {
-    section_header(
-        ui,
-        &messages.text(MessageId::SourceNavigatorIncludes),
-        Some(&navigation.includes.len().to_string()),
-    );
-    for include in &navigation.includes {
-        match &include.target {
-            SourceIncludeTarget::Project(path) => {
-                let response = design_row(ui, WorkbenchIcon::Code, &leaf_name(path), false, None)
-                    .on_hover_text(path);
-                if response.clicked() {
-                    *request = Some(RailRequest::Select(path.clone()));
-                }
-            }
-            SourceIncludeTarget::BuiltIn(identity) => {
-                let response = design_row(
+        let response = match &row.target {
+            FileTarget::Missing => missing_row(ui, row),
+            target => {
+                // A header open in the editor is what the reader is looking
+                // at; no file row claims the editor then.
+                let selected = match target {
+                    FileTarget::File(path) => {
+                        header.is_none() && rail.active.as_deref() == Some(path.as_str())
+                    }
+                    FileTarget::BuiltIn(identity) => header == Some(*identity),
+                    FileTarget::Missing => false,
+                };
+                let response = schematic_nav_row_indented_response(
                     ui,
                     WorkbenchIcon::Code,
-                    &leaf_name(identity),
-                    header == Some(*identity),
-                    Some(&messages.text(MessageId::SourceNavigatorIncludeBuiltIn)),
-                )
-                .on_hover_text(*identity);
-                if response.clicked() {
-                    *request = Some(RailRequest::ViewHeader(identity));
-                }
-            }
-            SourceIncludeTarget::Missing { including, line } => {
-                let response = design_row(ui, WorkbenchIcon::Code, &include.requested, false, None);
-                // The mark carries the severity at the row's trailing edge,
-                // where the other rows state where their include resolved;
-                // the name beside it stays neutral.
-                let rect = response.rect;
-                paint_problem_mark(
-                    ui.painter(),
-                    egui::Rect::from_center_size(
-                        egui::pos2(rect.right() - rect.height() * 0.5, rect.center().y),
-                        Vec2::splat(rect.height() * 0.4),
-                    ),
-                    Problem::Failure,
+                    &row.name,
+                    selected,
+                    row.meta.as_deref(),
+                    row.depth,
+                    false,
+                    false,
+                    false,
                 );
-                let announced = Problem::Failure.announce(&include.requested);
-                response.widget_info(|| {
-                    egui::WidgetInfo::labeled(
-                        egui::WidgetType::SelectableLabel,
-                        ui.is_enabled(),
-                        &announced,
-                    )
-                });
-                let response = response
-                    .on_hover_text(messages.text(MessageId::SourceNavigatorIncludeNotFound));
-                if response.clicked() {
-                    *request = Some(RailRequest::Reveal {
-                        path: including.clone(),
-                        line: *line,
-                    });
+                if let Some(chosen) = file_row_menu(&response, row, messages) {
+                    *request = Some(chosen);
                 }
+                response
             }
+        };
+        let response = response.on_hover_text(&row.hover);
+        if response.clicked()
+            && let Some(open) = row.open()
+        {
+            *request = Some(open);
         }
     }
-    if importers.is_empty() {
-        return;
+}
+
+/// A row for an include nothing holds: its icon, name and `not found` in
+/// the error colour, on the pitch and inset of every other row.
+fn missing_row(ui: &mut Ui, row: &FileRow) -> Response {
+    let t = Tokens::get(ui.ctx());
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), SCHEMATIC_NAV_ROW_HEIGHT),
+        egui::Sense::click(),
+    );
+    let meta = row.meta.as_deref().unwrap_or_default();
+    let announced = format!("{}, {meta}", row.name);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::SelectableLabel,
+            ui.is_enabled(),
+            &announced,
+        )
+    });
+    if response.hovered() {
+        ui.painter().rect_filled(rect, 0.0, t.color.bg_hover);
     }
-    group_caption(ui, &messages.text(MessageId::SourceNavigatorIncludedBy));
-    for importer in importers {
-        let response = design_row(ui, WorkbenchIcon::Code, &leaf_name(importer), false, None)
-            .on_hover_text(importer);
-        if response.clicked() {
-            *request = Some(RailRequest::Select(importer.clone()));
-        }
-    }
+    let indent = 14.0 * row.depth as f32;
+    WorkbenchIcon::Code.paint(
+        ui.painter(),
+        egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 33.5 + indent, rect.center().y),
+            Vec2::splat(15.0),
+        ),
+        t.color.err,
+    );
+    let meta_font = theme::mono(SCHEMATIC_NAV_META_SIZE, FontWeight::Regular);
+    let meta_width = ui
+        .painter()
+        .layout_no_wrap(meta.to_owned(), meta_font.clone(), t.color.err)
+        .size()
+        .x;
+    let label_left = rect.left() + 47.0 + indent;
+    let label_font = theme::sans(SCHEMATIC_NAV_LABEL_SIZE, FontWeight::Regular);
+    let shown = elide_text(
+        ui,
+        &row.name,
+        &label_font,
+        (rect.right() - 14.0 - meta_width - label_left).max(0.0),
+    );
+    ui.painter().text(
+        egui::pos2(label_left, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        shown,
+        label_font,
+        t.color.err,
+    );
+    ui.painter().text(
+        egui::pos2(rect.right() - 8.0, rect.center().y),
+        egui::Align2::RIGHT_CENTER,
+        meta,
+        meta_font,
+        t.color.err,
+    );
+    rail::row(ui, &response, row.depth + 1, None);
+    response
 }
 
 /// What the file declares, a row per name, grouped by kind under a caption.

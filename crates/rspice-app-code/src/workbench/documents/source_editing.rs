@@ -51,8 +51,7 @@ pub use source_files::{
     source_file_mutation_block_reason_in, veriloga_include_hosts,
 };
 pub(crate) use source_navigation::{
-    SourceIncludeTarget, SourceIndexCache, SourceNavigation, SourceOutlineGroup, builtin_header,
-    document_navigation,
+    SourceIndexCache, SourceNavigation, SourceOutlineGroup, builtin_header, document_navigation,
 };
 pub use veriloga::{
     PickedSource, SelectedVerilogASource, active_veriloga_file_path, cancel_veriloga_compile,

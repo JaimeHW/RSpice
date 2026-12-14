@@ -1,5 +1,5 @@
-//! New file on the Files rail, through whole frames: from the rail's header
-//! and from a file row's menu.
+//! The Files rail through whole frames: New include file in its header,
+//! each include under the file that includes it, and a row's menu.
 
 use egui::Key;
 
@@ -57,23 +57,24 @@ fn first_line(user: &User, path: &str) -> String {
         .to_owned()
 }
 
-/// The rail's New file icon, then `stem` typed over the suggestion.
+/// The rail's New include file icon, then `stem` typed over the
+/// suggestion.
 fn new_file(user: &mut User, stem: &str) {
     let label = user
         .app
         .state
         .workbench
         .messages()
-        .text(MessageId::SourceNewFile);
+        .text(MessageId::SourceNewIncludeFile);
     user.click(&label);
     type_text(user, stem);
 }
 
+/// The include goes at the start of the line the main file's caret is on.
 #[test]
-fn new_file_on_the_rail_is_a_compact_form_and_enter_creates_the_file() {
+fn new_include_file_is_a_compact_form_and_its_include_goes_at_the_caret() {
     let mut user = op_amp();
     let main = main_file(&user);
-    // The include goes on the line the main file's caret is on.
     let id = bundle(&user).id();
     user.app
         .state
@@ -84,7 +85,7 @@ fn new_file_on_the_rail_is_a_compact_form_and_enter_creates_the_file() {
     new_file(&mut user, "stage");
     user.expect(NEW_FORM);
     user.expect(&format!(
-        "Adds an `include at the top of {}",
+        "Adds an `include to {} at the caret.",
         shown(&user, &main)
     ));
 
@@ -98,6 +99,43 @@ fn new_file_on_the_rail_is_a_compact_form_and_enter_creates_the_file() {
     );
     assert_eq!(selected(&user), stage, "the new file is the one shown");
     assert_eq!(first_line(&user, &main), "`include \"stage.va\"");
+}
+
+/// A file never opened has no caret: its new include goes after its other
+/// includes, never above the standard headers.
+#[test]
+fn without_a_caret_a_new_include_goes_after_the_other_includes() {
+    let mut user = op_amp();
+    let main = main_file(&user);
+    let id = bundle(&user).id();
+    user.app
+        .state
+        .code
+        .source_editing
+        .source_carets
+        .remove(&(id, main.clone()));
+    let before = bundle(&user).file_content(&main).unwrap().to_owned();
+    new_file(&mut user, "stage");
+    user.expect(&format!(
+        "Adds an `include to {} after its other includes.",
+        shown(&user, &main)
+    ));
+    user.key(Key::Enter, NONE);
+    user.settle();
+
+    let after = bundle(&user).file_content(&main).unwrap().to_owned();
+    let lines = after.lines().collect::<Vec<_>>();
+    let at = lines
+        .iter()
+        .position(|line| *line == "`include \"stage.va\"")
+        .expect("the include is written");
+    let last_before = before
+        .lines()
+        .collect::<Vec<_>>()
+        .iter()
+        .rposition(|line| line.trim_start().starts_with("`include"))
+        .map_or(0, |last| last + 1);
+    assert_eq!(at, last_before, "under the last include");
 }
 
 #[test]
@@ -158,49 +196,53 @@ fn press_menu_item(user: &mut User, at: egui::Rect, name: &str) {
     user.settle();
 }
 
-/// A file row's menu offers New file, which opens the form over that file.
+/// A file row's menu offers Open and Copy path; Copy path puts the path on
+/// the clipboard, and Open shows the file.
 #[test]
-fn a_file_rows_menu_offers_new_file() {
+fn a_file_rows_menu_opens_the_file_and_copies_its_path() {
     let mut user = op_amp();
-    let main = shown(&user, &main_file(&user));
+    let main = main_file(&user);
     let messages = user.app.state.workbench.messages();
-    let at = open_row_menu(&mut user, &main);
-    press_menu_item(&mut user, at, &messages.text(MessageId::SourceNewFile));
-    user.expect(NEW_FORM);
+    let name = shown(&user, &main);
+    let at = open_row_menu(&mut user, &name);
+    assert!(menu_item(&user, at, &messages.text(MessageId::SourceFileOpen)).is_some());
+    press_menu_item(&mut user, at, &messages.text(MessageId::SourceFileCopyPath));
+    assert_eq!(selected(&user), main);
 }
 
-/// The rail's Includes lists both directions: what the file in front
-/// includes, and the files that include it. Its count is the files included.
+/// One Files list: each include is a row under the file that includes it,
+/// with the line it is written on, and a standard header says it is built
+/// in.
 #[test]
-fn the_rail_lists_the_files_that_include_the_one_in_front() {
+fn the_files_list_puts_each_include_under_the_file_that_includes_it() {
     let mut user = op_amp();
-    let main = shown(&user, &main_file(&user));
+    let main = main_file(&user);
+    let id = bundle(&user).id();
+    user.app
+        .state
+        .code
+        .source_editing
+        .source_carets
+        .insert((id, main.clone()), 0);
     new_file(&mut user, "stage");
     user.key(Key::Enter, NONE);
     user.settle();
-    let stage = logical(&user, "stage.va");
-    assert_eq!(selected(&user), stage);
     // The rails read the source with its new file once the writer pauses.
     wait_for_reading(&mut user);
 
     let messages = user.app.state.workbench.messages();
-    let included = bundle(&user)
-        .file_content(&stage)
-        .expect("the file")
-        .lines()
-        .filter(|line| line.trim_start().starts_with("`include"))
-        .count();
+    let line = messages.format(MessageId::SourceNavigatorIncludeLine, &[("line", "1")]);
+    let stage = user.expect(&format!("stage.va, {line}"));
+    let root = row(&user, &shown(&user, &main));
+    assert!(stage.top() > root.top(), "under the main file");
     user.expect(&format!(
-        "{}, {included}",
-        messages.text(MessageId::SourceNavigatorIncludes)
+        "disciplines.vams, {}",
+        messages.text(MessageId::SourceNavigatorIncludeBuiltIn)
     ));
-    let included_by = messages.text(MessageId::SourceNavigatorIncludedBy);
-    let caption = user.expect(&included_by);
     assert!(
-        user.named
-            .iter()
-            .any(|(name, rect)| *name == main && rect.top() > caption.top()),
-        "{main} is listed under {included_by}"
+        user.find(&messages.text(MessageId::SourceNavigatorOutline))
+            .is_some(),
+        "Outline stays"
     );
 }
 

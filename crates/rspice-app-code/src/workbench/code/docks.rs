@@ -101,7 +101,28 @@ fn answer_rail(cx: &mut Cx<'_, SourceFeature>, asked: Option<RailAction>) {
         Some(RailAction::OpenInstance(usage)) => {
             cx.wb.outbox.push(SourceRequest::OpenCellInstance(usage));
         }
+        Some(RailAction::RevealInFolder(folder)) => {
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Err(error) = reveal(&folder) {
+                let title = cx.wb.messages().text(MessageId::SourceFolderNotShownTitle);
+                cx.model.report_failure(title, error);
+            }
+            #[cfg(target_arch = "wasm32")]
+            let _ = folder;
+        }
     }
+}
+
+/// Show `folder` in the computer's file manager.
+#[cfg(all(not(any(test, feature = "test-support")), not(target_arch = "wasm32")))]
+fn reveal(folder: &std::path::Path) -> Result<(), String> {
+    crate::io::native_window::reveal_directory(folder)
+}
+
+/// A test opens no file manager on the screen it runs on.
+#[cfg(all(any(test, feature = "test-support"), not(target_arch = "wasm32")))]
+fn reveal(_: &std::path::Path) -> Result<(), String> {
+    Ok(())
 }
 
 /// The inspector of the code document in front: the Netlist workspace's
