@@ -26,6 +26,7 @@ use crate::state::{CellViewRef, ComponentType, FunctionalPartDescriptor};
 use super::cell_usage::{Drawing, DrawingStamps};
 use super::model::Model;
 
+mod described;
 mod folders;
 mod search;
 mod users;
@@ -1473,7 +1474,10 @@ fn library_parts(
             form: PartForm::Card,
             class: card_class(card),
             kind: card_kind(card),
-            description: card.description.trim().to_owned(),
+            description: text
+                .as_ref()
+                .map(|text| text.said.clone())
+                .unwrap_or_default(),
             section,
             path: card.file_path.clone().or_else(|| library.root_path.clone()),
             line: text.as_ref().map(|text| text.first_line),
@@ -1538,10 +1542,9 @@ fn library_parts(
                 Some(_) => "N-channel power MOSFET".to_owned(),
                 None => format!("Subcircuit, {} pins", interface.ports.len()),
             },
-            description: interface
-                .description
-                .as_deref()
-                .map(first_sentence)
+            description: text
+                .as_ref()
+                .map(|text| text.said.clone())
                 .unwrap_or_default(),
             section: interface.section.clone(),
             path: interface
@@ -1662,16 +1665,6 @@ fn rings(calls: &[Vec<usize>], called_by: &[Vec<usize>]) -> Vec<usize> {
         }
     }
     ring
-}
-
-/// A vendor's description up to its first full stop or line.
-fn first_sentence(text: &str) -> String {
-    let line = text
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or_default();
-    line.trim_start_matches('*').trim().to_owned()
 }
 
 fn class_of_type(spice_type: &str) -> DeviceClass {
@@ -1941,6 +1934,8 @@ fn passive(kind: Option<&str>) -> bool {
 pub struct PartText {
     pub first_line: usize,
     pub text: String,
+    /// What the comment above it says the part is, in one line.
+    pub said: String,
 }
 
 /// The `.model` card or `.subckt … .ends` block named `name` in `source`.
@@ -1990,9 +1985,16 @@ fn part_text_at(
             last += 1;
         }
     }
+    // The comment paragraph above it, as the reader takes a description.
+    let above = lines[..first]
+        .iter()
+        .rev()
+        .take_while(|line| line.trim_start().starts_with('*'))
+        .count();
     Some(PartText {
         first_line: first,
         text: lines[first..=last].join("\n"),
+        said: described::own_line(&lines[first - above..first], name),
     })
 }
 
