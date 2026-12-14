@@ -531,6 +531,7 @@ fn two_bit_counter_bus() -> DigitalBusEvidence {
         lsb: 0,
         members: vec!["count#1".to_owned(), "count#0".to_owned()],
         source: DigitalBusSourceEvidence::Engine,
+        coding: Default::default(),
     }
 }
 

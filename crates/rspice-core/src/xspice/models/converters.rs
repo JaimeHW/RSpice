@@ -303,6 +303,33 @@ fn word_reading(transfer: Transfer, bits: impl Iterator<Item = Option<bool>>) ->
     code * (1.0 + transfer.gain_error / transfer.levels()) + transfer.offset
 }
 
+/// A converter's word, `D`, least significant bit first, read as its
+/// coding says; any other port reads as the default word.
+fn converter_word(
+    is_word: bool,
+    ctx: &CmContext,
+    model: &str,
+    port: &str,
+) -> Option<crate::xspice::DigitalWord> {
+    let coding = if is_word {
+        match coding_param(ctx, model).ok()? {
+            Coding::Binary => crate::engine::WordCoding::Unsigned,
+            Coding::TwosComplement => crate::engine::WordCoding::TwosComplement,
+        }
+    } else {
+        crate::engine::WordCoding::Unstated
+    };
+    Some(crate::xspice::DigitalWord {
+        label: if is_word {
+            "D".to_owned()
+        } else {
+            port.to_owned()
+        },
+        msb_first: false,
+        coding,
+    })
+}
+
 //=============================================================================
 // ADC
 //=============================================================================
@@ -436,6 +463,11 @@ impl MultiBitAdc {
 impl CodeModel for MultiBitAdc {
     fn name(&self) -> &str {
         "adc"
+    }
+
+    /// The word is `D`, as its pins are drawn.
+    fn digital_word(&self, ctx: &CmContext, port: &str) -> Option<crate::xspice::DigitalWord> {
+        converter_word(port == "out", ctx, "adc", "out")
     }
 
     fn op_report(
@@ -670,6 +702,11 @@ fn settling_value(
 impl CodeModel for MultiBitDac {
     fn name(&self) -> &str {
         "dac"
+    }
+
+    /// The word is `D`, as its pins are drawn.
+    fn digital_word(&self, ctx: &CmContext, port: &str) -> Option<crate::xspice::DigitalWord> {
+        converter_word(port == "in", ctx, "dac", "in")
     }
 
     /// The word and the output, a voltage or, connected as one, a current.

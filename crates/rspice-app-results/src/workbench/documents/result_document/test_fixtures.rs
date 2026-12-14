@@ -65,6 +65,7 @@ pub fn events_analysis() -> AnalysisResult {
         lsb: 0,
         members: vec![format!("{name}[1]"), format!("{name}[0]")],
         source: DigitalBusSourceEvidence::Import,
+        coding: Default::default(),
     };
     AnalysisResult::new(1, AnalysisType::Transient, "TRAN").with_result_payload(
         AnalysisResultPayload::TransientEvents {

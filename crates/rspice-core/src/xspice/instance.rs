@@ -1572,6 +1572,11 @@ impl XspiceInstance {
         self.model.name()
     }
 
+    /// How this instance's digital vector port `port` reads as one word.
+    pub fn digital_word(&self, port: &str) -> Option<super::DigitalWord> {
+        self.model.digital_word(&self.context, port)
+    }
+
     /// This instance's operating-point entry, where its model reports one.
     pub fn op_entry(&self) -> Option<crate::circuit::DeviceOpEntry> {
         let current_output = |port: &str| {

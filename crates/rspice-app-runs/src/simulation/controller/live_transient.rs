@@ -420,6 +420,7 @@ impl LiveTransientAccumulator {
                 lsb: bus.lsb,
                 members: bus.members,
                 source: crate::state::DigitalBusSourceEvidence::Engine,
+                coding: Default::default(),
             })
             .collect();
     }

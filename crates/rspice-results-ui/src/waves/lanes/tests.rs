@@ -81,6 +81,7 @@ fn model(plotted: &[&str]) -> StripModel {
                     lsb: 0,
                     members: vec!["q[1]".to_owned(), "q[0]".to_owned()],
                     source: DigitalBusSourceEvidence::Engine,
+                    coding: Default::default(),
                 }],
                 hdl_sources: Vec::new(),
             }),

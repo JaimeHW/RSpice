@@ -830,3 +830,55 @@ fn a_pspice_converter_without_a_bit_count_is_refused() {
     let error = Netlist::parse(deck).expect_err("ADC needs a bit count");
     assert!(error.to_string().contains("as ADC(8)"), "{error}");
 }
+
+#[test]
+fn a_run_declares_each_converter_word_once_and_a_gate_on_a_bit_leaves_it_whole() {
+    // The ADC's word runs straight into the DAC, and a gate reads two of its
+    // bits listed before either converter: the word is the ADC's, MSB first,
+    // read as two's complement, and neither the DAC nor the gate declares
+    // another over the same nets.
+    let deck = "\
+* converter words as buses
+vin in 0 pwl(0 0 1u 1)
+agate [b3 b2] g and2
+.model and2 d_and
+aadc in null null null [b0 b1 b2 b3] ovr null adc4
+.model adc4 adc(coding=\"twos_complement\")
+adac [b0 b1 b2 b3] null null null out dac4
+.model dac4 dac
+rl out 0 1k
+.end
+";
+    let result = run(deck, 1e-6, 10e-9);
+    let words = result
+        .digital_buses
+        .iter()
+        .map(|bus| {
+            (
+                bus.name.to_ascii_lowercase(),
+                bus.msb,
+                bus.lsb,
+                bus.members
+                    .iter()
+                    .map(|member| member.to_ascii_lowercase())
+                    .collect::<Vec<_>>(),
+                bus.coding,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        words,
+        [(
+            "aadc.d".to_owned(),
+            3,
+            0,
+            vec![
+                "b3".to_owned(),
+                "b2".to_owned(),
+                "b1".to_owned(),
+                "b0".to_owned()
+            ],
+            rspice_core::engine::WordCoding::TwosComplement,
+        )]
+    );
+}

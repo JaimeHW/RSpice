@@ -162,7 +162,7 @@ pub(crate) use threshold::ThresholdQuiet;
 pub use threshold::{AnalogInputThreshold, AnalogThresholdBehavior};
 
 pub use traits::{
-    CmError, CmResult, CodeModel, InputDataFileParameter, ParamSpec, ParamType, PortDirection,
-    PortNoiseCurrent, PortSpec, PortType, XspiceCheckpointSupport, XspicePeriodicSupport,
-    XspiceRationalTransfer, XspiceSmallSignalDescriptor,
+    CmError, CmResult, CodeModel, DigitalWord, InputDataFileParameter, ParamSpec, ParamType,
+    PortDirection, PortNoiseCurrent, PortSpec, PortType, XspiceCheckpointSupport,
+    XspicePeriodicSupport, XspiceRationalTransfer, XspiceSmallSignalDescriptor,
 };

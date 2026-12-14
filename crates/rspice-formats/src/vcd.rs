@@ -362,6 +362,7 @@ mod tests {
                 lsb: 0,
                 members: vec!["count#1".to_owned(), "count#0".to_owned()],
                 source: rspice_results::events::DigitalBusSourceEvidence::Engine,
+                coding: Default::default(),
             }],
             hdl_sources: Vec::new(),
         }

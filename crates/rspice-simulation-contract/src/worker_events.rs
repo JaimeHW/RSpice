@@ -19,6 +19,11 @@ pub struct WorkerDigitalBus {
     pub lsb: i64,
     pub members: Vec<String>,
     pub source: DigitalBusSourceEvidence,
+    #[serde(
+        default,
+        skip_serializing_if = "rspice_core::engine::WordCoding::is_unstated"
+    )]
+    pub coding: rspice_core::engine::WordCoding,
 }
 
 /// Every event node a transient run committed, on the wire.
@@ -61,6 +66,7 @@ impl From<TransientEventHistory> for WorkerEventHistory {
                     lsb: bus.lsb,
                     members: bus.members,
                     source: bus.source,
+                    coding: bus.coding,
                 })
                 .collect(),
             hdl_sources: value.hdl_sources,
@@ -84,6 +90,7 @@ impl From<WorkerEventHistory> for TransientEventHistory {
                     lsb: bus.lsb,
                     members: bus.members,
                     source: bus.source,
+                    coding: bus.coding,
                 })
                 .collect(),
             hdl_sources: value.hdl_sources,

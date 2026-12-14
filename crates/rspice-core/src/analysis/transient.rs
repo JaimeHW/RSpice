@@ -1096,9 +1096,38 @@ pub struct DigitalBusDeclaration {
     pub members: Vec<String>,
     /// Who declared this bus.
     pub source: DigitalBusSource,
+    /// How its words read as numbers, where the declarer knows.
+    pub coding: WordCoding,
+}
+
+/// How a bus's words read as numbers. A converter knows its word is a
+/// binary code, straight or two's complement; most declarers do not say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WordCoding {
+    /// The declarer does not say.
+    #[default]
+    Unstated,
+    /// An unsigned binary number.
+    Unsigned,
+    /// A signed number in two's complement.
+    TwosComplement,
+}
+
+impl WordCoding {
+    /// Whether the declarer said nothing.
+    pub fn is_unstated(&self) -> bool {
+        *self == Self::Unstated
+    }
 }
 
 impl DigitalBusDeclaration {
+    /// This declaration, stating how its words read as numbers.
+    pub fn with_coding(mut self, coding: WordCoding) -> Self {
+        self.coding = coding;
+        self
+    }
+
     /// Build a declaration, refusing one that is not well formed.
     ///
     /// This is the checked constructor; [`Self::validate`] is the same set of
@@ -1118,6 +1147,7 @@ impl DigitalBusDeclaration {
             lsb,
             members,
             source,
+            coding: WordCoding::Unstated,
         };
         declaration.validate()?;
         Ok(declaration)
@@ -2955,6 +2985,7 @@ mod bus_tests {
             lsb,
             members: members(names),
             source: DigitalBusSource::Schematic,
+            coding: WordCoding::Unstated,
         }
     }
 

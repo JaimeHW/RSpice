@@ -856,6 +856,7 @@ fn events_with_and_without_a_bus() -> (AnalysisResult, AnalysisResult) {
             lsb: 0,
             members: vec!["count#1".to_owned(), "count#0".to_owned()],
             source: DigitalBusSourceEvidence::Engine,
+            coding: Default::default(),
         }]),
     )
 }

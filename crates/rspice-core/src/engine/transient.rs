@@ -1654,6 +1654,98 @@ fn mixed_module_bus_declarations(
     Ok(Vec::new())
 }
 
+/// The words this circuit's code models drive or read: one per digital
+/// vector port of two or more bits, named `<instance>.<word>` as the model
+/// names the word. A conductor reads in one word only, so a port with a bit
+/// an earlier bus already holds is left undeclared: an ADC's word wired
+/// straight into a DAC is declared once, by whichever the deck lists first,
+/// and a gate's inputs on a converter's bits leave the converter's word whole.
+fn code_model_bus_declarations(
+    circuit: &crate::circuit::CircuitData,
+    node_names: &[String],
+    declared: &[DigitalBusDeclaration],
+) -> Vec<DigitalBusDeclaration> {
+    use crate::xspice::PortConnection;
+    let mut claimed: HashSet<String> = declared
+        .iter()
+        .flat_map(|bus| {
+            bus.members
+                .iter()
+                .map(|member| canonical_event_name(member))
+        })
+        .collect();
+    let mut names: HashSet<String> = declared
+        .iter()
+        .map(|bus| canonical_event_name(&bus.name))
+        .collect();
+    let mut words = Vec::new();
+    for instance in &circuit.xspice_instances {
+        for (port, connection) in instance.ports().iter().zip(instance.connections()) {
+            let nodes: Vec<usize> = match connection {
+                PortConnection::DigitalVector(nodes) => nodes.clone(),
+                PortConnection::DigitalVectorMapped(nodes) => {
+                    nodes.iter().map(|bit| bit.node).collect()
+                }
+                _ => continue,
+            };
+            if nodes.len() < 2 {
+                continue;
+            }
+            let Some(word) = instance.digital_word(&port.name) else {
+                continue;
+            };
+            let Some(mut members) = nodes
+                .iter()
+                .map(|&node| {
+                    node.checked_sub(1)
+                        .and_then(|index| node_names.get(index))
+                        .cloned()
+                })
+                .collect::<Option<Vec<_>>>()
+            else {
+                continue;
+            };
+            let top = members.len() as i64 - 1;
+            let (msb, lsb) = if word.msb_first {
+                (0, top)
+            } else {
+                members.reverse();
+                (top, 0)
+            };
+            // A port with one node on two of its bits is no word.
+            if let Ok(bus) = DigitalBusDeclaration::new(
+                format!("{}.{}", instance.name, word.label),
+                msb,
+                lsb,
+                members,
+                super::DigitalBusSource::Engine,
+            ) {
+                words.push(bus.with_coding(word.coding));
+            }
+        }
+    }
+    // A word that states its coding, a converter's, is a number before it is
+    // a set of wires, so it takes its bits before a word that does not.
+    words.sort_by_key(|bus| bus.coding.is_unstated());
+    let mut buses = Vec::new();
+    for bus in words {
+        let keys: Vec<String> = bus
+            .members
+            .iter()
+            .map(|member| canonical_event_name(member))
+            .collect();
+        if names.contains(&canonical_event_name(&bus.name))
+            || keys.iter().any(|key| claimed.contains(key))
+        {
+            continue;
+        }
+        names.insert(canonical_event_name(&bus.name));
+        claimed.extend(keys);
+        buses.push(bus);
+    }
+    buses
+}
+
 /// Node name to zero-based node index, under the event-name spelling.
 fn canonical_node_index(node_names: &[String]) -> HashMap<String, usize> {
     node_names
@@ -6440,6 +6532,8 @@ impl Engine {
         // run publishes, and the live sample hook — and one producer is what
         // keeps them from drifting apart.
         let mut digital_buses = mixed_module_bus_declarations(&circuit, &node_names)?;
+        let code_model_buses = code_model_bus_declarations(&circuit, &node_names, &digital_buses);
+        digital_buses.extend(code_model_buses);
         let converter_endpoints = circuit.mixed_converter_event_endpoints();
         let (esave_variables, esave_nets) = TransientCapturePlan::validate_esave_list(
             netlist,

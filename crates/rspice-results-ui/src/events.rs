@@ -1405,6 +1405,7 @@ pub mod test_support {
                     lsb,
                     members: members.iter().map(|(name, _)| (*name).to_owned()).collect(),
                     source: DigitalBusSourceEvidence::Engine,
+                    coding: Default::default(),
                 }],
                 hdl_sources: Vec::new(),
             },

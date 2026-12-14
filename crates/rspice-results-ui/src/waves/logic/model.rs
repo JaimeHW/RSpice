@@ -233,6 +233,9 @@ pub struct BusLane {
     /// The instants, by index, from which the word has a bit that is not 0
     /// or 1.
     unresolved: Vec<usize>,
+    /// The radix a reader starts in, where the declarer said how the words
+    /// read as numbers.
+    stated_radix: Option<BusRadix>,
 }
 
 /// Whether a word has a bit that is not 0 or 1.
@@ -294,7 +297,25 @@ impl BusLane {
             words,
             refusal,
             unresolved,
+            stated_radix: None,
         }
+    }
+
+    /// This bus, read as `coding` says: a binary code in decimal, signed for
+    /// two's complement, because a converter's code is read against its
+    /// input in LSB.
+    pub fn with_coding(mut self, coding: rspice_results::events::WordCoding) -> Self {
+        self.stated_radix = match coding {
+            rspice_results::events::WordCoding::Unstated => None,
+            rspice_results::events::WordCoding::Unsigned => Some(BusRadix::Unsigned),
+            rspice_results::events::WordCoding::TwosComplement => Some(BusRadix::Signed),
+        };
+        self
+    }
+
+    /// The radix a reader starts in, where the declarer said.
+    pub const fn stated_radix(&self) -> Option<BusRadix> {
+        self.stated_radix
     }
 
     /// A user bus over logic lanes, the first lane its MSB.
@@ -670,6 +691,7 @@ impl EventLanes {
                     BusOrigin::Declared,
                     &histories,
                 )
+                .with_coding(bus.coding)
             })
             .collect();
         Self {

@@ -215,18 +215,30 @@ pub fn lane_specs(model: &StripModel, layout: Option<&EventLaneLayout>) -> Vec<L
             .map(|lane| lane.color)
     };
     let mut buses: Vec<LaneSpec> = Vec::new();
-    let push_bus = |buses: &mut Vec<LaneSpec>, label: &str, origin, members: Vec<LaneMember>| {
+    let push_bus = |buses: &mut Vec<LaneSpec>,
+                    label: &str,
+                    origin,
+                    stated: Option<BusRadix>,
+                    members: Vec<LaneMember>| {
         let Some(color) = color_of(&members) else {
             return;
         };
         if buses.iter().any(|bus| bus.label() == label) {
             return;
         }
+        // A bus the reader has not set reads in the radix its declarer
+        // stated, if any.
+        let unset = BusView {
+            radix: stated.unwrap_or(BusRadix::Hex),
+            ..BusView::default()
+        };
         buses.push(LaneSpec::Bus {
             label: label.to_owned(),
             origin,
             color,
-            view: layout.map_or_else(BusView::default, |layout| layout.bus_view(label)),
+            view: layout
+                .and_then(|layout| layout.buses.get(label).copied())
+                .unwrap_or(unset),
             names: layout.map_or_else(Vec::new, |layout| layout.value_names(label).to_vec()),
             members,
         });
@@ -243,7 +255,7 @@ pub fn lane_specs(model: &StripModel, layout: Option<&EventLaneLayout>) -> Vec<L
             })
             .collect::<Option<Vec<_>>>();
         if let Some(members) = members {
-            push_bus(&mut buses, &user.name, BusOrigin::User, members);
+            push_bus(&mut buses, &user.name, BusOrigin::User, None, members);
         }
     }
     // A declared bus too large to reassemble shows its members on their own,
@@ -255,7 +267,13 @@ pub fn lane_specs(model: &StripModel, layout: Option<&EventLaneLayout>) -> Vec<L
             .map(|net| member(net))
             .collect::<Option<Vec<_>>>();
         if let Some(members) = members {
-            push_bus(&mut buses, bus.name(), BusOrigin::Declared, members);
+            push_bus(
+                &mut buses,
+                bus.name(),
+                BusOrigin::Declared,
+                bus.stated_radix(),
+                members,
+            );
         }
     }
     let grouped: HashSet<&str> = buses
@@ -679,6 +697,16 @@ pub fn apply_response(
 /// Bring `layout` in line with the rows drawn: the order is theirs, and a
 /// selection of a row no longer shown is dropped.
 pub fn reconcile(layout: &mut EventLaneLayout, specs: &[LaneSpec]) {
+    // A bus first drawn in the radix its declarer stated keeps it as the
+    // reader's, so every reading of the bus agrees with the row.
+    for spec in specs {
+        if let LaneSpec::Bus { label, view, .. } = spec
+            && *view != BusView::default()
+            && !layout.buses.contains_key(label)
+        {
+            layout.buses.insert(label.clone(), *view);
+        }
+    }
     let keys: Vec<LaneKey> = specs.iter().map(LaneSpec::key).collect();
     layout.selected.retain(|held| keys.contains(held));
     if layout.order != keys {

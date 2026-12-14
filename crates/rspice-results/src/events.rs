@@ -83,6 +83,8 @@ impl From<DigitalBusSourceEvidence> for rspice_core::engine::DigitalBusSource {
     }
 }
 
+pub use rspice_core::engine::WordCoding;
+
 /// One digital bus declared over retained event traces.
 ///
 /// A bus is a *declaration*, never a fourth kind of history: the members keep
@@ -103,6 +105,12 @@ pub struct DigitalBusEvidence {
     pub members: Vec<String>,
     /// Who declared this bus.
     pub source: DigitalBusSourceEvidence,
+    /// How its words read as numbers, where the declarer said.
+    #[serde(
+        default,
+        skip_serializing_if = "rspice_core::engine::WordCoding::is_unstated"
+    )]
+    pub coding: rspice_core::engine::WordCoding,
 }
 
 impl From<&rspice_core::engine::DigitalBusDeclaration> for DigitalBusEvidence {
@@ -113,6 +121,7 @@ impl From<&rspice_core::engine::DigitalBusDeclaration> for DigitalBusEvidence {
             lsb: value.lsb,
             members: value.members.clone(),
             source: value.source.into(),
+            coding: value.coding,
         }
     }
 }
@@ -125,6 +134,7 @@ impl From<&DigitalBusEvidence> for rspice_core::engine::DigitalBusDeclaration {
             lsb: value.lsb,
             members: value.members.clone(),
             source: value.source.into(),
+            coding: value.coding,
         }
     }
 }

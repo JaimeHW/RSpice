@@ -276,6 +276,7 @@ fn mixed_transient() -> AnalysisResult {
                 lsb: 0,
                 members: vec!["q1".to_owned(), "q0".to_owned()],
                 source: DigitalBusSourceEvidence::Engine,
+                coding: Default::default(),
             }],
             hdl_sources: Vec::new(),
         })

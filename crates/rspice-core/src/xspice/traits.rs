@@ -155,6 +155,18 @@ pub enum PortDirection {
     InOut,
 }
 
+/// How a code model's digital vector port reads as one word: the bus a run
+/// declares over its bits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DigitalWord {
+    /// The word's name after the instance's, as in `A1.D`.
+    pub label: String,
+    /// Whether element 0 is the most significant bit.
+    pub msb_first: bool,
+    /// How the word reads as a number, where the model knows.
+    pub coding: crate::engine::WordCoding,
+}
+
 /// Port specification for a code model
 #[derive(Debug, Clone)]
 pub struct PortSpec {
@@ -859,6 +871,18 @@ pub trait CodeModel: Send + Sync {
     /// listed. The default is a model with no such output.
     fn converter_noise_conductances(&self, _ctx: &super::CmContext) -> Vec<(usize, Value)> {
         Vec::new()
+    }
+
+    /// How the digital vector port `port` reads as one word, or `None` for a
+    /// port that is not one. The default reads every such port as a word
+    /// named for the port, its element 0 the least significant bit, with no
+    /// stated coding.
+    fn digital_word(&self, _ctx: &super::CmContext, port: &str) -> Option<DigitalWord> {
+        Some(DigitalWord {
+            label: port.to_owned(),
+            msb_first: false,
+            coding: crate::engine::WordCoding::Unstated,
+        })
     }
 
     /// The model's operating-point entry: its family and the quantities a

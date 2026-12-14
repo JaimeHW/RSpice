@@ -149,6 +149,16 @@ pub(super) fn adc_bridge_delay_for_transition(
 pub struct AdcBridge;
 
 impl CodeModel for AdcBridge {
+    /// A multi-bit form's word has its MSB first, as ngspice 47 writes it;
+    /// the element-wise form's outputs are separate bridges read as one word.
+    fn digital_word(&self, ctx: &CmContext, port: &str) -> Option<crate::xspice::DigitalWord> {
+        Some(crate::xspice::DigitalWord {
+            label: port.to_owned(),
+            msb_first: port == "out" && multi_bit_word(ctx, "in", "out"),
+            coding: crate::engine::WordCoding::Unstated,
+        })
+    }
+
     fn checkpoint_support(&self, _ctx: &CmContext) -> XspiceCheckpointSupport {
         XspiceCheckpointSupport::Serializable
     }
@@ -1429,6 +1439,12 @@ fn stock_bridge_shape(
     bridge_vector_width(ctx, model_name).map(BridgeShape::Elementwise)
 }
 
+/// Whether a bridge with `analog` and `word` ports takes ngspice 47's
+/// multi-bit form: one analog node against a word of two or more bits.
+fn multi_bit_word(ctx: &CmContext, analog: &str, word: &str) -> bool {
+    ctx.port_width(analog) == 1 && ctx.port_width(word) > 1
+}
+
 /// The multi-bit `adc_bridge`'s reading of its parameters.
 #[derive(Clone, Copy)]
 struct MultiBitAdcReading {
@@ -1590,6 +1606,15 @@ fn dac_bridge_out_undef(ctx: &CmContext, out_low: Value, out_high: Value) -> CmR
 }
 
 impl CodeModel for DacBridge {
+    /// A multi-bit form's word has its MSB first, as ngspice 47 writes it.
+    fn digital_word(&self, ctx: &CmContext, port: &str) -> Option<crate::xspice::DigitalWord> {
+        Some(crate::xspice::DigitalWord {
+            label: port.to_owned(),
+            msb_first: port == "in" && multi_bit_word(ctx, "out", "in"),
+            coding: crate::engine::WordCoding::Unstated,
+        })
+    }
+
     fn checkpoint_support(&self, _ctx: &CmContext) -> XspiceCheckpointSupport {
         XspiceCheckpointSupport::Serializable
     }

@@ -22,7 +22,7 @@ use crate::analysis::transient::{
     DigitalBusDeclaration, DigitalBusSource, DigitalTrace, EventOnlyNetKind, HdlDriverKind,
     HdlSourceLine, HdlTraceDriver, HdlTraceSource, RealTrace, SteadyStateClock,
     TransientDeviceOpTrace, TransientResult, TransientSteadyState, TransientStoreTrace,
-    TransientUnsavedDeviceOps,
+    TransientUnsavedDeviceOps, WordCoding,
 };
 use crate::solver::InstanceUnknown;
 use crate::{CurrentImpulseTrace, VoltageImpulseTrace};
@@ -100,6 +100,11 @@ pub fn encode_transient_shell(result: &TransientResult) -> Vec<u8> {
             DigitalBusSource::Engine => 0,
             DigitalBusSource::Schematic => 1,
             DigitalBusSource::Import => 2,
+        });
+        out.u8(match bus.coding {
+            WordCoding::Unstated => 0,
+            WordCoding::Unsigned => 1,
+            WordCoding::TwosComplement => 2,
         });
     });
     out.seq(&result.real_traces, |out, trace| out.str(&trace.node_name));
@@ -231,6 +236,12 @@ pub fn decode_transient_shell(bytes: &[u8]) -> Result<TransientResult, String> {
                 1 => DigitalBusSource::Schematic,
                 2 => DigitalBusSource::Import,
                 _ => return Err(input.error("bus source")),
+            },
+            coding: match input.u8()? {
+                0 => WordCoding::Unstated,
+                1 => WordCoding::Unsigned,
+                2 => WordCoding::TwosComplement,
+                _ => return Err(input.error("bus coding")),
             },
         })
     })?;

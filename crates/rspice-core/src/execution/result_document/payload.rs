@@ -30,7 +30,7 @@ use crate::engine::waveform::{
 };
 use crate::engine::{
     DigitalBusDeclaration, DigitalBusSource, HbEnvelopeStateGuarantee, HdlDriverKind,
-    HdlSourceLine, HdlTraceDriver, HdlTraceSource, validate_digital_bus_table,
+    HdlSourceLine, HdlTraceDriver, HdlTraceSource, WordCoding, validate_digital_bus_table,
 };
 use crate::execution::capability::AnalysisResultKind;
 use crate::execution::plan::AnalysisInstanceId;
@@ -814,6 +814,9 @@ pub struct DigitalEventBus {
     pub members: Vec<String>,
     /// Who declared this bus.
     pub source: DigitalBusSourceTag,
+    /// How its words read as numbers, where the declarer said.
+    #[serde(default, skip_serializing_if = "WordCoding::is_unstated")]
+    pub coding: WordCoding,
 }
 
 impl From<&DigitalBusDeclaration> for DigitalEventBus {
@@ -824,6 +827,7 @@ impl From<&DigitalBusDeclaration> for DigitalEventBus {
             lsb: bus.lsb,
             members: bus.members.clone(),
             source: bus.source.into(),
+            coding: bus.coding,
         }
     }
 }
@@ -836,6 +840,7 @@ impl From<&DigitalEventBus> for DigitalBusDeclaration {
             lsb: bus.lsb,
             members: bus.members.clone(),
             source: bus.source.into(),
+            coding: bus.coding,
         }
     }
 }
