@@ -459,7 +459,7 @@ impl ModelCatalog {
     }
 }
 
-fn validate_project_library_name(name: &str) -> Result<(), String> {
+pub(crate) fn validate_project_library_name(name: &str) -> Result<(), String> {
     if name.is_empty() || name.trim() != name || name.len() > 128 {
         return Err(
             "A model file's name needs 1 to 128 characters and no space at either end".to_owned(),

@@ -24,6 +24,7 @@ pub(crate) use external_import::refuse_unimportable_parse;
 #[cfg(any(test, feature = "catalog-test-observation"))]
 pub use identity::CATALOG_LIBRARY_SERIALIZATIONS;
 pub use identity::model_library_source_digest;
+pub(crate) use project_models::validate_project_library_name;
 pub use project_models::{ProjectModelCommit, ProjectModelTarget};
 
 #[cfg(any(test, feature = "catalog-test-observation"))]

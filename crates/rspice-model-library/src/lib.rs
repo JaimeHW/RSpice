@@ -19,6 +19,7 @@ mod library;
 pub mod lookup;
 mod model;
 mod model_files;
+mod part_text_edit;
 mod project_revision;
 mod projection;
 mod section_overlap;
@@ -41,6 +42,7 @@ pub use datasheet::{DatasheetAxis, DatasheetCondition, DatasheetCurve};
 pub use definition_metadata::*;
 pub use model::*;
 pub use model_files::*;
+pub use part_text_edit::{PartTextEdit, splice_part_text};
 pub use types::*;
 
 pub use corner_expansion::RetainedClosure;
