@@ -702,16 +702,17 @@ fn xy(point: Point) -> (f32, f32) {
     (point.x as f32, point.y as f32)
 }
 
+/// The terminals of one edge of a grown box, each with where it stands
+/// along the edge.
+type Placing = Vec<(i32, OnEdge)>;
+
 /// Where the terminals of two facing edges stand along them, one grid step
 /// apart, and the centre line both are symmetric about. Edges of one parity
 /// centre on one line, between two grid lines for an even count; an even
 /// edge facing an odd one leaves its middle place empty, as an amplifier's
 /// inputs flank its output. A gap between two ports stays only where its
 /// edge stays symmetric.
-fn facing_edges(
-    a: &[Option<OnEdge>],
-    b: &[Option<OnEdge>],
-) -> (i32, Vec<(i32, OnEdge)>, Vec<(i32, OnEdge)>) {
+fn facing_edges(a: &[Option<OnEdge>], b: &[Option<OnEdge>]) -> (i32, Placing, Placing) {
     let variants = |run: &[Option<OnEdge>]| {
         let mut variants = vec![run.to_vec()];
         if run.iter().any(Option::is_none) {
@@ -769,7 +770,7 @@ fn facing(a: usize, b: usize) -> (i32, Vec<i32>, Vec<i32>) {
         return (0, flank(a), flank(b));
     }
     let count = a.max(b);
-    let centre = if count % 2 == 0 && count > 0 {
+    let centre = if count > 0 && !odd(count) {
         GRID / 2
     } else {
         0
