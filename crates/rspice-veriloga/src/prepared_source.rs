@@ -618,6 +618,7 @@ impl VerilogACompiler {
             source,
             Some(&artifact.hir.module_name),
             &parameters,
+            Some(&artifact.metadata),
             &mut measurements,
         )?;
         let source_map = crate::prepared_diagnostics::PreparedSourceMap::from_preprocessed(
@@ -633,7 +634,10 @@ impl VerilogACompiler {
             analyzed,
             dependencies: Vec::new(),
             missing_headers: Default::default(),
-            compiler_options: self.options.clone(),
+            compiler_options: CompilerOptions {
+                limexp: artifact.metadata.limexp_mode(),
+                ..self.options.clone()
+            },
             metrics: measurements.finish(),
             diagnostics,
             source_map,

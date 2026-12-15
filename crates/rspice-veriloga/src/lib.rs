@@ -947,6 +947,7 @@ impl VerilogACompiler {
             preprocessed,
             Some(module),
             &parameters,
+            None,
             &mut measurements,
         )?;
         if let Some(configuration) = configuration {
@@ -1036,6 +1037,7 @@ impl VerilogACompiler {
             source,
             Some(&artifact.hir.module_name),
             &parameters,
+            Some(&artifact.metadata),
             &mut measurements,
         )?;
         if let Some(configuration) = artifact.connections.configuration() {
@@ -1077,6 +1079,7 @@ impl VerilogACompiler {
             preprocessed,
             module_name,
             parameters,
+            None,
             measurements,
         )?;
         self.compile_runtime_analyzed_measured(
@@ -1606,6 +1609,7 @@ impl VerilogACompiler {
             source,
             module_name,
             &[],
+            None,
             measurements,
         )
     }
@@ -1616,6 +1620,7 @@ impl VerilogACompiler {
         source: &str,
         module_name: Option<&str>,
         parameters: &[(&str, ScalarParameterValue)],
+        replay: Option<&canonical_ir::CanonicalMetadata>,
         measurements: &mut metrics::MetricsRecorder,
     ) -> CompileResult<semantic::AnalyzedFile> {
         compile_stack::run(source, || {
@@ -1624,6 +1629,7 @@ impl VerilogACompiler {
                 source,
                 module_name,
                 parameters,
+                replay,
                 measurements,
             )
         })
@@ -1635,6 +1641,7 @@ impl VerilogACompiler {
         source: &str,
         module_name: Option<&str>,
         parameters: &[(&str, ScalarParameterValue)],
+        replay: Option<&canonical_ir::CanonicalMetadata>,
         measurements: &mut metrics::MetricsRecorder,
     ) -> CompileResult<semantic::AnalyzedFile> {
         let trace = compiler_phase_trace_enabled();
@@ -1771,9 +1778,11 @@ impl VerilogACompiler {
         measurements.checkpoint(PipelinePhase::Semantic)?;
         trace_compiler_phase(trace, &target, "semantic", None, None);
         let phase_started = web_time::Instant::now();
+        // A retained runtime owns its equation even when replayed by a
+        // compiler whose defaults have changed.
         let mut analyzer = SemanticAnalyzer::new()
             .discarding_output_tasks(self.options.discard_output_tasks)
-            .with_limexp(self.options.limexp);
+            .with_limexp(replay.map_or(self.options.limexp, |meta| meta.limexp_mode()));
         let mut analyzed = if module_name.is_some() {
             analyzer.analyze_selected(&source_file, module_name)?
         } else {

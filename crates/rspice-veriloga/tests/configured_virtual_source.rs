@@ -40,6 +40,73 @@ fn bundle(path: &str, source: &str) -> VirtualSourceBundle {
 }
 
 #[test]
+fn external_rules_keep_the_selected_limexp_equation() {
+    use rspice_veriloga::LimexpMode;
+    let source = DEVICE.replace(
+        "source first(p);",
+        "source first(p); analog I(p) <+ limexp(V(p));",
+    );
+    for mode in [LimexpMode::Legacy, LimexpMode::Strict] {
+        let compiler = VerilogACompiler::new(CompilerOptions {
+            enable_ams: true,
+            limexp: mode,
+            ..Default::default()
+        });
+        let prepare = |path, source| {
+            compiler
+                .prepare_virtual_runtime_source(
+                    &bundle(path, source),
+                    VirtualCompileLimits::default(),
+                )
+                .unwrap()
+        };
+        let rules = prepare("lib.vams", LIBRARY)
+            .connection_configuration("low")
+            .unwrap();
+        let device = prepare("device.vams", &source)
+            .compile_runtime_with_connections("top", &rules, &NoPipelineControl)
+            .unwrap();
+        let report = &device.runtime;
+        let other = VerilogACompiler::new(CompilerOptions {
+            enable_ams: true,
+            limexp: if mode == LimexpMode::Legacy {
+                LimexpMode::Strict
+            } else {
+                LimexpMode::Legacy
+            },
+            ..Default::default()
+        });
+        let specialized = other
+            .specialize_mixed_runtime_typed(
+                &report.canonical_ir,
+                &[("N", rspice_veriloga::ScalarParameterValue::Real(2.0))],
+                &NoPipelineControl,
+            )
+            .unwrap();
+        let replay = other
+            .prepare_artifact_runtime_source(&specialized.canonical_ir, &NoPipelineControl)
+            .unwrap()
+            .compile_runtime(None)
+            .unwrap();
+        for (model, artifact) in [
+            (&report.model, &report.canonical_ir),
+            (&specialized.model, &specialized.canonical_ir),
+            (&replay.model, &replay.canonical_ir),
+        ] {
+            assert_eq!(model.limexp, mode);
+            assert_eq!(artifact.metadata.limexp_mode(), mode);
+            assert_eq!(
+                model
+                    .stamp_programs
+                    .iter()
+                    .any(|s| s.limiter_correction.is_some()),
+                mode == LimexpMode::Strict
+            );
+        }
+    }
+}
+
+#[test]
 fn selected_virtual_configuration_survives_transport_and_root_replay() {
     let compiler = compiler();
     let device = compiler
