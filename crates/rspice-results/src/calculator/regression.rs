@@ -326,3 +326,176 @@ fn integration_uses_signed_defined_intervals_and_preserves_extreme_areas() {
         assert_eq!(s.trace("integ(V(s))").1, [0., area]);
     }
 }
+
+#[test]
+fn percentile_requests_are_bounded_even_at_zero() {
+    let n = 20_002;
+    for middle in [0., 0.5, 1e-300] {
+        let signal = Signal::new(
+            "V(s)",
+            (0..n).map(|i| (i / 2) as f64).collect(),
+            (0..n)
+                .map(|i| match i {
+                    0..5001 => -1.,
+                    5001..15001 => middle,
+                    _ => 1.,
+                })
+                .collect(),
+        );
+        for expression in ["median(V(s))", "percentile(V(s),50)"] {
+            signal.close(expression, middle, 0.);
+            for column in &signal.columns {
+                let count = column.reads.load(Ordering::Relaxed);
+                let limit = if middle == 0. { 5 } else { 70 };
+                assert!(
+                    count <= limit * n,
+                    "{expression} level {middle:e} read {count} values"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn percentile_search_handles_disjoint_levels_and_reverse_steps() {
+    // 0.55 * 100 rounds to 55.00000000000001. That one ulp must not
+    // select the high plateau instead of the low one at exactly 55%.
+    for (x, y) in [
+        (vec![0., 55., 55., 100.], vec![0., 0., 1., 1.]),
+        (vec![0., 45., 45., 100.], vec![1., 1., 0., 0.]),
+        (
+            vec![0., 20., 20., 65., 65., 100.],
+            vec![0., 0., 1., 1., 0., 0.],
+        ),
+    ] {
+        Signal::new("V(s)", x, y).close("percentile(V(s),55)", 0., 0.);
+    }
+    for peak in [0., 1e-300, -1e-300] {
+        let signal = Signal::new(
+            "V(s)",
+            vec![0., 1., 1., 2., 2., 4.],
+            vec![1., 1., -1., -1., peak, peak],
+        );
+        signal.close("median(V(s))", peak, 0.);
+        for column in &signal.columns {
+            let limit = if peak == 0. { 5 } else { 70 };
+            assert!(column.reads.load(Ordering::Relaxed) <= limit * 6);
+        }
+        signal.close("percentile(V(s),25)", -1., 0.);
+        signal.close("percentile(V(s),75)", peak, 0.);
+    }
+    // Descending storage order must still choose the lower level at a tie.
+    let descending = Signal::new("V(s)", vec![0., 1., 1., 2.], vec![2., 2., 1., 1.]);
+    descending.close("median(V(s))", 1., 0.);
+    // No plateau is available as a shortcut, and this ramp is not monotone.
+    let triangle = Signal::new("V(s)", vec![0., 0.25, 1.], vec![0., -1., 0.]);
+    for q in [0., 12.5, 37.5, 50., 75., 99., 100.] {
+        triangle.close(&format!("percentile(V(s),{q})"), q / 100. - 1., 1e-15);
+        assert!(triangle.columns[1].reads.load(Ordering::Relaxed) <= 70 * 3);
+    }
+}
+
+#[test]
+fn a_continuous_nonmonotone_quantile_inverts_the_local_distribution() {
+    // Unequal slopes and a gap, with a uniform amplitude distribution.
+    // Interior percentiles can be read directly in the first probe.
+    let triangle = Signal::new(
+        "V(s)",
+        vec![0., 1., 3., 4., 6.],
+        vec![0., 1., f64::NAN, 1., 0.],
+    );
+    triangle.close("percentile(V(s),73)", 0.73, 1e-15);
+    assert!(triangle.columns[1].reads.load(Ordering::Relaxed) <= 5 * 5);
+}
+
+#[test]
+fn zero_width_spikes_carry_no_statistical_weight() {
+    let spike = Signal::new(
+        "V(s)",
+        vec![0., 1., 1., 1., 2.],
+        vec![2., 2., 1e250, 2., 2.],
+    );
+    spike.close("stddev(V(s))", 0., 0.);
+    spike.close("variance(V(s))", 0., 0.);
+    spike.close("percentile(V(s),100)", 2., 0.);
+    let ramp = Signal::new(
+        "V(s)",
+        vec![0., 1., 1., 1., 2.],
+        vec![-1., 0., -1e250, 0., 1.],
+    );
+    ramp.close("skewness(V(s))", 0., 1e-15);
+    ramp.close("kurtosis(V(s))", 1.8, 1e-15);
+    ramp.close("percentile(V(s),0)", -1., 0.);
+}
+
+#[test]
+fn percentiles_respect_plateau_ties_nonuniform_spacing_and_sign() {
+    let levels = Signal::new(
+        "V(s)",
+        vec![4., 3., 3., 1., 1., 0.],
+        vec![-2., -2., -0., 0., 2., 2.],
+    );
+    for (q, value) in [
+        (0., -2.),
+        (25., -2.),
+        (25.01, 0.),
+        (50., 0.),
+        (75., 0.),
+        (75.01, 2.),
+        (100., 2.),
+    ] {
+        levels.close(&format!("percentile(V(s),{q})"), value, 0.);
+    }
+    // The normalized span is uniform, so the exact quantile is linear
+    // despite unequal sample spacing or a decreasing time coordinate.
+    for peak in [1., 1e-300, 1e308] {
+        let ramp = Signal::new("V(s)", vec![1., 0.75, 0.], vec![-peak, -0.75 * peak, -0.]);
+        let mut previous = -peak;
+        for q in [0., 1., 10., 25., 50., 75., 90., 99., 100.] {
+            let text = format!("percentile(V(s),{q})");
+            let RealValue::Scalar(value) = ramp.eval(&text).unwrap() else {
+                panic!()
+            };
+            assert!(
+                value >= previous && (value + peak * ((100. - q) / 100.)).abs() <= 1e-14 * peak,
+                "{text} = {value:e}"
+            );
+            previous = value;
+        }
+    }
+}
+
+#[test]
+fn amplitude_rescaling_preserves_jitter_and_edges() {
+    for peak in [f64::from_bits(1), 1., 1e308] {
+        let clock = Signal::new(
+            "V(s)",
+            vec![0., 1., 2., 3., 4., 5., 6.],
+            vec![-peak, peak, -peak, peak, -peak, peak, -peak],
+        );
+        let (at, values) = clock.trace("period_jitter(V(s))");
+        assert_eq!(at, [2.5, 4.5]);
+        assert_eq!(values, [0., 0.]);
+    }
+    let step = Signal::new("V(s)", vec![0., 4.], vec![-1e308, 1e308]);
+    step.close("rise(V(s))", 3.2, 1e-14);
+    step.close("slewrate(V(s),1,99)", 5e307, 1e294);
+    step.close("cross(V(s),9e307,1)", 3.8, 1e-14);
+    let ripple = Signal::new("V(s)", vec![0., 1.], vec![1e308, 1e308_f64.next_up()]);
+    let dy = 1e308_f64.next_up() - 1e308;
+    ripple.close("stddev(V(s))", dy / 12f64.sqrt(), dy * 1e-14);
+}
+
+#[test]
+fn extreme_bipolar_ramp_has_representable_statistics_and_crossings() {
+    for sign in [-1., 1.] {
+        let signal = Signal::new("V(r)", vec![0., 1.], vec![-sign * 1e308, sign * 1e308]);
+        signal.close("cross(V(r),0,1)", 0.5, 0.);
+        signal.close("cross(digital(V(r),0),0.5,1)", 0.5, 0.);
+        signal.close("median(V(r))", 0., 0.);
+        signal.close("stddev(V(r))", 1e308 / 3f64.sqrt(), 1e294);
+        signal.close("stddev(V(r),\"sample\")", 1e308 * 2f64.sqrt(), 2e294);
+        signal.close("rms(V(r))", 1e308 / 3f64.sqrt(), 1e294);
+        signal.unavailable("variance(V(r))");
+    }
+}

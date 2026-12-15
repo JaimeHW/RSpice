@@ -51,6 +51,19 @@ representable binary64 sample. Inspect the digital lane for the exact bits.
 Cross-run digital probes such as `analog(D(code)@baseline)` are unsupported.
 Select the desired run before evaluating its events.
 
+Timing measurements require an uninterrupted observation. A gap breaks
+an unfinished edge, pulse or cycle. For example, if a clock becomes
+unknown during the first high pulse, `pulseWidth(V(clk),0.5,"high",1)`
+is unavailable. The next observed rise still starts pulse 2. The
+`period`, `freq` and `duty` functions use complete cycles on either side
+of a gap. Their `"plot"` forms give one point per complete cycle.
+
+`integ` accumulates trapezoids over defined intervals, leaves a hole at
+each missing sample and resumes from the previous total. No area is
+assigned to a gap or a vertical step. Median and percentile weight each
+level by its duration on the piecewise-linear trace. At a tie they return
+the lowest level that reaches the requested fraction of defined time.
+
 ## Boundaries
 
 - Result viewers and their display sessions belong to
