@@ -585,6 +585,133 @@ fn run_against_twin(state: RunTestHost, modules: &[(&str, &str, &str)]) -> Twin 
     }
 }
 
+/// Read the current through a 1 kΩ load. Its 1 V drop means the two
+/// overrides produced 2 / 2000 * 1 V = 1 mA, independent of the old label.
+#[test]
+fn compiled_value_and_gain_drive_the_current_of_the_placed_instance() {
+    const SOURCE: &str = "`include \"disciplines.vams\"\nmodule amp(p,n,out);\n\
+        inout p,n,out; electrical p,n,out;\n\
+        parameter real gain=1; parameter real value=500;\n\
+        analog I(n,out) <+ gain / value * V(p,n);\nendmodule\n";
+    let mut state = RunTestHost::default();
+    let cell = add_source_cell(&mut state, "amp", ViewType::VerilogA, "amp.va", SOURCE);
+    place(
+        &mut state,
+        &cell,
+        "X1",
+        Point::new(400, 300),
+        &[("p", "vin"), ("n", "0"), ("out", "out")],
+    );
+    let instance = &mut state.model.schematic.document_mut_for_test().components[0];
+    instance.value = "77".to_owned();
+    instance.params = "gain=2 value=2000".to_owned();
+    device(
+        &mut state,
+        ComponentType::VoltageSource,
+        "V1",
+        "1",
+        Point::new(100, 300),
+        &["vin", "0"],
+    );
+    device(
+        &mut state,
+        ComponentType::Resistor,
+        "R1",
+        "1k",
+        Point::new(700, 300),
+        &["out", "0"],
+    );
+    device(
+        &mut state,
+        ComponentType::Ground,
+        "GND",
+        "",
+        Point::new(900, 300),
+        &["0"],
+    );
+    transient(&mut state, "10n");
+    state.sync_active_schematic_to_workspace();
+    let twin = run_against_twin(state, &[("amp", "amp.va", SOURCE)]);
+    assert!(
+        twin.deck
+            .lines()
+            .any(|line| line.contains("value=2000") && line.contains("gain=2")),
+        "{}",
+        twin.deck
+    );
+    let out = twin
+        .traces
+        .iter()
+        .find(|trace| trace.node == "OUT")
+        .expect("V(OUT)");
+    assert!(
+        (out.at(9e-9) / 1000.0 - 1e-3).abs() < 1e-9,
+        "{}\n{}",
+        out.at(9e-9),
+        twin.deck
+    );
+}
+
+#[test]
+fn a_systemverilog_real_nettype_doubler_runs_as_its_hdl_deck_twin() {
+    const SOURCE: &str = "`timescale 1ns/1ps\npackage p; nettype real rnet; endpackage\n\
+        module doubler(x, y);\n  import p::*;\n  input rnet x;\n  output rnet y;\n  \
+        assign y = 2.0 * x;\nendmodule\n";
+    let mut state = RunTestHost::default();
+    let cell = add_source_cell(
+        &mut state,
+        "doubler",
+        ViewType::SystemVerilog,
+        "doubler.sv",
+        SOURCE,
+    );
+    place(
+        &mut state,
+        &cell,
+        "X1",
+        Point::new(400, 300),
+        &[("x", "vin"), ("y", "out")],
+    );
+    device(
+        &mut state,
+        ComponentType::VoltageSource,
+        "V1",
+        "0.25",
+        Point::new(100, 300),
+        &["vin", "0"],
+    );
+    device(
+        &mut state,
+        ComponentType::Resistor,
+        "R1",
+        "1k",
+        Point::new(700, 300),
+        &["out", "0"],
+    );
+    device(
+        &mut state,
+        ComponentType::Ground,
+        "GND",
+        "",
+        Point::new(900, 300),
+        &["0"],
+    );
+    transient(&mut state, "10n");
+    state.sync_active_schematic_to_workspace();
+    let twin = run_against_twin(state, &[("doubler", "doubler.sv", SOURCE)]);
+    let out = twin
+        .traces
+        .iter()
+        .find(|trace| trace.node == "OUT")
+        .expect("V(OUT)");
+    assert!(
+        (out.at(9e-9) - 0.5).abs() < 1e-6,
+        "{}\n{}",
+        out.at(9e-9),
+        twin.deck
+    );
+}
+
 /// A purely digital Verilog module and a Verilog-AMS module, placed from
 /// their project views, run on the digital event kernel and the analog
 /// solver exactly as the same modules do when a manual deck loads them with

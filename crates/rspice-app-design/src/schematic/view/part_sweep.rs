@@ -59,7 +59,7 @@ pub struct PartSweepPopover {
 /// The unit `parameter` of `part` is written in, as the inspector states
 /// it: its property sheet's, none where the sheet states none.
 fn parameter_unit(design: &DesignState, part: &Component, parameter: &str) -> String {
-    let name = if parameter == PRINCIPAL_VALUE {
+    let name = if parameter == PRINCIPAL_VALUE && part.kind != ComponentType::CellInstance {
         rspice_design::properties::component::get_primary_property_name(part.kind)
     } else {
         parameter
@@ -75,7 +75,14 @@ fn parameter_unit(design: &DesignState, part: &Component, parameter: &str) -> St
 /// The numeric parameters of `part` a sweep may set, each with the value
 /// the drawing gives it: its own value first, when that is a number.
 pub(crate) fn sweepable(part: &Component) -> Vec<(String, String)> {
-    rspice_design::parameters::numeric_parameters(&part.value, &part.params)
+    // A cell's own text is a caption. Only an actual value= assignment
+    // gives such an instance a numeric parameter called value.
+    let primary = if part.kind == ComponentType::CellInstance {
+        ""
+    } else {
+        &part.value
+    };
+    rspice_design::parameters::numeric_parameters(primary, &part.params)
 }
 
 /// What the part's own value is called: its resistance, capacitance,
@@ -406,7 +413,7 @@ pub(crate) fn swept_texts(model: &Model) -> HashMap<u64, String> {
             continue;
         };
         let summary = summary(dimension);
-        let text = if parameter == PRINCIPAL_VALUE {
+        let text = if parameter == PRINCIPAL_VALUE && part.kind != ComponentType::CellInstance {
             summary
         } else {
             // The part's value as the test drives it: a source the test

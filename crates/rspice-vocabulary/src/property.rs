@@ -172,15 +172,37 @@ pub fn list_elements(text: &str) -> Option<Vec<String>> {
 #[must_use]
 pub fn deck_number_spelling(text: &str) -> String {
     let text = text.trim();
-    match text.strip_suffix('M') {
-        Some(number)
-            if number
-                .ends_with(|character: char| character.is_ascii_digit() || character == '.') =>
+    // Apply the same rule to literals inside a parameter expression. Keep
+    // identifiers (including gain1M), unit names and existing Meg intact.
+    let mut spelled = String::with_capacity(text.len());
+    let mut token_start = 0;
+    for (index, ch) in text.char_indices() {
+        spelled.push(ch);
+        let token = &text[token_start..index];
+        if ch == 'M'
+            && token.starts_with(|c: char| c.is_ascii_digit() || c == '.')
+            && token.ends_with(|c: char| c.is_ascii_digit() || c == '.')
+            && !text[index + 1..].starts_with(|c: char| c.is_alphanumeric() || c == '_')
         {
-            format!("{number}Meg")
+            spelled.push_str("eg");
         }
-        _ => text.to_owned(),
+        if !ch.is_alphanumeric() && !matches!(ch, '.' | '_' | '$') {
+            token_start = index + ch.len_utf8();
+        }
     }
+    spelled
+}
+
+/// Normalize the accepted Verilog array spellings for a SPICE instance.
+#[must_use]
+pub fn deck_list_spelling(text: &str) -> String {
+    list_elements(text).map_or_else(
+        || text.to_owned(),
+        |elements| {
+            let spelled: Vec<String> = elements.iter().map(|s| deck_number_spelling(s)).collect();
+            format!("[{}]", spelled.join(" "))
+        },
+    )
 }
 
 /// Metadata for a property definition.
@@ -734,6 +756,8 @@ mod tests {
             ("10m", "10m"),
             ("10Meg", "10Meg"),
             ("VM", "VM"),
+            ("{gain1M * 10M + 2m}", "{gain1M * 10Meg + 2m}"),
+            ("0,25M", "0,25Meg"),
             ("1e5", "1e5"),
         ] {
             assert_eq!(deck_number_spelling(typed), spelled);

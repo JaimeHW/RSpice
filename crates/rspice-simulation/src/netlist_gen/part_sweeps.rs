@@ -114,7 +114,14 @@ impl PartSweepRoutes {
                 .find(|component| component.name.eq_ignore_ascii_case(part_name))
                 .map(|component| stimuli.driven(Some(&view), component))
                 .ok_or_else(gone)?;
-            let Some((_, authored)) = numeric_parameters(&part.value, &part.params)
+            // The caption of a cell is never a quantity. A module may
+            // declare an electrical parameter called value alongside it.
+            let primary = if part.kind == ComponentType::CellInstance {
+                ""
+            } else {
+                &part.value
+            };
+            let Some((_, authored)) = numeric_parameters(primary, &part.params)
                 .into_iter()
                 .find(|(name, _)| name.eq_ignore_ascii_case(&sweep.parameter))
             else {
@@ -164,7 +171,7 @@ impl PartSweepRoutes {
         }) {
             let part = swept.get_or_insert_with(|| component.clone());
             let deck = format!("{{{}}}", sweep.deck_name);
-            if sweep.parameter == OWN_VALUE {
+            if sweep.parameter == OWN_VALUE && part.kind != ComponentType::CellInstance {
                 part.value = deck;
             } else if let Ok(params) = rspice_design::parameters::set_parameter_value(
                 &part.params,
@@ -219,4 +226,46 @@ impl PartSweepRoutes {
 
 fn same_view(a: &CellViewRef, b: &CellViewRef) -> bool {
     a.key().eq_ignore_ascii_case(&b.key())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rspice_design::stimulus_library::library::StimulusLibrary;
+    use rspice_design_model::Point;
+
+    #[test]
+    fn compiled_value_and_gain_sweeps_do_not_target_the_caption() {
+        let mut root = SchematicDocument::default();
+        let mut part = Component::new(1, ComponentType::CellInstance, Point::origin())
+            .with_name_value("X1", "77");
+        part.params = "value=2000 gain=2".to_owned();
+        root.components.push(part);
+        let view = CellViewRef::new("work", "top", "schematic");
+        let buffers = std::collections::HashMap::<String, SchematicDocument>::new();
+        let hierarchy = HierarchySource::from_buffers(&buffers);
+        let resolve = |root: &SchematicDocument| {
+            PartSweepRoutes::resolve(
+                &[PartSweep {
+                    dimension_id: "amplifier".to_owned(),
+                    part: InstancePath::parse("/X1").unwrap(),
+                    parameter: "value".to_owned(),
+                    deck_name: "rspice_sweep_1".to_owned(),
+                }],
+                root,
+                &view,
+                &hierarchy,
+                &TestStimuli::drawn(StimulusLibrary::empty()),
+            )
+        };
+        let routes = resolve(&root).unwrap();
+        assert_eq!(routes.parameter_lines(), [".param rspice_sweep_1=2000"]);
+        let swept = routes.written(&view, &root.components[0]).unwrap();
+        assert_eq!(swept.value, "77");
+        let params = rspice_design::parameters::parse_params_string(&swept.params);
+        assert_eq!(params["gain"], "2");
+        assert_eq!(params["value"], "{rspice_sweep_1}");
+        root.components[0].params.clear();
+        assert!(resolve(&root).is_err());
+    }
 }

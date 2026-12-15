@@ -771,7 +771,7 @@ pub const SOURCE_FUNCTION: &str = "Function";
 /// source's netlist line carries is [`function_keyword`]'s.
 pub fn source_functions(kind: ComponentType) -> Option<Vec<(ComponentType, &'static str)>> {
     use rspice_design::stimulus_library::definition::{StimulusFamily, StimulusKind};
-    StimulusFamily::of(kind)?;
+    let current = StimulusFamily::of(kind)?;
     let quantity = StimulusKind::of(kind)?;
     Some(
         StimulusFamily::ALL
@@ -779,7 +779,16 @@ pub fn source_functions(kind: ComponentType) -> Option<Vec<(ComponentType, &'sta
             // A wave file is a PWL FILE source that names its channel: one
             // function, not a second entry for the same type.
             .filter(|family| **family != StimulusFamily::WaveFile)
-            .map(|family| (family.component_type(quantity), family.plain_name()))
+            .map(|family| {
+                // DC and AC palette parts share a family. Keep the placed
+                // part's identity so both editors can select its row.
+                let target = if *family == current {
+                    kind
+                } else {
+                    family.component_type(quantity)
+                };
+                (target, family.plain_name())
+            })
             .collect(),
     )
 }
@@ -1843,6 +1852,22 @@ mod tests {
     use rspice_design::schematic::component::Component;
     use rspice_design::schematic::component_type::ComponentType;
     use rspice_design_model::Point;
+
+    #[test]
+    fn every_placed_source_has_one_matching_function_choice() {
+        use rspice_design::stimulus_library::definition::StimulusFamily;
+        for kind in ComponentType::ALL {
+            let Some(family) = StimulusFamily::of(kind) else {
+                continue;
+            };
+            let choices = source_functions(kind).expect("source menu");
+            let selected = choices
+                .into_iter()
+                .filter(|(target, _)| *target == kind)
+                .collect::<Vec<_>>();
+            assert_eq!(selected, [(kind, family.plain_name())]);
+        }
+    }
 
     /// Every text the parameter form paints for a freshly opened `kind`, and
     /// where, after `prepare` has had the draft. The pane is tall enough that

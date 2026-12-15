@@ -396,7 +396,12 @@ fn render_string_editor(
         None => mono_input_with_hint(ui, &def.display_name, &mut new_text, hint, width, None),
     };
     if response.changed() && new_text != text {
-        return ValueEditorOutput::control(response.id, Some(PropertyValue::String(new_text)));
+        let text = if def.value_list.is_some() {
+            rspice_vocabulary::property::deck_list_spelling(&new_text)
+        } else {
+            new_text
+        };
+        return ValueEditorOutput::control(response.id, Some(PropertyValue::String(text)));
     }
 
     ValueEditorOutput::control(response.id, None)
