@@ -4,6 +4,76 @@ use std::process::Command;
 const SOURCE: &str = "`include \"disciplines.vams\"\nmodule resistor(p,n);\ninout p,n; electrical p,n;\nparameter real R=1000;\nanalog I(p,n) <+ V(p,n)/R;\nendmodule\n";
 
 #[test]
+fn native_qualification_constructs_the_selected_module_with_defaults() {
+    let dir = common::test_dir("compile_va_backend");
+    let source = "`include \"dut.vh\"\nmodule unused; endmodule\n";
+    let header = dir.join("dut.vh");
+    std::fs::write(dir.join("device.va"), source).unwrap();
+    let invoke = |flags: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_rspice"))
+            .current_dir(&dir)
+            .args([
+                "--error-format",
+                "json",
+                "compile-va",
+                "device.va",
+                "--module",
+                "selected",
+                "-o",
+                "result.json",
+            ])
+            .args(flags)
+            .output()
+            .unwrap()
+    };
+    let output = dir.join("result.json");
+    std::fs::write(&header, "module selected(p,n); inout p,n; electrical p,n;\nanalog I(p,n)<+ddt(absdelay(V(p,n),0.25));\nendmodule\n").unwrap();
+    let ordinary = invoke(&[]);
+    common::passed(&ordinary);
+    assert!(String::from_utf8_lossy(&ordinary.stdout).contains("Front-end compilation successful"));
+    assert!(
+        common::read_json(&output)
+            .get("qualified_backend")
+            .is_none()
+    );
+    let qualified = invoke(&["--backend", "native"]);
+    if rspice_veriloga::device::VerilogADevice::RUNTIME_BACKEND
+        != rspice_veriloga::device::RuntimeBackend::NativeJit
+    {
+        assert!(!qualified.status.success());
+        assert!(String::from_utf8_lossy(&qualified.stderr).contains("unavailable"));
+        return;
+    }
+    common::passed(&qualified);
+    assert!(String::from_utf8_lossy(&qualified.stdout).contains("Native backend qualified"));
+    let json = common::read_json(&output);
+    assert_eq!(json["model"], "selected");
+    assert_eq!(json["qualified_backend"], "native");
+
+    // A legal declaration can still have an invalid default instance.
+    let invalid = "module selected(p,n); inout p,n; electrical p,n;\nparameter real lower=2.0;\nparameter real value=1.0 from [lower:inf);\nanalog I(p,n)<+value*V(p,n);\nendmodule\n";
+    std::fs::write(&header, invalid).unwrap();
+    common::passed(&invoke(&[]));
+    let before = std::fs::read(&output).unwrap();
+    let refused = invoke(&["--quiet", "--backend", "native"]);
+    assert!(!refused.status.success());
+    assert!(refused.stdout.is_empty());
+    assert_eq!(std::fs::read(&output).unwrap(), before);
+    let fault: serde_json::Value = serde_json::from_slice(&refused.stderr).unwrap();
+    let diagnostic = &fault["error"]["diagnostics"][0];
+    assert_eq!(diagnostic["phase"], "BackendQualification", "{fault}");
+    assert_eq!(diagnostic["line"], 3, "{fault}");
+    assert!(diagnostic["path"].as_str().unwrap().ends_with("dut.vh"));
+    let message = diagnostic["message"].as_str().unwrap();
+    for part in ["selected", "value", "lower=2"] {
+        assert!(message.contains(part), "{message}");
+    }
+    let start = diagnostic["byte_start"].as_u64().unwrap() as usize;
+    let end = diagnostic["byte_end"].as_u64().unwrap() as usize;
+    assert!(invalid[start..end].contains("value"), "{fault}");
+}
+
+#[test]
 fn root_line_admission_precedes_decoding_and_does_not_publish() {
     let dir = common::test_dir("line_admission_before_decoding");
     let config = dir.join("config.toml");

@@ -288,6 +288,113 @@ struct CompiledSource {
     diagnostics: Vec<CompileDiagnostic>,
 }
 
+/// Extra work requested by a source-provider host that needs an executable
+/// with the selected module's defaults. The ordinary metadata path neither
+/// builds the canonical artifact nor constructs a device.
+struct ProviderBackendCheck {
+    backend: device::RuntimeBackend,
+    package: String,
+    source_map: prepared_diagnostics::PreparedSourceMap,
+    failure_span: Option<Span>,
+}
+
+impl ProviderBackendCheck {
+    fn construct(
+        &mut self,
+        model: CompiledModel,
+        artifact: &canonical_ir::CanonicalIrArtifact,
+        analyzed: &semantic::AnalyzedFile,
+        control: &dyn PipelineControl,
+    ) -> CompileResult<CompiledModel> {
+        use device::{RuntimeBackend, VerilogADevice};
+        use vm::VmError;
+
+        let target = match self.backend {
+            RuntimeBackend::NativeJit => RuntimeTarget::NativeJit,
+            RuntimeBackend::Interpreter => RuntimeTarget::BytecodeVm,
+            RuntimeBackend::WasmJit => RuntimeTarget::WasmJit,
+        };
+        let declared = analyzed.source.items.iter().find_map(|item| match item {
+            ast::Item::Module(module) | ast::Item::ConnectModule(module)
+                if module.name == model.name =>
+            {
+                Some(module)
+            }
+            _ => None,
+        });
+        let model = std::sync::Arc::new(model);
+        let refuse = |readiness, detail: String| BackendQualificationError {
+            target,
+            readiness,
+            detail: format!("module '{}' with default parameters: {detail}", model.name),
+        };
+        self.failure_span = declared.map(|module| module.span);
+        if self.backend != VerilogADevice::RUNTIME_BACKEND {
+            return Err(refuse(
+                RuntimeTargetReadiness::Unavailable,
+                "this build does not provide the requested backend".into(),
+            )
+            .into());
+        }
+        let nodes: Vec<_> = (1..=model.terminal_names.len()).collect();
+        match VerilogADevice::try_new_with_canonical_ir_and_control(
+            model.name.clone(),
+            model.clone(),
+            artifact,
+            &nodes,
+            control,
+        ) {
+            Ok(device)
+                if self.backend == RuntimeBackend::NativeJit && !device.is_using_native() =>
+            {
+                return Err(refuse(
+                    RuntimeTargetReadiness::Rejected,
+                    "construction returned no native executable".into(),
+                )
+                .into());
+            }
+            Ok(_) => {}
+            Err(VmError::CompilationCancelled | VmError::Aborted) => {
+                return Err(PipelineCancelled {
+                    phase: PipelinePhase::RuntimeQualification,
+                }
+                .into());
+            }
+            Err(error) => {
+                // Construction errors carry the failing parameter name or
+                // canonical expression id. Resolve only an exact match.
+                let site = match &error {
+                    VmError::ParameterValue(message) => declared.and_then(|module| {
+                        let (name, _) = message.strip_prefix("parameter '")?.split_once('\'')?;
+                        module
+                            .parameters
+                            .iter()
+                            .find(|p| p.name == name)
+                            .map(|p| p.span)
+                    }),
+                    VmError::NativeJit(message) => {
+                        message.split_once("ExprId(").and_then(|(_, tail)| {
+                            let index = tail.split_once(')')?.0.parse::<usize>().ok()?;
+                            let expr = artifact.hir.expressions.get(index)?;
+                            (usize::from(expr.id) == index).then(|| {
+                                Span::new(
+                                    SourceId::new(expr.span.source_file_id),
+                                    expr.span.start,
+                                    expr.span.end,
+                                )
+                            })
+                        })
+                    }
+                    _ => None,
+                };
+                self.failure_span = site.or(self.failure_span);
+                return Err(refuse(RuntimeTargetReadiness::Rejected, error.to_string()).into());
+            }
+        }
+        Ok(std::sync::Arc::unwrap_or_clone(model))
+    }
+}
+
 /// Result of compiling a Verilog-A source file to canonical IR from disk.
 ///
 /// Includes the canonical HIR/MIR artifact and canonical dependency
@@ -1378,7 +1485,7 @@ impl VerilogACompiler {
         measurements: &mut metrics::MetricsRecorder,
     ) -> CompileResult<CompiledSource> {
         compile_stack::run(&preprocessed.source, || {
-            self.compile_preprocessed_measured_inline(preprocessed, module_name, measurements)
+            self.compile_preprocessed_measured_inline(preprocessed, module_name, measurements, None)
         })
     }
 
@@ -1387,6 +1494,7 @@ impl VerilogACompiler {
         preprocessed: &preprocessor::PreprocessedSource,
         module_name: Option<&str>,
         measurements: &mut metrics::MetricsRecorder,
+        backend: Option<&mut ProviderBackendCheck>,
     ) -> CompileResult<CompiledSource> {
         let source = preprocessed.source.as_str();
         let analyzed = self.analyze_preprocessed("<input>", source, module_name, measurements)?;
@@ -1415,6 +1523,35 @@ impl VerilogACompiler {
         };
         measurements.record(PipelinePhase::BytecodeGeneration, phase_started.elapsed());
 
+        let model = if let Some(check) = backend {
+            let artifact = self.build_canonical_ir_artifact_from_module(
+                &check.package,
+                source,
+                &analyzed,
+                &executable,
+                measurements,
+                Some(&check.source_map),
+                None,
+            )?;
+            let mut model = model;
+            Self::renumber_state_slots(&mut model, &artifact, measurements.control())?;
+            Self::plan_charges(&mut model, &artifact);
+            Self::locate_analog_tasks(
+                &mut model,
+                &executable,
+                &artifact,
+                &check.package,
+                source,
+                Some(&check.source_map),
+            );
+            measurements.checkpoint(PipelinePhase::RuntimeQualification)?;
+            let started = web_time::Instant::now();
+            let model = check.construct(model, &artifact, &analyzed, measurements.control())?;
+            measurements.record(PipelinePhase::RuntimeQualification, started.elapsed());
+            model
+        } else {
+            model
+        };
         Ok(CompiledSource {
             model,
             parameters: DeclaredParameter::of_module(&executable, source),
@@ -2201,6 +2338,26 @@ impl VerilogACompiler {
         module_name: Option<&str>,
         control: &dyn PipelineControl,
     ) -> Result<CompiledFile, ProviderCompileError> {
+        self.compile_provider_module_for_backend_and_control(
+            provider,
+            root,
+            module_name,
+            None,
+            control,
+        )
+    }
+
+    /// Compile metadata, optionally requiring the requested execution backend
+    /// to construct the same model with the module's default parameters.
+    /// Qualification uses only the admitted documents and never falls back.
+    pub fn compile_provider_module_for_backend_and_control(
+        &self,
+        provider: &dyn SourceProvider,
+        root: &std::path::Path,
+        module_name: Option<&str>,
+        backend: Option<device::RuntimeBackend>,
+        control: &dyn PipelineControl,
+    ) -> Result<CompiledFile, ProviderCompileError> {
         let mut measurements = metrics::MetricsRecorder::with_control(0, control);
         measurements
             .checkpoint(PipelinePhase::Preprocess)
@@ -2213,16 +2370,54 @@ impl VerilogACompiler {
         measurements.metrics_mut().preprocessed_bytes =
             metrics::usize_to_u64(preprocessed.source.len());
         measurements.metrics_mut().dependency_count = metrics::usize_to_u64(dependencies.len());
-        let compiled = self
-            .compile_preprocessed_measured(&preprocessed, module_name, &mut measurements)
-            .map_err(|source| ProviderCompileError::Compile {
-                diagnostics: source_diagnostics::provider_diagnostics(
-                    &source,
-                    &preprocessed,
-                    pp.dependency_documents(),
-                ),
+        let documents = pp.dependency_documents();
+        let mut check = backend.map(|backend| ProviderBackendCheck {
+            backend,
+            package: root
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            source_map: prepared_diagnostics::PreparedSourceMap::new(&preprocessed, |path| {
+                documents
+                    .iter()
+                    .find(|document| document.logical_path == path)
+                    .map(|document| document.source.as_str())
+            }),
+            failure_span: None,
+        });
+        let compiled = compile_stack::run(&preprocessed.source, || {
+            self.compile_preprocessed_measured_inline(
+                &preprocessed,
+                module_name,
+                &mut measurements,
+                check.as_mut(),
+            )
+        })
+        .map_err(|source| {
+            let diagnostics = if let Some(span) =
+                check.as_ref().and_then(|check| check.failure_span)
+                && matches!(&source, CompileError::BackendQualification(_))
+            {
+                let mut diagnostics = compile_diagnostics(&preprocessed.source, &source);
+                for diagnostic in &mut diagnostics {
+                    diagnostic.span = Some(CompileDiagnosticSpan {
+                        source_id: span.source.raw(),
+                        byte_start: span.start,
+                        byte_end: span.end,
+                        start: None,
+                        end: None,
+                    });
+                }
+                source_diagnostics::map_diagnostics(diagnostics, &preprocessed, documents)
+            } else {
+                source_diagnostics::provider_diagnostics(&source, &preprocessed, documents)
+            };
+            ProviderCompileError::Compile {
                 source,
-            })?;
+                diagnostics,
+            }
+        })?;
         Ok(CompiledFile {
             model: compiled.model,
             parameters: compiled.parameters,

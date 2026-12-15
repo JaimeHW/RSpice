@@ -782,12 +782,23 @@ pub struct InfoArgs {
     pub json: bool,
 }
 
+/// Execution targets available for explicit compile-va qualification.
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+pub enum CompileVaBackend {
+    /// Construct the host-native executable with the module's defaults.
+    Native,
+}
+
 /// Arguments for the `compile-va` subcommand
 #[derive(Args, Debug)]
 pub struct CompileVaArgs {
     /// Verilog-A source file
     #[arg(value_name = "FILE")]
     pub input: PathBuf,
+
+    /// Require executable construction using default parameters (default: front end only)
+    #[arg(long, value_enum)]
+    pub backend: Option<CompileVaBackend>,
 
     /// Write a JSON interface summary (model name, terminals, parameters)
     #[arg(short, long, value_name = "FILE")]

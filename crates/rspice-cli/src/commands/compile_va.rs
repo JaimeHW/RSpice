@@ -90,11 +90,15 @@ pub fn execute(
         limits.max_netlist_lines,
         &ProcessControl,
     );
+    let backend = args.backend.map(|backend| match backend {
+        crate::cli::CompileVaBackend::Native => rspice_veriloga::device::RuntimeBackend::NativeJit,
+    });
     let compiled = compiler
-        .compile_provider_module_with_metadata_and_control(
+        .compile_provider_module_for_backend_and_control(
             &provider,
             &args.input,
             args.module.as_deref(),
+            backend,
             &ProcessControl,
         )
         .map_err(|error| compile_error(error, &args.input, args.module.as_deref()))?;
@@ -198,14 +202,19 @@ pub fn execute(
         }
 
         // Summary
-        crate::console::line(format_args!("Compilation successful"))?;
+        crate::console::line(format_args!("Front-end compilation successful"))?;
+        if backend.is_some() {
+            crate::console::line(format_args!(
+                "Native backend qualified with default parameters"
+            ))?;
+        }
     }
 
     // Machine-readable interface summary
     if let Some(ref output_path) = args.output {
         // Version 3: `ports` gives each header port's direction,
         // discipline, domain and declared range.
-        let json = crate::observability::versioned_envelope(
+        let mut json = crate::observability::versioned_envelope(
             "rspice.compile_va",
             3,
             serde_json::json!({
@@ -218,6 +227,9 @@ pub fn execute(
                 "parameters": parameters.iter().map(parameter_json).collect::<Vec<_>>(),
             }),
         );
+        if backend.is_some() {
+            json["qualified_backend"] = "native".into();
+        }
         let text = serde_json::to_string_pretty(&json)
             .map_err(|e| CliError::output_json_error(output_path, e))?;
         let document = text + "\n";
