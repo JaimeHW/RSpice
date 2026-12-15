@@ -17,7 +17,12 @@ impl Sum {
         self.sum = next;
     }
 
-    pub(crate) fn value(self) -> f64 {
+    pub(crate) fn value(&self) -> f64 {
         self.sum + self.correction
+    }
+
+    pub(crate) fn rescale(&mut self, factor: f64) {
+        self.sum *= factor;
+        self.correction *= factor;
     }
 }

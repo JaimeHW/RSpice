@@ -232,6 +232,32 @@ fn disjoint_thresholds_do_not_form_an_edge() {
 }
 
 #[test]
+fn charge_survives_cancellation_and_redundant_samples() {
+    for n in [1, 16_384] {
+        for sign in [-1., 1.] {
+            let mut x = vec![0., 0.001];
+            let mut y = vec![sign, sign];
+            for i in 0..=n {
+                x.push(0.001 + 0.001 * i as f64 / n as f64);
+                y.push(sign * 1e-12);
+            }
+            x.extend([0.002, 0.003]);
+            y.extend([-sign, -sign]);
+            let signal = Signal::new("I(V1)", x.clone(), y);
+            let (at, charge) = signal.trace("integ(I(V1))");
+            assert_eq!(at, x);
+            assert_eq!(&charge[..3], &[0., sign * 0.001, sign * 0.001]);
+            let last = *charge.last().unwrap();
+            assert!(
+                (last - sign * 1e-15).abs() < 1e-26,
+                "n={n}, charge={last:e}"
+            );
+            signal.close("avg(I(V1))*0.003", sign * 1e-15, 1e-26);
+        }
+    }
+}
+
+#[test]
 fn steps_and_multiple_gaps_cannot_connect_distinct_pulses() {
     let s = Signal::new(
         "V(s)",
@@ -273,5 +299,30 @@ fn steps_and_multiple_gaps_cannot_connect_distinct_pulses() {
     let reverse = Signal::new("V(s)", vec![3., 2., 1., 0.], vec![0., 1., 0., 1.]);
     for name in ["duty", "period", "freq", "pulsewidth", "rise"] {
         reverse.unavailable(&format!("{name}(V(s))"));
+    }
+}
+
+#[test]
+fn integration_uses_signed_defined_intervals_and_preserves_extreme_areas() {
+    let s = Signal::new(
+        "V(s)",
+        vec![4., 3., 2., 1., 0.],
+        vec![1., 1., f64::NAN, 2., 2.],
+    );
+    let (_, values) = s.trace("integ(V(s))");
+    assert_eq!(&values[..2], &[0., -1.]);
+    assert!(values[2].is_nan());
+    assert_eq!(&values[3..], &[-1., -3.]);
+    for (x, y, area) in [
+        (
+            [0., 1e308],
+            [0., f64::from_bits(1)],
+            5e307 * f64::from_bits(1),
+        ),
+        ([0., 0.5], [1e308, 1e308], 5e307),
+        ([-1e308, 1e308], [0.25, 0.25], 5e307),
+    ] {
+        let s = Signal::new("V(s)", x.to_vec(), y.to_vec());
+        assert_eq!(s.trace("integ(V(s))").1, [0., area]);
     }
 }

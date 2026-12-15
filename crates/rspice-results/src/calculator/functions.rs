@@ -434,11 +434,11 @@ fn deriv(args: Vec<CalcValue>) -> Result<CalcValue, EvaluationError> {
 
 fn integ(args: Vec<CalcValue>) -> Result<CalcValue, EvaluationError> {
     check_arg_count("integ", &args, 1)?;
-    match &args[0] {
+    match args.into_iter().next().expect("one argument") {
         CalcValue::Scalar(_) => Err(EvaluationError::MathError(
             "integ needs a waveform: a scalar carries no domain to integrate over".to_owned(),
         )),
-        CalcValue::Waveform(x, y) => {
+        CalcValue::Waveform(x, mut y) => {
             if x.len() < 2 || x.len() != y.len() {
                 return Err(EvaluationError::MathError(
                     "integ needs at least two samples".to_owned(),
@@ -446,14 +446,40 @@ fn integ(args: Vec<CalcValue>) -> Result<CalcValue, EvaluationError> {
             }
             // Running trapezoidal integral, so the result is a series the
             // caller can plot rather than one number.
-            let mut running = Vec::with_capacity(x.len());
-            let mut accumulated = 0.0;
-            running.push(accumulated);
-            for i in 1..x.len() {
-                accumulated += (y[i] + y[i - 1]) * 0.5 * (x[i] - x[i - 1]);
-                running.push(accumulated);
+            // Keep the low bits through every prefix, even when the plotted
+            // value at that point cannot represent a small contribution.
+            // Reuse the owned input buffers, retaining just the last sample.
+            let mut accumulated = crate::compensated::Sum::default();
+            let mut previous = std::mem::replace(&mut y[0], 0.0);
+            if !previous.is_finite() {
+                y[0] = f64::NAN;
             }
-            Ok(CalcValue::create_waveform(x.clone(), running))
+            for i in 1..x.len() {
+                let current = y[i];
+                if current.is_finite() && previous.is_finite() && x[i] != x[i - 1] {
+                    let width = x[i] - x[i - 1];
+                    let mean = previous.midpoint(current);
+                    let area = if mean.abs() < f64::MIN_POSITIVE && width.abs() > 1.0 {
+                        // Halving a subnormal sum can round a representable
+                        // contribution to zero before multiplying by time.
+                        (previous + current) * (x[i] * 0.5 - x[i - 1] * 0.5)
+                    } else if width.is_finite() {
+                        mean * width
+                    } else {
+                        mean * x[i] - mean * x[i - 1]
+                    };
+                    accumulated.add(area);
+                }
+                // A gap has no known area. Leave a hole there and resume
+                // with the integral of the defined intervals only.
+                y[i] = if current.is_finite() {
+                    accumulated.value()
+                } else {
+                    f64::NAN
+                };
+                previous = current;
+            }
+            Ok(CalcValue::create_waveform(x, y))
         }
     }
 }
