@@ -10,6 +10,8 @@ use rspice_app_services::io::native_window::{
 #[cfg(not(target_arch = "wasm32"))]
 use rspice_app_workbench::ui::widgets::{Dialog, DialogChoice, DialogSize};
 #[cfg(not(target_arch = "wasm32"))]
+use rspice_app_workbench::workbench::localization::MessageId;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 
 impl AppState {
@@ -28,40 +30,10 @@ impl AppState {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn submit_deck_form(&mut self) -> bool {
-        use deck_files::save_as::{Links, Review};
-        let Some(form) = self.code.save_as_form.as_ref() else {
+        let Some(form) = self.code.save_as_form.as_deref().cloned() else {
             return false;
         };
-        let result = form.target().and_then(|path| {
-            let deck = self
-                .code
-                .netlist
-                .open_deck
-                .as_ref()
-                .filter(|deck| deck.root.path == form.source)
-                .ok_or("The open deck changed. Close this dialog and try again.")?;
-            let mut review = Review::plan(&self.model, deck, &path)?
-                .ok_or("The included files changed. Reopen Save As.")?;
-            review.choice = Some(if form.copy {
-                Links::Copy
-            } else {
-                Links::Original
-            });
-            Ok(review)
-        });
-        match result {
-            Ok(review) => {
-                let replace = review.will_replace();
-                self.code.save_as_review = Some(Box::new(review));
-                !replace && self.finish_deck_review(true)
-            }
-            Err(why) => {
-                if let Some(form) = self.code.save_as_form.as_mut() {
-                    form.error = Some(why);
-                }
-                false
-            }
-        }
+        self.begin_save_as(deck_files::save_as::Request::Form(form))
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -69,21 +41,67 @@ impl AppState {
         let Some(review) = self.code.save_as_review.take() else {
             return false;
         };
-        if !accepted {
+        accepted && self.begin_save_as(deck_files::save_as::Request::Approved(review))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn begin_save_as(&mut self, request: deck_files::save_as::Request) -> bool {
+        if self.wait_for_deck_save() {
             return false;
         }
-        match review.publish(
-            &mut self.model,
-            &mut self.code.netlist,
-            &mut self.code.netlist_open_documents,
-            &mut self.runs,
+        match deck_files::save_as::Pending::start(
+            &self.model,
+            &self.code.netlist,
+            request,
             self.workbench.messages(),
         ) {
-            Ok(name) => {
-                self.code.save_as_form = None;
+            Ok(task) => {
+                self.code.save_as_task = Some(Box::new(task));
+                self.poll_deck_save_as()
+            }
+            Err(error) => {
+                self.report_failure("Deck not saved", error);
+                false
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn poll_deck_save_as(&mut self) -> bool {
+        use deck_files::save_as::Outcome;
+        let Some(outcome) = self
+            .code
+            .save_as_task
+            .as_ref()
+            .and_then(|task| task.poll(&self.model, &self.code.netlist))
+        else {
+            return false;
+        };
+        self.code.save_as_task = None;
+        match outcome {
+            Ok(Outcome::Cancelled) => return false,
+            Ok(Outcome::Picker) => return self.choose_save_as_path(),
+            Ok(Outcome::Form(form)) => self.code.save_as_form = Some(Box::new(form)),
+            Ok(Outcome::Review(plan)) => self.code.save_as_review = Some(plan),
+            Ok(Outcome::Published(published)) => {
+                let name = published.apply(
+                    &mut self.model,
+                    &mut self.code.netlist,
+                    &mut self.code.netlist_open_documents,
+                    &mut self.runs,
+                );
+                let reviewed = self.code.save_as_form.take().is_some();
                 self.code.source_editing.include_resolutions.clear();
-                self.prompt(format!("Saved {name}. Run now reads the reviewed paths."));
-                true
+                if reviewed {
+                    self.prompt(format!("Saved {name}. Run now reads the reviewed paths."));
+                } else {
+                    self.prompt(
+                        self.workbench
+                            .messages()
+                            .format(MessageId::NetlistSavedDeckAs, &[("name", &name)]),
+                    );
+                }
+                return true;
             }
             Err(why) => {
                 if let Some(form) = self.code.save_as_form.as_mut() {
@@ -91,9 +109,9 @@ impl AppState {
                 } else {
                     self.report_failure("Deck not saved", why);
                 }
-                false
             }
         }
+        false
     }
 
     pub(crate) fn standalone_dirty(&self) -> bool {
@@ -125,66 +143,87 @@ impl AppState {
         }
     }
 
-    /// Keep completed writes even when a later one fails. Remaining tabs,
-    /// their histories and the project stay open for the next attempt.
+    /// Keep the project alive until pending file saves have landed. Editors
+    /// remain interactive and any edits made in the meantime stay dirty.
+    pub(crate) fn wait_for_deck_save(&mut self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.code.file_save.is_some() || self.code.save_as_task.is_some() {
+            self.prompt("Wait for the file save to finish.");
+            return true;
+        }
+        false
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn save_external_files(&mut self) -> Result<Vec<String>, String> {
-        let messages = self.workbench.messages();
-        let Some(deck) = self
+    pub(super) fn files_failed(&mut self, why: &str) {
+        if deck_files::show_conflict(
+            &mut self.model,
+            &mut self.code.netlist,
+            &mut self.code.netlist_open_documents,
+            &mut self.runs,
+            self.workbench.messages(),
+        ) {
+            self.workbench.activate(Workspace::Netlist);
+        }
+        self.report_failure("Files not saved", why);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn poll_external_save(&mut self) -> Option<SaveContinuationEvent> {
+        let transaction = self.code.file_save.as_ref()?.transaction;
+        let saved = match self.code.poll_file_save()? {
+            Ok(paths) => paths,
+            Err(why) => {
+                let Some(transaction) = transaction else {
+                    self.report_failure("File not saved", why);
+                    return None;
+                };
+                self.files_failed(&why);
+                return Some(SaveContinuationEvent::Failed(transaction, why));
+            }
+        };
+        let transaction = transaction?;
+        if self
             .code
             .netlist
             .open_deck
-            .as_mut()
-            .filter(|d| !d.is_stored())
-        else {
-            return Ok(Vec::new());
-        };
-        let mut seen = std::collections::HashMap::new();
-        for file in std::iter::once(&deck.root).chain(&deck.includes) {
-            let key = deck_files::file_identity(&file.path);
-            if let Some(other) = seen.insert(key, &file.text)
-                && other != &file.text
-            {
-                return Err(format!(
-                    "Two editors disagree about {}. Compare the files before saving.",
-                    file.path.display()
-                ));
-            }
-        }
-        drop(seen);
-        let mut saved = Vec::new();
-        let mut written = std::collections::HashMap::new();
-        for file in deck
-            .includes
-            .iter_mut()
-            .chain(std::iter::once(&mut deck.root))
-            .filter(|file| file.dirty)
+            .as_ref()
+            .is_some_and(|deck| deck.unsaved().is_some())
         {
-            let key = deck_files::file_identity(&file.path);
-            if let Some(stamp) = written.get(&key).cloned() {
-                file.disk = stamp;
-                file.dirty = false;
-                continue;
-            }
-            if let Err(error) = deck_files::save_file(file, messages) {
-                let done = if saved.is_empty() {
-                    String::new()
-                } else {
-                    format!("Saved {}. ", saved.join(", "))
-                };
-                return Err(format!("{done}Stopped at {}. {error}", file.path.display()));
-            }
-            saved.push(file.path.display().to_string());
-            written.insert(key, file.disk.clone());
+            self.log_saved_files(&saved);
+            return Some(SaveContinuationEvent::SavedWithNewerChanges(transaction));
         }
-        for path in &saved {
+        Some(
+            match self.save_after_files(SaveScope::AllDocuments, saved) {
+                SaveRequestOutcome::CanonicalComplete => SaveContinuationEvent::Saved(transaction),
+                SaveRequestOutcome::CanonicalPending(next) => {
+                    let dialog = &mut self.workbench.confirmation_dialog;
+                    if let Some(pending) = dialog.take_canonical_save(transaction) {
+                        dialog.await_canonical_save(
+                            next,
+                            pending.action,
+                            pending.path,
+                            pending.recent_kind,
+                            pending.example,
+                        );
+                    }
+                    return None;
+                }
+                SaveRequestOutcome::Failed(why) => SaveContinuationEvent::Failed(transaction, why),
+                _ => SaveContinuationEvent::Cancelled(transaction),
+            },
+        )
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn log_saved_files(&mut self, paths: &[String]) {
+        for path in paths {
             self.model.record(
                 LogSeverity::Info,
                 LogSource::Netlist,
                 format!("Saved {path}"),
             );
         }
-        Ok(saved)
     }
 }
 
@@ -219,6 +258,9 @@ impl RSpiceApp {
                     self.state.submit_deck_form();
                 }
                 DialogChoice::Ghost | DialogChoice::Cancelled => {
+                    if let Some(task) = &self.state.code.save_as_task {
+                        task.cancel();
+                    }
                     self.state.code.save_as_form = None;
                 }
                 _ => {}

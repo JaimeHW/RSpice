@@ -201,10 +201,7 @@ pub fn answer(cx: &mut Cx<'_, SourceFeature>, request: SourceRequest) -> Option<
         }
         SourceRequest::SaveDeckFile => {
             #[cfg(not(target_arch = "wasm32"))]
-            if let Err(error) = crate::workbench::documents::deck_files::save_shown_file(
-                &mut cx.state.netlist,
-                cx.wb.messages(),
-            ) {
+            if let Err(error) = cx.state.save_front_file(cx.wb.messages()) {
                 let title = cx.wb.messages().text(MessageId::NetlistFileNotSavedTitle);
                 cx.model.report_failure(title, error);
             }

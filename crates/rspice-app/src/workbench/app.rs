@@ -547,6 +547,12 @@ impl RSpiceApp {
         #[cfg(target_arch = "wasm32")]
         follow_browser_results_store(&mut self.state, ctx);
         #[cfg(not(target_arch = "wasm32"))]
+        self.state.poll_deck_save_as();
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(event) = self.state.poll_external_save() {
+            self.handle_save_continuation_event(event);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(event) = self.state.poll_results_save(ctx) {
             self.handle_save_continuation_event(event);
         }
@@ -1134,6 +1140,14 @@ impl RSpiceApp {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let state = &mut self.state;
+            if let Err(error) = state.code.deck_drafts.poll_recovery(
+                &mut state.model,
+                &mut state.code.netlist,
+                &mut state.code.netlist_open_documents,
+                state.workbench.messages(),
+            ) {
+                state.report_failure("Draft not restored", error);
+            }
             let minutes = state.platform.autosave_minutes;
             if let Err(error) = state.code.deck_drafts.tick(
                 state.code.netlist.open_deck.as_ref(),

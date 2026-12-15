@@ -1079,6 +1079,9 @@ impl AppState {
     /// clean, idle project closes at once. Either way the close leaves the
     /// application on the no-project landing, not in the project launcher.
     pub(crate) fn request_close_project(&mut self) -> bool {
+        if self.wait_for_deck_save() {
+            return false;
+        }
         if !self.platform.project_lifecycle.is_open() {
             lifecycle_error(
                 self,
@@ -1144,26 +1147,44 @@ impl AppState {
             return SaveRequestOutcome::Failed(error);
         }
         #[cfg(not(target_arch = "wasm32"))]
-        let external = if scope == SaveScope::AllDocuments && self.external_work() {
-            match self.save_external_files() {
-                Ok(saved) => saved,
-                Err(why) => {
-                    if rspice_app_code::workbench::documents::deck_files::show_conflict(
-                        &mut self.model,
-                        &mut self.code.netlist,
-                        &mut self.code.netlist_open_documents,
-                        &mut self.runs,
-                        self.workbench.messages(),
-                    ) {
-                        self.workbench.activate(Workspace::Netlist);
-                    }
-                    self.report_failure("Files not saved", why.clone());
-                    return SaveRequestOutcome::Failed(why);
-                }
+        if scope == SaveScope::AllDocuments
+            && rspice_app_code::workbench::documents::deck_files::unsaved_before_run(
+                &self.code.netlist,
+            ) > 0
+        {
+            let transaction = TransactionId::new();
+            if let Err(why) = self
+                .code
+                .start_file_save(Some(transaction), self.workbench.messages())
+            {
+                self.files_failed(&why);
+                return SaveRequestOutcome::Failed(why);
             }
-        } else {
-            Vec::new()
-        };
+            return match self.code.poll_file_save() {
+                None => SaveRequestOutcome::CanonicalPending(transaction),
+                Some(Ok(saved)) => self.save_after_files(scope, saved),
+                Some(Err(why)) => {
+                    self.files_failed(&why);
+                    SaveRequestOutcome::Failed(why)
+                }
+            };
+        }
+        self.save_after_files(scope, Vec::new())
+    }
+
+    fn save_after_files(&mut self, scope: SaveScope, external: Vec<String>) -> SaveRequestOutcome {
+        #[cfg(not(target_arch = "wasm32"))]
+        if !external.is_empty() {
+            self.log_saved_files(&external);
+            // The user can edit while a file worker runs. Recheck the
+            // inspector before even deciding whether the project is clean.
+            if let Err(error) = self.commit_inline_component_edit() {
+                self.prompt(format!("Inspector edit was not applied: {error}"));
+                return SaveRequestOutcome::Failed(error);
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = external;
         // A symbol in front is checked with every save, so the Problems page
         // states what the save wrote. The checks are advice: whatever they
         // find, the save goes ahead.
@@ -2081,6 +2102,17 @@ mod tests {
             "save_project_scope",
             &[
                 "self.commit_inline_component_edit()",
+                ".start_file_save(",
+                "self.code.poll_file_save()",
+                "self.save_after_files(scope, saved)",
+                "self.save_after_files(scope, Vec::new())",
+            ],
+        );
+        assert_runs_in_order(
+            "save_after_files",
+            &[
+                "self.commit_inline_component_edit()",
+                "project_lifecycle::nothing_to_save(",
                 "save_scope_for_platform(self, scope)",
             ],
         );

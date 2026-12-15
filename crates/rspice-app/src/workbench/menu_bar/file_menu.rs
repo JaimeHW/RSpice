@@ -122,12 +122,7 @@ pub(crate) fn dispatch_file_menu_action(
                     &state.code.netlist,
                 )
             {
-                if let Err(error) =
-                    rspice_app_code::workbench::documents::deck_files::save_shown_file(
-                        &mut state.code.netlist,
-                        state.workbench.messages(),
-                    )
-                {
+                if let Err(error) = state.code.save_front_file(state.workbench.messages()) {
                     state.report_failure("File not saved", error);
                 }
                 return;
@@ -172,6 +167,9 @@ fn require_save_confirmation_if_dirty(state: &mut AppState, action: Confirmation
 }
 
 fn request_exit(state: &mut AppState) {
+    if state.wait_for_deck_save() {
+        return;
+    }
     // A save copying its results to another volume asks whether to wait for it first.
     if state.results_copy_running() {
         state.shell.quit_while_saving = true;
@@ -198,6 +196,9 @@ fn require_project_save_confirmation_if_dirty(
     state: &mut AppState,
     action: ConfirmationAction,
 ) -> bool {
+    if state.wait_for_deck_save() {
+        return true;
+    }
     if crate::workbench::app::project_transactions::hold_for_configuration_edits(
         state, action, None,
     ) {

@@ -15,6 +15,12 @@ use rspice_simulation::project_veriloga::receipt::ProjectCompileReceipt;
 #[derive(Debug, Clone, Default)]
 pub struct SourceState {
     #[cfg(not(target_arch = "wasm32"))]
+    pub queued_files: Option<Box<crate::workbench::documents::deck_files::QueuedFiles>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub save_as_task: Option<Box<crate::workbench::documents::deck_files::save_as::Pending>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub file_save: Option<Box<crate::workbench::documents::deck_files::writes::FileSave>>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub deck_drafts: Box<crate::workbench::documents::deck_files::drafts::DeckDrafts>,
     #[cfg(not(target_arch = "wasm32"))]
     pub save_as_form: Option<Box<crate::workbench::documents::deck_files::save_as::SaveAsForm>>,
@@ -88,6 +94,14 @@ impl SourceState {
     pub fn on_project_changed(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
         {
+            if let Some(save) = self.file_save.take() {
+                save.cancel();
+            }
+            self.queued_files = None;
+            self.deck_drafts.discard_owned();
+            if let Some(save) = self.save_as_task.take() {
+                save.cancel();
+            }
             self.save_as_review = None;
             self.save_as_form = None;
         }

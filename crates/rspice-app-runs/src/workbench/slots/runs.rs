@@ -56,6 +56,8 @@ pub struct PreparingDeck {
 /// What a press waits for on the files of the deck it took, on disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiskWait {
+    /// The user pressed Run or Check before the root finished opening.
+    Opening(rspice_app_state::state::DeckId),
     /// Their read, away from the frame: a file whose length or time moved
     /// since it was read is read to tell whether its text changed.
     Reading(rspice_app_state::state::DeckId),

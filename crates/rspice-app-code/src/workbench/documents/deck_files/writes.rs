@@ -1,0 +1,196 @@
+//! Desktop saves use the same revision and conflict protocol as Run.
+//! One explicit save at a time per editor. Save All writes dependencies
+//! first so a failed include cannot publish a changed root.
+
+use super::jobs::{Cancel, Job};
+use super::*;
+use crate::product::TransactionId;
+use std::collections::HashMap;
+
+#[derive(Debug, Clone)]
+pub struct FileSave {
+    pub transaction: Option<TransactionId>,
+    deck: DeckId,
+    requested: Vec<EditedFile>,
+    result: Job<SavedBeforeRun>,
+}
+
+impl FileSave {
+    fn start(
+        netlist: &mut NetlistDocumentState,
+        transaction: Option<TransactionId>,
+        messages: MessageCatalog,
+    ) -> Result<Self, String> {
+        let shown = netlist.front.include().map(str::to_owned);
+        let deck = netlist
+            .open_deck
+            .as_mut()
+            .filter(|d| !d.is_stored())
+            .ok_or_else(|| messages.text(MessageId::NetlistSaveNotADeckFile))?;
+        let files: Vec<_> = if transaction.is_some() {
+            deck.includes
+                .iter()
+                .map(|file| (Some(file.key()), file))
+                .chain(std::iter::once((None, &deck.root)))
+                .filter(|(_, file)| file.dirty)
+                .collect()
+        } else {
+            let file = deck
+                .file(shown.as_deref())
+                .ok_or_else(|| not_open(messages, shown.as_deref()))?;
+            vec![(shown, file)]
+        };
+        for (_, file) in &files {
+            if file.pending_save.is_some() {
+                return Err(format!("{} is still being saved.", file.path.display()));
+            }
+            if file.disk_change.is_some() {
+                return Err(messages.format(
+                    MessageId::NetlistSaveChangedOnDisk,
+                    &[("name", &file.name())],
+                ));
+            }
+        }
+        let requested: Vec<_> = files
+            .into_iter()
+            .map(|(key, file)| EditedFile::capture(key, file, ask_to_save(&file.path)))
+            .collect();
+        let edits = requested.clone();
+        let snapshot = deck.clone();
+        let result = Job::start(move |cancel| {
+            save(snapshot, edits, messages, cancel, transaction.is_some())
+        })?;
+        for edit in &requested {
+            if let Some(file) = deck.file_mut(edit.include.as_deref()) {
+                file.pending_save = Some(edit.save);
+            }
+        }
+        Ok(Self {
+            transaction,
+            deck: deck.id,
+            requested,
+            result,
+        })
+    }
+
+    pub fn cancel(&self) {
+        self.result.cancel();
+    }
+}
+
+fn save(
+    snapshot: OpenDeck,
+    edits: Vec<EditedFile>,
+    messages: MessageCatalog,
+    cancel: Cancel,
+    all: bool,
+) -> Result<SavedBeforeRun, String> {
+    let mut seen = HashMap::new();
+    for file in std::iter::once(&snapshot.root).chain(&snapshot.includes) {
+        if let Some(other) = seen.insert(file_identity(&file.path), &file.text)
+            && other != &file.text
+        {
+            return Err(format!(
+                "Two editors disagree about {}. Compare the files before saving.",
+                file.path.display()
+            ));
+        }
+    }
+    let _guard = hold_deck_files();
+    let mut saved = SavedBeforeRun::default();
+    let mut written = HashMap::new();
+    for mut file in edits {
+        let key = file_identity(&file.path);
+        let result = if saved.refusal.is_some() {
+            None
+        } else if let Some(already) = written.get(&key).cloned() {
+            Some(already)
+        } else {
+            let result = cancel.check().and_then(|()| {
+                if save_order(&file.path, |_| {}).operation != file.save {
+                    return Err("Another save superseded this one.".to_owned());
+                }
+                write_edited_file(&mut file, messages, &cancel)
+            });
+            match result {
+                Ok(wrote) => {
+                    written.insert(key, wrote.clone());
+                    Some(wrote)
+                }
+                Err(why) => {
+                    saved.refusal = Some(if all {
+                        format!("Stopped at {}. {why}", file.path.display())
+                    } else {
+                        why
+                    });
+                    None
+                }
+            }
+        };
+        if let Some((stamp, _)) = &result {
+            mark_committed(&file.path, file.save, stamp);
+        }
+        saved.files.push((file, result));
+    }
+    Ok(saved)
+}
+
+impl crate::workbench::slots::code::SourceState {
+    pub fn start_file_save(
+        &mut self,
+        transaction: Option<TransactionId>,
+        messages: MessageCatalog,
+    ) -> Result<(), String> {
+        if self.file_save.is_some() || self.save_as_task.is_some() {
+            return Err("A file save is already in progress.".into());
+        }
+        self.file_save = Some(Box::new(FileSave::start(
+            &mut self.netlist,
+            transaction,
+            messages,
+        )?));
+        Ok(())
+    }
+
+    /// Apply a completion only to the same document and requested revision.
+    /// A newer edit keeps its dirty flag and gets the new baseline.
+    pub fn poll_file_save(&mut self) -> Option<Result<Vec<String>, String>> {
+        let result = self.file_save.as_ref()?.result.poll()?;
+        let request = *self.file_save.take()?;
+        let saved = result.unwrap_or_else(|error| {
+            let mut failed = SavedBeforeRun::canceled(request.requested);
+            failed.refusal = Some(error);
+            failed
+        });
+        let paths = saved
+            .written_paths()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>();
+        let changed = self
+            .netlist
+            .open_deck
+            .as_ref()
+            .is_none_or(|d| d.id != request.deck);
+        let error = if changed {
+            Some("The open deck changed during the save.".to_owned())
+        } else {
+            land_saved_before_run(&mut self.netlist, saved)
+        };
+        Some(match error {
+            None => Ok(paths),
+            Some(error) if paths.is_empty() => Err(error),
+            Some(error) => Err(format!("Saved {}. {error}", paths.join(", "))),
+        })
+    }
+
+    pub fn save_front_file(&mut self, messages: MessageCatalog) -> Result<(), String> {
+        if !self.netlist.front.shows_deck() {
+            return Err(messages.text(MessageId::NetlistSaveNotADeckFile));
+        }
+        self.start_file_save(None, messages)?;
+        if let Some(result) = self.poll_file_save() {
+            result?;
+        }
+        Ok(())
+    }
+}

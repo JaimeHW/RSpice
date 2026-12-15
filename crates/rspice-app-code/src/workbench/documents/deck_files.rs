@@ -15,6 +15,12 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub mod drafts;
 #[cfg(not(target_arch = "wasm32"))]
+mod jobs;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod writes;
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
+pub use jobs::hold_next_file_task;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod save_as;
 
 use std::collections::HashSet;
@@ -115,6 +121,8 @@ impl LineEnding {
 /// save can tell that something else changed it meanwhile.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiskStamp {
+    /// Canonical destination seen when reading these bytes.
+    pub identity: PathBuf,
     pub digest: crate::product::ContentDigest,
     /// Before decoding and normalizing line endings, for overwrite checks.
     pub bytes: [u8; 32],
@@ -375,6 +383,27 @@ impl OpenDeck {
         }
     }
 
+    /// Compare the editor versions read by a worker in time proportional
+    /// to the number of open tabs, independent of their byte lengths.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn same_revision(&self, snapshot: &Self) -> bool {
+        self.id == snapshot.id
+            && self.is_stored() == snapshot.is_stored()
+            && self.includes.len() == snapshot.includes.len()
+            && std::iter::once(&self.root)
+                .chain(&self.includes)
+                .zip(std::iter::once(&snapshot.root).chain(&snapshot.includes))
+                .all(|(now, then)| {
+                    now.path == then.path
+                        && now.text.revision() == then.text.revision()
+                        && now.pending_save == then.pending_save
+                        && now.disk.as_ref().map(|stamp| stamp.bytes)
+                            == then.disk.as_ref().map(|stamp| stamp.bytes)
+                        && now.disk_change.as_ref().map(|change| change.stamp.bytes)
+                            == then.disk_change.as_ref().map(|change| change.stamp.bytes)
+                })
+    }
+
     /// Whether the project keeps the deck as text rather than as a file.
     #[must_use]
     pub const fn is_stored(&self) -> bool {
@@ -492,6 +521,7 @@ fn disk_stamp(path: &Path, text: &str, bytes: &[u8]) -> DiskStamp {
     use sha2::Digest as _;
     let metadata = std::fs::metadata(path).ok();
     DiskStamp {
+        identity: file_identity(path),
         digest: crate::state::content_digest(text),
         bytes: sha2::Sha256::digest(bytes).into(),
         modified: metadata
@@ -629,7 +659,7 @@ fn read_against(path: &Path, since: &DiskStamp, messages: MessageCatalog) -> OnD
     let Some(now) = read.disk else {
         return OnDisk::Gone;
     };
-    if now.bytes == since.bytes {
+    if now.bytes == since.bytes && now.identity == since.identity {
         return OnDisk::Touched(now);
     }
     // What the editor reads of the text when it first shows it is made here,
@@ -643,116 +673,90 @@ fn read_against(path: &Path, since: &DiskStamp, messages: MessageCatalog) -> OnD
     })
 }
 
-/// The open deck's files, the deck first, each with the include key it goes
-/// by; none for a deck the project keeps as text.
-#[cfg(not(target_arch = "wasm32"))]
-fn deck_file_keys(netlist: &NetlistDocumentState) -> Vec<Option<String>> {
-    netlist
-        .open_deck
-        .as_ref()
-        .filter(|deck| !deck.is_stored())
-        .map(|deck| {
-            std::iter::once(None)
-                .chain(deck.includes.iter().map(|file| Some(file.key())))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// The looks at the disk under way: each a file of the open deck whose
-/// length or time moved since it was read, read away from the frame to
-/// tell whether its text changed, until the frame loop takes the answer in
-/// ([`land_disk_looks`]).
+/// The frame collects metadata and changed files as one batch, followed
+/// by path resolution for the current version of the deck before Run.
 #[derive(Debug, Clone, Default)]
 pub struct DiskLooks {
     #[cfg(not(target_arch = "wasm32"))]
-    looks: Vec<DiskLook>,
+    checking: Option<jobs::Job<Vec<DiskLook>>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    resolving: Option<jobs::Job<Resolved>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    resolved: Option<Result<Resolved, String>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    failure: Option<String>,
 }
 
 impl DiskLooks {
-    /// Whether no look at the disk is under way.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.looks.is_empty()
+            self.checking.is_none() && self.resolving.is_none()
         }
         #[cfg(target_arch = "wasm32")]
         true
     }
 }
 
-/// One file's look at the disk, away from the frame.
 #[cfg(not(target_arch = "wasm32"))]
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct DiskLook {
-    /// The include the file is, or `None` for the deck.
+    id: DeckId,
     include: Option<String>,
     path: PathBuf,
-    /// What was last read from or written to the file as the look started:
-    /// an answer for a file read, written or reloaded since is not taken.
     since: DiskStamp,
-    read: ReadAway<OnDisk>,
+    found: OnDisk,
 }
 
-/// Look at the disk for every file of the open deck: by its length and time
-/// on the frame, and a file whose length or time moved since it was read is
-/// read to tell whether its text changed, away from the frame where decks
-/// are read away from it, its answer taken in by a later frame
-/// ([`land_disk_looks`]). A file changed on disk whose tab holds no edits
-/// is read again, as an edit Undo takes back; one whose tab holds edits
-/// keeps them and its tab shows the change. The notices to show now: one
-/// for each file read again.
+/// Stat and read on the same worker. A network stat can block just as
+/// long as a read. A batch uses one worker independent of the tab count.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn check_disk(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
     looks: &mut DiskLooks,
-    messages: crate::workbench::MessageCatalog,
+    messages: MessageCatalog,
 ) -> Vec<String> {
-    let mut notices = Vec::new();
-    for include in deck_file_keys(netlist) {
-        let Some(file) = netlist
-            .open_deck
-            .as_ref()
-            .and_then(|deck| deck.file(include.as_deref()))
-        else {
-            continue;
-        };
-        let ByMetadata::Moved(since) = by_metadata(file) else {
-            continue;
-        };
-        // A file already being looked at is answered by that look.
-        if looks.looks.iter().any(|look| look.path == file.path) {
-            continue;
-        }
-        let (path, since) = (file.path.clone(), since.clone());
-        let found = if reads_away() {
-            let (from, stamp) = (path.clone(), since.clone());
-            match ReadAway::start(move || read_against(&from, &stamp, messages)) {
-                Ok(read) => {
-                    looks.looks.push(DiskLook {
-                        include,
-                        path,
-                        since,
-                        read,
-                    });
-                    continue;
-                }
-                Err(_) => read_against(&path, &since, messages),
-            }
-        } else {
-            read_against(&path, &since, messages)
-        };
-        notices.extend(take_look(
-            model,
-            netlist,
-            include.as_deref(),
-            found,
-            messages,
-        ));
+    let Some(deck) = netlist.open_deck.as_ref().filter(|d| !d.is_stored()) else {
+        return Vec::new();
+    };
+    if looks.checking.is_some() {
+        return Vec::new();
     }
-    notices
+    looks.failure = None;
+    let deck = deck.clone();
+    let job = jobs::Job::start(move |cancel| {
+        let mut changes = Vec::new();
+        for (index, file) in std::iter::once(&deck.root)
+            .chain(&deck.includes)
+            .enumerate()
+        {
+            cancel.check()?;
+            if let ByMetadata::Moved(since) = by_metadata(file) {
+                changes.push(DiskLook {
+                    id: deck.id,
+                    include: (index > 0).then(|| file.key()),
+                    path: file.path.clone(),
+                    since: since.clone(),
+                    found: read_against(&file.path, since, messages),
+                });
+            }
+        }
+        Ok(changes)
+    });
+    match job {
+        Ok(job) => looks.checking = Some(job),
+        Err(error) => {
+            looks.failure = Some(error.clone());
+            return vec![error];
+        }
+    }
+    if reads_away() {
+        Vec::new()
+    } else {
+        land_disk_looks(model, netlist, looks, messages)
+    }
 }
 
 /// Where there is no file system, nothing on disk changes.
@@ -777,22 +781,27 @@ pub fn land_disk_looks(
     looks: &mut DiskLooks,
     messages: crate::workbench::MessageCatalog,
 ) -> Vec<String> {
-    if looks.looks.is_empty() {
-        return Vec::new();
+    if let Some(result) = looks.resolving.as_ref().and_then(jobs::Job::poll) {
+        looks.resolved = Some(result);
+        looks.resolving = None;
     }
+    let Some(result) = looks.checking.as_ref().and_then(jobs::Job::poll) else {
+        return Vec::new();
+    };
+    looks.checking = None;
+    let changes = match result {
+        Ok(changes) => changes,
+        Err(error) => {
+            looks.failure = Some(error.clone());
+            return vec![error];
+        }
+    };
     let mut notices = Vec::new();
-    for look in std::mem::take(&mut looks.looks) {
-        let found = match look.read.landed(false) {
-            Landed::Reading => {
-                looks.looks.push(look);
-                continue;
-            }
-            Landed::Read(found) => found,
-            Landed::Lost => continue,
-        };
+    for look in changes {
         let current = netlist
             .open_deck
             .as_ref()
+            .filter(|deck| deck.id == look.id)
             .and_then(|deck| deck.file(look.include.as_deref()))
             .is_some_and(|file| {
                 file.pending_save.is_none()
@@ -804,7 +813,7 @@ pub fn land_disk_looks(
                 model,
                 netlist,
                 look.include.as_deref(),
-                found,
+                look.found,
                 messages,
             ));
         }
@@ -1046,6 +1055,15 @@ pub fn compare_with_disk(
 /// nor one grown past what this machine can read to tell.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn save_file(file: &mut OpenFile, messages: MessageCatalog) -> Result<(), String> {
+    save_file_with(file, messages, &jobs::Cancel::default())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn save_file_with(
+    file: &mut OpenFile,
+    messages: MessageCatalog,
+    cancel: &jobs::Cancel,
+) -> Result<(), String> {
     let _files = hold_deck_files();
     let save = ask_to_save(&file.path);
     file.pending_save = None;
@@ -1056,7 +1074,7 @@ pub fn save_file(file: &mut OpenFile, messages: MessageCatalog) -> Result<(), St
         ));
     }
     let mut edit = EditedFile::capture(None, file, save);
-    match write_edited_file(&mut edit, messages) {
+    match write_edited_file(&mut edit, messages, cancel) {
         Ok((stamp, line_ending)) => {
             file.line_ending = line_ending;
             mark_committed(&file.path, save, &stamp);
@@ -1077,13 +1095,20 @@ pub fn save_file(file: &mut OpenFile, messages: MessageCatalog) -> Result<(), St
 fn validate_write(edit: &mut EditedFile, messages: MessageCatalog) -> Result<(), String> {
     let path = &edit.path;
     let name = file_name(path);
-    let metadata = match std::fs::metadata(path) {
+    let metadata = match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if edit.disk.is_none() && error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(());
         }
         Err(error) => return Err(not_saved(messages, &name, &error)),
     };
+    if metadata.file_type().is_symlink() {
+        return Err(not_saved(
+            messages,
+            &name,
+            &"Save the original file rather than replacing a symbolic link.",
+        ));
+    }
     if metadata.permissions().readonly() {
         return Err(not_saved(messages, &name, &"The destination is read-only."));
     }
@@ -1098,59 +1123,6 @@ fn validate_write(edit: &mut EditedFile, messages: MessageCatalog) -> Result<(),
     Err(messages.format(MessageId::NetlistSaveChangedOnDisk, &[("name", &name)]))
 }
 
-/// Save As: write the open deck to `path`, in its own encoding and line
-/// endings, and read it from there from now on. The project lists the new
-/// file; the old one stays as it was. A deck the project keeps as text is
-/// saved as files: the deck at `path` and each file kept with it where the
-/// deck reads it, and the project keeps the deck as that file from then on.
-/// The new file's name.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn save_deck_as(
-    model: &mut Model,
-    netlist: &mut NetlistDocumentState,
-    open_documents: &mut HashSet<WorkspaceDocumentId>,
-    runs: &mut RunsState,
-    path: &Path,
-    messages: MessageCatalog,
-) -> Result<String, String> {
-    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-    let folder = model
-        .workspace
-        .content
-        .project
-        .data_root()
-        .map(Path::to_path_buf);
-    if netlist.open_deck.as_ref().is_some_and(OpenDeck::is_stored) {
-        return save_stored_deck_as_files(model, netlist, open_documents, runs, &path, messages);
-    }
-    let deck = netlist
-        .open_deck
-        .as_mut()
-        .ok_or_else(|| messages.text(MessageId::NetlistNoDeckOpen))?;
-    if file_identity(&deck.root.path) == file_identity(&path) {
-        save_file(&mut deck.root, messages)?;
-        return Ok(deck.root.name());
-    }
-    let mut target = deck.root.clone();
-    target.path = path.clone();
-    target.disk_change = None;
-    target.disk = None;
-    save_file(&mut target, messages)?;
-    deck.root = target;
-    let id = deck.id;
-    let name = deck.root.name();
-    let content = &mut *model.workspace.content;
-    if let Some(entry) = content.decks.iter_mut().find(|entry| entry.id == id) {
-        entry.source = crate::state::ProjectDeck::for_file(&path, folder.as_deref()).source;
-        content.decks_dirty = true;
-    }
-    // The deck is read under its new name, and its includes from its new
-    // folder.
-    netlist.revision = netlist.revision.wrapping_add(1);
-    model.invalidate_source_evidence();
-    Ok(name)
-}
-
 /// Save as files…: write the deck the project keeps as text to `path`, and
 /// each file kept with it where a line of the deck reads it from there,
 /// each in its own encoding; the project then keeps the deck as the file
@@ -1158,24 +1130,19 @@ pub fn save_deck_as(
 /// on disk with other text is not overwritten, and nothing is written then.
 #[cfg(not(target_arch = "wasm32"))]
 fn save_stored_deck_as_files(
-    model: &mut Model,
-    netlist: &mut NetlistDocumentState,
-    open_documents: &mut HashSet<WorkspaceDocumentId>,
-    runs: &mut RunsState,
+    manager: &rspice_app_state::state::model_library::ModelLibraryManager,
+    deck: &OpenDeck,
     path: &Path,
     messages: MessageCatalog,
-) -> Result<String, String> {
-    let deck = netlist
-        .open_deck
-        .as_ref()
-        .ok_or_else(|| messages.text(MessageId::NetlistNoDeckOpen))?;
+    cancel: &jobs::Cancel,
+) -> Result<OpenDeck, String> {
     let mut writes = vec![(
         path.to_path_buf(),
         deck.root
             .encoding
             .encode(&deck.root.line_ending.write(&deck.root.text))?,
     )];
-    for (at, key) in stored_file_places(model, deck, path, messages)? {
+    for (at, key) in stored_file_places(manager, deck, path, messages)? {
         let Some(file) = deck
             .stored_files
             .iter()
@@ -1221,32 +1188,19 @@ fn save_stored_deck_as_files(
                     ],
                 ));
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => outputs.push((at, bytes, None)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                outputs.push(save_as::Output::new(at, bytes)?)
+            }
             Err(e) => return Err(not_saved(messages, &file_name(&at), &e)),
         }
     }
-    save_as::stage_and_publish(&outputs)?;
-    let id = deck.id;
-    let project_folder = model
-        .workspace
-        .content
-        .project
-        .data_root()
-        .map(Path::to_path_buf);
-    let content = &mut *model.workspace.content;
-    let entry = content
-        .decks
-        .iter_mut()
-        .find(|entry| entry.id == id)
-        .ok_or_else(|| messages.text(MessageId::NetlistDeckNotInProject))?;
-    entry.source = crate::state::ProjectDeck::for_file(path, project_folder.as_deref()).source;
-    content.decks_dirty = true;
-    let entry = entry.clone();
-    let open = read_project_deck(&entry, project_folder.as_deref(), messages)?;
-    let name = open.root.name();
-    close_open_deck(model, netlist, open_documents);
-    install_open_deck(model, netlist, open_documents, runs, open);
-    Ok(name)
+    save_as::stage_and_publish(&outputs, cancel)?;
+    Ok(OpenDeck {
+        id: deck.id,
+        root: read_file(path, messages)?,
+        includes: Vec::new(),
+        stored_files: None,
+    })
 }
 
 /// Where each file kept with the stored `deck` goes when the deck is saved
@@ -1256,7 +1210,7 @@ fn save_stored_deck_as_files(
 /// its path. A line that reaches above the top of the disk is refused.
 #[cfg(not(target_arch = "wasm32"))]
 fn stored_file_places(
-    model: &Model,
+    manager: &rspice_app_state::state::model_library::ModelLibraryManager,
     deck: &OpenDeck,
     path: &Path,
     messages: MessageCatalog,
@@ -1265,8 +1219,7 @@ fn stored_file_places(
     let name = deck.root.name();
     let text = deck.root.line_ending.write(&deck.root.text).into_owned();
     let (root, sources) = rspice_design::deck::stored_deck_sources(&name, &text, files);
-    let bundle = model
-        .model_library_manager
+    let bundle = manager
         .seal_execution_sources()
         .and_then(|sealed| sealed.relative_bundle_with(sources.clone()))
         .or_else(|_| {
@@ -1642,6 +1595,102 @@ pub fn deck_from_generated(source: &str, design: &str, when: &str) -> String {
     deck
 }
 
+/// The ordered search settings, captured without probing network folders.
+/// Construct the resolver, which checks those folders, on a file worker.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug)]
+struct Search {
+    project: crate::state::ProjectDescriptor,
+    libraries: Vec<PathBuf>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Search {
+    fn capture(model: &Model) -> Self {
+        Self {
+            project: model.workspace.content.project.clone(),
+            libraries: model.library_folders().to_vec(),
+        }
+    }
+
+    fn current(&self, model: &Model) -> bool {
+        let project = &model.workspace.content.project;
+        self.project.data_root() == project.data_root()
+            && self.project.include_search_paths() == project.include_search_paths()
+            && self.libraries == model.library_folders()
+    }
+
+    fn chain(&self) -> rspice_simulation::netlist_preparation::IncludeSearchChain {
+        rspice_simulation::netlist_preparation::IncludeSearchChain::for_project(
+            &self.project,
+            &self.libraries,
+        )
+    }
+}
+
+/// Fingerprint dependencies when Run begins waiting for compilation, then
+/// once more when compilation finishes. No frame traverses the include tree.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug)]
+pub struct QueuedFiles {
+    search: Search,
+    job: jobs::Job<[u8; 32]>,
+    initial: Option<[u8; 32]>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl QueuedFiles {
+    fn read(search: Search, deck: OpenDeck) -> Result<jobs::Job<[u8; 32]>, String> {
+        jobs::Job::start(move |cancel| {
+            use sha2::Digest as _;
+            let mut hash = sha2::Sha256::new();
+            let edges = dependencies_with(&search.chain(), &deck)?;
+            let mut seen = HashSet::new();
+            for path in std::iter::once(deck.root.path.as_path())
+                .chain(edges.iter().map(|e| e.resolved_path()))
+            {
+                cancel.check()?;
+                let bytes = path.as_os_str().as_encoded_bytes();
+                hash.update(bytes.len().to_le_bytes());
+                hash.update(bytes);
+                if seen.insert(path) {
+                    let data = std::fs::read(path).map_err(|e| e.to_string())?;
+                    hash.update(sha2::Sha256::digest(data));
+                }
+            }
+            Ok(hash.finalize().into())
+        })
+    }
+
+    pub fn begin(model: &Model, deck: &OpenDeck) -> Result<Self, String> {
+        let search = Search::capture(model);
+        let job = Self::read(search.clone(), deck.clone())?;
+        Ok(Self {
+            search,
+            job,
+            initial: None,
+        })
+    }
+
+    pub fn unchanged(&mut self, model: &Model, deck: &OpenDeck) -> Option<bool> {
+        if !self.search.current(model) {
+            return Some(false);
+        }
+        let Ok(hash) = self.job.poll()? else {
+            return Some(false);
+        };
+        if let Some(initial) = self.initial {
+            return Some(hash == initial);
+        }
+        self.initial = Some(hash);
+        let Ok(recheck) = Self::read(self.search.clone(), deck.clone()) else {
+            return Some(false);
+        };
+        self.job = recheck;
+        Some(self.job.poll()? == Ok(hash))
+    }
+}
+
 /// Resolve dependencies with the same search chain as preparation. Open
 /// includes shadow only their own canonical paths, including nested files.
 #[cfg(not(target_arch = "wasm32"))]
@@ -1649,11 +1698,19 @@ pub fn dependencies(
     model: &Model,
     deck: &OpenDeck,
 ) -> Result<Vec<rspice_core::netlist::ResolvedIncludeDependency>, String> {
+    dependencies_with(&model.include_search_chain(), deck)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn dependencies_with(
+    chain: &rspice_simulation::netlist_preparation::IncludeSearchChain,
+    deck: &OpenDeck,
+) -> Result<Vec<rspice_core::netlist::ResolvedIncludeDependency>, String> {
     if deck.is_stored() {
         return Ok(Vec::new());
     }
     let mut processor = rspice_core::netlist::IncludeProcessor::new(&deck.root.path);
-    model.include_search_chain().apply_to(&mut processor);
+    chain.apply_to(&mut processor);
     for file in &deck.includes {
         processor.add_editor_source(
             &file.path,
@@ -1672,11 +1729,29 @@ pub fn file_identity(path: &Path) -> PathBuf {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn run_paths(model: &Model, deck: &OpenDeck) -> Result<HashSet<PathBuf>, String> {
+#[derive(Debug, Clone)]
+struct Resolved {
+    deck: OpenDeck,
+    search: Search,
+    paths: HashSet<PathBuf>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn run_paths(
+    chain: &rspice_simulation::netlist_preparation::IncludeSearchChain,
+    deck: &OpenDeck,
+) -> Result<HashSet<PathBuf>, String> {
     let mut paths = HashSet::from([file_identity(&deck.root.path)]);
     let mut seen = std::collections::HashMap::new();
+    let mut aliases = Vec::new();
+    let mut dirty = HashSet::new();
     for file in std::iter::once(&deck.root).chain(&deck.includes) {
-        if let Some(other) = seen.insert(file_identity(&file.path), &file.text)
+        let key = file_identity(&file.path);
+        aliases.push((file.path.clone(), key.clone()));
+        if file.dirty {
+            dirty.insert(key.clone());
+        }
+        if let Some(other) = seen.insert(key, &file.text)
             && other != &file.text
         {
             return Err(format!(
@@ -1690,15 +1765,11 @@ pub(crate) fn run_paths(model: &Model, deck: &OpenDeck) -> Result<HashSet<PathBu
         .iter()
         .any(|file| file.dirty || file.disk_change.is_some())
     {
-        for edge in dependencies(model, deck)? {
+        for edge in dependencies_with(chain, deck)? {
             let resolved = file_identity(edge.resolved_path());
             if let Some(other) = edge.resolution().shadowed().find(|candidate| {
                 let path = file_identity(candidate.path());
-                path != resolved
-                    && deck
-                        .includes
-                        .iter()
-                        .any(|file| file.dirty && file_identity(&file.path) == path)
+                path != resolved && dirty.contains(&path)
             }) {
                 return Err(format!(
                     "{} resolves to {}. The edited file {} is shadowed. Choose the intended file in the include line before running.",
@@ -1710,7 +1781,10 @@ pub(crate) fn run_paths(model: &Model, deck: &OpenDeck) -> Result<HashSet<PathBu
             paths.insert(resolved);
         }
     }
-    Ok(paths)
+    Ok(aliases
+        .into_iter()
+        .filter_map(|(path, key)| paths.remove(&key).then_some(path))
+        .collect())
 }
 
 /// Before a run of the open deck: look at the disk ([`check_disk`]) when
@@ -1744,17 +1818,48 @@ pub fn sync_before_run(
             ));
         }
         let notices = if look {
+            if let Some(job) = looks.resolving.take() {
+                job.cancel();
+            }
+            looks.resolved = None;
             check_disk(model, netlist, looks, messages)
         } else {
             Vec::new()
         };
-        let paths = netlist
-            .open_deck
-            .as_ref()
-            .filter(|d| !d.is_stored())
-            .map(|deck| run_paths(model, deck))
-            .transpose()?
-            .unwrap_or_default();
+        if let Some(error) = looks.failure.take() {
+            return Err(error);
+        }
+        let mut paths = HashSet::new();
+        if looks.is_empty()
+            && let Some(deck) = netlist.open_deck.as_ref().filter(|d| !d.is_stored())
+        {
+            if deck.includes.is_empty() {
+                paths.insert(deck.root.path.clone());
+            } else {
+                if let Some(result) = looks.resolved.take() {
+                    let ready = result?;
+                    if !deck.same_revision(&ready.deck) || !ready.search.current(model) {
+                        return Err(
+                            "The deck changed while checking files. Press Run again.".to_owned()
+                        );
+                    }
+                    paths = ready.paths;
+                } else if reads_away() {
+                    let deck = deck.clone();
+                    let search = Search::capture(model);
+                    looks.resolving = Some(jobs::Job::start(move |_| {
+                        let paths = run_paths(&search.chain(), &deck)?;
+                        Ok(Resolved {
+                            deck,
+                            search,
+                            paths,
+                        })
+                    })?);
+                } else {
+                    paths = run_paths(&model.include_search_chain(), deck)?;
+                }
+            }
+        }
         let waits = if looks.is_empty() {
             netlist
                 .open_deck
@@ -1762,9 +1867,7 @@ pub fn sync_before_run(
                 .and_then(|deck| {
                     std::iter::once(&deck.root)
                         .chain(&deck.includes)
-                        .find(|file| {
-                            file.disk_change.is_some() && paths.contains(&file_identity(&file.path))
-                        })
+                        .find(|file| file.disk_change.is_some() && paths.contains(&file.path))
                 })
                 .map(|changed| {
                     WaitsOnDisk::Answer(
@@ -1789,17 +1892,13 @@ pub fn sync_before_run(
                 waits,
             });
         };
-        let mut unique = HashSet::new();
         let mut edited = Vec::new();
         for (include, file) in std::iter::once((None, &mut deck.root)).chain(
             deck.includes
                 .iter_mut()
                 .map(|file| (Some(file.key()), file)),
         ) {
-            if !file.dirty
-                || !paths.contains(&file_identity(&file.path))
-                || !unique.insert(file_identity(&file.path))
-            {
+            if !file.dirty || !paths.contains(&file.path) {
                 continue;
             }
             let save = ask_to_save(&file.path);
@@ -1993,7 +2092,7 @@ pub fn save_edited_files(edited: Vec<EditedFile>, messages: MessageCatalog) -> S
             }
             None
         } else {
-            match write_edited_file(&mut file, messages) {
+            match write_edited_file(&mut file, messages, &jobs::Cancel::default()) {
                 Ok(written) => {
                     mark_committed(&file.path, file.save, &written.0);
                     Some(written)
@@ -2015,6 +2114,7 @@ pub fn save_edited_files(edited: Vec<EditedFile>, messages: MessageCatalog) -> S
 fn write_edited_file(
     file: &mut EditedFile,
     messages: MessageCatalog,
+    cancel: &jobs::Cancel,
 ) -> Result<(DiskStamp, LineEnding), String> {
     let name = file_name(&file.path);
     // A file that had one line and no separator takes the editor's.
@@ -2037,6 +2137,7 @@ fn write_edited_file(
         .map_err(|error| not_saved(messages, &name, &error))
         .and_then(|()| validate_write(file, messages))
         .and_then(|()| {
+            cancel.check()?;
             std::fs::rename(&temporary, &file.path)
                 .map_err(|error| not_saved(messages, &name, &error))
         });
@@ -2964,6 +3065,12 @@ static DECK_READ_WAKER: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 /// starts. Where there are no threads, decks are read on the frame.
 pub fn read_decks_away_from_frame(waker: impl Fn() + Send + Sync + 'static) {
     let _ = DECK_READ_WAKER.set(Box::new(waker));
+}
+
+pub(crate) fn wake_deck_frame() {
+    if let Some(wake) = DECK_READ_WAKER.get() {
+        wake();
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]

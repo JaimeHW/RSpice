@@ -351,49 +351,46 @@ impl AppState {
                 return false;
             };
             if !deck.is_stored() {
-                use rspice_app_code::workbench::documents::deck_files::{
-                    dependencies, save_as::SaveAsForm,
-                };
-                match dependencies(&self.model, deck) {
-                    Ok(edges) if !edges.is_empty() => {
-                        self.code.save_as_form =
-                            Some(Box::new(SaveAsForm::at(deck, &deck.root.path)));
-                        return false;
-                    }
-                    Err(why) => {
-                        self.report_failure("Deck not saved", why);
-                        return false;
-                    }
-                    Ok(_) => {}
-                }
+                return self.begin_save_as(
+                    rspice_app_code::workbench::documents::deck_files::save_as::Request::Inspect,
+                );
             }
-            let folder = if deck.is_stored() {
-                self.model
-                    .workspace
-                    .content
-                    .project
-                    .data_root()
-                    .map(std::path::Path::to_path_buf)
-                    .or_else(dirs::document_dir)
-            } else {
-                deck.root.path.parent().map(std::path::Path::to_path_buf)
-            };
-            let Some(path) =
-                rspice_app_code::workbench::workflows::netlist_workflow::show_deck_save_dialog(
-                    &messages.text(if deck.is_stored() {
-                        MessageId::NetlistSaveDeckAsFilesTitle
-                    } else {
-                        MessageId::NetlistSaveDeckAsTitle
-                    }),
-                    &deck.root.name(),
-                    folder.as_deref(),
-                    messages,
-                )
-            else {
-                return false;
-            };
-            self.save_deck_as_at(&path)
+            self.choose_save_as_path()
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn choose_save_as_path(&mut self) -> bool {
+        let messages = self.workbench.messages();
+        let Some(deck) = self.code.netlist.open_deck.as_ref() else {
+            return false;
+        };
+        let folder = if deck.is_stored() {
+            self.model
+                .workspace
+                .content
+                .project
+                .data_root()
+                .map(std::path::Path::to_path_buf)
+                .or_else(dirs::document_dir)
+        } else {
+            deck.root.path.parent().map(std::path::Path::to_path_buf)
+        };
+        let Some(path) =
+            rspice_app_code::workbench::workflows::netlist_workflow::show_deck_save_dialog(
+                &messages.text(if deck.is_stored() {
+                    MessageId::NetlistSaveDeckAsFilesTitle
+                } else {
+                    MessageId::NetlistSaveDeckAsTitle
+                }),
+                &deck.root.name(),
+                folder.as_deref(),
+                messages,
+            )
+        else {
+            return false;
+        };
+        self.save_deck_as_at(&path)
     }
 
     /// Export deck… or, `with_files`, Export deck and files (ZIP)…: the open
@@ -480,51 +477,11 @@ impl AppState {
     /// Write the open deck to `path` and read it from there from now on.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn save_deck_as_at(&mut self, path: &std::path::Path) -> bool {
-        use rspice_app_code::workbench::documents::deck_files::save_as::Review;
-        if let Some(deck) = &self.code.netlist.open_deck {
-            match Review::plan(&self.model, deck, path) {
-                Ok(Some(review)) => {
-                    if review.choice.is_none() {
-                        use rspice_app_code::workbench::documents::deck_files::save_as::SaveAsForm;
-                        self.code.save_as_form = Some(Box::new(SaveAsForm::at(deck, path)));
-                        return false;
-                    }
-                    self.code.save_as_review = Some(Box::new(review));
-                    return false;
-                }
-                Err(why) => {
-                    self.report_failure("Deck not saved", why);
-                    return false;
-                }
-                Ok(None) => {}
-            }
-        }
-        match rspice_app_code::workbench::documents::deck_files::save_deck_as(
-            &mut self.model,
-            &mut self.code.netlist,
-            &mut self.code.netlist_open_documents,
-            &mut self.runs,
-            path,
-            self.workbench.messages(),
-        ) {
-            Ok(name) => {
-                self.prompt(
-                    self.workbench
-                        .messages()
-                        .format(MessageId::NetlistSavedDeckAs, &[("name", &name)]),
-                );
-                true
-            }
-            Err(error) => {
-                self.report_failure(
-                    self.workbench
-                        .messages()
-                        .text(MessageId::NetlistDeckNotSavedTitle),
-                    error,
-                );
-                false
-            }
-        }
+        self.begin_save_as(
+            rspice_app_code::workbench::documents::deck_files::save_as::Request::Target(
+                path.to_owned(),
+            ),
+        )
     }
 
     /// Save netlist as deck…: write the generated netlist to a new deck and

@@ -44,7 +44,19 @@ impl Lease {
         })
     }
 
-    fn retire(self) {
+    fn retire(mut self) {
+        // Discard must survive an immediate process exit. Limit the frame
+        // to one local metadata operation while the writer lock is held.
+        let tombstone = self.path.with_extension("discarded");
+        if fs::rename(&self.path, &tombstone).is_ok() {
+            self.path = tombstone;
+        } else {
+            let _ = fs::remove_file(&self.path);
+        }
+        super::jobs::cleanup(move || self.remove());
+    }
+
+    fn remove(self) {
         let _ = fs::remove_file(&self.path);
         let lock = self.path.with_extension("lock");
         drop(self);
@@ -52,17 +64,55 @@ impl Lease {
     }
 }
 
+use super::jobs::{Cancel, Job};
+
+/// A generation is invisible to recovery until the owning frame accepts
+/// it. A cancelled worker can only leave an unclaimed staging file.
+#[derive(Debug)]
+struct Generation {
+    lease: Option<Lease>,
+}
+
+impl Drop for Generation {
+    fn drop(&mut self) {
+        if let Some(mut lease) = self.lease.take() {
+            lease.path.set_extension("writing");
+            super::jobs::cleanup(move || lease.remove());
+        }
+    }
+}
+
+#[derive(Debug)]
+enum Checkpoint {
+    Found(Option<(Lease, Draft)>),
+    Written(Generation, Vec<(PathBuf, u64)>),
+}
+
+#[derive(Debug)]
+struct Recovery {
+    lease: Lease,
+    original: OpenDeck,
+    restored: OpenDeck,
+    edits: Vec<OwnedNetlistReplacement>,
+    tabs: Vec<WorkspaceDocumentId>,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct DeckDrafts {
-    root: PathBuf,
+    root: Option<(DeckId, PathBuf)>,
     armed: Option<Instant>,
     saved: Vec<(PathBuf, u64)>,
     own: Option<Lease>,
     offer: Option<(Lease, Draft)>,
+    job: Option<Job<Checkpoint>>,
+    recovering: Option<Job<Recovery>>,
 }
 
 fn folder(root: &Path) -> Option<PathBuf> {
-    let digest = sha2::Sha256::digest(root.as_os_str().as_encoded_bytes());
+    // A restored workspace and a picker can spell the same Windows path
+    // using different separators. Hash the component spelling in both cases.
+    let normalized: PathBuf = root.components().collect();
+    let digest = sha2::Sha256::digest(normalized.as_os_str().as_encoded_bytes());
     rspice_app_services::workbench::lifecycle::project_checkpoint::unsaved_root()
         .ok()
         .map(|home| home.join("deck-drafts").join(format!("{digest:x}")))
@@ -84,20 +134,26 @@ impl DeckDrafts {
         if let Some(lease) = self.own.take() {
             lease.retire();
         }
+        if let Some(job) = self.job.take() {
+            job.cancel();
+        }
+        if let Some(job) = self.recovering.take() {
+            job.cancel();
+        }
         self.saved.clear();
         self.armed = None;
     }
 
-    fn look(&mut self, deck: &OpenDeck, dir: &Path) {
-        let Ok(files) = fs::read_dir(dir) else {
-            return;
-        };
+    fn look(root: &Path, dir: &Path) -> Option<(Lease, Draft)> {
+        let files = fs::read_dir(dir).ok()?;
         let mut files: Vec<_> = files
             .flatten()
             .map(|entry| entry.path())
             .filter(|path| path.extension().is_some_and(|e| e == "json"))
             .collect();
-        files.sort_by_key(|p| std::cmp::Reverse(p.metadata().and_then(|m| m.modified()).ok()));
+        files.sort_by_cached_key(|p| {
+            std::cmp::Reverse(p.metadata().and_then(|m| m.modified()).ok())
+        });
         for path in files {
             let Ok(lease) = Lease::acquire(path) else {
                 continue;
@@ -108,11 +164,78 @@ impl DeckDrafts {
             let Ok(draft) = serde_json::from_slice::<Draft>(&bytes) else {
                 continue;
             };
-            if draft.root == self.root && !draft.edits.is_empty() && deck.unsaved().is_none() {
-                self.offer = Some((lease, draft));
-                break;
+            if draft.root == root && !draft.edits.is_empty() {
+                return Some((lease, draft));
             }
         }
+        None
+    }
+
+    fn checkpoint(deck: OpenDeck, dir: PathBuf, cancel: Cancel) -> Result<Generation, String> {
+        let draft = Draft {
+            root: deck.root.path.clone(),
+            edits: std::iter::once(&deck.root)
+                .chain(&deck.includes)
+                .filter(|f| f.dirty)
+                .filter_map(|file| {
+                    Some(Edit {
+                        path: file.path.clone(),
+                        text: file.text.as_str().to_owned(),
+                        baseline: file.disk.as_ref()?.bytes,
+                    })
+                })
+                .collect(),
+        };
+        cancel.check()?;
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let path = dir.join(format!("{}.json", uuid::Uuid::new_v4()));
+        let lease = Lease::acquire(path.clone()).map_err(|e| e.to_string())?;
+        let temp = path.with_extension("writing");
+        let result = (|| {
+            // serde emits many tiny writes. Buffer those before sync_all.
+            let mut output =
+                std::io::BufWriter::new(File::create_new(&temp).map_err(|e| e.to_string())?);
+            serde_json::to_writer(&mut output, &draft).map_err(|e| e.to_string())?;
+            output
+                .flush()
+                .and_then(|_| output.get_ref().sync_all())
+                .map_err(|e| e.to_string())?;
+            drop(output);
+            cancel.check()
+        })();
+        if let Err(error) = result {
+            let _ = fs::remove_file(temp);
+            lease.remove();
+            return Err(error);
+        }
+        Ok(Generation { lease: Some(lease) })
+    }
+
+    fn poll_checkpoint(&mut self, deck: &OpenDeck) -> Result<(), String> {
+        if let Some(outcome) = self.job.as_ref().and_then(Job::poll) {
+            self.job = None;
+            match outcome? {
+                Checkpoint::Found(offer) => {
+                    if deck.unsaved().is_none() {
+                        self.offer = offer;
+                    }
+                }
+                Checkpoint::Written(mut generation, revisions) => {
+                    let lease = generation
+                        .lease
+                        .as_ref()
+                        .ok_or("The checkpoint was discarded.")?;
+                    fs::rename(lease.path.with_extension("writing"), &lease.path)
+                        .map_err(|e| e.to_string())?;
+                    if let Some(previous) = self.own.take() {
+                        previous.retire();
+                    }
+                    self.own = generation.lease.take();
+                    self.saved = revisions;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn tick(
@@ -127,24 +250,36 @@ impl DeckDrafts {
             *self = Self::default();
             return Ok(());
         };
-        if self.root != deck.root.path {
+        if !self
+            .root
+            .as_ref()
+            .is_some_and(|(id, path)| *id == deck.id && *path == deck.root.path)
+        {
             self.discard_owned();
+            let root = deck.root.path.clone();
             *self = Self {
-                root: deck.root.path.clone(),
+                root: Some((deck.id, root.clone())),
                 ..Default::default()
             };
-            if let Some(dir) = folder(&self.root) {
-                self.look(deck, &dir);
+            if deck.unsaved().is_none()
+                && let Some(dir) = folder(&root)
+            {
+                self.job = Some(Job::start(move |_| {
+                    Ok(Checkpoint::Found(Self::look(&root, &dir)))
+                })?);
             }
         }
-        if self.offering() {
+        self.poll_checkpoint(deck)?;
+        if self.offering() || self.recovering.is_some() {
             return Ok(());
         }
         if deck.unsaved().is_none() {
-            self.discard_owned();
+            if self.armed.is_some() || self.own.is_some() {
+                self.discard_owned();
+            }
             return Ok(());
         }
-        if interval.is_zero() {
+        if interval.is_zero() || self.job.is_some() {
             return Ok(());
         }
         let elapsed = now.saturating_duration_since(*self.armed.get_or_insert(now));
@@ -165,35 +300,13 @@ impl DeckDrafts {
         if revisions == self.saved {
             return Ok(());
         }
-        let draft = Draft {
-            root: self.root.clone(),
-            edits: files()
-                .filter_map(|file| {
-                    Some(Edit {
-                        path: file.path.clone(),
-                        text: file.text.as_str().to_owned(),
-                        baseline: file.disk.as_ref()?.bytes,
-                    })
-                })
-                .collect(),
-        };
-        let dir = folder(&self.root).ok_or("No local folder for deck recovery.")?;
-        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let path = dir.join(format!("{}.json", uuid::Uuid::new_v4()));
-        let lease = Lease::acquire(path.clone()).map_err(|e| e.to_string())?;
-        let temp = path.with_extension("writing");
-        let mut file = File::create_new(&temp).map_err(|e| e.to_string())?;
-        serde_json::to_writer(&mut file, &draft).map_err(|e| e.to_string())?;
-        file.flush()
-            .and_then(|_| file.sync_all())
-            .map_err(|e| e.to_string())?;
-        drop(file);
-        fs::rename(&temp, &path).map_err(|e| e.to_string())?;
-        if let Some(previous) = self.own.replace(lease) {
-            previous.retire();
-        }
-        self.saved = revisions;
-        Ok(())
+        let dir = folder(&deck.root.path).ok_or("No local folder for deck recovery.")?;
+        let snapshot = deck.clone();
+        self.job = Some(Job::start(move |cancel| {
+            let generation = Self::checkpoint(snapshot, dir, cancel)?;
+            Ok(Checkpoint::Written(generation, revisions))
+        })?);
+        self.poll_checkpoint(deck)
     }
 
     pub fn answer(
@@ -214,11 +327,24 @@ impl DeckDrafts {
         if restore.is_none() {
             return Ok(());
         }
-        let mut deck = netlist
+        let original = netlist
             .open_deck
             .clone()
             .filter(|d| d.root.path == draft.root && d.unsaved().is_none())
             .ok_or("The deck changed before recovery. Reopen it to review the draft.")?;
+        self.recovering = Some(Job::start(move |_| {
+            Self::read_edits(lease, draft, original, messages)
+        })?);
+        self.poll_recovery(model, netlist, documents, messages)
+    }
+
+    fn read_edits(
+        lease: Lease,
+        draft: Draft,
+        original: OpenDeck,
+        messages: MessageCatalog,
+    ) -> Result<Recovery, String> {
+        let mut deck = original.clone();
         let mut edits = Vec::new();
         let mut tabs = Vec::new();
         for edit in draft.edits {
@@ -258,9 +384,47 @@ impl DeckDrafts {
                 deck.root = file;
             }
         }
-        netlist.open_deck = Some(deck);
-        super::super::netlist_document::apply_deck_replacements(model, netlist, edits)
-            .map_err(|error| error.text(messages))?;
+        Ok(Recovery {
+            lease,
+            original,
+            restored: deck,
+            edits,
+            tabs,
+        })
+    }
+
+    pub fn poll_recovery(
+        &mut self,
+        model: &mut Model,
+        netlist: &mut NetlistDocumentState,
+        documents: &mut HashSet<WorkspaceDocumentId>,
+        messages: MessageCatalog,
+    ) -> Result<(), String> {
+        let Some(result) = self.recovering.as_ref().and_then(Job::poll) else {
+            return Ok(());
+        };
+        self.recovering = None;
+        let Recovery {
+            lease,
+            original,
+            restored,
+            edits,
+            tabs,
+        } = result?;
+        if !netlist
+            .open_deck
+            .as_ref()
+            .is_some_and(|now| now.same_revision(&original) && now.unsaved().is_none())
+        {
+            return Err("The deck changed before recovery. Reopen it to review the draft.".into());
+        }
+        netlist.open_deck = Some(restored);
+        if let Err(error) =
+            super::super::netlist_document::apply_deck_replacements(model, netlist, edits)
+        {
+            netlist.open_deck = Some(original);
+            return Err(error.text(messages));
+        }
         documents.extend(tabs);
         self.own = Some(lease);
         Ok(())
