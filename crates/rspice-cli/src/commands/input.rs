@@ -3,7 +3,25 @@
 use crate::cli::{CliError, Config, NetlistOptions};
 use rspice_core::netlist::{NetlistParseOptions, ParseWithAbortError};
 use rspice_core::{Netlist, ResourceLimits};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// HDL roots shared by compile-va and deck commands. Resolve -I at the
+/// command's working directory, ahead of config-file-relative roots.
+pub(crate) fn hdl_include_paths(
+    flags: &[PathBuf],
+    config: &Config,
+) -> Result<Vec<PathBuf>, CliError> {
+    flags
+        .iter()
+        .chain(&config.paths.veriloga_includes)
+        .map(|path| {
+            std::path::absolute(path).map_err(|source| CliError::InputReadError {
+                path: path.clone(),
+                source,
+            })
+        })
+        .collect()
+}
 
 pub(crate) fn parse_options(
     args: &NetlistOptions,
@@ -64,7 +82,7 @@ pub(crate) fn parse_source(
         .iter()
         .map(|definition| parse_define(definition))
         .collect::<Result<Vec<_>, _>>()?;
-    Netlist::parse_with_root_parameter_overrides_and_abort(
+    let mut netlist = Netlist::parse_with_root_parameter_overrides_and_abort(
         source,
         path,
         &paths,
@@ -72,7 +90,11 @@ pub(crate) fn parse_source(
         &overrides,
         &crate::abort::ProcessAbort,
     )
-    .map_err(|error| map_error(error, path, timeout))
+    .map_err(|error| map_error(error, path, timeout))?;
+    if !netlist.veriloga_includes.is_empty() {
+        netlist.set_veriloga_include_paths(hdl_include_paths(&args.includes, config)?);
+    }
+    Ok(netlist)
 }
 
 fn parse_define(definition: &str) -> Result<(String, f64), CliError> {

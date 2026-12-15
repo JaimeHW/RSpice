@@ -218,6 +218,8 @@ pub(super) fn parse_veriloga_directive(line: &str) -> Option<VerilogAInclude> {
     let mut model_name = None;
     let mut selected_module = None;
     let mut defines = Vec::new();
+    let mut undefines = Vec::new();
+    let mut include_paths = Vec::new();
     let mut rest = rest.trim();
     while !rest.is_empty() {
         if rest
@@ -226,6 +228,26 @@ pub(super) fn parse_veriloga_directive(line: &str) -> Option<VerilogAInclude> {
         {
             let (definition, suffix) = consume_quoted_or_token(&rest[7..])?;
             defines.push(parse_source_define(&definition)?);
+            rest = suffix.trim();
+        } else if rest
+            .get(..6)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("undef="))
+        {
+            let (name, suffix) = consume_quoted_or_token(&rest[6..])?;
+            let (name, None) = parse_source_define(&name)? else {
+                return None;
+            };
+            undefines.push(name);
+            rest = suffix.trim();
+        } else if rest
+            .get(..7)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("incdir="))
+        {
+            let (directory, suffix) = consume_quoted_or_token(&rest[7..])?;
+            if directory.is_empty() {
+                return None;
+            }
+            include_paths.push(std::path::PathBuf::from(directory));
             rest = suffix.trim();
         } else if rest
             .get(..7)
@@ -241,7 +263,12 @@ pub(super) fn parse_veriloga_directive(line: &str) -> Option<VerilogAInclude> {
             selected_module = Some(module);
             rest = suffix.trim();
         } else {
-            if model_name.is_some() || selected_module.is_some() || !defines.is_empty() {
+            if model_name.is_some()
+                || selected_module.is_some()
+                || !defines.is_empty()
+                || !undefines.is_empty()
+                || !include_paths.is_empty()
+            {
                 return None;
             }
             let (alias, suffix) = consume_quoted_or_token(rest)?;
@@ -258,6 +285,8 @@ pub(super) fn parse_veriloga_directive(line: &str) -> Option<VerilogAInclude> {
         model_name,
         selected_module,
         defines,
+        undefines,
+        include_paths,
         // The tokenizer sees one line with no file or position around it. A
         // netlist parse replaces this with the physical location that wrote
         // the directive, which is the directory a relative path resolves

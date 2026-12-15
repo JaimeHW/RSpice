@@ -126,7 +126,7 @@ pub(super) fn selections_for_instances<'a>(
             selections.push(include.clone());
             continue;
         }
-        let deck = &deck.with_source_defines(&include.defines);
+        let deck = &deck.with_source(include);
         let prepared =
             prepare_veriloga_unit(&[include.file_path.as_path()], None, deck, limits, abort)?;
         let declared: Vec<&str> = prepared.module_names().collect();
@@ -240,7 +240,7 @@ const UNDEFINED_MODULE_CODE: &str = "VA-SEM-UNDEFINED-MODULE";
 /// that, naming the file that declares the module, instead of "Undefined
 /// module".
 fn explain_separate_units(error: SimulationError, includes: &[VerilogAInclude]) -> SimulationError {
-    if includes.iter().all(|include| include.defines.is_empty()) {
+    if !includes.iter().any(VerilogAInclude::standalone) {
         return error;
     }
     let SimulationError::Elaboration(refusal) = error else {
@@ -266,7 +266,7 @@ fn explain_separate_units(error: SimulationError, includes: &[VerilogAInclude]) 
         // one refused is not known here.
         if here
             .iter()
-            .any(|include| include.defines.is_empty() != first.defines.is_empty())
+            .any(|include| include.standalone() != first.standalone())
         {
             continue;
         }
@@ -280,13 +280,13 @@ fn explain_separate_units(error: SimulationError, includes: &[VerilogAInclude]) 
             continue;
         };
         let declaring_path = declaring.file_path.display();
-        diagnostic.message = if !first.defines.is_empty() {
+        diagnostic.message = if let Some(option) = first.standalone_option() {
             format!(
-                "module '{module}' is declared in '{declaring_path}', another file of the deck, but this file was loaded with define= and so compiles on its own, without the deck's other files; `include that file here, or load this one without define="
+                "module '{module}' is declared in '{declaring_path}', another file of the deck, but this file was loaded with {option} and so compiles on its own, without the deck's other files; `include that file here, or load this one without {option}"
             )
-        } else if !declaring.defines.is_empty() {
+        } else if let Some(option) = declaring.standalone_option() {
             format!(
-                "module '{module}' is declared in '{declaring_path}', which was loaded with define= and so compiles on its own, without the deck's other files, and no other file can instantiate its modules; load it without define= to share them"
+                "module '{module}' is declared in '{declaring_path}', which was loaded with {option} and so compiles on its own, without the deck's other files, and no other file can instantiate its modules; load it without {option} to share them"
             )
         } else {
             continue;
@@ -319,18 +319,27 @@ fn resolve_include_units(
         super::check_build_abort(abort)?;
         // A sealed runtime and a registered library were compiled before the
         // deck was read; no deck macro can reach their preprocessing.
-        if !include.defines.is_empty() && is_sealed_veriloga_virtual_path(&include.file_path) {
+        if let Some(option) = include.standalone_option()
+            && is_sealed_veriloga_virtual_path(&include.file_path)
+        {
             return Err(source_refusal(
                 &include.file_path,
                 ElaborationErrorKind::CompileRefusal,
-                "this registered Verilog-A runtime was compiled before the deck was read, so define= cannot reach its preprocessor; set the macros in its build settings",
+                format!(
+                    "this registered Verilog-A runtime was compiled before the deck was read, so {option} cannot reach its preprocessor; set it in the build settings",
+                ),
             ));
         }
         // A file is one source per set of macros its lines define: the same
         // file under different defines compiles once for each.
         let next_group = groups.len();
         let group = *group_indices
-            .entry((canonicalize_for_cache(&include.file_path), &include.defines))
+            .entry((
+                canonicalize_for_cache(&include.file_path),
+                &include.defines,
+                &include.undefines,
+                &include.include_paths,
+            ))
             .or_insert_with(|| {
                 groups.push(Vec::new());
                 next_group
@@ -347,7 +356,7 @@ fn resolve_include_units(
     let (unit_groups, groups): (Vec<_>, Vec<_>) = groups.into_iter().partition(|group| {
         let include = &includes[group[0]];
         let path = &include.file_path;
-        include.defines.is_empty()
+        !include.standalone()
             && !is_sealed_veriloga_virtual_path(path)
             && !declares_connect_items(path)
     });
@@ -375,7 +384,7 @@ fn resolve_include_units(
     for group in groups {
         super::check_build_abort(abort)?;
         let path = &includes[group[0]].file_path;
-        let deck = &deck.with_source_defines(&includes[group[0]].defines);
+        let deck = &deck.with_source(&includes[group[0]]);
         if let Some(library) = lookup_registered_connection_library(path, limits, abort)? {
             for &index in &group {
                 if let Some(module) = &includes[index].selected_module {
@@ -541,7 +550,7 @@ fn resolve_include_units(
     let control = super::veriloga_cache::VerilogACompileControl { abort };
     for group in frozen {
         let path = &includes[group.indices[0]].file_path;
-        let deck = &deck.with_source_defines(&includes[group.indices[0]].defines);
+        let deck = &deck.with_source(&includes[group.indices[0]]);
         let mut compiled_selections = HashMap::new();
         for index in group.indices {
             super::check_build_abort(abort)?;

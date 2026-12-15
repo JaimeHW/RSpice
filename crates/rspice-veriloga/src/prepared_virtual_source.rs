@@ -499,6 +499,7 @@ impl VerilogACompiler {
                 source: preprocessed.source,
                 analyzed,
                 dependencies,
+                missing_headers: Default::default(),
                 compiler_options: self.options.clone(),
                 metrics: measurements.finish(),
                 replay_origins: Default::default(),

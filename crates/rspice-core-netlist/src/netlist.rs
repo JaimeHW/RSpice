@@ -1150,6 +1150,9 @@ pub enum ElementParameterDirection {
 #[derive(Debug, Clone, Default)]
 #[doc(hidden)]
 pub struct NetlistAstOverlay {
+    /// Extra HDL header roots supplied by the execution host. Retain them on
+    /// reparse, independently of the SPICE .include search path.
+    pub veriloga_include_paths: Vec<PathBuf>,
     /// Root parameter values retained across nested studies and source replay.
     pub parameters: BTreeMap<String, Value>,
     pub device_parameters: BTreeMap<(String, String), crate::Value>,
@@ -1587,6 +1590,11 @@ impl Netlist {
         &self.ast_overlay
     }
 
+    /// Set ordered HDL header roots for this deck, after any per-card paths.
+    pub fn set_veriloga_include_paths(&mut self, paths: Vec<PathBuf>) {
+        self.ast_overlay.veriloga_include_paths = paths;
+    }
+
     /// Replace the whole overlay, once the engine has re-applied it to a
     /// freshly parsed copy of this deck.
     #[doc(hidden)]
@@ -2005,7 +2013,7 @@ pub struct ControlCommandRecord {
 /// Verilog-A model include directive
 ///
 /// References an external Verilog-A file to be compiled and used as a model.
-/// Usage: `.VA filename.va [MODELNAME] [module=MODULE] [define=NAME[=VALUE]]...`,
+/// Usage: `.VA filename.va [MODELNAME] [module=MODULE] [incdir=PATH]... [undef=NAME]... [define=NAME[=VALUE]]...`,
 /// spelled `.va`, `.veriloga`, `.hdl`, `.vams` or `.verilog`.
 #[derive(Debug, Clone)]
 pub struct VerilogAInclude {
@@ -2025,12 +2033,45 @@ pub struct VerilogAInclude {
     /// They reach only this source's preprocessing, so two lines loading one
     /// file with different defines compile it twice.
     pub defines: Vec<(String, Option<String>)>,
+    /// Predefined macros removed by `undef=NAME`, before applying the definitions.
+    pub undefines: Vec<String>,
+    /// Search roots for this source's headers, relative to the directive's file.
+    pub include_paths: Vec<PathBuf>,
     /// The file and line that wrote the directive, which is also the directory
     /// a relative source path resolves against.
     pub origin: NetlistSourceLocation,
 }
 
 impl VerilogAInclude {
+    /// A card with its own preprocessing settings compiles separately.
+    pub fn standalone(&self) -> bool {
+        self.standalone_option().is_some()
+    }
+
+    /// Name of the setting that separates this card from the shared unit.
+    pub fn standalone_option(&self) -> Option<&'static str> {
+        if !self.defines.is_empty() {
+            Some("define=")
+        } else if !self.undefines.is_empty() {
+            Some("undef=")
+        } else if !self.include_paths.is_empty() {
+            Some("incdir=")
+        } else {
+            None
+        }
+    }
+
+    /// Resolve relative header directories at the card that named them.
+    pub fn resolve_include_paths(&mut self, owner: &std::path::Path) {
+        if let Some(parent) = owner.parent() {
+            for path in &mut self.include_paths {
+                if path.is_relative() {
+                    *path = parent.join(&*path);
+                }
+            }
+        }
+    }
+
     /// Names known before compilation, shared by flattening and diagnostics.
     #[doc(hidden)]
     pub fn declared_model_names(&self) -> impl Iterator<Item = &str> {
@@ -3519,6 +3560,7 @@ impl Netlist {
                 .path
                 .clone()
                 .unwrap_or_else(|| file_path.to_path_buf());
+            include.resolve_include_paths(&owner);
             let resolution = include_processor
                 .resolve_verilog_source_from_with_abort(&owner, &spelling, abort)
                 .map_err(|error| match error {

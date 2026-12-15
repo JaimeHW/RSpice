@@ -248,6 +248,49 @@ fn a_define_reaches_the_preprocessor_and_changes_the_key() {
     assert_eq!(refusal.location(), refusal.path.display().to_string());
 }
 
+#[test]
+fn sealed_headers_resolve_relative_to_the_card_then_the_including_header() {
+    let scratch = Scratch::new("incdir");
+    scratch.write("src/gate.v", "`include \"gate.vh\"\n");
+    scratch.write("include dir/gate.vh", "`include \"detail.vh\"\n");
+    scratch.write(
+        "include dir/detail.vh",
+        "module gate(output q); assign q=1'b1; endmodule\n",
+    );
+    scratch.write("alternate/detail.vh", "not a module\n");
+    let deck =
+        "t\n.hdl \"src/gate.v\" gate incdir=alternate incdir=\"include dir\"\nx1 q gate\n.end\n";
+    let first = seal(deck, &scratch.deck());
+    assert_eq!(device_keys(&first).len(), 1);
+    scratch.write(
+        "include dir/detail.vh",
+        "module gate(output q); assign q=1'b0; endmodule\n",
+    );
+    assert_ne!(
+        device_keys(&first),
+        device_keys(&seal(deck, &scratch.deck()))
+    );
+}
+
+#[test]
+fn a_source_removal_reaches_header_discovery_and_the_sealed_runtime() {
+    let scratch = Scratch::new("undef");
+    scratch.write(
+        "gate.v",
+        "`ifndef __VAMS_ENABLE__\n`include \"gate.vh\"\n`endif\n",
+    );
+    scratch.write(
+        "gate.vh",
+        "module gate(output q); assign q=1'b1; endmodule\n",
+    );
+    let deck = |settings: &str| format!("t\n.hdl \"gate.v\" gate {settings}\nx1 q gate\n.end\n");
+    let variant = seal(&deck("undef=__VAMS_ENABLE__"), &scratch.deck());
+    let extra = seal(&deck("undef=__VAMS_ENABLE__ undef=USER"), &scratch.deck());
+    assert_ne!(device_keys(&variant), device_keys(&extra));
+    let missing = refuse(&deck(""), &scratch.deck());
+    assert_eq!(missing.kind, ElaborationErrorKind::UnknownModule);
+}
+
 /// A file declaring two modules, named without `module=` or an alias, seals
 /// each module the deck instantiates: the line names the first and the
 /// second is named before `.end`. A deck instantiating neither cannot say

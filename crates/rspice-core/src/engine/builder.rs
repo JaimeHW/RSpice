@@ -7475,7 +7475,8 @@ impl Engine {
                 delay_select: crate::xspice::verilog::compiler_delay_select(
                     self.config.hdl.delay_select,
                 ),
-                defines: Vec::new(),
+                include_paths: netlist.ast_overlay().veriloga_include_paths.clone(),
+                ..Default::default()
             };
             let includes = veriloga_sources::selections_for_instances(
                 netlist,

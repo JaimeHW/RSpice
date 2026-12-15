@@ -52,11 +52,12 @@ fn deck(fast: &str, slow: &str) -> String {
 #[test]
 fn a_define_is_parsed_per_line_and_a_malformed_one_is_refused() {
     let include = parse_veriloga_source_directive(
-        r#".hdl "gain.va" fast module=dgain define="OHMS=3000.0" DEFINE=WITH_HEADER define='MSG=a b'"#,
+        r#".hdl "gain.va" fast module=dgain define="OHMS=3000.0" DEFINE=WITH_HEADER define='MSG=a b' UNDEF=ONE undef="TWO""#,
     )
     .expect("a line with defines parses");
     assert_eq!(include.model_name.as_deref(), Some("fast"));
     assert_eq!(include.selected_module.as_deref(), Some("dgain"));
+    assert_eq!(include.undefines, ["ONE", "TWO"]);
     assert_eq!(
         include.defines,
         [
@@ -81,6 +82,13 @@ fn a_define_is_parsed_per_line_and_a_malformed_one_is_refused() {
         ".va gain.va define=\"A B=1\"",
         ".va gain.va define=\"unterminated",
         ".va gain.va define=A alias",
+        ".va gain.va undef=",
+        ".va gain.va undef=1BAD",
+        ".va gain.va undef=A=2",
+        ".va gain.va undef=A alias",
+        ".va gain.va incdir=",
+        ".va gain.va incdir=\"\"",
+        ".va gain.va incdir=one alias",
     ] {
         assert!(parse_veriloga_source_directive(line).is_none(), "{line}");
         let deck = format!("* malformed define\n{line}\n.end\n");
@@ -176,6 +184,66 @@ fn a_define_reaches_only_its_lines_source_and_keys_the_compile_cache() {
         "the redefined line reads 1/3, got {b}"
     );
     assert_eq!((compiled, hits), (1, 1), "only the changed line recompiles");
+
+    // A removal alone selects its own source and header. With both flags,
+    // definitions take priority regardless of field order, as on compile-va.
+    fixture.write(
+        "gain.va",
+        &format!(
+            "// run {nonce}\n{}",
+            GAIN_MODULE.replace("`ifdef WITH_HEADER", "`ifndef __VAMS_ENABLE__")
+        ),
+    );
+    fixture.write("extra.vh", "`define OHMS 3000.0\n");
+    let profile = deck(
+        "undef=__VAMS_ENABLE__",
+        "define=__VAMS_ENABLE__ undef=__VAMS_ENABLE__",
+    );
+    let (a, b, compiled, _, netlist) = run(&profile);
+    assert!((a - 0.75).abs() < 1e-9 && (b - 0.5).abs() < 1e-9, "{a} {b}");
+    assert_eq!(compiled, 2);
+    let dependencies = Engine::default()
+        .veriloga_source_dependencies_with_abort(&netlist, &NoAbort)
+        .unwrap();
+    assert!(
+        dependencies
+            .iter()
+            .any(|path| path.canonicalize().unwrap() == header)
+    );
+    let (_, _, compiled, hits, _) = run(&profile);
+    assert_eq!((compiled, hits), (0, 2));
+
+    // Reversing two search roots selects different headers even when the
+    // source path and macros are identical. Creating a local header then
+    // shadows both prior results without changing either old dependency.
+    fixture.write(
+        "gain.va",
+        &format!(
+            "// run {nonce}\n{}",
+            GAIN_MODULE.replace(
+                "`ifdef WITH_HEADER\n`include \"extra.vh\"\n`endif",
+                "`include \"value.vh\""
+            )
+        ),
+    );
+    fixture.write("first dir/value.vh", "`define OHMS 3000.0\n");
+    fixture.write("second/value.vh", "`define OHMS 500.0\n");
+    let roots = deck(
+        "incdir=\"first dir\" incdir=second",
+        "incdir=second incdir=\"first dir\"",
+    );
+    let (a, b, compiled, _, _) = run(&roots);
+    assert!(
+        (a - 0.75).abs() < 1e-9 && (b - 1.0 / 3.0).abs() < 1e-9,
+        "{a} {b}"
+    );
+    assert_eq!(compiled, 2);
+    let (_, _, compiled, hits, _) = run(&roots);
+    assert_eq!((compiled, hits), (0, 2));
+    fixture.write("value.vh", "`define OHMS 1000.0\n");
+    let (a, b, compiled, hits, _) = run(&roots);
+    assert!((a - 0.5).abs() < 1e-9 && (b - 0.5).abs() < 1e-9, "{a} {b}");
+    assert_eq!((compiled, hits), (2, 0));
 
     // A registered runtime was compiled before the deck was read; a define
     // on its line is refused rather than silently dropped.

@@ -24,6 +24,11 @@ impl Engine {
         #[cfg(target_arch = "wasm32")]
         let paths = BTreeSet::<PathBuf>::new();
         let mut roots = HashSet::new();
+        #[cfg(not(target_arch = "wasm32"))]
+        let deck = veriloga_cache::DeckHdl {
+            include_paths: netlist.ast_overlay().veriloga_include_paths.clone(),
+            ..Default::default()
+        };
         for include in &netlist.veriloga_includes {
             check_build_abort(abort)?;
             let path = &include.file_path;
@@ -31,6 +36,8 @@ impl Engine {
                 || !roots.insert((
                     veriloga_cache::canonicalize_for_cache(path),
                     &include.defines,
+                    &include.undefines,
+                    &include.include_paths,
                 ))
             {
                 continue;
@@ -59,9 +66,7 @@ impl Engine {
                     &control,
                 );
                 let compiler = rspice_veriloga::VerilogACompiler::new(
-                    veriloga_cache::deck_include_compiler_options(
-                        &veriloga_cache::DeckHdl::default().with_source_defines(&include.defines),
-                    ),
+                    veriloga_cache::deck_include_compiler_options(&deck.with_source(include)),
                 );
                 let dependencies = compiler
                     .provider_source_dependencies(&provider, path)

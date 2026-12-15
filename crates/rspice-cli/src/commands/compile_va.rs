@@ -31,18 +31,7 @@ pub fn execute(
     // `inductor` as leaves; with no deck here, they are the only ones.
     options.external_cells = Some(Vec::new());
 
-    // Add include paths (CLI flags first, then config paths.veriloga_includes)
-    for include_dir in &args.includes {
-        options.include_paths.push(include_dir.clone());
-    }
-    for include_dir in &config.paths.veriloga_includes {
-        options.include_paths.push(include_dir.clone());
-    }
-
-    // Add the source file's directory as an include path
-    if let Some(parent) = args.input.parent() {
-        options.include_paths.push(parent.to_path_buf());
-    }
+    options.include_paths = super::input::hdl_include_paths(&args.includes, config)?;
 
     // Preprocessor macros, as a project's build settings give them.
     for name in &args.undefines {
@@ -65,18 +54,24 @@ pub fn execute(
         crate::console::line(format_args!("  Undefines: {:?}", options.undefines))?;
         crate::console::line(format_args!(""))?;
     }
-    // The usage example's source line carries the same macros, as `define=`.
-    let usage_defines = options
-        .defines
-        .iter()
-        .map(|(name, value)| {
+    // A deck has a narrower quoting grammar than a command line. Check
+    // representability only when an example was actually requested.
+    let mut usage_profile = String::new();
+    if usage_source.is_some() {
+        for path in &options.include_paths {
+            usage_profile.push_str(&format!(" incdir={}", usage_source_path(path)?));
+        }
+        for name in &options.undefines {
+            usage_profile.push_str(&format!(" undef={name}"));
+        }
+        for (name, value) in &options.defines {
             let definition = match value {
                 Some(value) => format!("{name}={value}"),
                 None => name.clone(),
             };
-            Ok(format!(" define={}", quote_netlist_token(&definition)?))
-        })
-        .collect::<Result<String, CliError>>()?;
+            usage_profile.push_str(&format!(" define={}", quote_netlist_token(&definition)?));
+        }
+    }
 
     // Compile the model
     if !quiet {
@@ -255,7 +250,7 @@ pub fn execute(
             "  .va {}{alias} module={}{}",
             source,
             quote_netlist_token(&model.name)?,
-            usage_defines
+            usage_profile
         ))?;
         crate::console::line(format_args!("  {instance}"))?;
         if let Some((name, value)) = parameters.iter().find_map(|parameter| {
@@ -449,7 +444,8 @@ fn usage_source_path(input: &std::path::Path) -> Result<String, CliError> {
         .to_str()
         .filter(|source| !source.contains(['\r', '\n']))
         .ok_or_else(|| CliError::InvalidArgument {
-            message: "--show-usage requires a UTF-8 source path without line breaks".into(),
+            message: "--show-usage requires UTF-8 source and include paths without line breaks"
+                .into(),
             suggestion: Some("rename the source file or omit --show-usage".into()),
         })?;
     quote_netlist_token(source)
@@ -482,7 +478,7 @@ fn macro_name<'a>(name: &'a str, flag: &str) -> Result<&'a str, CliError> {
 fn quote_netlist_token(value: &str) -> Result<String, CliError> {
     rspice_core::netlist::lexer::quote_deck_path(value).ok_or_else(|| CliError::InvalidArgument {
         message: format!(
-            "{value} holds both quote characters, which a SPICE source line cannot quote"
+            "cannot print {value:?} losslessly on a SPICE source line because it contains both quote characters or a line break"
         ),
         suggestion: Some("rename it or omit --show-usage".into()),
     })

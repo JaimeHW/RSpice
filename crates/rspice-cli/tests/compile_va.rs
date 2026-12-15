@@ -501,6 +501,16 @@ fn usage_cards(text: &str) -> [&str; 2] {
 /// Run the printed source and instance unchanged, then check the final
 /// voltages by signal name for either a DC or a transient analysis.
 fn run_usage(dir: &std::path::Path, cards: [&str; 2], circuit: &str, expected: &[(&str, f64)]) {
+    run_usage_with_flags(dir, cards, circuit, expected, &[]);
+}
+
+fn run_usage_with_flags(
+    dir: &std::path::Path,
+    cards: [&str; 2],
+    circuit: &str,
+    expected: &[(&str, f64)],
+    flags: &[&str],
+) {
     let deck = format!(
         "* printed usage example\n{}\n{circuit}\n.end\n",
         cards.join("\n")
@@ -518,6 +528,7 @@ fn run_usage(dir: &std::path::Path, cards: [&str; 2], circuit: &str, expected: &
             "result.json",
             "--no-store",
         ])
+        .args(flags)
         .output()
         .unwrap();
     assert!(
@@ -527,8 +538,12 @@ fn run_usage(dir: &std::path::Path, cards: [&str; 2], circuit: &str, expected: &
     );
     let document = common::read_json(&dir.join("result.json"));
     let signals = document["signals"].as_array().unwrap();
-    for &(node, voltage) in expected {
-        let name = format!("v({node})");
+    for &(signal, value) in expected {
+        let name = if signal.starts_with("i(") {
+            signal.to_owned()
+        } else {
+            format!("v({signal})")
+        };
         let samples = &signals
             .iter()
             .find(|signal| signal["descriptor"]["canonicalName"] == name)
@@ -541,10 +556,143 @@ fn run_usage(dir: &std::path::Path, cards: [&str; 2], circuit: &str, expected: &
             .as_f64()
             .unwrap();
         assert!(
-            (actual - voltage).abs() < 1e-8,
-            "{deck}\n{name} = {actual}, expected {voltage}"
+            (actual - value).abs() < 1e-8,
+            "{deck}\n{name} = {actual}, expected {value}"
         );
     }
+}
+
+#[test]
+fn usage_records_ordered_roots_and_run_accepts_the_same_flags() {
+    let dir = common::test_dir("usage_headers");
+    for path in ["first dir", "project/include", "replay"] {
+        std::fs::create_dir_all(dir.join(path)).unwrap();
+    }
+    std::fs::write(
+        dir.join("project/settings.toml"),
+        "[paths]\nveriloga_includes = ['include']\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("first dir/gain.vh"), "`define ADD 1\n").unwrap();
+    std::fs::write(dir.join("project/include/gain.vh"), "`define ADD 10\n").unwrap();
+    std::fs::write(
+        dir.join("project/include/params.vh"),
+        "`include \"nested.vh\"\n",
+    )
+    .unwrap();
+    let nested = dir.join("project/include/nested.vh");
+    std::fs::write(
+        dir.join("project/complete.toml"),
+        "[paths]\nveriloga_includes = ['../first dir', 'include']\n",
+    )
+    .unwrap();
+    let source = "`include \"gain.vh\"\n`include \"params.vh\"\nmodule test_gain(y,n); inout y,n; electrical y,n; analog I(y,n)<+(`ADD+`VALUE)*V(y,n); endmodule\n";
+    let replay = dir.join("replay");
+    let circuit = "Vdrive y 0 1\nVsense n 0 0\n.op";
+    for (compile_flags, run_flags) in [
+        (
+            &["-I", "first dir", "--config", "project/settings.toml"][..],
+            &["-I", "../first dir", "--config", "../project/settings.toml"][..],
+        ),
+        (
+            &["--config", "project/complete.toml"][..],
+            &["--config", "../project/complete.toml"][..],
+        ),
+    ] {
+        std::fs::write(&nested, "`define VALUE 2\n").unwrap();
+        let text = compile_usage(&dir, source, compile_flags);
+        let cards = usage_cards(&text);
+        assert_eq!(cards[0].matches(" incdir=").count(), 2, "{text}");
+        run_usage_with_flags(
+            &replay,
+            [".va ../device.va", cards[1]],
+            circuit,
+            &[("i(vsense)", 3.0)],
+            run_flags,
+        );
+        run_usage(&replay, cards, circuit, &[("i(vsense)", 3.0)]);
+        std::fs::write(&nested, "`define VALUE 4\n").unwrap();
+        run_usage(&replay, cards, circuit, &[("i(vsense)", 5.0)]);
+    }
+
+    std::fs::write(
+        &nested,
+        "// entered via params.vh\n`include \"absent.vh\"\n",
+    )
+    .unwrap();
+    let refused = Command::new(env!("CARGO_BIN_EXE_rspice"))
+        .current_dir(&dir)
+        .args([
+            "--quiet",
+            "--error-format",
+            "json",
+            "compile-va",
+            "device.va",
+            "-I",
+            "first dir",
+            "--config",
+            "project/settings.toml",
+        ])
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    let error: serde_json::Value = serde_json::from_slice(&refused.stderr).unwrap();
+    assert_eq!(error["error"]["line"], 2, "{error}");
+    assert!(
+        error["error"]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("nested.vh"),
+        "{error}"
+    );
+    let message = error["error"]["message"].as_str().unwrap();
+    let (chain, searched) = message.split_once("Searched:").unwrap();
+    for fragment in ["device.va", "params.vh", "nested.vh", "absent.vh"] {
+        assert!(chain.contains(fragment), "{message}");
+    }
+    assert!(
+        searched.contains("first dir") && searched.contains("built-in headers"),
+        "{message}"
+    );
+}
+
+#[test]
+fn usage_carries_macro_removals_and_quoted_definitions_into_a_fresh_run() {
+    let dir = common::test_dir("usage_profile");
+    let source = r#"module variant(y); inout y; electrical y;
+`ifdef __VAMS_COMPACT_MODELING__
+        analog V(y)<+9;
+`else
+        parameter string label=`LABEL;
+        analog V(y)<+(label=="low bias"?(`GAIN):0);
+`endif
+        endmodule"#;
+    let text = compile_usage(
+        &dir,
+        source,
+        &[
+            "-U",
+            "__VAMS_COMPACT_MODELING__",
+            "-D",
+            "LABEL=\"low bias\"",
+            "-D",
+            "GAIN=1 + 1",
+        ],
+    );
+    let cards = usage_cards(&text);
+    assert!(cards[0].contains("undef=__VAMS_COMPACT_MODELING__"));
+    run_usage(&dir, cards, "Ry y 0 1k\n.op", &[("y", 2.0)]);
+
+    // A value containing both quote styles cannot be a single deck field.
+    // Compiling without asking for an example remains possible.
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rspice"));
+    command
+        .current_dir(&dir)
+        .args(["compile-va", "device.va", "-D", "LABEL=\"can't quote\""]);
+    common::passed(&command.output().unwrap());
+    let refused = command.arg("--show-usage").output().unwrap();
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("losslessly"));
 }
 
 #[test]
