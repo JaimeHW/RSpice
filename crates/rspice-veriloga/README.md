@@ -102,6 +102,40 @@ let report = compiler.compile_runtime(source, Some("resistor"))?;
 let device = VerilogADevice::try_new("R1", report.model, &[1, 0])?;
 ```
 
+## Compilation and execution
+
+| What to check | Behavior | Evidence |
+| :--- | :--- | :--- |
+| Source and ports | `rspice compile-va model.va --show-usage` reports the module interface and emits an example instance. Vector terminals consume one SPICE node per bit, starting at the left index. | [CLI port and header tests](../rspice-cli/tests/compile_va.rs) |
+| Executable construction | `--backend native` constructs the selected module with its default parameters. Use `rspice run` to solve a deck with instance overrides. | [Qualification](../rspice-cli/tests/compile_va.rs) and [deck runs](../rspice-cli/tests/veriloga_diagnostics.rs) |
+| Backends | Desktop builds can use the interpreter or native JIT. The browser JIT requires a compatible worker. Pre-generated Rust devices carry the model equations chosen at generation. | [Runtime reports](../rspice-core/tests/veriloga/execution_backends.rs), [browser gate](../../tools/ci/check_wasm_jit_browser.py), [generated models](tests/canonical_device.rs) |
+| Mixed analyses | `.op` solves a coupled time-zero point. `.tran` advances events. `.dc` carries the held state. AC, noise, sensitivity, transfer function and pole-zero analyses linearize about the held equilibrium. A running discrete state precludes periodic analysis. | [Analysis and refusal tests](../rspice-core/tests/veriloga/capability_refusals.rs) |
+| Electrical boundaries | Basic discipline resolution supports merged and split boundaries. Detail resolution is rejected. | [Resolution](src/connect/tests.rs) and [boundary levels](../rspice-core/tests/veriloga/boundary_supply_derivation.rs) |
+| Digital timing | `specify` supports conditional and edge-sensitive paths and pulse limits. External `$sdf_annotate` is rejected. | [Path timing](../rspice-core/src/xspice/verilog/tests/specify.rs) and [task diagnostics](tests/digital_grammar.rs) |
+| Real nets | Plain `wreal` permits one driver by default. `wrealsum`, `wrealavg`, `wrealmin` and `wrealmax` resolve multiple numeric drivers. The compiler rejects `wreal4state`. | [Resolution](tests/digital_process_execution.rs) and [syntax diagnostics](tests/syntax_integrity.rs) |
+
+For an HDL header, the compiler searches beside the including file first,
+then `-I` directories in command order relative to the working directory,
+then `[paths].veriloga_includes` relative to the config file, then the
+[built-in standard headers](src/stdlib.rs). Use the same roots for
+`compile-va`, `check` and `run`. Virtual projects resolve files inside the
+bundle. The [worked example](../../README.md#verilog-ams) uses a separate
+header to connect two three-bit buses.
+
+Converter levels depend on the circuit. An explicit connect rule can set
+`vsup`. To use 1.8 V for the deck's default converters, set `.param vcc=1.8`
+as in [rotate.cir](../../tests/verilog/ams/examples/rotate.cir). Without
+either setting, the builder looks for a supply reachable through the passive
+network of each boundary. It reports a 3.3 V fallback when none reaches the
+node and rejects ambiguous rails. The built-in `a2d` switches at half the
+supply. For strong logic levels `d2a` drives ground or the supply through 20 Ω.
+
+The [engine defaults](../rspice-core-base/src/constants.rs) are `RELTOL=1e-3`,
+`VNTOL=1e-6` V, current tolerance `1e-12` A and `CHGTOL=1e-14` C. These are
+solver settings. The [transition and Laplace examples](tests/route_parity.rs)
+use the default time-step controls. This compiler rejects an explicit fifth
+`transition` operand or fourth `laplace_*` operand.
+
 ## Language support
 
 Unsupported input is always a `CompileError` naming the construct and its span.
@@ -138,13 +172,12 @@ the machine has memory is refused (`VA-INPUT-NESTING`) before it is read.
   rule for `ddt`/`idt` is not a compile-time choice: the engine supplies companion coefficients per
   timestep, so one compiled model runs under backward Euler or
   Gear-2/trapezoidal.
-- **`limexp`** is `exp(x)` up to `x = 80` and the tangent line
-  `exp(80) * (x - 79)` beyond it, every iterate and the converged answer
-  alike: the LRM gives no threshold, and 80 is the one Xyce's ADMS headers,
-  ngspice and Qucs use. OpenVAF (and so an OSDI build of the same model)
-  switches at `ln(1e30)`, about 69.08, so for arguments between 69.08 and 80 the
-  two disagree, and a model that converges with its argument past either
-  threshold is computing a linear current, not the exponential it wrote.
+- **`limexp`**. For runtime-compiled models, `.options limexp=legacy`
+  (the default) uses `exp(x)` through 80 and its tangent `exp(80) * (x - 79)`
+  above 80. `.options limexp=strict` limits Newton updates until the true
+  exponential and its slope can be accepted. At 81 the normalized current
+  `limexp(81)/exp(81)` is about 0.735759 in legacy mode and 1 in strict mode.
+  See [bias, AC and retry tests](tests/limexp_strict.rs).
 - **Limiting**: `$limit(probe, selector, args)` takes an analog function or a
   built-in limiter by name: ngspice's `"pnjlim"`, `"fetlim"`, `"limvds"` and
   `"limitlog"` (the `devsup.c` functions iterate for iterate, except that
@@ -162,8 +195,8 @@ the machine has memory is refused (`VA-INPUT-NESTING`) before it is read.
   or two for the lower then the upper end; `I` skips a data column. Linear
   extrapolation continues the interpolant's slope at the end. A table takes one
   input: a multi-dimensional table or an array data source is refused by name.
-  A second derivative of a spline table (`ddx` of `ddx`) treats its slope as
-  locally constant.
+  Nested `ddx` uses the [curvature and higher derivatives](tests/table_higher_derivatives.rs)
+  of the active spline segment, including the chain rule for its input.
 - **Noise**: `white_noise`, `flicker_noise`, `noise_table`, `noise_table_log`,
   injected into `.noise` with amplitude scaling and mode gating. Distinct
   processes are uncorrelated; reusing one process through an assigned
@@ -226,23 +259,35 @@ array locals in analog functions; `output`/`inout` analog-function arguments
 used inside a conditional expression or any other context that must stay free
 of side effects; ground declarations on module ports, which are connected to
 ground in the containing circuit instead; a runtime loop that feeds a `ddx`
-result back into its own operand; and analog `$fatal` and `$stop`, whose
-simulation-control semantics are not implemented. `$error` is refused in
-pre-simulation initialization, where it must stop the run. These checks follow
-transitive function calls and branches removed by constant folding.
-`$display`, `$write`, `$strobe`, `$monitor`, `$info`, `$warning` and ordinary
-analog `$error` print through the run's HDL console (standard output on the
-command line, the Console tab in the workbench) with the digital `$display`
-formatter. Every route journals a call's arguments as the evaluation runs, and
-the host prints only the calls of an accepted operating point, sweep point or
-time step: a Newton iteration the solver goes past or a rejected step prints
-nothing. `$display`, `$strobe` and `$monitor` end their line, `$write` does not;
-`$monitor` prints again only when one of its arguments changes; the severity
-tasks report the instance, file and line of the call. A small-signal frequency
-point prints nothing, because it linearizes the accepted bias rather than
-evaluating the model again. A call with an argument that is neither a string
-literal nor a number (a string parameter) is discarded with a warning
-(`VA-SEM-NO-EFFECT-SYSTEM-TASK`).
+result back into its own operand. Pre-simulation initializers reject `$stop`
+and `$error`, including in called functions and constant-folded branches.
+
+### Analog output and control
+
+The [CLI](../rspice-cli/tests/veriloga_diagnostics.rs) and
+[workbench](../rspice-app-runs/src/simulation/controller/tests/run_checks.rs)
+run the same [task probe](../../tests/verilog/ams/examples/task_probe.va)
+at the operating point and at 1 ns in a 3 ns transient. Change `operation` in
+[console.cir](../../tests/verilog/ams/examples/console.cir) to try each case.
+
+| Operation | Accepted call | CLI exit | Transient result and workbench evidence |
+| ---: | :--- | ---: | :--- |
+| 0 | `$display("param=%s", text)` | 0 | Runs to 3 ns. The console prints `param=actual-text` once. |
+| 1 | `$stop` | 0 | Ends at 1 ns with an informational stop reason. |
+| 2 | `$error` | 3 | Records a failed check and continues to 3 ns. |
+| 3 | `$fatal` | 3 | Records a failed check and ends at 1 ns. |
+
+All four cases retain the last accepted sample. Diagnostics identify the
+instance, file and line. `$display` and `$strobe` end their line. `$write`
+leaves it open. These tasks publish only accepted points. `$debug` also
+reports rejected evaluations.
+
+An `@(initial_step) $monitor(...)` registration stays active across accepted
+points. A later registration replaces it. Bare `$abstime` and `$realtime`
+print when another argument changes. A compound expression such as
+`2.0 * $abstime` can itself trigger output. `$monitoroff` pauses reporting,
+`$monitoron` resumes it and `$fclose` cancels the corresponding file monitor.
+See [accepted-point, retry and restart tests](../rspice-core/tests/veriloga_system_tasks.rs).
 
 The preprocessor refuses an undefined macro or an unknown compiler directive
 where it is written, in any position, and names the directive or macro it most

@@ -1,0 +1,12 @@
+Rotate 100 to 001 in a 1.8 V domain
+.param vcc=1.8
+.hdl "rotate.v"
+X1 d_2 d_1 d_0 q_2 q_1 q_0 rotate
+V2 d_2 0 1.8
+V1 d_1 0 0
+V0 d_0 0 0
+R2 q_2 0 1k
+R1 q_1 0 1k
+R0 q_0 0 1k
+.tran 100p 10n 0 100p
+.end

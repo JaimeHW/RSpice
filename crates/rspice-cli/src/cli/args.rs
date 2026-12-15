@@ -219,6 +219,10 @@ pub struct Cli {
 #[allow(clippy::large_enum_variant)]
 pub enum Commands {
     /// Run a SPICE simulation
+    ///
+    /// HDL tasks publish accepted samples. $stop ends a batch successfully.
+    /// $fatal ends it with exit code 3. $error records a failed check and
+    /// continues to the requested end, then exits with code 3.
     Run(RunArgs),
 
     /// Probe backend liveness or numerical readiness
@@ -233,7 +237,10 @@ pub enum Commands {
     /// Display netlist information without simulating
     Info(InfoArgs),
 
-    /// Compile a Verilog-A model
+    /// Compile a Verilog-A or Verilog-AMS module
+    ///
+    /// Check the interface by default. Use --backend native to construct an
+    /// executable with default parameters. Use run to simulate the circuit.
     #[command(name = "compile-va")]
     CompileVa(CompileVaArgs),
 
@@ -354,7 +361,9 @@ pub struct StudyRunArgs {
 /// Parsing options shared by simulation, validation and inspection.
 #[derive(Args, Debug, Clone, Default)]
 pub struct NetlistOptions {
-    /// Additional search directories for .include/.lib directives (repeatable)
+    /// Search directories for .include/.lib and HDL headers (repeatable).
+    /// HDL searches beside the source, then these working-directory-relative
+    /// roots in order, config-file roots and built-in headers.
     #[arg(short = 'I', long = "include", value_name = "DIR")]
     pub includes: Vec<PathBuf>,
 
@@ -804,7 +813,8 @@ pub struct CompileVaArgs {
     #[arg(short, long, value_name = "FILE")]
     pub output: Option<PathBuf>,
 
-    /// Additional include directories
+    /// Search for headers beside the including file, then in these directories
+    /// (repeatable, relative to the working directory), config roots and built-ins
     #[arg(short = 'I', long = "include", value_name = "DIR")]
     pub includes: Vec<PathBuf>,
 
@@ -825,7 +835,7 @@ pub struct CompileVaArgs {
     #[arg(long)]
     pub detailed: bool,
 
-    /// Print an example netlist instantiation for the compiled model
+    /// Print netlist cards with one node per bus bit in declared order
     #[arg(long)]
     pub show_usage: bool,
 }

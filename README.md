@@ -293,7 +293,26 @@ analysis, canonical IR, and either a bytecode VM or the RSpice-owned native JIT
 requested, construction is full JIT or a typed error, never a silent fall back
 to the interpreter. The same crate owns the Rust backend that produces the
 generated devices above. External models compile standalone with
-`rspice compile-va`; examples live in [models/veriloga/](models/veriloga/).
+`rspice compile-va`. Add `--backend native` to check executable construction
+with default parameters. Run a deck to test circuit behavior.
+
+Try the [three-bit rotator](tests/verilog/ams/examples/rotate.v) from the
+repository root. Both commands use the same [wiring header](tests/verilog/ams/examples/include/wiring.vh).
+
+```sh
+cd tests/verilog/ams/examples
+rspice compile-va -I include rotate.v --show-usage
+rspice run -I include rotate.cir --no-store -f csv -o rotate.csv
+rspice run console.cir --no-store
+```
+
+The [deck](tests/verilog/ams/examples/rotate.cir) connects `d[2:0]` then
+`q[2:0]` in declaration order. It rotates `100` to `001`. With explicit
+`.param vcc=1.8` the built-in input threshold is 0.9 V. The strong high on
+`q_0` drives 1 kΩ through 20 Ω, giving 1.764706 V. [The console example](tests/verilog/ams/examples/console.cir)
+prints `param=actual-text` at 1 ns. The [compiler guide](crates/rspice-veriloga/README.md#compilation-and-execution)
+explains header search, bridge supplies, analysis limits, monitor behavior and
+the exit statuses of analog control tasks.
 
 The discrete half is the IEEE 1364-2005 digital subset: four-state (`0 1 x z`)
 logic, gate primitives, blocking and non-blocking assignment, vectors, module

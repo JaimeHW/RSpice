@@ -601,6 +601,48 @@ fn analog_control_tasks_report_status_and_keep_the_last_sample() {
     }
 }
 
+#[test]
+fn documented_bus_example_runs_with_its_header_and_supply() {
+    let root = common::test_dir("rotate_bus");
+    let examples =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/verilog/ams/examples");
+    let run = |args: &[&str]| {
+        let result = Command::new(env!("CARGO_BIN_EXE_rspice"))
+            .current_dir(&examples)
+            .args(args)
+            .env("RSPICE_VERILOGA_CACHE_DIR", root.join("cache"))
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        result
+    };
+    let usage = run(&["compile-va", "-I", "include", "rotate.v", "--show-usage"]);
+    let deck = std::fs::read_to_string(examples.join("rotate.cir")).unwrap();
+    let card = deck.lines().find(|line| line.starts_with("X1 ")).unwrap();
+    assert!(String::from_utf8(usage.stdout).unwrap().contains(card));
+    let output = root.join("rotate.csv");
+    run(&[
+        "run",
+        "-I",
+        "include",
+        "rotate.cir",
+        "--no-store",
+        "-f",
+        "csv",
+        "-o",
+        output.to_str().unwrap(),
+    ]);
+    let csv = std::fs::read_to_string(output).unwrap();
+    for (name, expected) in [
+        ("V(Q_2)", 0.0),
+        ("V(Q_1)", 0.0),
+        ("V(Q_0)", 1.8 * 1000.0 / 1020.0),
+    ] {
+        let actual = *common::csv_column(&csv, name).last().unwrap();
+        assert!((actual - expected).abs() < 1e-9, "{name}: {actual}");
+    }
+}
+
 /// A contribution that evaluates to NaN is named by the file, line and text
 /// it was written as, not only by an index the author never sees.
 #[test]
