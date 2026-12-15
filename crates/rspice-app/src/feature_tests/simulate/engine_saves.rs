@@ -77,6 +77,82 @@ fn add_output(e: &mut Engineer, name: &str, expression: &str) {
     super::saved_outputs::add_output(e, name, expression, true);
 }
 
+/// Each positive half-wave crosses 0.5 twice, but the negative half-wave
+/// is missing after sqrt. No two rises are part of one continuous cycle.
+#[test]
+fn a_missing_duty_cycle_stays_unavailable_after_reopening_and_fails_yield() {
+    use rspice_app_simulate::workbench::surfaces::verify::raster::{
+        fixture_yield_results, seed_monte_carlo_campaigns,
+    };
+    use rspice_results::saved_output::SavedOutputMaterializationStatus;
+    use rspice_results::specification::{SpecEntry, SpecPointScope};
+
+    let mut e = Engineer::new_project("gapped-clock");
+    divider_from(&mut e, sine_source);
+    e.transient("10n", "10u");
+    add_output(&mut e, "continuous", "duty(V(in),0)");
+    add_output(&mut e, "gapped", "duty(sqrt(V(in)),0.5)");
+    let run = e.run();
+    let reopened = e.reopened();
+    let stored = reopened
+        .state
+        .model
+        .simulation
+        .retained
+        .runs
+        .iter()
+        .find(|stored| stored.run_id == run.run_id)
+        .expect("the run reopens");
+    let readings = |result: &SimulationRun| {
+        let output = |name: &str| {
+            result
+                .analyses
+                .iter()
+                .flat_map(|analysis| &analysis.saved_output_receipts)
+                .find(|receipt| receipt.name == name)
+                .expect("the output has a receipt")
+        };
+        let duty = output("continuous").value().unwrap().value();
+        assert!((duty - 50.).abs() < 0.05, "duty = {duty}");
+        let missing = output("gapped");
+        assert!(
+            matches!(&missing.status,
+                SavedOutputMaterializationStatus::Unavailable { reason } if reason.contains("whole cycle")
+            ),
+            "{:?}",
+            missing.status
+        );
+        vec![
+            vec![("duty", "%", Some(duty))],
+            vec![("duty", "%", missing.value().map(|v| v.value()))],
+        ]
+    };
+    let trials = readings(stored);
+    assert_eq!(trials, readings(&run));
+
+    // Judge the two reopened readings together as a trial and a missing trial.
+    let mut app = crate::workbench::RSpiceApp::test_instance();
+    let model = &mut app.state.model;
+    seed_monte_carlo_campaigns(
+        model,
+        vec![(None, trials)],
+        vec![SpecEntry {
+            measurement: "duty".into(),
+            expression: String::new(),
+            min: Some(45.),
+            max: Some(55.),
+            unit: "%".into(),
+            scope: SpecPointScope::AllPoints,
+        }],
+    );
+    model
+        .simulation
+        .refresh_yield_evidence(&model.sim_setup, &model.workspace.content);
+    let results = fixture_yield_results(model);
+    assert_eq!(results[0].trail, [true, false]);
+    assert_eq!((results[0].pass_count, results[0].total_runs), (1, 2));
+}
+
 /// An enabled AC analysis, its defaults, added to the plan.
 fn add_ac(e: &mut Engineer) {
     use rspice_app_state::product::AnalysisInstanceId;

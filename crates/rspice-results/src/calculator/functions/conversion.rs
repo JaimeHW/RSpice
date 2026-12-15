@@ -102,7 +102,7 @@ impl Thresholds {
 
 /// Interpolate from the nearer endpoint, preserving small offsets near the
 /// end of a segment. Opposite finite extremes can have an infinite difference.
-fn crossing(x0: f64, y0: f64, x1: f64, y1: f64, level: f64) -> f64 {
+pub(crate) fn crossing(x0: f64, y0: f64, x1: f64, y1: f64, level: f64) -> f64 {
     let (y0, y1, level) = if (y1 - y0).is_finite() {
         (y0, y1, level)
     } else {

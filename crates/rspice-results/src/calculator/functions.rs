@@ -37,6 +37,7 @@ use super::value::RealValue as CalcValue;
 
 mod conversion;
 mod trigonometry;
+pub(super) use conversion::crossing;
 pub use conversion::{EventWord, analog_staircase, is_logic_expression, measured_steps};
 
 /// Registry of built-in functions
