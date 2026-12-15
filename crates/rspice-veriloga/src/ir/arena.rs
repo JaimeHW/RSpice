@@ -377,11 +377,12 @@ pub enum Node {
         /// Index of the `(x, y)` data in the arena's table list.
         table: TableId,
     },
-    /// Local table slope applied to a derivative payload before final rounding.
+    /// Local table derivative applied to a payload before final rounding.
     TableDerivativeApply {
         input: NodeId,
         input_derivative: NodeId,
         table: TableId,
+        order: crate::codegen::TableDerivative,
     },
     /// Symbolic partial derivative. The axis is `ExprArena::ddx_axis(axis)`.
     Ddx {
@@ -1609,6 +1610,7 @@ pub fn rebuild_children(
             input,
             input_derivative,
             table,
+            order,
         } => {
             let new_input = descend(arena, input);
             let new_derivative = descend(arena, input_derivative);
@@ -1619,6 +1621,7 @@ pub fn rebuild_children(
                 input: new_input,
                 input_derivative: new_derivative,
                 table,
+                order,
             })
         }
         Node::VarPackedIndexed {
@@ -2077,6 +2080,7 @@ mod tests {
             input: one,
             input_derivative: two,
             table,
+            order: crate::codegen::TableDerivative::First,
         }));
         out.push(arena.push(Node::Ddx { expr: one, axis }));
         out.push(arena.push(Node::DdtDerivative {

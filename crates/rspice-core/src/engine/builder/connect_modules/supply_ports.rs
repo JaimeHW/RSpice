@@ -11,8 +11,8 @@
 //!    `0` for ground;
 //! 2. the bridged HDL port's attribute: `supplySensitivity` for the module's
 //!    first supply port, `groundSensitivity` for a port whose
-//!    `inh_conn_prop_name` names ground; its net is looked up in the X-card's
-//!    scope, the enclosing subcircuit first and then the deck;
+//!    `inh_conn_prop_name` names ground. An HDL terminal binds directly,
+//!    other names search the enclosing subcircuit first and then the deck.
 //! 3. the port's own `inh_conn_def_value`;
 //! 4. the one constant rail that reaches the boundary, for the first supply
 //!    port only;
@@ -27,6 +27,7 @@ use rspice_veriloga::connect::InsertionRule;
 
 use super::super::boundary_supply::{BoundarySupplies, SupplyDerivation};
 use super::{ParameterSource, PlannedConnectModule, connect_refusal};
+use crate::circuit::SensitivityNet;
 use crate::{CircuitData, SimulationError};
 
 /// One supply port as the selected declaration and its statement give it.
@@ -113,23 +114,32 @@ pub(in crate::engine::builder) fn bind(
             if port.is_ground() {
                 attributes
                     .ground
-                    .as_deref()
+                    .as_ref()
                     .map(|net| (net, "groundSensitivity"))
             } else if Some(index) == supply_port {
                 attributes
                     .supply
-                    .as_deref()
+                    .as_ref()
                     .map(|net| (net, "supplySensitivity"))
             } else {
                 None
             }
         });
-        let (net, scoped, source) = if let Some(net) = &port.statement {
-            (net.as_str(), false, ParameterSource::ConnectStatement)
+        let (resolved, source) = if let Some(net) = &port.statement {
+            (
+                resolve(circuit, boundary.instance, net, false),
+                ParameterSource::ConnectStatement,
+            )
         } else if let Some((net, name)) = attribute {
-            (net, true, ParameterSource::PortAttribute(name.into()))
+            (
+                resolve_attribute(circuit, boundary.instance, net),
+                ParameterSource::PortAttribute(name.into()),
+            )
         } else if let Some(net) = &port.default {
-            (net.as_str(), true, ParameterSource::ModuleDefault)
+            (
+                resolve(circuit, boundary.instance, net, true),
+                ParameterSource::ModuleDefault,
+            )
         } else if let Some(property) = &port.property {
             return Err(refusal(
                 selected,
@@ -196,15 +206,8 @@ pub(in crate::engine::builder) fn bind(
                 ),
             ));
         };
-        let Some((node, label)) = resolve(circuit, boundary.instance, net, scoped) else {
-            return Err(missing_net(
-                selected,
-                boundary,
-                &port.name,
-                net,
-                &source.to_string(),
-            ));
-        };
+        let (node, label) = resolved
+            .map_err(|net| missing_net(selected, boundary, &port.name, net, &source.to_string()))?;
         bindings.push(SupplyPortBinding {
             port: port.name.clone(),
             node,
@@ -232,39 +235,55 @@ pub(in crate::engine::builder) fn sensitivity_net(
         .port_sensitivities
         .iter()
         .find(|attributes| attributes.instance == instance && attributes.port == port)
-        .and_then(|attributes| attributes.supply.as_deref())
+        .and_then(|attributes| attributes.supply.as_ref())
     else {
         return Ok(None);
     };
-    match resolve(circuit, instance, net, true) {
-        Some((node, label)) if node > 0 => Ok(Some(label)),
-        _ => Err(connect_refusal(format!(
-            "node '{node_label}' at port '{port}' of instance '{instance}' converts against the \
+    let net = match resolve_attribute(circuit, instance, net) {
+        Ok((node, label)) if node > 0 => return Ok(Some(label)),
+        Ok(_) => "0",
+        Err(name) => name,
+    };
+    Err(connect_refusal(format!(
+        "node '{node_label}' at port '{port}' of instance '{instance}' converts against the \
              net its supplySensitivity attribute names, '{net}', which is not a net of this \
              circuit (or is ground); name the net that powers the port"
-        ))
-        .instance(instance)
-        .into()),
+    ))
+    .instance(instance)
+    .into())
+}
+
+fn resolve_attribute<'a>(
+    circuit: &CircuitData,
+    instance: &str,
+    net: &'a SensitivityNet,
+) -> Result<(usize, String), &'a str> {
+    match net {
+        SensitivityNet::Node(node) => circuit
+            .node_name_by_id(*node)
+            .map(|name| (*node, name.to_owned()))
+            .ok_or("unregistered HDL terminal"),
+        SensitivityNet::Scoped(name) => resolve(circuit, instance, name, true),
     }
 }
 
 /// The node `net` names: ground for `0` or `gnd`, else in `instance`'s
 /// enclosing subcircuit when `scoped`, else in the deck.
-fn resolve(
+fn resolve<'a>(
     circuit: &CircuitData,
     instance: &str,
-    net: &str,
+    net: &'a str,
     scoped: bool,
-) -> Option<(usize, String)> {
+) -> Result<(usize, String), &'a str> {
     if net == "0" || net.eq_ignore_ascii_case("gnd") {
-        return Some((0, "0".into()));
+        return Ok((0, "0".into()));
     }
     let local = scoped
         .then(|| instance.rsplit_once('.'))
         .flatten()
         .and_then(|(scope, _)| circuit.get_node_by_name(&format!("{scope}.{net}")));
-    let node = local.or_else(|| circuit.get_node_by_name(net))?;
-    Some((
+    let node = local.or_else(|| circuit.get_node_by_name(net)).ok_or(net)?;
+    Ok((
         node,
         circuit.node_name_by_id(node).unwrap_or(net).to_owned(),
     ))

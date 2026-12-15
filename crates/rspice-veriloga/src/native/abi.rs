@@ -1611,6 +1611,22 @@ pub unsafe extern "C" fn rspice_table_derivative_apply_native(
     ctx: *const EvalContext,
     table_id: usize,
 ) -> f64 {
+    unsafe {
+        table_apply(
+            operands,
+            ctx,
+            table_id,
+            crate::codegen::TableDerivative::First,
+        )
+    }
+}
+
+unsafe fn table_apply(
+    operands: *const f64,
+    ctx: *const EvalContext,
+    table_id: usize,
+    order: crate::codegen::TableDerivative,
+) -> f64 {
     if ctx.is_null() || operands.is_null() {
         set_native_context_error_ptr(
             ctx,
@@ -1630,7 +1646,17 @@ pub unsafe extern "C" fn rspice_table_derivative_apply_native(
         return 0.0;
     }
     let table = unsafe { &*ctx.lookup_tables.add(table_id) };
-    let result = table.apply_derivative(unsafe { *operands }, unsafe { *operands.add(1) });
+    let result = match table.apply_table_derivative(
+        unsafe { *operands },
+        unsafe { *operands.add(1) },
+        order,
+    ) {
+        Ok(result) => result,
+        Err(refusal) => {
+            ctx.record_invalid_numeric_result(refusal.to_string());
+            return 0.0;
+        }
+    };
     if !result.is_finite() {
         ctx.record_invalid_numeric_result("native table derivative action is not representable");
         return 0.0;
@@ -4001,6 +4027,47 @@ fn dynamic_variable_bounds_error(
     )
 }
 
+unsafe extern "C" fn table_second_derivative_native(
+    operands: *const f64,
+    ctx: *const EvalContext,
+    table_id: usize,
+) -> f64 {
+    unsafe {
+        table_apply(
+            operands,
+            ctx,
+            table_id,
+            crate::codegen::TableDerivative::Second,
+        )
+    }
+}
+
+unsafe extern "C" fn table_third_derivative_native(
+    operands: *const f64,
+    ctx: *const EvalContext,
+    table_id: usize,
+) -> f64 {
+    unsafe {
+        table_apply(
+            operands,
+            ctx,
+            table_id,
+            crate::codegen::TableDerivative::Third,
+        )
+    }
+}
+
+pub(crate) fn table_derivative_helper(
+    order: crate::codegen::TableDerivative,
+) -> unsafe extern "C" fn(*const f64, *const EvalContext, usize) -> f64 {
+    use crate::codegen::TableDerivative;
+    match order {
+        TableDerivative::First => rspice_table_derivative_apply_native,
+        TableDerivative::Second => table_second_derivative_native,
+        TableDerivative::Third => table_third_derivative_native,
+    }
+}
+
 macro_rules! call_helpers {
     ($($helper:ident),* $(,)?) => {
         /// Every function compiled code may call, in a fixed order.
@@ -4107,6 +4174,8 @@ call_helpers!(
     rspice_dynamic_variable_slot_native,
     rspice_native_dynamic_variable_error,
     rspice_checked_array_index_native,
+    table_second_derivative_native,
+    table_third_derivative_native,
 );
 
 #[cfg(all(test, feature = "native", target_arch = "x86_64"))]

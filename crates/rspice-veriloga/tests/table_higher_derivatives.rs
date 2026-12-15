@@ -1,7 +1,149 @@
-//! Derivatives of the existing piecewise-linear table interpolation contract.
+//! Differentiating table lookups on their active segments.
 
 use rspice_veriloga::VerilogACompiler;
 use rspice_veriloga::device::VerilogADevice;
+
+mod support;
+use support::DeviceFixture;
+
+#[test]
+fn table_slope_ac_matches_the_analytic_curvature_and_centered_dc_difference() {
+    // On 0 <= x < 1 the linear, quadratic and natural cubic pieces are
+    // x, x^2 and (x + x^3)/2. The source contributes their first derivative.
+    for (degree, value, gain) in [("1", 1.0, 0.0), ("2", 1.0, 2.0), ("3", 0.875, 1.5)] {
+        let fixture = DeviceFixture::compile(&format!(
+            r#"module slope(a,y); inout a,y; electrical a,y;
+               analog V(y)<+ddx($table_model(V(a)-1.5,"0 0\n1 1\n2 4","{degree}"),V(a));
+               endmodule"#
+        ));
+        let mut device = fixture.device("X", &[1, 2]);
+        device.set_branch_current_indices(&[3]);
+        let [lo, center, hi] = [1.999, 2.0, 2.001].map(|v| {
+            device.update_voltages(&[v, 0.0, 0.0]);
+            device.try_evaluate().unwrap()[0]
+        });
+        assert!((center - value).abs() < 1e-12, "degree {degree}: {center}");
+        let dc = (hi - lo) / 0.002;
+        assert!((dc - gain).abs() < 1e-6, "degree {degree}: DC slope {dc}");
+        device.set_analysis_type(1);
+        let mut ac = [0.0; 2];
+        device
+            .try_stamp_small_signal_complex(&[2.0, center, 0.0], 1.0, |r, c, re, im| {
+                // The source equation at row 2 is V(y) - gain * V(a) = 0.
+                if (r, c) == (2, 0) {
+                    ac[0] -= re;
+                    ac[1] -= im;
+                }
+            })
+            .unwrap();
+        assert!(
+            (ac[0] - gain).hypot(ac[1]) < 1e-6,
+            "degree {degree}: AC {ac:?}"
+        );
+    }
+}
+
+#[test]
+fn mixed_spline_derivatives_include_both_terms_of_the_chain_rule() {
+    // T(p*q)=(p*q + (p*q)^3)/2 on the selected segment.
+    let fixture = DeviceFixture::compile(
+        r#"module mixed(p,q); inout p,q; electrical p,q; real y;
+           analog begin
+               y=$table_model(V(p)*V(q),"0 0;1 1;2 4","3");
+               I(p)<+ddx(y,V(p));
+               I(q)<+ddx(ddx(y,V(p)),V(q));
+           end endmodule"#,
+    );
+    let mut device = fixture.device("X", &[1, 2]);
+    for [p, q] in [[0.5, 1.0], [1.0, 0.5]] {
+        let bias = [p, q];
+        device.update_voltages(&bias);
+        let result = device.try_evaluate().unwrap();
+        assert_eq!(result, [0.875 * q, 1.625]);
+        let (matrix, _) = support::collect_stamps(&mut device, &bias);
+        assert_eq!(matrix[&(0, 0)], 1.5 * q * q);
+        assert_eq!(matrix[&(0, 1)], 1.625);
+        assert_eq!(matrix[&(1, 0)], 4.5 * q);
+        assert_eq!(matrix[&(1, 1)], 4.5 * p);
+    }
+}
+
+#[test]
+fn cubic_third_and_fourth_derivatives_include_the_nonlinear_input() {
+    // T(p^2)=(p^2+p^6)/2, so the third and fourth derivatives are 60p^3 and 180p^2.
+    let fixture = DeviceFixture::compile(
+        r#"module composed(p); inout p; electrical p;
+           analog I(p)<+ddx(ddx(ddx($table_model(V(p)*V(p),"0 0;1 1;2 4","3"),V(p)),V(p)),V(p));
+           endmodule"#,
+    );
+    let mut device = fixture.device("X", &[1]);
+    for p in [-0.5, 0.25, 0.5] {
+        device.update_voltages(&[p]);
+        assert_eq!(device.try_evaluate().unwrap(), [60.0 * p * p * p]);
+        let (matrix, _) = support::collect_stamps(&mut device, &[p]);
+        assert_eq!(matrix[&(0, 0)], 180.0 * p * p);
+    }
+}
+
+#[test]
+fn spline_curvature_uses_the_active_knot_side_and_extrapolation_rule() {
+    // Natural cubic curvatures at these nonuniform knots are 0, 3, 0.
+    for control in ["3C", "3L", "3E", "D"] {
+        let fixture = DeviceFixture::compile(&format!(
+            r#"module knots(p); inout p; electrical p;
+               analog I(p)<+ddx(ddx($table_model(V(p),"0 0;1 1;3 9","{control}"),V(p)),V(p));
+               endmodule"#
+        ));
+        let mut device = fixture.device("X", &[1]);
+        for (v, d2, d3) in [
+            (-1.0, 0.0, 0.0),
+            (0.0, 0.0, 3.0),
+            (0.5, 1.5, 3.0),
+            (1.0, 3.0, -1.5),
+            (2.0, 1.5, -1.5),
+            (3.0, 0.0, -1.5),
+            (4.0, 0.0, 0.0),
+        ] {
+            device.update_voltages(&[v]);
+            let actual = device.try_evaluate();
+            if control == "3E" && !(0.0..=3.0).contains(&v) {
+                assert!(
+                    actual
+                        .unwrap_err()
+                        .to_string()
+                        .contains("outside the table data")
+                );
+                continue;
+            }
+            let expected = if control == "D" { (0.0, 0.0) } else { (d2, d3) };
+            assert_eq!(actual.unwrap(), [expected.0], "{control} at {v}");
+            let (matrix, _) = support::collect_stamps(&mut device, &[v]);
+            assert_eq!(
+                matrix.get(&(0, 0)).copied().unwrap_or_default(),
+                expected.1,
+                "{control} at {v}"
+            );
+        }
+    }
+}
+
+#[test]
+fn quadratic_slope_feedback_converges_in_one_newton_step() {
+    let fixture = DeviceFixture::compile(
+        r#"module feedback(p); inout p; electrical p;
+           analog I(p)<+V(p)+ddx($table_model(V(p),"0 0;1 1;2 4","2"),V(p))-1.5;
+           endmodule"#,
+    );
+    let mut device = fixture.device("X", &[1]);
+    let initial = 0.25;
+    device.update_voltages(&[initial]);
+    let residual = device.try_evaluate().unwrap()[0];
+    let (matrix, _) = support::collect_stamps(&mut device, &[initial]);
+    let solution = initial - residual / matrix[&(0, 0)];
+    assert_eq!(solution, 0.5);
+    device.update_voltages(&[solution]);
+    assert_eq!(device.try_evaluate().unwrap(), [0.0]);
+}
 
 #[test]
 fn higher_table_derivatives_follow_the_active_segment() {

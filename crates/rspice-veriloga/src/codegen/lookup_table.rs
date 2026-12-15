@@ -202,7 +202,7 @@ impl LookupTable {
             TableInterpolation::Linear => self.slope(i, i + 1),
             TableInterpolation::Quadratic => {
                 let (d, a) = self.quadratic_segment(i);
-                d + 2.0 * a * (x - self.x_data[i])
+                d + 2.0 * (a * (x - self.x_data[i]))
             }
             TableInterpolation::Cubic => {
                 let h = self.x_data[i + 1] - self.x_data[i];
@@ -255,14 +255,73 @@ impl LookupTable {
         }
     }
 
+    /// Apply the selected polynomial derivative on the same side of every
+    /// knot as the primal. Both clamped and linear extensions have zero
+    /// curvature. A derivative evaluated alone must also respect an E end.
+    pub(crate) fn apply_table_derivative(
+        &self,
+        x: f64,
+        payload: f64,
+        order: TableDerivative,
+    ) -> Result<f64, TableRangeError> {
+        if !x.is_finite() || !payload.is_finite() {
+            return Ok(f64::NAN);
+        }
+        if self.len() < 2 {
+            return Ok(0.0);
+        }
+        if (self.control.below == TableExtrapolation::Error && x < self.x_data[0])
+            || (self.control.above == TableExtrapolation::Error && x > self.x_data[self.len() - 1])
+        {
+            return Err(self.range_error(x));
+        }
+        if payload == 0.0 {
+            return Ok(0.0);
+        }
+        if order == TableDerivative::First {
+            return Ok(self.apply_derivative(x, payload));
+        }
+        let Region::Inside(i) = self.region(x) else {
+            return Ok(0.0);
+        };
+        let value = match (self.control.interpolation, order) {
+            // Quadratic knots are slopes, cubic knots are curvatures.
+            // Their slope is constant on the segment. Fold in the payload
+            // before rounding an otherwise unrepresentable derivative.
+            (TableInterpolation::Quadratic, TableDerivative::Second)
+            | (TableInterpolation::Cubic, TableDerivative::Third) => Self::apply_slope(
+                [
+                    self.x_data[i],
+                    self.x_data[i + 1],
+                    self.knots[i],
+                    self.knots[i + 1],
+                ],
+                payload,
+            ),
+            (TableInterpolation::Cubic, TableDerivative::Second) => {
+                let h = self.x_data[i + 1] - self.x_data[i];
+                let a = (self.x_data[i + 1] - x) / h;
+                let b = (x - self.x_data[i]) / h;
+                (a * self.knots[i] + b * self.knots[i + 1]) * payload
+            }
+            _ => 0.0,
+        };
+        Ok(value)
+    }
+
     /// Apply the active slope without rounding it before its input derivative.
     pub fn apply_derivative(&self, x: f64, input_derivative: f64) -> f64 {
         if !x.is_finite() || !input_derivative.is_finite() {
             return f64::NAN;
         }
-        let Some([x0, x1, y0, y1]) = self.derivative_segment(x) else {
+        let Some(segment) = self.derivative_segment(x) else {
             return 0.0;
         };
+        Self::apply_slope(segment, input_derivative)
+    }
+
+    #[inline]
+    fn apply_slope([x0, x1, y0, y1]: [f64; 4], input_derivative: f64) -> f64 {
         if x0 == x1 || y0 == y1 || input_derivative == 0.0 {
             return 0.0;
         }
@@ -553,6 +612,32 @@ mod control_tests {
                 above,
             },
         )
+    }
+
+    #[test]
+    fn spline_derivatives_fold_in_the_payload_before_rounding() {
+        let quadratic = LookupTable::from_data(vec![0.0, 0.125, 0.25], vec![0.0, 2e306, 8e306])
+            .with_control(squares("2").control);
+        let steep = LookupTable::from_data(
+            vec![0.0, 0.125, 0.25, 0.375],
+            vec![0.0, 1.25e305, -1.25e305, 0.0],
+        )
+        .with_control(squares("3").control);
+        let shallow = LookupTable::from_data(vec![0.0, 1e150, 2e150], vec![0.0, 1.0, 4.0])
+            .with_control(squares("3").control);
+        for (table, x, order, payload, expected) in [
+            (&quadratic, 0.0625, TableDerivative::First, 1.0, 1.6e307),
+            (&quadratic, 0.0625, TableDerivative::Second, 0.125, 3.2e307),
+            (&steep, 0.1875, TableDerivative::Third, 0.125, 9.6e307),
+            (&shallow, 5e149, TableDerivative::Third, 1e300, 3e-150),
+        ] {
+            assert_eq!(table.apply_table_derivative(x, 0.0, order), Ok(0.0));
+            let result = table.apply_table_derivative(x, payload, order).unwrap();
+            assert!(
+                (result / expected - 1.0).abs() < 1e-14,
+                "{order:?} {result}"
+            );
+        }
     }
 
     #[test]

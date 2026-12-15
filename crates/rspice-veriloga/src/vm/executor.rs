@@ -1117,7 +1117,12 @@ impl<'a> Vm<'a> {
                 })?
             }
 
-            Instruction::TableDerivativeApply(table_id) => {
+            Instruction::TableDerivativeApply(table_id)
+            | Instruction::TableHigherDerivativeApply(table_id, _) => {
+                let order = match instruction {
+                    Instruction::TableHigherDerivativeApply(_, order) => *order,
+                    _ => crate::codegen::TableDerivative::First,
+                };
                 let derivative = self.pop()?;
                 let input = self.pop()?;
                 let table = self
@@ -1125,7 +1130,10 @@ impl<'a> Vm<'a> {
                     .lookup_tables
                     .get(*table_id)
                     .ok_or(VmError::InvalidInstruction("missing lookup table"))?;
-                self.stack.push(table.apply_derivative(input, derivative));
+                let value = table
+                    .apply_table_derivative(input, derivative, order)
+                    .map_err(|error| VmError::InvalidNumericResult(error.to_string()))?;
+                self.stack.push(value);
             }
 
             // $limit function: bounds value change per Newton iteration

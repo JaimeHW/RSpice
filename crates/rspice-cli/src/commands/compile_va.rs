@@ -240,44 +240,88 @@ pub fn execute(
         }
     }
 
-    // Usage example
-    //
-    // A Verilog-A module is declared by the source directive and instantiated
-    // on an X card that names the module; there is no `.MODEL name VERILOGA`
-    // card in RSpice, and no device family binds a model of that type, so the
-    // example writes instance parameters where the parser reads them.
+    // Keep the first card bare. Even an override equal to the declared
+    // default changes the model's answer to $param_given.
     if let Some(source) = usage_source {
-        let terminal_list = model.terminal_names.join(" ");
-        // The first parameter with a numeric default: setting a computed
-        // default to a number would replace it, not illustrate it.
-        let instance_parameters = parameters
-            .iter()
-            .find_map(|parameter| {
-                let value = parameter.default.as_ref()?.numeric()?;
-                Some(format!(" {}={}", parameter.name, value))
-            })
-            .unwrap_or_default();
-
+        let (alias, master) = if simple_card_name(&model.name) {
+            ("", model.name.as_str())
+        } else {
+            (" va_device", "va_device")
+        };
+        let instance = usage_instance(master, &compiled.ports);
         crate::console::line(format_args!(""))?;
         crate::console::line(format_args!("Usage in SPICE netlist:"))?;
         crate::console::line(format_args!(
-            "  .va {} module={}{}",
+            "  .va {}{alias} module={}{}",
             source,
             quote_netlist_token(&model.name)?,
             usage_defines
         ))?;
-        crate::console::line(format_args!(
-            "  X1 {} {}{}",
-            terminal_list, model.name, instance_parameters
-        ))?;
-        crate::console::line(format_args!(""))?;
-        crate::console::line(format_args!(
-            "The .va card compiles the source and the X card instantiates the module by name, \
-             carrying any instance parameters."
-        ))?;
+        crate::console::line(format_args!("  {instance}"))?;
+        if let Some((name, value)) = parameters.iter().find_map(|parameter| {
+            let value = parameter.default.as_ref()?.numeric()?;
+            simple_card_name(&parameter.name).then_some((&parameter.name, value))
+        }) {
+            crate::console::line(format_args!(
+                "  * Optional override (use instead of X1 to set $param_given({name}))"
+            ))?;
+            crate::console::line(format_args!("  * {instance} {name}={value}"))?;
+        }
     }
 
     Ok(())
+}
+
+/// An escaped HDL name may contain delimiters on an X card.
+fn simple_card_name(name: &str) -> bool {
+    !name.eq_ignore_ascii_case("PARAMS")
+        && name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// The deck binds conductors left bound first, just like the engine's
+/// boundary mapping. Start from header ports so electrical vectors, whose
+/// terminals are already scalar, are expanded exactly once.
+fn usage_instance(module: &str, ports: &[rspice_veriloga::RuntimeAbiFormalPort]) -> String {
+    let mut card = String::from("X1");
+    let mut used = std::collections::HashSet::new();
+    let mut connect = |base: &str| {
+        let mut node = base.to_owned();
+        // XyceReplace covers all the supported dialects' ground aliases.
+        // PARAMS starts the X card's parameter list.
+        let mut suffix = 2;
+        while rspice_core::netlist::GroundPolicy::XyceReplace.is_ground(&node)
+            || node.eq_ignore_ascii_case("PARAMS")
+            || !used.insert(node.to_ascii_uppercase())
+        {
+            node = format!("{base}_{suffix}");
+            suffix += 1;
+        }
+        card.push(' ');
+        card.push_str(&node);
+    };
+    for port in ports {
+        let mut name = port
+            .name
+            .replace(|c: char| !c.is_ascii_alphanumeric() && c != '_', "_");
+        if name.starts_with(|c: char| c.is_ascii_digit()) {
+            name.insert_str(0, "n_");
+        }
+        if let Some(range) = port.range {
+            for bit in range.indices_msb_first() {
+                if bit < 0 {
+                    connect(&format!("{name}_neg{}", bit.unsigned_abs()));
+                } else {
+                    connect(&format!("{name}_{bit}"));
+                }
+            }
+        } else {
+            connect(&name);
+        }
+    }
+    card.push(' ');
+    card.push_str(module);
+    card
 }
 
 fn type_name(value_type: CanonicalValueType) -> &'static str {

@@ -25,8 +25,17 @@ pub(crate) const BUILTIN_RULE_SET: &str = "rspice_builtin";
 pub(crate) struct PortSensitivity {
     pub(crate) instance: String,
     pub(crate) port: String,
-    pub(crate) supply: Option<String>,
-    pub(crate) ground: Option<String>,
+    pub(crate) supply: Option<SensitivityNet>,
+    pub(crate) ground: Option<SensitivityNet>,
+}
+
+/// A wired HDL terminal has a circuit identity already. Only an attribute
+/// with no matching terminal needs a name lookup after the deck is wired.
+#[cfg(feature = "veriloga")]
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum SensitivityNet {
+    Node(crate::NodeId),
+    Scoped(String),
 }
 
 /// The discipline a mixed module's port declares, and the

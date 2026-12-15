@@ -24,6 +24,9 @@ struct Algebra {
     leaves: HashMap<NameId, Leaf>,
     leaf_nodes: HashMap<Leaf, AlgebraId>,
     imported: HashMap<ExprId, AlgebraId>,
+    /// Only interpolation controls enter the algebra. Samples and knots stay
+    /// in the compiled model at the canonical slot of each original lookup.
+    table_slots: Vec<usize>,
 }
 
 impl Algebra {
@@ -162,6 +165,30 @@ impl Algebra {
                 self.imported.insert(id, node);
                 return Ok(node);
             }
+            HirExprKind::Call { name, args } | HirExprKind::SystemFunction { name, args }
+                if normalize_intrinsic_name(name) == "table_model" =>
+            {
+                let slot = lowerer
+                    .limits
+                    .canonical_table_lookup_slot(id)
+                    .ok_or_else(|| {
+                        lowerer.unsupported(format!("table_model mixed derivative slot {id}"))
+                    })?;
+                let Some(control) = lowerer.spline_control(slot) else {
+                    return self.leaf(lowerer, id, &[]);
+                };
+                let Some(&input) = args.first() else {
+                    return Err(lowerer.unsupported("table_model without an input"));
+                };
+                let input = self.import(lowerer, input)?;
+                let table = self.arena.push_table(crate::ir::arena::TableData::new(
+                    Vec::new(),
+                    Vec::new(),
+                    control,
+                ));
+                self.table_slots.push(slot);
+                Node::TableLookup { input, table }
+            }
             HirExprKind::Call { name, args } if normalize_intrinsic_name(name) == "absdelay" => {
                 lowerer.require_intrinsic_arity_range(name, args, 2, 3)?;
                 // This temporary arena uses the canonical expression ID as
@@ -233,6 +260,27 @@ impl Algebra {
                 lowerer.lower_opaque_mixed_derivative(leaf.expression, &leaf.axes)
             }
             Node::FreezeDerivative(inner) => self.emit(lowerer, inner),
+            Node::TableLookup { input, table } => {
+                self.emit(lowerer, input)?;
+                lowerer.append_unary(NativeOp::TableLookup(
+                    self.table_slots[table.index() as usize],
+                ))
+            }
+            Node::TableDerivativeApply {
+                input,
+                input_derivative,
+                table,
+                order,
+            } => {
+                self.emit(lowerer, input)?;
+                self.emit(lowerer, input_derivative)?;
+                lowerer.pop_binary("mixed table derivative action")?;
+                lowerer.ops.push(NativeOp::TableDerivativeApply(
+                    self.table_slots[table.index() as usize],
+                    order,
+                ));
+                Ok(())
+            }
             Node::ArrayIndex { operand, bounds } => {
                 self.emit(lowerer, operand)?;
                 let bounds = self.arena.array_index(bounds);
@@ -402,7 +450,7 @@ impl Algebra {
 }
 
 impl MirEquationLowerer<'_, '_> {
-    pub(super) fn lower_absdelay_higher_derivative(
+    pub(super) fn lower_algebra_derivative(
         &mut self,
         expression: ExprId,
         axes: &[CanonicalDerivativeAxis],
@@ -422,12 +470,7 @@ impl MirEquationLowerer<'_, '_> {
             [] => self.lower(expression),
             [axis] => self.lower_derivative(expression, *axis),
             [first, second] => self.lower_second_derivative(expression, *first, *second),
-            _ => {
-                let mut algebra = Algebra::default();
-                let root = algebra.import(self, expression)?;
-                let derivative = algebra.differentiate(self, root, axes)?;
-                algebra.emit(self, derivative)
-            }
+            _ => self.lower_algebra_derivative(expression, axes),
         }
     }
 

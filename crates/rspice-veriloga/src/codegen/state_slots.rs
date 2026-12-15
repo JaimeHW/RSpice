@@ -71,7 +71,9 @@ impl CanonicalStateOperator {
             ) => Some(*slot),
             (
                 Self::TableLookup,
-                Instruction::TableLookup(slot) | Instruction::TableDerivativeApply(slot),
+                Instruction::TableLookup(slot)
+                | Instruction::TableDerivativeApply(slot)
+                | Instruction::TableHigherDerivativeApply(slot, _),
             ) => Some(*slot),
             _ => None,
         }
@@ -123,7 +125,9 @@ impl CanonicalStateOperator {
             )
             | (
                 Self::TableLookup,
-                Instruction::TableLookup(held) | Instruction::TableDerivativeApply(held),
+                Instruction::TableLookup(held)
+                | Instruction::TableDerivativeApply(held)
+                | Instruction::TableHigherDerivativeApply(held, _),
             ) => {
                 *held = slot;
                 true

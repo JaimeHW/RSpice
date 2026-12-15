@@ -457,47 +457,229 @@ fn usage_examples_run_with_nested_paths_and_explicit_module_selection() {
         let output = compile.output().unwrap();
         assert!(output.status.success(), "{output:?}");
         let text = String::from_utf8(output.stdout).unwrap();
-        let cards = text
-            .lines()
-            .filter(|line| line.starts_with("  .va ") || line.starts_with("  X1 "))
-            .map(str::trim)
-            .collect::<Vec<_>>();
-        assert_eq!(cards.len(), 2, "{text}");
-        let deck = examples.join("example.sp");
-        std::fs::write(
-            &deck,
-            format!(
-                "* printed usage example\n{}\nVdrive p 0 1\nRload n 0 1k\n.op\n.end\n",
-                cards.join("\n")
-            ),
-        )
-        .unwrap();
-        let result = examples.join("result.json");
-        let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
-            .current_dir(&examples)
-            .args(["--quiet", "run"])
-            .arg(&deck)
-            .args(["--format", "json", "--output"])
-            .arg(&result)
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{text}\n{output:?}");
-        let document = common::read_json(&result);
-        let voltage = document["signals"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|signal| signal["descriptor"]["canonicalName"] == "v(n)")
-            .unwrap()["values"]["samples"][0]
-            .as_f64()
-            .unwrap();
         let expected = if selected.is_some() || define.is_some() {
             1.0 / 3.0
         } else {
             0.5
         };
-        assert!((voltage - expected).abs() < 1e-8, "{text}\n{document}");
+        run_usage(
+            &examples,
+            usage_cards(&text),
+            "Vdrive p 0 1\nRload n 0 1k\n.op",
+            &[("n", expected)],
+        );
     }
+}
+
+fn compile_usage(dir: &std::path::Path, source: &str, flags: &[&str]) -> String {
+    std::fs::write(dir.join("device.va"), source).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
+        .current_dir(dir)
+        .args([
+            "compile-va",
+            "device.va",
+            "--show-usage",
+            "-o",
+            "device.json",
+        ])
+        .args(flags)
+        .output()
+        .unwrap();
+    common::passed(&output);
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn usage_cards(text: &str) -> [&str; 2] {
+    text.lines()
+        .filter(|line| line.starts_with("  .va ") || line.starts_with("  X1 "))
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap_or_else(|_| panic!("expected exactly one source and one instance in {text}"))
+}
+
+/// Run the printed source and instance unchanged, then check the final
+/// voltages by signal name for either a DC or a transient analysis.
+fn run_usage(dir: &std::path::Path, cards: [&str; 2], circuit: &str, expected: &[(&str, f64)]) {
+    let deck = format!(
+        "* printed usage example\n{}\n{circuit}\n.end\n",
+        cards.join("\n")
+    );
+    std::fs::write(dir.join("example.sp"), &deck).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
+        .current_dir(dir)
+        .args([
+            "--quiet",
+            "run",
+            "example.sp",
+            "-f",
+            "json",
+            "-o",
+            "result.json",
+            "--no-store",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{deck}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let document = common::read_json(&dir.join("result.json"));
+    let signals = document["signals"].as_array().unwrap();
+    for &(node, voltage) in expected {
+        let name = format!("v({node})");
+        let samples = &signals
+            .iter()
+            .find(|signal| signal["descriptor"]["canonicalName"] == name)
+            .unwrap_or_else(|| panic!("missing {name} in {document}"))["values"]["samples"];
+        let actual = samples
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .as_f64()
+            .unwrap();
+        assert!(
+            (actual - voltage).abs() < 1e-8,
+            "{deck}\n{name} = {actual}, expected {voltage}"
+        );
+    }
+}
+
+#[test]
+fn usage_drives_discrete_bus_bits_in_declared_order() {
+    for [left, middle, right] in [[2, 1, 0], [0, 1, 2], [7, 6, 5]] {
+        let dir = common::test_dir("usage_bus");
+        // Rotate 100 to 001. Reversing both buses also changes the answer.
+        let text = compile_usage(
+            &dir,
+            &format!(
+                "module dut(input [{left}:{right}] d, output [{left}:{right}] q);
+             assign q={{d[{middle}],d[{right}],d[{left}]}};
+             endmodule"
+            ),
+            &[],
+        );
+        let cards = usage_cards(&text);
+        assert_eq!(
+            cards[1],
+            format!("X1 d_{left} d_{middle} d_{right} q_{left} q_{middle} q_{right} dut")
+        );
+        let interface = common::read_json(&dir.join("device.json"));
+        assert_eq!(interface["terminals"], serde_json::json!(["d", "q"]));
+        assert_eq!(interface["ports"][0]["msb"], left);
+        assert_eq!(interface["ports"][0]["lsb"], right);
+        let circuit = format!(
+            ".param vcc=1.8\nVa d_{left} 0 1.8\nVb d_{middle} 0 0\nVc d_{right} 0 0\n\
+             Ra q_{left} 0 1k\nRb q_{middle} 0 1k\nRc q_{right} 0 1k\n.tran 0.1n 10n"
+        );
+        // The default 20 ohm D/A driver supplies a 1 kohm load.
+        run_usage(
+            &dir,
+            cards,
+            &circuit,
+            &[
+                (&format!("q_{left}"), 0.0),
+                (&format!("q_{middle}"), 0.0),
+                (&format!("q_{right}"), 1.8 * 1000.0 / 1020.0),
+            ],
+        );
+    }
+}
+
+#[test]
+fn usage_keeps_case_distinct_pins_on_separate_spice_nodes() {
+    let dir = common::test_dir("usage_case");
+    let text = compile_usage(
+        &dir,
+        "module dut(d,D,q); inout d,D,q; electrical d,D,q; analog V(q)<+V(d,D); endmodule",
+        &[],
+    );
+    let cards = usage_cards(&text);
+    assert_eq!(cards[1], "X1 d D_2 q dut");
+    run_usage(
+        &dir,
+        cards,
+        "V1 d 0 1\nV2 D_2 0 0.25\nR1 q 0 1k\n.op",
+        &[("q", 0.75)],
+    );
+}
+
+#[test]
+fn usage_expands_electrical_ports_once_and_avoids_node_aliases() {
+    let dir = common::test_dir("usage_electrical");
+    let text = compile_usage(
+        &dir,
+        r#"module dut(d,d_1,GND,\p-a ,p_a,y);
+        inout [1:0] d; electrical [1:0] d;
+        inout d_1,GND,\p-a ,p_a,y; electrical d_1,GND,\p-a ,p_a,y;
+        analog V(y)<+V(d[1],d[0])+V(d_1,GND)+V(\p-a ,p_a); endmodule"#,
+        &[],
+    );
+    let cards = usage_cards(&text);
+    assert_eq!(cards[1], "X1 d_1 d_0 d_1_2 GND_2 p_a p_a_2 y dut");
+    run_usage(
+        &dir,
+        cards,
+        "Va d_1 0 1\nVb d_0 0 2\nVc d_1_2 0 3\nVd GND_2 0 4\nVe p_a 0 5\nVf p_a_2 0 6\nRy y 0 1k\n.op",
+        &[("y", -3.0)],
+    );
+}
+
+#[test]
+fn usage_selects_an_escaped_module_by_name_and_binds_an_ordinary_alias() {
+    let dir = common::test_dir("usage_escaped");
+    let text = compile_usage(
+        &dir,
+        r#"module \device(1) (y); inout y; electrical y;
+           parameter real \gain=1 = 4;
+           analog V(y)<+\gain=1 ; endmodule"#,
+        &[],
+    );
+    let cards = usage_cards(&text);
+    assert!(cards[0].ends_with(r#" va_device module="device(1)""#));
+    assert_eq!(cards[1], "X1 y va_device");
+    assert!(!text.contains("Optional override"));
+    run_usage(&dir, cards, "Ry y 0 1k\n.op", &[("y", 4.0)]);
+}
+
+#[test]
+fn usage_preserves_param_given_unless_the_printed_override_is_chosen() {
+    let dir = common::test_dir("usage_override");
+    let text = compile_usage(
+        &dir,
+        "module given(y); inout y; electrical y; parameter real gain=1;
+         analog V(y)<+($param_given(gain)?gain:7); endmodule",
+        &[],
+    );
+    let [source, bare] = usage_cards(&text);
+    assert_eq!(bare, "X1 y given");
+    assert!(text.contains("Optional override"));
+    let explicit = text
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("  * ")
+                .filter(|card| card.starts_with("X1 "))
+        })
+        .unwrap();
+    assert_eq!(explicit, "X1 y given gain=1");
+    run_usage(&dir, [source, bare], "Ry y 0 1k\n.op", &[("y", 7.0)]);
+    run_usage(&dir, [source, explicit], "Ry y 0 1k\n.op", &[("y", 1.0)]);
+}
+
+#[test]
+fn usage_keeps_a_portless_module_portless() {
+    let dir = common::test_dir("usage_no_ports");
+    let text = compile_usage(&dir, "module dut; reg a; initial a=1; endmodule", &[]);
+    let cards = usage_cards(&text);
+    assert_eq!(cards[1], "X1 dut");
+    run_usage(
+        &dir,
+        cards,
+        "V1 n 0 1\nR1 n 0 1k\n.tran 0.1n 1n",
+        &[("n", 1.0)],
+    );
 }
 
 #[test]

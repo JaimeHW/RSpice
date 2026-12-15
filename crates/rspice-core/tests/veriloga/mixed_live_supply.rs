@@ -631,6 +631,153 @@ fn hold_one_sensing(net: &str) -> String {
     )
 }
 
+/// The 0.8 V input is below rail/2 but above vdd/2. The held high checks
+/// the D/A independently of the A/D decision.
+#[test]
+fn supply_formals_follow_x_card_terminals_for_adc_and_dac() {
+    let source = SourceFile::new(
+        "vams",
+        r#"
+module driver(d,q,held,vdd);
+    (* supplySensitivity = "vdd" *) input d;
+    output q; assign q=d;
+    (* supplySensitivity = "vdd" *) output held; assign held=1'b1;
+    inout vdd; electrical vdd;
+endmodule
+module outer(d,q,held,power);
+    inout d,held,power; electrical d,held,power;
+    output q; driver u(d,q,held,power);
+endmodule
+"#,
+    );
+    for module in ["driver", "outer"] {
+        for other in ["vdd", "stray"] {
+            let deck = parse(&format!(
+                "* the connected supply powers both ports\n\
+                 .connectrules domain\n\
+                 + connect d2a #(.vsup(1.8));\n\
+                 + connect a2d #(.vsup(1.8));\n\
+                 .hdl \"{}\" module={module}\n\
+                 Rq q 0 1k\nRh held 0 1k\n\
+                 Vrail rail 0 2.5\nVother {other} 0 1.1\nVin d 0 0.8\n\
+                 X1 d q held rail {module}\n.end\n",
+                source.path()
+            ));
+            let result = tran(&deck, 10.0e-9, 0.1e-9);
+            for (node, expected) in [("q", 0.0), ("held", 2.5 / 1.02)] {
+                let v = series(&result, node).last().unwrap();
+                assert!(
+                    (v - expected).abs() < 1.0e-8,
+                    "{module}, {other}, V({node}) = {v}"
+                );
+            }
+        }
+    }
+}
+
+/// The exact formal vdd is wired to the external rail even though the
+/// subcircuit also has a rail. VDD has no formal and finds the local vdd.
+#[test]
+fn supply_formals_preserve_case_and_resist_subcircuit_shadowing() {
+    let source = SourceFile::new(
+        "vams",
+        r#"
+module pair(a,b,vdd);
+    (* supplySensitivity = "vdd" *) output [1:0] a; assign a=2'b11;
+    (* supplySensitivity = "VDD" *) output b; assign b=1'b1;
+    inout vdd; electrical vdd;
+endmodule
+"#,
+    );
+    let rules = d2a_sup_library("electrical vsup;", "connect d2a_sup;");
+    let deck = parse(&format!(
+        "* formal follows external rail past two bus bits\n\
+         .hdl \"{}\" module=pair\n.veriloga \"{}\"\n\
+         .subckt cell hi lo other power\n\
+         Vlocal rail 0 1.7\nVdd vdd 0 1.1\nX1 hi lo other power pair\n.ends\n\
+         Vrail rail 0 2.5\nXtop a1 a0 b rail cell\n\
+         R1 a1 0 1k\nR0 a0 0 1k\nRb b 0 1k\n.end\n",
+        source.path(),
+        rules.path()
+    ));
+    let op = Engine::default().run_dc_op(&deck).unwrap();
+    for (node, level) in [("a1", 2.5), ("a0", 2.5), ("b", 1.1)] {
+        let v = op.try_voltage_named(node).unwrap();
+        assert!((v - level / 1.02).abs() < 1.0e-8, "V({node}) = {v}");
+    }
+}
+
+#[test]
+fn supply_attributes_require_a_scalar_electrical_terminal() {
+    for (declaration, nodes) in [
+        ("input d;", "a"),
+        ("input [1:0] d;", "a b"),
+        ("inout [1:0] d; electrical [1:0] d;", "a b"),
+    ] {
+        let source = SourceFile::new(
+            "vams",
+            &format!(
+                "module bad(q,d); {declaration}\n\
+                 (* supplySensitivity = \"d\" *) output q; assign q=1'b1;\nendmodule\n"
+            ),
+        );
+        let deck = parse(&format!(
+            "* a digital or vector supply is invalid even with a deck rail d\n\
+             .hdl \"{}\" module=bad\nX1 q {nodes} bad\n\
+             Va a 0 1.1\nVb b 0 2.5\nVd d 0 3.3\nRq q 0 1k\n.end\n",
+            source.path()
+        ));
+        let err = Engine::default()
+            .run_dc_op(&deck)
+            .expect_err("the formal cannot provide a supply")
+            .to_string();
+        assert!(
+            err.contains("supplySensitivity") && err.contains("scalar electrical terminal"),
+            "{declaration} {err}"
+        );
+    }
+}
+
+/// Each 20 ohm driver feeds the same 1k load in split mode. Merged mode
+/// has one driver and needs one unambiguous rail, in either card order.
+#[test]
+fn merged_supply_ports_require_the_same_effective_rail() {
+    let source = SourceFile::new(
+        "vams",
+        &(hold_one_sensing("vdd").replace("hold1", "low")
+            + &hold_one_sensing("rail").replace("hold1", "high")),
+    );
+    for (mode, expected) in [
+        ("merged", None),
+        ("split", Some((1.1 + 2.5) / 2.02)),
+        ("merged #(.vsup(rail))", Some(2.5 / 1.02)),
+    ] {
+        let rules = d2a_sup_library("electrical vsup;", &format!("connect d2a_sup {mode};"));
+        for cards in ["X1 q low\nX2 q high", "X2 q high\nX1 q low"] {
+            let deck = parse(&format!(
+                "* shared supply port\n\
+                 .hdl \"{src}\" module=low\n.hdl \"{src}\" module=high\n.veriloga \"{}\"\n\
+                 Vdd vdd 0 1.1\nVrail rail 0 2.5\nR1 q 0 1k\n{cards}\n.end\n",
+                rules.path(),
+                src = source.path()
+            ));
+            let result = Engine::default().run_dc_op(&deck);
+            if let Some(expected) = expected {
+                let v = result.unwrap().try_voltage_named("q").unwrap();
+                assert!((v - expected).abs() < 1.0e-8, "{mode} {cards}, V(q) = {v}");
+            } else {
+                let err = result
+                    .expect_err("two rails cannot power one port")
+                    .to_string()
+                    .to_ascii_lowercase();
+                for name in ["conflicting supply", "vsup", "rail", "vdd", "x1", "x2"] {
+                    assert!(err.contains(name), "missing {name} in {err}");
+                }
+            }
+        }
+    }
+}
+
 /// Each way of binding the supply port wires it to `vdd`: the held 1 is
 /// 2.5·1000/1020 = 2.450980 V, and the record names what bound it. The
 /// statement outranks the port's attribute: `v18` against `vdd` gives

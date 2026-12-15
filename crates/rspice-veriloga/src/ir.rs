@@ -2663,8 +2663,15 @@ pub mod autodiff {
             }
             Node::TableLookup { input, .. } => recurse(input),
             Node::TableDerivativeApply {
-                input_derivative, ..
-            } => recurse(input_derivative),
+                input, input_derivative, table, order,
+            } => {
+                let payload = recurse(input_derivative);
+                if order.next(arena.table(table).control.interpolation).is_some() {
+                    payload | recurse(input)
+                } else {
+                    payload
+                }
+            }
             Node::Ddx { expr: inner, .. } => recurse(inner),
             Node::IdtCompanion(inner)
             | Node::DdtDerivative {
@@ -3888,8 +3895,19 @@ pub mod autodiff {
             } => collect!(input_derivative),
             Node::TableLookup { input, .. } => collect!(input),
             Node::TableDerivativeApply {
-                input_derivative, ..
-            } => collect!(input_derivative),
+                input,
+                input_derivative,
+                table,
+                order,
+            } => {
+                collect!(input_derivative);
+                if order
+                    .next(arena.table(table).control.interpolation)
+                    .is_some()
+                {
+                    collect!(input);
+                }
+            }
             Node::Ddx { .. } => {
                 // ddx is resolved along its solver axis before the outer noise
                 // derivative. Preserve that ordering; walking the raw operand
@@ -5277,19 +5295,37 @@ pub mod autodiff {
                     input,
                     input_derivative,
                     table,
+                    order: crate::codegen::TableDerivative::First,
                 })
             }
             Node::TableDerivativeApply {
                 input,
                 input_derivative,
                 table,
+                order,
             } => {
-                let input_derivative = differentiate!(input_derivative);
-                arena.push(Node::TableDerivativeApply {
+                // d(T^(k)(x) p) = T^(k)(x) dp + T^(k+1)(x) dx p.
+                // Keep the first term's scaled action even when p is tiny.
+                let dp = differentiate!(input_derivative);
+                let carried = arena.push(Node::TableDerivativeApply {
                     input,
-                    input_derivative,
+                    input_derivative: dp,
                     table,
-                })
+                    order,
+                });
+                if let Some(next) = order.next(arena.table(table).control.interpolation) {
+                    let dx = differentiate!(input);
+                    let payload = binary!(BinaryOp::Mul, input_derivative, dx);
+                    let change = arena.push(Node::TableDerivativeApply {
+                        input,
+                        input_derivative: payload,
+                        table,
+                        order: next,
+                    });
+                    binary!(BinaryOp::Add, carried, change)
+                } else {
+                    carried
+                }
             }
 
             Node::Heavy(_, payload) => {

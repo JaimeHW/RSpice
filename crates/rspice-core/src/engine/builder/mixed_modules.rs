@@ -7,6 +7,7 @@
 //! converter scheduler owns digital publication and propagation delay.
 //! Packed port order and deck trace/bus labels survive private event endpoints.
 
+use crate::circuit::SensitivityNet;
 use crate::xspice::event_scheduler::SchedulerLimits;
 use crate::xspice::verilog::{BoundaryBus, MixedSignalHost};
 use crate::{CircuitData, ElaborationError, ElaborationErrorKind, SimulationError};
@@ -290,13 +291,42 @@ pub(super) fn try_build_mixed_signal_instance(
             },
         );
         if port.supply_sensitivity.is_some() || port.ground_sensitivity.is_some() {
+            // Match HDL spelling before SPICE lookup. The continuous layout
+            // uses a logic bus's first conductor as a placeholder, which must
+            // never become a supply.
+            let sensitivity = |attribute: &str, name: Option<&str>| {
+                let Some(name) = name else { return Ok(None) };
+                let Some(formal) = artifact.hir.formal_ports.iter().find(|p| p.name == name) else {
+                    return Ok(Some(SensitivityNet::Scoped(name.to_owned())));
+                };
+                let index = usize::from(formal.lanes[0]);
+                let terminal = &artifact.hir.ports[index];
+                if formal.range.is_some()
+                    || formal.domain == rspice_veriloga::disciplines::Domain::Discrete
+                    || port_signal(artifact, name).is_some()
+                    || terminal.nature_potential.is_none()
+                    || terminal.potential_units.is_some()
+                {
+                    return Err(refuse(
+                        &element.name,
+                        subckt_name,
+                        ElaborationErrorKind::PortDiscipline,
+                        format!(
+                            "the {attribute} attribute of port '{}' names '{name}', which is \
+                             not a scalar electrical terminal",
+                            port.name
+                        ),
+                    ));
+                }
+                Ok(Some(SensitivityNet::Node(layout.analog_terminals[index])))
+            };
             circuit
                 .port_sensitivities
                 .push(crate::circuit::PortSensitivity {
                     instance: element.name.clone(),
                     port: port.name.to_string(),
-                    supply: port.supply_sensitivity.as_deref().map(str::to_owned),
-                    ground: port.ground_sensitivity.as_deref().map(str::to_owned),
+                    supply: sensitivity("supplySensitivity", port.supply_sensitivity.as_deref())?,
+                    ground: sensitivity("groundSensitivity", port.ground_sensitivity.as_deref())?,
                 });
         }
     }
@@ -376,10 +406,7 @@ pub(super) fn try_build_mixed_signal_instance(
                         ),
                     )
                 })?;
-            Ok::<_, SimulationError>(Some(match node {
-                0 => "0".to_owned(),
-                node => circuit.node_name_by_id(node).unwrap_or_default().to_owned(),
-            }))
+            Ok::<_, SimulationError>(Some(SensitivityNet::Node(node)))
         };
         let supply = attributed(&port.supply_sensitivity)?;
         let ground = attributed(&port.ground_sensitivity)?;

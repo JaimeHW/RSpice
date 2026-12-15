@@ -367,6 +367,30 @@ endmodule
 }
 
 #[test]
+fn analog_function_cannot_capture_a_callers_block_local() {
+    for (local, read) in [("x", "x"), ("x[0:1]", "x[0]")] {
+        let source = format!(
+            "module local_scope(p); inout p; electrical p;
+             analog function real f; input u; real u; f={read}+u; endfunction
+             analog begin : caller real {local}; {read}=V(p); I(p)<+f({read}); end endmodule"
+        );
+        let error = rspice_veriloga::VerilogACompiler::default()
+            .compile_runtime(&source, None)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Undeclared symbol: 'x'"), "{error}");
+        let fixture = DeviceFixture::compile(
+            &source
+                .replace("analog function", "parameter real x=5; analog function")
+                .replace("f=x[0]+u", "f=x+u"),
+        );
+        let mut device = fixture.device("X", &[1]);
+        device.update_voltages(&[2.0]);
+        assert_eq!(device.try_evaluate().unwrap(), [7.0]);
+    }
+}
+
+#[test]
 fn integer_loop_counters_keep_assignment_rounding_and_division_when_unrolled() {
     for (kind, body, gain, exit) in [
         ("integer", "for(i=0;i<4;i=i+1) s=s+i/2;", 2.0, 4.0),

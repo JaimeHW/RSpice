@@ -69,7 +69,8 @@ use wasmparser::{Encoding, ExternalKind, Imports, Operator, Parser, Payload, Typ
 /// Version 18 adds exact mixed input/timing transport-delay actions.
 /// Version 19 adds a table derivative payload action.
 /// Version 20 adds selected discrete-value validity helper opcode 341.
-pub const WASM_JIT_ABI_VERSION: u32 = 20;
+/// Version 21 adds second and third spline derivative helpers 403 and 404.
+pub const WASM_JIT_ABI_VERSION: u32 = 21;
 
 /// Version of the deterministic encoder. It participates in cache identity
 /// independently of the ABI because code layout may change without changing
@@ -4054,6 +4055,38 @@ endmodule
             .replace("u=exp", "u=1e-310*exp")
             .replace("0.0,1.0,1.0,3.0,2.0,9.0", "0.0,1.0,1e-310,3.0,2e-310,9.0");
         check_higher_table_derivatives(&source);
+    }
+
+    #[test]
+    fn wasm_spline_curvature_and_third_derivative_follow_the_primal_segment() {
+        use super::abi::FRAME_RESULT_OFFSET;
+        // The second derivative of this natural cubic is a tent with height
+        // three. Its Jacobian takes the right-hand slope at the middle knot.
+        let source = r#"module curvature(p); inout p; electrical p;
+            analog I(p)<+ddx(ddx($table_model(V(p),"0 0;1 1;2 4","3"),V(p)),V(p));
+            endmodule"#;
+        for postfix in [false, true] {
+            let mut harness =
+                FusedKernelHarness::for_source_with_plan(source, "curvature", postfix);
+            harness.reset();
+            let value = harness.stamp_value_export(0);
+            let jacobian = harness.jacobian_export(0, 0);
+            for (x, curvature, slope) in [
+                (0.5, 1.5, 3.0),
+                (1.0, 3.0, -3.0),
+                (1.75, 0.75, -3.0),
+                (2.25, 0.0, 0.0),
+            ] {
+                harness.write_f64(FusedKernelHarness::VOLTAGES as usize, x);
+                harness.call_assignments();
+                harness.call_prelude();
+                for (entry, expected) in [(&jacobian, slope), (&value, curvature)] {
+                    assert_eq!(harness.call(entry), 0);
+                    let result = harness.read_f64(FRAME_RESULT_OFFSET as usize);
+                    assert_eq!(result, expected, "postfix={postfix}, x={x}, entry={entry}");
+                }
+            }
+        }
     }
 
     #[test]

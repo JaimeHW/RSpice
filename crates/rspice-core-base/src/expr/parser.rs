@@ -457,6 +457,15 @@ impl<'a> Parser<'a> {
     }
 
     fn checked_expr(&mut self, expression: Expr) -> Expr {
+        if !matches!(
+            expression,
+            Expr::Binary { .. }
+                | Expr::Unary { .. }
+                | Expr::Function { .. }
+                | Expr::LookupTable { .. }
+        ) {
+            return expression;
+        }
         let mut pending = vec![(&expression, 1)];
         while let Some((node, depth)) = pending.pop() {
             if depth > crate::resource::MAX_EXPRESSION_TREE_DEPTH {
@@ -551,32 +560,37 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Delay a left operand only while reading a tighter operator. Each
+    /// group can reach all seven levels, so keep at most one on the native
+    /// stack. A flat chain uses no extra allocation.
     fn parse_or(&mut self) -> Expr {
-        self.parse_binary(BinaryLevel::Or)
-    }
-
-    /// Precedence climbing over levels 2 to 8 above: the unary operand,
-    /// then every operator at `lowest` or tighter, each folding left onto
-    /// what is parsed so far with its right operand parsed one level tighter.
-    ///
-    /// One frame per operator level reached rather than one per level of the
-    /// grammar: a parenthesis re-enters the whole grammar, and seven recursive
-    /// frames per nesting level spent much of a 1 MiB thread's stack in an
-    /// unoptimized build before the nesting limit could refuse the input.
-    fn parse_binary(&mut self, lowest: BinaryLevel) -> Expr {
-        let mut left = self.parse_unary();
-        while let Some((op, level)) = binary_operator(&self.current)
-            && level >= lowest
-        {
+        let mut pending = Vec::new();
+        let mut top = None;
+        let mut value = self.parse_unary();
+        loop {
+            let next = binary_operator(&self.current);
+            while let Some((left, op, level)) = top.take() {
+                if next.is_some_and(|(_, incoming)| incoming > level) {
+                    pending.push((left, op, level));
+                    break;
+                }
+                value = self.checked_expr(Expr::Binary {
+                    op,
+                    left: Box::new(left),
+                    right: Box::new(value),
+                });
+                top = pending.pop();
+            }
+            let Some((op, level)) = next else {
+                return value;
+            };
+            if self.depth_exceeded {
+                return value;
+            }
+            top = Some((value, op, level));
             self.advance();
-            let right = self.parse_binary(level.tighter());
-            left = self.checked_expr(Expr::Binary {
-                op,
-                left: Box::new(left),
-                right: Box::new(right),
-            });
+            value = self.parse_unary();
         }
-        left
     }
 
     fn parse_power(&mut self) -> Expr {
@@ -1025,8 +1039,7 @@ fn looks_like_file_table_path(value: &str) -> bool {
     value.contains('.') || value.contains('/') || value.contains('\\')
 }
 
-/// The binary operator levels, loosest first, and past the tightest of them
-/// the unary operand that no binary operator continues.
+/// The binary operator levels, loosest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum BinaryLevel {
     Or,
@@ -1036,23 +1049,6 @@ enum BinaryLevel {
     Additive,
     Modulo,
     Multiplicative,
-    Operand,
-}
-
-impl BinaryLevel {
-    /// The level a right operand is parsed at: one tighter, so that a second
-    /// operator of this level folds left.
-    fn tighter(self) -> Self {
-        match self {
-            Self::Or => Self::And,
-            Self::And => Self::Equality,
-            Self::Equality => Self::Comparison,
-            Self::Comparison => Self::Additive,
-            Self::Additive => Self::Modulo,
-            Self::Modulo => Self::Multiplicative,
-            Self::Multiplicative | Self::Operand => Self::Operand,
-        }
-    }
 }
 
 /// The binary operator a token spells, with its level, or `None` where the
