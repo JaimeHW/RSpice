@@ -5636,6 +5636,11 @@ impl VerilogADevice {
         &self.model.name
     }
 
+    /// The equation selected at compile time, including for a sealed model.
+    pub fn limexp_mode(&self) -> crate::LimexpMode {
+        self.model.limexp
+    }
+
     /// The variables some path of the analog block reads before assigning
     /// them, in storage order, an array once by its own name. Each keeps its
     /// value from the last accepted point (VAMS-2023 sections 4.5.10 and

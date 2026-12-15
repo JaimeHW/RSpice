@@ -82,6 +82,7 @@ pub use limexp::*;
 /// The equation a Verilog-A `limexp` site must satisfy at convergence.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "lowercase"))]
 pub enum LimexpMode {
     /// Preserve the tangent above 80 used in earlier RSpice models.
     #[default]

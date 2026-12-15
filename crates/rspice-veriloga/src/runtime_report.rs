@@ -156,6 +156,11 @@ impl RuntimeCompileReport {
             });
         }
 
+        if self.model.limexp != self.canonical_ir.metadata.limexp_mode() {
+            return Err(RuntimeArtifactIntegrityError::InvalidCanonicalIr {
+                diagnostics: vec!["compiled model and canonical IR disagree on limexp mode".into()],
+            });
+        }
         let model_digest = self.model.source_digest.as_str();
         let canonical_digest = self.canonical_ir.metadata.source_digest.as_str();
         if model_digest != canonical_digest {

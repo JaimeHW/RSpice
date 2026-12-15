@@ -230,11 +230,15 @@ fn a_document_round_trips_the_code_that_ran_it() {
         small_signal: Some(AnalogBackend::Interpreter),
         digital: vec![DigitalBackend::VerilogHost],
         generated_models: vec!["juncap200".into()],
+        runtime_limexp: Some(rspice_veriloga_runtime::LimexpMode::Strict),
+        generated_limexp: Some(rspice_veriloga_runtime::LimexpMode::Legacy),
     };
     let recorded = builder().backends(backends.clone()).build().unwrap();
     assert_eq!(recorded.backends(), Some(&backends));
     let json = recorded.to_json().unwrap();
     assert!(json.contains("\"generatedModels\""), "{json}");
+    assert!(json.contains("\"runtimeLimexp\""), "{json}");
+    assert!(json.contains("\"generatedLimexp\""), "{json}");
     assert!(json.contains("\"verilog-host\""), "{json}");
     assert!(json.contains("\"smallSignal\""), "{json}");
     let restored = AnalysisResultDocument::from_json(&json).unwrap();

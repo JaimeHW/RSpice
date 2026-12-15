@@ -1149,6 +1149,7 @@ impl VerilogACompiler {
             replay_origins,
         )?;
         let mut model = model;
+        model.limexp = analyzed.limexp;
         Self::renumber_state_slots(&mut model, &canonical_ir, measurements.control())?;
         Self::plan_charges(&mut model, &canonical_ir);
         Self::locate_analog_tasks(
@@ -1527,6 +1528,8 @@ impl VerilogACompiler {
         };
         measurements.record(PipelinePhase::BytecodeGeneration, phase_started.elapsed());
 
+        let mut model = model;
+        model.limexp = analyzed.limexp;
         let model = if let Some(check) = backend {
             let artifact = self.build_canonical_ir_artifact_from_module(
                 &check.package,
@@ -1537,7 +1540,6 @@ impl VerilogACompiler {
                 Some(&check.source_map),
                 None,
             )?;
-            let mut model = model;
             Self::renumber_state_slots(&mut model, &artifact, measurements.control())?;
             Self::plan_charges(&mut model, &artifact);
             Self::locate_analog_tasks(
@@ -2830,6 +2832,7 @@ impl VerilogACompiler {
             Some(&prepared.replay_origins),
         )?;
         let mut model = model;
+        model.limexp = analyzed.limexp;
         Self::renumber_state_slots(&mut model, &canonical_ir, measurements.control())?;
         Self::plan_charges(&mut model, &canonical_ir);
         Self::locate_analog_tasks(

@@ -1801,6 +1801,8 @@ fn generate_device_work_item(
     // `P_Q` and `P_K` from the same source on the `.va` route and from
     // OpenVAF, which both use the LRM 2.4 header's default NIST 1998 set.
     let options = CompilerOptions {
+        // Shipped models retain the equation their reference sweeps use.
+        limexp: crate::LimexpMode::Legacy,
         defines: item.compile_profile.defines,
         undefines: item.compile_profile.undefines,
         // The shipped models' `$strobe`-family calls stay warned no-ops:

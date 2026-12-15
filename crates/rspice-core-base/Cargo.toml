@@ -106,7 +106,7 @@ rustyhdf5 = { version = "1.93", default-features = false }
 # lays a dataset's header out with so that its file is the encoder's byte for byte.
 rustyhdf5-format = { version = "1.93", default-features = false }
 rspice-matrix.workspace = true
-rspice-veriloga-runtime.workspace = true
+rspice-veriloga-runtime = { workspace = true, features = ["serde"] }
 serde.workspace = true
 serde_json.workspace = true
 

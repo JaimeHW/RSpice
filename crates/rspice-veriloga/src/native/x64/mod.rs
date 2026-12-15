@@ -6749,6 +6749,7 @@ endmodule
         CompiledModel {
             name: SmolStr::new("native_x64_assignment_test"),
             source_digest: SmolStr::default(),
+            limexp: crate::LimexpMode::Legacy,
             requires_nodeset_phase: false,
             num_terminals: 0,
             terminal_names: Vec::new(),

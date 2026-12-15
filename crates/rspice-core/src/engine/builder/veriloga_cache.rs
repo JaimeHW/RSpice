@@ -1161,6 +1161,9 @@ fn artifact_pair_agrees(
     model: &rspice_veriloga::CompiledModel,
     artifact: &rspice_veriloga::canonical_ir::CanonicalIrArtifact,
 ) -> Result<(), String> {
+    if artifact.metadata.limexp_mode() != model.limexp {
+        return Err("canonical Verilog-A limexp mode does not match compiled model".into());
+    }
     if artifact.metadata.source_digest != model.source_digest {
         return Err(format!(
             "canonical Verilog-A source digest '{}' does not match compiled model digest '{}'",
@@ -2755,7 +2758,19 @@ fn registered_at_default_resolution(
                 });
                 let mut against_deck_cells = registered.clone();
                 against_deck_cells.external_cells = canonical.external_cells;
+                // The other equation is searched only for a precise
+                // refusal when this sealed source cannot be recompiled.
+                let other = match canonical.limexp {
+                    rspice_veriloga::LimexpMode::Legacy => rspice_veriloga::LimexpMode::Strict,
+                    rspice_veriloga::LimexpMode::Strict => rspice_veriloga::LimexpMode::Legacy,
+                };
+                let mut alternatives = [against_deck_cells.clone(), registered.clone()];
+                for key in &mut alternatives {
+                    key.limexp = other;
+                }
                 [against_deck_cells, registered]
+                    .into_iter()
+                    .chain(alternatives)
             })
             .filter(|key| key != canonical)
             .find_map(|key| Some((key.delay_select, cache.get_cloned(&key)?)))
@@ -2765,6 +2780,17 @@ fn registered_at_default_resolution(
     };
     if !dependencies_are_fresh_with_limits_and_abort(&entry, limits, abort)? {
         return Ok(None);
+    }
+    if entry.model.limexp != canonical.limexp {
+        return Err(cache_refusal(
+            path,
+            crate::ElaborationErrorKind::MissingSource,
+            format!(
+                "this Verilog-A runtime was compiled with limexp={}, but the deck requests limexp={}. Recompile the source with the requested mode",
+                entry.model.limexp.keyword(),
+                canonical.limexp.keyword(),
+            ),
+        ));
     }
     if compiled_under != canonical.delay_select {
         let option = canonical.delay_select.keyword();
@@ -3381,12 +3407,7 @@ fn register_precompiled_veriloga_entry_with_dependencies(
     // A registration is this session's: the store files only what a compile
     // here made, under the options it was made with.
     let mut key = VerilogASourceKey::new(&canonical_source, None);
-    key.limexp = entry
-        .canonical_ir
-        .as_ref()
-        .map_or(rspice_veriloga::LimexpMode::Legacy, |ir| {
-            ir.metadata.limexp_mode()
-        });
+    key.limexp = entry.model.limexp;
     retain_veriloga_model(
         key,
         entry,
@@ -3502,10 +3523,8 @@ impl PreparedProjectVerilogARegistration {
         let mut key = VerilogASourceKey::new(&self.key, None);
         key.external_cells = self.cells;
         key.delay_select = self.delay_select;
-        if let CachedVerilogASource::Runtime(entry) = &self.entry
-            && let Some(ir) = &entry.canonical_ir
-        {
-            key.limexp = ir.metadata.limexp_mode();
+        if let CachedVerilogASource::Runtime(entry) = &self.entry {
+            key.limexp = entry.model.limexp;
         }
         key
     }
@@ -3719,12 +3738,23 @@ pub fn hold_installed_project_veriloga_runtimes<'a>(
     let mut cache = veriloga_source_cache()
         .write()
         .map_err(|_| "failed to acquire Verilog-A cache lock".to_owned())?;
-    for (key, fingerprint) in &wanted {
-        let installed = match cache.get(key) {
-            Some(CachedVerilogASource::Runtime(entry)) => entry.artifact_fingerprint()?,
-            _ => return Ok(None),
-        };
-        if installed != *fingerprint {
+    for (key, fingerprint) in &mut wanted {
+        // The sealed fingerprint includes both artifacts and therefore
+        // the equation. Try each key before reopening a sealed payload.
+        let mut found = false;
+        for mode in [
+            rspice_veriloga::LimexpMode::Legacy,
+            rspice_veriloga::LimexpMode::Strict,
+        ] {
+            key.limexp = mode;
+            if let Some(CachedVerilogASource::Runtime(entry)) = cache.get(key)
+                && entry.artifact_fingerprint()? == *fingerprint
+            {
+                found = true;
+                break;
+            }
+        }
+        if !found {
             return Ok(None);
         }
     }
@@ -4506,6 +4536,23 @@ endmodule
             "the very artifact installed"
         );
         assert_eq!(canonical_ir.hir.module_name.as_str(), "sealed_conductance");
+        let error = lookup_cached_veriloga_with_limits_and_abort(
+            &key,
+            None,
+            &DeckHdl {
+                limexp: rspice_veriloga::LimexpMode::Strict,
+                ..Default::default()
+            },
+            ResourceLimits::default(),
+            &crate::NoAbort,
+        )
+        .err()
+        .expect("a sealed legacy model cannot satisfy a strict deck");
+        let message = error.to_string();
+        assert!(
+            message.contains("limexp=legacy") && message.contains("limexp=strict"),
+            "{message}"
+        );
         assert!(held.runtime_artifact(&other).is_none());
         drop(held);
 

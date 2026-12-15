@@ -1677,14 +1677,16 @@ impl CircuitData {
         #[cfg(feature = "veriloga")]
         {
             use crate::backends::{DigitalBackend, ExecutionBackends};
-            let runtime = !self.veriloga_devices.is_empty()
-                || self
-                    .mixed_signal_hosts
+            let runtime = self.veriloga_devices.iter().next().or_else(|| {
+                self.mixed_signal_hosts
                     .iter()
-                    .any(|host| host.analog_device().has_analog_equations());
-            let analog = runtime.then(crate::device::veriloga::runtime_analog_backend);
+                    .map(|host| host.analog_device())
+                    .find(|device| device.has_analog_equations())
+            });
+            let analog = runtime.map(|_| crate::device::veriloga::runtime_analog_backend());
             ran.merge(&ExecutionBackends {
                 analog: analog.into_iter().collect(),
+                runtime_limexp: runtime.map(|device| device.limexp_mode()),
                 digital: (!self.mixed_signal_hosts.is_empty())
                     .then_some(DigitalBackend::VerilogHost)
                     .into_iter()
@@ -1704,6 +1706,7 @@ impl CircuitData {
             ran.merge(&crate::backends::ExecutionBackends {
                 analog: vec![crate::backends::AnalogBackend::GeneratedModel],
                 generated_models: models,
+                generated_limexp: Some(rspice_veriloga_runtime::LimexpMode::Legacy),
                 ..crate::backends::ExecutionBackends::default()
             });
         }

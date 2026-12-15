@@ -65,6 +65,10 @@ pub struct CompiledModel {
     /// unrelated MIR/HIR.
     #[serde(default)]
     pub source_digest: SmolStr,
+    /// The selected `limexp` equation. Artifacts predating the option use
+    /// the legacy tangent above 80.
+    #[serde(default)]
+    pub limexp: crate::LimexpMode,
     /// Simulation-phase code queries `analysis("nodeset")`. Initializers alone
     /// do not request a nodeset solve. Required in serialized artifacts so an
     /// older cache cannot silently disable model-defined nodesets.

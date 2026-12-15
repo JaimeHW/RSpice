@@ -91,6 +91,13 @@ pub struct ExecutionBackends {
     pub digital: Vec<DigitalBackend>,
     /// The generated compact models, by module name.
     pub generated_models: Vec<String>,
+    /// The equation the compiled runtime modules actually use. A sealed
+    /// runtime and a deck must agree before the engine can install it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_limexp: Option<rspice_veriloga_runtime::LimexpMode>,
+    /// Shipped models keep the mode they were generated with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generated_limexp: Option<rspice_veriloga_runtime::LimexpMode>,
 }
 
 impl ExecutionBackends {
@@ -105,6 +112,8 @@ impl ExecutionBackends {
         }
         union(&mut self.analog, &other.analog);
         self.small_signal = self.small_signal.or(other.small_signal);
+        self.runtime_limexp = self.runtime_limexp.or(other.runtime_limexp);
+        self.generated_limexp = self.generated_limexp.or(other.generated_limexp);
         union(&mut self.digital, &other.digital);
         union(&mut self.generated_models, &other.generated_models);
     }
@@ -140,6 +149,12 @@ impl std::fmt::Display for ExecutionBackends {
                 f.write_str(", ")?;
             }
             f.write_str(backend.label())?;
+        }
+        if let Some(mode) = self.runtime_limexp {
+            write!(f, "; runtime limexp: {}", mode.keyword())?;
+        }
+        if let Some(mode) = self.generated_limexp {
+            write!(f, "; generated limexp: {}", mode.keyword())?;
         }
         Ok(())
     }

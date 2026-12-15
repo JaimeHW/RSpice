@@ -1137,6 +1137,7 @@ pub(crate) fn for_each_program_mut(
     let CompiledModel {
         name: _,
         source_digest: _,
+        limexp: _,
         requires_nodeset_phase: _,
         num_terminals: _,
         terminal_names: _,

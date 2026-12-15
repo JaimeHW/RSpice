@@ -85,8 +85,26 @@ fn a_runtime_compiled_module_names_the_runtime_of_this_build() {
     assert!(ran.digital.is_empty(), "{ran}");
     assert_eq!(
         ran.to_string(),
-        format!("analog: {}; digital: none", RUNTIME.label())
+        format!(
+            "analog: {}; digital: none; runtime limexp: legacy",
+            RUNTIME.label()
+        )
     );
+}
+
+#[test]
+fn a_result_names_the_runtime_limexp_equation() {
+    use rspice_veriloga_runtime::LimexpMode;
+    let model = SourceFile::new("va", RESISTOR);
+    for mode in [LimexpMode::Strict, LimexpMode::Legacy] {
+        let result = ran(&format!(
+            "* conductance\n.options limexp={}\nv1 in 0 1\nx1 in 0 vres\n.va \"{}\" vres\n.op\n.end\n",
+            mode.keyword(),
+            model.path()
+        ));
+        assert_eq!(result.runtime_limexp, Some(mode));
+        assert!(result.generated_limexp.is_none());
+    }
 }
 
 /// A small-signal analysis names what measured the runtime module's
@@ -132,7 +150,7 @@ fn a_small_signal_analysis_names_what_measured_the_runtime_module() {
     assert_eq!(
         ac.to_string(),
         format!(
-            "analog: {0}; small-signal: {0}; digital: none",
+            "analog: {0}; small-signal: {0}; digital: none; runtime limexp: legacy",
             RUNTIME.label()
         )
     );
@@ -145,7 +163,7 @@ fn a_small_signal_analysis_names_what_measured_the_runtime_module() {
     assert_eq!(
         noise.to_string(),
         format!(
-            "analog: {0}; small-signal: {0}; digital: none",
+            "analog: {0}; small-signal: {0}; digital: none; runtime limexp: legacy",
             RUNTIME.label()
         )
     );
@@ -201,7 +219,14 @@ fn an_xspice_digital_model_names_xspice() {
 #[cfg(feature = "veriloga-model-diode-cmc")]
 #[test]
 fn a_generated_compact_model_is_named_by_its_module() {
-    let ran = ran("* diode\nv1 in 0 0.6\nr1 in a 1k\nxd a 0 diode_cmc\n.op\n.end\n");
+    let ran = ran(
+        "* diode\n.options limexp=strict\nv1 in 0 0.6\nr1 in a 1k\nxd a 0 diode_cmc\n.op\n.end\n",
+    );
+    assert_eq!(
+        ran.generated_limexp,
+        Some(rspice_veriloga_runtime::LimexpMode::Legacy)
+    );
+    assert!(ran.runtime_limexp.is_none());
     assert_eq!(ran.analog, [AnalogBackend::GeneratedModel], "{ran}");
     assert!(
         ran.generated_models
