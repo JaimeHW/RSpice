@@ -99,13 +99,10 @@ impl LibraryCellInstance {
 #[must_use]
 pub fn names_verilog_family_source(source: &std::path::Path) -> bool {
     source
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            ["va", "vams", "v"]
-                .iter()
-                .any(|family| extension.eq_ignore_ascii_case(family))
-        })
+        .file_name()
+        .and_then(|file| file.to_str())
+        .and_then(crate::library::ViewType::of_hdl_root)
+        .is_some()
 }
 
 #[cfg(test)]

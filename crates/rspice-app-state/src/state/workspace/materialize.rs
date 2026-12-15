@@ -54,7 +54,7 @@ pub(super) fn validate_source_file(
         .filter(|name| !name.trim().is_empty())
         .unwrap_or(&binding.cell);
     let declaration_found = match view_type {
-        ViewType::Verilog | ViewType::VerilogA | ViewType::VerilogAms => {
+        ViewType::Verilog | ViewType::VerilogA | ViewType::VerilogAms | ViewType::SystemVerilog => {
             source.lines().any(|line| {
                 let code = line.split("//").next().unwrap_or_default();
                 let mut tokens = code

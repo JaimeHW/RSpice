@@ -153,6 +153,30 @@ impl ProjectCompile {
                 _ => None,
             }
         });
+        // The anonymous-source entry point has no file name and therefore
+        // uses the Verilog-AMS keyword set. Even a single implicit .sv top
+        // must retain its logical name all the way into the compiler.
+        let selected_module = if selected_module.is_none()
+            && rspice_design::library::ViewType::of_hdl_root(bundle.root().logical_path())
+                == Some(rspice_design::library::ViewType::SystemVerilog)
+        {
+            let sources =
+                build_profile::project_bundle_as_virtual_with_profile(bundle, &resolved.profile)
+                    .map_err(ProjectVerilogACompileError::SourceClosure)?;
+            let prepared = VerilogACompiler::new(options.clone())
+                .prepare_virtual_runtime_source(&sources, project_virtual_compile_limits())
+                .map_err(|failure| ProjectVerilogACompileError::Virtual(Box::new(failure)))?;
+            let mut names = prepared.module_names();
+            let name = names
+                .next()
+                .ok_or(ProjectVerilogACompileError::RootModuleRequired)?;
+            if names.next().is_some() {
+                return Err(ProjectVerilogACompileError::RootModuleRequired);
+            }
+            Some(name.to_owned())
+        } else {
+            selected_module
+        };
         if let Some(module_name) = selected_module.as_deref() {
             resolved
                 .profile

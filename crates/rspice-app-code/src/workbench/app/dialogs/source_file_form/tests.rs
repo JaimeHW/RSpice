@@ -162,7 +162,7 @@ fn the_bundles_other_refusals_are_worded_and_the_rest_fall_back_to_its_own() {
         .expect_err("the main file needs a Verilog-A extension");
     assert_eq!(
         name_error(&main, "gain.txt", english()),
-        "The main file must end in '.va', '.vams' or '.v'."
+        "The main file must end in '.va', '.vams', '.v' or '.sv'."
     );
     let duplicate = ProjectSourceError::DuplicateLogicalPath {
         logical_path: "gain.va".to_owned(),

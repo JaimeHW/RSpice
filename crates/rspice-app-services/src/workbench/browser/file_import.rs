@@ -33,7 +33,7 @@ impl BrowserTextImportKind {
             Self::ResultDataset => "result dataset",
             Self::Schematic => "schematic",
             Self::SymbolDefinition => "symbol definition",
-            Self::VerilogA => "Verilog-A/AMS source",
+            Self::VerilogA => "Verilog, Verilog-A/AMS or SystemVerilog source",
         }
     }
 

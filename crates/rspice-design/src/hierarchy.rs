@@ -1953,6 +1953,7 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
                     | ViewType::Verilog
                     | ViewType::VerilogA
                     | ViewType::VerilogAms
+                    | ViewType::SystemVerilog
                     | ViewType::Spice
             )
         });
@@ -1993,6 +1994,7 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
                 | ViewType::VerilogA
                 | ViewType::Verilog
                 | ViewType::VerilogAms
+                | ViewType::SystemVerilog
                 | ViewType::Extracted
         ) {
             return Err(format!(

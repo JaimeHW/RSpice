@@ -41,6 +41,8 @@ pub enum ViewType {
     Config,
     /// Custom/user-defined view
     Custom,
+    /// The compiler's supported IEEE 1800 real-number modeling subset.
+    SystemVerilog,
 }
 
 impl ViewType {
@@ -53,6 +55,7 @@ impl ViewType {
             ViewType::Verilog => "verilog",
             ViewType::VerilogA => "veriloga",
             ViewType::VerilogAms => "verilogams",
+            ViewType::SystemVerilog => "systemverilog",
             ViewType::Spice => "spice",
             ViewType::Document => "doc",
             ViewType::Extracted => "extracted",
@@ -73,6 +76,7 @@ impl ViewType {
             ViewType::Testbench => "testbench",
             ViewType::Verilog => "Verilog",
             ViewType::VerilogAms => "Verilog-AMS",
+            ViewType::SystemVerilog => "SystemVerilog",
             ViewType::Spice => "SPICE",
             ViewType::Document => "document",
             ViewType::Extracted => "extracted",
@@ -93,15 +97,14 @@ impl ViewType {
         }
     }
 
-    /// Whether this is a Verilog-family source view: Verilog, Verilog-A or
-    /// Verilog-AMS. One compiler reads all three (Verilog-AMS LRM 2.4 over
-    /// IEEE 1364-2005), so a view of any of them that owns a project source
+    /// Whether this is a Verilog-family source view. A single compiler
+    /// selects the language by file name, so a view that owns a project source
     /// compiles, draws its symbol from its module's ports and netlists the
     /// same way.
     pub const fn is_hdl_source(&self) -> bool {
         matches!(
             self,
-            ViewType::Verilog | ViewType::VerilogA | ViewType::VerilogAms
+            ViewType::Verilog | ViewType::VerilogA | ViewType::VerilogAms | ViewType::SystemVerilog
         )
     }
 
@@ -112,23 +115,26 @@ impl ViewType {
             ViewType::Verilog => Some(".v"),
             ViewType::VerilogA => Some(".va"),
             ViewType::VerilogAms => Some(".vams"),
+            ViewType::SystemVerilog => Some(".sv"),
             _ => None,
         }
     }
 
     /// The Verilog-family view type a root file of this name is the source
     /// of, by its extension, case-insensitively: `.v` Verilog, `.va`
-    /// Verilog-A and `.vams` Verilog-AMS. The inverse of
+    /// Verilog-A, `.vams` Verilog-AMS and `.sv` SystemVerilog. The inverse of
     /// [`Self::hdl_root_extension`]; any other file is the root of none.
     pub fn of_hdl_root(file_name: &str) -> Option<Self> {
-        let (_, extension) = file_name.rsplit_once('.')?;
-        [ViewType::Verilog, ViewType::VerilogA, ViewType::VerilogAms]
-            .into_iter()
-            .find(|view_type| {
-                view_type
-                    .hdl_root_extension()
-                    .is_some_and(|root| root[1..].eq_ignore_ascii_case(extension))
-            })
+        let leaf = file_name.rsplit(['/', '\\']).next()?;
+        let (stem, extension) = leaf.rsplit_once('.')?;
+        if stem.is_empty() {
+            return None;
+        }
+        Self::ALL.into_iter().find(|view_type| {
+            view_type
+                .hdl_root_extension()
+                .is_some_and(|root| root[1..].eq_ignore_ascii_case(extension))
+        })
     }
 
     /// Parse view type from string
@@ -140,6 +146,7 @@ impl ViewType {
             "verilog" | "v" => ViewType::Verilog,
             "veriloga" | "va" => ViewType::VerilogA,
             "verilogams" | "vams" => ViewType::VerilogAms,
+            "systemverilog" | "sv" => ViewType::SystemVerilog,
             "spice" | "sp" => ViewType::Spice,
             "doc" | "document" => ViewType::Document,
             "extracted" | "ext" => ViewType::Extracted,
@@ -150,13 +157,14 @@ impl ViewType {
     }
 
     /// All standard view types
-    pub const ALL: [ViewType; 12] = [
+    pub const ALL: [ViewType; 13] = [
         ViewType::Schematic,
         ViewType::Symbol,
         ViewType::Testbench,
         ViewType::Verilog,
         ViewType::VerilogA,
         ViewType::VerilogAms,
+        ViewType::SystemVerilog,
         ViewType::Spice,
         ViewType::Document,
         ViewType::Extracted,
@@ -251,7 +259,10 @@ mod caption_tests {
             .filter(ViewType::is_hdl_source)
             .map(|view| view.hdl_root_extension())
             .collect::<Vec<_>>();
-        assert_eq!(family, [Some(".v"), Some(".va"), Some(".vams")]);
+        assert_eq!(
+            family,
+            [Some(".v"), Some(".va"), Some(".vams"), Some(".sv")]
+        );
     }
 
     /// A root file's extension names the view it is the source of, the
@@ -261,6 +272,19 @@ mod caption_tests {
         assert_eq!(ViewType::of_hdl_root("sar8.v"), Some(ViewType::Verilog));
         assert_eq!(ViewType::of_hdl_root("cmp.VA"), Some(ViewType::VerilogA));
         assert_eq!(ViewType::of_hdl_root("tb.vams"), Some(ViewType::VerilogAms));
+        assert_eq!(
+            ViewType::of_hdl_root("gain.SV"),
+            Some(ViewType::SystemVerilog)
+        );
+        assert_eq!(ViewType::of_hdl_root("pkg.svh"), None);
+        assert_eq!(
+            ViewType::from_name("systemverilog"),
+            ViewType::SystemVerilog
+        );
+        assert_eq!(
+            ViewType::SystemVerilog.caption_for("systemverilog"),
+            "SystemVerilog"
+        );
         assert_eq!(ViewType::of_hdl_root("body.inc"), None);
         assert_eq!(ViewType::of_hdl_root("vams"), None);
     }

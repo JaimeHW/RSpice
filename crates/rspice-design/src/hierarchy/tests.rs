@@ -679,6 +679,7 @@ fn the_built_in_default_reads_as_the_resolver_follows_it() {
             ViewType::Verilog,
             ViewType::VerilogA,
             ViewType::VerilogAms,
+            ViewType::SystemVerilog,
             ViewType::Extracted
         ]
     );

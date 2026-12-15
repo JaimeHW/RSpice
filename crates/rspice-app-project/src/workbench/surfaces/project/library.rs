@@ -1924,6 +1924,7 @@ fn open_view_label(view_type: ViewType) -> &'static str {
         ViewType::Verilog => "Open Verilog",
         ViewType::VerilogA => "Open Verilog-A",
         ViewType::VerilogAms => "Open Verilog-AMS",
+        ViewType::SystemVerilog => "Open SystemVerilog",
         ViewType::Spice => "Open SPICE source",
         ViewType::Document => "Open document",
         ViewType::Extracted => "Open extracted view",

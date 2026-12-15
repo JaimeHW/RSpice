@@ -22,6 +22,148 @@ const PARAMS: &str = "  parameter real g = 2;\n";
 
 const BODY: &str = "    I(a, b) <+ g * V(a, b);\n";
 
+const SV_PACKAGE: &str = include_str!("../../../../../tests/gui-reference/types.svh");
+const SV_DOUBLER: &str = include_str!("../../../../../tests/gui-reference/doubler.sv");
+
+/// Start with the picked files. Use the resulting library pin names and the
+/// actual toolbar, schematic, Run and measurement controls for the rest.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn imported_sv_cell_doubles_a_voltage_through_run_and_reopen() {
+    use crate::feature_tests::engineer::{Engineer, kept, pin};
+    use egui::accesskit::Role;
+
+    let mut e = Engineer::new_project("realnumber");
+    let app = &mut e.replay.app;
+    app.execute_command_key(SourceCommand::ImportVerilogA.key());
+    source_editing::complete_veriloga_files_pick(
+        &mut app.source_editing_parts(),
+        &[("doubler.sv", SV_DOUBLER), ("types.svh", SV_PACKAGE)],
+        None,
+    );
+    e.press("Create cells", Role::Button);
+    super::veriloga_design::wait_for_compile(&themed_context(), &mut e.replay.app);
+    e.top_sheet();
+    let source = e.place(
+        "voltage source",
+        "Voltage Source",
+        (120, 240),
+        &[("Name", "v1"), ("DC voltage, V", "0.25")],
+    );
+    e.connect(&source, &["vin", "0"]);
+    let block = e.place("doubler", "doubler", (400, 240), &[("Name", "x1")]);
+    e.label(pin(&block, "x"), "vin");
+    e.label(pin(&block, "y"), "out");
+    let load = e.place(
+        "resistor",
+        "Resistor",
+        (700, 240),
+        &[("Name", "r1"), ("Resistance, Ω", "1k")],
+    );
+    e.connect(&load, &["out", "0"]);
+    e.transient("100p", "10n");
+    e.run();
+    let output = "avg(V(out), 8n, 9n)";
+    let value = e.measure(output);
+    assert!((value - 0.5).abs() < 1e-6, "V(out) = {value}");
+    assert_eq!(kept(&e.reopened(), output), value);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn systemverilog_doubler_import() {
+    use rspice_app_services::workbench::lifecycle::project_lifecycle::{
+        DestinationAuthority, SaveScope, save_native,
+    };
+    use rspice_app_state::state::{PortDirection, ViewType};
+    use rspice_design::library::metadata::{PortCarrier, decode_source_view_ports};
+    let mut app = open_project_app();
+    app.execute_command_key(SourceCommand::ImportVerilogA.key());
+    source_editing::complete_veriloga_files_pick(
+        &mut app.source_editing_parts(),
+        &[("types.svh", SV_PACKAGE), ("doubler.sv", SV_DOUBLER)],
+        None,
+    );
+    let form = form(&app);
+    assert_eq!(form.file_name, "doubler.sv");
+    assert_eq!(form.chosen, ["doubler"], "{:?}", form.closure);
+    assert_eq!(
+        form.closure.edges,
+        [("doubler.sv".to_owned(), "types.svh".to_owned())]
+    );
+    assert!(
+        app.state
+            .code
+            .source_editing
+            .veriloga
+            .import_queue
+            .is_empty()
+    );
+    let first = app
+        .commit_veriloga_import()
+        .expect("the selected module becomes a view");
+    let ctx = themed_context();
+    super::veriloga_design::wait_for_compile(&ctx, &mut app);
+    assert_eq!(first.view, "systemverilog");
+    let check = |app: &RSpiceApp| {
+        let model = &app.state.model;
+        let cell = model
+            .library_manager
+            .get_library(&first.library)
+            .unwrap()
+            .get_cell(&first.cell)
+            .unwrap();
+        assert!(cell.get_view("symbol").is_some(), "compile drew a symbol");
+        let view = cell.get_view(&first.view).unwrap();
+        assert_eq!(view.view_type, ViewType::SystemVerilog);
+        let ports = decode_source_view_ports(&view.metadata["veriloga.ports"]).unwrap();
+        assert_eq!(
+            ports
+                .iter()
+                .map(|p| (p.name.as_str(), p.direction, p.carrier))
+                .collect::<Vec<_>>(),
+            [
+                ("x", PortDirection::In, PortCarrier::Real),
+                ("y", PortDirection::Out, PortCarrier::Real),
+            ]
+        );
+        let bundle = model
+            .workspace
+            .content
+            .project_sources
+            .bundle_for_owner(&ProjectSourceOwner::cell_view(first.clone()))
+            .unwrap();
+        assert_eq!(bundle.root().logical_path(), "doubler.sv");
+        assert_eq!(bundle.file_content("types.svh"), Some(SV_PACKAGE));
+        assert_eq!(bundle.root().content(), SV_DOUBLER);
+    };
+    check(&app);
+    let folder = folder_with("systemverilog", &[]);
+    let path = folder.join("doubler.rspiceproj");
+    save_native(
+        &mut app.state,
+        SaveScope::AllDocuments,
+        &path,
+        DestinationAuthority::UserSelected,
+    )
+    .unwrap();
+    drop(app);
+    let mut reopened = RSpiceApp::test_instance();
+    assert!(reopened.state.load_project_from_path(&path));
+    check(&reopened);
+    let model = &reopened.state.model;
+    let candidate = rspice_app_state::state::library_cell_placement_candidates(
+        &model.library_manager,
+        &model.workspace,
+    )
+    .into_iter()
+    .find(|candidate| candidate.cell == first.cell && candidate.view == first.view)
+    .expect("the saved cell is on the shelf");
+    assert!(candidate.ready, "{}", candidate.unavailable_reason);
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
 /// A folder of its own under the system's temporary directory, holding
 /// `files`.
 fn folder_with(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
@@ -38,7 +180,7 @@ fn folder_with(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
 }
 
 /// Where the frame's accessibility tree places `name`.
-fn named(output: &egui::FullOutput, name: &str) -> Option<egui::Rect> {
+pub(super) fn named(output: &egui::FullOutput, name: &str) -> Option<egui::Rect> {
     output
         .platform_output
         .accesskit_update
@@ -55,7 +197,7 @@ fn named(output: &egui::FullOutput, name: &str) -> Option<egui::Rect> {
 }
 
 /// Settle the frame, then press and release the pointer on `name`.
-fn click(ctx: &egui::Context, app: &mut RSpiceApp, name: &str) {
+pub(super) fn click(ctx: &egui::Context, app: &mut RSpiceApp, name: &str) {
     frame(ctx, app, DESKTOP);
     let output = frame(ctx, app, DESKTOP);
     let at = named(&output, name)
