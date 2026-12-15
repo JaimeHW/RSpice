@@ -48,8 +48,7 @@ pub(super) fn plan_conversions(
     // discipline, share one instance, which reads their resolved drive; every
     // other port has its own. Keyed by net, module, discipline and kind, to
     // the pending converter the first such port planned.
-    let mut shared_modules: Vec<((usize, String, String, XspiceAutoBridgeKind), usize)> =
-        Vec::new();
+    let mut shared_modules = BTreeMap::new();
     for (host_index, host) in circuit.mixed_signal_hosts.iter().enumerate() {
         for (port_index, (port, signal)) in host.direct_event_ports().enumerate() {
             if crate::event_net::joins_on_event_kernel(
@@ -120,14 +119,7 @@ pub(super) fn plan_conversions(
                         && (real_output || selected.signature().is_none())
                         && segment.is_none()
                 })
-                .map(|selected| {
-                    (
-                        port.node,
-                        selected.name.clone(),
-                        discipline.to_owned(),
-                        kind,
-                    )
-                });
+                .map(|selected| (port.node, selected.name.clone(), discipline, kind));
             let scoped = metadata.get(&port.node);
             // A built-in converter binds live to the net the HDL port's
             // supplySensitivity names, above `.param vcc` and a numeric
@@ -198,9 +190,8 @@ pub(super) fn plan_conversions(
             }
             // Resolve every candidate before merging. A statement can bind a
             // common rail even when the ports name different supplies.
-            if let Some(key) = &merge_key
-                && let Some(&(_, index)) = shared_modules.iter().find(|(planned, _)| planned == key)
-            {
+            let shared = merge_key.map(|key| *shared_modules.entry(key).or_insert(pending.len()));
+            if let Some(index) = shared.filter(|&index| index < pending.len()) {
                 let first = &pending[index].3;
                 let existing = first.connect_module.as_ref().expect("selected converter");
                 let candidate = selected.as_ref().expect("selected converter");
@@ -245,9 +236,6 @@ pub(super) fn plan_conversions(
             // names. Allocate the same spelling here to retain node identity.
             let event_name =
                 format!("{}.{}__event{suffix}", host.instance_name(), signal).to_uppercase();
-            if let Some(key) = merge_key {
-                shared_modules.push((key, pending.len()));
-            }
             pending.push((
                 members,
                 event_name,

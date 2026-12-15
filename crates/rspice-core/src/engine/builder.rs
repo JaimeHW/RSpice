@@ -3089,7 +3089,7 @@ fn xspice_meter_measured_value(
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum XspiceAutoBridgeKind {
     Adc,
     Dac,
