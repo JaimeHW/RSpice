@@ -991,7 +991,8 @@ pub(crate) fn canonical_state_site_scan(
     })
 }
 
-pub(crate) fn canonical_state_slots_for_equation(
+#[cfg(test)]
+fn canonical_state_slots_for_equation(
     model: SmolStr,
     mir: &MirModel,
     equation_id: EquationId,
@@ -1015,22 +1016,8 @@ pub(crate) fn canonical_state_slots_for_equation(
     )
 }
 
-pub(crate) fn canonical_table_lookup_slots_for_equation(
-    model: SmolStr,
-    mir: &MirModel,
-    equation_id: EquationId,
-    bytecode_program: &BytecodeProgram,
-) -> JitResult<Vec<(ExprId, usize)>> {
-    canonical_state_slots_for_equation(
-        model,
-        mir,
-        equation_id,
-        bytecode_program,
-        CanonicalStateOperator::TableLookup,
-    )
-}
-
-pub(crate) fn canonical_state_slots_for_expression(
+#[cfg(test)]
+fn canonical_state_slots_for_expression(
     model: SmolStr,
     mir: &MirModel,
     expr_id: ExprId,

@@ -9,8 +9,8 @@ use super::current_dependencies::JitCurrentDependencies as NativeCurrentDependen
 use super::expr::{
     BranchUnknownRuntimeMapping, CanonicalDerivativeAxis, EntryKind, NativeIdentifierIndex,
     NativeLoweringLimits, NativeOp, NativeProgram, PriorCurrentProbe, canonical_state_site_scan,
-    canonical_table_lookup_slots_for_equation, constant_dynamic_variable_slot, format_current_pair,
-    native_op_stack_effect, pair_canonical_state_slots,
+    constant_dynamic_variable_slot, format_current_pair, native_op_stack_effect,
+    pair_canonical_state_slots,
 };
 #[cfg(feature = "native")]
 use super::model_plan::NativeObservationPlan;
@@ -291,6 +291,9 @@ fn build_model_plan_inner(
             policy,
             AssignmentRootPolicy::CfgPreludeSlots | AssignmentRootPolicy::CfgSourceEvaluation
         ) {
+            let sites =
+                CanonicalExpressionStateSlots::for_stamp(model, canonical_mir, stamp_index)?;
+            let base_limits = sites.apply(base_limits);
             let value_limits = base_limits
                 .with_available_current_pairs(&available_current_pairs)
                 .with_prior_current_probes(&prior_current_probes);
@@ -358,15 +361,6 @@ fn build_model_plan_inner(
             let jacobian_limits = base_limits
                 .with_available_current_pairs(&jacobian_current_pairs)
                 .with_prior_current_probes(&jacobian_prior_current_probes);
-            let jacobian_table_lookup_slots = match canonical_mir {
-                Some(mir) => canonical_table_lookup_slots_for_equation(
-                    model.name.clone(),
-                    mir,
-                    canonical_equation_id(model, stamp_index)?,
-                    &stamp.value_program,
-                )?,
-                None => Vec::new(),
-            };
             let mut stamp_jacobians = Vec::with_capacity(stamp.jacobian_programs.len());
             let mut stamp_jacobian_current_dependencies =
                 Vec::with_capacity(stamp.jacobian_programs.len());
@@ -381,7 +375,6 @@ fn build_model_plan_inner(
                     stamp_index,
                     jacobian,
                     jacobian_limits,
-                    &jacobian_table_lookup_slots,
                 )?);
                 stamp_jacobian_current_dependencies
                     .push(program.current_pair_dependencies().to_vec());
@@ -650,19 +643,13 @@ fn lower_limiter_correction_program(
 ) -> JitResult<NativeProgram> {
     if let Some(mir) = canonical_mir {
         let equation_id = canonical_equation_id(model, stamp_index)?;
-        let slots = CanonicalExpressionStateSlots::for_equation(
-            model,
-            mir,
-            equation_id,
-            &model.stamp_programs[stamp_index].value_program,
-        )?;
         return NativeProgram::from_mir_derivative(
             model.name.clone(),
             EntryKind::Jacobian,
             mir,
             equation_id,
             CanonicalDerivativeAxis::LimiterCorrection,
-            slots.apply(limits),
+            limits,
         );
     }
     NativeProgram::from_bytecode(model.name.clone(), EntryKind::Jacobian, program, limits)
@@ -674,34 +661,17 @@ fn lower_jacobian_program(
     stamp_index: usize,
     jacobian: &JacobianEntry,
     limits: NativeLoweringLimits<'_>,
-    table_lookup_slots: &[(ExprId, usize)],
 ) -> JitResult<NativeProgram> {
     if let Some(mir) = canonical_mir {
         let equation_id = canonical_equation_id(model, stamp_index)?;
         let axis = canonical_derivative_axis_for_column(model, mir, &jacobian.col_axis)?;
-        // Differentiation removes some state reads (ddt becomes a stateless
-        // coefficient, for example) while retaining others such as Laplace.
-        // Correlate the complete canonical equation with its primal program;
-        // every derivative reads the same already-renumbered operator slots.
-        let state_slots = CanonicalExpressionStateSlots::for_equation(
-            model,
-            mir,
-            equation_id,
-            &model.stamp_programs[stamp_index].value_program,
-        )?;
         return NativeProgram::from_mir_derivative(
             model.name.clone(),
             EntryKind::Jacobian,
             mir,
             equation_id,
             axis,
-            // Jacobian bytecode carries table derivative actions rather than
-            // TableLookup, so its table id comes from the stamp-value
-            // program. Apply that mapping last: an otherwise-empty state
-            // scan must not replace it with an empty table map.
-            state_slots
-                .apply(limits)
-                .with_canonical_table_lookup_slots(table_lookup_slots),
+            limits,
         );
     }
 
@@ -724,19 +694,13 @@ fn lower_reactive_jacobian_program(
         let equation_id = canonical_equation_id(model, stamp_index)?;
         let axis =
             canonical_derivative_axis_for_column(model, reactive_mir, &reactive_jacobian.col_axis)?;
-        let table_lookup_slots = canonical_table_lookup_slots_for_equation(
-            model.name.clone(),
-            reactive_mir,
-            equation_id,
-            &reactive_jacobian.program,
-        )?;
         return NativeProgram::from_mir_derivative(
             model.name.clone(),
             EntryKind::ReactiveJacobian,
             reactive_mir,
             equation_id,
             axis,
-            limits.with_canonical_table_lookup_slots(&table_lookup_slots),
+            limits,
         );
     }
 
@@ -2368,21 +2332,12 @@ fn lower_stamp_value_program(
     limits: NativeLoweringLimits<'_>,
 ) -> JitResult<NativeProgram> {
     if let Some(mir) = canonical_mir {
-        let equation_id = u32::try_from(stamp_index)
-            .map(EquationId::new)
-            .map_err(|_| JitError::InvalidCanonicalIr {
-                model: model.name.clone(),
-                detail: format!("stamp index {stamp_index} exceeds canonical equation id range")
-                    .into(),
-            })?;
-        let state_slots =
-            CanonicalExpressionStateSlots::for_equation(model, mir, equation_id, bytecode_program)?;
         return NativeProgram::from_mir_equation(
             model.name.clone(),
             EntryKind::StampValue,
             mir,
-            equation_id,
-            state_slots.apply(limits),
+            canonical_equation_id(model, stamp_index)?,
+            limits,
         );
     }
 
@@ -3921,12 +3876,19 @@ struct CanonicalExpressionStateSlots {
 }
 
 impl CanonicalExpressionStateSlots {
-    fn for_equation(
+    /// Bind the whole equation to its primal program once, before lowering
+    /// any derivative. Charge extraction preserves operator expression IDs
+    /// but drops the outer ddt, and the derivative can omit or repeat other
+    /// state reads. Neither transformed tree can be paired by position.
+    fn for_stamp(
         model: &CompiledModel,
-        mir: &MirModel,
-        equation_id: EquationId,
-        bytecode_program: &BytecodeProgram,
+        mir: Option<&MirModel>,
+        stamp_index: usize,
     ) -> JitResult<Self> {
+        let Some(mir) = mir else {
+            return Ok(Self::default());
+        };
+        let equation_id = canonical_equation_id(model, stamp_index)?;
         let equation = mir.equations.get(usize::from(equation_id)).ok_or_else(|| {
             JitError::InvalidCanonicalIr {
                 model: model.name.clone(),
@@ -3934,7 +3896,12 @@ impl CanonicalExpressionStateSlots {
                     .into(),
             }
         })?;
-        Self::for_expression(model, mir, equation.expression.id, bytecode_program)
+        Self::for_expression(
+            model,
+            mir,
+            equation.expression.id,
+            &model.stamp_programs[stamp_index].value_program,
+        )
     }
 
     fn for_expression(
@@ -4425,6 +4392,8 @@ fn mark_canonical_entry_variable_roots(
             mark_native_program_variable_reads(&program, live);
         }
 
+        let sites = CanonicalExpressionStateSlots::for_stamp(model, Some(mir), stamp_index)?;
+        let limits = sites.apply(limits);
         let value_limits = limits
             .with_available_current_pairs(&available_current_pairs)
             .with_prior_current_probes(&prior_current_probes);
@@ -4471,22 +4440,10 @@ fn mark_canonical_entry_variable_roots(
         let jacobian_limits = limits
             .with_available_current_pairs(&jacobian_current_pairs)
             .with_prior_current_probes(&jacobian_prior_current_probes);
-        let jacobian_table_lookup_slots = canonical_table_lookup_slots_for_equation(
-            model.name.clone(),
-            mir,
-            canonical_equation_id(model, stamp_index)?,
-            &stamp.value_program,
-        )?;
 
         for jacobian in &stamp.jacobian_programs {
-            let program = lower_jacobian_program(
-                model,
-                Some(mir),
-                stamp_index,
-                jacobian,
-                jacobian_limits,
-                &jacobian_table_lookup_slots,
-            )?;
+            let program =
+                lower_jacobian_program(model, Some(mir), stamp_index, jacobian, jacobian_limits)?;
             mark_native_program_variable_reads(&program, live);
         }
 
