@@ -2230,7 +2230,7 @@ impl Instance {
 	pub const HB_PERIODIC_SITES: &'static [rspice_veriloga_runtime::GeneratedPeriodicKind] = &[rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative];
 	pub const REQUIRES_NODESET_PHASE: bool = false;
 	pub const GROUND_REFERENCE: rspice_veriloga_runtime::GroundReference<'static> = rspice_veriloga_runtime::GroundReference::Never;
-	pub const CHECKPOINT_MODEL_IDENTITY: &'static str = "3c2273f98dc38a764b5b5fcd573ca3be786619d84d6a6a8fa187ae4292bfb16c";
+	pub const CHECKPOINT_MODEL_IDENTITY: &'static str = "d3cc2f9a342930edc535a8b8b1b5b3977d5c49597f81f7ce418b6647e98a748a";
 	pub const LIMEXP_MODE: &'static str = "legacy";
 
 	pub fn new(nodes: &[usize]) -> Self {
