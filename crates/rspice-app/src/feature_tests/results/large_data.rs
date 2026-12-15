@@ -6,13 +6,16 @@
 //!
 //! Run by hand, each case alone, so the peak working set is the case's own, for instance
 //! `cargo test -p rspice-app --lib large_data::five_million_samples_in_results -- --ignored
-//! --exact --nocapture` with the case's whole path.
+//! --exact --nocapture` with the case's whole path. Set
+//! `RSPICE_BENCH_DESKTOP_READER=1` in that isolated process to run the
+//! desktop tile worker instead of the test harness's synchronous reads.
 
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crate::workbench::RSpiceApp;
+use rspice_app_results::workbench::docks::navigator::results_actions::select_result_dataset;
 use rspice_app_results::workbench::documents::result_document::document_edit::{
     commit_open_dialog, compare,
 };
@@ -21,6 +24,7 @@ use rspice_app_results::workbench::documents::result_document::test_fixtures::pe
 use rspice_app_runs::simulation::controller::test_execution::{
     run_manual_batch_session, run_manual_deck_in,
 };
+use rspice_app_state::state::run_reader::{install_run_reader, run_reader};
 use rspice_app_state::state::{AnalysisResult, AnalysisType, RetainedTrace, SimulationRun};
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_results::result_presentation::AnalysisPresentationKey;
@@ -34,10 +38,22 @@ use rspice_ui_kit::plot::CursorPair;
 const SIZE: egui::Vec2 = egui::vec2(1_680.0, 1_020.0);
 /// The longest a gesture's off-frame work may take to come in.
 const SETTLE_LIMIT: Duration = Duration::from_secs(300);
+const GESTURES: usize = 200;
+
+fn prepare_reader(ctx: &egui::Context) {
+    if std::env::var_os("RSPICE_BENCH_DESKTOP_READER").as_deref() == Some(std::ffi::OsStr::new("1"))
+    {
+        let ctx = ctx.clone();
+        install_run_reader(move || ctx.request_repaint());
+    }
+}
 
 /// One whole application frame, as the shell paints it, built and tessellated.
 fn app_frame(ctx: &egui::Context, app: &mut RSpiceApp) -> Duration {
     let started = Instant::now();
+    let mut prepare = Duration::ZERO;
+    let mut chrome = Duration::ZERO;
+    let mut dialogs = Duration::ZERO;
     let output = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SIZE)),
@@ -45,28 +61,60 @@ fn app_frame(ctx: &egui::Context, app: &mut RSpiceApp) -> Duration {
         },
         |ui| {
             let ctx = ui.ctx().clone();
+            let stage = Instant::now();
             app.prepare_frame(&ctx);
+            prepare += stage.elapsed();
+            let stage = Instant::now();
             app.render_frame_chrome(ui);
+            chrome += stage.elapsed();
+            let stage = Instant::now();
             app.render_frame_dialogs(&ctx);
+            dialogs += stage.elapsed();
         },
     );
+    let stage = Instant::now();
     let _ = ctx.tessellate(output.shapes, output.pixels_per_point);
-    started.elapsed()
+    let tessellation = stage.elapsed();
+    let elapsed = started.elapsed();
+    if elapsed >= Duration::from_millis(33) {
+        writeln!(
+            std::io::stdout().lock(),
+            "  slow frame {}: {elapsed:?}, prepare {prepare:?}, chrome {chrome:?}, dialogs {dialogs:?}, tessellation {tessellation:?}",
+            ctx.cumulative_frame_nr(),
+        )
+        .unwrap();
+    }
+    elapsed
 }
 
 /// Frames until nothing is drawn or measured off the frame: how long the gesture's picture
 /// took to come in.
-fn settle(ctx: &egui::Context, app: &mut RSpiceApp) -> Duration {
+fn settle(ctx: &egui::Context, app: &mut RSpiceApp) -> (Duration, Duration, [usize; 6]) {
     let started = Instant::now();
+    let reader = run_reader();
+    let mut longest = Duration::ZERO;
+    let mut waits = [0; 6];
     loop {
-        app_frame(ctx, app);
-        let busy = rspice_ui_kit::plot::drawing_off_frame(ctx)
-            || rspice_results_ui::waves::readout::measuring_off_frame(ctx)
-            || app.state.results.results.validating_off_frame()
-            || rspice_results_ui::derived::classifying_off_frame()
-            || app.state.platform.results_save.is_some();
-        if !busy {
-            return started.elapsed();
+        let revision = reader.revision();
+        let measuring = rspice_results_ui::waves::readout::measuring_off_frame(ctx);
+        longest = longest.max(app_frame(ctx, app));
+        // A tile arriving during tessellation still needs another frame
+        // before its exact envelope can have been presented. A cancelled
+        // measurement completing inside this frame likewise needs another
+        // pass to collect it and launch the current generation.
+        let busy = [
+            rspice_ui_kit::plot::drawing_off_frame(ctx),
+            measuring || rspice_results_ui::waves::readout::measuring_off_frame(ctx),
+            app.state.results.results.validating_off_frame(),
+            rspice_results_ui::derived::classifying_off_frame(),
+            app.state.platform.results_save.is_some(),
+            reader.work().1 || reader.revision() != revision,
+        ];
+        if !busy.contains(&true) {
+            return (started.elapsed(), longest, waits);
+        }
+        for (count, active) in waits.iter_mut().zip(busy) {
+            *count += usize::from(active);
         }
         assert!(started.elapsed() < SETTLE_LIMIT, "the frame settled");
         std::thread::sleep(Duration::from_millis(1));
@@ -97,14 +145,37 @@ impl Timings {
         ctx: &egui::Context,
         app: &mut RSpiceApp,
     ) -> Duration {
+        self.gesture_with_input(gesture, ctx, app, |_| {})
+    }
+
+    fn gesture_with_input(
+        &mut self,
+        gesture: &'static str,
+        ctx: &egui::Context,
+        app: &mut RSpiceApp,
+        input: impl FnOnce(&mut RSpiceApp),
+    ) -> Duration {
         let work = WorkCounts::reset();
-        let took = app_frame(ctx, app);
+        let before = app.state.results.results.session.cache.work();
+        let readings = run_reader().work().0;
+        let started = Instant::now();
+        input(app);
+        let took = started.elapsed() + app_frame(ctx, app);
         let walks = work.since().nonzero();
         if !walks.is_empty() && !self.walks.iter().any(|(name, _)| *name == gesture) {
             self.walks.push((gesture, format!("{walks:?}")));
         }
         self.frame(gesture, took);
-        let settled = settle(ctx, app);
+        let (settled, slowest, waits) = settle(ctx, app);
+        if took + settled >= Duration::from_millis(100) {
+            let cache = app.state.results.results.session.cache.work().since(before);
+            let after = run_reader().work().0;
+            writeln!(
+                std::io::stdout().lock(),
+                "  {gesture} over 100 ms: first {took:?}, settle {settled:?}, longest followup {slowest:?}, busy frames [draw, measure, validate, classify, save, read] {waits:?}, {cache:?}, worker reads {} queued {:?} reading {:?}",
+                after.reads - readings.reads, after.queued - readings.queued, after.reading - readings.reading
+            ).unwrap();
+        }
         match self.settled.iter_mut().find(|(name, _)| *name == gesture) {
             Some((_, samples)) => samples.push(took + settled),
             None => self.settled.push((gesture, vec![took + settled])),
@@ -139,9 +210,9 @@ impl Timings {
             all.len()
         ));
         for (gesture, settled) in &self.settled {
-            let (_, p95, _) = quantiles(settled);
+            let (p50, p95, p99) = quantiles(settled);
             text.push_str(&format!(
-                "  {gesture}: settled including first frame, p95 {p95:.1} ms, max {:.1} ms\n",
+                "  {gesture}: settled including first frame, p50 {p50:.1} ms, p95 {p95:.1} ms, p99 {p99:.1} ms, max {:.1} ms\n",
                 millis(settled.iter().copied().max().unwrap_or_default())
             ));
         }
@@ -158,6 +229,7 @@ impl Timings {
         ));
         // Through a locked handle: the crate denies the printing macros.
         writeln!(std::io::stdout().lock(), "{text}").expect("the report is written");
+        assert_eq!(columns.stored_reads, 0, "frame read a whole stored column");
     }
 }
 
@@ -169,6 +241,15 @@ enum Place {
 }
 
 impl Place {
+    fn select(self, app: &mut RSpiceApp, run: usize) {
+        // Results follows the document chosen in the data browser. Merely
+        // changing the simulation's index would snap back on the next frame.
+        assert!(match self {
+            Self::Results => select_result_dataset(&mut app.state.results_parts(), run),
+            Self::PlotPage => app.state.model.simulation.select_run(run),
+        });
+    }
+
     fn show(self, app: &mut RSpiceApp) {
         match self {
             Self::Results => app.state.workbench.activate(Workspace::Results),
@@ -246,7 +327,7 @@ fn five_million_samples(place: Place, held: Held) {
         .map(|signal| {
             let rate = 1.0e5 * (signal + 1) as f64;
             let y: Vec<f64> = x.iter().map(|time| (time * rate).sin()).collect();
-            RetainedTrace::new(format!("V(s{signal})"), x.clone(), y, "#fff")
+            RetainedTrace::new(format!("V(s{signal})"), x.clone(), y, "#ffffff").with_unit("V")
         })
         .collect();
     drop(x);
@@ -258,6 +339,9 @@ fn five_million_samples(place: Place, held: Held) {
     }
     let mut run = SimulationRun::new(1);
     run.add_analysis(analysis);
+    // A newly created run is still preparing. Its sheet draws a status
+    // message and no plot even when the measurement pane can read data.
+    run.lifecycle = rspice_app_state::state::SimulationRunLifecycle::Completed;
     // What the open frame's walks of the whole record cost on their own.
     let started = Instant::now();
     let _ = run.dataset_content_digest();
@@ -279,18 +363,58 @@ fn five_million_samples(place: Place, held: Held) {
     assert!(app.state.model.simulation.select_analysis(0));
     place.show(&mut app);
     let ctx = egui::Context::default();
+    prepare_reader(&ctx);
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     let columns = ColumnWork::read();
     let mut timings = Timings::default();
 
     timings.gesture("open", &ctx, &mut app);
+    let active = app.state.model.simulation.active_run().expect("run opened");
+    assert_eq!(
+        active.lifecycle,
+        rspice_app_state::state::SimulationRunLifecycle::Completed
+    );
+    assert_eq!(active.analyses[0].waveforms.len(), SIGNALS);
     let (key, x0, x1) = shown(&app);
     let span = x1 - x0;
-    for index in 0..20 {
-        let left = (f64::from(index) * 0.02).mul_add(span, x0);
-        let session = &mut app.state.results.results.session;
-        set_shared_x_view(session, key, Some((left, 0.01f64.mul_add(span, left))));
-        timings.gesture("pan", &ctx, &mut app);
+    // Visit distinct windows in a coprime stride, then replay exactly the
+    // same sequence. The first pass includes reuse of overlapping tiles.
+    for gesture in ["pan first visit", "pan repeat"] {
+        let before = app.state.results.results.session.cache.work();
+        let reads = run_reader().work().0;
+        for index in 0..GESTURES {
+            let fraction = ((index * 17) % GESTURES) as f64 / GESTURES as f64;
+            let left = (fraction * 0.99).mul_add(span, x0);
+            let strokes = app.state.results.results.session.cache.work().strokes;
+            timings.gesture_with_input(gesture, &ctx, &mut app, |app| {
+                let session = &mut app.state.results.results.session;
+                set_shared_x_view(session, key, Some((left, 0.01f64.mul_add(span, left))));
+            });
+            let drawn = app.state.results.results.session.cache.work().strokes - strokes;
+            assert!(
+                drawn >= SIGNALS as u64,
+                "{place:?} {gesture} #{index} drew only {drawn} of {SIGNALS} signals"
+            );
+        }
+        let cache = app.state.results.results.session.cache.work().since(before);
+        let after = run_reader().work().0;
+        if held == Held::Store && rspice_results::waveform::read_service().is_some() {
+            assert!(after.tiles > 0, "the desktop reader fetched no tiles");
+        }
+        writeln!(
+            std::io::stdout().lock(),
+            "  {gesture}: reader installed {}, total work {:?}, viewport {:?}",
+            rspice_results::waveform::read_service().is_some(),
+            app.state.results.results.session.cache.work(),
+            rspice_results_ui::waves::stack::shared_x_view(&app.state.results.results.session, key),
+        )
+        .unwrap();
+        writeln!(
+            std::io::stdout().lock(),
+            "  {gesture}: {cache:?}, worker reads {}, tiles {}, range values {}, queued {:?}, reading {:?}",
+            after.reads - reads.reads, after.tiles - reads.tiles, after.range_values - reads.range_values,
+            after.queued - reads.queued, after.reading - reads.reading
+        ).unwrap();
     }
     let anchor = 0.37f64.mul_add(span, x0);
     for power in 0..8 {
@@ -342,9 +466,11 @@ fn five_million_samples(place: Place, held: Held) {
 /// The deck of run `index` of the two hundred: an RC whose resistor each run steps. The newest
 /// two are one deck, so the newest has a baseline of its own analysis to compare against.
 fn deck(index: usize) -> String {
+    // A manual deck with no plot request reopens on "Nothing plotted".
+    // Exercise both voltage curves on every run switch.
     format!(
         "two hundred runs, run {index}\nV1 in 0 PULSE(0 1 0 1u 1u 50u 100u)\nR1 in out {}\nC1 \
-         out 0 10n\n.tran 0.1u 300u\n.end\n",
+         out 0 10n\n.tran 0.1u 300u\n.probe V(in) V(out)\n.end\n",
         1_000 + 10 * index
     )
 }
@@ -382,6 +508,7 @@ fn two_hundred_runs(place: Place) {
 
     let mut app = RSpiceApp::test_instance();
     let ctx = egui::Context::default();
+    prepare_reader(&ctx);
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     let columns = ColumnWork::read();
     let mut timings = Timings::default();
@@ -390,15 +517,35 @@ fn two_hundred_runs(place: Place) {
     timings.frame("open the project (load)", started.elapsed());
     assert_eq!(app.state.model.simulation.retained.runs.len(), RUNS);
     place.show(&mut app);
-    assert!(app.state.model.simulation.select_run(0));
+    place.select(&mut app, 0);
     timings.gesture("open the project (first frame)", &ctx, &mut app);
+    assert!(app.state.results.results.session.cache.work().strokes >= 2);
     for _ in 0..20 {
         let took = app_frame(&ctx, &mut app);
         timings.frame("data browser, idle", took);
     }
-    for step in 0..40 {
-        assert!(app.state.model.simulation.select_run(step * (RUNS / 40)));
-        timings.gesture("switch run", &ctx, &mut app);
+    for gesture in ["switch run first visit", "switch run repeat"] {
+        let before = app.state.results.results.session.cache.work();
+        let reads = run_reader().work().0;
+        for step in 1..=RUNS {
+            let strokes = app.state.results.results.session.cache.work().strokes;
+            let run = step % RUNS;
+            timings.gesture_with_input(gesture, &ctx, &mut app, |app| place.select(app, run));
+            assert_eq!(app.state.model.simulation.view.active_run_idx, Some(run));
+            let drawn = app.state.results.results.session.cache.work().strokes - strokes;
+            assert!(
+                drawn >= 2,
+                "{place:?} {gesture} #{step} drew only {drawn} signals"
+            );
+        }
+        let cache = app.state.results.results.session.cache.work().since(before);
+        let after = run_reader().work().0;
+        writeln!(
+            std::io::stdout().lock(),
+            "  {gesture}: {cache:?}, worker reads {}, tiles {}, range values {}, queued {:?}, reading {:?}",
+            after.reads - reads.reads, after.tiles - reads.tiles, after.range_values - reads.range_values,
+            after.queued - reads.queued, after.reading - reads.reading
+        ).unwrap();
     }
 
     assert!(app.state.model.simulation.select_run(0));
