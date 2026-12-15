@@ -37,8 +37,10 @@ EXPECTED_STAMPS = 20000
 # and a finite value are required. The fixture checks preservation of signed
 # zero and refusal of unavailable values, malformed validity and nonfinite
 # values. Frame layout and helper signatures remain unchanged.
-EXPECTED_WASM_JIT_ABI_VERSION = 20
-EXPECTED_ABI_CHECKS = 56
+# ABI 21 adds second and third spline derivative actions (403 and 404).
+# Both use the two operands of 402 and require a runtime session.
+EXPECTED_WASM_JIT_ABI_VERSION = 21
+EXPECTED_ABI_CHECKS = 58
 
 # The page runs on a real clock, so the runner cannot bound it with
 # --virtual-time-budget and read the DOM afterwards: a virtual clock reports a
