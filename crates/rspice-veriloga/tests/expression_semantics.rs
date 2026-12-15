@@ -264,6 +264,109 @@ fn dependent_integer_division_truncates_before_real_parameter_assignment() {
 }
 
 #[test]
+fn analog_function_substitution_preserves_declared_real_types() {
+    let fixture = DeviceFixture::compile_per_statement(
+        r#"
+module real_function(p);
+inout p; electrical p;
+integer i;
+analog function real half;
+    input x; real x;
+    half=x/2;
+endfunction
+analog function real assigned;
+    input x; integer x; real t;
+    begin t=x; assigned=t/2; end
+endfunction
+analog function real initialized;
+    input x; integer x; real t=x;
+    initialized=t/2;
+endfunction
+analog function real promoted;
+    input x; integer x;
+    promoted=x;
+endfunction
+analog begin
+    i=V(p);
+    I(p)<+half(3);
+    I(p)<+half(-3);
+    I(p)<+half(3.0);
+    I(p)<+half(3/2);
+    I(p)<+half(i);
+    I(p)<+assigned(i);
+    I(p)<+initialized(i);
+    I(p)<+promoted(V(p))/2;
+    I(p)<+half(V(p));
+end
+endmodule
+"#,
+    );
+    let mut device = fixture.device("X", &[1]);
+    for v in [-3.0_f64, -2.5, 2.5, 3.0] {
+        device.update_voltages(&[v]);
+        let h = v.round() / 2.0;
+        assert_eq!(
+            device.try_evaluate().unwrap(),
+            [1.5, -1.5, 1.5, 0.5, h, h, h, h, v / 2.0],
+            "at {v}"
+        );
+        // Only the last contribution has a continuous input.
+        let (matrix, _) = support::collect_stamps(&mut device, &[v]);
+        assert_eq!(matrix[&(0, 0)], 0.5, "at {v}");
+    }
+}
+
+#[test]
+fn analog_function_calls_resolve_actuals_in_caller_and_free_names_in_definition() {
+    for formal in ["x", "z"] {
+        let fixture = DeviceFixture::compile(&format!(
+            r#"
+module function_scope(p,q,r);
+inout p,q,r; electrical p,q,r;
+parameter real x=5;
+real result;
+analog function real add_offset;
+    input u; real u;
+    add_offset=x+u;
+endfunction
+analog function real f;
+    input {formal}; real {formal};
+    f=add_offset({formal});
+endfunction
+analog function real copy_offset;
+    input u; output y; real u,y;
+    begin y=x+u; copy_offset=add_offset(u); end
+endfunction
+analog function real wrapper;
+    input {formal}; output y; real {formal},y;
+    wrapper=copy_offset({formal},y);
+endfunction
+analog begin
+    I(p)<+f(V(p));
+    I(q)<+wrapper(V(p),result);
+    I(r)<+result;
+end
+endmodule
+"#
+        ));
+        let mut device = fixture.device("X", &[1, 2, 3]);
+        for v in [1.0, 2.0, 3.0] {
+            let bias = [v, 0.0, 0.0];
+            device.update_voltages(&bias);
+            assert_eq!(
+                device.try_evaluate().unwrap(),
+                [5.0 + v; 3],
+                "{formal} at {v}"
+            );
+            let (matrix, _) = support::collect_stamps(&mut device, &bias);
+            for row in 0..3 {
+                assert_eq!(matrix[&(row, 0)], 1.0, "{formal} at {v}, row {row}");
+            }
+        }
+    }
+}
+
+#[test]
 fn integer_function_initializers_snapshot_inputs_and_restore_block_scope() {
     let fixture = DeviceFixture::compile(
         r#"
