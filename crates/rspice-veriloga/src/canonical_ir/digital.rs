@@ -586,6 +586,9 @@ pub struct DigitalLocalStorage {
 /// A declared discrete-domain net or variable.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DigitalSignal {
+    /// Storage allocated by the compiler, excluded from module-scope dumps.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub synthetic: bool,
     /// Lexical identity for addressable process-local storage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local: Option<DigitalLocalStorage>,

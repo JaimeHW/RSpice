@@ -162,10 +162,7 @@ fn valued(signal: &DigitalSignal) -> bool {
 /// save of a whole design records: not a task's or function's own storage,
 /// and not a value the compiler made.
 fn declared_at_module_scope(signal: &DigitalSignal) -> bool {
-    valued(signal)
-        && signal.local.is_none()
-        && !signal.name.starts_with("__")
-        && !signal.name.contains('$')
+    valued(signal) && signal.local.is_none() && !signal.synthetic
 }
 
 /// How many levels below the instance a signal of its design sits: 1 for

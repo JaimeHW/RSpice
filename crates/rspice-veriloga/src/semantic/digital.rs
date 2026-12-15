@@ -578,6 +578,8 @@ pub struct DigitalElementAlias {
 /// A declared discrete-domain net or variable.
 #[derive(Debug, Clone)]
 pub struct AnalyzedDigitalSignal {
+    /// Storage introduced during preparation, carried across hierarchy.
+    pub synthetic: bool,
     pub element_alias: Option<DigitalElementAlias>,
     /// Context-free variable declaration assignment, evaluated in this instance's
     /// parameter scope and installed in discrete storage before process startup.
@@ -896,6 +898,9 @@ impl SemanticAnalyzer {
         self.check_port_declarations(module);
 
         let mut signals = self.collect_digital_signals(module, implicit_only);
+        for signal in &mut signals {
+            signal.synthetic = module.synthetic_digital.contains(&signal.name);
+        }
         // IEEE 1364-2005 section 6.1.3: a net delay is the net's own.
         for net_delay in &module.net_delays {
             if let Some(signal) = signals.iter_mut().find(|signal| {
@@ -1792,6 +1797,7 @@ impl SemanticAnalyzer {
                 }
                 seen.insert(item.name.clone(), item.span);
                 signals.push(AnalyzedDigitalSignal {
+                    synthetic: false,
                     element_alias: None,
                     delay: None,
                     initializer: item.init.clone(),
@@ -2273,6 +2279,7 @@ impl SemanticAnalyzer {
                 }
                 seen.insert(name.clone(), declaration.span);
                 signals.push(AnalyzedDigitalSignal {
+                    synthetic: false,
                     element_alias: None,
                     delay: None,
                     initializer: None,
@@ -2398,6 +2405,7 @@ impl SemanticAnalyzer {
 
         seen.insert(item.name.clone(), item.span);
         signals.push(AnalyzedDigitalSignal {
+            synthetic: false,
             element_alias: None,
             delay: None,
             // VAMS-2023 8.2 initializes module variables before process

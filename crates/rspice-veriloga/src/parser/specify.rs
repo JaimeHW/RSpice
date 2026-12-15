@@ -303,6 +303,7 @@ impl Parser<'_> {
             // IEEE 1364-2005 section 14.2.4.1: a condition that evaluates
             // to several bits decides by its least significant bit, which
             // is what a one-bit net assigned from it keeps.
+            module.synthetic_digital.insert(name.clone());
             module.digital_nets.push(DigitalNetDecl {
                 nettype: None,
                 kind: DigitalNetKind::Wire,
@@ -504,6 +505,7 @@ impl Parser<'_> {
                 )
                 .into();
                 let span = operand.span();
+                module.synthetic_digital.insert(name.clone());
                 module.digital_nets.push(DigitalNetDecl {
                     nettype: None,
                     kind: DigitalNetKind::Wire,

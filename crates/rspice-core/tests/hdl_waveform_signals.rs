@@ -465,6 +465,31 @@ fn sorted(names: impl IntoIterator<Item = String>) -> Vec<String> {
 }
 
 #[test]
+fn esave_all_keeps_authored_unusual_names_and_hides_generated_storage() {
+    let result = run_design(
+        "authored_signals",
+        r#"
+module child(input d);
+ reg __flag;
+ initial __flag=1'b1;
+endmodule
+module bench;
+ reg __flag, stat$ok;
+ child u(__flag & stat$ok);
+ initial begin __flag=1'b1; stat$ok=1'b0; end
+endmodule
+"#,
+        "bench",
+        "X1 bench\nV1 p 0 1\nR1 p 0 1k",
+        ".esave all",
+    )
+    .unwrap();
+    assert_eq!(traced(&result), ["x1.__flag", "x1.stat$ok", "x1.u.__flag"]);
+    assert_eq!(logic(&result, "X1.__flag"), [(0.0, DigitalState::One)]);
+    assert_eq!(logic(&result, "X1.stat$ok"), [(0.0, DigitalState::Zero)]);
+}
+
+#[test]
 fn exact_scalar_spelling_takes_precedence_over_a_folded_boundary_bus() {
     let result = run_design(
         "scalar_vector_case",

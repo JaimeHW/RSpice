@@ -392,6 +392,9 @@ pub struct Module {
     pub functions: Vec<FunctionDef>,
     /// Discrete-domain net declarations (`wire`), in declaration order
     pub digital_nets: Vec<DigitalNetDecl>,
+    /// Digital declarations introduced for storage by the compiler. Keep
+    /// their provenance when analyzing a prepared module again.
+    pub(crate) synthetic_digital: std::collections::HashSet<SmolStr>,
     /// The net delays those declarations give (`wire #5 w;`, IEEE 1364-2005
     /// section 6.1.3), by net name. A declaration assignment's delay is its
     /// driver's, on the continuous assignment it becomes, and not here.
@@ -641,6 +644,7 @@ impl Module {
             defparams: Vec::new(),
             functions: Vec::new(),
             digital_nets: Vec::new(),
+            synthetic_digital: Default::default(),
             net_delays: Vec::new(),
             specify_paths: Vec::new(),
             specify_pulse_limits: Vec::new(),

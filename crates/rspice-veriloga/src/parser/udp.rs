@@ -853,6 +853,12 @@ fn instantiate(
         let seen: Vec<String> = (0..inputs.len())
             .map(|k| format!("{prefix}_i{k}"))
             .collect();
+        module.synthetic_digital.extend(
+            [&state, &current]
+                .into_iter()
+                .chain(&seen)
+                .map(|name| SmolStr::from(name.as_str())),
+        );
         module.digital_variables.push(build.reg(&state, None));
         module.digital_variables.push(build.reg(&current, None));
         for name in &seen {

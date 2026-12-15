@@ -2508,6 +2508,7 @@ fn lower_signal(
         .and_then(|index| resolvers?.get(index as usize).copied())
         .map(DigitalRealResolution::Function);
     DigitalSignal {
+        synthetic: signal.synthetic,
         local: None,
         initial_value: None,
         id,

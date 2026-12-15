@@ -120,6 +120,7 @@ pub(super) fn temporary_net(
         attributes: Vec::new(),
         span,
     });
+    prepared.synthetic_digital.insert(name.clone());
     prepared.digital_nets.push(DigitalNetDecl {
         nettype: None,
         kind: formal.net_kind.expect("a discrete formal"),

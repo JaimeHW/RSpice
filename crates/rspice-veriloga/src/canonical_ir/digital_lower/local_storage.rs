@@ -96,6 +96,7 @@ impl ProcessLowerer<'_> {
             }
             let signal = DigitalSignalId::from(self.signals.len());
             self.signals.push(DigitalSignal {
+                synthetic: true,
                 local: Some(DigitalLocalStorage {
                     element: None,
                     process,

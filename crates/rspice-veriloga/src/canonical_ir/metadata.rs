@@ -307,7 +307,9 @@ use smol_str::SmolStr;
 /// Version 201 reads `$vt(T)`'s k/q from the instance
 /// (`CfgValueKind::ThermalVoltagePerKelvin`), the pair the run's dialect gives
 /// Verilog-A. An earlier artifact folded CODATA 2018's in as a constant.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 201;
+/// Version 202 records the origin of compiler-generated digital storage
+/// so a scope dump can keep every user-declared identifier.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 202;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

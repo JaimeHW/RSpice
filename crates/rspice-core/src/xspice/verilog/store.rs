@@ -2038,6 +2038,7 @@ mod tests {
 
     fn signal(index: usize, name: &str, width: u32, reg: bool) -> DigitalSignal {
         DigitalSignal {
+            synthetic: false,
             local: None,
             initial_value: None,
             id: DigitalSignalId::from(index),
@@ -2059,6 +2060,7 @@ mod tests {
     /// because Verilog-AMS LRM 2.4 section 3.7 gives one no bits.
     fn real_signal(index: usize, name: &str, resolution: DigitalRealResolution) -> DigitalSignal {
         DigitalSignal {
+            synthetic: false,
             local: None,
             initial_value: None,
             id: DigitalSignalId::from(index),

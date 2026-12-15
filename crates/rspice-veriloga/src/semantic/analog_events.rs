@@ -110,6 +110,9 @@ pub(super) fn lower(source: &Module, connect_module: bool) -> CompileResult<Lowe
     let mut local_inputs = Vec::new();
     for process in &mut module.digital_processes {
         lower.statement(&mut process.body, &BTreeSet::new())?;
+        module
+            .synthetic_digital
+            .extend(lower.local_inputs.values().cloned());
         local_inputs.push(std::mem::take(&mut lower.local_inputs));
     }
     module
@@ -130,6 +133,7 @@ pub(super) fn lower(source: &Module, connect_module: bool) -> CompileResult<Lowe
         lower.continuous_reads(value);
     }
     for (_, counter, span) in &lower.driver_updates {
+        module.synthetic_digital.insert(counter.clone());
         module.digital_variables.push(DigitalVariableDecl {
             kind: DigitalVariableKind::Reg,
             signedness: Signedness::Unsigned,
@@ -216,6 +220,7 @@ pub(super) fn lower(source: &Module, connect_module: bool) -> CompileResult<Lowe
                 }],
             });
         }
+        module.synthetic_digital.insert(binding.signal.clone());
         module.digital_variables.push(DigitalVariableDecl {
             kind: DigitalVariableKind::Reg,
             signedness: Signedness::Unsigned,

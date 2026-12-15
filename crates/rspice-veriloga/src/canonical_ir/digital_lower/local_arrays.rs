@@ -216,6 +216,7 @@ impl ProcessLowerer<'_> {
             let index = array.lower + i64::from(offset);
             let signal = DigitalSignalId::new(base + offset);
             self.signals.push(DigitalSignal {
+                synthetic: true,
                 local: Some(DigitalLocalStorage {
                     process,
                     declaration: local,

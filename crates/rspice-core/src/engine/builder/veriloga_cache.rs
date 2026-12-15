@@ -597,8 +597,10 @@ use super::*;
 //
 // Version 191 adds higher spline derivative actions. An earlier program
 // differentiated every table segment as an affine function.
+//
+// Version 192 distinguishes generated digital storage from authored signals.
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 191;
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 192;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

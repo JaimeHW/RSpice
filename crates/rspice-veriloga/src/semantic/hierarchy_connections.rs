@@ -711,6 +711,7 @@ fn prepare_boundaries(
                 span,
             });
             if let Some(kind) = lower_kind {
+                prepared.synthetic_digital.insert(private.clone());
                 prepared.digital_nets.push(DigitalNetDecl {
                     nettype: None,
                     kind,
@@ -778,6 +779,7 @@ fn prepare_boundaries(
                     attributes: Vec::new(),
                     span,
                 });
+                prepared.synthetic_digital.insert(tap.clone());
                 prepared.digital_nets.push(DigitalNetDecl {
                     nettype: None,
                     kind: boundary.upper_kind.expect("selected discrete actual"),

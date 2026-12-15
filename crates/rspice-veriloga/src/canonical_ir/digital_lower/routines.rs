@@ -405,6 +405,7 @@ fn static_signal(
     }
     let id = DigitalSignalId::from(signals.len());
     signals.push(DigitalSignal {
+        synthetic: true,
         local: None,
         initial_value: None,
         id,
