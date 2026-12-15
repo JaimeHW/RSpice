@@ -25,6 +25,16 @@ fn bounded_recursive_ddx_keeps_parameter_overrides_and_loop_exit() {
             ],
         ),
         (
+            "from [-2:6]",
+            "k=0;k<order;k=k+1.6",
+            vec![(0, 0, 0), (3, 2, 4), (6, 3, 6)],
+        ),
+        (
+            "from [-2:6]",
+            "k=0;k<order;k=k+1+k/2",
+            vec![(0, 0, 0), (2, 2, 2), (4, 3, 4), (6, 4, 7)],
+        ),
+        (
             "from (-1:6)",
             "k=0;k<=order;k=k+2",
             vec![(0, 1, 2), (4, 3, 6), (5, 3, 6), (2, 2, 4)],

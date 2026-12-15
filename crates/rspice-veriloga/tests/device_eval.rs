@@ -2864,6 +2864,46 @@ endmodule
 }
 
 #[test]
+fn macro_expansion_preserves_the_voltage_law_and_literal_text() {
+    // The SUB formals differ only in spelling. At a 2 V input both must
+    // drive -5 V, with unit gain throughout the sweep.
+    for (definition, call, gain, offset) in [
+        ("`define SUB(a,b) ((a)-(b))", "`SUB(b,7)", 1.0, -7.0),
+        ("`define SUB(u,v) ((u)-(v))", "`SUB(b,7)", 1.0, -7.0),
+        (r#"`define TEST(x) (txt=="x"?0:1)"#, "`TEST(hi)", 0.0, 1.0),
+        ("`define ID(x) (x)", "`ID (3)", 0.0, 3.0),
+        ("", "k", 0.0, 1.0),
+        ("`undef __VAMS_ENABLE__", "k", 0.0, 1.0),
+    ] {
+        let model = compile(&format!(
+            r#"{definition}
+module dut(a,y);
+    inout a,y;
+    electrical a,y;
+    real b;
+    parameter string txt="hi";
+`ifdef __VAMS_ENABLE__
+    parameter real k=1;
+`else
+    parameter real k=0;
+`endif
+    analog begin b=V(a); V(y)<+{call}; end
+endmodule"#
+        ));
+        let mut device = model.device("X1", &[1, 2]);
+        device.set_branch_current_indices(&[3]);
+        for input in [-2.0, 2.0, 3.0] {
+            let (matrix, rhs) = collect_stamps(&mut device, &[input, 0.0, 0.0]);
+            // Solve the stamped branch equation for the output voltage.
+            let slope = -matrix.get(&(2, 0)).copied().unwrap_or_default();
+            let output = (rhs[&2] + slope * input) / matrix[&(2, 1)];
+            assert_eq!(slope, gain, "{definition}");
+            assert_eq!(output, gain * input + offset, "{definition} at {input} V");
+        }
+    }
+}
+
+#[test]
 fn voltage_contribution_stamps_branch_unknown() {
     let model = compile(
         r#"

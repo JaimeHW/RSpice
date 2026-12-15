@@ -526,138 +526,103 @@ impl MacroDef {
         }
     }
 
-    /// Expand macro with given arguments
-    /// Uses word-boundary matching to prevent replacing substrings within identifiers
+    /// Substitute arguments into this definition without expanding nested macro uses.
     pub fn expand(&self, args: &[String]) -> String {
-        self.expand_bounded(args, usize::MAX)
-            .expect("an unbounded macro expansion cannot exceed its limit")
+        let mut result = String::with_capacity(self.body.len());
+        self.append_to(&self.substitutions(), args, &mut result, usize::MAX)
+            .expect("an unbounded macro expansion cannot exceed its limit");
+        finish_macro_quotes(result, None)
     }
 
-    fn expand_bounded(&self, args: &[String], max_bytes: usize) -> Result<String, ()> {
-        if self.body.len() > max_bytes {
-            return Err(());
+    // Match only original tokens. Each occurrence points directly to its
+    // argument, so replacement text never becomes another formal's input.
+    fn substitutions(&self) -> Box<[Substitution]> {
+        if self.params.is_empty() && !self.body.contains("``") {
+            return Box::default();
         }
-        let mut result = self.body.clone();
-        for (i, param) in self.params.iter().enumerate() {
-            if let Some(arg) = args.get(i) {
-                // Replace parameter with argument using word-boundary matching
-                // Only replace when param is a complete identifier, not part of another word
-                result = Self::replace_identifier_bounded(&result, param, arg, max_bytes)?;
-            }
-        }
-        Ok(apply_text_operators(result))
-    }
-
-    /// Replace identifier occurrences respecting word boundaries.
-    fn replace_identifier_bounded(
-        text: &str,
-        pattern: &str,
-        replacement: &str,
-        max_bytes: usize,
-    ) -> Result<String, ()> {
-        if pattern.is_empty() {
-            return Err(());
-        }
-        let mut result = String::with_capacity(text.len().min(max_bytes));
-        let mut chars = text.chars().peekable();
-        let pattern_chars: Vec<char> = pattern.chars().collect();
-
-        while let Some(ch) = chars.next() {
-            // Check if this could be the start of an identifier match
-            if ch == pattern_chars[0] {
-                // Check if we're not in the middle of an identifier
-                let prev_was_alnum = result
-                    .chars()
-                    .last()
-                    .map(|c| c.is_ascii_alphanumeric() || c == '_')
-                    .unwrap_or(false);
-
-                if prev_was_alnum {
-                    // We're in the middle of an identifier, can't match
-                    push_char_bounded(&mut result, ch, max_bytes)?;
-                    continue;
-                }
-
-                // Try to match the pattern
-                let mut matched = true;
-                let mut consumed: Vec<char> = vec![ch];
-
-                for &pat_ch in &pattern_chars[1..] {
-                    if let Some(&next) = chars.peek() {
-                        if next == pat_ch {
-                            consumed.push(chars.next().unwrap());
-                        } else {
-                            matched = false;
-                            break;
-                        }
-                    } else {
-                        matched = false;
-                        break;
-                    }
-                }
-
-                if matched {
-                    // Check if the next character is NOT an identifier char (word boundary)
-                    let next_is_alnum = chars
-                        .peek()
-                        .map(|c| c.is_ascii_alphanumeric() || *c == '_')
-                        .unwrap_or(false);
-
-                    if !next_is_alnum {
-                        // Full match with word boundary - replace!
-                        push_str_bounded(&mut result, replacement, max_bytes)?;
-                    } else {
-                        // Next char is part of identifier, not a match
-                        for c in consumed {
-                            push_char_bounded(&mut result, c, max_bytes)?;
-                        }
-                    }
-                } else {
-                    // Pattern didn't match completely
-                    for c in consumed {
-                        push_char_bounded(&mut result, c, max_bytes)?;
-                    }
-                }
+        let mut substitutions = Vec::new();
+        let mut cursor = TextCursor {
+            text: &self.body,
+            at: 0,
+        };
+        while let Some((start, token)) = cursor.macro_token(true) {
+            let argument = if token == "``" {
+                None // The concatenation operator contributes no text.
+            } else if let Some(index) = self.params.iter().position(|p| p == token) {
+                Some(index)
             } else {
-                push_char_bounded(&mut result, ch, max_bytes)?;
-            }
+                continue;
+            };
+            substitutions.push(Substitution {
+                span: start..cursor.at,
+                argument,
+            });
         }
+        substitutions.into_boxed_slice()
+    }
 
-        Ok(result)
+    fn append_to(
+        &self,
+        substitutions: &[Substitution],
+        args: &[impl AsRef<str>],
+        result: &mut String,
+        max_bytes: usize,
+    ) -> Result<(), ()> {
+        let mut copied = 0;
+        for sub in substitutions {
+            push_str_bounded(result, &self.body[copied..sub.span.start], max_bytes)?;
+            if let Some(index) = sub.argument {
+                let actual = args
+                    .get(index)
+                    .map_or(&self.body[sub.span.clone()], AsRef::as_ref);
+                push_str_bounded(result, actual, max_bytes)?;
+            }
+            copied = sub.span.end;
+        }
+        push_str_bounded(result, &self.body[copied..], max_bytes)
     }
 }
 
-/// Apply the macro text operators of IEEE 1800-2017 section 22.5.1, which
-/// Icarus also accepts for 1364-2005 sources, to an expanded macro body:
-/// `` `" `` is a quote that leaves the text between it and the next one open
-/// to argument substitution, `` `\`" `` an escaped quote inside such text,
-/// and ```` `` ```` joins the text on either side of it.
-///
-/// Arguments are substituted first, so `` `"val`" `` with `val` bound to `x`
-/// becomes the string literal `"x"`. The result is never longer than `text`.
-fn apply_text_operators(text: String) -> String {
-    if !text.contains('`') {
+struct Substitution {
+    span: std::ops::Range<usize>,
+    argument: Option<usize>,
+}
+
+/// Compile once per definition, including definitions supplied by the host.
+struct DefinedMacro {
+    def: MacroDef,
+    substitutions: Box<[Substitution]>,
+}
+
+/// IEEE 1800-2017 §22.5.1. Keep the macro quotes open while rescanning
+/// nested invocations, then emit ordinary and escaped quotes. Literal strings
+/// and the operators they contain are skipped by the same scanner.
+fn finish_macro_quotes(text: String, trace: Option<&mut reading::ExpansionTrace>) -> String {
+    if !text.contains("`\"") {
         return text;
     }
+    let mut cursor = TextCursor { text: &text, at: 0 };
+    let mut edits = Vec::new();
     let mut out = String::with_capacity(text.len());
-    let mut rest = text.as_str();
-    while let Some(at) = rest.find('`') {
-        out.push_str(&rest[..at]);
-        let tail = &rest[at..];
-        if let Some(after) = tail.strip_prefix("`\"") {
-            out.push('"');
-            rest = after;
-        } else if let Some(after) = tail.strip_prefix("`\\`\"") {
-            out.push_str("\\\"");
-            rest = after;
-        } else if let Some(after) = tail.strip_prefix("``") {
-            rest = after;
-        } else {
-            out.push('`');
-            rest = &tail[1..];
+    let mut copied = 0;
+    while let Some((start, token)) = cursor.macro_token(false) {
+        let quote = match token {
+            "`\"" => "\"",
+            "`\\`\"" => "\\\"",
+            _ => continue,
+        };
+        out.push_str(&text[copied..start]);
+        let before = out.len();
+        out.push_str(quote);
+        if trace.is_some() {
+            edits.push((start..cursor.at, before..out.len()));
         }
+        copied = cursor.at;
     }
-    out.push_str(rest);
+    out.push_str(&text[copied..]);
+    if let Some(trace) = trace {
+        trace.pass(&edits);
+    }
     out
 }
 
@@ -670,19 +635,10 @@ fn push_str_bounded(result: &mut String, value: &str, max_bytes: usize) -> Resul
     Ok(())
 }
 
-fn push_char_bounded(result: &mut String, value: char, max_bytes: usize) -> Result<(), ()> {
-    let next_len = result.len().checked_add(value.len_utf8()).ok_or(())?;
-    if next_len > max_bytes {
-        return Err(());
-    }
-    result.push(value);
-    Ok(())
-}
-
 /// Verilog-A Preprocessor
 pub struct Preprocessor {
     /// Defined macros
-    macros: HashMap<String, MacroDef>,
+    macros: HashMap<String, DefinedMacro>,
     /// Include search paths
     include_paths: Vec<PathBuf>,
     /// Files currently being included (for circular detection)
@@ -738,8 +694,9 @@ impl Preprocessor {
         };
 
         // Add standard Verilog-AMS predefined macros
-        pp.define("__VAMS_ENABLE__", MacroDef::simple("1"));
-        pp.define("__VAMS_COMPACT_MODELING__", MacroDef::simple("1"));
+        for name in VAMS_MACROS {
+            pp.define(name, MacroDef::simple("1"));
+        }
 
         pp
     }
@@ -751,7 +708,9 @@ impl Preprocessor {
 
     /// Define a macro
     pub fn define(&mut self, name: impl Into<String>, def: MacroDef) {
-        self.macros.insert(name.into(), def);
+        let substitutions = def.substitutions();
+        self.macros
+            .insert(name.into(), DefinedMacro { def, substitutions });
     }
 
     /// Check if a macro is defined
@@ -759,7 +718,7 @@ impl Preprocessor {
         self.macros.contains_key(name)
     }
 
-    /// Undefine a macro
+    /// Remove a macro for a tool-level profile (including `-U`).
     pub fn undefine(&mut self, name: &str) {
         self.macros.remove(name);
     }
@@ -1416,9 +1375,14 @@ impl Preprocessor {
                                     name,
                                     defined,
                                 );
-                                recorder.undefine(name);
+                                if !VAMS_MACROS.contains(&name) {
+                                    recorder.undefine(name);
+                                }
                             }
-                            self.undefine(name);
+                            // VAMS §10.4 protects the predefines from source directives.
+                            if !VAMS_MACROS.contains(&name) {
+                                self.undefine(name);
+                            }
                         } else if let Some(recorder) = self.recorder.as_deref_mut() {
                             recorder.inactive(line_num);
                         }
@@ -1737,24 +1701,10 @@ impl Preprocessor {
     /// The first `` `name `` in `text`, outside string literals, that is not a
     /// defined macro, with the byte offset of its backtick.
     fn first_undefined_macro<'t>(&self, text: &'t str) -> Option<(usize, &'t str)> {
-        let mut in_string = false;
-        let mut chars = text.char_indices();
-        while let Some((offset, ch)) = chars.next() {
-            match ch {
-                '"' => in_string = !in_string,
-                '\\' if in_string => {
-                    chars.next();
-                }
-                '`' if !in_string => {
-                    let name = macro_name(&text[offset + 1..]);
-                    if !name.is_empty()
-                        && !self.macros.contains_key(name)
-                        && !PREDEFINED_MACROS.contains(&name)
-                    {
-                        return Some((offset, name));
-                    }
-                }
-                _ => {}
+        let mut chars = TextCursor { text, at: 0 };
+        while let Some((offset, name)) = chars.invocation() {
+            if !self.macros.contains_key(name) && !PREDEFINED_MACROS.contains(&name) {
+                return Some((offset, name));
             }
         }
         None
@@ -2023,72 +1973,21 @@ impl Preprocessor {
         Ok(out)
     }
 
-    /// Check whether `text` ends inside the argument list of a defined
-    /// function-like macro invocation (so the invocation continues on the
-    /// next physical line).
+    /// A function-like invocation can continue before or inside its argument list.
     fn invocation_needs_more_input(&self, text: &str) -> bool {
-        let mut chars = text.chars().peekable();
-        let mut in_string = false;
-
-        while let Some(ch) = chars.next() {
-            if in_string {
-                if ch == '\\' {
-                    chars.next();
-                } else if ch == '"' {
-                    in_string = false;
-                }
-                continue;
-            }
-            match ch {
-                '"' => in_string = true,
-                '`' => {
-                    let mut name = String::new();
-                    while let Some(&c) = chars.peek() {
-                        if c.is_ascii_alphanumeric() || c == '_' {
-                            name.push(c);
-                            chars.next();
-                        } else {
-                            break;
-                        }
-                    }
-                    let is_function_like = self
-                        .macros
-                        .get(&name)
-                        .is_some_and(|def| !def.params.is_empty());
-                    if is_function_like && chars.peek() == Some(&'(') {
-                        chars.next(); // consume '('
-                        let mut depth = 1usize;
-                        let mut arg_string = false;
-                        loop {
-                            let Some(c) = chars.next() else {
-                                return true; // ran out before the args closed
-                            };
-                            if arg_string {
-                                if c == '\\' {
-                                    chars.next();
-                                } else if c == '"' {
-                                    arg_string = false;
-                                }
-                                continue;
-                            }
-                            match c {
-                                '"' => arg_string = true,
-                                '(' => depth += 1,
-                                ')' => {
-                                    depth -= 1;
-                                    if depth == 0 {
-                                        break;
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                }
-                _ => {}
+        let mut chars = TextCursor { text, at: 0 };
+        while let Some((_, name)) = chars.invocation() {
+            if self
+                .macros
+                .get(name)
+                .is_some_and(|m| !m.def.params.is_empty())
+            {
+                let Some(end) = invocation_end(text, chars.at) else {
+                    return true;
+                };
+                chars.at = end;
             }
         }
-
         false
     }
 
@@ -2211,10 +2110,7 @@ impl Preprocessor {
         let rest = rest.trim();
 
         // The macro name is the leading identifier.
-        let name_end = rest
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-            .unwrap_or(rest.len());
-        let name = &rest[..name_end];
+        let name = macro_name(rest);
         if name.is_empty() {
             return Err(PreprocessorError::new(
                 format!("Invalid macro definition: {}", rest),
@@ -2222,7 +2118,14 @@ impl Preprocessor {
                 line_num,
             ));
         }
-        let after_name = &rest[name_end..];
+        if name.starts_with("__VAMS_") {
+            return Err(PreprocessorError::new(
+                format!("macro name {name} is reserved for Verilog-AMS"),
+                self.current_file.clone(),
+                line_num,
+            ));
+        }
+        let after_name = &rest[name.len()..];
 
         // A macro is function-like only when '(' immediately follows the
         // name (LRM 10.2). `define X (expr) defines a simple macro whose
@@ -2249,7 +2152,7 @@ impl Preprocessor {
                         .chars()
                         .next()
                         .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-                    && param.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+                    && macro_name(param) == param;
                 if !valid {
                     return Err(PreprocessorError::new(
                         format!("Invalid macro parameter '{}' for `{}", param, name),
@@ -2282,8 +2185,8 @@ impl Preprocessor {
                 line_num,
                 column_in(line, rest),
                 name,
-                definition.params.clone(),
-                definition.body.clone(),
+                definition.def.params.clone(),
+                definition.def.body.clone(),
             );
         }
     }
@@ -2310,7 +2213,7 @@ impl Preprocessor {
         // expression, so the code around it still reads.
         let mut stand_ins = Vec::new();
         while let Some((offset, name)) = self.first_undefined_macro(logical) {
-            let end = invocation_end(logical, offset + 1 + name.len());
+            let end = invocation_end(logical, offset + 1 + name.len()).unwrap_or(logical.len());
             stand_ins.push(offset..end);
             let in_expression = logical[..offset].trim_end().ends_with([
                 '=', '(', ',', '+', '-', '*', '/', '<', '>', '!', '?', ':', '&', '|', '^', '~',
@@ -2365,32 +2268,52 @@ impl Preprocessor {
         // invocations may nest (`F(`F(...)) or a chain of bodies).
         const MAX_EXPANSION_DEPTH: usize = 1024;
 
-        let mut result = line.to_string();
-        if result.len() > max_expanded_bytes {
+        if line.len() > max_expanded_bytes {
             return Err(self.macro_expansion_limit_error(max_expanded_bytes, line_num));
         }
+        let mut result = line.to_string();
         let mut edits = Vec::new();
-        for _ in 0..MAX_EXPANSION_DEPTH {
+        let mut cycle = None;
+        for depth in 0..MAX_EXPANSION_DEPTH {
+            if !result.contains('`') {
+                return Ok(result);
+            }
             edits.clear();
-            let expanded = self.expand_macros_single_pass(
+            let Some(expanded) = self.expand_macros_single_pass(
                 &result,
                 max_expanded_bytes,
                 line_num,
                 trace.is_some().then_some(&mut edits),
-            )?;
+            )?
+            else {
+                return Ok(finish_macro_quotes(result, trace));
+            };
+            // An invocation that reproduces itself is recursive, even when
+            // it leaves the line unchanged.
             if expanded == result {
-                return Ok(result); // Fixed point reached
+                break;
+            }
+            // One body can produce several calls back to itself. Only follow
+            // calls that remain active in the current pass. An invocation
+            // inside an unused argument can disappear at the next level.
+            if depth > 0
+                && expanded.len() > result.len()
+                && expanded.contains('`')
+                && let Some(path) = self.macro_cycle(&result, true)
+            {
+                cycle = Some(path);
+                break;
             }
             if let Some(trace) = trace.as_deref_mut() {
                 trace.pass(&edits);
             }
             result = expanded;
         }
+        if invoked_macro_names(&result).next().is_none() {
+            return Ok(finish_macro_quotes(result, trace));
+        }
 
-        // Still changing after the depth limit. Fail loudly instead of
-        // emitting partially-expanded text, saying whether a definition
-        // reaches itself or the nesting is only deep.
-        let message = match self.macro_cycle(line) {
+        let message = match cycle.or_else(|| self.macro_cycle(line, false)) {
             Some(cycle) => format!(
                 "recursive macro `{} ({}): its expansion never ends",
                 cycle[0],
@@ -2414,35 +2337,55 @@ impl Preprocessor {
 
     /// A cycle of macro definitions reachable from the invocations in
     /// `text`, as the names along it with the first repeated at the end.
-    fn macro_cycle(&self, text: &str) -> Option<Vec<String>> {
-        // Depth-first over "the body of A invokes B", one path at a time.
-        fn visit(
-            preprocessor: &Preprocessor,
-            name: &str,
-            path: &mut Vec<String>,
-            done: &mut HashSet<String>,
-        ) -> Option<Vec<String>> {
-            if let Some(start) = path.iter().position(|open| open == name) {
-                let mut cycle = path[start..].to_vec();
-                cycle.push(name.to_string());
-                return Some(cycle);
-            }
-            if done.contains(name) {
-                return None;
-            }
-            let body = &preprocessor.macros.get(name)?.body;
-            path.push(name.to_string());
-            for next in invoked_macro_names(body) {
-                if let Some(cycle) = visit(preprocessor, next, path, done) {
-                    return Some(cycle);
+    fn macro_cycle(&self, text: &str, direct_only: bool) -> Option<Vec<String>> {
+        // Traverse on the heap. A chain can be much longer than the depth
+        // limit, and diagnosing it must not use a stack frame per macro.
+        let mut open = HashMap::<&str, usize>::new();
+        let mut done = HashSet::new();
+        let mut stack = vec![("", TextCursor { text, at: 0 })];
+        while let Some((parent, cursor)) = stack.last_mut() {
+            let Some((_, name)) = cursor.invocation() else {
+                done.insert(*parent);
+                open.remove(*parent);
+                stack.pop();
+                continue;
+            };
+            let Some(definition) = self.macros.get(name) else {
+                continue;
+            };
+            if direct_only {
+                if cursor.text[cursor.at..].starts_with("``")
+                    || self
+                        .macros
+                        .get(*parent)
+                        .is_some_and(|m| m.def.params.iter().any(|p| p == name))
+                {
+                    continue;
+                }
+                if !definition.def.params.is_empty() {
+                    cursor.at = invocation_end(cursor.text, cursor.at)?;
                 }
             }
-            path.pop();
-            done.insert(name.to_string());
-            None
+            if let Some(&start) = open.get(name) {
+                let mut path: Vec<_> = stack[start..]
+                    .iter()
+                    .map(|(name, _)| name.to_string())
+                    .collect();
+                path.push(name.to_string());
+                return Some(path);
+            }
+            if !done.contains(name) {
+                open.insert(name, stack.len());
+                stack.push((
+                    name,
+                    TextCursor {
+                        text: &definition.def.body,
+                        at: 0,
+                    },
+                ));
+            }
         }
-        let mut done = HashSet::new();
-        invoked_macro_names(text).find_map(|name| visit(self, name, &mut Vec::new(), &mut done))
+        None
     }
 
     /// The value of a predefined macro the source has not defined itself:
@@ -2466,129 +2409,89 @@ impl Preprocessor {
         }
     }
 
-    /// Single pass of macro expansion. With `edits`, note where each macro
-    /// use of `line` is and where its expansion went.
+    /// One level of expansion, or None if no invocations remain. Copy
+    /// untouched ranges verbatim and append each substitution directly to
+    /// the bounded output. A reading also needs the ranges each use covers.
     fn expand_macros_single_pass(
         &self,
         line: &str,
         max_expanded_bytes: usize,
         line_num: usize,
         mut edits: Option<&mut Vec<(std::ops::Range<usize>, std::ops::Range<usize>)>>,
-    ) -> Result<String, PreprocessorError> {
-        let mut result = String::with_capacity(line.len().min(max_expanded_bytes));
+    ) -> Result<Option<String>, PreprocessorError> {
+        let mut result = String::new();
         let mut chars = TextCursor { text: line, at: 0 };
-        let mut in_string = false;
+        let mut copied = 0;
+        let limit = |()| self.macro_expansion_limit_error(max_expanded_bytes, line_num);
 
-        let append_text = |result: &mut String, value: &str| {
-            push_str_bounded(result, value, max_expanded_bytes)
-                .map_err(|()| self.macro_expansion_limit_error(max_expanded_bytes, line_num))
-        };
-        let append_char = |result: &mut String, value: char| {
-            push_char_bounded(result, value, max_expanded_bytes)
-                .map_err(|()| self.macro_expansion_limit_error(max_expanded_bytes, line_num))
-        };
-
-        while let Some(ch) = chars.next() {
-            if ch == '"' && !in_string {
-                in_string = true;
-                append_char(&mut result, ch)?;
-            } else if ch == '"' && in_string {
-                in_string = false;
-                append_char(&mut result, ch)?;
-            } else if ch == '\\' && in_string {
-                // Escape in string
-                append_char(&mut result, ch)?;
-                if let Some(next) = chars.next() {
-                    append_char(&mut result, next)?;
-                }
-            } else if ch == '`' && !in_string {
-                // Potential macro invocation
-                let (written, before) = (chars.at - 1, result.len());
-                let mut name = String::new();
-                while let Some(c) = chars.peek() {
-                    if c.is_ascii_alphanumeric() || c == '_' {
-                        name.push(c);
-                        chars.next();
-                    } else {
-                        break;
-                    }
-                }
-
-                if let Some(macro_def) = self.macros.get(&name) {
-                    // Check for arguments
-                    if !macro_def.params.is_empty() {
-                        if chars.peek() != Some('(') {
-                            return Err(PreprocessorError::new(
-                                format!(
-                                    "Macro `{} expects {} argument(s) but none were supplied",
-                                    name,
-                                    macro_def.params.len()
-                                ),
-                                self.current_file.clone(),
-                                line_num,
-                            ));
-                        }
-                        chars.next(); // consume '('
-                        let args = Self::parse_macro_args(&mut chars).map_err(|error| {
-                            PreprocessorError::new(
-                                format!("Malformed arguments for macro `{}: {error}", name),
-                                self.current_file.clone(),
-                                line_num,
-                            )
-                        })?;
-                        if args.len() != macro_def.params.len() {
-                            return Err(PreprocessorError::new(
-                                format!(
-                                    "Macro `{} expects {} argument(s), got {}",
-                                    name,
-                                    macro_def.params.len(),
-                                    args.len()
-                                ),
-                                self.current_file.clone(),
-                                line_num,
-                            ));
-                        }
-                        let remaining = max_expanded_bytes.saturating_sub(result.len());
-                        let expanded =
-                            macro_def.expand_bounded(&args, remaining).map_err(|()| {
-                                self.macro_expansion_limit_error(max_expanded_bytes, line_num)
-                            })?;
-                        append_text(&mut result, &expanded)?;
-                    } else {
-                        let remaining = max_expanded_bytes.saturating_sub(result.len());
-                        let expanded = macro_def.expand_bounded(&[], remaining).map_err(|()| {
-                            self.macro_expansion_limit_error(max_expanded_bytes, line_num)
-                        })?;
-                        append_text(&mut result, &expanded)?;
-                    }
-                    if let Some(edits) = edits.as_deref_mut() {
-                        edits.push((written..chars.at, before..result.len()));
-                    }
-                } else if let Some(value) = self.predefined_macro(&name, line_num) {
-                    append_text(&mut result, &value)?;
-                    if let Some(edits) = edits.as_deref_mut() {
-                        edits.push((written..chars.at, before..result.len()));
-                    }
-                } else if name.is_empty() {
-                    // A backtick that names nothing, such as one left by a
-                    // stringification operator, is not an invocation.
-                    append_char(&mut result, '`')?;
+        while let Some((written, name)) = chars.invocation() {
+            push_str_bounded(&mut result, &line[copied..written], max_expanded_bytes)
+                .map_err(limit)?;
+            let before = result.len();
+            if let Some(definition) = self.macros.get(name) {
+                let arity = definition.def.params.len();
+                let args = if arity == 0 {
+                    Vec::new()
                 } else {
-                    // A name on the line itself is refused at its column
-                    // before expansion; this one came out of a macro body or
-                    // a directive's operand.
-                    return Err(PreprocessorError::new(
-                        format!("undefined macro `{name}"),
-                        self.current_file.clone(),
-                        line_num,
-                    ));
-                }
+                    chars.skip_whitespace();
+                    if chars.next() != Some('(') {
+                        return Err(PreprocessorError::new(
+                            format!(
+                                "Macro `{name} expects {arity} argument(s) but none were supplied"
+                            ),
+                            self.current_file.clone(),
+                            line_num,
+                        ));
+                    }
+                    let args = Self::parse_macro_args(&mut chars).map_err(|error| {
+                        PreprocessorError::new(
+                            format!("Malformed arguments for macro `{name}: {error}"),
+                            self.current_file.clone(),
+                            line_num,
+                        )
+                    })?;
+                    if args.len() != arity {
+                        return Err(PreprocessorError::new(
+                            format!(
+                                "Macro `{name} expects {arity} argument(s), got {}",
+                                args.len()
+                            ),
+                            self.current_file.clone(),
+                            line_num,
+                        ));
+                    }
+                    args
+                };
+                definition
+                    .def
+                    .append_to(
+                        &definition.substitutions,
+                        &args,
+                        &mut result,
+                        max_expanded_bytes,
+                    )
+                    .map_err(limit)?;
+            } else if let Some(value) = self.predefined_macro(name, line_num) {
+                push_str_bounded(&mut result, &value, max_expanded_bytes).map_err(limit)?;
             } else {
-                append_char(&mut result, ch)?;
+                // A name on the line itself is refused at its column before
+                // expansion. This one came from a body or directive operand.
+                return Err(PreprocessorError::new(
+                    format!("undefined macro `{name}"),
+                    self.current_file.clone(),
+                    line_num,
+                ));
+            }
+            copied = chars.at;
+            if let Some(edits) = edits.as_deref_mut() {
+                edits.push((written..copied, before..result.len()));
             }
         }
-
-        Ok(result)
+        if copied == 0 {
+            return Ok(None);
+        }
+        push_str_bounded(&mut result, &line[copied..], max_expanded_bytes).map_err(limit)?;
+        Ok(Some(result))
     }
 
     fn macro_expansion_limit_error(
@@ -2605,47 +2508,32 @@ impl Preprocessor {
         )
     }
 
-    /// Parse macro arguments from function-like invocation
-    fn parse_macro_args(
-        chars: &mut TextCursor<'_>,
-    ) -> Result<Vec<String>, MacroArgumentParseError> {
+    /// Borrow actual argument text from the current pass, including nested
+    /// invocations. Only top-level commas separate arguments.
+    fn parse_macro_args<'a>(
+        chars: &mut TextCursor<'a>,
+    ) -> Result<Vec<&'a str>, MacroArgumentParseError> {
         let mut args = Vec::new();
-        let mut current_arg = String::new();
+        let mut start = chars.at;
         let mut delimiters = vec![MacroArgumentDelimiter::Invocation];
         let mut in_string = false;
 
         while let Some(ch) = chars.next() {
             if in_string {
-                current_arg.push(ch);
                 if ch == '\\' {
-                    let Some(next) = chars.next() else {
-                        return Err(MacroArgumentParseError::UnterminatedString);
-                    };
-                    current_arg.push(next);
+                    chars.next();
                 } else if ch == '"' {
                     in_string = false;
                 }
                 continue;
             }
             match ch {
-                '"' => {
-                    in_string = true;
-                    current_arg.push(ch);
-                }
-                '(' => {
-                    delimiters.push(MacroArgumentDelimiter::Parenthesis);
-                    current_arg.push(ch);
-                }
-                '{' => {
-                    delimiters.push(MacroArgumentDelimiter::Brace);
-                    current_arg.push(ch);
-                }
-                '[' => {
-                    delimiters.push(MacroArgumentDelimiter::Bracket);
-                    current_arg.push(ch);
-                }
+                '"' => in_string = true,
+                '(' => delimiters.push(MacroArgumentDelimiter::Parenthesis),
+                '{' => delimiters.push(MacroArgumentDelimiter::Brace),
+                '[' => delimiters.push(MacroArgumentDelimiter::Bracket),
                 ')' | '}' | ']' => {
-                    let Some(open) = delimiters.last().copied() else {
+                    let Some(open) = delimiters.pop() else {
                         return Err(MacroArgumentParseError::UnmatchedClosing(ch));
                     };
                     if open.closing() != ch {
@@ -2654,18 +2542,16 @@ impl Preprocessor {
                         }
                         return Err(MacroArgumentParseError::MismatchedClosing { found: ch, open });
                     }
-                    delimiters.pop();
                     if open == MacroArgumentDelimiter::Invocation {
-                        args.push(current_arg.trim().to_string());
+                        args.push(chars.text[start..chars.at - 1].trim());
                         return Ok(args);
                     }
-                    current_arg.push(ch);
                 }
                 ',' if delimiters.as_slice() == [MacroArgumentDelimiter::Invocation] => {
-                    args.push(current_arg.trim().to_string());
-                    current_arg.clear();
+                    args.push(chars.text[start..chars.at - 1].trim());
+                    start = chars.at;
                 }
-                _ => current_arg.push(ch),
+                _ => {}
             }
         }
 
@@ -2693,9 +2579,78 @@ struct TextCursor<'a> {
     at: usize,
 }
 
-impl TextCursor<'_> {
+impl<'a> TextCursor<'a> {
     fn peek(&self) -> Option<char> {
         self.text[self.at..].chars().next()
+    }
+
+    fn skip_whitespace(&mut self) {
+        self.at = self.text.len() - self.text[self.at..].trim_start().len();
+    }
+
+    /// Read text operators and macro uses outside literal strings. When
+    /// compiling a definition, also return each whole identifier that could
+    /// be a formal, including one used to construct another macro name.
+    fn macro_token(&mut self, words: bool) -> Option<(usize, &'a str)> {
+        while let Some(ch) = self.next() {
+            let start = self.at - ch.len_utf8();
+            match ch {
+                '"' => {
+                    while let Some(c) = self.next() {
+                        match c {
+                            '\\' => {
+                                self.next();
+                            }
+                            '"' => break,
+                            _ => {}
+                        }
+                    }
+                    continue;
+                }
+                '\\' => {
+                    // Escaped identifier. Leave a following text operator
+                    // visible (e.g. a newline escape before a macro quote).
+                    self.at += self.text[self.at..]
+                        .find(|c: char| c.is_whitespace() || c == '`')
+                        .unwrap_or(self.text.len() - self.at);
+                    continue;
+                }
+                '`' => {
+                    let tail = &self.text[self.at..];
+                    if tail.starts_with(['`', '"']) {
+                        self.at += 1;
+                    } else if tail.starts_with("\\`\"") {
+                        self.at += 3;
+                    } else if words {
+                        continue;
+                    } else {
+                        let name = macro_name(tail);
+                        if name.is_empty() {
+                            continue;
+                        }
+                        self.at += name.len();
+                    }
+                }
+                c if words && (c.is_ascii_alphanumeric() || matches!(c, '_' | '$')) => {
+                    self.at = start + macro_name(&self.text[start..]).len();
+                }
+                _ => continue,
+            }
+            return Some((start, &self.text[start..self.at]));
+        }
+        None
+    }
+
+    fn invocation(&mut self) -> Option<(usize, &'a str)> {
+        if self.at == 0 && !self.text.contains('`') {
+            return None;
+        }
+        while let Some((start, token)) = self.macro_token(false) {
+            if !matches!(token, "``" | "`\"" | "`\\`\"") {
+                return Some((start, &token[1..]));
+            }
+        }
+        None
     }
 }
 
@@ -2726,16 +2681,17 @@ fn include_operand(rest: &str) -> &str {
     inner.split(['"', '>']).next().unwrap_or(inner)
 }
 
-/// Where the use of a macro whose name ends at byte `name_end` of `text`
-/// ends: after its argument list, when one follows the name at once.
-fn invocation_end(text: &str, name_end: usize) -> usize {
-    if !text[name_end..].starts_with('(') {
-        return name_end;
+/// End of an invocation, or `None` if the argument list may continue on the
+/// next line. Only a definition needs an opening parenthesis without a gap.
+fn invocation_end(text: &str, name_end: usize) -> Option<usize> {
+    let mut chars = TextCursor { text, at: name_end };
+    chars.skip_whitespace();
+    if chars.next()? != '(' {
+        return Some(name_end);
     }
-    let mut depth = 0usize;
+    let mut depth = 1usize;
     let mut in_string = false;
-    let mut chars = text[name_end..].char_indices();
-    while let Some((offset, ch)) = chars.next() {
+    while let Some(ch) = chars.next() {
         match ch {
             '"' => in_string = !in_string,
             '\\' if in_string => {
@@ -2745,18 +2701,20 @@ fn invocation_end(text: &str, name_end: usize) -> usize {
             ')' if !in_string => {
                 depth -= 1;
                 if depth == 0 {
-                    return name_end + offset + 1;
+                    return Some(chars.at);
                 }
             }
             _ => {}
         }
     }
-    text.len()
+    None
 }
 
 /// Macros every source has without defining them (see
 /// `Preprocessor::predefined_macro`).
 const PREDEFINED_MACROS: [&str; 2] = ["__FILE__", "__LINE__"];
+
+const VAMS_MACROS: [&str; 2] = ["__VAMS_ENABLE__", "__VAMS_COMPACT_MODELING__"];
 
 /// The directives the preprocessor processes itself.
 pub(crate) const KNOWN_DIRECTIVES: [&str; 15] = [
@@ -2827,31 +2785,15 @@ fn keyword_marker(set: crate::keyword_sets::KeywordSet, cause: &str) -> String {
 /// backtick; empty when no name does.
 fn macro_name(text: &str) -> &str {
     let end = text
-        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
         .unwrap_or(text.len());
     &text[..end]
 }
 
 /// The names `text` invokes with a backtick, outside string literals.
 fn invoked_macro_names(text: &str) -> impl Iterator<Item = &str> {
-    let mut in_string = false;
-    let mut escaped = false;
-    text.char_indices().filter_map(move |(offset, ch)| {
-        if escaped {
-            escaped = false;
-            return None;
-        }
-        match ch {
-            '"' => in_string = !in_string,
-            '\\' if in_string => escaped = true,
-            '`' if !in_string => {
-                let name = macro_name(&text[offset + 1..]);
-                return (!name.is_empty()).then_some(name);
-            }
-            _ => {}
-        }
-        None
-    })
+    let mut chars = TextCursor { text, at: 0 };
+    std::iter::from_fn(move || chars.invocation().map(|(_, name)| name))
 }
 
 /// The candidate closest to `name` in edit distance (a transposition counts as
@@ -2950,6 +2892,64 @@ mod tests {
     fn function_like_macro() {
         let out = pp("`define MAX(a,b) ((a)>(b)?(a):(b))\nm = `MAX(x, y+1);\n");
         assert!(out.contains("m = ((x)>(y+1)?(x):(y+1));"), "got: {out}");
+    }
+
+    #[test]
+    fn arguments_are_substituted_simultaneously_even_across_nested_calls() {
+        let out = pp("`define SUB(a,b) ((a)-(b))\n\
+            `define OUTER(a,b) `SUB (a,b)\n\
+            `SUB(b,7) `SUB(b,a) `OUTER(`SUB(b,1),`SUB(7,a))\n");
+        assert_eq!(out.trim(), "((b)-(7)) ((b)-(a)) ((((b)-(1)))-(((7)-(a))))");
+    }
+
+    #[test]
+    fn literal_strings_identifiers_and_macro_quotes_have_distinct_rules() {
+        let out = pp(r#"`define VALUE 42
+`define SHOW(x) "x \"x\" `VALUE x``x" `"x=`VALUE`" x``_suffix
+`SHOW(b)
+`define QUOTE(x) `"x`"
+`QUOTE(`VALUE)
+`define KEEP(x,y) x y
+`KEEP("y``x `VALUE", 9)
+`define ID$1(x,x$y) x x$y $x prefix$x x$tail \x x
+`ID$1(a,b)
+"#);
+        let lines: Vec<_> = out.lines().filter(|line| !line.is_empty()).collect();
+        assert_eq!(
+            lines,
+            [
+                r#""x \"x\" `VALUE x``x" "b=42" b_suffix"#,
+                r#""42""#,
+                r#""y``x `VALUE" 9"#,
+                r#"a b $x prefix$x x$tail \x a"#,
+            ]
+        );
+    }
+
+    #[test]
+    fn whitespace_before_invocation_arguments_includes_comments_and_newlines() {
+        let out = pp("`define ID(x) (x)\na=`ID \t/* comment */ (3);\n\
+            b=`ID // comment\n\n  (\n 4);\nc=`__LINE__;\n");
+        assert_eq!(out, "\na=(3);\nb=(4);\n\n\n\nc=7;\n");
+    }
+
+    #[test]
+    fn nested_expansion_checks_the_byte_budget_as_it_writes() {
+        let mut pp = Preprocessor::new();
+        pp.preprocess_source("`define D(x) x x\n").unwrap();
+        let line = "x=`D(`D(abcd));";
+        let expanded = "x=abcd abcd abcd abcd;";
+        assert_eq!(
+            pp.expand_macros_at(line, 8, expanded.len()).unwrap(),
+            expanded
+        );
+        let error = pp
+            .expand_macros_at(line, 8, expanded.len() - 1)
+            .unwrap_err();
+        assert_eq!(error.line, 8);
+        let budget = error.resource_limit.unwrap();
+        assert_eq!(budget.resource, SourceResource::ExpandedBytes);
+        assert_eq!(budget.limit, expanded.len() - 1);
     }
 
     #[test]
@@ -3286,6 +3286,38 @@ value = `KEEP("a, \"quoted\", {braces}, [brackets], (parentheses)");
         );
     }
 
+    #[test]
+    fn self_replacement_is_recursion_even_if_the_line_is_unchanged() {
+        let error = Preprocessor::new()
+            .preprocess_source("`define F(x) `F(x)\n`F(b)\n")
+            .unwrap_err();
+        assert_eq!(error.line, 2);
+        assert!(error.message.starts_with("recursive macro `F (`F -> `F)"));
+    }
+
+    #[test]
+    fn multiplying_recursion_stops_before_exhausting_the_byte_budget() {
+        let mut pp = Preprocessor::new();
+        pp.preprocess_source("`define A `B `B\n`define B `A\n")
+            .unwrap();
+        let error = pp.expand_macros_at("`A", 3, 64).unwrap_err();
+        assert!(
+            error
+                .message
+                .starts_with("recursive macro `A (`A -> `B -> `A)")
+        );
+    }
+
+    #[test]
+    fn discarded_recursive_arguments_do_not_abort_unrelated_expansion() {
+        let out = pp("`define IGNORE(x) 1\n\
+            `define LOOP `LOOP\n\
+            `define SAFE `IGNORE(`SAFE)\n\
+            `define A `B\n`define B `C + `C + `C + `C\n`define C 2\n\
+            `IGNORE(`LOOP) `SAFE `A\n");
+        assert_eq!(out.trim(), "1 1 2 + 2 + 2 + 2");
+    }
+
     /// Deep nesting that terminates is not recursion: 300 nested `F(...)
     /// used to fail as "Macro expansion did not terminate (recursive
     /// `define?)". Nesting past the bound says it is a bound.
@@ -3395,7 +3427,23 @@ value = `KEEP("a, \"quoted\", {braces}, [brackets], (parentheses)");
 
     #[test]
     fn predefined_vams_macros() {
-        let out = pp("`ifdef __VAMS_ENABLE__\nvams\n`endif\n");
-        assert!(out.contains("vams"));
+        for name in VAMS_MACROS {
+            let source = format!("`undef {name}\n`ifdef {name}\nvams\n`else\noff\n`endif\n");
+            assert_eq!(pp(&source).trim(), "vams");
+            let mut configured = Preprocessor::new();
+            configured.undefine(name);
+            assert_eq!(configured.preprocess_source(&source).unwrap().trim(), "off");
+        }
+        for name in [
+            "__VAMS_ENABLE__",
+            "__VAMS_COMPACT_MODELING__",
+            "__VAMS_OTHER",
+        ] {
+            let source = format!("`define {name} 0\n");
+            let error = Preprocessor::new().preprocess_source(&source).unwrap_err();
+            assert_eq!(error.line, 1);
+            assert!(error.message.contains("reserved"));
+            pp(&format!("`ifdef ABSENT\n{source}`endif\n"));
+        }
     }
 }

@@ -391,6 +391,13 @@ impl ConstantValue {
     fn is_truthy(self) -> bool {
         self.as_f64() != 0.0
     }
+
+    fn literal(self, span: Span) -> Expression {
+        match self {
+            Self::Integer(value) => exact_integer_expression(value, span),
+            Self::Real(value) => SemanticAnalyzer::number_expr(value, span),
+        }
+    }
 }
 
 /// Diagnostic code for a system task that parses and is then discarded.
@@ -585,9 +592,8 @@ pub struct SemanticAnalyzer {
     /// Authored constants for typed digital select validation in this module.
     digital_selector_constants: digital::DigitalConstants,
     array_bound_shadows: Vec<HashSet<SmolStr>>,
-    /// The analog functions being inlined, outermost first (recursion and
-    /// depth guard)
-    inline_stack: Vec<SmolStr>,
+    /// Active analog functions and the first substitution frame each can see.
+    inline_stack: Vec<(SmolStr, usize)>,
     /// Nesting depth of runtime-bounded loops. Contributions inside them
     /// add into one total per branch (`loop_contributions`).
     runtime_loop_depth: usize,
@@ -1866,16 +1872,7 @@ impl SemanticAnalyzer {
                             } else {
                                 self.infer_type(default)?
                             };
-                            let (mut value, source_type) =
-                                self.coerce_assignment_expression(default.clone(), target)?;
-                            if target == ValueType::Real && source_type != ValueType::Real {
-                                value = Expression::Unary(UnaryExpr {
-                                    op: UnaryOp::ToReal,
-                                    span: value.span(),
-                                    operand: Box::new(value),
-                                });
-                            }
-                            value
+                            self.coerce_substitution(default.clone(), target)?
                         };
                     local_defaults.insert(localparam.name.clone(), converted);
                 }
@@ -3261,6 +3258,14 @@ impl SemanticAnalyzer {
         })
     }
 
+    fn function_zero(var_type: VarType, span: Span) -> Expression {
+        if var_type == VarType::Integer {
+            exact_integer_expression(0, span)
+        } else {
+            Self::number_expr(0.0, span)
+        }
+    }
+
     fn value_type_for_var_type(var_type: VarType) -> ValueType {
         match var_type {
             VarType::Real => ValueType::Real,
@@ -4536,14 +4541,15 @@ impl SemanticAnalyzer {
         sink: &mut Vec<AnalyzedStatement>,
     ) -> CompileResult<()> {
         let loop_var = self.resolve_substituted_name(&for_stmt.var);
-        if self.symbols.lookup(&loop_var).is_none() {
+        let Some(counter) = self.symbols.lookup(&loop_var) else {
             return Err(CompileError::Semantic(SemanticError::new(
                 SemanticErrorKind::UndeclaredSymbol {
                     name: loop_var.clone(),
                 },
                 for_stmt.span,
             )));
-        }
+        };
+        let counter_type = counter.value_type;
 
         if *for_stmt.update.target_name() != for_stmt.var {
             return Err(CompileError::Semantic(SemanticError::new(
@@ -4554,44 +4560,20 @@ impl SemanticAnalyzer {
             )));
         }
 
-        // Probe whether init, condition, and update fold to constants;
-        // only then is static unrolling sound.
         let init = self.lower_expression_without_side_effects(&for_stmt.init, "for-loop init")?;
-        let init_value = self.eval_const_invariant(&init);
-        let static_unrollable = if let Some(value) = init_value {
-            self.subst_stack.push(HashMap::from([(
-                for_stmt.var.clone(),
-                Self::number_expr(value, for_stmt.span),
-            )]));
-            let cond_probe = self
-                .lower_expression_without_side_effects(&for_stmt.condition, "for-loop condition")
-                .ok()
-                .and_then(|c| self.eval_const_invariant(&c));
-            let update_probe = self
-                .lower_expression_without_side_effects(&for_stmt.update.value, "for-loop update")
-                .ok()
-                .and_then(|u| self.eval_const_invariant(&u));
-            self.subst_stack.pop();
-            cond_probe.is_some() && update_probe.is_some()
-        } else {
-            false
-        };
-
-        let body_writes_counter = function_effects::may_write_variable(
-            &for_stmt.body,
-            &for_stmt.var,
-            &self.user_functions,
-        );
-        if static_unrollable && !body_writes_counter {
-            let init_value = init_value.expect("checked");
-            let iteration_count = self.static_for_iteration_count(for_stmt, init_value)?;
-            if iteration_count <= Self::MAX_STATIC_UNROLL_ITERATIONS
-                || Self::statement_contains_contribution(&for_stmt.body)
-            {
-                self.unroll_for(for_stmt, init_value, module, sink)
-            } else {
-                self.lower_runtime_for(for_stmt, module, sink)
-            }
+        let init_value = self.constant_loop_assignment(&init, counter_type);
+        if let Some(value) = init_value
+            && !function_effects::may_write_variable(
+                &for_stmt.body,
+                &for_stmt.var,
+                &self.user_functions,
+            )
+            && let Some(iterations) =
+                self.static_for_iteration_count(for_stmt, value, counter_type)?
+            && (iterations <= Self::MAX_STATIC_UNROLL_ITERATIONS
+                || Self::statement_contains_contribution(&for_stmt.body))
+        {
+            self.unroll_for(for_stmt, value, counter_type, iterations, module, sink)
         } else if let Some(iterations) = self.parameter_bounded_ddx_iterations(for_stmt, init_value)
         {
             self.unroll_guarded_for(for_stmt, iterations, module, sink)
@@ -4600,75 +4582,89 @@ impl SemanticAnalyzer {
         }
     }
 
+    /// Fold a lowered RHS with the same conversion as a write to the counter.
+    /// An invalid conversion must remain a runtime check on the path taken.
+    fn constant_loop_assignment(
+        &self,
+        expression: &Expression,
+        counter_type: ValueType,
+    ) -> Option<ConstantValue> {
+        let value = self.eval_const_invariant(expression)?;
+        match counter_type {
+            ValueType::Integer => Some(ConstantValue::Integer(i64::from(
+                real_to_integer(value).ok()?,
+            ))),
+            ValueType::Real if value.is_finite() => Some(ConstantValue::Real(value)),
+            _ => None,
+        }
+    }
+
+    fn constant_loop_update(
+        &mut self,
+        for_stmt: &ForStmt,
+        counter_type: ValueType,
+    ) -> Option<ConstantValue> {
+        let update = self
+            .lower_expression_without_side_effects(&for_stmt.update.value, "for-loop update")
+            .ok()?;
+        self.constant_loop_assignment(&update, counter_type)
+    }
+
+    /// Prove the entire trip count before emitting any statements. An update
+    /// or condition may first read a configurable parameter on a later pass.
     fn static_for_iteration_count(
         &mut self,
         for_stmt: &ForStmt,
-        init_value: f64,
-    ) -> CompileResult<usize> {
-        let mut value = init_value;
-        let mut iterations = 0usize;
-        loop {
-            self.subst_stack.push(HashMap::from([(
-                for_stmt.var.clone(),
-                Self::number_expr(value, for_stmt.span),
-            )]));
-
-            let condition = match self
-                .lower_expression_without_side_effects(&for_stmt.condition, "for-loop condition")
-                .and_then(|expr| {
-                    self.eval_const_invariant(&expr).ok_or_else(|| {
-                        CompileError::Semantic(SemanticError::new(
-                            SemanticErrorKind::InvalidAnalogOperator(
-                                "for-loop condition stopped folding during unroll sizing".into(),
-                            ),
-                            for_stmt.span,
-                        ))
-                    })
-                }) {
-                Ok(condition) => condition,
-                Err(error) => {
-                    self.subst_stack.pop();
-                    return Err(error);
+        mut value: ConstantValue,
+        counter_type: ValueType,
+    ) -> CompileResult<Option<usize>> {
+        let limit = crate::compile_stack::unroll_limit();
+        self.subst_stack.push(HashMap::new());
+        let count = (|| {
+            for iterations in 0..=limit {
+                self.subst_stack
+                    .last_mut()
+                    .expect("counter frame")
+                    .insert(for_stmt.var.clone(), value.literal(for_stmt.span));
+                let Some(condition) = self
+                    .lower_expression_without_side_effects(
+                        &for_stmt.condition,
+                        "for-loop condition",
+                    )
+                    .ok()
+                    .and_then(|expr| self.eval_const_invariant_value(&expr))
+                else {
+                    return Ok(None);
+                };
+                if !condition.is_truthy() {
+                    return Ok(Some(iterations));
                 }
-            };
-            if condition == 0.0 {
-                self.subst_stack.pop();
-                return Ok(iterations);
-            }
-
-            let update = match self
-                .lower_expression_without_side_effects(&for_stmt.update.value, "for-loop update")
-                .and_then(|expr| {
-                    self.eval_const_invariant(&expr).ok_or_else(|| {
-                        CompileError::Semantic(SemanticError::new(
-                            SemanticErrorKind::InvalidAnalogOperator(
-                                "for-loop update stopped folding during unroll sizing".into(),
-                            ),
-                            for_stmt.span,
-                        ))
-                    })
-                }) {
-                Ok(update) => update,
-                Err(error) => {
-                    self.subst_stack.pop();
-                    return Err(error);
+                let Some(next) = self.constant_loop_update(for_stmt, counter_type) else {
+                    return Ok(None);
+                };
+                // A real counter's sign at zero can affect its condition.
+                if next.as_f64().to_bits() == value.as_f64().to_bits() {
+                    return Err(CompileError::Semantic(SemanticError::new(
+                        SemanticErrorKind::InvalidAnalogOperator(format!(
+                            "for-loop update leaves '{}' unchanged at {} while the condition is true",
+                            for_stmt.var,
+                            value.as_f64()
+                        )),
+                        for_stmt.update.span,
+                    )));
                 }
-            };
-            self.subst_stack.pop();
-
-            iterations += 1;
-            if iterations > crate::compile_stack::unroll_limit() {
-                return Err(CompileError::Semantic(SemanticError::new(
-                    SemanticErrorKind::InvalidAnalogOperator(format!(
-                        "this loop runs more than {} times, more than this machine's memory \
-                         holds once each iteration is unrolled",
-                        crate::compile_stack::unroll_limit()
-                    )),
-                    for_stmt.span,
-                )));
+                value = next;
             }
-            value = update;
-        }
+            Err(CompileError::Semantic(SemanticError::new(
+                SemanticErrorKind::InvalidAnalogOperator(format!(
+                    "this loop runs more than {limit} times, more than this machine's memory \
+                     holds once each iteration is unrolled"
+                )),
+                for_stmt.span,
+            )))
+        })();
+        self.subst_stack.pop();
+        count
     }
 
     fn statement_contains_contribution(stmt: &AnalogStatement) -> bool {
@@ -4714,7 +4710,9 @@ impl SemanticAnalyzer {
     fn unroll_for(
         &mut self,
         for_stmt: &ForStmt,
-        init_value: f64,
+        mut value: ConstantValue,
+        counter_type: ValueType,
+        iterations: usize,
         module: &mut AnalyzedModule,
         sink: &mut Vec<AnalyzedStatement>,
     ) -> CompileResult<()> {
@@ -4724,75 +4722,39 @@ impl SemanticAnalyzer {
                     name: for_stmt.var.clone(),
                     span: for_stmt.span,
                 },
-                value: Self::number_expr(init_value, for_stmt.span),
+                value: value.literal(for_stmt.span),
                 span: for_stmt.span,
             },
             module,
             sink,
         )?;
-        let mut value = init_value;
-        let mut iterations = 0usize;
-        loop {
-            // Bind the loop variable to its current constant value
+        for _ in 0..iterations {
             self.subst_stack.push(HashMap::from([(
                 for_stmt.var.clone(),
-                Self::number_expr(value, for_stmt.span),
+                value.literal(for_stmt.span),
             )]));
-
-            let condition = self
-                .lower_expression_without_side_effects(&for_stmt.condition, "for-loop condition")?;
-            let Some(cond_value) = self.eval_const_invariant(&condition) else {
-                self.subst_stack.pop();
-                return Err(CompileError::Semantic(SemanticError::new(
-                    SemanticErrorKind::InvalidAnalogOperator(
-                        "for-loop condition stopped folding during unrolling".into(),
-                    ),
-                    for_stmt.span,
-                )));
-            };
-            if cond_value == 0.0 {
-                self.subst_stack.pop();
-                break;
-            }
-
-            self.analyze_statement(&for_stmt.body, module, sink)?;
-
-            let update = self
-                .lower_expression_without_side_effects(&for_stmt.update.value, "for-loop update")?;
-            let Some(next_value) = self.eval_const_invariant(&update) else {
-                self.subst_stack.pop();
-                return Err(CompileError::Semantic(SemanticError::new(
+            let next = self.constant_loop_update(for_stmt, counter_type);
+            let body = self.analyze_statement(&for_stmt.body, module, sink);
+            self.subst_stack.pop();
+            body?;
+            value = next.ok_or_else(|| {
+                CompileError::Semantic(SemanticError::new(
                     SemanticErrorKind::InvalidAnalogOperator(
                         "for-loop update stopped folding during unrolling".into(),
                     ),
                     for_stmt.span,
-                )));
-            };
-            self.subst_stack.pop();
-
+                ))
+            })?;
             self.analyze_assignment(
                 &AssignmentStmt {
                     target: for_stmt.update.target.clone(),
-                    value: Self::number_expr(next_value, for_stmt.update.span),
+                    value: value.literal(for_stmt.update.span),
                     span: for_stmt.update.span,
                 },
                 module,
                 sink,
             )?;
-            value = next_value;
-            iterations += 1;
-            if iterations > crate::compile_stack::unroll_limit() {
-                return Err(CompileError::Semantic(SemanticError::new(
-                    SemanticErrorKind::InvalidAnalogOperator(format!(
-                        "this loop runs more than {} times, more than this machine's memory \
-                         holds once each iteration is unrolled",
-                        crate::compile_stack::unroll_limit()
-                    )),
-                    for_stmt.span,
-                )));
-            }
         }
-
         Ok(())
     }
 
@@ -5650,7 +5612,7 @@ impl SemanticAnalyzer {
     /// Why `name` cannot be read as a value, when it names a continuous net
     /// or a branch: those are read through an access function.
     fn signal_read_as_value(&self, name: &SmolStr) -> Option<String> {
-        if self.lookup_substitution(name).is_some() {
+        if self.substitution(name).is_some() {
             return None;
         }
         let symbol = self.symbols.lookup(name)?;
@@ -6693,6 +6655,28 @@ impl SemanticAnalyzer {
         }
     }
 
+    /// A substituted expression has no storage slot to retain its declared
+    /// type. Preserve real promotion after resolving arithmetic in the RHS,
+    /// so `real x = 3/2` stores 1, but a subsequent `x/2` yields 0.5.
+    fn coerce_substitution(
+        &self,
+        expression: Expression,
+        target_type: ValueType,
+    ) -> CompileResult<Expression> {
+        let (value, source_type) = self.coerce_assignment_expression(expression, target_type)?;
+        if target_type == ValueType::Real
+            && !matches!(source_type, ValueType::Real | ValueType::NatureAccess)
+        {
+            Ok(Expression::Unary(UnaryExpr {
+                op: UnaryOp::ToReal,
+                span: value.span(),
+                operand: Box::new(value),
+            }))
+        } else {
+            Ok(value)
+        }
+    }
+
     fn analyze_assignment(
         &mut self,
         assign: &AssignmentStmt,
@@ -7024,29 +7008,29 @@ impl SemanticAnalyzer {
         Ok(())
     }
 
+    /// Actuals and output targets are resolved before entering the function.
+    /// Its body sees its own locals and nested blocks, then module symbols.
+    fn substitution(&self, name: &SmolStr) -> Option<&Expression> {
+        let start = self.inline_stack.last().map_or(0, |&(_, start)| start);
+        self.subst_stack[start..]
+            .iter()
+            .rev()
+            .find_map(|frame| frame.get(name))
+    }
+
     /// Resolve a name through the substitution stack (innermost first).
     /// Only identity renames (identifier-to-identifier) are returned; other
     /// substitutions keep the original name.
     fn resolve_substituted_name(&self, name: &SmolStr) -> SmolStr {
-        for frame in self.subst_stack.iter().rev() {
-            if let Some(expr) = frame.get(name) {
-                if let Expression::Identifier(id) = expr {
-                    return id.name.clone();
-                }
-                return name.clone();
-            }
+        match self.substitution(name) {
+            Some(Expression::Identifier(id)) => id.name.clone(),
+            _ => name.clone(),
         }
-        name.clone()
     }
 
     /// Look up a substitution for an identifier
     fn lookup_substitution(&self, name: &SmolStr) -> Option<Expression> {
-        for frame in self.subst_stack.iter().rev() {
-            if let Some(expr) = frame.get(name) {
-                return Some(expr.clone());
-            }
-        }
-        None
+        self.substitution(name).cloned()
     }
 
     fn user_function_for_call(&self, call: &CallExpr) -> Option<&FunctionDef> {
@@ -7188,8 +7172,9 @@ impl SemanticAnalyzer {
             }
         }
 
+        self.inline_stack
+            .push((call.name.clone(), self.subst_stack.len()));
         self.subst_stack.push(frame);
-        self.inline_stack.push(call.name.clone());
         let body_result = (|| -> CompileResult<()> {
             for var_decl in &func.locals {
                 for item in &var_decl.items {
@@ -9755,10 +9740,10 @@ impl SemanticAnalyzer {
     /// call, named with its cycle) or when calls already nest
     /// [`Self::MAX_INLINE_DEPTH`] deep.
     fn check_inline_call(&self, name: &SmolStr, span: Span) -> CompileResult<()> {
-        if let Some(first) = self.inline_stack.iter().position(|open| open == name) {
+        if let Some(first) = self.inline_stack.iter().position(|(open, _)| open == name) {
             let cycle: Vec<&str> = self.inline_stack[first..]
                 .iter()
-                .map(SmolStr::as_str)
+                .map(|(name, _)| name.as_str())
                 .chain([name.as_str()])
                 .collect();
             return Err(CompileError::Semantic(SemanticError::new(
@@ -9843,29 +9828,17 @@ impl SemanticAnalyzer {
         for (param, arg) in func.params.iter().zip(args.iter()) {
             let target_type = Self::value_type_for_var_type(param.param_type);
             variable_types.insert(param.name.clone(), target_type);
-            match param.direction {
-                ParamDirection::Input => {
-                    let value = self.lower_expression(arg)?;
-                    frame.insert(
-                        param.name.clone(),
-                        self.coerce_assignment_expression(value, target_type)?.0,
-                    );
-                }
-                ParamDirection::Output => {
-                    let target = self.function_output_lvalue(name, param, arg)?;
-                    frame.insert(param.name.clone(), Self::number_expr(0.0, param.span));
-                    output_bindings.push((param.name.clone(), target, param.span));
-                }
-                ParamDirection::Inout => {
-                    let target = self.function_output_lvalue(name, param, arg)?;
-                    let value = self.lower_expression(arg)?;
-                    frame.insert(
-                        param.name.clone(),
-                        self.coerce_assignment_expression(value, target_type)?.0,
-                    );
-                    output_bindings.push((param.name.clone(), target, param.span));
-                }
+            if param.direction != ParamDirection::Input {
+                let target = self.function_output_lvalue(name, param, arg)?;
+                output_bindings.push((param.name.clone(), target, param.span));
             }
+            let value = if param.direction == ParamDirection::Output {
+                Self::function_zero(param.param_type, param.span)
+            } else {
+                let value = self.lower_expression(arg)?;
+                self.coerce_substitution(value, target_type)?
+            };
+            frame.insert(param.name.clone(), value);
         }
         for var_decl in &func.locals {
             for item in &var_decl.items {
@@ -9885,18 +9858,25 @@ impl SemanticAnalyzer {
                     item.name.clone(),
                     Self::value_type_for_var_type(var_decl.var_type),
                 );
-                frame.insert(item.name.clone(), Self::number_expr(0.0, item.span));
+                frame.insert(
+                    item.name.clone(),
+                    Self::function_zero(var_decl.var_type, item.span),
+                );
             }
         }
         // The return value accumulates in a variable named after the function
-        frame.insert(func.name.clone(), Self::number_expr(0.0, span));
+        frame.insert(
+            func.name.clone(),
+            Self::function_zero(func.return_type, span),
+        );
         variable_types.insert(
             func.name.clone(),
             Self::value_type_for_var_type(func.return_type),
         );
 
+        self.inline_stack
+            .push((name.clone(), self.subst_stack.len()));
         self.subst_stack.push(frame);
-        self.inline_stack.push(name.clone());
         let result = (|| {
             // Bind initializers once, in declaration order, after the formal
             // arguments are visible. Keeping raw initializer syntax in the
@@ -9911,9 +9891,7 @@ impl SemanticAnalyzer {
                             initializer,
                             "analog function initializer",
                         )?;
-                        let value = self
-                            .coerce_assignment_expression(value, variable_types[&item.name])?
-                            .0;
+                        let value = self.coerce_substitution(value, variable_types[&item.name])?;
                         self.subst_stack
                             .last_mut()
                             .expect("function frame")
@@ -10021,15 +9999,13 @@ impl SemanticAnalyzer {
                 };
                 let value = self
                     .lower_expression_without_side_effects(&assign.value, "analog function body")?;
-                let value = self
-                    .coerce_assignment_expression(
-                        value,
-                        variable_types
-                            .get(name)
-                            .copied()
-                            .unwrap_or(ValueType::Unknown),
-                    )?
-                    .0;
+                let value = self.coerce_substitution(
+                    value,
+                    variable_types
+                        .get(name)
+                        .copied()
+                        .unwrap_or(ValueType::Unknown),
+                )?;
                 let prev = self
                     .lookup_substitution(name)
                     .unwrap_or_else(|| Self::number_expr(0.0, *span));
@@ -10161,11 +10137,11 @@ impl SemanticAnalyzer {
                             }
                             let target_type = Self::value_type_for_var_type(var_decl.var_type);
                             scope_types.insert(item.name.clone(), target_type);
-                            let previous = self
-                                .subst_stack
-                                .last_mut()
-                                .expect("function frame")
-                                .insert(item.name.clone(), Self::number_expr(0.0, item.span));
+                            let previous =
+                                self.subst_stack.last_mut().expect("function frame").insert(
+                                    item.name.clone(),
+                                    Self::function_zero(var_decl.var_type, item.span),
+                                );
                             shadowed.push((item.name.clone(), previous));
                             let init = match &item.init {
                                 Some(init) => self.lower_expression_without_side_effects(
@@ -10174,7 +10150,7 @@ impl SemanticAnalyzer {
                                 )?,
                                 None => Self::number_expr(0.0, item.span),
                             };
-                            let init = self.coerce_assignment_expression(init, target_type)?.0;
+                            let init = self.coerce_substitution(init, target_type)?;
                             self.subst_stack
                                 .last_mut()
                                 .expect("function frame")
@@ -10322,10 +10298,7 @@ impl SemanticAnalyzer {
     /// constant, or a hierarchical reference (resolved during elaboration).
     fn identifier_resolves(&self, name: &SmolStr) -> bool {
         self.symbols.lookup(name).is_some()
-            || self
-                .subst_stack
-                .iter()
-                .any(|frame| frame.contains_key(name))
+            || self.substitution(name).is_some()
             || crate::expr_converter::BUILTIN_CONSTANT_NAMES.contains(&name.as_str())
             || self.arrays.contains_key(name)
             || self.parameter_arrays.contains(name)
