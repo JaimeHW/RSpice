@@ -9,7 +9,7 @@ impl SemanticAnalyzer {
     pub(super) fn parameter_bounded_ddx_iterations(
         &mut self,
         loop_: &ForStmt,
-        init: Option<f64>,
+        init: Option<ConstantValue>,
     ) -> Option<usize> {
         let counter = self.resolve_substituted_name(&loop_.var);
         if self.symbols.lookup(&counter)?.value_type != ValueType::Integer {
@@ -50,13 +50,13 @@ impl SemanticAnalyzer {
         // A constant update is evaluated with the compiler's checked integer
         // rules. Refuse overflow, cycles, and work beyond the existing static
         // expansion budget; no larger implicit derivative limit is introduced.
-        let mut value = f64::from(real_to_integer(init?).ok()?);
+        let mut value = init?;
         for iterations in 0..=Self::MAX_STATIC_UNROLL_ITERATIONS {
             let active = match condition.op {
-                BinaryOp::Lt => value < extreme,
-                BinaryOp::Le => value <= extreme,
-                BinaryOp::Gt => value > extreme,
-                BinaryOp::Ge => value >= extreme,
+                BinaryOp::Lt => value.as_f64() < extreme,
+                BinaryOp::Le => value.as_f64() <= extreme,
+                BinaryOp::Gt => value.as_f64() > extreme,
+                BinaryOp::Ge => value.as_f64() >= extreme,
                 _ => unreachable!(),
             };
             if !active {
@@ -64,24 +64,17 @@ impl SemanticAnalyzer {
             }
             self.subst_stack.push(HashMap::from([(
                 loop_.var.clone(),
-                Self::number_expr(value, loop_.span),
+                value.literal(loop_.span),
             )]));
-            let update = self
-                .lower_expression_without_side_effects(&loop_.update.value, "for-loop update")
-                .ok()
-                .and_then(|expression| self.eval_const_invariant(&expression));
+            let update = self.constant_loop_update(loop_, ValueType::Integer);
             self.subst_stack.pop();
             let next = update?;
             // Only monotone integer counters are covered. This also excludes
             // arithmetic wrapping through the signed integer boundary.
-            if next.fract() != 0.0
-                || next < f64::from(i32::MIN)
-                || next > f64::from(i32::MAX)
-                || match condition.op {
-                    BinaryOp::Lt | BinaryOp::Le => next <= value,
-                    _ => next >= value,
-                }
-            {
+            if match condition.op {
+                BinaryOp::Lt | BinaryOp::Le => next.as_f64() <= value.as_f64(),
+                _ => next.as_f64() >= value.as_f64(),
+            } {
                 return None;
             }
             value = next;

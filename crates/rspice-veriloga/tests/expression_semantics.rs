@@ -367,6 +367,79 @@ endmodule
 }
 
 #[test]
+fn integer_loop_counters_keep_assignment_rounding_and_division_when_unrolled() {
+    for (kind, body, gain, exit) in [
+        ("integer", "for(i=0;i<4;i=i+1) s=s+i/2;", 2.0, 4.0),
+        ("integer", "for(i=0;i<6;i=i+1) s=s+i/2;", 6.0, 6.0),
+        ("integer", "for(i=0;i<N;i=i+1) s=s+i/2;", 6.0, 6.0),
+        (
+            "integer",
+            "i=0; while(i<6) begin s=s+i/2; i=i+1; end",
+            6.0,
+            6.0,
+        ),
+        ("real", "for(i=0;i<6;i=i+1) s=s+i/2;", 7.5, 6.0),
+        ("integer", "for(i=-2.5;i<0;i=i+1) s=s+i/2;", -2.0, 0.0),
+        ("integer", "for(i=1;i/2<1.25;i=i+1) s=s+1;", 3.0, 4.0),
+        ("integer", "for(i=0;i<4;i=i+1.6) s=s+1;", 2.0, 4.0),
+        ("integer", "for(i=0;i<6;i=i+1+i/2) s=s+1;", 4.0, 7.0),
+        (
+            "integer",
+            "for(i=0;i<3;i=i+0.1) begin s=s+1; i=i+1; end",
+            3.0,
+            3.0,
+        ),
+    ] {
+        let fixture = DeviceFixture::compile(&format!(
+            "module counted(p); inout p; electrical p; parameter integer N=6;
+             {kind} i; real s; analog begin s=0; {body} I(p)<+s*V(p); end endmodule"
+        ));
+        let mut device = fixture.device("X", &[1]);
+        for v in [1.0, -2.0] {
+            device.update_voltages(&[v]);
+            assert_eq!(device.try_evaluate().unwrap(), [gain * v], "{kind} {body}");
+            let (matrix, _) = support::collect_stamps(&mut device, &[v]);
+            assert_eq!(matrix[&(0, 0)], gain, "{kind} {body}");
+            fixture.observe(&mut device);
+            assert_eq!(device.variable("i"), Some(exit), "{kind} {body}");
+        }
+    }
+}
+
+#[test]
+fn integer_loop_rejects_a_proven_stall_after_assignment_rounding() {
+    let source = "module stalled(p); inout p; electrical p; integer i; real s;
+        analog begin s=0; for(i=0;i<3;i=i+0.1) s=s+1; I(p)<+s; end endmodule";
+    let error = rspice_veriloga::VerilogACompiler::default()
+        .compile_runtime(source, None)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("for-loop update leaves 'i' unchanged at 0"),
+        "{error}"
+    );
+}
+
+#[test]
+fn integer_loop_update_that_becomes_dynamic_keeps_parameter_overrides() {
+    let fixture = DeviceFixture::compile(
+        "module stride_loop(p); inout p; electrical p;
+         parameter integer stride=1; integer i; real s;
+         analog begin s=0; for(i=0;i<6;i=i+(i==0 ? 1 : stride)) s=s+i/2;
+         I(p)<+s; end endmodule",
+    );
+    let mut device = fixture.device("X", &[1]);
+    for (stride, sum, exit) in [(1.0, 6.0, 6.0), (2.0, 3.0, 7.0)] {
+        device.try_set_parameter("stride", stride).unwrap();
+        device.try_resolve_parameter_defaults().unwrap();
+        device.update_voltages(&[1.0]);
+        assert_eq!(device.try_evaluate().unwrap(), [sum]);
+        fixture.observe(&mut device);
+        assert_eq!(device.variable("i"), Some(exit));
+    }
+}
+
+#[test]
 fn integer_function_initializers_snapshot_inputs_and_restore_block_scope() {
     let fixture = DeviceFixture::compile(
         r#"

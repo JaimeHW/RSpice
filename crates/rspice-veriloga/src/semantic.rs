@@ -391,6 +391,13 @@ impl ConstantValue {
     fn is_truthy(self) -> bool {
         self.as_f64() != 0.0
     }
+
+    fn literal(self, span: Span) -> Expression {
+        match self {
+            Self::Integer(value) => exact_integer_expression(value, span),
+            Self::Real(value) => SemanticAnalyzer::number_expr(value, span),
+        }
+    }
 }
 
 /// Diagnostic code for a system task that parses and is then discarded.
@@ -4534,14 +4541,15 @@ impl SemanticAnalyzer {
         sink: &mut Vec<AnalyzedStatement>,
     ) -> CompileResult<()> {
         let loop_var = self.resolve_substituted_name(&for_stmt.var);
-        if self.symbols.lookup(&loop_var).is_none() {
+        let Some(counter) = self.symbols.lookup(&loop_var) else {
             return Err(CompileError::Semantic(SemanticError::new(
                 SemanticErrorKind::UndeclaredSymbol {
                     name: loop_var.clone(),
                 },
                 for_stmt.span,
             )));
-        }
+        };
+        let counter_type = counter.value_type;
 
         if *for_stmt.update.target_name() != for_stmt.var {
             return Err(CompileError::Semantic(SemanticError::new(
@@ -4552,44 +4560,20 @@ impl SemanticAnalyzer {
             )));
         }
 
-        // Probe whether init, condition, and update fold to constants;
-        // only then is static unrolling sound.
         let init = self.lower_expression_without_side_effects(&for_stmt.init, "for-loop init")?;
-        let init_value = self.eval_const_invariant(&init);
-        let static_unrollable = if let Some(value) = init_value {
-            self.subst_stack.push(HashMap::from([(
-                for_stmt.var.clone(),
-                Self::number_expr(value, for_stmt.span),
-            )]));
-            let cond_probe = self
-                .lower_expression_without_side_effects(&for_stmt.condition, "for-loop condition")
-                .ok()
-                .and_then(|c| self.eval_const_invariant(&c));
-            let update_probe = self
-                .lower_expression_without_side_effects(&for_stmt.update.value, "for-loop update")
-                .ok()
-                .and_then(|u| self.eval_const_invariant(&u));
-            self.subst_stack.pop();
-            cond_probe.is_some() && update_probe.is_some()
-        } else {
-            false
-        };
-
-        let body_writes_counter = function_effects::may_write_variable(
-            &for_stmt.body,
-            &for_stmt.var,
-            &self.user_functions,
-        );
-        if static_unrollable && !body_writes_counter {
-            let init_value = init_value.expect("checked");
-            let iteration_count = self.static_for_iteration_count(for_stmt, init_value)?;
-            if iteration_count <= Self::MAX_STATIC_UNROLL_ITERATIONS
-                || Self::statement_contains_contribution(&for_stmt.body)
-            {
-                self.unroll_for(for_stmt, init_value, module, sink)
-            } else {
-                self.lower_runtime_for(for_stmt, module, sink)
-            }
+        let init_value = self.constant_loop_assignment(&init, counter_type);
+        if let Some(value) = init_value
+            && !function_effects::may_write_variable(
+                &for_stmt.body,
+                &for_stmt.var,
+                &self.user_functions,
+            )
+            && let Some(iterations) =
+                self.static_for_iteration_count(for_stmt, value, counter_type)?
+            && (iterations <= Self::MAX_STATIC_UNROLL_ITERATIONS
+                || Self::statement_contains_contribution(&for_stmt.body))
+        {
+            self.unroll_for(for_stmt, value, counter_type, iterations, module, sink)
         } else if let Some(iterations) = self.parameter_bounded_ddx_iterations(for_stmt, init_value)
         {
             self.unroll_guarded_for(for_stmt, iterations, module, sink)
@@ -4598,75 +4582,89 @@ impl SemanticAnalyzer {
         }
     }
 
+    /// Fold a lowered RHS with the same conversion as a write to the counter.
+    /// An invalid conversion must remain a runtime check on the path taken.
+    fn constant_loop_assignment(
+        &self,
+        expression: &Expression,
+        counter_type: ValueType,
+    ) -> Option<ConstantValue> {
+        let value = self.eval_const_invariant(expression)?;
+        match counter_type {
+            ValueType::Integer => Some(ConstantValue::Integer(i64::from(
+                real_to_integer(value).ok()?,
+            ))),
+            ValueType::Real if value.is_finite() => Some(ConstantValue::Real(value)),
+            _ => None,
+        }
+    }
+
+    fn constant_loop_update(
+        &mut self,
+        for_stmt: &ForStmt,
+        counter_type: ValueType,
+    ) -> Option<ConstantValue> {
+        let update = self
+            .lower_expression_without_side_effects(&for_stmt.update.value, "for-loop update")
+            .ok()?;
+        self.constant_loop_assignment(&update, counter_type)
+    }
+
+    /// Prove the entire trip count before emitting any statements. An update
+    /// or condition may first read a configurable parameter on a later pass.
     fn static_for_iteration_count(
         &mut self,
         for_stmt: &ForStmt,
-        init_value: f64,
-    ) -> CompileResult<usize> {
-        let mut value = init_value;
-        let mut iterations = 0usize;
-        loop {
-            self.subst_stack.push(HashMap::from([(
-                for_stmt.var.clone(),
-                Self::number_expr(value, for_stmt.span),
-            )]));
-
-            let condition = match self
-                .lower_expression_without_side_effects(&for_stmt.condition, "for-loop condition")
-                .and_then(|expr| {
-                    self.eval_const_invariant(&expr).ok_or_else(|| {
-                        CompileError::Semantic(SemanticError::new(
-                            SemanticErrorKind::InvalidAnalogOperator(
-                                "for-loop condition stopped folding during unroll sizing".into(),
-                            ),
-                            for_stmt.span,
-                        ))
-                    })
-                }) {
-                Ok(condition) => condition,
-                Err(error) => {
-                    self.subst_stack.pop();
-                    return Err(error);
+        mut value: ConstantValue,
+        counter_type: ValueType,
+    ) -> CompileResult<Option<usize>> {
+        let limit = crate::compile_stack::unroll_limit();
+        self.subst_stack.push(HashMap::new());
+        let count = (|| {
+            for iterations in 0..=limit {
+                self.subst_stack
+                    .last_mut()
+                    .expect("counter frame")
+                    .insert(for_stmt.var.clone(), value.literal(for_stmt.span));
+                let Some(condition) = self
+                    .lower_expression_without_side_effects(
+                        &for_stmt.condition,
+                        "for-loop condition",
+                    )
+                    .ok()
+                    .and_then(|expr| self.eval_const_invariant_value(&expr))
+                else {
+                    return Ok(None);
+                };
+                if !condition.is_truthy() {
+                    return Ok(Some(iterations));
                 }
-            };
-            if condition == 0.0 {
-                self.subst_stack.pop();
-                return Ok(iterations);
-            }
-
-            let update = match self
-                .lower_expression_without_side_effects(&for_stmt.update.value, "for-loop update")
-                .and_then(|expr| {
-                    self.eval_const_invariant(&expr).ok_or_else(|| {
-                        CompileError::Semantic(SemanticError::new(
-                            SemanticErrorKind::InvalidAnalogOperator(
-                                "for-loop update stopped folding during unroll sizing".into(),
-                            ),
-                            for_stmt.span,
-                        ))
-                    })
-                }) {
-                Ok(update) => update,
-                Err(error) => {
-                    self.subst_stack.pop();
-                    return Err(error);
+                let Some(next) = self.constant_loop_update(for_stmt, counter_type) else {
+                    return Ok(None);
+                };
+                // A real counter's sign at zero can affect its condition.
+                if next.as_f64().to_bits() == value.as_f64().to_bits() {
+                    return Err(CompileError::Semantic(SemanticError::new(
+                        SemanticErrorKind::InvalidAnalogOperator(format!(
+                            "for-loop update leaves '{}' unchanged at {} while the condition is true",
+                            for_stmt.var,
+                            value.as_f64()
+                        )),
+                        for_stmt.update.span,
+                    )));
                 }
-            };
-            self.subst_stack.pop();
-
-            iterations += 1;
-            if iterations > crate::compile_stack::unroll_limit() {
-                return Err(CompileError::Semantic(SemanticError::new(
-                    SemanticErrorKind::InvalidAnalogOperator(format!(
-                        "this loop runs more than {} times, more than this machine's memory \
-                         holds once each iteration is unrolled",
-                        crate::compile_stack::unroll_limit()
-                    )),
-                    for_stmt.span,
-                )));
+                value = next;
             }
-            value = update;
-        }
+            Err(CompileError::Semantic(SemanticError::new(
+                SemanticErrorKind::InvalidAnalogOperator(format!(
+                    "this loop runs more than {limit} times, more than this machine's memory \
+                     holds once each iteration is unrolled"
+                )),
+                for_stmt.span,
+            )))
+        })();
+        self.subst_stack.pop();
+        count
     }
 
     fn statement_contains_contribution(stmt: &AnalogStatement) -> bool {
@@ -4712,7 +4710,9 @@ impl SemanticAnalyzer {
     fn unroll_for(
         &mut self,
         for_stmt: &ForStmt,
-        init_value: f64,
+        mut value: ConstantValue,
+        counter_type: ValueType,
+        iterations: usize,
         module: &mut AnalyzedModule,
         sink: &mut Vec<AnalyzedStatement>,
     ) -> CompileResult<()> {
@@ -4722,75 +4722,39 @@ impl SemanticAnalyzer {
                     name: for_stmt.var.clone(),
                     span: for_stmt.span,
                 },
-                value: Self::number_expr(init_value, for_stmt.span),
+                value: value.literal(for_stmt.span),
                 span: for_stmt.span,
             },
             module,
             sink,
         )?;
-        let mut value = init_value;
-        let mut iterations = 0usize;
-        loop {
-            // Bind the loop variable to its current constant value
+        for _ in 0..iterations {
             self.subst_stack.push(HashMap::from([(
                 for_stmt.var.clone(),
-                Self::number_expr(value, for_stmt.span),
+                value.literal(for_stmt.span),
             )]));
-
-            let condition = self
-                .lower_expression_without_side_effects(&for_stmt.condition, "for-loop condition")?;
-            let Some(cond_value) = self.eval_const_invariant(&condition) else {
-                self.subst_stack.pop();
-                return Err(CompileError::Semantic(SemanticError::new(
-                    SemanticErrorKind::InvalidAnalogOperator(
-                        "for-loop condition stopped folding during unrolling".into(),
-                    ),
-                    for_stmt.span,
-                )));
-            };
-            if cond_value == 0.0 {
-                self.subst_stack.pop();
-                break;
-            }
-
-            self.analyze_statement(&for_stmt.body, module, sink)?;
-
-            let update = self
-                .lower_expression_without_side_effects(&for_stmt.update.value, "for-loop update")?;
-            let Some(next_value) = self.eval_const_invariant(&update) else {
-                self.subst_stack.pop();
-                return Err(CompileError::Semantic(SemanticError::new(
+            let next = self.constant_loop_update(for_stmt, counter_type);
+            let body = self.analyze_statement(&for_stmt.body, module, sink);
+            self.subst_stack.pop();
+            body?;
+            value = next.ok_or_else(|| {
+                CompileError::Semantic(SemanticError::new(
                     SemanticErrorKind::InvalidAnalogOperator(
                         "for-loop update stopped folding during unrolling".into(),
                     ),
                     for_stmt.span,
-                )));
-            };
-            self.subst_stack.pop();
-
+                ))
+            })?;
             self.analyze_assignment(
                 &AssignmentStmt {
                     target: for_stmt.update.target.clone(),
-                    value: Self::number_expr(next_value, for_stmt.update.span),
+                    value: value.literal(for_stmt.update.span),
                     span: for_stmt.update.span,
                 },
                 module,
                 sink,
             )?;
-            value = next_value;
-            iterations += 1;
-            if iterations > crate::compile_stack::unroll_limit() {
-                return Err(CompileError::Semantic(SemanticError::new(
-                    SemanticErrorKind::InvalidAnalogOperator(format!(
-                        "this loop runs more than {} times, more than this machine's memory \
-                         holds once each iteration is unrolled",
-                        crate::compile_stack::unroll_limit()
-                    )),
-                    for_stmt.span,
-                )));
-            }
         }
-
         Ok(())
     }
 
