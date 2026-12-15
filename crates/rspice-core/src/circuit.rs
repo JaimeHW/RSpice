@@ -58,7 +58,7 @@ pub use converter_insertion::{
     ConverterSource, ConverterSupply, converter_report_text,
 };
 #[cfg(feature = "veriloga")]
-pub(crate) use converter_insertion::{PortDiscipline, PortSensitivity};
+pub(crate) use converter_insertion::{PortDiscipline, PortSensitivity, SensitivityNet};
 mod model_safety;
 pub use model_safety::{
     BjtModelSafetyFamily, DeviceModelSafety, ModelSafetyValue, MosModelSafety, MosModelSafetyFamily,

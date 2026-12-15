@@ -126,12 +126,6 @@ pub(super) fn plan_conversions(
                         kind,
                     )
                 });
-            if let Some(key) = &merge_key
-                && let Some(&(_, index)) = shared_modules.iter().find(|(planned, _)| planned == key)
-            {
-                pending[index].0.extend(members);
-                continue;
-            }
             let scoped = metadata.get(&port.node);
             // A built-in converter binds live to the net the HDL port's
             // supplySensitivity names, above `.param vcc` and a numeric
@@ -199,6 +193,50 @@ pub(super) fn plan_conversions(
                         level: vcc,
                     },
                 )?;
+            }
+            // Resolve every candidate before merging. A statement can bind a
+            // common rail even when the ports name different supplies.
+            if let Some(key) = &merge_key
+                && let Some(&(_, index)) = shared_modules.iter().find(|(planned, _)| planned == key)
+            {
+                let first = &pending[index].3;
+                let existing = first.connect_module.as_ref().expect("authored converter");
+                let candidate = selected.as_ref().expect("authored converter");
+                // The same module declares the same supply ports in order.
+                debug_assert!(
+                    existing
+                        .supply_bindings
+                        .iter()
+                        .map(|a| &a.port)
+                        .eq(candidate.supply_bindings.iter().map(|b| &b.port))
+                );
+                if let Some((a, b)) = existing
+                    .supply_bindings
+                    .iter()
+                    .zip(&candidate.supply_bindings)
+                    .find(|(a, b)| a.node != b.node)
+                {
+                    let (other, pin) = first.port.as_ref().expect("mixed module port");
+                    return Err(crate::ElaborationError::new(
+                        crate::ElaborationErrorKind::ConnectRule,
+                        format!(
+                            "node '{node_label}' has conflicting supply bindings for merged \
+                             connect module '{}' port '{}': '{other}.{pin}' uses '{}' and \
+                             '{}.{signal}' uses '{}'. Bind a common net in the connect statement \
+                             or select split conversion",
+                            candidate.name,
+                            a.port,
+                            a.net,
+                            host.instance_name(),
+                            b.net
+                        ),
+                    )
+                    .module(candidate.name.as_str())
+                    .instance(host.instance_name())
+                    .into());
+                }
+                pending[index].0.extend(members);
+                continue;
             }
             let suffix = port.bit.map(|bit| format!("_{bit}")).unwrap_or_default();
             // Generated cards pass through the SPICE parser, which folds node
