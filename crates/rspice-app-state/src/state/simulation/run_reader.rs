@@ -67,6 +67,20 @@ struct Job {
     values: WaveformValues,
     x: WaveformValues,
     read: Read,
+    #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+    queued_at: std::time::Instant,
+}
+
+/// Cumulative worker costs for the desktop frame benchmark. Queue time
+/// is summed over requests and can overlap another request's read time.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[derive(Clone, Copy, Default, Debug)]
+pub struct ReaderWork {
+    pub queued: std::time::Duration,
+    pub reading: std::time::Duration,
+    pub reads: u64,
+    pub tiles: u64,
+    pub range_values: usize,
 }
 
 #[derive(Default)]
@@ -81,9 +95,18 @@ struct Cache {
     shown: HashSet<u64>,
     /// Whether the worker is reading a job it took.
     reading: bool,
+    #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+    costs: ReaderWork,
 }
 
 impl Cache {
+    fn get(&mut self, key: &ReadKey) -> Option<ReadValue> {
+        let entry = self.entries.get_mut(key)?;
+        self.tick += 1;
+        entry.used = self.tick;
+        Some(entry.value.clone())
+    }
+
     /// Keep `value` under `key`, letting go of the reads the budget gives way to first.
     fn keep(&mut self, key: ReadKey, mut value: ReadValue) {
         let mut bytes = value.bytes();
@@ -214,16 +237,20 @@ impl RunReader {
         let Some(key) = ReadKey::of(run, values, read) else {
             return Some(perform(values, x, read));
         };
-        if let Some(value) = self.get(&key) {
+        // Lookup and enqueue under the same lock. A worker completing a
+        // miss in between would otherwise schedule the same read twice.
+        let mut cache = self.shared.lock();
+        if let Some(value) = cache.get(&key) {
             return Some(value);
         }
-        let mut cache = self.shared.lock();
         if cache.queued.insert(key.clone()) {
             cache.jobs.push_back(Job {
                 key,
                 values: values.clone(),
                 x: x.clone(),
                 read,
+                #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+                queued_at: std::time::Instant::now(),
             });
             self.shared.work.notify_one();
         }
@@ -239,12 +266,14 @@ impl RunReader {
 
     /// What the cache holds for `key`, counted as drawn now.
     pub fn get(&self, key: &ReadKey) -> Option<ReadValue> {
-        let mut cache = self.shared.lock();
-        cache.tick += 1;
-        let tick = cache.tick;
-        let entry = cache.entries.get_mut(key)?;
-        entry.used = tick;
-        Some(entry.value.clone())
+        self.shared.lock().get(key)
+    }
+
+    /// Completed work and whether a desktop read is queued or running.
+    #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+    pub fn work(&self) -> (ReaderWork, bool) {
+        let cache = self.shared.lock();
+        (cache.costs, cache.reading || !cache.jobs.is_empty())
     }
 
     /// Advances each time a read arrives.
@@ -412,9 +441,22 @@ fn serve(shared: std::sync::Weak<Shared>) {
             drop(strong);
             continue;
         };
+        #[cfg(feature = "test-support")]
+        let started = std::time::Instant::now();
         let value = perform(&job.values, &job.x, job.read);
         {
             let mut cache = strong.lock();
+            #[cfg(feature = "test-support")]
+            {
+                cache.costs.reads += 1;
+                cache.costs.queued += started.duration_since(job.queued_at);
+                cache.costs.reading += started.elapsed();
+                match job.read {
+                    Read::Tile { .. } | Read::LogTile { .. } => cache.costs.tiles += 1,
+                    Read::Range { count, .. } => cache.costs.range_values += count,
+                    Read::Point { .. } => {}
+                }
+            }
             cache.queued.remove(&job.key);
             cache.keep(job.key, value);
         }

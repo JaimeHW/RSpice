@@ -384,9 +384,14 @@ impl Pictures {
         (cancel, arrival)
     }
 
-    /// The picture asked for last, if it has arrived, with its key and
-    /// geometry.
-    fn arrived(&mut self) -> Option<(u64, Geometry, Built)> {
+    /// Only accept the current request. In particular, panning back to
+    /// the picture already shown must cancel the intervening view even
+    /// though the frame will reuse its picture without calling request.
+    fn arrived(&mut self, wanted: u64) -> Option<(u64, Geometry, Built)> {
+        if self.pending.as_ref()?.key != wanted {
+            self.pending = None;
+            return None;
+        }
         let built = self
             .pending
             .as_ref()?
@@ -553,7 +558,7 @@ fn show_picture<'s, 'a: 's>(
     plots.retain(|other, pictures| *other == id || pictures.drawn.saturating_add(1) >= frame);
     let pictures = plots.entry(id).or_default();
     pictures.drawn = frame;
-    if let Some((arrived, drawn_in, built)) = pictures.arrived() {
+    if let Some((arrived, drawn_in, built)) = pictures.arrived(key) {
         pictures.shown = Some(take(ctx, arrived, drawn_in, built, cache));
     }
     if let Some(shown) = &pictures.shown
