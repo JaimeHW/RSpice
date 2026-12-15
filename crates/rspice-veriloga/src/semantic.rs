@@ -20,6 +20,9 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 const RSPICE_LIMITED_EXP_INTRINSIC: &str = "__rspice_limited_exp";
+/// Only this compiler-created limiter starts an uninitialized site at
+/// zero. A named `$limit` from the source starts at its proposal.
+pub(crate) const LIMEXP_LIMITER: &str = "$limexp";
 /// The longest `?:` chain whose arms are lowered as nested `if`s; a longer
 /// one is lowered flat (see `materialize_conditional_chain`).
 const FLAT_CHAIN_ARMS: usize = 256;
@@ -534,6 +537,7 @@ pub struct SemanticAnalyzer {
     /// Compile output tasks as warned no-ops
     /// ([`crate::CompilerOptions::discard_output_tasks`]).
     discard_output_tasks: bool,
+    limexp: crate::LimexpMode,
     /// Names whose declaration was refused: a use of one is not reported
     /// again as an undeclared symbol.
     refused_declarations: HashSet<SmolStr>,
@@ -715,6 +719,7 @@ impl SemanticAnalyzer {
             subst_stack: Vec::new(),
             function_side_effects: Vec::new(),
             discard_output_tasks: false,
+            limexp: crate::LimexpMode::default(),
             local_counter: 0,
             next_analog_site: 0,
             in_analog_initial: false,
@@ -769,6 +774,11 @@ impl SemanticAnalyzer {
         self
     }
 
+    pub(crate) fn with_limexp(mut self, mode: crate::LimexpMode) -> Self {
+        self.limexp = mode;
+        self
+    }
+
     pub fn analyze(&mut self, source: &SourceFile) -> CompileResult<AnalyzedFile> {
         self.analyze_selected(source, None)
     }
@@ -806,6 +816,7 @@ impl SemanticAnalyzer {
             warnings: Vec::new(),
             connection_configuration: None,
             discard_output_tasks: self.discard_output_tasks,
+            limexp: self.limexp,
         })
     }
 
@@ -980,6 +991,7 @@ impl SemanticAnalyzer {
             connect_rules,
             connection_configuration: None,
             discard_output_tasks: self.discard_output_tasks,
+            limexp: self.limexp,
         })
     }
 
@@ -8803,6 +8815,11 @@ impl SemanticAnalyzer {
                         .collect::<CompileResult<Vec<_>>>()?;
                     if call.name.eq_ignore_ascii_case("transition") {
                         self.materialize_transition_defaults(&call.name, &mut args, call.span)?;
+                    }
+                    if self.limexp == crate::LimexpMode::Strict && call.name == "limexp" {
+                        self.validate_stateful_analog_operator_placement("limexp", call.span)?;
+                        let input = args.pop().expect("validated unary limexp");
+                        return Ok(builtin_limiters::Body { span: call.span }.limexp(input));
                     }
                     // Materialize the declaration-order-scoped default now.
                     // Hierarchy flattening may later combine modules authored

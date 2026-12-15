@@ -675,6 +675,7 @@ impl PendingNoiseProcess {
 struct Limiter {
     operator: ExprId,
     proposed: ValueId,
+    initial: ValueId,
 }
 
 /// A projection can bypass reaching local definitions only if no analog path,
@@ -4259,9 +4260,15 @@ impl<'a> CfgLowerer<'a> {
                 // The candidate is the limiter's inlined body; its implicit
                 // arguments are resolved against this call, so the enclosing
                 // operator has to be on the stack while it is walked.
+                let initial = if selector.as_str() == crate::semantic::LIMEXP_LIMITER {
+                    self.real_constant(0.0)
+                } else {
+                    proposed
+                };
                 self.limiters.push(Limiter {
                     operator: expression.id,
                     proposed,
+                    initial,
                 });
                 let candidate = self.expr(*candidate);
                 self.limiters.pop();
@@ -4288,7 +4295,7 @@ impl<'a> CfgLowerer<'a> {
                         CfgValueType::Real,
                         CfgValueKind::LimitPrevious {
                             operator: limiter.operator,
-                            proposed: limiter.proposed,
+                            proposed: limiter.initial,
                         },
                     ),
                 }

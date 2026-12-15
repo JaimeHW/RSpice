@@ -463,6 +463,7 @@ struct DeckContext {
     external_cells: Option<Vec<ExternalCell>>,
     delay_select: DigitalDelaySelect,
     wreal_resolution: DigitalRealResolution,
+    limexp: rspice_veriloga::LimexpMode,
     /// Every line the parse keeps that names a source, in the engine's
     /// order, the deck's own and its included files'; `None` when the deck
     /// does not parse, and its own lines are taken as written.
@@ -496,6 +497,7 @@ impl DeckContext {
                 external_cells: None,
                 delay_select: DigitalDelaySelect::default(),
                 wreal_resolution: DigitalRealResolution::default(),
+                limexp: Default::default(),
                 sites: None,
                 library_map: None,
                 masters: Default::default(),
@@ -546,6 +548,7 @@ impl DeckContext {
                 ),
             ),
             wreal_resolution: rspice_core::engine::hdl_wreal_resolution(&netlist),
+            limexp: netlist.options.limexp.unwrap_or_default(),
             sites: Some(sites),
             library_map: netlist.options.hdl_libmap.clone(),
             masters,
@@ -854,6 +857,7 @@ impl Sealer<'_> {
             roots.len(),
             first_key,
             self.deck.wreal_resolution,
+            self.deck.limexp,
         );
         let mut set = CompileSet {
             bundle,
@@ -862,6 +866,7 @@ impl Sealer<'_> {
                 external_cells: self.deck.external_cells.clone(),
                 delay_select: self.deck.delay_select,
                 wreal_resolution: self.deck.wreal_resolution,
+                limexp: self.deck.limexp,
                 defines: first_key.defines.clone(),
                 undefines: first_key.undefines.clone(),
                 ..crate::compilation::unified_runtime_compiler_options()
@@ -1147,6 +1152,7 @@ fn compile_identity(
     roots: usize,
     profile: &SourceUnderMacros,
     wreal_resolution: DigitalRealResolution,
+    limexp: rspice_veriloga::LimexpMode,
 ) -> ContentDigest {
     let mut hasher = Sha256::new();
     hasher.update(b"rspice.deck-hdl-source/v2\0");
@@ -1155,6 +1161,7 @@ fn compile_identity(
         hasher.update(bytes);
     };
     field(wreal_resolution.keyword().as_bytes());
+    field(limexp.keyword().as_bytes());
     field(&(roots as u64).to_le_bytes());
     field(&(sources.len() as u64).to_le_bytes());
     for (source, name) in sources.iter().zip(names) {

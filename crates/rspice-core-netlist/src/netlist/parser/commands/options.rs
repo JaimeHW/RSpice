@@ -541,6 +541,22 @@ pub(in crate::netlist::parser) fn parse_options_command(
                         "CONNECTRULES_SOURCE",
                     )?);
                 }
+                OptionId::Limexp => {
+                    use rspice_veriloga_runtime::LimexpMode;
+                    let value = parse_restart_string_option(stream, line_num, "LIMEXP")?;
+                    options.limexp = Some(match value.to_ascii_lowercase().as_str() {
+                        "legacy" => LimexpMode::Legacy,
+                        "strict" => LimexpMode::Strict,
+                        _ => {
+                            return Err(ParseError::Syntax {
+                                line: line_num,
+                                message: format!(
+                                    "LIMEXP must be strict or legacy, found '{value}'"
+                                ),
+                            });
+                        }
+                    });
+                }
                 OptionId::WrealResolution => {
                     let value = parse_restart_string_option(stream, line_num, "WREAL_RESOLUTION")?;
                     use crate::netlist::WrealResolution;

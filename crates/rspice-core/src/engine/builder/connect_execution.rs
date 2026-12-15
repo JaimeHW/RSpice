@@ -36,6 +36,7 @@ pub(super) struct AuthoredConnectBody {
     statement: rspice_veriloga::source::Span,
     /// The deck's `.options wreal_resolution`, for the body's plain `wreal`s.
     wreal_resolution: rspice_veriloga::canonical_ir::digital::DigitalRealResolution,
+    limexp: rspice_veriloga::LimexpMode,
     /// The run's min:typ:max selection, for the body's expressions.
     delay_select: rspice_veriloga::canonical_ir::digital::DigitalDelaySelect,
     compiled: OnceLock<CompiledConnectBody>,
@@ -51,6 +52,7 @@ impl AuthoredConnectBody {
         discrete: String,
         statement: rspice_veriloga::source::Span,
         wreal_resolution: rspice_veriloga::canonical_ir::digital::DigitalRealResolution,
+        limexp: rspice_veriloga::LimexpMode,
         delay_select: rspice_veriloga::canonical_ir::digital::DigitalDelaySelect,
     ) -> Self {
         Self {
@@ -61,6 +63,7 @@ impl AuthoredConnectBody {
             discrete,
             statement,
             wreal_resolution,
+            limexp,
             delay_select,
             compiled: OnceLock::new(),
         }
@@ -130,6 +133,7 @@ pub(super) fn materialize(
         let runtime = rspice_veriloga::VerilogACompiler::new(
             super::veriloga_cache::deck_include_compiler_options(&super::veriloga_cache::DeckHdl {
                 delay_select: body.delay_select,
+                limexp: body.limexp,
                 ..super::veriloga_cache::DeckHdl::resolving_wreal(body.wreal_resolution)
             }),
         )

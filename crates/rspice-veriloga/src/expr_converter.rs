@@ -678,7 +678,7 @@ pub struct ExprConverter<'a> {
     /// converted, innermost last. A limiter body reads its implicit arguments
     /// from the enclosing call, and nested limiters accumulate, so the
     /// conversion carries the enclosing proposals rather than a single one.
-    limiters: std::cell::RefCell<Vec<NodeId>>,
+    limiters: std::cell::RefCell<Vec<(NodeId, NodeId)>>,
 }
 
 impl<'a> ExprConverter<'a> {
@@ -2460,6 +2460,7 @@ impl<'a> ExprConverter<'a> {
                 proposed,
                 candidate,
                 type_metadata,
+                selector,
                 ..
             } => {
                 // The limiter body is the operator's value, so the bytecode
@@ -2475,7 +2476,12 @@ impl<'a> ExprConverter<'a> {
                 // The body's implicit arguments resolve against this call, so
                 // the enclosing operator has to be on the stack while it is
                 // converted.
-                self.limiters.borrow_mut().push(proposed);
+                let initial = if selector.as_str() == crate::semantic::LIMEXP_LIMITER {
+                    arena.push(Node::Const(0.0))
+                } else {
+                    proposed
+                };
+                self.limiters.borrow_mut().push((proposed, initial));
                 let candidate = self.convert(arena, candidate);
                 self.limiters.borrow_mut().pop();
                 let candidate = candidate?;
@@ -2485,7 +2491,7 @@ impl<'a> ExprConverter<'a> {
                 }))
             }
             AnalogOperator::LimiterArgument { argument, .. } => {
-                let Some(proposed) = self.limiters.borrow().last().copied() else {
+                let Some((proposed, initial)) = self.limiters.borrow().last().copied() else {
                     return Err(CodeGenError::new(CodeGenErrorKind::InvalidExpression(
                         "named $limit implicit argument escaped its limiter body".into(),
                     ))
@@ -2493,7 +2499,7 @@ impl<'a> ExprConverter<'a> {
                 };
                 Ok(match argument {
                     LimiterArgument::Proposed => proposed,
-                    LimiterArgument::Previous => arena.push(Node::LimiterPrevious(proposed)),
+                    LimiterArgument::Previous => arena.push(Node::LimiterPrevious(initial)),
                 })
             }
         }

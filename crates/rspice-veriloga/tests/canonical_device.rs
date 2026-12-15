@@ -528,6 +528,42 @@ assert!(ctx.evaluation_failed());
 }
 
 #[test]
+fn generated_limexp_reports_and_converges_to_the_selected_equation() {
+    use rspice_veriloga::LimexpMode;
+    // A disabled branch has no valid proposal at the default enable=0.
+    let source = "module diode(p); inout p; electrical p; parameter real enable=0.0; real i;
+        analog begin
+          if(enable>0.0) i=limexp(V(p)/enable); else i=limexp(V(p));
+          I(p)<+i;
+        end endmodule";
+    for mode in [LimexpMode::Strict, LimexpMode::Legacy] {
+        let (state, stamp, noise) = generated_parts_with_limexp(source, "diode", None, mode);
+        let main = r#"
+assert_eq!(device::state::Instance::LIMEXP_MODE, "MODE");
+let mut d = device::state::Instance::new(&[0]);
+d.finalize_parameters().unwrap();
+let ctx = runtime::GeneratedEvalContext {voltages:&[81.0],temperature:300.15};
+let strict = device::state::Instance::LIMEXP_MODE == "strict";
+for i in 1..=6 {
+    let mut sink=[0.0;12];
+    d.stamp(&ctx,&mut runtime::GeneratedStamper{sink:Some(&mut sink)});
+    assert!(!ctx.evaluation_failed());
+    assert_eq!(d.limiter_converged(),!strict || i==6);
+    if d.limiter_converged() {
+        let slope = if strict {81.0_f64.exp()} else {80.0_f64.exp()};
+        let value = if strict {slope} else {2.0*slope};
+        assert!((sink[9]/value-1.0).abs()<1e-10);
+        assert!((sink[10]/slope-1.0).abs()<1e-10);
+    }
+}
+"#
+        .replace("\"MODE\"", &format!("{:?}", mode.keyword()));
+        run_generated_main(mode.keyword(), &state, &stamp, &noise, &main)
+            .unwrap_or_else(|report| panic!("{report}"));
+    }
+}
+
+#[test]
 fn generated_limit_function_identifiers_preserve_state_and_unit_slope() {
     let source = r#"
 module callback(p);
@@ -7225,10 +7261,20 @@ fn generated_parts_selected(
     model: &str,
     selected: Option<&str>,
 ) -> (String, String, String) {
+    generated_parts_with_limexp(source, model, selected, Default::default())
+}
+
+fn generated_parts_with_limexp(
+    source: &str,
+    model: &str,
+    selected: Option<&str>,
+    limexp: rspice_veriloga::LimexpMode,
+) -> (String, String, String) {
     // As the built-in generator compiles: one equation per contribution
     // statement.
     let artifact = VerilogACompiler::new(rspice_veriloga::CompilerOptions {
         equation_per_statement: true,
+        limexp,
         ..Default::default()
     })
     .compile_canonical_ir_module(source, selected)

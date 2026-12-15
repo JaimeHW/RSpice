@@ -365,6 +365,19 @@ pub struct CanonicalMetadata {
 }
 
 impl CanonicalMetadata {
+    /// Earlier artifacts carry no flag and always use the legacy tangent.
+    pub fn limexp_mode(&self) -> crate::LimexpMode {
+        if self
+            .feature_flags
+            .iter()
+            .any(|flag| flag == "limexp-strict-v1")
+        {
+            crate::LimexpMode::Strict
+        } else {
+            crate::LimexpMode::Legacy
+        }
+    }
+
     pub fn for_source(source_package: impl Into<SmolStr>, source_text: &str) -> Self {
         Self {
             schema_version: CANONICAL_IR_SCHEMA_VERSION,

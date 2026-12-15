@@ -79,6 +79,26 @@ pub use integration_state::{GeneratedIdtModPersistentState, GeneratedIdtModState
 pub use lanes::*;
 pub use limexp::*;
 
+/// The equation a Verilog-A `limexp` site must satisfy at convergence.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum LimexpMode {
+    /// Preserve the tangent above 80 used in earlier RSpice models.
+    #[default]
+    Legacy,
+    /// Limit Newton updates and require the exponential at convergence.
+    Strict,
+}
+
+impl LimexpMode {
+    pub fn keyword(self) -> &'static str {
+        match self {
+            Self::Legacy => "legacy",
+            Self::Strict => "strict",
+        }
+    }
+}
+
 pub use event_control::{
     CrossingAccepted, CrossingDecision, CrossingRule, GeneratedCheckpointLaneDescriptor,
     GeneratedCheckpointLaneType, GeneratedCrossState, GeneratedEventControlError, decide_crossing,

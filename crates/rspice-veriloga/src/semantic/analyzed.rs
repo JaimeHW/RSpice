@@ -36,6 +36,7 @@ pub struct AnalyzedFile {
     /// The analysis compiled output tasks as warned no-ops; a re-analysis of
     /// the same file does the same.
     pub(crate) discard_output_tasks: bool,
+    pub(crate) limexp: crate::LimexpMode,
 }
 
 /// One non-fatal finding raised by semantic analysis.

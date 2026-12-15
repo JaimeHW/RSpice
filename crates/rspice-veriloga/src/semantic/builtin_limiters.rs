@@ -182,6 +182,39 @@ impl Body {
         self.binary(BinaryOp::Ne, history.clone(), history)
     }
 
+    /// VAMS 2.4 section 4.5.13. The limit is on the Newton step, so the
+    /// exponential itself never changes. The usual limiter correction
+    /// stamps its tangent at the candidate and vetoes convergence until
+    /// candidate and proposal agree. Probe modes bypass the limiter.
+    pub(super) fn limexp(&self, input: Expression) -> Expression {
+        let implicit = |argument| {
+            Expression::AnalogOperator(AnalogOperator::LimiterArgument {
+                argument,
+                span: self.span,
+            })
+        };
+        let proposed = implicit(LimiterArgument::Proposed);
+        let previous = implicit(LimiterArgument::Previous);
+        // Sixteen natural-log units reach every finite exponential in at
+        // most 45 updates from zero. Never hold up a reverse-biased step.
+        // An unknown initial junction and a reverse bias both start at 0.
+        let base = self.cond(
+            self.gt(previous.clone(), self.num(0.0)),
+            previous,
+            self.num(0.0),
+        );
+        let upper = self.add(base, self.num(16.0));
+        let candidate = self.cond(self.gt(proposed.clone(), upper.clone()), upper, proposed);
+        let limited = Expression::AnalogOperator(AnalogOperator::Limit {
+            proposed: Box::new(input),
+            candidate: Box::new(candidate),
+            type_metadata: None,
+            selector: LIMEXP_LIMITER.into(),
+            span: self.span,
+        });
+        self.call("exp", vec![limited])
+    }
+
     /// `DEVpnjlim(vnew, vold, vt, vcrit)`.
     fn pnjlim(&self) -> Expression {
         let (vnew, vold) = (|| self.name(VNEW), || self.name(VOLD));

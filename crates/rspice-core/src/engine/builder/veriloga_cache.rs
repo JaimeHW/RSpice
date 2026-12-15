@@ -600,8 +600,9 @@ use super::*;
 //
 // Version 192 distinguishes generated digital storage from authored signals.
 // Version 193 records memory-word arguments to `$dumpvars`.
+// Version 194 keys compiled external Verilog-A by its limexp equation.
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 193;
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 194;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
@@ -865,6 +866,7 @@ pub(super) struct VerilogASourceKey {
     /// The resolution the deck gives a plain `wreal` net, which the compiler
     /// applies to the declarations (`.options wreal_resolution`).
     wreal_resolution: rspice_veriloga::canonical_ir::digital::DigitalRealResolution,
+    limexp: rspice_veriloga::LimexpMode,
     /// The SPICE cells the deck offers a design as leaves, by identity.
     external_cells: Option<[u8; 32]>,
     /// The value the deck keeps of each min:typ:max expression, which the
@@ -889,6 +891,7 @@ impl VerilogASourceKey {
             configuration: None,
             unit: None,
             wreal_resolution: Default::default(),
+            limexp: Default::default(),
             external_cells: None,
             delay_select: Default::default(),
             defines: None,
@@ -901,6 +904,7 @@ impl VerilogASourceKey {
     /// The same source compiled as `deck` compiles it.
     fn under(mut self, deck: &DeckHdl) -> Self {
         self.wreal_resolution = deck.wreal_resolution;
+        self.limexp = deck.limexp;
         self.external_cells = deck.cells_identity();
         self.delay_select = deck.delay_select;
         self.defines = deck.defines_identity();
@@ -1472,7 +1476,7 @@ fn deck_store_key(
     let identity = |identity: &Option<[u8; 32]>| -> Vec<u8> {
         identity.map_or_else(Vec::new, |identity| identity.to_vec())
     };
-    let fields: [Vec<u8>; 10] = [
+    let fields: [Vec<u8>; 11] = [
         file_name.as_bytes().to_vec(),
         content.to_vec(),
         closure.to_vec(),
@@ -1487,6 +1491,7 @@ fn deck_store_key(
         identity(&source.configuration),
         identity(&source.unit),
         format!("{:?}", source.wreal_resolution).into_bytes(),
+        source.limexp.keyword().as_bytes().to_vec(),
         identity(&source.external_cells),
         format!("{:?}", source.delay_select).into_bytes(),
         identity(&source.defines),
@@ -2423,6 +2428,7 @@ pub(super) fn deck_include_compiler_options(deck: &DeckHdl) -> rspice_veriloga::
     rspice_veriloga::CompilerOptions {
         enable_ams: true,
         wreal_resolution: deck.wreal_resolution,
+        limexp: deck.limexp,
         external_cells: deck.external_cells.as_deref().cloned(),
         delay_select: deck.delay_select,
         defines: deck.defines.clone(),
@@ -2441,6 +2447,7 @@ pub(super) fn deck_include_compiler_options(deck: &DeckHdl) -> rspice_veriloga::
 #[derive(Debug, Clone, Default)]
 pub(super) struct DeckHdl {
     pub(super) wreal_resolution: rspice_veriloga::canonical_ir::digital::DigitalRealResolution,
+    pub(super) limexp: rspice_veriloga::LimexpMode,
     /// `None` compiles no leaf, as a host that builds none does.
     pub(super) external_cells: Option<std::sync::Arc<Vec<rspice_veriloga::ExternalCell>>>,
     pub(super) delay_select: rspice_veriloga::canonical_ir::digital::DigitalDelaySelect,
@@ -2743,6 +2750,7 @@ fn registered_at_default_resolution(
             .flat_map(|delay_select| {
                 let registered = canonical.clone().under(&DeckHdl {
                     delay_select,
+                    limexp: canonical.limexp,
                     ..DeckHdl::default()
                 });
                 let mut against_deck_cells = registered.clone();
@@ -3372,8 +3380,15 @@ fn register_precompiled_veriloga_entry_with_dependencies(
 
     // A registration is this session's: the store files only what a compile
     // here made, under the options it was made with.
+    let mut key = VerilogASourceKey::new(&canonical_source, None);
+    key.limexp = entry
+        .canonical_ir
+        .as_ref()
+        .map_or(rspice_veriloga::LimexpMode::Legacy, |ir| {
+            ir.metadata.limexp_mode()
+        });
     retain_veriloga_model(
-        canonical_source,
+        key,
         entry,
         ResourceLimits::default().max_shared_cache_bytes,
         true,
@@ -3487,6 +3502,11 @@ impl PreparedProjectVerilogARegistration {
         let mut key = VerilogASourceKey::new(&self.key, None);
         key.external_cells = self.cells;
         key.delay_select = self.delay_select;
+        if let CachedVerilogASource::Runtime(entry) = &self.entry
+            && let Some(ir) = &entry.canonical_ir
+        {
+            key.limexp = ir.metadata.limexp_mode();
+        }
         key
     }
 }

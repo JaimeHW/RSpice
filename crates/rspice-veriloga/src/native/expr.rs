@@ -2522,6 +2522,7 @@ struct LimiterLoweringContext {
     proposed: ExprId,
     type_metadata: Option<ExprId>,
     slot: usize,
+    initial_zero: bool,
 }
 
 impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
@@ -2778,6 +2779,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
             proposed,
             type_metadata,
             slot,
+            initial_zero: selector == crate::semantic::LIMEXP_LIMITER,
         });
         let candidate_result = self.lower(candidate);
         self.limiter_context_stack.pop();
@@ -2794,7 +2796,11 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                 limiter_argument_name(argument)
             )));
         };
-        self.lower_oriented_limiter_proposed(context.proposed, context.type_metadata)?;
+        if argument == HirLimiterArgument::Previous && context.initial_zero {
+            self.push(NativeOp::Const(0.0))?;
+        } else {
+            self.lower_oriented_limiter_proposed(context.proposed, context.type_metadata)?;
+        }
         if argument == HirLimiterArgument::Previous {
             self.ops.push(NativeOp::LimiterPrevious(context.slot));
         }

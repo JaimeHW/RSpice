@@ -6061,6 +6061,8 @@ pub struct SimulationOptions {
     /// plain `wreal` net combines several drivers. Unset is
     /// [`WrealResolution::Single`], the LRM's one driver.
     pub wreal_resolution: Option<WrealResolution>,
+    /// Equation used by external Verilog-A `limexp` sites.
+    pub limexp: Option<rspice_veriloga_runtime::LimexpMode>,
     /// Ngspice-compatible XSPICE automatic analog/digital bridge insertion.
     /// Enabled by default; set `.options auto_bridge=0` to disable.
     pub auto_bridge: Option<bool>,
@@ -6384,6 +6386,9 @@ impl SimulationOptions {
         }
         if other.wreal_resolution.is_some() {
             self.wreal_resolution = other.wreal_resolution;
+        }
+        if other.limexp.is_some() {
+            self.limexp = other.limexp;
         }
         if other.auto_bridge.is_some() {
             self.auto_bridge = other.auto_bridge;

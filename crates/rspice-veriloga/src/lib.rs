@@ -435,6 +435,8 @@ pub struct VerilogACompiler {
     options: CompilerOptions,
 }
 
+pub use rspice_veriloga_runtime::LimexpMode;
+
 /// Compiler configuration options.
 ///
 /// The preprocessor fields ([`include_paths`](Self::include_paths),
@@ -467,6 +469,8 @@ pub struct CompilerOptions {
     /// generator sets it: printing from the shipped compact models changes
     /// their generated code and is a separate decision.
     pub discard_output_tasks: bool,
+    /// Whether `limexp` keeps its historical tangent or converges to `exp`.
+    pub limexp: LimexpMode,
     /// The resolution a plain `wreal` net takes.
     ///
     /// [`DigitalRealResolution::Single`] by default: Verilog-AMS LRM 2.4
@@ -1748,8 +1752,9 @@ impl VerilogACompiler {
         measurements.checkpoint(PipelinePhase::Semantic)?;
         trace_compiler_phase(trace, &target, "semantic", None, None);
         let phase_started = web_time::Instant::now();
-        let mut analyzer =
-            SemanticAnalyzer::new().discarding_output_tasks(self.options.discard_output_tasks);
+        let mut analyzer = SemanticAnalyzer::new()
+            .discarding_output_tasks(self.options.discard_output_tasks)
+            .with_limexp(self.options.limexp);
         let mut analyzed = if module_name.is_some() {
             analyzer.analyze_selected(&source_file, module_name)?
         } else {
@@ -1905,7 +1910,10 @@ impl VerilogACompiler {
             .locate_sources(locate)
             .map_err(Self::canonical_ir_error)?;
         let trace = compiler_phase_trace_enabled();
-        let metadata = canonical_ir::CanonicalMetadata::for_source(source_package, source);
+        let mut metadata = canonical_ir::CanonicalMetadata::for_source(source_package, source);
+        if analyzed.limexp == LimexpMode::Strict {
+            metadata.feature_flags.push("limexp-strict-v1".into());
+        }
         measurements.checkpoint(PipelinePhase::HirLowering)?;
         trace_canonical_ir_phase(trace, &module.name, "hir", None);
         let phase_started = web_time::Instant::now();
@@ -2086,6 +2094,7 @@ impl VerilogACompiler {
                 .insert(index + 1, ast::Item::Module(module.clone()));
             let mut promoted = SemanticAnalyzer::new()
                 .discarding_output_tasks(analyzed.discard_output_tasks)
+                .with_limexp(analyzed.limexp)
                 .analyze_selected(&source, Some(name))?;
             promoted.connection_configuration = analyzed.connection_configuration.clone();
             promoted.source_specialization = analyzed.source_specialization.clone();

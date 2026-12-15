@@ -194,6 +194,7 @@ pub(in crate::netlist::parser) enum OptionId {
     HdlLibmap,
     ConnectRulesSource,
     WrealResolution,
+    Limexp,
     AutoBridge,
     NonlinTranReltol,
     NonlinTranAbstol,
@@ -421,6 +422,7 @@ pub static OPTION_NAMES: &[OptionName] = &[
     row(Id::HdlLibmap, Global, &["HDL_LIBMAP"]),
     row(Id::ConnectRulesSource, Global, &["CONNECTRULES_SOURCE"]),
     row(Id::WrealResolution, Global, &["WREAL_RESOLUTION"]),
+    row(Id::Limexp, Global, &["LIMEXP"]),
     row(
         Id::AutoBridge,
         In(&["XSPICE"]),

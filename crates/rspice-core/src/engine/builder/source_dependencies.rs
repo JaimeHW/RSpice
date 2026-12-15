@@ -26,6 +26,7 @@ impl Engine {
         let mut roots = HashSet::new();
         #[cfg(not(target_arch = "wasm32"))]
         let deck = veriloga_cache::DeckHdl {
+            limexp: netlist.options.limexp.unwrap_or_default(),
             include_paths: netlist.ast_overlay().veriloga_include_paths.clone(),
             ..Default::default()
         };

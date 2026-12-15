@@ -2306,6 +2306,59 @@ fn an_internal_node_no_contribution_reaches_is_tied_to_ground() {
     let _ = std::fs::remove_file(model);
 }
 
+#[test]
+fn limexp_dc_value_and_ac_gain_follow_the_deck_even_on_a_warm_cache() {
+    // At x=81, V(a)=2 and the normalized output is 1 or 2/e.
+    for x in [79.0_f64, 80.0, 81.0, 90.0] {
+        let model = write_model(
+            "limexp_gain",
+            &format!(
+                "module gain(a,y); inout a,y; electrical a,y; \
+             analog I(y)<+-limexp(40.5*V(a))/exp({x:.1}); endmodule"
+            ),
+        );
+        for mode in ["legacy", "strict", "legacy"] {
+            let deck = format!(
+                "* normalized exponential\n.options limexp={mode}\n.hdl \"{}\"\n\
+                 Va a 0 DC {} AC 1\nRy y 0 1\nX1 a y gain\n.end\n",
+                deck_path(&model),
+                x / 40.5
+            );
+            let netlist = Netlist::parse(&deck).unwrap();
+            let engine = Engine::default();
+            let op = engine.run_dc_op(&netlist).unwrap();
+            let ac = engine.run_ac(&netlist, &[1e3]).unwrap();
+            let y = ac[0]
+                .node_names
+                .iter()
+                .position(|name| name.eq_ignore_ascii_case("y"))
+                .unwrap();
+            let factor = if mode == "legacy" && x > 80.0 {
+                (80.0 - x).exp()
+            } else {
+                1.0
+            };
+            let expected = if mode == "legacy" && x > 80.0 {
+                factor * (x - 79.0)
+            } else {
+                1.0
+            };
+            let actual = node_voltage(&op, "y");
+            assert!(
+                (actual - expected).abs() < 1e-9 * expected,
+                "{mode} x={x} DC {actual}"
+            );
+            let gain = ac[0].voltages[y];
+            assert!(
+                (gain - 40.5 * factor).norm() < 1e-9 * 40.5 * factor,
+                "{mode} x={x} gain {gain}"
+            );
+        }
+        let _ = std::fs::remove_file(model);
+    }
+    assert!(Netlist::parse("* bad mode\n.options limexp=unknown\n.end\n").is_err());
+}
+
 /// A junction driven by 1 mA through `limexp`, with and without `pnjlim`,
 /// settles where its current balances the source, Vt ln(1 + 1 mA / Is), even
 /// though the linear presolve parks its node at a megavolt, far past the
@@ -2338,15 +2391,19 @@ end\nendmodule\n"
             "* limexp junction\n.hdl \"{}\"\nI1 0 a DC 1m\nX1 a 0 junction\n.op\n.end\n",
             deck_path(&model)
         );
-        let netlist = Netlist::parse(&deck).expect("deck parses");
-        let result = Engine::default().run_dc_op(&netlist);
+        for mode in ["legacy", "strict"] {
+            let deck = deck.replace(".op\n", &format!(".options limexp={mode}\n.op\n"));
+            let netlist = Netlist::parse(&deck).expect("deck parses");
+            let result = Engine::default()
+                .run_dc_op(&netlist)
+                .unwrap_or_else(|error| panic!("{mode} limited={limited}: {error}"));
+            let actual = node_voltage(&result, "a");
+            assert!(
+                (actual - expected).abs() <= 1.0e-6 * expected,
+                "{mode} limited={limited}: V(a) = {actual} V, expected {expected} V"
+            );
+        }
         let _ = std::fs::remove_file(&model);
-        let result = result.unwrap_or_else(|error| panic!("limited={limited}: {error}"));
-        let actual = node_voltage(&result, "a");
-        assert!(
-            (actual - expected).abs() <= 1.0e-6 * expected,
-            "limited={limited}: V(a) = {actual} V, expected {expected} V"
-        );
     }
 }
 

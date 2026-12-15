@@ -399,6 +399,7 @@ impl PreparedRuntimeSource {
         let started = web_time::Instant::now();
         let mut analyzed = crate::semantic::SemanticAnalyzer::new()
             .discarding_output_tasks(self.analyzed.discard_output_tasks)
+            .with_limexp(self.analyzed.limexp)
             .analyze_selected(&self.analyzed.source, Some(name))?;
         analyzed.source_specialization = self.analyzed.source_specialization.clone();
         measurements.record(crate::PipelinePhase::Semantic, started.elapsed());

@@ -67,6 +67,7 @@ impl CompiledModuleKey {
             defines,
             undefines,
             discard_output_tasks,
+            limexp,
             wreal_resolution,
             external_cells: _,
             delay_select,
@@ -116,6 +117,7 @@ impl CompiledModuleKey {
                 u8::from(*equation_per_statement),
             ],
         );
+        frame(&mut hash, limexp.keyword().as_bytes());
         frame(&mut hash, format!("{wreal_resolution:?}").as_bytes());
         frame(&mut hash, format!("{delay_select:?}").as_bytes());
         frame(&mut hash, module.as_bytes());

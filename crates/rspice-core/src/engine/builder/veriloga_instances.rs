@@ -638,6 +638,7 @@ pub(super) fn prepare<'a>(
             let compiler = rspice_veriloga::VerilogACompiler::new(
                 super::veriloga_cache::deck_include_compiler_options(
                     &super::veriloga_cache::DeckHdl {
+                        limexp: netlist.options.limexp.unwrap_or_default(),
                         wreal_resolution: super::veriloga_sources::wreal_resolution(
                             netlist.options.wreal_resolution,
                         ),

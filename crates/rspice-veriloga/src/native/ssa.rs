@@ -319,6 +319,14 @@ pub(crate) struct Instruction {
 }
 
 impl Instruction {
+    /// Newton limiter history belongs to the active equation. Executing a
+    /// disabled site's store can both reject convergence and evaluate an
+    /// undefined proposal (for instance a disabled junction with zero scale).
+    /// Time-domain history still has to advance on every evaluation.
+    fn requires_unconditional_write(&self) -> bool {
+        self.effects.writes_state() && !matches!(self.op, NativeOp::LimiterStore(_))
+    }
+
     pub(crate) fn result(&self) -> ValueId {
         self.result
     }
@@ -1664,7 +1672,7 @@ impl Program {
         Ok(())
     }
 
-    /// A state write must execute exactly once per evaluation.
+    /// A time-domain state write must execute exactly once per evaluation.
     ///
     /// Verilog-A analog operators carry per-evaluation state whose continuity
     /// the solver depends on, so sinking one into a conditional arm silently
@@ -1699,7 +1707,9 @@ impl Program {
                 continue;
             }
             for instruction in &self.instructions[block.instruction_start..block.instruction_end] {
-                if instruction.effects.writes_state() {
+                if instruction.effects.writes_state()
+                    && (inside_loop.is_some() || instruction.requires_unconditional_write())
+                {
                     let detail = match inside_loop {
                         Some(header) => format!(
                             "SSA block {} runs once per iteration of the loop headed by block {} but writes state with {:?}",
@@ -1850,7 +1860,7 @@ impl Program {
     /// therefore executes only when the arm is taken. A `MAY_FAIL` operand —
     /// a bounds-checked dynamic array read, a table lookup — then raises a
     /// runtime error only on the path that actually reads it, which the select
-    /// form cannot express. State writes never sink: the verifier's effect
+    /// form cannot express. Time-domain state writes never sink: the verifier's effect
     /// discipline requires them to stay on a block that dominates the exit,
     /// because analog operator state must advance on every evaluation whatever
     /// the condition does.
@@ -1923,7 +1933,7 @@ impl Program {
                 self.instructions[index].op,
                 NativeOp::SystemCall { .. } | NativeOp::SystemOutput { .. }
             );
-            if self.instructions[index].effects.writes_state()
+            if self.instructions[index].requires_unconditional_write()
                 || (self.instructions[index].effects.writes_journal() && !arm_call)
             {
                 continue;
