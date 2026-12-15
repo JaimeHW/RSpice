@@ -703,7 +703,7 @@ impl DesignConnectRules {
             wreal_resolution: super::veriloga_sources::wreal_resolution(
                 netlist.options.wreal_resolution,
             ),
-            limexp: netlist.options.limexp.unwrap_or_default(),
+            limexp: netlist.options.external_limexp(),
             delay_select,
             ..Default::default()
         };

@@ -542,11 +542,6 @@ fn resolve_include_units(
     // select a shipped rule set now.
     rules.finish_registration()?;
     let configuration = rules.configuration()?;
-    // A replay reads the artifact's retained source, already preprocessed
-    // under its line's macros.
-    let compiler = rspice_veriloga::VerilogACompiler::new(
-        super::veriloga_cache::deck_include_compiler_options(deck),
-    );
     let control = super::veriloga_cache::VerilogACompileControl { abort };
     for group in frozen {
         let path = &includes[group.indices[0]].file_path;
@@ -574,6 +569,19 @@ fn resolve_include_units(
                     .insert(includes[index].selected_module.clone(), original.clone());
                 continue;
             }
+            // A replay reads the artifact's retained source, already
+            // preprocessed under its line's macros. The configured cache
+            // and the compiler must agree on the original equation.
+            let mut replay_deck;
+            let deck = if let Some(original) = original
+                && group.prepared.is_none()
+            {
+                replay_deck = deck.clone();
+                replay_deck.limexp = original.model.limexp;
+                &replay_deck
+            } else {
+                deck
+            };
             // Contextual hits use the authenticated source and root assignments,
             // never only the path of a potentially replaced registration.
             if let Some(configuration) = configuration.as_deref() {
@@ -633,6 +641,9 @@ fn resolve_include_units(
                         "configured runtime requires retained source",
                     )
                 })?;
+                let compiler = rspice_veriloga::VerilogACompiler::new(
+                    super::veriloga_cache::deck_include_compiler_options(deck),
+                );
                 replay = compiler
                     .prepare_artifact_runtime_source(artifact, &control)
                     .map_err(|error| {

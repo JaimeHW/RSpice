@@ -861,6 +861,9 @@ impl CachedVerilogASource {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct VerilogASourceKey {
     source_path: PathBuf,
+    /// A caller-installed filesystem runtime selects a module and may
+    /// already bind root assignments. Never alias a normal compilation.
+    session_registration: bool,
     selected_module: Option<String>,
     configuration: Option<[u8; 32]>,
     /// The compilation unit of several files the module was compiled in;
@@ -891,6 +894,7 @@ impl VerilogASourceKey {
     fn new(path: &Path, selected_module: Option<&str>) -> Self {
         Self {
             source_path: canonicalize_for_cache(path),
+            session_registration: false,
             selected_module: selected_module.map(str::to_owned),
             configuration: None,
             unit: None,
@@ -2459,6 +2463,9 @@ pub(super) fn deck_include_compiler_options(deck: &DeckHdl) -> rspice_veriloga::
 pub(super) struct DeckHdl {
     pub(super) wreal_resolution: rspice_veriloga::canonical_ir::digital::DigitalRealResolution,
     pub(super) limexp: rspice_veriloga::LimexpMode,
+    /// Without an explicit .options choice, versioned runtimes replay their
+    /// own equation. New sources still compile under the deck's default.
+    pub(super) accept_sealed_limexp: bool,
     /// `None` compiles no leaf, as a host that builds none does.
     pub(super) external_cells: Option<std::sync::Arc<Vec<rspice_veriloga::ExternalCell>>>,
     pub(super) delay_select: rspice_veriloga::canonical_ir::digital::DigitalDelaySelect,
@@ -2614,6 +2621,7 @@ pub(super) fn lookup_cached_veriloga_with_limits_and_abort(
 ) -> Result<Option<CachedVerilogAModel>, SimulationError> {
     lookup_veriloga_key_with_limits_and_abort(
         &VerilogASourceKey::new(path, selected_module).under(deck),
+        deck.accept_sealed_limexp,
         limits,
         abort,
     )
@@ -2622,6 +2630,7 @@ pub(super) fn lookup_cached_veriloga_with_limits_and_abort(
 #[cfg(feature = "veriloga")]
 fn lookup_veriloga_key_with_limits_and_abort(
     canonical: &VerilogASourceKey,
+    accept_sealed_limexp: bool,
     limits: ResourceLimits,
     abort: &dyn AbortSignal,
 ) -> Result<Option<CachedVerilogAModel>, SimulationError> {
@@ -2639,9 +2648,27 @@ fn lookup_veriloga_key_with_limits_and_abort(
             "this sealed Verilog-A runtime already fixes its module; a module override is not permitted",
         ));
     }
+    // A precompiled registration at this path owns the module selection.
+    // Keep one key across replacements, independent of the mode in that
+    // runtime. Never fall back from a strict source to a cached legacy
+    // compilation (or vice versa).
+    let mut registration = None;
     let memory_entry = if let Ok(mut cache) = veriloga_source_cache().write() {
         cache.enforce_limit(limits.max_shared_cache_bytes);
-        cache.get_cloned(canonical)
+        if !cfg!(target_arch = "wasm32")
+            && selected_module.is_none()
+            && canonical.configuration.is_none()
+            && canonical.unit.is_none()
+            && !is_sealed_veriloga_virtual_path(path)
+        {
+            let mut key = canonical.clone();
+            key.session_registration = true;
+            key.limexp = Default::default();
+            if cache.get(&key).is_some() {
+                registration = Some(key);
+            }
+        }
+        cache.get_cloned(registration.as_ref().unwrap_or(canonical))
     } else {
         None
     };
@@ -2655,6 +2682,12 @@ fn lookup_veriloga_key_with_limits_and_abort(
     }
     if let Some(CachedVerilogASource::Runtime(entry)) = memory_entry {
         if dependencies_are_fresh_with_limits_and_abort(&entry, limits, abort)? {
+            if registration.is_some()
+                && !accept_sealed_limexp
+                && entry.model.limexp != canonical.limexp
+            {
+                return Err(limexp_conflict(canonical, &entry));
+            }
             VERILOGA_CACHE_TELEMETRY.memory_hits.fetch_add(1, Relaxed);
             log::debug!("Verilog-A cache hit (memory): '{}'", canonical.display());
             return Ok(Some(entry));
@@ -2662,6 +2695,7 @@ fn lookup_veriloga_key_with_limits_and_abort(
         VERILOGA_CACHE_TELEMETRY
             .stale_memory_entries
             .fetch_add(1, Relaxed);
+        let canonical = registration.as_ref().unwrap_or(canonical);
         if let Ok(mut cache) = veriloga_source_cache().write()
             && cache
                 .get(canonical)
@@ -2671,7 +2705,9 @@ fn lookup_veriloga_key_with_limits_and_abort(
             cache.remove(canonical);
         }
     }
-    if let Some(entry) = registered_at_default_resolution(canonical, limits, abort)? {
+    if let Some(entry) =
+        registered_at_default_resolution(canonical, accept_sealed_limexp, limits, abort)?
+    {
         VERILOGA_CACHE_TELEMETRY.memory_hits.fetch_add(1, Relaxed);
         log::debug!(
             "Verilog-A cache hit (registered at the default wreal resolution): '{}'",
@@ -2723,6 +2759,19 @@ fn lookup_veriloga_key_with_limits_and_abort(
     Ok(None)
 }
 
+#[cfg(feature = "veriloga")]
+fn limexp_conflict(canonical: &VerilogASourceKey, entry: &CachedVerilogAModel) -> SimulationError {
+    cache_refusal(
+        &canonical.source_path,
+        crate::ElaborationErrorKind::MissingSource,
+        format!(
+            "this Verilog-A runtime was compiled with limexp={}, but the deck requests limexp={}. Recompile the source with the requested mode",
+            entry.model.limexp.keyword(),
+            canonical.limexp.keyword(),
+        ),
+    )
+}
+
 /// A registration made at the default `wreal` resolution and without a cell
 /// table, for a deck that sets another resolution or offers its cells.
 ///
@@ -2742,6 +2791,7 @@ fn lookup_veriloga_key_with_limits_and_abort(
 #[cfg(feature = "veriloga")]
 fn registered_at_default_resolution(
     canonical: &VerilogASourceKey,
+    accept_sealed_limexp: bool,
     limits: ResourceLimits,
     abort: &dyn AbortSignal,
 ) -> Result<Option<CachedVerilogAModel>, SimulationError> {
@@ -2777,8 +2827,8 @@ fn registered_at_default_resolution(
                 });
                 let mut against_deck_cells = registered.clone();
                 against_deck_cells.external_cells = canonical.external_cells;
-                // The other equation is searched only for a precise
-                // refusal when this sealed source cannot be recompiled.
+                // An existing artifact can carry a legacy equation. An
+                // explicit conflicting request receives a precise refusal.
                 let other = match canonical.limexp {
                     rspice_veriloga::LimexpMode::Legacy => rspice_veriloga::LimexpMode::Strict,
                     rspice_veriloga::LimexpMode::Strict => rspice_veriloga::LimexpMode::Legacy,
@@ -2800,16 +2850,8 @@ fn registered_at_default_resolution(
     if !dependencies_are_fresh_with_limits_and_abort(&entry, limits, abort)? {
         return Ok(None);
     }
-    if entry.model.limexp != canonical.limexp {
-        return Err(cache_refusal(
-            path,
-            crate::ElaborationErrorKind::MissingSource,
-            format!(
-                "this Verilog-A runtime was compiled with limexp={}, but the deck requests limexp={}. Recompile the source with the requested mode",
-                entry.model.limexp.keyword(),
-                canonical.limexp.keyword(),
-            ),
-        ));
+    if entry.model.limexp != canonical.limexp && !accept_sealed_limexp {
+        return Err(limexp_conflict(canonical, &entry));
     }
     if compiled_under != canonical.delay_select {
         let option = canonical.delay_select.keyword();
@@ -3139,7 +3181,7 @@ pub(super) fn lookup_configured_veriloga(
     let mut key = VerilogASourceKey::new(path, selected_module).under(deck);
     key.configuration = Some(identity);
     key.unit = unit;
-    lookup_veriloga_key_with_limits_and_abort(&key, limits, abort)
+    lookup_veriloga_key_with_limits_and_abort(&key, deck.accept_sealed_limexp, limits, abort)
 }
 
 /// The identity of a compilation unit of several files: the files, in the
@@ -3196,7 +3238,7 @@ pub(super) fn lookup_unit_veriloga(
 ) -> Result<Option<CachedVerilogAModel>, SimulationError> {
     let mut key = VerilogASourceKey::new(path, selected_module).under(deck);
     key.unit = Some(unit);
-    lookup_veriloga_key_with_limits_and_abort(&key, limits, abort)
+    lookup_veriloga_key_with_limits_and_abort(&key, deck.accept_sealed_limexp, limits, abort)
 }
 
 /// A module compiled from a compilation unit of several files: the unit
@@ -3426,7 +3468,11 @@ fn register_precompiled_veriloga_entry_with_dependencies(
     // A registration is this session's: the store files only what a compile
     // here made, under the options it was made with.
     let mut key = VerilogASourceKey::new(&canonical_source, None);
-    key.limexp = entry.model.limexp;
+    if cfg!(target_arch = "wasm32") || is_sealed_veriloga_virtual_path(&canonical_source) {
+        key.limexp = entry.model.limexp;
+    } else {
+        key.session_registration = true;
+    }
     retain_veriloga_model(
         key,
         entry,
@@ -4045,6 +4091,64 @@ mod tests {
         ))
     }
 
+    #[test]
+    fn a_precompiled_registration_keeps_its_equation_without_aliasing_a_warm_source_compile() {
+        use rspice_veriloga::LimexpMode;
+        let path = unique_test_root("registered-limexp").with_extension("va");
+        let source =
+            "module registered(p); inout p; electrical p; analog I(p)<+limexp(V(p)); endmodule";
+        let entry = compiled_entry_from(&path, source);
+        let lookup = |limexp: Option<LimexpMode>| {
+            lookup_cached_veriloga_with_limits_and_abort(
+                &path,
+                None,
+                &DeckHdl {
+                    limexp: limexp.unwrap_or(LimexpMode::EXTERNAL_DEFAULT),
+                    accept_sealed_limexp: limexp.is_none(),
+                    ..Default::default()
+                },
+                ResourceLimits::default(),
+                &crate::NoAbort,
+            )
+        };
+        let mut key = VerilogASourceKey::new(&path, None);
+        retain_veriloga_model(key.clone(), entry.clone(), usize::MAX, true).unwrap();
+        assert!(
+            lookup(None).unwrap().is_none(),
+            "an ordinary legacy compile cannot satisfy a strict default"
+        );
+        register_precompiled_veriloga_runtime_with_dependencies(
+            &path,
+            &[],
+            (*entry.model).clone(),
+            (**entry.canonical_ir.as_ref().unwrap()).clone(),
+        )
+        .unwrap();
+        assert_eq!(
+            lookup(None).unwrap().unwrap().model.limexp,
+            LimexpMode::Legacy
+        );
+        let message = lookup(Some(LimexpMode::Strict)).unwrap_err().to_string();
+        assert!(
+            message.contains("limexp=legacy") && message.contains("limexp=strict"),
+            "{message}"
+        );
+        assert_eq!(
+            lookup(Some(LimexpMode::Legacy))
+                .unwrap()
+                .unwrap()
+                .model
+                .limexp,
+            LimexpMode::Legacy
+        );
+        let mut cache = veriloga_source_cache().write().unwrap();
+        cache.remove(&key);
+        key.session_registration = true;
+        cache.remove(&key);
+        drop(cache);
+        std::fs::remove_file(path).unwrap();
+    }
+
     fn compiled_entry(source_path: &Path) -> CachedVerilogAModel {
         compiled_entry_from(
             source_path,
@@ -4555,6 +4659,20 @@ endmodule
             "the very artifact installed"
         );
         assert_eq!(canonical_ir.hir.module_name.as_str(), "sealed_conductance");
+        let preserved = lookup_cached_veriloga_with_limits_and_abort(
+            &key,
+            None,
+            &DeckHdl {
+                limexp: rspice_veriloga::LimexpMode::EXTERNAL_DEFAULT,
+                accept_sealed_limexp: true,
+                ..Default::default()
+            },
+            ResourceLimits::default(),
+            &crate::NoAbort,
+        )
+        .unwrap()
+        .expect("implicit mode preserves sealed models");
+        assert_eq!(preserved.model.limexp, rspice_veriloga::LimexpMode::Legacy);
         let error = lookup_cached_veriloga_with_limits_and_abort(
             &key,
             None,

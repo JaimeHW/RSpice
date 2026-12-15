@@ -172,10 +172,16 @@ the machine has memory is refused (`VA-INPUT-NESTING`) before it is read.
   rule for `ddt`/`idt` is not a compile-time choice: the engine supplies companion coefficients per
   timestep, so one compiled model runs under backward Euler or
   Gear-2/trapezoidal.
-- **`limexp`**. For runtime-compiled models, `.options limexp=legacy`
-  (the default) uses `exp(x)` through 80 and its tangent `exp(80) * (x - 79)`
-  above 80. `.options limexp=strict` limits Newton updates until the true
-  exponential and its slope can be accepted. At 81 the normalized current
+- **`limexp`**. New external deck sources, `rspice compile-va` and the Rust
+  API's `CompilerOptions::for_external_source()` now default to strict mode.
+  Newton iterations limit the updates until the true exponential and its
+  slope can be accepted. Strict calls must run on every Newton iteration.
+  To reproduce prior unversioned decks, add `.options limexp=legacy` and use
+  `compile-va --limexp legacy`. This mode uses `exp(x)` through 80 and its
+  tangent `exp(80) * (x - 79)` above 80. Versioned project artifacts retain
+  their compiled mode. An explicit incompatible option requires recompiling
+  the source. The low-level `CompilerOptions::default()` and shipped generated
+  models keep legacy behavior. At 81 the normalized current
   `limexp(81)/exp(81)` is about 0.735759 in legacy mode and 1 in strict mode.
   See [bias, AC and retry tests](tests/limexp_strict.rs).
 - **Limiting**: `$limit(probe, selector, args)` takes an analog function or a

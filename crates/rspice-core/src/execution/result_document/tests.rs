@@ -231,6 +231,7 @@ fn a_document_round_trips_the_code_that_ran_it() {
         digital: vec![DigitalBackend::VerilogHost],
         generated_models: vec!["juncap200".into()],
         runtime_limexp: Some(rspice_veriloga_runtime::LimexpMode::Strict),
+        mixed_runtime_limexp: false,
         generated_limexp: Some(rspice_veriloga_runtime::LimexpMode::Legacy),
     };
     let recorded = builder().backends(backends.clone()).build().unwrap();

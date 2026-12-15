@@ -497,7 +497,7 @@ fn an_initial_step_file_display_writes_once_however_many_evaluations_the_point_t
     let deck = directory.join("deck.cir");
     std::fs::write(
         &deck,
-        "* one write per accepted point\n.hdl \"once.va\"\nxa q once\nr1 q 0 1k\n.end\n",
+        "* one write per accepted point\n.options limexp=legacy\n.hdl \"once.va\"\nxa q once\nr1 q 0 1k\n.end\n",
     )
     .unwrap();
     let netlist = Netlist::parse_file(&deck).unwrap();
@@ -531,6 +531,35 @@ fn an_initial_step_file_display_writes_once_however_many_evaluations_the_point_t
         .unwrap();
     let lines = *result.voltages[q].last().unwrap();
     assert!((lines - 1.0).abs() < 1e-9, "V(q) = {lines}");
+}
+
+/// The same file-writing model switches its equation after an event. The
+/// strict operator would miss iterations in the switched-off arm.
+#[test]
+fn a_runtime_guard_on_limexp_is_rejected_in_new_external_models() {
+    let directory = scratch("guarded_limexp");
+    let model = directory.join("once.va");
+    std::fs::write(&model, ONCE_PER_POINT).unwrap();
+    for option in ["", ".options limexp=strict\n"] {
+        let deck = Netlist::parse(&format!(
+            "guarded limexp\n{option}.hdl \"{}\"\nxa q once\nr1 q 0 1k\n.end\n",
+            model.display().to_string().replace('\\', "/")
+        ))
+        .unwrap();
+        let message = Engine::default()
+            .run_dc_op(&deck)
+            .err()
+            .expect("dynamic limexp")
+            .to_string();
+        assert!(
+            message.contains("limexp")
+                && message.contains("every Newton iteration")
+                && message.contains("runtime control flow"),
+            "{message}"
+        );
+    }
+    std::fs::remove_file(model).unwrap();
+    std::fs::remove_dir(directory).unwrap();
 }
 
 /// A current source into a diode across the deck's 1k resistor, a first

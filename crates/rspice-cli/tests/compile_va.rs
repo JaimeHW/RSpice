@@ -738,6 +738,39 @@ fn an_exclusively_open_source_is_an_io_failure() {
 }
 
 #[test]
+fn usage_and_native_qualification_preserve_the_limexp_equation() {
+    let dir = common::test_dir("limexp_usage");
+    let source = "module diode(p,y); inout p,y; electrical p,y; analog I(y)<+-limexp(V(p))/exp(81.0); endmodule";
+    let mut flags = Vec::new();
+    if rspice_veriloga::device::VerilogADevice::RUNTIME_BACKEND
+        == rspice_veriloga::device::RuntimeBackend::NativeJit
+    {
+        flags.extend(["--backend", "native"]);
+    }
+    for (mode, expected) in [("strict", 1.0), ("legacy", 2.0 / std::f64::consts::E)] {
+        if mode == "legacy" {
+            flags.extend(["--limexp", "legacy"]);
+        }
+        let text = compile_usage(&dir, source, &flags);
+        let json = common::read_json(&dir.join("device.json"));
+        assert_eq!(json["limexp"], mode);
+        let option = text
+            .lines()
+            .find(|line| line.starts_with("  .options limexp="))
+            .unwrap()
+            .trim();
+        assert_eq!(option, format!(".options limexp={mode}"));
+        let cards = usage_cards(&text);
+        run_usage(
+            &dir,
+            cards,
+            &format!("{option}\nVdrive p 0 81\nRload y 0 1\n.op"),
+            &[("y", expected)],
+        );
+    }
+}
+
+#[test]
 fn usage_examples_run_with_nested_paths_and_explicit_module_selection() {
     // A `-D` macro reaches the printed source line as `define=`, so the
     // example runs the model that was compiled: HALF halves the conductance.

@@ -809,6 +809,11 @@ pub struct CompileVaArgs {
     #[arg(long, value_enum)]
     pub backend: Option<CompileVaBackend>,
 
+    /// Use the true exponential at convergence (strict), or the historical
+    /// tangent above 80 (legacy). --show-usage records the matching .options.
+    #[arg(long,value_name="strict|legacy",default_value=rspice_veriloga::LimexpMode::EXTERNAL_DEFAULT.keyword())]
+    pub limexp: rspice_veriloga::LimexpMode,
+
     /// Write a JSON interface summary (model name, terminals, parameters)
     #[arg(short, long, value_name = "FILE")]
     pub output: Option<PathBuf>,

@@ -513,6 +513,17 @@ pub struct CompilerOptions {
     pub equation_per_statement: bool,
 }
 
+impl CompilerOptions {
+    /// Match the CLI and the engine when compiling a new external source.
+    /// Use an explicit `limexp` mode when replaying a versioned model.
+    pub fn for_external_source() -> Self {
+        Self {
+            limexp: LimexpMode::EXTERNAL_DEFAULT,
+            ..Self::default()
+        }
+    }
+}
+
 /// Read every plain `wreal` declaration as the resolution `resolution`
 /// names: the net declarations and the port declarations that carry a net
 /// type. Nothing changes for [`canonical_ir::digital::DigitalRealResolution::Single`].

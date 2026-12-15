@@ -296,6 +296,13 @@ generated devices above. External models compile standalone with
 `rspice compile-va`. Add `--backend native` to check executable construction
 with default parameters. Run a deck to test circuit behavior.
 
+External Verilog-A sources now default to strict `limexp`. Newton iteration
+limits the updates until the current and slope match the exponential.
+To reproduce earlier unversioned decks, add `.options limexp=legacy` and
+use `rspice compile-va --limexp legacy` when checking the source. The
+`--show-usage` example includes the selected option. Generated compact
+models and previously sealed project models retain their compiled equations.
+
 Try the [three-bit rotator](tests/verilog/ams/examples/rotate.v) from the
 repository root. Both commands use the same [wiring header](tests/verilog/ams/examples/include/wiring.vh).
 

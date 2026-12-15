@@ -92,10 +92,26 @@ pub enum LimexpMode {
 }
 
 impl LimexpMode {
+    /// Standalone models and unversioned deck sources use the physical
+    /// exponential. Serde defaults on old records remain legacy.
+    pub const EXTERNAL_DEFAULT: Self = Self::Strict;
+
     pub fn keyword(self) -> &'static str {
         match self {
             Self::Legacy => "legacy",
             Self::Strict => "strict",
+        }
+    }
+}
+
+impl std::str::FromStr for LimexpMode {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.to_ascii_lowercase().as_str() {
+            "strict" => Ok(Self::Strict),
+            "legacy" => Ok(Self::Legacy),
+            _ => Err(format!("LIMEXP must be strict or legacy, found '{value}'")),
         }
     }
 }

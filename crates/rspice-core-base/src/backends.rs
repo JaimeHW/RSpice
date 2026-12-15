@@ -91,10 +91,13 @@ pub struct ExecutionBackends {
     pub digital: Vec<DigitalBackend>,
     /// The generated compact models, by module name.
     pub generated_models: Vec<String>,
-    /// The equation the compiled runtime modules actually use. A sealed
-    /// runtime and a deck must agree before the engine can install it.
+    /// The common equation the compiled runtime modules actually use.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_limexp: Option<rspice_veriloga_runtime::LimexpMode>,
+    /// A sealed legacy runtime and a strict source can share one result.
+    /// When both ran, there is no single `runtime_limexp`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mixed_runtime_limexp: bool,
     /// Shipped models keep the mode they were generated with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generated_limexp: Option<rspice_veriloga_runtime::LimexpMode>,
@@ -112,7 +115,16 @@ impl ExecutionBackends {
         }
         union(&mut self.analog, &other.analog);
         self.small_signal = self.small_signal.or(other.small_signal);
-        self.runtime_limexp = self.runtime_limexp.or(other.runtime_limexp);
+        self.mixed_runtime_limexp |= other.mixed_runtime_limexp
+            || self
+                .runtime_limexp
+                .zip(other.runtime_limexp)
+                .is_some_and(|(a, b)| a != b);
+        self.runtime_limexp = if self.mixed_runtime_limexp {
+            None
+        } else {
+            self.runtime_limexp.or(other.runtime_limexp)
+        };
         self.generated_limexp = self.generated_limexp.or(other.generated_limexp);
         union(&mut self.digital, &other.digital);
         union(&mut self.generated_models, &other.generated_models);
@@ -150,7 +162,9 @@ impl std::fmt::Display for ExecutionBackends {
             }
             f.write_str(backend.label())?;
         }
-        if let Some(mode) = self.runtime_limexp {
+        if self.mixed_runtime_limexp {
+            f.write_str("; runtime limexp: strict, legacy")?;
+        } else if let Some(mode) = self.runtime_limexp {
             write!(f, "; runtime limexp: {}", mode.keyword())?;
         }
         if let Some(mode) = self.generated_limexp {

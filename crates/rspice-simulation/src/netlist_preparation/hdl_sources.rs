@@ -550,7 +550,7 @@ impl DeckContext {
                 ),
             ),
             wreal_resolution: rspice_core::engine::hdl_wreal_resolution(&netlist),
-            limexp: netlist.options.limexp.unwrap_or_default(),
+            limexp: netlist.options.external_limexp(),
             string_overrides: rspice_core::engine::hdl_string_overrides(&netlist),
             sites: Some(sites),
             library_map: netlist.options.hdl_libmap.clone(),

@@ -6133,6 +6133,13 @@ pub struct SimulationOptions {
 }
 
 impl SimulationOptions {
+    /// Fresh external sources follow the same default as `compile-va`.
+    /// Sealed sources retain the equation that was compiled into them.
+    pub fn external_limexp(&self) -> rspice_veriloga_runtime::LimexpMode {
+        self.limexp
+            .unwrap_or(rspice_veriloga_runtime::LimexpMode::EXTERNAL_DEFAULT)
+    }
+
     /// Effective Xyce continuous-measurement file-routing policy.
     pub fn measure_use_cont_files(&self) -> bool {
         self.measure_use_cont_files.unwrap_or(true)

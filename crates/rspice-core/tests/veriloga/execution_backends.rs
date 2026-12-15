@@ -86,7 +86,7 @@ fn a_runtime_compiled_module_names_the_runtime_of_this_build() {
     assert_eq!(
         ran.to_string(),
         format!(
-            "analog: {}; digital: none; runtime limexp: legacy",
+            "analog: {}; digital: none; runtime limexp: strict",
             RUNTIME.label()
         )
     );
@@ -96,6 +96,7 @@ fn a_runtime_compiled_module_names_the_runtime_of_this_build() {
 fn a_result_names_the_runtime_limexp_equation() {
     use rspice_veriloga_runtime::LimexpMode;
     let model = SourceFile::new("va", RESISTOR);
+    let mut combined = ExecutionBackends::default();
     for mode in [LimexpMode::Strict, LimexpMode::Legacy] {
         let result = ran(&format!(
             "* conductance\n.options limexp={}\nv1 in 0 1\nx1 in 0 vres\n.va \"{}\" vres\n.op\n.end\n",
@@ -104,7 +105,15 @@ fn a_result_names_the_runtime_limexp_equation() {
         ));
         assert_eq!(result.runtime_limexp, Some(mode));
         assert!(result.generated_limexp.is_none());
+        combined.merge(&result);
     }
+    assert!(combined.mixed_runtime_limexp);
+    assert_eq!(combined.runtime_limexp, None);
+    assert!(
+        combined
+            .to_string()
+            .contains("runtime limexp: strict, legacy")
+    );
 }
 
 /// A small-signal analysis names what measured the runtime module's
@@ -150,7 +159,7 @@ fn a_small_signal_analysis_names_what_measured_the_runtime_module() {
     assert_eq!(
         ac.to_string(),
         format!(
-            "analog: {0}; small-signal: {0}; digital: none; runtime limexp: legacy",
+            "analog: {0}; small-signal: {0}; digital: none; runtime limexp: strict",
             RUNTIME.label()
         )
     );
@@ -163,7 +172,7 @@ fn a_small_signal_analysis_names_what_measured_the_runtime_module() {
     assert_eq!(
         noise.to_string(),
         format!(
-            "analog: {0}; small-signal: {0}; digital: none; runtime limexp: legacy",
+            "analog: {0}; small-signal: {0}; digital: none; runtime limexp: strict",
             RUNTIME.label()
         )
     );

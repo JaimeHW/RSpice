@@ -2317,9 +2317,14 @@ fn limexp_dc_value_and_ac_gain_follow_the_deck_even_on_a_warm_cache() {
              analog I(y)<+-limexp(40.5*V(a))/exp({x:.1}); endmodule"
             ),
         );
-        for mode in ["legacy", "strict", "legacy"] {
+        for mode in ["legacy", "default", "strict", "legacy"] {
+            let option = if mode == "default" {
+                String::new()
+            } else {
+                format!(".options limexp={mode}\n")
+            };
             let deck = format!(
-                "* normalized exponential\n.options limexp={mode}\n.hdl \"{}\"\n\
+                "* normalized exponential\n{option}.hdl \"{}\"\n\
                  Va a 0 DC {} AC 1\nRy y 0 1\nX1 a y gain\n.end\n",
                 deck_path(&model),
                 x / 40.5

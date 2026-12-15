@@ -27,6 +27,7 @@ pub fn execute(
     // The app's options: AMS enabled, so a module with digital declarations
     // compiles here exactly as it does in a project.
     let mut options = rspice_simulation::compilation::unified_runtime_compiler_options();
+    options.limexp = args.limexp;
     // A deck's run accepts the SPICE primitives `resistor`, `capacitor` and
     // `inductor` as leaves; with no deck here, they are the only ones.
     options.external_cells = Some(Vec::new());
@@ -52,6 +53,7 @@ pub fn execute(
         crate::console::line(format_args!("  Include paths: {:?}", options.include_paths))?;
         crate::console::line(format_args!("  Defines: {:?}", options.defines))?;
         crate::console::line(format_args!("  Undefines: {:?}", options.undefines))?;
+        crate::console::line(format_args!("  limexp = {}", options.limexp.keyword()))?;
         crate::console::line(format_args!(""))?;
     }
     // A deck has a narrower quoting grammar than a command line. Check
@@ -224,6 +226,7 @@ pub fn execute(
             serde_json::json!({
                 "source": args.input.display().to_string(),
                 "model": model.name,
+                "limexp": model.limexp.keyword(),
                 "terminals": model.terminal_names,
                 "ports": compiled.ports.iter().map(port_json).collect::<Vec<_>>(),
                 "internal_nodes": model.internal_nodes,
@@ -262,6 +265,7 @@ pub fn execute(
         let instance = usage_instance(master, &compiled.ports);
         crate::console::line(format_args!(""))?;
         crate::console::line(format_args!("Usage in SPICE netlist:"))?;
+        crate::console::line(format_args!("  .options limexp={}", model.limexp.keyword()))?;
         crate::console::line(format_args!(
             "  .va {}{alias} module={}{}",
             source,
