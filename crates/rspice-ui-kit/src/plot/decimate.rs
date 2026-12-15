@@ -58,9 +58,10 @@ struct Held {
     reads: u64,
     /// Block extrema of the long ascending traces the last frames reduced,
     /// so a pan or zoom re-reduces them a block at a time. Each is about a
-    /// twentieth of its trace's values and lives only while frames keep
-    /// drawing from it.
+    /// twentieth of its trace's values. Cached pictures can be painted
+    /// repeatedly between uses without reducing the traces again.
     blocks: HashMap<u64, (Arc<blocks::BlockIndex>, u64)>,
+    indexed_at: u64,
     /// The envelopes of each picture drawn off the frame, taken in whole,
     /// with the frame that last drew from them.
     kept: Vec<(Arc<Kept>, u64)>,
@@ -298,7 +299,9 @@ fn release(kept: Arc<Kept>) {
 pub struct DecimationWork {
     /// Lookups answered from a retained envelope.
     pub hits: u64,
-    /// Envelopes rebuilt from the retained samples, one O(n) pass each.
+    /// Full-column passes building block extrema.
+    pub index_builds: u64,
+    /// Envelopes rebuilt for a new view.
     pub rebuilds: u64,
     /// Retained envelopes dropped to admit another.
     pub evictions: u64,
@@ -314,6 +317,7 @@ impl DecimationWork {
     pub const fn since(self, earlier: Self) -> Self {
         Self {
             hits: self.hits - earlier.hits,
+            index_builds: self.index_builds - earlier.index_builds,
             rebuilds: self.rebuilds - earlier.rebuilds,
             evictions: self.evictions - earlier.evictions,
             strokes: self.strokes - earlier.strokes,
@@ -418,6 +422,10 @@ const STALE_ENTRY_CAP: usize = 256;
 /// reduction cost 26% less and every pan frame after it a ninth.
 const BLOCK_INDEX_SAMPLES_PER_COLUMN: usize = 256;
 
+/// Drop even the last indexed set after this many frames without a
+/// reduction. No index survives a source or data-version change.
+const INDEX_IDLE_FRAMES: u64 = 120;
+
 /// Default resident budget for reconstructable display envelopes.
 ///
 /// Every entry here is derived data that costs one O(n) pass to rebuild, so
@@ -488,13 +496,18 @@ impl DecimationCache {
             self.invalidate();
             self.version = version;
         }
+        // Keep just the last indexed frame's set. An intervening repaint
+        // of a cached picture touches no curves. Expiring the set on that
+        // repaint forced a full scan of every trace at the next pan.
+        if !self.held.blocks.is_empty() {
+            let age = self.tick.wrapping_sub(self.held.indexed_at);
+            if age == 0 {
+                self.held.blocks.retain(|_, (_, used)| *used == self.tick);
+            } else if age >= INDEX_IDLE_FRAMES {
+                self.held.blocks.clear();
+            }
+        }
         self.tick = self.tick.wrapping_add(1);
-        // A block index lives while frames keep drawing from it: the last
-        // frame's stay for this one, older ones go, in one pass a frame.
-        let tick = self.tick;
-        self.held
-            .blocks
-            .retain(|_, (_, last_used)| last_used.saturating_add(1) >= tick);
     }
 
     /// Make room for an envelope of `incoming_bytes`, and say whether there
@@ -740,8 +753,8 @@ impl DecimationCache {
     }
 
     /// The block extrema of one trace, read now if no index of these very
-    /// samples is held. The indices no frame has drawn from since the frame
-    /// before go as each frame begins.
+    /// samples is held. An indexed frame retires the preceding frame's
+    /// unused indices when it finishes.
     fn block_index(
         &mut self,
         trace_key: u64,
@@ -757,7 +770,12 @@ impl DecimationCache {
         {
             let index = Arc::new(blocks::BlockIndex::build(x, y)?);
             self.held.blocks.insert(trace_key, (index, tick));
+            #[cfg(any(test, feature = "test-support"))]
+            {
+                self.held.work.index_builds += 1;
+            }
         }
+        self.held.indexed_at = tick;
         let (index, last_used) = self.held.blocks.get_mut(&trace_key)?;
         *last_used = tick;
         Some(Arc::clone(index))
@@ -1797,6 +1815,53 @@ mod tests {
             columns: 512,
             rows: 320,
         }
+    }
+
+    #[test]
+    fn panning_after_a_cached_redraw_reuses_only_the_current_block_index() {
+        let x: Vec<f64> = (0..32_768).map(f64::from).collect();
+        let y: Vec<_> = x.iter().map(|x| (0.01 * x).sin()).collect();
+        let shape = SweepShape::of(&x);
+        let mut source = rspice_vocabulary::source_revision::SourceRevision::default();
+        let mut cache = DecimationCache::default();
+        cache.ensure_source(&source);
+        let draw = |cache: &mut DecimationCache, trace, y: &[f64], x0| {
+            let view = TraceView {
+                columns: 64,
+                ..sweep_view(x0, x0 + 20_000.0)
+            };
+            let drawn = cache.series(trace, &x, y, view, false, Some(&shape));
+            assert_eq!(drawn, reduce(&x, y, view, false, Some(&shape)));
+            Arc::clone(&cache.held.blocks[&trace].0)
+        };
+        cache.ensure_version(1);
+        let first = draw(&mut cache, 1, &y, 0.0);
+        draw(&mut cache, 2, &y, 0.0);
+        // The next frame collects the tile or measurement and paints
+        // the cached picture. Panning again needs its index.
+        cache.ensure_version(1);
+        cache.ensure_version(1);
+        let second = draw(&mut cache, 1, &y, 100.0);
+        assert!(Arc::ptr_eq(&first, &second), "pan rebuilt the entire trace");
+        cache.ensure_version(1);
+        assert_eq!(cache.held.blocks.len(), 1, "the removed trace expired");
+        let replacement = vec![42.0; x.len()];
+        let next = draw(&mut cache, 1, &replacement, 200.0);
+        assert!(!Arc::ptr_eq(&first, &next));
+        source.advance();
+        cache.ensure_source(&source);
+        assert!(cache.held.blocks.is_empty());
+        draw(&mut cache, 1, &y, 0.0);
+        cache.ensure_version(2);
+        assert!(cache.held.blocks.is_empty());
+        draw(&mut cache, 1, &y, 0.0);
+        for _ in 0..256 {
+            cache.ensure_version(2);
+        }
+        assert!(
+            cache.held.blocks.is_empty(),
+            "idle traces eventually expire"
+        );
     }
 
     #[test]
