@@ -138,6 +138,33 @@ fn assert_close(what: &str, actual: f64, expected: f64) {
     );
 }
 
+/// The EKV source declares M. With WETA zero its channel equation
+/// isolates any unwanted second multiplication by the simulator.
+#[test]
+fn ekv26_source_m_against_explicit_parallel_devices() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../models/veriloga/ekv26_2.6/ekv26_SDext_Verilog-A.va");
+    let path = path.to_string_lossy().replace('\\', "/");
+    let deck = format!(
+        "* EKV26 source owns M\n.options gmin=0\n.hdl \"{path}\"\n\
+         .model nek ekv_va (VTO=0.5 KP=100u GAMMA=0.6 PHI=0.7 WETA=0)\n\
+         VG g 0 1\nVA a 0 1\nVB b 0 1\nVC c 0 1\n\
+         X1 a g 0 0 nek L=1u W=10u M=1\n\
+         X2 b g 0 0 nek L=1u W=10u M=2\n\
+         X3 c g 0 0 nek L=1u W=10u\n\
+         X4 c g 0 0 nek L=1u W=10u\n.op\n.end\n"
+    );
+    let result = Engine::default()
+        .run_dc_op(&Netlist::parse(&deck).unwrap())
+        .unwrap();
+    let one = result.branch_current_named("va").unwrap();
+    let two = result.branch_current_named("vb").unwrap();
+    let parallel = result.branch_current_named("vc").unwrap();
+    assert!(one.abs() > 1e-6);
+    assert!((parallel / one - 2.).abs() < 1e-9, "{parallel} vs {one}");
+    assert!((two / one - 1.).abs() < 1e-9, "{two} vs {one}");
+}
+
 /// The same expression on an X card and on a resistor must resolve to the
 /// same number, because both go through the same evaluation context.
 ///

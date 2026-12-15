@@ -681,6 +681,30 @@ const EKV_INVERTER_MODELS: &str = "\
 .model pm pmos (level=260 vto=-0.6 gamma=0.5 phi=0.7 kp=50e-6 e0=1e12 ucrit=2e6 lambda=0.5 cox=3.45e-3)
 ";
 
+/// LEVEL=260 uses M for parallel copies. Use the same bias and geometry
+/// as the source-model check in veriloga_instance_parameters.
+#[cfg(feature = "veriloga-model-ekv-va")]
+#[test]
+fn ekv26_level260_m_against_explicit_parallel_devices() {
+    use rspice_core::{Engine, Netlist};
+    let deck = "* EKV26 wrapper M\n.options gmin=0\n\
+         .model nek NMOS (LEVEL=260 VTO=0.5 KP=100u GAMMA=0.6 PHI=0.7 WETA=0)\n\
+         VG g 0 1\nVA a 0 1\nVB b 0 1\nVC c 0 1\n\
+         M1 a g 0 0 nek L=1u W=10u M=1\n\
+         M2 b g 0 0 nek L=1u W=10u M=2\n\
+         M3 c g 0 0 nek L=1u W=10u\n\
+         M4 c g 0 0 nek L=1u W=10u\n.op\n.end\n";
+    let result = Engine::default()
+        .run_dc_op(&Netlist::parse(deck).unwrap())
+        .unwrap();
+    let one = result.branch_current_named("va").unwrap();
+    let two = result.branch_current_named("vb").unwrap();
+    let parallel = result.branch_current_named("vc").unwrap();
+    assert!(one.abs() > 1e-6);
+    assert!((parallel / one - 2.).abs() < 1e-9, "{parallel} vs {one}");
+    assert!((two / parallel - 1.).abs() < 1e-9, "{two} vs {parallel}");
+}
+
 #[cfg(feature = "veriloga-model-ekv-va")]
 #[test]
 fn generated_ekv_inverter_operating_point_is_a_direct_newton_solve() {
