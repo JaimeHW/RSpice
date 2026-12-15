@@ -333,6 +333,33 @@ impl SimulationState {
             .collect()
     }
 
+    /// The scalar at the nominal point, or the first scalar when a study
+    /// has no nominal. Use the same receipt for the value and its unit.
+    #[must_use]
+    pub fn nominal_scalar_output<'a>(
+        &'a self,
+        run: &'a SimulationRun,
+        output: crate::product::SavedOutputId,
+    ) -> Option<&'a SavedOutputReceipt> {
+        let mut first = None;
+        for (position, receipt) in self.output_receipts(run, output) {
+            if receipt.value().is_none() {
+                continue;
+            }
+            let nominal = run
+                .analyses
+                .get(position)
+                .and_then(|analysis| analysis.provenance())
+                .and_then(|provenance| provenance.pvt_point())
+                .is_none_or(|point| point.is_nominal());
+            if nominal {
+                return Some(receipt);
+            }
+            first.get_or_insert(receipt);
+        }
+        first
+    }
+
     /// The readings taken of `run` for the outputs its test gained after it
     /// ran, analysis position by position; none for a run not shown.
     pub fn late_output_receipts<'a>(
@@ -1463,6 +1490,7 @@ mod tests {
                 RetainedTrace::new("out", vec![0.0, 1.0], vec![0.0, 2.0], "#fff"),
             ]);
         analysis.saved_output_receipts.push(SavedOutputReceipt {
+            scalar_unit: None,
             source_bindings: Some(crate::state::SavedOutputSourceBindings {
                 axis: crate::state::SavedOutputAxis::Waveform {
                     name: "out".to_owned(),

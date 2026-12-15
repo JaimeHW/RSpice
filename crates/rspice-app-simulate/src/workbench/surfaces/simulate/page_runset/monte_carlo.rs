@@ -35,6 +35,8 @@ use super::super::{page_kit, page_variables};
 use super::commit_one;
 use super::optimization::{fitted_columns, muted_runs};
 
+mod tolerances;
+
 const PARAMETERS_ID: &str = "workbench.simulate.run_set.statistics";
 
 /// The table's heads, and which hold numbers.
@@ -56,6 +58,7 @@ const VARIES_IN: usize = 4;
 #[derive(Debug, Clone, Default)]
 pub(crate) struct MonteCarloPage {
     table: TableState,
+    tolerances: tolerances::Parts,
     /// A Sampling field while it is typed in, and why it was refused.
     typing: Option<(Field, String, Option<String>)>,
     /// A row's Sigma open for entry.
@@ -242,10 +245,12 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     panel_body(ui, |ui| {
         section_header(ui, "Sampling", None);
         sampling(ui, cx);
+        tolerances::show(ui, cx);
         section_header(ui, "Statistical parameters", None);
         parameters(ui, cx, digits);
     });
     pickers(ui, cx);
+    tolerances::overlays(ui, cx);
 }
 
 /// The Sampling form.
@@ -613,7 +618,7 @@ fn parameters(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, digits: usize) {
     if cells.is_empty() {
         let _ = page_kit::card_empty(
             ui,
-            "No statistical parameters. Add one from the model files with Add parameter.",
+            "No model or variable variations. Choose Add parameter to include one.",
         );
         return;
     }

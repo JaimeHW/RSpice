@@ -48,6 +48,7 @@ impl IncludeSearchEntry {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct IncludeSearchChain {
     entries: Vec<IncludeSearchEntry>,
+    editor_sources: Vec<(PathBuf, std::sync::Arc<str>)>,
 }
 
 impl IncludeSearchChain {
@@ -55,6 +56,7 @@ impl IncludeSearchChain {
     #[must_use]
     pub fn resolve(authored: &[PathBuf], data_root: Option<&Path>) -> Self {
         Self {
+            editor_sources: Vec::new(),
             entries: authored
                 .iter()
                 .map(|entry| {
@@ -130,8 +132,17 @@ impl IncludeSearchChain {
             .collect()
     }
 
+    /// The editor-provided input for one preparation or live check.
+    pub fn with_editor_sources(mut self, files: Vec<(PathBuf, std::sync::Arc<str>)>) -> Self {
+        self.editor_sources = files;
+        self
+    }
+
     /// Seed an include processor with this chain, in order.
     pub fn apply_to(&self, processor: &mut IncludeProcessor) {
+        for (path, text) in &self.editor_sources {
+            processor.add_editor_source(path, text.clone());
+        }
         for entry in &self.entries {
             processor.add_lib_path(entry.resolved.clone());
         }
@@ -160,6 +171,12 @@ impl IncludeSearchChain {
             }
         };
         match source_path {
+            Some(path) if !self.editor_sources.is_empty() => {
+                let mut processor = IncludeProcessor::new(path);
+                self.apply_to(&mut processor);
+                let text = processor.expand_content_with_abort(input, path, abort)?;
+                rspice_core::Netlist::parse_with_options_and_abort(&text, options, abort)
+            }
             Some(path) if !self.entries.is_empty() => {
                 rspice_core::Netlist::parse_with_search_paths_and_execution_dir_and_abort(
                     input,

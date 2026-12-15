@@ -178,6 +178,20 @@ impl SimulationController {
             deck.push(' ');
             deck.push_str(&source.content_digest().to_string());
         }
+        // Older Run Set trials ignored .TOLERANCE even on a flat deck.
+        // The same deck bytes are no longer the same sampling campaign.
+        let mut tasks = tasks.peekable();
+        let samples_parts = setup.variation.draws_mismatch()
+            && tasks.peek().is_some_and(|task| {
+                task.executable_netlist().lines().any(|line| {
+                    line.split_whitespace()
+                        .next()
+                        .is_some_and(|word| word.eq_ignore_ascii_case(".tolerance"))
+                })
+            });
+        if samples_parts {
+            deck.push_str(" part-tolerances/v1");
+        }
         let campaign = setup.campaign(deck);
         // The new run's points in the order it solves them, each with its
         // tasks in order.
@@ -252,6 +266,9 @@ impl SimulationController {
                     ),
                 })
             }
+            (None, Some(other)) if samples_parts => Some(format!(
+                "Monte Carlo starts afresh. Run {other} used a different campaign. This run draws each part tolerance independently."
+            )),
             (None, Some(other)) => Some(format!(
                 "Monte Carlo starts afresh: Run {other} kept its trials for a different seed, \
                  sampling, parameter set or deck."

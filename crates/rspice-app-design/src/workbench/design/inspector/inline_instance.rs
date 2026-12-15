@@ -8,7 +8,7 @@
 
 use super::*;
 use crate::workbench::framework::command_registry::ids;
-use rspice_vocabulary::property::{deck_number_spelling, list_elements};
+use rspice_vocabulary::property::{deck_list_spelling, deck_number_spelling};
 
 /// Whether `key` is the choice of symbol a family part is drawn with, which
 /// the part holds as its symbol variant.
@@ -19,6 +19,17 @@ pub(super) fn is_symbol_choice(component: &Component, key: &str) -> bool {
 pub fn field_value(component: &Component, field: &InlineEditField) -> String {
     match field {
         InlineEditField::Instance => component.name.clone(),
+        InlineEditField::Value
+            if component.value.trim().is_empty()
+                && matches!(
+                    component.kind,
+                    ComponentType::VoltageSourceAc | ComponentType::CurrentSourceAc
+                ) =>
+        {
+            rspice_design::stimulus_library::resolved::ResolvedSource::new(component)
+                .primary()
+                .to_owned()
+        }
         InlineEditField::Value => component.value.clone(),
         InlineEditField::Parameters => component.params.clone(),
         // A cell instance's `m` is its typed multiplicity, never text.
@@ -70,7 +81,9 @@ pub(super) fn field_rejection(
 /// its sheet's primary property; the name and the parameter line none.
 fn field_property<'a>(field: &'a InlineEditField, component: &Component) -> Option<&'a str> {
     match field {
-        InlineEditField::Parameter(key) => Some(key.as_str()),
+        InlineEditField::Parameter(key) => Some(
+            rspice_design::properties::component::parameter_field(component.kind, key),
+        ),
         InlineEditField::Value => {
             Some(crate::properties::property_bridge::get_primary_property_name(component.kind))
         }
@@ -226,7 +239,7 @@ fn parameter_source_text(
 /// re-reading the raw text. `Ok(None)` is an empty secondary parameter, which
 /// means "inherit the model or property-sheet default" and is not the same
 /// transaction as authoring an empty value.
-fn parameter_source_value(
+pub(crate) fn parameter_source_value(
     model: &Model,
     wb: &WorkbenchSession,
     definition: &PropertyDefinition,
@@ -252,16 +265,7 @@ fn parameter_source_value(
         }
         // A list is stored as one spelling however it was typed.
         PropertyType::String if definition.value_list.is_some() => {
-            PropertyValue::String(list_elements(candidate).map_or_else(
-                || candidate.to_owned(),
-                |elements| {
-                    let spelled: Vec<String> = elements
-                        .iter()
-                        .map(|element| deck_number_spelling(element))
-                        .collect();
-                    format!("[{}]", spelled.join(" "))
-                },
-            ))
+            PropertyValue::String(deck_list_spelling(candidate))
         }
         PropertyType::String => PropertyValue::String(candidate.to_owned()),
         PropertyType::Boolean => match candidate.to_ascii_lowercase().as_str() {

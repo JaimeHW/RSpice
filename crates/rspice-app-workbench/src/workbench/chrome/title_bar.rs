@@ -605,7 +605,13 @@ fn menu_trigger(
         node.set_role(egui::accesskit::Role::MenuItem);
         node.set_label(key.label());
         node.set_expanded(is_open);
-        node.set_controls([popup_id.accesskit_id()]);
+        // A keyboard request can mark the popup open a frame before it
+        // exists. Windows UI Automation resolves every target immediately.
+        if popup_shown {
+            node.set_controls([popup_id.accesskit_id()]);
+        } else {
+            node.clear_controls();
+        }
         if let Some(access_key) = access_key {
             node.set_access_key(access_key);
         }
@@ -646,8 +652,7 @@ pub fn paint_title_context(
         return;
     }
     let t = Tokens::get(ui.ctx());
-    let dirty = app.platform().project_lifecycle.is_open()
-        && (app.model().schematic.session.is_dirty || app.model().workspace.any_dirty());
+    let dirty = app.title_has_unsaved_work();
     let cell = active_title_cell(app);
     let full = title_context_text(app, compact);
     let font = theme::sans(tokens::FS_1, FontWeight::Regular);
@@ -697,6 +702,11 @@ pub fn paint_title_context(
         Id::new("workbench.title_context.status"),
         Sense::hover(),
     );
+    if dirty {
+        status
+            .clone()
+            .on_hover_text("You have unsaved changes. Save all to keep them.");
+    }
     ui.ctx().accesskit_node_builder(status.id, |node| {
         node.set_role(egui::accesskit::Role::Status);
         if app.platform().project_lifecycle.is_open() {
@@ -711,7 +721,11 @@ pub fn paint_title_context(
                 }
             ));
         } else {
-            node.set_label("No project open");
+            node.set_label(if dirty {
+                "Drawing has unsaved changes"
+            } else {
+                "No project open"
+            });
         }
     });
 }
@@ -727,6 +741,16 @@ const UNSAVED_TITLE_MARKER: &str = "*";
 /// "Untitled Project" with nothing open.
 pub fn title_context_text(app: &impl WorkbenchHost, compact: bool) -> String {
     if !app.platform().project_lifecycle.is_open() {
+        if let Some(file) = app
+            .model()
+            .schematic
+            .session
+            .current_file
+            .as_deref()
+            .and_then(std::path::Path::file_name)
+        {
+            return file.to_string_lossy().into_owned();
+        }
         return if compact {
             "No project open"
         } else {
@@ -891,7 +915,7 @@ fn search_button(
         );
         let label_width = (shortcut_rect.left() - 7.0 - (rect.left() + 30.0)).max(8.0);
         let label = ellipsize(
-            "Search or run a command",
+            "Search commands",
             (label_width / 5.9).floor().max(1.0) as usize,
         );
         ui.painter().text(

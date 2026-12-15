@@ -7,7 +7,6 @@ use rspice_app_cloud::services::cloud_account::{
     CloudAccountAvailability, CloudSessionPhase, CloudSessionSnapshot, EntitlementSummary,
     LeaseSummary, NativeLicenseSummary, PrincipalSummary,
 };
-use rspice_app_cloud::services::license::LicenseInfo;
 use rspice_app_cloud::workbench::account_organization::*;
 use rspice_app_workbench::workbench::routing::{
     navigation::{BrowserHistoryEffect, RouteTransitionSource},
@@ -103,13 +102,6 @@ fn active_cloud_snapshot() -> CloudSessionSnapshot {
         verified_at: Some("2026-08-06T13:41:00Z".to_owned()),
         authorization_url: None,
     }
-}
-
-fn sample_license() -> LicenseInfo {
-    rspice_app_cloud::services::license::parse_and_verify(
-        rspice_app_cloud::services::license::SAMPLE_KEY,
-    )
-    .expect("signed sample license")
 }
 
 #[test]
@@ -249,7 +241,7 @@ fn signed_in_app_with(snapshot: CloudSessionSnapshot) -> RSpiceApp {
             CloudAccountAvailability::Native,
             snapshot,
         );
-    app.state.cloud.license = Some(sample_license());
+    app.state.cloud.license = Some(super::display_license());
     app.state
         .workbench
         .navigate(account_route(), RouteTransitionSource::User);

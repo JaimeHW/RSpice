@@ -1183,6 +1183,17 @@ impl WorkbenchHost for RSpiceApp {
         self.state.application_modal_open()
     }
 
+    fn title_has_unsaved_work(&self) -> bool {
+        let state = &self.state;
+        let project_dirty = state.platform.project_lifecycle.is_open() &&
+            (state.model.schematic.session.is_dirty ||
+                rspice_app_services::workbench::lifecycle::project_lifecycle::has_unsaved_changes(state));
+        project_dirty
+            || state.external_work()
+            || self.model_draft_unsaved()
+            || self.unapplied_configuration_edits().is_some()
+    }
+
     fn model_draft_unsaved(&self) -> bool {
         ModelsPort::model_editor_has_unsaved_changes(&*self.state.models)
     }

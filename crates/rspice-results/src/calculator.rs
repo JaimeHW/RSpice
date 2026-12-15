@@ -19,6 +19,8 @@ mod measures;
 mod network_functions;
 pub mod parser;
 pub mod pointwise;
+#[cfg(test)]
+mod regression;
 pub mod retained;
 mod series;
 // The spectral scalars run the FFT pipeline, which only engine evidence builds.
@@ -28,6 +30,7 @@ mod spectral;
 pub mod spice_parser;
 mod statistics;
 mod time_measures;
+pub use time_measures::period_of_interval;
 pub mod value;
 
 use crate::interpolation;

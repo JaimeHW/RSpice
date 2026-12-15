@@ -21,6 +21,7 @@ impl<'a> NetlistGenerator<'a> {
         let emission = MasterIndex::emit(&index, hierarchy, self.source_data, self.part_sweeps);
         self.masters = Some(index);
         self.master_geometry = emission.geometry;
+        self.tolerances = emission.tolerances;
 
         self.errors.extend(emission.errors);
         self.warnings.extend(emission.warnings);

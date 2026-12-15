@@ -67,6 +67,9 @@ pub trait WorkbenchHost: Host<WorkspaceKey = Workspace, Layout = LayoutSpec> {
     /// keyboard and the pointer for the frame.
     fn application_modal_open(&self) -> bool;
 
+    /// Project and independent file edits shown by the window title.
+    fn title_has_unsaved_work(&self) -> bool;
+
     /// Whether the device-model editor holds a draft with unsaved changes.
     fn model_draft_unsaved(&self) -> bool;
 

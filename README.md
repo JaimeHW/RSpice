@@ -264,6 +264,9 @@ The full manual ships in every native release package:
 
 ### Desktop and browser application
 
+See the [desktop capability and verification guide](GUI_CAPABILITIES.md) for
+import formats, file handling, example measurements and preview limitations.
+
 An egui application with a wgpu renderer, organized as eight workspaces —
 Project, Design, Simulate, Stimulus Library, Results, Verify, Models and
 Netlist — covering schematic and symbol editing, analysis setup, reusable

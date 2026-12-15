@@ -994,14 +994,35 @@ pub fn after_save(
     replaced: Option<&ProjectSnapshot>,
     saved_everything: bool,
 ) -> Result<(), String> {
-    let project_id = model.workspace.content.project.id().to_string();
-    let directory = checkpoint_directory(model)?;
+    let project = &model.workspace.content.project;
+    after_save_at(
+        &project.id().to_string(),
+        project.path.as_deref(),
+        previous_path,
+        replaced,
+        saved_everything.then_some(u64::MAX),
+        budget_bytes(model),
+    )
+}
+
+/// A desktop worker only retires autosaves older than its snapshot.
+/// A newer draft can be checkpointed while publication is in progress.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn after_save_at(
+    project_id: &str,
+    project_path: Option<&Path>,
+    previous_path: Option<&Path>,
+    replaced: Option<&ProjectSnapshot>,
+    autosaves_before: Option<u64>,
+    budget: u64,
+) -> Result<(), String> {
+    let directory = directory_for(project_path, project_id)?;
     let mut failures = Vec::new();
     // A folder that cannot be named (no application data folder) never
     // received a checkpoint, so there is nothing to bring from it.
-    if let Ok(previous) = directory_for(previous_path, &project_id)
+    if let Ok(previous) = directory_for(previous_path, project_id)
         && previous != directory
-        && let Err(error) = carry(&previous, &directory, &project_id, previous_path.is_none())
+        && let Err(error) = carry(&previous, &directory, project_id, previous_path.is_none())
     {
         failures.push(format!(
             "its checkpoints were not all brought beside it: {error}"
@@ -1026,14 +1047,13 @@ pub fn after_save(
             failures.push(format!("the version it replaced was not kept: {error}"));
         }
     }
-    if saved_everything {
-        match list_directory(&directory, &project_id) {
+    if let Some(cutoff) = autosaves_before {
+        match list_directory(&directory, project_id) {
             Ok(catalog) => {
-                for checkpoint in catalog
-                    .checkpoints
-                    .iter()
-                    .filter(|checkpoint| checkpoint.reason == ProjectCheckpointReason::Autosave)
-                {
+                for checkpoint in catalog.checkpoints.iter().filter(|checkpoint| {
+                    checkpoint.reason == ProjectCheckpointReason::Autosave
+                        && checkpoint.created_unix_ms < cutoff
+                }) {
                     if let Some((manifest, snapshot)) = checkpoint.locator.files() {
                         remove_checkpoint(manifest, snapshot, &mut failures);
                     }
@@ -1042,7 +1062,7 @@ pub fn after_save(
             Err(error) => failures.push(error),
         }
     }
-    if let Err(error) = prune_retention(&directory, &project_id, budget_bytes(model)) {
+    if let Err(error) = prune_retention(&directory, project_id, budget) {
         failures.push(format!("older checkpoints were not all removed: {error}"));
     }
     joined(failures)
@@ -1200,7 +1220,7 @@ fn directory_for(project_path: Option<&Path>, project_id: &str) -> Result<PathBu
 
 /// Where the checkpoints of projects not yet saved are kept.
 #[cfg(not(target_arch = "wasm32"))]
-fn unsaved_root() -> Result<PathBuf, String> {
+pub fn unsaved_root() -> Result<PathBuf, String> {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(root) = UNSAVED_ROOT.with(|root| root.borrow().clone()) {
         return Ok(root);

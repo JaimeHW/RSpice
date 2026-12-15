@@ -46,7 +46,7 @@ const fn docks_in(workspace: Workspace) -> SurfaceDocks {
 /// Carry out a deck's run or the enabled tests' start that waits for a
 /// Verilog-A compile, once it has ended. Nothing is lent while nothing waits.
 fn poll_waiting_preparations(app: &mut RSpiceApp) {
-    if app.state.runs.waiting.deck_run {
+    if app.state.runs.waiting.deck_run.is_some() {
         rspice_app_code::workbench::code::deck_run::poll_waiting_deck_run(&mut features::cx::<
             rspice_app_code::workbench::code::SourceFeature,
         >(app));

@@ -61,6 +61,52 @@ closure.
   `AnalysisResult`.
 - `study_document::StudyDocument::from_json(source, byte_limit, &abort)`.
 
+## Schematic part tolerances
+
+In Simulate → Setup → Monte Carlo, choose **Mismatch** or **Both** to
+sample resistor, capacitor and inductor tolerances. **Process** varies
+shared quantities while holding these individual tolerances at nominal.
+Nominal analyses and parts with zero tolerance use the drawn value.
+
+A Gaussian tolerance of 5% specifies three standard deviations. A uniform
+tolerance of 5% spans 95% to 105% of nominal. Each placement below a
+schematic cell receives its own dimensionless multiplier. For example,
+`XA/Xrc/R1` and `XB/Xrc/R1` share the same resistor drawing and can follow
+the same process variable. The simulator multiplies the value resolved
+inside each copy by that copy's draw. An instance's SPICE `m` remains the
+electrical multiplier of that placement.
+
+The generated deck declares each draw at the root with `.TOLERANCE` and
+passes it down through subcircuit parameters. Results and Verify identify
+each placement by path. Top-level parts and nested parts with literal
+values record the sampled resistance, capacitance or inductance before
+electrical multiplicity. Nested expressions keep their sampled multiplier.
+For example, 1.025 means 2.5% above the value resolved in that instance.
+Trial records store these samples in single precision.
+
+Reusing a seed, trial number, sampling method and unchanged design
+reproduces the draw independently of worker count. The batch Monte Carlo
+driver retains its own seeded stream and also applies explicit
+`.TOLERANCE` cards. The optional `RSPICE_PART` and `RSPICE_SCALE` fields
+on generated cards tell the recorder which placement and units to use.
+Older RSpice executables cannot parse these fields. Decks without them
+remain valid, and old trial records retain their original names and units.
+
+Verify fits each measured output to the varying draws at one operating
+point. It requires at least eight complete trials and at least twice the
+number of varying draws plus one. Slopes give the output change per unit
+of a draw with the others held fixed. Contributions split the fitted R²
+by averaging the increase in R² across predictor orderings. Up to twelve
+varying draws use the exact average. Larger fits use a reproducible sample
+of orderings. The residual includes nonlinear effects and variation the
+recorded draws cannot explain. These are associations within this sample.
+
+Earlier versions could leave parts inside cells at nominal or ignore
+part tolerances in Run Set trials. Opening a project preserves its recorded
+results. Rerun affected studies before relying on their yield. The new
+campaign identity prevents mixing earlier nominal trials into a resumed
+study that samples parts.
+
 ## Study document
 
 `study_document::StudyDocument` is the JSON study `rspice study check`, `plan`
@@ -85,5 +131,14 @@ is in the [CLI README](../rspice-cli/README.md).
 ```bash
 cargo test -p rspice-simulation
 ```
+
+In native test builds and builds with `test-support`, set
+`RSPICE_TEST_TASK_THREADS` to a positive integer to size the shared
+simulation pool independently of the test harness's `--test-threads`.
+The pool is initialized once, so use a fresh process for each setting.
+On Windows debug test builds, `RSPICE_TEST_DEFAULT_STACK=1` uses the
+platform default worker stack in place of the 8 MiB reserve. Leave
+`RUST_MIN_STACK` unset for that comparison. Set `RSPICE_TASK_TRACE` to
+an existing directory to retain the phases of tasks unfinished at a crash.
 
 Licensed under the [RSpice License](../../LICENSE).

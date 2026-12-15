@@ -170,13 +170,8 @@ pub enum ProjectSourceIdParseError {
     Invalid(#[from] ProjectSourceIdError),
 }
 
-/// Every extension a Verilog-A root file may carry: Verilog-AMS sources are
-/// `.vams` as often as `.va`, and a Verilog view's module is `.v`. One
-/// compiler reads all three (Verilog-AMS LRM 2.4 over IEEE 1364-2005).
-const ACCEPTED_ROOT_EXTENSIONS: &[&str] = &[".va", ".vams", ".v"];
-
-/// [`ACCEPTED_ROOT_EXTENSIONS`] as the sentence that names them.
-const ACCEPTED_ROOT_EXTENSION_TEXT: &str = "'.va', '.vams' or '.v'";
+/// Root languages accepted by [`crate::library::ViewType::of_hdl_root`].
+const ACCEPTED_ROOT_EXTENSION_TEXT: &str = "'.va', '.vams', '.v' or '.sv'";
 
 /// Product owner of a source bundle. The project-wide owner preserves the
 /// singleton editor contract; cell-view owners make hierarchy-bound behavioral
@@ -1938,11 +1933,7 @@ fn validate_project_source_file_name(file_name: &str) -> Result<(), ProjectSourc
         other => other,
     })?;
     let leaf = file_name.rsplit('/').next().unwrap_or_default();
-    let lowercase = leaf.to_ascii_lowercase();
-    let accepted = ACCEPTED_ROOT_EXTENSIONS
-        .iter()
-        .any(|extension| lowercase.ends_with(extension) && leaf.len() > extension.len());
-    if !accepted {
+    if crate::library::ViewType::of_hdl_root(leaf).is_none() {
         return Err(ProjectSourceError::InvalidFileNameExtension {
             accepted: ACCEPTED_ROOT_EXTENSION_TEXT,
         });

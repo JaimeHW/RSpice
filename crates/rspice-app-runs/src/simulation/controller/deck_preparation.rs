@@ -52,7 +52,7 @@ pub enum DeckAction {
 /// before it prepares anything, such as saving the deck's files, which says
 /// whether the preparation goes on. A step that holds it has said why
 /// itself.
-pub type BeforePreparing = Box<dyn FnOnce() -> bool + Send>;
+pub type BeforePreparing = Box<dyn FnOnce(bool) -> bool + Send>;
 
 /// What a deck's preparation came to, as the worker reports it: one case
 /// for each way it ends, each of which the apply turns into a
@@ -163,7 +163,7 @@ fn prepare_on_worker(
     before: BeforePreparing,
     signal: &ReportingStop,
 ) {
-    if !before() {
+    if !before(signal.stopped()) {
         signal.report(WorkerOutcome::Held);
         return;
     }
@@ -190,7 +190,7 @@ fn prepare_on_frame(
     action: DeckAction,
     before: BeforePreparing,
 ) -> WorkerOutcome {
-    if !before() {
+    if !before(false) {
         return WorkerOutcome::Held;
     }
     rspice_simulation::project_veriloga::external_runtimes::unless_compiling(|| {

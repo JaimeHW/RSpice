@@ -23,6 +23,9 @@ pub struct UnsavedModelEdit {
     /// The library the part was read from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub library: Option<String>,
+    /// Recovery must never retarget a draft to another corner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<rspice_model_library::ModelEditSite>,
     /// A subcircuit, not a model card.
     #[serde(default)]
     pub subcircuit: bool,

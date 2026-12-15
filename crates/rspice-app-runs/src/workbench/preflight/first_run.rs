@@ -7,24 +7,23 @@
 //! as flat lines. The drawing already says what it wants: a source with only
 //! an AC magnitude asks for an AC sweep; a pulse, sine or piecewise-linear
 //! source asks for a transient long enough to see it repeat, five periods of
-//! the slowest, and a pulse that fires once for five times its length;
-//! anything else settles to an operating point.
+//! the slowest, and a pulse that fires once for five times its length.
+//! A file or unresolved timing asks the reader to set a stop time. Only a
+//! static design settles to an operating point.
 //!
 //! The plan stays Run's to choose until someone edits it, so each Run
 //! chooses again from the drawing as it stands: a DC source switched to a
 //! pulse after the first Run gets its transient on the next.
 
 use crate::product::AnalysisInstanceId;
-use rspice_app_state::state::{Component, ComponentType};
+use rspice_app_state::state::Component;
 use rspice_app_state::workbench::app_state::design_history::SetupParts;
 use rspice_app_state::workbench::app_state::model::Model;
-use rspice_design::parameters::{carries_source_value, parse_params_string};
-use rspice_design::stimulus_library::defaults::field_default;
+use rspice_design::stimulus_library::resolved::{ResolvedSource, SourceTiming};
 use rspice_simulation_contract::analysis_draft::AnalysisDraft;
 use rspice_simulation_contract::analysis_kind::AnalysisKind;
 use rspice_simulation_contract::plan_model::SimulationPlan;
-use rspice_vocabulary::quantity::{format_engineering_value, parse_engineering_value};
-use std::collections::HashMap;
+use rspice_vocabulary::quantity::format_engineering_value;
 
 /// How many periods of the slowest source the first transient shows.
 const PERIODS: f64 = 5.0;
@@ -36,7 +35,9 @@ const STEPS: f64 = 1000.0;
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum FirstRun {
     /// `source` carries an AC magnitude and no waveform in time.
-    Ac { source: String },
+    Ac {
+        source: String,
+    },
     /// Five periods of `source`, the slowest pulse, sine or piecewise-linear
     /// source, or five lengths of a pulse that fires once: `stop` seconds.
     Transient {
@@ -48,6 +49,9 @@ pub(crate) enum FirstRun {
     },
     /// Nothing on the drawing changes with time or frequency.
     OperatingPoint,
+    NeedsStop {
+        source: String,
+    },
 }
 
 /// The first run `components` ask for.
@@ -55,162 +59,59 @@ pub(crate) fn first_run<'a>(components: impl IntoIterator<Item = &'a Component>)
     let mut ac = None;
     let mut slowest: Option<(f64, &str, bool)> = None;
     for component in components {
-        // A pulse that fires once is shown over five times its length.
-        let span = period(component)
-            .map(|period| (period, true))
-            .or_else(|| one_pulse(component).map(|length| (length, false)));
-        if let Some((span, repeats)) = span {
-            if slowest.is_none_or(|(longest, _, _)| span > longest) {
-                slowest = Some((span, component.name.as_str(), repeats));
+        if component.is_excluded_from_simulation() || !component.kind.is_source() {
+            continue;
+        }
+        match ResolvedSource::new(component).timing() {
+            SourceTiming::Waveform { span, repeats } => {
+                if slowest.is_none_or(|(longest, _, _)| span > longest) {
+                    slowest = Some((span, component.name.as_str(), repeats));
+                }
             }
-        } else if ac.is_none() && carries_only_an_ac_magnitude(component) {
-            ac = Some(component.name.as_str());
+            SourceTiming::Ac => {
+                ac.get_or_insert(component.name.as_str());
+            }
+            SourceTiming::NeedsStop => {
+                return FirstRun::NeedsStop {
+                    source: component.name.clone(),
+                };
+            }
+            SourceTiming::Static => {}
         }
     }
-    if let Some(source) = ac {
-        return FirstRun::Ac {
-            source: source.to_owned(),
-        };
-    }
-    slowest.map_or(FirstRun::OperatingPoint, |(span, source, repeats)| {
+    if let Some((span, source, repeats)) = slowest {
         FirstRun::Transient {
             stop: PERIODS * span,
             source: source.to_owned(),
             repeats,
         }
-    })
-}
-
-/// Whether an `.ac` run would drive `component` and nothing in time does: a
-/// dedicated AC source, or a DC source whose `ac` parameter is set, which is
-/// the test the netlist generator applies before it writes the `AC` field.
-fn carries_only_an_ac_magnitude(component: &Component) -> bool {
-    match component.kind {
-        ComponentType::VoltageSourceAc | ComponentType::CurrentSourceAc => true,
-        ComponentType::VoltageSource | ComponentType::CurrentSource => carries_source_value(
-            parse_params_string(&component.params)
-                .get("ac")
-                .map(String::as_str),
-        ),
-        _ => false,
+    } else if let Some(source) = ac {
+        FirstRun::Ac {
+            source: source.to_owned(),
+        }
+    } else {
+        FirstRun::OperatingPoint
     }
 }
 
-/// A pulse's fields, any one of which set means its value is not read.
-const PULSE: &[&str] = &["v1", "v2", "i1", "i2", "td", "tr", "tf", "pw", "per"];
-
-/// How long one repeat of a pulse, sine or piecewise-linear source lasts, in
-/// seconds, read as the netlist generator writes the source: a pulse train's
-/// period (none for a pulse with no period, which fires once), a sine's 1/f
-/// (1 MHz when none is set), and the span of a piecewise-linear table.
+/// Only a genuinely repeating source can explain a periodic run refusal.
 pub(super) fn period(component: &Component) -> Option<f64> {
-    let params = parse_params_string(&component.params);
-    let number = |keys: &[&str]| {
-        keys.iter()
-            .filter_map(|key| params.get(*key))
-            .find(|raw| !raw.trim().is_empty())
-            .and_then(|raw| parse_engineering_value(raw).ok())
-    };
-    let positional = |family: &str, index: usize, keys: &[&str]| {
-        kept_in_value(component, &params, family, index, keys)
-    };
-    let seconds = match component.kind {
-        ComponentType::VoltageSourcePulse | ComponentType::CurrentSourcePulse => {
-            positional("PULSE", 6, PULSE).or_else(|| number(&["per", "period"]))
-        }
-        ComponentType::VoltageSourceSin | ComponentType::CurrentSourceSin => {
-            const SIN: &[&str] = &["vo", "va", "io", "ia", "freq", "td", "theta", "phase"];
-            positional("SIN", 2, SIN)
-                .or_else(|| number(&["freq"]))
-                .or(Some(1e6))
-                .filter(|frequency| *frequency > 0.0)
-                .map(|frequency| 1.0 / frequency)
-        }
-        ComponentType::VoltageSourcePwl | ComponentType::CurrentSourcePwl => {
-            let table = params
-                .get("pwl_data")
-                .map(String::as_str)
-                .filter(|table| !table.trim().is_empty())
-                .unwrap_or(component.value.as_str());
-            let table = table.trim();
-            let table = table
-                .strip_prefix("PWL(")
-                .or_else(|| table.strip_prefix("pwl("))
-                .map_or(table, |inner| inner.trim_end_matches(')'));
-            table
-                .split(|character: char| character.is_whitespace() || character == ',')
-                .filter(|field| !field.is_empty())
-                .step_by(2)
-                .filter_map(|time| parse_engineering_value(time).ok())
-                .filter(|time| time.is_finite())
-                .reduce(f64::max)
-        }
+    match ResolvedSource::new(component).timing() {
+        SourceTiming::Waveform {
+            span,
+            repeats: true,
+        } => Some(span),
         _ => None,
-    };
-    seconds.filter(|seconds| seconds.is_finite() && *seconds > 0.0)
-}
-
-/// How long a pulse that fires once takes to end, in seconds: its delay,
-/// rise, width and fall, a blank one read as the netlist generator writes
-/// it. `None` for any other source.
-fn one_pulse(component: &Component) -> Option<f64> {
-    if !matches!(
-        component.kind,
-        ComponentType::VoltageSourcePulse | ComponentType::CurrentSourcePulse
-    ) {
-        return None;
     }
-    let params = parse_params_string(&component.params);
-    // PULSE(V1 V2 TD TR TF PW PER)
-    let span: f64 = [("td", 2), ("tr", 3), ("tf", 4), ("pw", 5)]
-        .into_iter()
-        .map(|(key, index)| {
-            kept_in_value(component, &params, "PULSE", index, PULSE)
-                .or_else(|| {
-                    params
-                        .get(key)
-                        .map(String::as_str)
-                        .filter(|raw| !raw.trim().is_empty())
-                        .or_else(|| field_default(component.kind, key))
-                        .and_then(|raw| parse_engineering_value(raw).ok())
-                })
-                .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
-                .unwrap_or(0.0)
-        })
-        .sum();
-    (span > 0.0).then_some(span)
-}
-
-/// Field `index` of a waveform kept whole in the value, `SIN(0 1 1k)`, as a
-/// source placed before its fields were parameters keeps it: the generator
-/// writes that text as it stands when none of `keys` is set.
-fn kept_in_value(
-    component: &Component,
-    params: &HashMap<String, String>,
-    family: &str,
-    index: usize,
-    keys: &[&str],
-) -> Option<f64> {
-    if keys.iter().any(|key| params.contains_key(*key)) {
-        return None;
-    }
-    let value = component.value.trim();
-    let (head, rest) = value.split_once('(')?;
-    if !head.trim().eq_ignore_ascii_case(family) {
-        return None;
-    }
-    rest.trim_end_matches(')')
-        .split(|character: char| character.is_whitespace() || character == ',')
-        .filter(|field| !field.is_empty())
-        .nth(index)
-        .and_then(|field| parse_engineering_value(field).ok())
 }
 
 /// The plan a Run of an untouched plan runs, chosen from the design's
 /// sources and left unapplied, and what the status line says of the choice.
 /// It keeps the plan's revision when the plan already holds the choice.
 /// `None` when someone has edited the plan or the design places nothing yet.
-pub(crate) fn first_analysis_plan(model: &Model) -> Option<(SimulationPlan, String)> {
+pub(crate) fn first_analysis_plan(
+    model: &Model,
+) -> Option<Result<(SimulationPlan, String), String>> {
     let plan = model.sim_setup.stable_analysis_plan().ok()?;
     if !plan.is_untouched() {
         return None;
@@ -239,6 +140,11 @@ pub(crate) fn first_analysis_plan(model: &Model) -> Option<(SimulationPlan, Stri
     // the plan: a refused step leaves the plan as it was.
     let mut candidate = plan.clone();
     let words = match &choice {
+        FirstRun::NeedsStop { source } => {
+            return Some(Err(format!(
+                "Set the transient stop time in Setup before running. The duration of {source} cannot be determined from the drawing."
+            )));
+        }
         FirstRun::Transient {
             stop,
             source,
@@ -264,7 +170,7 @@ pub(crate) fn first_analysis_plan(model: &Model) -> Option<(SimulationPlan, Stri
             let shown = if *repeats {
                 format!("five periods of {source}")
             } else {
-                format!("five times the length of {source}'s one pulse")
+                format!("based on the timing of {source}")
             };
             format!(
                 "Run chose Transient, {}: {shown}. The Setup tab changes it.",
@@ -284,7 +190,7 @@ pub(crate) fn first_analysis_plan(model: &Model) -> Option<(SimulationPlan, Stri
         }
     };
     candidate.keep_untouched();
-    Some((candidate, words))
+    Some(Ok((candidate, words)))
 }
 
 /// Make the one analysis of `kind`, with what it reads, all `plan` runs:
@@ -343,28 +249,61 @@ fn only(
 /// Returns what the status line says of the choice, with whether it changed
 /// the plan, or `None` when someone has edited the plan or the design places
 /// nothing yet.
-pub(crate) fn choose_first_analysis(model: &mut Model) -> Option<(String, bool)> {
-    let (candidate, words) = first_analysis_plan(model)?;
+pub(crate) fn choose_first_analysis(model: &mut Model) -> Option<Result<(String, bool), String>> {
+    let (candidate, words) = match first_analysis_plan(model)? {
+        Ok(plan) => plan,
+        Err(reason) => return Some(Err(reason)),
+    };
     let plan = model.sim_setup.stable_analysis_plan_mut().ok()?;
     if candidate.revision() == plan.revision() {
-        return Some((words, false));
+        return Some(Ok((words, false)));
     }
     let step = model.setup_snapshot(SetupParts::ANALYSES);
     *model.sim_setup.stable_analysis_plan_mut().ok()? = candidate;
     model.record_setup_change("first analysis", step);
-    Some((words, true))
+    Some(Ok((words, true)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rspice_app_state::state::Point;
+    use rspice_app_state::state::{ComponentType, Point};
 
     fn source(kind: ComponentType, name: &str, params: &str) -> Component {
         let mut component = Component::new(1, kind, Point::new(0, 0));
         name.clone_into(&mut component.name);
         params.clone_into(&mut component.params);
         component
+    }
+
+    #[test]
+    fn a_time_varying_source_never_disappears_behind_an_ac_or_dc_default() {
+        let ac = source(ComponentType::CurrentSourceAc, "IAC", "");
+        assert!(matches!(first_run([&ac]), FirstRun::Ac { .. }));
+        for (kind, expected) in [
+            (ComponentType::VoltageSourceExp, 5e-6),
+            (ComponentType::CurrentSourcePwl, 10e-6),
+            (ComponentType::VoltageSourcePrbs, 8e-7),
+            (ComponentType::CurrentSourceMultiTone, 5e-6),
+        ] {
+            let drive = source(kind, "drive", "");
+            let FirstRun::Transient { stop, .. } = first_run([&ac, &drive]) else {
+                panic!("{kind:?} should produce a transient");
+            };
+            assert!((stop - expected).abs() < expected * 1e-9, "{kind:?} {stop}");
+        }
+        for drive in [
+            source(
+                ComponentType::VoltageSourcePwlFile,
+                "drive",
+                "file=test.txt",
+            ),
+            source(ComponentType::VoltageSourceSin, "drive", "freq={f}"),
+            source(ComponentType::CurrentSourceExp, "drive", "tau1={delay}"),
+            source(ComponentType::VoltageSourceMultiTone, "drive", "tones=bad"),
+        ] {
+            assert!(matches!(first_run([&drive]), FirstRun::NeedsStop { .. }));
+        }
     }
 
     #[test]

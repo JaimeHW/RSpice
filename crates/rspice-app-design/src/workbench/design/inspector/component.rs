@@ -7,7 +7,6 @@
 //! rather than displayed as this component's state.
 
 use super::*;
-use crate::workbench::app::actions::property_edit::component_property_sheet;
 use crate::workbench::framework::command_registry::ids;
 pub use rspice_schematic_editor::component_properties::{
     SOURCE_FUNCTION, function_keyword, source_functions,
@@ -1778,19 +1777,11 @@ fn inspector_property_sheet<'a>(
     model: &Model,
     component: &Component,
 ) -> Option<std::borrow::Cow<'a, crate::state::PropertySheet>> {
-    if component.kind == ComponentType::CellInstance {
-        crate::workbench::app::authoritative_component_property_sheet(
-            &design.property_registry,
-            model,
-            component,
-        )
-        .ok()
-        .flatten()
-        .map(std::borrow::Cow::Owned)
-    } else {
-        component_property_sheet(&design.property_registry, model, component)
-            .map(std::borrow::Cow::Borrowed)
-    }
+    crate::workbench::app::dialogs::selection::shared_properties::shared_sheet(
+        &design.property_registry,
+        model,
+        component,
+    )
 }
 
 /// The sheet property the part's value stands for, when the parameter rows
@@ -1867,6 +1858,10 @@ pub fn inline_parameter_contract(
         .as_deref()
         .and_then(|sheet| primary_value_definition(sheet, component));
     let is_value = |name: &str| value_definition.is_some_and(|value| value.name == name);
+    let key_of = |definition: &PropertyDefinition| {
+        rspice_design::properties::component::parameter_key(component.kind, &definition.name)
+            .to_owned()
+    };
     let row = |definition: &PropertyDefinition, group: &str, advanced: bool| {
         let unit = definition.unit.clone().filter(|unit| !unit.is_empty());
         let hint = if is_temperature(&definition.name) {
@@ -1880,7 +1875,7 @@ pub fn inline_parameter_contract(
             definition.empty_reading()
         };
         InlineParameterContract {
-            key: definition.name.clone(),
+            key: key_of(definition),
             label: definition.display_name.clone(),
             hint,
             editable: !definition.read_only && definition.display_mode != DisplayMode::Readonly,
@@ -1930,7 +1925,7 @@ pub fn inline_parameter_contract(
                     {
                         continue;
                     }
-                    seen.insert(definition.name.to_ascii_lowercase());
+                    seen.insert(key_of(definition).to_ascii_lowercase());
                     rows.push(row(definition, &group.category, advanced));
                 }
             }

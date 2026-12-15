@@ -8,8 +8,16 @@ use super::*;
 use crate::state::Component;
 use crate::state::workspace::PreparedReferences;
 
+/// Only the Monte Carlo table's drawing edits join setup history in Simulate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    Design,
+    MonteCarlo,
+}
+
 #[derive(Debug, Clone)]
 pub struct ComponentRenameRecord {
+    origin: Origin,
     pub(super) description: String,
     document: CellViewRef,
     before: BTreeMap<String, SchematicSnapshot>,
@@ -154,6 +162,39 @@ impl Model {
         edits: &[(CellViewRef, Vec<(Component, Component)>)],
         description: &str,
     ) -> Result<usize, String> {
+        self.replace_components_from(edits, description, Origin::Design)
+    }
+
+    /// The Monte Carlo table edits drawings, including when every chosen
+    /// part is in the front cell. Keep one undo record reachable both from
+    /// the table and from Design, without copying the drawings into setup.
+    pub fn replace_part_tolerances(
+        &mut self,
+        edits: &[(CellViewRef, Vec<(Component, Component)>)],
+    ) -> Result<usize, String> {
+        self.replace_components_from(edits, "Edit part tolerances", Origin::MonteCarlo)
+    }
+
+    pub fn next_project_step_is_tolerances(&self, undo: bool) -> bool {
+        let stack = if undo {
+            &self.project_design_history.undo
+        } else {
+            &self.project_design_history.redo
+        };
+        stack.last().is_some_and(|record| {
+            matches!(
+                &record.body,
+                ProjectDesignBody::ComponentRename(change) if change.origin == Origin::MonteCarlo
+            )
+        })
+    }
+
+    fn replace_components_from(
+        &mut self,
+        edits: &[(CellViewRef, Vec<(Component, Component)>)],
+        description: &str,
+        origin: Origin,
+    ) -> Result<usize, String> {
         let active = self.workspace.content.active_schematic_reference();
         let sources = self.schematic_reference_sources();
         let mut before = BTreeMap::new();
@@ -187,7 +228,7 @@ impl Model {
             .map(|key| reference_from_key(key))
             .transpose()?
             .unwrap_or(active);
-        self.publish_component_renames(document, before, after, description)?;
+        self.publish_component_edits(document, before, after, description, origin)?;
         Ok(changed)
     }
 
@@ -201,6 +242,17 @@ impl Model {
         after: BTreeMap<String, SchematicState>,
         description: &str,
     ) -> Result<bool, String> {
+        self.publish_component_edits(document, before, after, description, Origin::Design)
+    }
+
+    fn publish_component_edits(
+        &mut self,
+        document: CellViewRef,
+        before: BTreeMap<String, SchematicState>,
+        after: BTreeMap<String, SchematicState>,
+        description: &str,
+        origin: Origin,
+    ) -> Result<bool, String> {
         let transaction = self.prepare_schematic_reference_transaction(before, after)?;
         let setup = SetupRename::new(self, transaction.simulation_paths);
         let renamed_setup = setup
@@ -209,6 +261,7 @@ impl Model {
             .transpose()?
             .flatten();
         let record = ComponentRenameRecord {
+            origin,
             description: description.to_owned(),
             document: document.clone(),
             before: capture_schematic_map(transaction.before),
@@ -310,6 +363,7 @@ impl ComponentRenameRecord {
             .transpose()?
             .flatten();
         let record = Self {
+            origin: self.origin,
             description: self.description.clone(),
             document: self.document.clone(),
             before: history.before,

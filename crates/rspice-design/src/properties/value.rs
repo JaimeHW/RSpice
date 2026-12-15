@@ -11,23 +11,9 @@ pub fn parse_number_source(
     quantity_policy: QuantityPresentationPolicy,
     number_locale: UiNumberLocale,
 ) -> Result<PropertyValue, String> {
-    let quantity_error = match parse_ui_quantity(
-        &in_stated_unit(def, text),
-        property_quantity_kind(def),
-        quantity_policy,
-        number_locale,
-    ) {
-        Ok(value) => {
-            let value = PropertyValue::number(value_for_property_schema(def, value));
-            def.validate(&value)?;
-            return Ok(value);
-        }
-        Err(error) => error,
-    };
-
     let trimmed = text.trim();
     if trimmed.is_empty() || has_incomplete_exponent(trimmed) {
-        return Err(quantity_error.to_string());
+        return Err(format!("{} needs a complete number", def.display_name));
     }
     parse_expression_source(def, trimmed, quantity_policy, number_locale)
 }
@@ -71,6 +57,15 @@ pub fn parse_expression_source(
     quantity_policy: QuantityPresentationPolicy,
     number_locale: UiNumberLocale,
 ) -> Result<PropertyValue, String> {
+    // User input follows the declaration's language. Saved parameters and
+    // the expression evaluator always use SPICE spellings.
+    let normalized;
+    let text = if def.verilog_numbers {
+        normalized = rspice_vocabulary::property::deck_number_spelling(text);
+        &normalized
+    } else {
+        text
+    };
     let quantity_error = match parse_ui_quantity(
         &in_stated_unit(def, text),
         property_quantity_kind(def),
@@ -154,6 +149,39 @@ fn value_for_property_schema(def: &PropertyDefinition, value_si: f64) -> f64 {
 mod tests {
     use super::*;
     use crate::properties::PropertyType;
+
+    #[test]
+    fn literal_and_expression_scales_follow_the_parameter_language() {
+        let spice = PropertyDefinition::new("gain").with_type(PropertyType::Number);
+        let va = spice.clone().with_verilog_numbers();
+        let read = |def: &PropertyDefinition, text: &str| {
+            parse_number_source(def, text, Default::default(), Default::default()).unwrap()
+        };
+        assert_eq!(read(&spice, "10M"), PropertyValue::number(0.01));
+        assert_eq!(read(&va, "10m"), PropertyValue::number(0.01));
+        assert_eq!(read(&va, "10M"), PropertyValue::number(1e7));
+        assert_eq!(
+            parse_number_source(
+                &va,
+                "1,5M",
+                Default::default(),
+                UiNumberLocale {
+                    decimal_separator: Some(',')
+                }
+            )
+            .unwrap(),
+            PropertyValue::number(1.5e6)
+        );
+        assert_eq!(
+            read(&va.clone().with_unit("Hz"), "1.5 MHz"),
+            PropertyValue::number(1.5e6)
+        );
+        assert_eq!(read(&va, "{10M * 2}"), PropertyValue::number(2e7));
+        assert_eq!(
+            read(&va, "{gain1M * 10M}"),
+            PropertyValue::expression("gain1M * 10Meg")
+        );
+    }
 
     #[test]
     fn registry_units_select_safe_interactive_quantity_kinds() {

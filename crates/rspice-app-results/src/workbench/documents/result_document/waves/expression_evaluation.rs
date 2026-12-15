@@ -481,8 +481,9 @@ impl<C: calculator::evaluator::EvaluationContext> calculator::evaluator::Evaluat
     fn get_event_word(
         &self,
         signal: &str,
-        _dataset: Option<&str>,
+        dataset: Option<&str>,
     ) -> Result<calculator::functions::EventWord, calculator::evaluator::EvaluationError> {
+        rspice_results::calculator::retained::require_local_event(signal, dataset)?;
         event_word(self.analysis, self.lanes, signal)
     }
 

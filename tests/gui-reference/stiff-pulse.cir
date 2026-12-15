@@ -1,0 +1,9 @@
+* RSpice independent comparison
+.options reltol=1e-7 abstol=1e-13 vntol=1e-8
+V1 a 0 PULSE(0 1 100n 1n 1n 300n 600n)
+R1 a b 100
+C1 b 0 1p
+R2 b out 10k
+C2 out 0 100p
+.tran 2n 2u 0 2n
+.end

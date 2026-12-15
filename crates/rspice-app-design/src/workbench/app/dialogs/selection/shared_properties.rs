@@ -25,6 +25,26 @@ use crate::workbench::app_state::Model;
 use crate::workbench::state::WorkbenchSession;
 use rspice_app_state::workbench::app_state::parts_index::{PartUser, by_drawing};
 use rspice_app_workbench::workbench::app::parts_table::keep_library_folders_read;
+use rspice_design::properties::component::{
+    apply_properties_with_sheet, collect_properties_with_sheet,
+};
+
+/// Use the compiled contract of the selected cell, never a cached sheet
+/// from the last instance edited in the modal.
+pub(crate) fn shared_sheet<'a>(
+    registry: &'a PropertyEditorSchema,
+    model: &Model,
+    component: &Component,
+) -> Option<std::borrow::Cow<'a, crate::state::PropertySheet>> {
+    if component.kind == ComponentType::CellInstance {
+        crate::workbench::app::authoritative_component_property_sheet(registry, model, component)
+            .ok()
+            .flatten()
+            .map(std::borrow::Cow::Owned)
+    } else {
+        component_property_sheet(registry, model, component).map(std::borrow::Cow::Borrowed)
+    }
+}
 
 /// What a field shows when the selected instances disagree.
 pub(crate) const MIXED: &str = "Mixed";
@@ -58,18 +78,38 @@ pub(crate) fn selected_instances(
     model: &Model,
 ) -> Option<Vec<u64>> {
     let selection = &model.schematic.session.editor.selection;
-    let ids: Vec<u64> = model
+    let parts: Vec<_> = model
         .schematic
         .document()
         .components
         .iter()
         .filter(|component| selection.has_component(component.id))
-        .filter(|component| {
-            component.kind != ComponentType::CellInstance && registry.get(component.kind).is_some()
-        })
-        .map(|component| component.id)
         .collect();
-    (ids.len() >= 2 && ids.len() == selection.components.len()).then_some(ids)
+    if parts.len() < 2 || parts.len() != selection.components.len() {
+        return None;
+    }
+    // Only instances of the same compiled view share a declaration. Binding
+    // a model card changes which declarations an instance can override.
+    if parts
+        .iter()
+        .any(|part| part.kind == ComponentType::CellInstance)
+    {
+        let first = parts[0].library_cell.as_ref()?;
+        if !parts.iter().all(|part| {
+            model.has_compiled_parameter_sheet(part)
+                && part.library_cell.as_ref().is_some_and(|binding| {
+                    binding.library == first.library
+                        && binding.cell == first.cell
+                        && binding.view == first.view
+                        && binding.model_card.is_some() == first.model_card.is_some()
+                })
+        }) {
+            return None;
+        }
+    } else if parts.iter().any(|part| registry.get(part.kind).is_none()) {
+        return None;
+    }
+    Some(parts.iter().map(|part| part.id).collect())
 }
 
 /// Whether Properties can take the reader to what the selection shares:
@@ -113,31 +153,38 @@ pub(crate) fn shared_fields(
         .map(|component| library.driven(component).into_owned())
         .collect::<Vec<_>>();
     let components = driven.iter().collect::<Vec<_>>();
-    let Some(sheet) = components
-        .first()
-        .and_then(|first| component_property_sheet(registry, model, first))
+    let Some(sheets) = components
+        .iter()
+        .map(|part| shared_sheet(registry, model, part))
+        .collect::<Option<Vec<_>>>()
     else {
+        return Vec::new();
+    };
+    let Some(sheet) = sheets.first() else {
         return Vec::new();
     };
     let values: Vec<HashMap<String, PropertyValue>> = components
         .iter()
-        .map(|component| collect_properties_from_component(component, registry))
+        .zip(&sheets)
+        .map(|(component, sheet)| collect_properties_with_sheet(component, Some(sheet)))
         .collect();
     sheet
         .iter()
-        .filter(|definition| definition.name != "name" && definition.name != "symbol")
+        .filter(|definition| {
+            definition.name != "name"
+                && (definition.name != "symbol"
+                    || components[0].kind == ComponentType::CellInstance)
+        })
         .filter(|definition| {
             let primary = |kind| get_primary_property_name(kind) == definition.name;
             let first_primary = components.first().is_some_and(|first| primary(first.kind));
-            components.iter().all(|component| {
-                component_property_sheet(registry, model, component)
-                    .and_then(|sheet| sheet.get(&definition.name))
-                    .is_some_and(|other| {
-                        other.display_name == definition.display_name
-                            && other.unit == definition.unit
-                            && other.prop_type == definition.prop_type
-                    })
-                    && primary(component.kind) == first_primary
+            components.iter().zip(&sheets).all(|(component, sheet)| {
+                sheet.get(&definition.name).is_some_and(|other| {
+                    other.display_name == definition.display_name
+                        && other.unit == definition.unit
+                        && other.prop_type == definition.prop_type
+                        && other.verilog_numbers == definition.verilog_numbers
+                }) && primary(component.kind) == first_primary
             })
         })
         .map(|definition| {
@@ -200,27 +247,43 @@ pub(crate) fn apply_shared_properties(
     }
     let mut edits = Vec::new();
     for expected in instances(model, ids) {
-        let sheet = registry.get(expected.kind);
-        let mut properties = collect_properties_from_component(expected, registry);
+        let sheet = shared_sheet(registry, model, expected)
+            .ok_or_else(|| format!("{} has no current property sheet.", expected.name))?;
+        let mut properties = collect_properties_with_sheet(expected, Some(&sheet));
         for field in &edited {
-            let Some(current) = properties.get(&field.key).cloned().or_else(|| {
-                sheet
-                    .and_then(|sheet| sheet.get(&field.key))
-                    .map(|definition| definition.default_value.clone())
-            }) else {
+            let definition = sheet
+                .get(&field.key)
+                .ok_or_else(|| format!("{} no longer declares {}.", expected.name, field.key))?;
+            if expected.kind == ComponentType::CellInstance {
+                let value =
+                    crate::workbench::design::inspector::inline_instance::parameter_source_value(
+                        model,
+                        workbench,
+                        definition,
+                        &field.text,
+                    )
+                    .map_err(|error| format!("{} {}: {error}", expected.name, field.key))?;
+                match value {
+                    Some(value) => {
+                        properties.insert(field.key.clone(), value);
+                    }
+                    None => {
+                        properties.remove(&field.key);
+                    }
+                }
                 continue;
-            };
-            properties.insert(field.key.clone(), retyped(&current, &field.text));
+            }
+            let current = properties
+                .get(&field.key)
+                .unwrap_or(&definition.default_value);
+            properties.insert(field.key.clone(), retyped(current, &field.text));
         }
         let mut candidate = expected.clone();
-        apply_properties_to_component(&mut candidate, &properties, registry)
+        apply_properties_with_sheet(&mut candidate, &properties, Some(&sheet))
             .map_err(|error| format!("{}: {error}", expected.name))?;
-        if let Some((field, error)) = validate_component_properties(
-            &candidate,
-            component_property_sheet(registry, model, &candidate),
-        )
-        .into_iter()
-        .next()
+        if let Some((field, error)) = validate_component_properties(&candidate, Some(&sheet))
+            .into_iter()
+            .next()
         {
             return Err(format!("{} {field}: {error}", expected.name));
         }

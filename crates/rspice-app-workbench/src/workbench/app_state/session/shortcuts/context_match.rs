@@ -27,13 +27,16 @@ impl ShortcutContextMatch for ShortcutContext {
             // context still answers `is_enabled` for the surface in front of
             // it, and the schematic-editing family answers `false` on a
             // result sheet. The Stimulus Library is here for Undo, Redo and
-            // Delete, which act on its stimuli, and Models for Undo and Redo,
-            // which act on the model being edited; nothing else here takes
-            // one.
+            // Delete. Models, Simulate and Verify use Undo and Redo for the
+            // editable model, simulation inputs and checks respectively.
             Self::EditContext => {
                 matches!(
                     workbench.workspace,
-                    Workspace::Results | Workspace::Stimulus | Workspace::Models
+                    Workspace::Results
+                        | Workspace::Stimulus
+                        | Workspace::Models
+                        | Workspace::Simulate
+                        | Workspace::Verify
                 ) || workbench.workspace == Workspace::Design
                     && matches!(
                         model.workspace.content.active_view_type(),

@@ -266,7 +266,8 @@ macro_rules! features {
                         &*state.runs,
                         &*state.results,
                         command_registry(),
-                    )
+                    ).with_unsaved_files(state.external_work()
+                        || rspice_app_workbench::workbench::framework::feature::ModelsPort::model_editor_has_unsaved_changes(&*state.models))
                 }
 
                 fn cx(app: &mut RSpiceApp) -> Cx<'_, Self> {

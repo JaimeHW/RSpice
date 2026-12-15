@@ -78,7 +78,9 @@ fn show_document(
         // drawing: it is no level of a descent, and its own heading and the
         // navigator's path already name it. A crumb floating over the source
         // would only cover the first line.
-        ViewType::VerilogA | ViewType::VerilogAms | ViewType::Verilog => return None,
+        ViewType::VerilogA | ViewType::VerilogAms | ViewType::Verilog | ViewType::SystemVerilog => {
+            return None;
+        }
         ViewType::Spice => {
             source_reference_document(ui, cx.model, view_type);
         }

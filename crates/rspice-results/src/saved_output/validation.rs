@@ -50,6 +50,12 @@ where
         let mut digests = HashSet::new();
         let mut raw_dc_axis: Option<crate::dc_sweep::DcAxis<'_>> = None;
         for receipt in self.saved_output_receipts {
+            if let Some(unit) = &receipt.scalar_unit {
+                if receipt.value().is_none() {
+                    return Err("a saved-output scalar unit requires a scalar value".to_owned());
+                }
+                unit.validate()?;
+            }
             if receipt.output_kind != SavedOutputKind::DerivedExpression
                 && !receipt.complex_policy.reads_magnitudes()
             {

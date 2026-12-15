@@ -439,7 +439,7 @@ fn a_run_pressed_mid_compile_waits_while_frames_keep_coming() {
 
     let compile = hold_compiling();
     press_run(&mut app);
-    assert!(app.state.runs.waiting.deck_run);
+    assert!(app.state.runs.waiting.deck_run.is_some());
     for _ in 0..3 {
         let output = frame(&ctx, &mut app, DESKTOP);
         assert!(says(&output, WAITING), "the status bar says what waits");
@@ -457,7 +457,7 @@ fn a_run_pressed_mid_compile_waits_while_frames_keep_coming() {
     let mut app = netlist_session_with_deck(DECK, "amp_tb.cir");
     let compile = hold_compiling();
     press_run(&mut app);
-    assert!(app.state.runs.waiting.deck_run);
+    assert!(app.state.runs.waiting.deck_run.is_some());
     assert!(app.command_key_enabled(ids::STOP_SIMULATION));
     app.execute_command_key(ids::STOP_SIMULATION);
     assert!(app.state.runs.waiting.is_empty());

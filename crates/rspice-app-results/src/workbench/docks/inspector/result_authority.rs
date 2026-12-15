@@ -165,7 +165,7 @@ pub(super) fn saved_outputs(ui: &mut Ui, receipts: &[SavedOutputReceipt]) -> Opt
     section_header(ui, "Saved outputs", None);
     let mut requested = None;
     for (index, receipt) in receipts.iter().enumerate() {
-        let (status, detail) = saved_output_status(&receipt.status);
+        let (status, detail) = saved_output_status(&receipt.status, receipt.scalar_display_unit());
         let row = property_row(ui, &receipt.name, &status);
         let row = match detail {
             Some(detail) => row.on_hover_text(detail),
@@ -182,7 +182,10 @@ pub(super) fn saved_outputs(ui: &mut Ui, receipts: &[SavedOutputReceipt]) -> Opt
 
 /// What a saved output holds, and the reason behind a status that holds no
 /// points.
-fn saved_output_status(status: &SavedOutputMaterializationStatus) -> (String, Option<String>) {
+fn saved_output_status(
+    status: &SavedOutputMaterializationStatus,
+    scalar_unit: Option<&str>,
+) -> (String, Option<String>) {
     let points = |count: u64| {
         format!(
             "{} pts",
@@ -203,7 +206,7 @@ fn saved_output_status(status: &SavedOutputMaterializationStatus) -> (String, Op
             )),
         ),
         SavedOutputMaterializationStatus::Evaluated { value } => (
-            rspice_results::verification::format_value(value.value(), ""),
+            rspice_results::verification::format_value(value.value(), scalar_unit.unwrap_or("")),
             Some("The expression reads one number, so nothing is drawn for it.".to_owned()),
         ),
         SavedOutputMaterializationStatus::Deferred => (

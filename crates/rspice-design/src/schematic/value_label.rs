@@ -120,48 +120,49 @@ pub fn cell_instance_value(component: &Component) -> &str {
 }
 
 fn format_source_label(component: &Component) -> String {
-    let params = crate::parameters::parse_params_string(&component.params);
-    let primary = primary_or_default(component.value.as_str(), "0");
+    let source = crate::stimulus_library::resolved::ResolvedSource::new(component);
+    let params = &source.params;
+    let primary = primary_or_default(source.primary(), "0");
     // The value as typed, for a type whose value stands for a field the
     // line does not fill with zero: an empty value there is the field's own
     // default (a three-point table, a 1 V pattern), not a level of zero.
-    let stated = component.value.trim();
+    let stated = source.primary();
 
     match component.kind {
-        ComponentType::VoltageSource => format_dc_source_label(&params, primary, "V"),
-        ComponentType::CurrentSource => format_dc_source_label(&params, primary, "A"),
-        ComponentType::VoltageSourceAc => format_ac_source_label(&params, primary, "V"),
-        ComponentType::CurrentSourceAc => format_ac_source_label(&params, primary, "A"),
-        ComponentType::VoltageSourcePulse => format_pulse_label(&params, primary, true),
-        ComponentType::CurrentSourcePulse => format_pulse_label(&params, primary, false),
+        ComponentType::VoltageSource => format_dc_source_label(params, primary, "V"),
+        ComponentType::CurrentSource => format_dc_source_label(params, primary, "A"),
+        ComponentType::VoltageSourceAc => format_ac_source_label(params, primary, "V"),
+        ComponentType::CurrentSourceAc => format_ac_source_label(params, primary, "A"),
+        ComponentType::VoltageSourcePulse => format_pulse_label(params, primary, true),
+        ComponentType::CurrentSourcePulse => format_pulse_label(params, primary, false),
         ComponentType::VoltageSourceSin | ComponentType::CurrentSourceSin => {
-            format_sin_label(&params, primary, component.kind)
+            format_sin_label(params, primary, component.kind)
         }
         ComponentType::VoltageSourcePwl | ComponentType::CurrentSourcePwl => {
-            format_pwl_label(&params, stated, component.kind)
+            format_pwl_label(params, stated, component.kind)
         }
         ComponentType::VoltageSourcePwlFile | ComponentType::CurrentSourcePwlFile => {
-            format_pwl_file_label(&params, stated)
+            format_pwl_file_label(params, stated)
         }
-        ComponentType::VoltageSourceExp => format_exp_label(&params, primary, true),
-        ComponentType::CurrentSourceExp => format_exp_label(&params, primary, false),
+        ComponentType::VoltageSourceExp => format_exp_label(params, primary, true),
+        ComponentType::CurrentSourceExp => format_exp_label(params, primary, false),
         ComponentType::VoltageSourceSffm | ComponentType::CurrentSourceSffm => {
-            format_sffm_label(&params, primary, component.kind)
+            format_sffm_label(params, primary, component.kind)
         }
         ComponentType::VoltageSourceAm | ComponentType::CurrentSourceAm => {
-            format_am_label(&params, primary, component.kind)
+            format_am_label(params, primary, component.kind)
         }
         ComponentType::VoltageSourcePat | ComponentType::CurrentSourcePat => {
-            format_pat_label(&params, stated, component.kind)
+            format_pat_label(params, stated, component.kind)
         }
-        ComponentType::VoltageSourceNoise => format_noise_label(&params, stated, true),
-        ComponentType::CurrentSourceNoise => format_noise_label(&params, stated, false),
-        ComponentType::VoltageSourceRandom => format_random_label(&params, stated, true),
-        ComponentType::CurrentSourceRandom => format_random_label(&params, stated, false),
-        ComponentType::VoltageSourcePrbs => format_prbs_label(&params, primary, true),
-        ComponentType::CurrentSourcePrbs => format_prbs_label(&params, primary, false),
-        ComponentType::VoltageSourceMultiTone => format_multi_tone_label(&params, primary, true),
-        ComponentType::CurrentSourceMultiTone => format_multi_tone_label(&params, primary, false),
+        ComponentType::VoltageSourceNoise => format_noise_label(params, stated, true),
+        ComponentType::CurrentSourceNoise => format_noise_label(params, stated, false),
+        ComponentType::VoltageSourceRandom => format_random_label(params, stated, true),
+        ComponentType::CurrentSourceRandom => format_random_label(params, stated, false),
+        ComponentType::VoltageSourcePrbs => format_prbs_label(params, primary, true),
+        ComponentType::CurrentSourcePrbs => format_prbs_label(params, primary, false),
+        ComponentType::VoltageSourceMultiTone => format_multi_tone_label(params, primary, true),
+        ComponentType::CurrentSourceMultiTone => format_multi_tone_label(params, primary, false),
         ComponentType::ElectronicLoad => format_load_label(component),
         _ => primary_or_default(component.value.as_str(), "0").to_string(),
     }
@@ -186,8 +187,7 @@ fn format_dc_source_label(params: &HashMap<String, String>, primary: &str, unit:
 }
 
 fn format_ac_source_label(params: &HashMap<String, String>, primary: &str, unit: &str) -> String {
-    let mag = get_param_with_aliases(params, &["ac", "acmag", "ac_mag"], primary, "1");
-    let mut lines = vec![format!("AC: {} {}", mag, unit)];
+    let mut lines = vec![format!("AC: {primary} {unit}")];
 
     if let Some(phase) = get_param_optional(params, &["acphase", "phase"])
         && !is_default_value(phase, "0")

@@ -8,9 +8,8 @@
 //! undo step.
 
 use super::*;
-use crate::workbench::app::actions::property_edit::component_property_sheet;
 use crate::workbench::app::dialogs::selection::shared_properties::{
-    MIXED, SharedField, apply_shared_properties, selected_instances, shared_fields,
+    MIXED, SharedField, apply_shared_properties, selected_instances, shared_fields, shared_sheet,
 };
 
 /// The selected instances as a table: each one's name, kind and value. A
@@ -143,7 +142,7 @@ pub(super) fn shared_form(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     let Some(first) = parts.first() else {
         return;
     };
-    let Some(sheet) = component_property_sheet(&cx.state.property_registry, cx.model, first) else {
+    let Some(sheet) = shared_sheet(&cx.state.property_registry, cx.model, first) else {
         return;
     };
     let mut shared = crate::state::PropertySheet::new();
@@ -153,7 +152,7 @@ pub(super) fn shared_form(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
         }
     }
     let values =
-        rspice_design::properties::component::collect_properties_with_sheet(first, Some(sheet));
+        rspice_design::properties::component::collect_properties_with_sheet(first, Some(&sheet));
     let form = rspice_schematic_editor::component_properties::property_form(
         &shared, first.kind, &values, None,
     );

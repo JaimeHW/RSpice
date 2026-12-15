@@ -407,7 +407,10 @@ impl<'a> MasterIndex<'a> {
                 parameters: &parameter_names,
             });
             nested.generate_library_view_includes();
+            nested.tolerances = std::mem::take(&mut emission.tolerances);
             nested.generate_instances();
+            nested.tolerances.finish_master(name, &mut parameters);
+            emission.tolerances = std::mem::take(&mut nested.tolerances);
             nested.generate_models();
             emission
                 .kept_parts
@@ -500,6 +503,7 @@ impl<'a> MasterIndex<'a> {
 #[derive(Debug, Default)]
 pub(super) struct MasterEmission {
     pub(super) blocks: WrittenLines,
+    pub(super) tolerances: super::passives::ToleranceRoutes,
     pub(super) defects: Vec<NetlistDefect>,
     pub(super) errors: Vec<String>,
     pub(super) warnings: Vec<String>,

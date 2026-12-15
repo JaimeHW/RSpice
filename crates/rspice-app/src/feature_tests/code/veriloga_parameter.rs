@@ -119,6 +119,171 @@ fn sheet_of(state: &AppState, id: u64) -> PropertySheet {
     .expect("an instance of a compiled module has a sheet")
 }
 
+/// Exercise both editors with the actual compiled definition. The module's
+/// `value` and the optional caption on the symbol have independent lives.
+#[test]
+fn compiled_value_and_gain_survive_the_inspector_and_object_properties() {
+    use crate::workbench::app::veriloga_flow_tests::User;
+    use rspice_app_state::state::parse_params_string;
+    let mut app = open_project_app();
+    let text = module(
+        "amp",
+        "  parameter real gain=1;\n  parameter real value=1000;\n",
+    )
+    .replace("gain * V", "gain / value * V");
+    let reference = add_module_cell(&mut app.state, "amp", "amp", &text);
+    open_in_design(&mut app.state, &reference);
+    compile_and_publish(&mut app);
+    let id = place_from_shelf(&mut app.state, &reference);
+    let original = placed(&app.state, id);
+    let mut labeled = original.clone();
+    labeled.value = "77".to_owned();
+    app.state
+        .model
+        .edit_component_transaction(&original, labeled, "set label")
+        .unwrap();
+    app.state
+        .model
+        .schematic
+        .session
+        .editor
+        .selection
+        .select_only_component(id);
+    let mut user = User::new(app);
+    let key = |key, modifiers| egui::Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+    let type_into = |user: &mut User, field: &str, text: &str| {
+        user.click_role(field, egui::accesskit::Role::TextInput);
+        user.frame(vec![
+            key(egui::Key::A, egui::Modifiers::COMMAND),
+            egui::Event::Text(text.to_owned()),
+        ]);
+    };
+    type_into(&mut user, "value", "10M");
+    user.frame(vec![key(egui::Key::Enter, egui::Modifiers::NONE)]);
+    user.settle();
+    assert_eq!(
+        parse_params_string(&user.component(id).params)["value"],
+        "10Meg"
+    );
+    assert_eq!(user.component(id).value, "77");
+    user.app
+        .state
+        .model
+        .schematic
+        .session
+        .editor
+        .selection
+        .clear();
+    user.app.state.open_property_editor(id);
+    user.settle();
+    type_into(&mut user, "gain", "10M");
+    assert_eq!(
+        user.app
+            .state
+            .design
+            .tabbed_property_dialog
+            .draft
+            .get_value("gain"),
+        Some(&PropertyValue::number(1e7))
+    );
+    type_into(&mut user, "gain", "2");
+    type_into(&mut user, "value", "2000");
+    user.click("OK");
+    user.settle();
+    let edited = user.component(id);
+    assert_eq!(edited.value, "77");
+    assert_eq!(
+        parse_params_string(&edited.params),
+        parse_params_string("value=2000 gain=2")
+    );
+    let deck = configured_deck(&user.app).expect("the edited module netlists");
+    assert!(
+        deck.lines()
+            .any(|line| line.contains("value=2000") && line.contains("gain=2")),
+        "{deck}"
+    );
+    assert!(user.app.state.model.schematic.undo());
+    assert_eq!(
+        parse_params_string(&user.component(id).params)["value"],
+        "10Meg"
+    );
+    assert!(user.app.state.model.schematic.redo());
+    assert_eq!(user.component(id), edited);
+    let drawing = &mut user.app.state.model.schematic;
+    drawing.session.editor.selection.select_only_component(id);
+    let copied = drawing.copy_selection();
+    assert!(drawing.paste_at(&copied, Point::new(560, 200)));
+    let copy = drawing
+        .document()
+        .components
+        .iter()
+        .find(|part| part.id != id && part.library_cell == edited.library_cell)
+        .expect("the pasted instance")
+        .clone();
+    assert_eq!(copy.value, "77");
+    assert_eq!(copy.params, edited.params);
+    drawing.session.editor.selection.select_component(id);
+    user.settle();
+    type_into(&mut user, "value", "3M");
+    user.frame(vec![key(egui::Key::Enter, egui::Modifiers::NONE)]);
+    user.settle();
+    for instance in [id, copy.id] {
+        let part = user.component(instance);
+        assert_eq!(part.value, "77");
+        let value = parse_params_string(&part.params)["value"].to_owned();
+        assert_eq!(
+            rspice_vocabulary::quantity::parse_engineering_value(&value).unwrap(),
+            3e6
+        );
+    }
+    assert!(user.app.state.model.schematic.undo());
+    assert_eq!(user.component(id).params, edited.params);
+    assert_eq!(user.component(copy.id).params, edited.params);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use rspice_app_services::workbench::lifecycle::project_lifecycle::{
+            DestinationAuthority, SaveScope, save_native,
+        };
+        let folder =
+            std::env::temp_dir().join(format!("rspice-parameter-edit-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("edited.rspiceproj");
+        save_native(
+            &mut user.app.state,
+            SaveScope::AllDocuments,
+            &path,
+            DestinationAuthority::UserSelected,
+        )
+        .unwrap();
+        let mut reopened = RSpiceApp::test_instance();
+        assert!(reopened.state.load_project_from_path(&path));
+        reopened
+            .state
+            .open_workspace_view(CellViewRef::default_top());
+        for instance in [id, copy.id] {
+            let part = placed(&reopened.state, instance);
+            assert_eq!(part.value, "77");
+            assert_eq!(part.params, edited.params);
+        }
+        let deck = configured_deck(&reopened).expect("both saved instances run");
+        assert_eq!(
+            deck.lines()
+                .filter(|line| line.contains("gain=2") && line.contains("value=2000"))
+                .count(),
+            2,
+            "{deck}"
+        );
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+}
+
 /// A compile states the module's parameters on its view with everything a
 /// property editor needs; a recompile that changes nothing writes nothing and
 /// leaves the project clean.

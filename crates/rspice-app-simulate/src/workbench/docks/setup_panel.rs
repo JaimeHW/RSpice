@@ -493,9 +493,12 @@ fn output_rows(model: &Model) -> Vec<OutputRow> {
                     .iter()
                     .find(|row| row.specification_id == Some(limit.id))
             });
+            let receipt =
+                run.and_then(|run| model.simulation.nominal_scalar_output(run, output.id));
+            let requested = limit.map_or("", |limit| limit.unit.as_str());
             let value = judged
                 .and_then(|row| row.nominal_value)
-                .or_else(|| run.and_then(|run| nominal_value(run, output.id)));
+                .or_else(|| receipt.and_then(|receipt| receipt.scalar_in(requested)));
             let problem = judged.and_then(|row| match row.status {
                 Some(RowStatus::Fail) => Some(match limit_text(&row.comparison, &row.unit) {
                     Some(limit) => format!("Fails its limit, {limit}"),
@@ -513,39 +516,17 @@ fn output_rows(model: &Model) -> Vec<OutputRow> {
                 name: output.name.clone(),
                 plot: output.display_intent == SavedOutputDisplayIntent::Plot,
                 value,
-                unit: limit
-                    .map(|limit| limit.unit.clone())
-                    .filter(|unit| !unit.is_empty())
-                    .unwrap_or_else(|| output.value_unit()),
+                unit: if requested.is_empty() {
+                    receipt
+                        .and_then(|receipt| receipt.scalar_display_unit())
+                        .map_or_else(|| output.value_unit(), str::to_owned)
+                } else {
+                    requested.to_owned()
+                },
                 problem,
             }
         })
         .collect()
-}
-
-/// The one number `run` kept for `output` at its nominal point: where an
-/// analysis of the run's own reference point holds one, else the first.
-fn nominal_value(run: &crate::state::SimulationRun, output: SavedOutputId) -> Option<f64> {
-    let mut first = None;
-    for analysis in &run.analyses {
-        let Some(value) = analysis
-            .saved_output_receipts
-            .iter()
-            .filter(|receipt| receipt.output_id == output)
-            .find_map(|receipt| receipt.value())
-        else {
-            continue;
-        };
-        let nominal = analysis
-            .provenance()
-            .and_then(|provenance| provenance.pvt_point())
-            .is_none_or(|point| point.is_nominal());
-        if nominal {
-            return Some(value.value());
-        }
-        first.get_or_insert(value.value());
-    }
-    first
 }
 
 fn significant_digits(model: &Model) -> usize {

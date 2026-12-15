@@ -709,13 +709,17 @@ fn veriloga_runtime_identities_separate_project_bundle_and_selected_module() {
     ));
 }
 
-/// A Verilog-AMS root is a `.vams` file as often as a `.va` one, and a
-/// Verilog module's is `.v`; any other extension, or an extension alone, is
-/// refused and the refusal names all three.
+/// The root names its language. Headers cannot stand alone as roots.
 #[test]
-fn a_veriloga_root_may_be_a_va_a_vams_or_a_v_file() {
+fn every_supported_hdl_root_is_accepted_but_a_header_is_not() {
     let owner = || ProjectSourceOwner::cell_view(CellViewRef::new("lib", "amp", "veriloga"));
-    for root in ["amp.va", "models/amp.VAMS", "amp.v"] {
+    for root in [
+        "amp.va",
+        "models/amp.VAMS",
+        "amp.v",
+        "amp.sv",
+        "models/amp.SV",
+    ] {
         let bundle = ProjectSourceBundle::try_new(
             owner(),
             root,
@@ -726,7 +730,7 @@ fn a_veriloga_root_may_be_a_va_a_vams_or_a_v_file() {
         );
         assert!(bundle.is_ok(), "{root}: {bundle:?}");
     }
-    for root in ["amp.sv", ".vams", "amp.vams.txt"] {
+    for root in ["amp.svh", ".sv", ".vams", "amp.vams.txt"] {
         let refused = ProjectSourceBundle::try_new(
             owner(),
             root,
@@ -738,7 +742,7 @@ fn a_veriloga_root_may_be_a_va_a_vams_or_a_v_file() {
         .expect_err(root)
         .to_string();
         assert_eq!(
-            refused, "Verilog-A source file name must end in '.va', '.vams' or '.v'",
+            refused, "Verilog-A source file name must end in '.va', '.vams', '.v' or '.sv'",
             "{root}"
         );
     }

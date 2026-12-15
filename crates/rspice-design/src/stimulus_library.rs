@@ -17,4 +17,5 @@ pub mod exchange;
 pub mod follow;
 pub mod library;
 pub mod ownership;
+pub mod resolved;
 pub mod test_choice;

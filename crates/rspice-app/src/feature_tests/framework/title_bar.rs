@@ -284,6 +284,60 @@ fn the_bar_shows_every_menu_above_820_and_one_menu_button_below() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+fn menu_controls_reference_only_rendered_popups() {
+    let ctx = title_test_ctx();
+    ctx.enable_accesskit();
+    let mut app = title_test_app();
+    let mut saw_controls = false;
+    for key in [
+        None,
+        Some(Key::F10),
+        None,
+        Some(Key::Enter),
+        None,
+        Some(Key::ArrowRight),
+        None,
+        Some(Key::Escape),
+        None,
+    ] {
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1440.0, 900.0),
+                )),
+                events: key.into_iter().map(title_key_event).collect(),
+                ..Default::default()
+            },
+            |root| {
+                egui::CentralPanel::default().show(root, |ui| {
+                    menus(ui, &mut app, MenuProjection::All, 35.0);
+                });
+            },
+        );
+        let tree = output
+            .platform_output
+            .accesskit_update
+            .expect("accessible frame");
+        for (_, node) in &tree.nodes {
+            for target in node.controls() {
+                assert!(
+                    tree.nodes.iter().any(|(id, _)| id == target),
+                    "{:?} refers to missing {target:?} after {key:?}",
+                    node.label()
+                );
+                saw_controls = true;
+            }
+        }
+    }
+    assert!(
+        saw_controls,
+        "an open popup must keep its accessible relationship"
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
 fn f10_then_enter_opens_the_focused_application_menu() {
     let ctx = title_test_ctx();
     let mut app = title_test_app();

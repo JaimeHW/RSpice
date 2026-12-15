@@ -436,6 +436,18 @@ where
             });
         }
 
+        if self
+            .saved_output_receipts
+            .iter()
+            .any(|receipt| receipt.scalar_unit.is_some())
+        {
+            writer.string("saved-output-scalar-units/v1");
+            writer.sequence(self.saved_output_receipts.len());
+            for receipt in self.saved_output_receipts {
+                writer.option(receipt.scalar_unit.as_ref(), encode_measurement_unit);
+            }
+        }
+
         // Tagged extensions below are written only when present. A checkpoint
         // binds exact binary bits, including signed zero, through the
         // validated content digest and accounts for the full blob.

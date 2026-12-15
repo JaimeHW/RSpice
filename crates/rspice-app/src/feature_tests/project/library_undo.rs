@@ -406,6 +406,7 @@ fn deleting_a_library_of_source_views_takes_their_sources_and_undoes_as_one_step
         ("cmp", ViewType::VerilogA, "cmp.va"),
         ("sar", ViewType::Verilog, "sar.v"),
         ("pll", ViewType::VerilogAms, "pll.vams"),
+        ("doubler", ViewType::SystemVerilog, "doubler.sv"),
     ];
     for (cell, view_type, _) in languages {
         let mut entry = Cell::new(cell);
@@ -451,7 +452,7 @@ fn deleting_a_library_of_source_views_takes_their_sources_and_undoes_as_one_step
             })
             .count()
     };
-    assert_eq!(owned(&app), 3);
+    assert_eq!(owned(&app), languages.len());
 
     one_step(app, "deleting a library of source views", |app| {
         app.state

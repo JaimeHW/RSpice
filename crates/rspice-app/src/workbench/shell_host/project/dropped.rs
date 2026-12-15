@@ -50,7 +50,9 @@ fn kind_of(file: &DroppedFile) -> Dropped {
         Some("rspiceproj") => Dropped::Project,
         Some("rsch") => Dropped::Schematic,
         Some("cir" | "sp" | "spice" | "net" | "ckt") => Dropped::Deck,
-        Some("va" | "vams" | "v") => Dropped::VerilogA,
+        _ if rspice_app_state::state::ViewType::of_hdl_root(&name_of(file)).is_some() => {
+            Dropped::VerilogA
+        }
         _ => Dropped::Other,
     }
 }

@@ -32,12 +32,15 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// The pickers' file types: Verilog, Verilog-A and Verilog-AMS sources and
-/// the headers they include. Native pickers also offer every file.
+/// Both pickers accept Verilog, Verilog-A, Verilog-AMS and supported
+/// SystemVerilog sources and their headers. Native pickers also offer all files.
 const VERILOGA_FILE_TYPES: (&str, &[&str]) = (
     "Verilog/Verilog-A/AMS",
-    &["v", "va", "vams", "vh", "h", "inc", "include"],
+    &["v", "va", "vams", "sv", "vh", "svh", "h", "inc", "include"],
 );
+
+#[cfg(not(target_arch = "wasm32"))]
+const NATIVE_ALL_FILES: (&str, &[&str]) = ("All files", &["*"]);
 
 /// A file picked or dropped for import: its name, its text, and the folder it
 /// was read from when it came from disk.
@@ -77,9 +80,10 @@ pub fn poll_veriloga_import(
             "Import Verilog/Verilog-A/AMS source".to_owned()
         };
         let (types, extensions) = VERILOGA_FILE_TYPES;
+        let (all_files, wildcard) = NATIVE_ALL_FILES;
         let dialog = crate::io::native_window::FileDialog::new()
             .add_filter(types, extensions)
-            .add_filter("All files", &["*"])
+            .add_filter(all_files, wildcard)
             .set_title(title);
         let paths = if locating.is_some() {
             dialog.pick_file().map(|path| vec![path])
@@ -265,14 +269,14 @@ pub fn complete_veriloga_files_pick(
     );
 }
 
-/// Whether `name` can be the root of an import: a `.v`, `.va` or `.vams`
+/// Whether `name` can be the root of an import: a `.v`, `.va`, `.vams` or `.sv`
 /// file, each the root of a view of its own language.
 fn is_hdl_root(name: &str) -> bool {
     crate::state::ViewType::of_hdl_root(name).is_some()
 }
 
 /// Open File > Import's form for each root among `picked`, the first now
-/// and the rest in turn. A root is a `.v`, `.va` or `.vams` file no other
+/// and the rest in turn. A root is a `.v`, `.va`, `.vams` or `.sv` file no other
 /// picked root includes; every picked file is a file each form can resolve.
 fn open_veriloga_import_forms(
     model: &Model,
@@ -313,13 +317,10 @@ fn open_veriloga_import_forms(
     if forms.is_empty() {
         return Err(match picked.as_slice() {
             [one] => format!(
-                "{} is not a Verilog, Verilog-A or Verilog-AMS root file; import a .v, .va or \
-                 .vams file.",
+                "{} cannot be a root file. Choose a .v, .va, .vams or .sv file.",
                 one.name
             ),
-            _ => "None of the files is a Verilog, Verilog-A or Verilog-AMS root file; import a \
-                  .v, .va or .vams file."
-                .to_owned(),
+            _ => "Choose a .v, .va, .vams or .sv root with its included files.".to_owned(),
         });
     }
     let first = forms.remove(0);
@@ -410,6 +411,17 @@ impl VerilogAImportFormState {
             .map(|module| module.name.clone())
             .collect::<Vec<_>>();
         self.closure = resolve_veriloga_import(&self.file_name, &mut self.files, &read);
+        if crate::state::ViewType::of_hdl_root(&self.file_name)
+            == Some(crate::state::ViewType::SystemVerilog)
+            && self.closure.modules.is_err()
+            && self.closure.missing().next().is_none()
+            && let Some(reason) =
+                crate::workbench::app::dialogs::library::veriloga_import::systemverilog_parse_error(
+                    self,
+                )
+        {
+            self.closure.modules = Err(reason);
+        }
         self.from_folders.extend(from_folders.into_inner());
         // A module the walk reads for the first time, once a located file
         // completes the source, is chosen like every module was at first.
@@ -511,7 +523,7 @@ pub fn import_dropped_veriloga_sources(
         return Err("The active project is read-only.".to_owned());
     }
     if veriloga.import_requested || veriloga.compiles.busy() {
-        return Err("A Verilog-A/AMS import or compile transaction is already active.".to_owned());
+        return Err("An HDL import or compile transaction is already active.".to_owned());
     }
     // The browser keeps a source in memory, so it holds each to a size;
     // the desktop reads it from its file.
@@ -528,4 +540,20 @@ pub fn import_dropped_veriloga_sources(
     // A file dropped on an editor is a file to import, not a replacement for
     // the source under the pointer: it goes to the import form like any other.
     open_veriloga_import_forms(model, veriloga, dropped)
+}
+
+#[test]
+fn hdl_picker_includes_systemverilog_sources_and_headers() {
+    let (label, extensions) = VERILOGA_FILE_TYPES;
+    assert_eq!(label, "Verilog/Verilog-A/AMS");
+    for extension in ["v", "va", "vams", "vh", "h", "inc", "include", "sv", "svh"] {
+        assert!(extensions.contains(&extension), "picker omits .{extension}");
+    }
+    assert!(!extensions.contains(&"*"));
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let (label, extensions) = NATIVE_ALL_FILES;
+        assert_eq!(label, "All files");
+        assert_eq!(extensions, ["*"]);
+    }
 }

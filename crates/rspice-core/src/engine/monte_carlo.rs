@@ -529,11 +529,15 @@ impl Engine {
             .map(|(name, nominal)| (name, nominal, distribution))
             .chain(part_draws)
             .collect();
-        let parameter_quantities: Vec<VariedQuantity> = monte_params
+        let parts: HashMap<_, _> = part_tolerances
+            .iter()
+            .map(|part| (part.parameter.as_str(), part))
+            .collect();
+        let parameter_quantities: Vec<_> = monte_params
             .iter()
             .enumerate()
             .map(|(position, (name, nominal, distribution))| {
-                parameter_quantity(
+                let quantity = parameter_quantity(
                     name,
                     *nominal,
                     *distribution,
@@ -542,7 +546,11 @@ impl Engine {
                     } else {
                         DrawKind::Tolerance
                     },
-                )
+                );
+                match parts.get(name.as_str()) {
+                    Some(part) => part.recorded_quantity(quantity),
+                    None => (quantity, 1.0),
+                }
             })
             .collect();
 
@@ -711,10 +719,10 @@ impl Engine {
             let recorder = DrawRecorder::new();
             let _recording = recorder.install();
             if let Some(values) = run_variations.get(offset) {
-                for (quantity, value) in parameter_quantities.iter().zip(values) {
+                for ((quantity, scale), value) in parameter_quantities.iter().zip(values) {
                     crate::statistical_draws::record(|| Draw {
                         quantity: quantity.clone(),
-                        value: *value,
+                        value: *value * scale,
                     });
                 }
             }

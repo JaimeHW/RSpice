@@ -1,6 +1,6 @@
 //! A deck's files looked at on disk as the application looks: by their
-//! length and time on the frame, a file whose length or time moved read
-//! away from it. A page shown after a file changed on disk reads it again
+//! length and time on a worker, a file whose length or time moved read
+//! there too. A page shown after a file changed on disk reads it again
 //! into a clean tab on a later frame. Run with a file changed on disk is
 //! preparing at once; once the file is read, a tab holding edits holds the
 //! run with the band's three answers, and the run goes on with the text the
@@ -262,11 +262,11 @@ fn a_file_whose_length_and_time_did_not_move_is_not_read() {
     app.state.workbench.activate(Workspace::Netlist);
     frame(&ctx, &mut app, DESKTOP);
     app.execute_command_key(ids::RUN_SIMULATION);
+    frames_until(&ctx, &mut app, "the run", |app| text_run(app).is_some());
     assert!(
         app.state.code.disk_looks.is_empty(),
-        "nothing is read to look"
+        "metadata check landed"
     );
-    frames_until(&ctx, &mut app, "the run", |app| text_run(app).is_some());
 
     assert_eq!(text_run(&app).as_deref(), Some(DECK));
     assert_eq!(root(&app).text, DECK);

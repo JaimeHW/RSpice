@@ -14,6 +14,18 @@ use rspice_simulation::project_veriloga::receipt::ProjectCompileReceipt;
 /// What the source feature keeps open between frames.
 #[derive(Debug, Clone, Default)]
 pub struct SourceState {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub queued_files: Option<Box<crate::workbench::documents::deck_files::QueuedFiles>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub save_as_task: Option<Box<crate::workbench::documents::deck_files::save_as::Pending>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub file_save: Option<Box<crate::workbench::documents::deck_files::writes::FileSave>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub deck_drafts: Box<crate::workbench::documents::deck_files::drafts::DeckDrafts>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub save_as_form: Option<Box<crate::workbench::documents::deck_files::save_as::SaveAsForm>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub save_as_review: Option<Box<crate::workbench::documents::deck_files::save_as::Review>>,
     /// New Verilog-A device: a cell whose module the reader writes next.
     pub new_veriloga_device:
         crate::workbench::app::dialogs::library::new_veriloga_device::NewVerilogADeviceFormState,
@@ -80,6 +92,19 @@ impl SourceState {
     /// editor's session, its open deck and the tabs it opened belong to the
     /// list that was thrown away, and the project's first deck opens again.
     pub fn on_project_changed(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if let Some(save) = self.file_save.take() {
+                save.cancel();
+            }
+            self.queued_files = None;
+            self.deck_drafts.discard_owned();
+            if let Some(save) = self.save_as_task.take() {
+                save.cancel();
+            }
+            self.save_as_review = None;
+            self.save_as_form = None;
+        }
         self.netlist = Default::default();
         self.deck_rename = None;
         self.netlist_open_documents.clear();

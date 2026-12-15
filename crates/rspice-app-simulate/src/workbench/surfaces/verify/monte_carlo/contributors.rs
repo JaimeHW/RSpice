@@ -53,9 +53,7 @@ const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(100);
 const PROGRESS_W: f32 = 200.0;
 
 /// Why a set of trials has no contributors to show.
-const NO_RECORD: &str = "This run kept no record of what its trials drew: it was made before \
-                         runs kept one, or none of its statistical functions stands for a named \
-                         parameter.";
+const NO_RECORD: &str = "No named parameter draws were recorded. Set a part tolerance or a statistical parameter and run Monte Carlo.";
 
 /// What the Contributors view keeps between frames.
 #[derive(Debug, Clone, Default)]
@@ -472,7 +470,7 @@ pub(super) fn draw_unit(quantity: &DrawnQuantity) -> &'static str {
     let parameter = quantity.parameter.as_str();
     if parameter.eq_ignore_ascii_case("value") {
         let element = match &quantity.owner {
-            QuantityOwner::Instance(path) => path.rsplit('.').next().unwrap_or(path),
+            QuantityOwner::Instance(path) => path.rsplit(['.', '/']).next().unwrap_or(path),
             QuantityOwner::Global | QuantityOwner::Model(_) => "",
         };
         return match element

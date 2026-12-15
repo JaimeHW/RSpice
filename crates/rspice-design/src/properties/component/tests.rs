@@ -5,6 +5,49 @@ use crate::properties::PropertyCatalog;
 use rspice_design_model::Point;
 
 #[test]
+fn renaming_a_resistor_preserves_zero_until_its_override_is_cleared() {
+    let registry = PropertyCatalog::new();
+    let mut part =
+        Component::new(1, ComponentType::Resistor, Point::origin()).with_name_value("R1", "1k");
+    let sheet = registry.get(part.kind);
+    part.params = "model=RM tc1=0".to_owned();
+    let mut values = collect_properties_with_sheet(&part, sheet);
+    values.insert("name".into(), PropertyValue::string("R2"));
+    apply_properties_with_sheet(&mut part, &values, sheet).unwrap();
+    assert_eq!(part.name, "R2");
+    assert_eq!(
+        parse_params_string(&part.params),
+        parse_params_string("model=RM tc1=0")
+    );
+    values.insert("tc1".into(), PropertyValue::expression(""));
+    apply_properties_with_sheet(&mut part, &values, sheet).unwrap();
+    assert_eq!(part.params, "model=RM");
+    values.insert("tc1".into(), PropertyValue::number(0.0));
+    apply_properties_with_sheet(&mut part, &values, sheet).unwrap();
+    assert_eq!(parse_params_string(&part.params)["tc1"], "0");
+}
+
+#[test]
+fn module_parameters_cannot_replace_instance_identity_or_legacy_labels() {
+    let mut part =
+        Component::new(2, ComponentType::CellInstance, Point::origin()).with_name_value("X1", "77");
+    part.params = "name=device symbol=alt".to_owned();
+    let mut values = collect_properties_with_sheet(&part, None);
+    assert!(
+        !values.contains_key("value"),
+        "a legacy caption never becomes an override"
+    );
+    values.insert("value".into(), PropertyValue::number(2000.0));
+    apply_properties_with_sheet(&mut part, &values, None).unwrap();
+    assert_eq!(part.name, "X1");
+    assert_eq!(part.value, "77");
+    assert_eq!(
+        parse_params_string(&part.params),
+        parse_params_string("name=device symbol=alt value=2000")
+    );
+}
+
+#[test]
 fn numeric_serialization_is_shortest_and_round_trips_exactly() {
     let values = [
         1.234_567_890_123_456_7,

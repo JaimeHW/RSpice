@@ -15,6 +15,36 @@ fn trace_view(waveform: &RetainedWaveform) -> DcTraceView<'_> {
 }
 
 impl<W: AsRef<RetainedWaveform>> AnalysisResult<W> {
+    /// A historical expression may have lost its unit but kept its formula.
+    /// Recover it from that evidence without modifying immutable results.
+    /// An unresolved expression suppresses the raw analysis default: a
+    /// bare alias supplies no evidence of volts, a PSD, or decibels.
+    pub fn display_unit<'a>(
+        &self,
+        wave: &'a RetainedWaveform,
+    ) -> Option<std::borrow::Cow<'a, str>> {
+        use crate::calculator::{retained, spice_parser};
+        if let Some(unit) = wave.unit.as_deref() {
+            return Some(std::borrow::Cow::Borrowed(unit));
+        }
+        let saved = self.saved_output_receipts.iter().find(|receipt| {
+            receipt.output_kind == crate::saved_output::SavedOutputKind::DerivedExpression
+                && (receipt.name == wave.name
+                    || receipt
+                        .status
+                        .materialized_waveforms()
+                        .any(|(name, _)| name == wave.name))
+        })?;
+        let inferred = spice_parser::try_parse(&saved.source_expression)
+            .ok()
+            .and_then(|expr| {
+                retained::saved_expression_unit(&expr, self.waveform_coordinate_unit(), |signal| {
+                    retained::find_waveform(&self.waveforms, signal)
+                })
+            });
+        Some(std::borrow::Cow::Owned(inferred.unwrap_or_default()))
+    }
+
     pub(super) fn validate_saved_output_receipts(
         &self,
         quasi_periodic_basis: Option<&[RetainedWaveform]>,

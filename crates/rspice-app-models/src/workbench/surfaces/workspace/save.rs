@@ -21,7 +21,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use rspice_model_library::{DatasheetCurve, PartTextEdit, ProjectModelCommit, splice_part_text};
+use rspice_model_library::{DatasheetCurve, PartTextEdit, ProjectModelCommit, splice_part_text_at};
 use sha2::{Digest as _, Sha256};
 
 use crate::product::ContentDigest;
@@ -129,13 +129,34 @@ fn write_in_place(
 ) -> Result<String, String> {
     let text = edit.text.to_string();
     let card = one_definition(&text, edit.subcircuit)?;
-    // The file the part was read from, as the Models workspace finds it:
-    // the one its text names, else the library's first.
-    let member = [edit.path.as_ref(), held.root_path.as_ref()]
-        .into_iter()
-        .flatten()
-        .find(|path| held.source_contents.iter().any(|kept| kept.path == **path))
-        .or_else(|| held.source_contents.first().map(|kept| &kept.path))
+    if let Some(site) = &edit.site {
+        let catalog = model.parts_index();
+        let current = catalog
+            .part_named(&held.name, &edit.name)
+            .and_then(|p| p.site.as_ref());
+        let prefix = edit
+            .saved
+            .lines()
+            .take_while(|l| l.trim().is_empty() || l.trim_start().starts_with('*'))
+            .count();
+        if edit.path.as_ref() != Some(&site.member.path)
+            || !current.is_some_and(|now| {
+                now.member == site.member
+                    && now.section == site.section
+                    && Some(now.first_line) == site.first_line.checked_add(prefix)
+            })
+        {
+            return Err(format!(
+                "The section or file for {} has changed. Open the model again before saving.",
+                edit.name
+            ));
+        }
+    }
+    let member = edit
+        .path
+        .as_ref()
+        .or(held.root_path.as_ref())
+        .filter(|path| held.source_contents.iter().any(|kept| kept.path == **path))
         .cloned()
         .ok_or_else(|| {
             format!(
@@ -162,7 +183,7 @@ fn write_in_place(
         .find(|content| content.path == member)
         .map(|content| content.bytes.as_slice())
         .unwrap_or_default();
-    let bytes = splice_part_text(
+    let bytes = splice_part_text_at(
         kept,
         &file,
         PartTextEdit {
@@ -171,6 +192,7 @@ fn write_in_place(
             was: &edit.saved,
             text: &text,
         },
+        edit.site.as_ref(),
     )?;
     let mut after = held.with_member_bytes(&member, bytes.clone())?;
     // The part goes on under the name its text gives it, its points with
@@ -186,7 +208,13 @@ fn write_in_place(
     after.set_datasheet(&part, edit.points.to_vec());
     let mut candidate = model.model_library_manager.clone();
     candidate.add_library(after.clone());
+    let updated = after
+        .source_closure
+        .iter()
+        .find(|pin| pin.path == member)
+        .cloned();
     if linked {
+        unchanged_on_disk(held, &member, &file)?;
         write_file(&member, &bytes, &file)?;
     }
     let description = format!("save model {part}");
@@ -206,11 +234,20 @@ fn write_in_place(
         // The project keeps the file as it was read, so the file goes
         // back to that too.
         if linked {
+            #[cfg(not(target_arch = "wasm32"))]
+            if std::fs::read(&member).ok().as_deref() != Some(bytes.as_slice()) {
+                return Err(format!(
+                    "{refusal} {file} changed during save. Its newer contents were kept."
+                ));
+            }
             write_file(&member, kept, &file)?;
         }
         return Err(refusal);
     }
     edit.key = format!("{}\u{1f}{part}", held.name);
+    if let (Some(site), Some(pin)) = (&mut edit.site, updated) {
+        site.member = pin;
+    }
     edit.name.clone_from(&part);
     edit.card = card;
     edit.saved = text;
@@ -341,7 +378,23 @@ fn definition_of(text: &str) -> Result<ProjectModelDefinition, String> {
     };
     let device = DeviceModel::from_parsed(card, Path::new("model.lib"), None);
     let mut definition = ProjectModelDefinition::from_device_model(&device);
-    definition.source_text = super::card::part_text(text, &card.name, false).map(|card| card.text);
+    let body = super::card::part_text(text, &card.name, false)
+        .ok_or_else(|| "The text must be one model card.".to_owned())?;
+    let span = body.first_line..body.first_line + body.text.lines().count();
+    for (line, value) in text.lines().enumerate() {
+        if !span.contains(&line) && !value.trim().is_empty() && !value.trim_start().starts_with('*')
+        {
+            return Err(format!(
+                "Line {}: only comments are allowed outside the model card.",
+                line + 1
+            ));
+        }
+    }
+    // The editor owns the leading comment block as well as trailing notes.
+    if body.first_line != 0 {
+        definition.description.clear();
+    }
+    definition.source_text = Some(text.to_owned());
     definition.validate()?;
     Ok(definition)
 }
@@ -510,6 +563,7 @@ fn saved(edit: &mut ModelEdit, library: &str, name: &str) {
     edit.card = name.to_owned();
     edit.library = Some(library.to_owned());
     edit.source_name = library.to_owned();
+    edit.site = None;
     edit.path = None;
     edit.new = false;
     edit.read_only = false;

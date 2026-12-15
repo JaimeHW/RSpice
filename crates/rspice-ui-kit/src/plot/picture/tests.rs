@@ -327,15 +327,28 @@ fn a_superseded_picture_is_called_off_and_never_shown() {
     assert!(!second_cancel.load(Ordering::Relaxed));
     *first.lock().expect("the first picture's slot") = Some(nothing_drawn());
     assert!(
-        pictures.arrived().is_none(),
+        pictures.arrived(2).is_none(),
         "the superseded picture never arrives"
     );
     *second.lock().expect("the second picture's slot") = Some(nothing_drawn());
     let (key, _, _) = pictures
-        .arrived()
+        .arrived(2)
         .expect("the picture asked for last arrives");
     assert_eq!(key, 2);
-    assert!(pictures.arrived().is_none(), "and arrives once");
+    assert!(pictures.arrived(2).is_none(), "and arrives once");
+
+    // Return to the current view before the frame consumes an intervening
+    // pan. This reuses picture 2 and never submits a new worker request.
+    let (cancel, late) = pictures.request(3, geometry);
+    *late.lock().unwrap() = Some(nothing_drawn());
+    assert!(pictures.arrived(2).is_none());
+    assert!(cancel.load(Ordering::Relaxed));
+    assert!(pictures.pending.is_none());
+    let (cancel, late) = pictures.request(4, geometry);
+    assert!(pictures.arrived(2).is_none());
+    assert!(cancel.load(Ordering::Relaxed));
+    *late.lock().unwrap() = Some(nothing_drawn());
+    assert!(pictures.arrived(4).is_none());
 }
 
 /// `curves` copies of a curve, each with an identity of its own.

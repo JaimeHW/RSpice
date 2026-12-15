@@ -61,9 +61,7 @@ impl LicenseDialogHost for RSpiceApp {
 fn a_verified_key_names_where_this_platform_keeps_it() {
     let mut app = RSpiceApp::test_instance();
     let cloud = &mut *app.state.cloud;
-    open_license_dialog(&mut cloud.license_dialog, cloud.license.as_ref());
-    app.state.cloud.license_dialog.text = license::SAMPLE_KEY.to_owned();
-    verify_license_input(&mut app.state.cloud.license_dialog);
+    open_license_dialog(&mut cloud.license_dialog, Some(&super::display_license()));
     let shown = shown_texts(&mut app);
     assert!(
         !shown.iter().any(|text| text.contains("%APPDATA%")),

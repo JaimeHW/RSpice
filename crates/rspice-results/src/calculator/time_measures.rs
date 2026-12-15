@@ -181,6 +181,9 @@ fn math(message: String) -> EvaluationError {
 struct Crossing {
     x: f64,
     rising: bool,
+    // Number of gaps encountered. Even two thresholds on the same trace
+    // must agree on this before they can define one continuous edge.
+    segment: usize,
 }
 
 /// Every crossing of `level`, in domain order — which is storage order, so
@@ -200,6 +203,7 @@ struct Crossings<I> {
     previous: Option<(f64, f64, bool)>,
     /// The first at-level sample since then.
     at_level: Option<f64>,
+    segment: usize,
 }
 
 impl<I: Iterator<Item = (f64, f64)>> Iterator for Crossings<I> {
@@ -208,24 +212,25 @@ impl<I: Iterator<Item = (f64, f64)>> Iterator for Crossings<I> {
     fn next(&mut self) -> Option<Crossing> {
         loop {
             let (x, value) = self.pairs.next()?;
-            let delta = value - self.level;
-            if !delta.is_finite() {
+            if !value.is_finite() {
+                self.segment += 1;
                 self.previous = None;
                 self.at_level = None;
                 continue;
             }
-            if delta == 0.0 {
+            if value == self.level {
                 if self.previous.is_some() && self.at_level.is_none() {
                     self.at_level = Some(x);
                 }
                 continue;
             }
-            let above = delta > 0.0;
+            let above = value > self.level;
             let crossed = match self.previous {
-                Some((x0, y0, was_above)) if was_above != above => Some(
-                    self.at_level
-                        .unwrap_or_else(|| x0 + (self.level - y0) * (x - x0) / (value - y0)),
-                ),
+                Some((x0, y0, was_above)) if was_above != above => {
+                    Some(self.at_level.unwrap_or_else(|| {
+                        super::functions::crossing(x0, y0, x, value, self.level)
+                    }))
+                }
                 _ => None,
             };
             self.previous = Some((x, value, above));
@@ -234,6 +239,7 @@ impl<I: Iterator<Item = (f64, f64)>> Iterator for Crossings<I> {
                 return Some(Crossing {
                     x: at,
                     rising: above,
+                    segment: self.segment,
                 });
             }
         }
@@ -248,6 +254,7 @@ fn crossings<'a>(trace: &Series<'a>, level: f64) -> Crossings<Pairs<'a>> {
         level,
         previous: None,
         at_level: None,
+        segment: 0,
     }
 }
 
@@ -295,7 +302,7 @@ fn mid_level(name: &str, trace: &Series) -> Result<f64, EvaluationError> {
             "{name} needs a signal that moves; every sample is {low}"
         )));
     }
-    Ok((low + high) * 0.5)
+    Ok(low.midpoint(high))
 }
 
 /// The level at `index`, or the mid level when the call stops before it.
@@ -493,8 +500,9 @@ fn edge_query<'q, 'a>(
         }
         _ => {}
     }
-    let from = initial + theta1 / 100.0 * (last - initial);
-    let to = initial + theta2 / 100.0 * (last - initial);
+    let threshold = |percent| super::functions::crossing(initial, 0., last, 100., percent);
+    let from = threshold(theta1);
+    let to = threshold(theta2);
     let direction = if rising { Edge::Rising } else { Edge::Falling };
     Ok(EdgeQuery {
         trace,
@@ -517,8 +525,9 @@ fn complete_edges<'a>(query: EdgeQuery<'_, 'a>) -> impl Iterator<Item = Measured
     // Walk both thresholds' crossings in time order. A first-threshold
     // crossing arms an edge (the latest one wins, so a runt that turned back
     // is forgotten); the next second-threshold crossing completes it.
-    let mut starts = edge_crossings(trace, from, direction).peekable();
-    let mut ends = edge_crossings(trace, to, direction).peekable();
+    let directed = move |crossing: &Crossing| direction.admits(crossing.rising);
+    let mut starts = crossings(trace, from).filter(directed).peekable();
+    let mut ends = crossings(trace, to).filter(directed).peekable();
     let mut armed = None;
     std::iter::from_fn(move || {
         loop {
@@ -528,14 +537,20 @@ fn complete_edges<'a>(query: EdgeQuery<'_, 'a>) -> impl Iterator<Item = Measured
                 (None, None) => return None,
                 (Some(_), None) => true,
                 (None, Some(_)) => false,
-                (Some(start), Some(end)) => start.total_cmp(end).is_le(),
+                (Some(start), Some(end)) => start
+                    .segment
+                    .cmp(&end.segment)
+                    .then_with(|| start.x.total_cmp(&end.x))
+                    .is_le(),
             };
             if start_first {
                 armed = starts.next();
-            } else if let (Some(end), Some(start)) = (ends.next(), armed.take()) {
+            } else if let (Some(end), Some(start)) = (ends.next(), armed.take())
+                && start.segment == end.segment
+            {
                 return Some(MeasuredEdge {
-                    start,
-                    end,
+                    start: start.x,
+                    end: end.x,
                     from,
                     to,
                 });
@@ -612,7 +627,12 @@ fn slope(name: &str, edge: &MeasuredEdge) -> Result<f64, EvaluationError> {
             edge.from, edge.to, edge.start
         )));
     }
-    Ok((edge.to - edge.from) / span)
+    let difference = edge.to - edge.from;
+    Ok(if difference.is_finite() {
+        difference / span
+    } else {
+        edge.to / span - edge.from / span
+    })
 }
 
 /// `rise(w[, theta1, theta2[, n[, initial, final]]])` — the time the nth
@@ -674,10 +694,11 @@ fn pulse_width(name: &str, trace: &Series, args: &[Argument]) -> Result<f64, Eva
             None if crossing.rising == high => {
                 starts += 1;
                 if starts == wanted {
-                    start = Some(crossing.x);
+                    start = Some(crossing);
                 }
             }
-            Some(at) if crossing.rising != high => return Ok(crossing.x - at),
+            Some(at) if crossing.segment != at.segment => break,
+            Some(at) if crossing.rising != high => return Ok(crossing.x - at.x),
             _ => {}
         }
     }
@@ -685,7 +706,7 @@ fn pulse_width(name: &str, trace: &Series, args: &[Argument]) -> Result<f64, Eva
         None => math(format!(
             "{name} finds {starts} {polarity} pulse(s) through {level}, not {wanted}"
         )),
-        Some(at) => math(format!(
+        Some(Crossing { x: at, .. }) => math(format!(
             "the {} {polarity} pulse through {level} starts at {at} and does not end in the window",
             nth(wanted),
         )),
@@ -729,33 +750,14 @@ fn duty_shares(
     mut cycle: impl FnMut(f64, f64),
 ) -> Result<(), EvaluationError> {
     let level = level_or_mid(name, args, 0, trace)?;
-    // The cycles started and not yet whole: each start, the rise that ends it and the first
-    // fall after it, as they arrive. Only the latest start awaits its rise, and a fall reaches
-    // every start still awaiting one, so the cycles become whole in the order they started.
-    let mut open: std::collections::VecDeque<(f64, Option<f64>, Option<f64>)> =
-        std::collections::VecDeque::new();
-    let mut whole = 0usize;
-    for crossing in crossings(trace, level) {
-        if crossing.rising {
-            if let Some(latest) = open.back_mut() {
-                latest.1 = Some(crossing.x);
-            }
-            open.push_back((crossing.x, None, None));
-        } else {
-            for started in open.iter_mut().filter(|started| started.2.is_none()) {
-                started.2 = Some(crossing.x);
-            }
-        }
-        while let Some(&(start, Some(repeats), Some(falls))) = open.front() {
-            open.pop_front();
-            let length = repeats - start;
-            if length > 0.0 {
-                whole += 1;
-                cycle(repeats, (falls - start) / length);
-            }
+    let mut whole = false;
+    for (end, length, high) in whole_cycles(trace, level) {
+        if length > 0.0 {
+            whole = true;
+            cycle(end, high / length);
         }
     }
-    if whole == 0 {
+    if !whole {
         return Err(math(format!(
             "{name} needs a whole cycle: a rising crossing of {level}, a fall, and the next rise"
         )));
@@ -763,65 +765,109 @@ fn duty_shares(
     Ok(())
 }
 
-/// The rising crossings of the level at `args[1]` (default the mid level)
-/// that bound the cycles counted — every whole cycle in the window, or the
-/// first `args[0]` — handed to `bound` in time order; the level.
-fn counted_crossings(
+/// Each rise–fall–rise sequence from one continuous signal segment.
+/// Crossings within a segment alternate, so only one start and fall can
+/// be pending. Return completion time, length and time high.
+fn whole_cycles<'a>(trace: &Series<'a>, level: f64) -> impl Iterator<Item = (f64, f64, f64)> + 'a {
+    let (mut rise, mut fall) = (None::<Crossing>, None);
+    crossings(trace, level).filter_map(move |crossing| {
+        if !crossing.rising {
+            fall = Some(crossing.x);
+            return None;
+        }
+        let start = rise.replace(crossing);
+        let down = fall.take()?;
+        let start = start.filter(|start| start.segment == crossing.segment)?;
+        Some((crossing.x, crossing.x - start.x, down - start.x))
+    })
+}
+
+/// Every whole period or the requested number of whole periods. Do not
+/// include the gap between the last and first crossings of two segments.
+fn counted_periods(
     name: &str,
     trace: &Series,
     args: &[Argument],
-    mut bound: impl FnMut(f64),
-) -> Result<f64, EvaluationError> {
+    known_level: Option<f64>,
+    mut period: impl FnMut(f64, f64),
+) -> Result<usize, EvaluationError> {
     let cycles = match args.first() {
         Some(_) => Some(ordinal(name, "cycle count", args, 0)?),
         None => None,
     };
-    let level = level_or_mid(name, args, 1, trace)?;
-    let mut rising = 0usize;
-    for at in edge_crossings(trace, level, Edge::Rising) {
-        rising += 1;
-        bound(at);
-        if cycles.is_some_and(|wanted| rising > wanted) {
-            break;
+    let level = match known_level {
+        Some(level) => level,
+        None => level_or_mid(name, args, 1, trace)?,
+    };
+    let mut count = 0usize;
+    for (end, length, _) in whole_cycles(trace, level) {
+        if length <= 0.0 {
+            return Err(math(format!(
+                "{name} finds two rising crossings of {level} at the same instant {end}"
+            )));
+        }
+        count += 1;
+        period(end, length);
+        if cycles == Some(count) {
+            return Ok(count);
         }
     }
-    if rising < 2 {
+    if count == 0 {
         return Err(math(format!(
             "{name} needs at least one whole period between rising crossings of {level}"
         )));
     }
-    if let Some(wanted) = cycles
-        && rising <= wanted
-    {
+    if let Some(wanted) = cycles {
         return Err(math(format!(
-            "{name} finds {} whole cycle(s) between rising crossings of {level}, not {wanted}",
-            rising - 1
+            "{name} finds {count} whole cycle(s) between rising crossings of {level}, not {wanted}"
         )));
     }
-    Ok(level)
+    Ok(count)
 }
 
-/// The period between rising crossings of the level at `args[1]` (default
-/// the mid level): averaged over every whole cycle in the window, or over
-/// the first `args[0]` cycles when the call gives a count.
-///
-/// Measured across the cycles rather than from one, so jitter averages out
-/// instead of deciding the answer.
-fn mean_period(name: &str, trace: &Series, args: &[Argument]) -> Result<f64, EvaluationError> {
-    let (mut first, mut last, mut count) = (None, 0.0, 0usize);
-    let level = counted_crossings(name, trace, args, |at| {
-        first.get_or_insert(at);
-        last = at;
-        count += 1;
+fn mean_period(
+    name: &str,
+    trace: &Series,
+    args: &[Argument],
+    known_level: Option<f64>,
+) -> Result<f64, EvaluationError> {
+    let mut elapsed = crate::compensated::Sum::default();
+    let count = counted_periods(name, trace, args, known_level, |_, length| {
+        elapsed.add(length)
     })?;
-    let counted = count - 1;
-    let span = last - first.unwrap_or(last);
-    if span <= 0.0 {
-        return Err(math(format!(
-            "{name} found no elapsed time between crossings of {level}"
-        )));
+    Ok(elapsed.value() / count as f64)
+}
+
+/// The calculator's mean period for a single ascending sweep whose
+/// interval statistics have already been measured on these same columns.
+/// The statistics verify the axis and include every finite sample of a
+/// whole record. A clipped window uses the calculator's own interpolated
+/// extrema so the endpoints match `period(clip(...))` exactly.
+pub fn period_of_interval(
+    x: &crate::waveform::WaveformValues,
+    y: &crate::waveform::WaveformValues,
+    window: Option<(f64, f64)>,
+    stats: &crate::measurements::IntervalStatistics,
+) -> Option<f64> {
+    if x.len() != y.len() {
+        return None;
     }
-    Ok(span / counted as f64)
+    let trace = match (x.in_memory(), y.in_memory()) {
+        (Some(x), Some(y)) => Series::memory(x, y),
+        _ => Series::stored(x, y),
+    };
+    let (first, last) = trace.ends()?;
+    if first >= last {
+        return None;
+    }
+    let (trace, level) = match window {
+        Some((from, to)) => (trace.clipped(from, to).ok()?, None),
+        None if stats.min < stats.max => (trace, Some(stats.min.midpoint(stats.max))),
+        None => return None,
+    };
+    mean_period("period", &trace, &[], level)
+        .ok()
+        .filter(|period| period.is_finite() && *period > 0.0)
 }
 
 /// Each counted period, standing at the rising crossing that ends it.
@@ -830,23 +876,18 @@ fn periods(
     trace: &Series,
     args: &[Argument],
 ) -> Result<(Vec<f64>, Vec<f64>), EvaluationError> {
-    let mut rising = Vec::new();
-    let level = counted_crossings(name, trace, args, |at| rising.push(at))?;
-    let lengths: Vec<f64> = rising.windows(2).map(|pair| pair[1] - pair[0]).collect();
-    if let Some(index) = lengths.iter().position(|&length| length <= 0.0) {
-        return Err(math(format!(
-            "{name} finds two rising crossings of {level} at the same instant {}",
-            rising[index]
-        )));
-    }
-    rising.remove(0);
-    Ok((rising, lengths))
+    let (mut ends, mut lengths) = (Vec::new(), Vec::new());
+    counted_periods(name, trace, args, None, |end, length| {
+        ends.push(end);
+        lengths.push(length);
+    })?;
+    Ok((ends, lengths))
 }
 
 /// `period(w[, n[, level]])` — the mean period, over the first `n` cycles
 /// when given.
 fn period(name: &str, trace: &Series, args: &[Argument]) -> Result<f64, EvaluationError> {
-    mean_period(name, trace, args)
+    mean_period(name, trace, args, None)
 }
 
 fn period_trace(
@@ -860,7 +901,7 @@ fn period_trace(
 
 /// `frequency(w[, n[, level]])` — the reciprocal of `period`.
 fn frequency(name: &str, trace: &Series, args: &[Argument]) -> Result<f64, EvaluationError> {
-    Ok(1.0 / mean_period(name, trace, args)?)
+    Ok(1.0 / mean_period(name, trace, args, None)?)
 }
 
 fn frequency_trace(

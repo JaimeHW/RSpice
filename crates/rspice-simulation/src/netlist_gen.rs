@@ -390,6 +390,7 @@ pub struct NetlistGenerator<'a> {
     /// The parts' parameters a run sweeps, which the deck writes as deck
     /// parameters; `None` writes every part as drawn.
     part_sweeps: Option<&'a PartSweepRoutes>,
+    tolerances: passives::ToleranceRoutes,
 }
 
 impl<'a> NetlistGenerator<'a> {
@@ -421,6 +422,7 @@ impl<'a> NetlistGenerator<'a> {
             emission_map: EmissionMap::default(),
             master_geometry: Vec::new(),
             part_sweeps: None,
+            tolerances: Default::default(),
         }
     }
 

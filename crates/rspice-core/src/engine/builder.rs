@@ -1149,6 +1149,67 @@ fn materialize_statistical_element(
     Ok(())
 }
 
+/// A Run Set trial enters through the deck's trial directive, not the batch
+/// driver. Each part already has one independent deck parameter. Sample it
+/// once before flattening, so a shared master never shares a draw. Sampling
+/// separately preserves the process sampler's dimensions and correlations.
+fn trial_tolerances(
+    netlist: &Netlist,
+) -> Result<crate::netlist::SpectreStatisticsPlan, SimulationError> {
+    use crate::netlist::{
+        PartToleranceDistribution, SpectreDistribution, SpectreSpread, SpectreStatisticsPlan,
+        SpectreVariation, SpectreVariationScope,
+    };
+    let mut plan = SpectreStatisticsPlan::default();
+    if netlist.spectre_statistical_coordinate.is_some()
+        || !netlist
+            .spectre_statistics
+            .trial
+            .is_some_and(|trial| trial.mismatch)
+    {
+        return Ok(plan);
+    }
+    for part in netlist
+        .options
+        .part_tolerances
+        .iter()
+        .filter(|part| part.relative > 0.0)
+    {
+        if netlist
+            .spectre_statistics
+            .variations
+            .iter()
+            .any(|v| v.parameter.eq_ignore_ascii_case(&part.parameter))
+        {
+            return Err(SimulationError::Circuit(format!(
+                "{} has both a .TOLERANCE and a statistical variation",
+                part.parameter
+            )));
+        }
+        let percent = part.relative * 100.0;
+        let (distribution, spread) = match part.distribution {
+            PartToleranceDistribution::Gaussian { sigmas } => (
+                SpectreDistribution::Gaussian,
+                SpectreSpread::StandardDeviation((percent / sigmas).to_string()),
+            ),
+            PartToleranceDistribution::Uniform => (
+                SpectreDistribution::Uniform,
+                SpectreSpread::HalfRange(percent.to_string()),
+            ),
+        };
+        plan.variations.push(SpectreVariation {
+            line: 0,
+            scope: SpectreVariationScope::Process,
+            parameter: part.parameter.clone(),
+            distribution,
+            spread,
+            percent: true,
+            bounds: None,
+        });
+    }
+    Ok(plan)
+}
+
 /// Record what a trial's process sampler drew, for a trial that records.
 fn record_process_draws(
     netlist: &Netlist,
@@ -1165,9 +1226,23 @@ fn record_process_draws(
             &BTreeMap::new(),
         )
         .map_err(|error| SimulationError::Circuit(error.to_string()))?;
+    let parts: BTreeMap<_, _> = netlist
+        .options
+        .part_tolerances
+        .iter()
+        .filter(|part| part.relative > 0.0)
+        .map(|part| (part.parameter.as_str(), part))
+        .collect();
     for (variable, quantity) in quantities {
         if let Some(&value) = drawn.get(&variable) {
-            crate::statistical_draws::record(|| crate::statistical_draws::Draw { quantity, value });
+            let (quantity, scale) = match parts.get(variable.as_str()) {
+                Some(part) => part.recorded_quantity(quantity),
+                None => (quantity, 1.0),
+            };
+            crate::statistical_draws::record(|| crate::statistical_draws::Draw {
+                quantity,
+                value: value * scale,
+            });
         }
     }
     Ok(())
@@ -7018,7 +7093,10 @@ impl Engine {
             }
             _ => netlist,
         };
-        let netlist = if netlist.spectre_statistics.variations.is_empty() {
+        let tolerances = trial_tolerances(netlist)?;
+        let netlist = if netlist.spectre_statistics.variations.is_empty()
+            && tolerances.variations.is_empty()
+        {
             netlist
         } else if let Some(coordinate) = requested_coordinate {
             check_build_abort(abort)?;
@@ -7027,16 +7105,39 @@ impl Engine {
                 .sample_process(&netlist.params, &coordinate)
                 .map_err(|error| SimulationError::Circuit(error.to_string()))?;
             check_build_abort(abort)?;
-            record_process_draws(netlist, &statistical_process)?;
+            statistical_base = netlist.clone();
+            if !tolerances.variations.is_empty() {
+                // The parameter is global only so its value can travel
+                // through the X arguments. It represents device mismatch.
+                // Use the mismatch sampler's Latin padding so a part never
+                // reuses the first process variable's Halton dimension.
+                use crate::netlist::SpectreSampling;
+                let mut part_coordinate = coordinate.clone();
+                if let SpectreSampling::LowDiscrepancy { strata } = coordinate.sampling {
+                    part_coordinate.sampling = SpectreSampling::LatinHypercube { strata };
+                }
+                statistical_process.extend(
+                    tolerances
+                        .sample_process(&netlist.params, &part_coordinate)
+                        .map_err(|error| SimulationError::Circuit(error.to_string()))?,
+                );
+                statistical_base
+                    .spectre_statistics
+                    .variations
+                    .extend(tolerances.variations);
+            }
+            record_process_draws(&statistical_base, &statistical_process)?;
             // A Monte Carlo trial that keeps its parameters writes them into
             // the run's log.
-            if let Some(line) = netlist
+            if let Some(line) = statistical_base
                 .spectre_statistics
-                .trial_draws_line(&statistical_process)
+                .trial_draws_line_with_parts(
+                    &statistical_process,
+                    &statistical_base.options.part_tolerances,
+                )
             {
                 log::info!("{line}");
             }
-            statistical_base = netlist.clone();
             for (name, value) in &statistical_process {
                 statistical_base.params.set(name, *value);
             }

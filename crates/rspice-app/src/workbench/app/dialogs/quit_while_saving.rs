@@ -118,6 +118,13 @@ impl RSpiceApp {
                 .confirmation_dialog
                 .take_canonical_save(save.transaction);
         }
+        if self.state.external_work() {
+            self.state
+                .workbench
+                .confirmation_dialog
+                .show(ConfirmationAction::Exit);
+            return;
+        }
         self.state.models.clear_project_model_editor();
         self.execute_pending_action(ConfirmationAction::Exit, None, None, None);
     }

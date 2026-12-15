@@ -213,7 +213,7 @@ fn selected_result_trace(
     // them read to those, and one panel holds one precision.
     let unit = crate::workbench::documents::result_document::browser_signal_unit(
         &waveform.name,
-        waveform.unit.as_deref(),
+        analysis.display_unit(waveform).as_deref(),
         crate::workbench::documents::result_document::analysis_default_unit(analysis.analysis_type),
     )
     .to_owned();

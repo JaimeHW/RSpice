@@ -54,14 +54,19 @@ pub struct PreparingDeck {
 }
 
 /// What a press waits for on the files of the deck it took, on disk.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiskWait {
+    /// The user pressed Run or Check before the root finished opening.
+    Opening(rspice_app_state::state::DeckId),
     /// Their read, away from the frame: a file whose length or time moved
     /// since it was read is read to tell whether its text changed.
     Reading(rspice_app_state::state::DeckId),
     /// The reader's answer for a file changed on disk while its tab held
     /// edits: Reload or Keep mine above the deck.
-    Answer(rspice_app_state::state::DeckId),
+    Answer(
+        rspice_app_state::state::DeckId,
+        std::sync::Arc<std::path::Path>,
+    ),
 }
 
 impl PreparingDeck {

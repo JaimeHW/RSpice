@@ -71,7 +71,10 @@ pub fn starter_hdl_source(
 ) -> String {
     use crate::state::PortDirection;
 
-    let verilog = view_type == crate::state::ViewType::Verilog;
+    let verilog = matches!(
+        view_type,
+        crate::state::ViewType::Verilog | crate::state::ViewType::SystemVerilog
+    );
 
     let declared = ports
         .iter()

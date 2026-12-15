@@ -6,12 +6,22 @@ use std::collections::HashMap;
 
 use super::dc_family::Sources;
 use super::*;
+use rspice_core::analysis::MeasurementUnit;
 use rspice_results::saved_output::SavedOutputDcMember;
+
+/// Only legacy scalars may omit their unit. Keeping Unknown prevents an
+/// incompatible value from passing a verification limit in any unit.
+fn scalar_measurement_unit(wave: &RetainedWaveform) -> MeasurementUnit {
+    wave.unit
+        .as_deref()
+        .and_then(|unit| MeasurementUnit::known(unit).ok())
+        .unwrap_or(MeasurementUnit::Unknown)
+}
 
 enum ResolvedOutput<W> {
     Single(W),
     /// The one number the expression evaluates to, which draws nothing.
-    Value(ScalarOutputValue),
+    Value(ScalarOutputValue, MeasurementUnit),
     DcFamily(Vec<W>),
 }
 
@@ -20,13 +30,16 @@ impl<W: OutputWaveform> ResolvedOutput<W> {
     /// evaluates to one: then the number alone, since a number is not a
     /// trace.
     fn single((waveform, value): super::Resolved<W>) -> Self {
-        value.map_or(Self::Single(waveform), Self::Value)
+        match value {
+            Some(value) => Self::Value(value, scalar_measurement_unit(waveform.as_ref())),
+            None => Self::Single(waveform),
+        }
     }
 
     fn waveforms_mut(&mut self) -> &mut [W] {
         match self {
             Self::Single(waveform) => std::slice::from_mut(waveform),
-            Self::Value(_) => &mut [],
+            Self::Value(..) => &mut [],
             Self::DcFamily(waveforms) => waveforms,
         }
     }
@@ -37,7 +50,7 @@ impl<W: OutputWaveform> ResolvedOutput<W> {
                 waveform_name: waveform.as_ref().name.clone(),
                 sample_count: waveform.as_ref().x.len() as u64,
             },
-            Self::Value(value) => SavedOutputMaterializationStatus::Evaluated { value: *value },
+            Self::Value(value, _) => SavedOutputMaterializationStatus::Evaluated { value: *value },
             Self::DcFamily(waveforms) => SavedOutputMaterializationStatus::MaterializedDcFamily {
                 members: waveforms
                     .iter()
@@ -55,7 +68,7 @@ impl<W: OutputWaveform> ResolvedOutput<W> {
     fn into_waveforms(self) -> impl Iterator<Item = W> {
         let (single, family) = match self {
             Self::Single(waveform) => (Some(waveform), Vec::new()),
-            Self::Value(_) => (None, Vec::new()),
+            Self::Value(..) => (None, Vec::new()),
             Self::DcFamily(waveforms) => (None, waveforms),
         };
         single.into_iter().chain(family)
@@ -233,6 +246,7 @@ fn materialize_with_engine_policy<W: OutputWaveform>(
     let mut destinations = destinations(analysis);
     for contract in contracts {
         let captured = bindings::capture(contract, analysis, &source, family.as_ref());
+        let mut scalar_unit = None;
         let bound = captured.as_ref().ok().and_then(Option::as_ref);
         let status = if let Err(reason) = &captured {
             SavedOutputMaterializationStatus::Unavailable {
@@ -247,7 +261,8 @@ fn materialize_with_engine_policy<W: OutputWaveform>(
             let evaluated = (contract.kind() == SavedOutputKind::DerivedExpression)
                 .then(|| resolve_output(contract, analysis, &source, family.as_ref(), bound));
             match evaluated {
-                Some(Ok(ResolvedOutput::Value(value))) => {
+                Some(Ok(ResolvedOutput::Value(value, unit))) => {
+                    scalar_unit = Some(unit);
                     SavedOutputMaterializationStatus::Evaluated { value }
                 }
                 Some(Err(reason)) => SavedOutputMaterializationStatus::Unavailable { reason },
@@ -265,13 +280,18 @@ fn materialize_with_engine_policy<W: OutputWaveform>(
                 bound,
                 &destinations,
             ) {
-                Ok(output) => adopt_output(analysis, output, &mut destinations),
+                Ok(output) => {
+                    if let ResolvedOutput::Value(_, unit) = &output {
+                        scalar_unit = Some(unit.clone());
+                    }
+                    adopt_output(analysis, output, &mut destinations)
+                }
                 Err(reason) => SavedOutputMaterializationStatus::Unavailable { reason },
             }
         };
-        analysis
-            .saved_output_receipts
-            .push(contract.receipt(status, captured.ok().flatten()));
+        let mut receipt = contract.receipt(status, captured.ok().flatten());
+        receipt.scalar_unit = scalar_unit;
+        analysis.saved_output_receipts.push(receipt);
     }
 }
 
@@ -454,6 +474,9 @@ pub fn materialize_deferred_saved_output<W: OutputWaveform>(
         &destinations,
     )?;
     let mut candidate = analysis.clone();
+    if let ResolvedOutput::Value(_, unit) = &output {
+        candidate.saved_output_receipts[receipt_index].scalar_unit = Some(unit.clone());
+    }
     candidate.saved_output_receipts[receipt_index].status =
         adopt_output(&mut candidate, output, &mut destinations);
     candidate.validate_retained_evidence()?;
@@ -496,6 +519,7 @@ pub fn late_scalar_receipt<W: OutputWaveform>(
         return None;
     }
     let complex_policy = output.complex_policy_in_effect();
+    let mut scalar_unit = None;
     let status = match source_waveforms(analysis) {
         Err(reason) => SavedOutputMaterializationStatus::Unavailable { reason },
         // A family's members are each a trace of their own, never one number.
@@ -507,7 +531,10 @@ pub fn late_scalar_receipt<W: OutputWaveform>(
             &output.name,
             complex_policy,
         ) {
-            Ok((_, Some(value))) => SavedOutputMaterializationStatus::Evaluated { value },
+            Ok((wave, Some(value))) => {
+                scalar_unit = Some(scalar_measurement_unit(wave.as_ref()));
+                SavedOutputMaterializationStatus::Evaluated { value }
+            }
             Ok((_, None)) => return None,
             Err(reason) => SavedOutputMaterializationStatus::Unavailable { reason },
         },
@@ -519,6 +546,7 @@ pub fn late_scalar_receipt<W: OutputWaveform>(
     bytes.extend_from_slice(analysis_id.as_uuid().as_bytes());
     bytes.extend_from_slice(output.source_expression.as_bytes());
     Some(rspice_results::saved_output::SavedOutputReceipt {
+        scalar_unit,
         output_id: output.id,
         output_revision: output.revision,
         analysis_id,

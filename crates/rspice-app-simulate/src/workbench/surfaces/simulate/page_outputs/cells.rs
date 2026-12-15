@@ -138,7 +138,17 @@ enum Wrong {
 
 pub(super) fn row_cells(output: &SavedOutput, index: usize, facts: &Facts<'_>) -> Vec<Cell> {
     let limit = facts.limits.get(&output.id).copied();
-    let unit = limit.map_or_else(|| output.value_unit(), |limit| limit.unit.clone());
+    let receipt = facts
+        .judged
+        .and_then(|(_, run)| facts.simulation.nominal_scalar_output(run, output.id));
+    let requested = limit.map_or("", |limit| limit.unit.as_str());
+    let unit = if requested.is_empty() {
+        receipt
+            .and_then(|receipt| receipt.scalar_display_unit())
+            .map_or_else(|| output.value_unit(), str::to_owned)
+    } else {
+        requested.to_owned()
+    };
     let judged = facts.judged.and_then(|(sheet, _)| {
         let limit = limit?;
         let row = sheet
@@ -155,11 +165,9 @@ pub(super) fn row_cells(output: &SavedOutput, index: usize, facts: &Facts<'_>) -
             .unwrap_or(0);
         row.cells.get(point)
     });
-    let value = nominal.and_then(|cell| cell.value).or_else(|| {
-        facts
-            .judged
-            .and_then(|(_, run)| nominal_value(facts.simulation, run, output.id))
-    });
+    let value = nominal
+        .and_then(|cell| cell.value)
+        .or_else(|| receipt.and_then(|receipt| receipt.scalar_in(requested)));
     let unmeasured = value
         .is_none()
         .then(|| {
@@ -193,33 +201,6 @@ pub(super) fn row_cells(output: &SavedOutput, index: usize, facts: &Facts<'_>) -
         Cell::text(status_words(wrong, &unit, facts.digits))
     });
     cells
-}
-
-/// The one number the run gives `output` at its nominal point: where an
-/// analysis of the run's own reference point holds one, else the first. An
-/// output the test gained since the run reads what the run's data gives it.
-fn nominal_value(
-    simulation: &SimulationState,
-    run: &SimulationRun,
-    output: SavedOutputId,
-) -> Option<f64> {
-    let mut first = None;
-    for (position, receipt) in simulation.output_receipts(run, output) {
-        let Some(value) = receipt.value() else {
-            continue;
-        };
-        let nominal = run
-            .analyses
-            .get(position)
-            .and_then(|analysis| analysis.provenance())
-            .and_then(|provenance| provenance.pvt_point())
-            .is_none_or(|point| point.is_nominal());
-        if nominal {
-            return Some(value.value());
-        }
-        first.get_or_insert(value.value());
-    }
-    first
 }
 
 /// Why the run gives `output` no value or trace, in its own words, when it
@@ -277,8 +258,13 @@ pub(crate) fn reading_sentence(model: &Model, output: &SavedOutput, test: &str) 
     let Some(run) = super::super::output_evidence::selected_plan_dataset(model) else {
         return Some(format!("It is read on the next run of {test}."));
     };
-    if let Some(value) = nominal_value(&model.simulation, run, output.id) {
-        let reading = reading_text(value, &output.value_unit(), significant_digits(model));
+    if let Some(receipt) = model.simulation.nominal_scalar_output(run, output.id)
+        && let Some(value) = receipt.value()
+    {
+        let unit = receipt
+            .scalar_display_unit()
+            .map_or_else(|| output.value_unit(), str::to_owned);
+        let reading = reading_text(value.value(), &unit, significant_digits(model));
         return Some(format!("It reads {reading} on Run {}.", run.id));
     }
     unmeasured(&model.simulation, run, output).map(|reason| format!("{reason}."))

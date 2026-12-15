@@ -22,7 +22,6 @@ use crate::workbench::app::drawing_sheet_edit::{
 };
 use crate::workbench::app_state::Model;
 use crate::workbench::design_system::{Problem, problem_line};
-use rspice_ui_kit::panels::section_header;
 
 /// What the Size menu offers: a standard size, or a one-off size the sheet
 /// states its own edges for.
@@ -43,7 +42,9 @@ pub(super) fn sheet_section(
     edit: &mut Option<PanelEdit>,
 ) {
     let top = ui.cursor().min;
-    section_header(ui, "Sheet", None);
+    if !super::section_open(ui, "Sheet", None, *panel.reveal_sheet_section) {
+        return;
+    }
     // Sheet properties asks for this section; bring it to the top once.
     if std::mem::take(panel.reveal_sheet_section) {
         ui.scroll_to_rect(

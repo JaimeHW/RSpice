@@ -30,6 +30,8 @@
 //! for the one container that holds its key; no menu, shortcut profile or
 //! Repeat reaches one of those.
 
+mod tolerances;
+
 use crate::workbench::RSpiceApp;
 use crate::workbench::commands::vocabulary::ShellCommand;
 use crate::workbench::commands::{
@@ -429,6 +431,11 @@ impl RSpiceApp {
     /// hierarchy checked, and last what the project feature hands over and
     /// the project's file commands.
     pub(crate) fn after_contribution(&mut self) {
+        requests::drain(
+            self,
+            |app| &mut app.state.workbench.outbox,
+            tolerances::answer,
+        );
         requests::drain(
             self,
             |app| &mut app.state.workbench.outbox,

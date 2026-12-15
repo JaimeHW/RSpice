@@ -1797,6 +1797,59 @@ fn closing_an_include_tab_lets_go_of_its_editor() {
     );
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn run_findings_land_offscreen_and_reject_a_revision_edited_while_blocked() {
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+
+    let mut harness = harness();
+    open_deck(&mut harness, "test.cir", "amp\nR1 a\n.op\n.end\n");
+    crate::workbench::documents::deck_files::read_decks_away_here();
+    let messages =
+        crate::workbench::MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates);
+    let netlist = &mut harness.state.netlist;
+    let turn = Arc::clone(&netlist.live_check.turn);
+    let held = turn.lock().unwrap();
+    let resolutions = BTreeMap::new();
+    bring_findings_current(&harness.model, netlist, &resolutions, messages);
+    assert!(netlist.live_check.running.is_some());
+    assert_eq!(netlist.live_check.turns.taken.load(Ordering::SeqCst), 0);
+    assert_eq!(netlist.diag_revision, None);
+    let first = netlist.revision;
+    harness
+        .model
+        .simulation
+        .source
+        .netlist_content
+        .set("amp\nR1 a 0 1k\n.op\n.end\n".to_owned());
+    netlist.revision += 1;
+    drop(held);
+
+    // No editor paint. Only poll as the frame loop does on other pages.
+    let land = |netlist: &mut super::super::NetlistDocumentState| {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while netlist.live_check.running.is_some() {
+            assert!(Instant::now() < deadline);
+            poll_findings(&harness.model, netlist);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    land(netlist);
+    assert_eq!(netlist.diag_revision, None);
+    assert!(netlist.diagnostics.is_empty());
+    bring_findings_current(&harness.model, netlist, &resolutions, messages);
+    land(netlist);
+    assert_eq!(netlist.diag_revision, Some(first + 1));
+    assert_eq!(netlist.live_check.turns.taken.load(Ordering::SeqCst), 2);
+    assert!(
+        !netlist
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == DiagnosticSeverity::Error)
+    );
+}
+
 /// A check that reports after the text moved on is dropped: what it found
 /// in the text before is never shown against the newer text, and the check
 /// of the text as it stands is.

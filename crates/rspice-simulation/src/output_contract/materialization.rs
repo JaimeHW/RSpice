@@ -93,14 +93,18 @@ fn resolve_derived_expression<W: OutputWaveform>(
         output_name,
         &events::WithEvents::new(&values, analysis.result_payload.as_ref(), waveforms),
         waveforms.first(),
+        analysis.waveform_coordinate_unit(),
+        |signal| calculator::retained::find_waveform(waveforms, signal),
     )
 }
 
-fn resolve_derived_with<W: OutputWaveform>(
+fn resolve_derived_with<'a, W: OutputWaveform>(
     expression: &str,
     output_name: &str,
     context: &impl calculator::evaluator::EvaluationContext,
     axis_source: Option<&W>,
+    x: Option<&str>,
+    source: impl Fn(&str) -> Option<&'a RetainedWaveform>,
 ) -> Result<Resolved<W>, String> {
     let parsed = calculator::spice_parser::Parser::new(expression)
         .try_parse()
@@ -128,12 +132,17 @@ fn resolve_derived_with<W: OutputWaveform>(
         ),
         _ => None,
     };
-    calculator::retained::evaluated_waveform(
+    // The solved basis can be discarded immediately after adoption. State
+    // the unit on the samples now, including the linear dimensionless unit
+    // "1" (an empty producer label means unstated, not dimensionless).
+    let unit = calculator::retained::saved_expression_unit(&parsed, x, source);
+    let mut waveform = calculator::retained::evaluated_waveform(
         value,
         output_name,
         axis_source.map(|source| &source.as_ref().x),
-    )
-    .map(|waveform| (W::from_retained(waveform), scalar))
+    )?;
+    waveform.unit = unit;
+    Ok((W::from_retained(waveform), scalar))
 }
 fn resolve_device_quantity<W: OutputWaveform>(
     expression: &str,
@@ -234,4 +243,45 @@ fn clone_with_name<W: OutputWaveform>(source: &W, name: &str) -> W {
     let mut waveform = source.clone();
     waveform.as_mut().name = name.to_owned();
     waveform
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rspice_results::analysis_type::AnalysisType;
+    use rspice_results::saved_output::ComplexExpressionPolicy;
+
+    #[test]
+    fn saved_output_dimensions_follow_the_bound_operands() {
+        let mut analysis = AnalysisResult::new(1, AnalysisType::Transient, "tran", 0.0);
+        analysis.waveforms = vec![
+            RetainedWaveform::new("V(in)", vec![0., 1.], vec![1., 2.]).with_unit("V"),
+            RetainedWaveform::new("V(out)", vec![0., 1.], vec![0.5, 1.]).with_unit("V"),
+            RetainedWaveform::new("I(vdd)", vec![0., 1.], vec![0.25, 0.5]).with_unit("A"),
+        ];
+        let read = |expression| {
+            resolve_derived_expression(
+                expression,
+                &analysis,
+                &analysis.waveforms,
+                "alias",
+                ComplexExpressionPolicy::Rectangular,
+            )
+        };
+        for (text, label, first) in [
+            ("V(out)/V(in)", "1", 0.5),
+            ("db(V(out)/V(in))", "dB", -6.020599913279624),
+            ("V(out)/I(vdd)", "Ω", 2.0),
+            ("V(out)*I(vdd)", "W", 0.125),
+            ("deriv(V(out))", "V/s", 0.5),
+            ("max(V(out)*I(vdd))", "W", 0.5),
+        ] {
+            let (wave, _) = read(text).unwrap_or_else(|error| panic!("{text}: {error}"));
+            assert_eq!(wave.unit.as_deref(), Some(label), "{text}");
+            assert!((wave.y.sample(0).unwrap() - first).abs() < 1e-10, "{text}");
+        }
+        assert_eq!(read("V(out)+I(vdd)").unwrap().0.unit, None);
+        assert!(read("V(out)+V(missing)").is_err());
+        assert!(read("V(out)/").is_err());
+    }
 }

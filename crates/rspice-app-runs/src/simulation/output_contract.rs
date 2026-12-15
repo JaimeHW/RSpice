@@ -210,6 +210,9 @@ mod tests {
                 "save = {save}: nothing is drawn beside the source"
             );
             let receipt = &analysis.saved_output_receipts[0];
+            assert_eq!(receipt.scalar_display_unit(), Some("V"));
+            assert_eq!(receipt.scalar_in("mV"), Some(4000.0));
+            assert_eq!(receipt.scalar_in("A"), None);
             assert_eq!(
                 receipt.status,
                 SavedOutputMaterializationStatus::Evaluated {

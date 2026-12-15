@@ -28,9 +28,7 @@ impl AppState {
             return;
         };
         // A pack holds the project as saved, so unsaved changes are saved first, in one prompt.
-        if rspice_app_services::workbench::lifecycle::project_lifecycle::has_unsaved_changes_fresh(
-            self,
-        ) {
+        if self.file_changes() {
             self.workbench
                 .confirmation_dialog
                 .show(ConfirmationAction::PackWithResults);
@@ -91,7 +89,19 @@ impl AppState {
             },
             Some(ProjectPackJob::Opening { job, .. }) => match job.take_outcome() {
                 Some(JobOutcome::Done(project)) => {
-                    self.load_project_from_path(&project);
+                    let kind = rspice_app_services::services::recent_files::RecentKind::Project;
+                    if crate::workbench::app::project_transactions::hold_for_configuration_edits(
+                        self,
+                        ConfirmationAction::OpenRecent,
+                        Some((project.clone(), kind)),
+                    ) {
+                        return;
+                    }
+                    if self.file_changes() || rspice_app_workbench::workbench::framework::feature::ModelsPort::model_editor_has_unsaved_changes(&*self.models) {
+                        self.workbench.confirmation_dialog.show_recent(project, rspice_app_services::services::recent_files::RecentKind::Project);
+                    } else {
+                        self.load_project_from_path(&project);
+                    }
                 }
                 Some(JobOutcome::Failed(reason)) => {
                     self.report_failure("Project open failed", reason);

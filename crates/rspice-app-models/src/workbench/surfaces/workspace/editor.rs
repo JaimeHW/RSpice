@@ -58,6 +58,7 @@ pub struct ModelEdit {
     /// for a model written here until it is given a file.
     pub source_name: String,
     pub path: Option<PathBuf>,
+    pub site: Option<rspice_model_library::ModelEditSite>,
     pub subcircuit: bool,
     /// A part RSpice may not write where it is kept, one RSpice ships or
     /// one of a library folder: its text is shown, and editing it starts a
@@ -260,6 +261,7 @@ impl ModelEdit {
     fn copy_into_project(&mut self) {
         self.read_only = false;
         self.new = true;
+        self.site = None;
         self.source_name.clear();
         self.path = None;
     }
@@ -286,6 +288,7 @@ impl ModelEdit {
             name: self.name.clone(),
             card: self.card.clone(),
             library: self.library.clone(),
+            site: self.site.clone(),
             subcircuit: self.subcircuit,
             new: self.new,
             text: self.text.to_string(),
@@ -298,6 +301,7 @@ impl ModelEdit {
     /// Whether `kept` holds the edit as it stands.
     fn is_kept_in(&self, kept: &UnsavedModelEdit) -> bool {
         kept.key == self.key
+            && kept.site == self.site
             && kept.name == self.name
             && kept.card == self.card
             && kept.library == self.library
@@ -339,7 +343,12 @@ pub(super) fn recover(
         source_name: part
             .map(|part| part.source_name.clone())
             .unwrap_or_default(),
-        path: part.and_then(|part| part.path.clone()),
+        path: recovered
+            .site
+            .as_ref()
+            .map(|s| s.member.path.clone())
+            .or_else(|| part.and_then(|p| p.path.clone())),
+        site: recovered.site,
         subcircuit: recovered.subcircuit,
         read_only: part.is_some_and(|part| !writable(catalog, part)),
         new: recovered.new || part.is_none(),
@@ -381,9 +390,6 @@ pub(super) fn writable(catalog: &Catalog, part: &PartRow) -> bool {
         })
 }
 
-/// `part` as it opens for editing: as a copy in this project when `copy`
-/// and the project does not own it, else where it is kept, read-only where
-/// RSpice may not write it.
 fn edit_of(catalog: &Catalog, part: &PartRow, copy: bool) -> ModelEdit {
     let text = part.text.clone().unwrap_or_default();
     let owned = owned(catalog, part);
@@ -398,6 +404,7 @@ fn edit_of(catalog: &Catalog, part: &PartRow, copy: bool) -> ModelEdit {
         } else {
             part.source_name.clone()
         },
+        site: if copied { None } else { part.site.clone() },
         path: if copied { None } else { part.path.clone() },
         subcircuit: part.form == PartForm::Subcircuit,
         read_only: !copied && !writable(catalog, part),
@@ -427,6 +434,7 @@ fn new_card(name: &str, spice_type: &str) -> ModelEdit {
         library: None,
         source_name: String::new(),
         path: None,
+        site: None,
         subcircuit: false,
         read_only: false,
         new: true,
@@ -451,6 +459,7 @@ fn new_card(name: &str, spice_type: &str) -> ModelEdit {
 pub fn open_part(workspace: &mut ModelsWorkspace, catalog: &Catalog, part: &PartRow, copy: bool) {
     if let Some(held) = workspace.editing.as_mut()
         && held.key == part.key
+        && (held.new || owned(catalog, part) || held.site == part.site)
     {
         if copy && !held.new && !owned(catalog, part) {
             held.copy_into_project();

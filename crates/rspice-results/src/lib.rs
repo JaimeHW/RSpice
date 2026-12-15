@@ -15,6 +15,7 @@ pub mod bode;
 pub mod calculator;
 #[cfg(feature = "engine-evidence")]
 mod checkpoint_library;
+mod compensated;
 pub mod convergence_attribution;
 #[cfg(feature = "engine-evidence")]
 pub mod convergence_quality;

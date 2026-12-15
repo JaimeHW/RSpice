@@ -1,7 +1,8 @@
-//! File > Import Verilog-A/AMS: a root file and every file its includes
+//! File > Import HDL: a root file and every file its includes
 //! reach become cell views of their own, whatever view is in front. The
 //! views are of the root's language: a `.v` root makes `verilog` views, a
-//! `.va` root `veriloga` views and a `.vams` root `verilogams` views.
+//! `.va` root `veriloga` views, a `.vams` root `verilogams` views and an
+//! `.sv` root `systemverilog` views.
 //!
 //! The dialog names the file, by its path from the project folder when it
 //! is inside it. A file outside it is copied in with the includes beside
@@ -73,6 +74,46 @@ fn imported_edges(form: &VerilogAImportFormState) -> Result<Vec<ProjectSourceDep
                 .map_err(|error| error.to_string())
         })
         .collect()
+}
+
+/// The exact closure the project will own, before a file or a cell has
+/// been created. This also lets a refused survey use the compiler's mapped
+/// diagnostics, including the line in an included SystemVerilog header.
+fn import_bundle(
+    form: &VerilogAImportFormState,
+    owner: ProjectSourceOwner,
+) -> Result<ProjectSourceBundle, String> {
+    let root = form
+        .files
+        .get(&form.file_name)
+        .ok_or_else(|| format!("{} is not in the import.", form.file_name))?;
+    ProjectSourceBundle::try_new(
+        owner,
+        form.file_name.as_str(),
+        root.as_str(),
+        imported_files(form)?,
+        imported_edges(form)?,
+    )
+    .map_err(|error| error.to_string())
+}
+
+fn systemverilog_message(file: &str, line: Option<usize>, message: &str) -> String {
+    let at = line.map(|line| format!(" line {line}")).unwrap_or_default();
+    format!("{file}{at} — {message}")
+}
+
+pub(crate) fn systemverilog_parse_error(form: &VerilogAImportFormState) -> Option<String> {
+    let bundle = import_bundle(form, ProjectSourceOwner::ProjectWide).ok()?;
+    let error = rspice_simulation::project_veriloga::live_check::check_source(&bundle, None)
+        .into_iter()
+        .find(|finding| {
+            finding.severity == rspice_vocabulary::diagnostics::DiagnosticSeverity::Error
+        })?;
+    Some(systemverilog_message(
+        error.source_path.as_deref().unwrap_or(&form.file_name),
+        error.line,
+        &error.message,
+    ))
 }
 
 /// What a copy into the project folder takes: the root and each include
@@ -474,7 +515,7 @@ pub fn publish_veriloga_import(
     let form = veriloga
         .import_form
         .clone()
-        .ok_or_else(|| "No Verilog-A import is open.".to_owned())?;
+        .ok_or_else(|| "No HDL import is open.".to_owned())?;
     if form.project_id != model.workspace.content.project.id() {
         return Err("The active project changed while the import was open.".to_owned());
     }
@@ -502,22 +543,42 @@ pub fn publish_veriloga_import(
         return Err(format!("{} declares no module.", form.file_name));
     };
 
-    let root = form
-        .files
-        .get(&form.file_name)
-        .ok_or_else(|| format!("{} is not in the import.", form.file_name))?;
     // One source for every module: the first cell's view owns it, and
     // each other cell's view shares it, so an edit made through any of
     // them is the source all of them compile.
     #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
-    let mut bundle = ProjectSourceBundle::try_new(
-        ProjectSourceOwner::cell_view(first.clone()),
-        form.file_name.as_str(),
-        root.as_str(),
-        imported_files(&form)?,
-        imported_edges(&form)?,
-    )
-    .map_err(|error| error.to_string())?;
+    let mut bundle = import_bundle(&form, ProjectSourceOwner::cell_view(first.clone()))?;
+    // A syntactically valid module may use a net type, package or other
+    // feature the RNM compiler cannot elaborate. Check every selected top
+    // before the first copy or library mutation, using the run compiler.
+    if crate::state::ViewType::of_hdl_root(&form.file_name)
+        == Some(crate::state::ViewType::SystemVerilog)
+    {
+        for (module, _, _) in &plan {
+            rspice_simulation::project_veriloga::receipt::compile_project_bundle_receipt(
+                form.project_id,
+                &bundle,
+                Some(&module.name),
+            )
+            .map_err(|errors| {
+                errors.first().map_or_else(
+                    || {
+                        format!(
+                            "SystemVerilog module {} could not be compiled.",
+                            module.name
+                        )
+                    },
+                    |error| {
+                        systemverilog_message(
+                            error.source_path.as_deref().unwrap_or(&form.file_name),
+                            error.line,
+                            &error.message,
+                        )
+                    },
+                )
+            })?;
+        }
+    }
     // A file read from this computer stays a file: the source is read from
     // it, and saved to it.
     #[cfg(not(target_arch = "wasm32"))]
@@ -613,6 +674,102 @@ mod tests {
     use crate::workbench::code::tests::harness;
 
     const COUNT: &str = "module count(clk, q);\n  input clk;\n  output reg q;\n  always @(posedge clk) q <= !q;\nendmodule\n";
+    const DOUBLER: &str = "package p; nettype real rnet; endpackage\nmodule doubler(x, y); import p::*; input rnet x; output rnet y; assign y = 2.0 * x; endmodule\n";
+
+    /// Browser picks deliver one in-memory file at a time. Locate must add
+    /// the package to the same closure, without promoting it to a root.
+    #[test]
+    fn systemverilog_browser_pick_and_locate_publish_only_the_selected_module() {
+        use crate::workbench::code::SourceFeature;
+        use crate::workbench::documents::source_editing::complete_veriloga_file_pick;
+        let mut h = harness();
+        let root = "`include \"types.svh\"\nmodule unused; endmodule\nmodule doubler(x,y); import p::*; input rnet x; output rnet y; assign y=2.0*x; endmodule\n";
+        let header = "package p; nettype real rnet; endpackage\n";
+        h.state.source_editing.veriloga.import_requested = true;
+        complete_veriloga_file_pick(
+            &mut SourceFeature::workspace_parts(&mut h.cx()),
+            "root.sv",
+            root,
+        );
+        assert_eq!(
+            h.state
+                .source_editing
+                .veriloga
+                .import_form
+                .as_ref()
+                .unwrap()
+                .closure
+                .missing()
+                .next()
+                .unwrap()
+                .path,
+            "types.svh"
+        );
+        request_veriloga_import_locate(&mut h.state.source_editing.veriloga, "types.svh");
+        complete_veriloga_file_pick(
+            &mut SourceFeature::workspace_parts(&mut h.cx()),
+            "types.svh",
+            header,
+        );
+        let editor = &mut h.state.source_editing.veriloga;
+        let form = editor.import_form.as_mut().unwrap();
+        assert_eq!(form.chosen, ["unused", "doubler"]);
+        form.chosen = vec!["doubler".to_owned()];
+        let first = publish_veriloga_import(&mut h.model, editor).unwrap().first;
+        assert_eq!(first.view, "systemverilog");
+        assert_eq!(first.cell, "doubler");
+        assert!(editor.import_form.is_none() && editor.import_queue.is_empty());
+        let library = h.model.library_manager.get_library(&first.library).unwrap();
+        assert!(library.get_cell("unused").is_none());
+        let source = h
+            .model
+            .workspace
+            .content
+            .project_sources
+            .bundle_for_owner(&ProjectSourceOwner::cell_view(first))
+            .unwrap();
+        assert_eq!(source.file_content("types.svh"), Some(header));
+        assert_eq!(source.root().content(), root);
+    }
+
+    #[test]
+    fn systemverilog_refusals_name_the_missing_or_unsupported_input_before_publishing() {
+        for (source, reason) in [
+            (
+                "`include \"missing.svh\"\nmodule bad; endmodule\n",
+                "missing.svh",
+            ),
+            ("module bad;\n  logic l;\nendmodule\n", "SV-RNM subset"),
+            ("module bad;\n  missing_type x;\nendmodule\n", "nettype"),
+        ] {
+            let mut h = harness();
+            let revision = h.model.library_manager.revision();
+            let sources = h.model.workspace.content.project_sources.clone();
+            let editor = &mut h.state.source_editing.veriloga;
+            import_dropped_veriloga_sources(
+                &h.model,
+                editor,
+                vec![PickedSource {
+                    name: "bad.sv".to_owned(),
+                    contents: source.to_owned(),
+                    folder: None,
+                }],
+            )
+            .unwrap();
+            let error = publish_veriloga_import(&mut h.model, editor)
+                .err()
+                .expect("refused");
+            assert!(error.contains(reason), "{error}");
+            if !source.contains("missing.svh") {
+                assert!(
+                    error.contains("bad.sv") && error.contains("line 2"),
+                    "{error}"
+                );
+            }
+            assert_eq!(h.model.library_manager.revision(), revision);
+            assert_eq!(h.model.workspace.content.project_sources, sources);
+        }
+    }
     const GAIN: &str = "`include \"disciplines.vams\"\nmodule gain(a, b);\n  inout a, b;\n  electrical a, b;\n  analog I(a, b) <+ V(a, b);\nendmodule\n";
     const LEVEL: &str = "`include \"disciplines.vams\"\nmodule level(a, d);\n  inout a;\n  electrical a;\n  output d;\n  reg d;\n  initial d = 0;\n  analog V(a) <+ 0.5;\nendmodule\n";
 
@@ -622,14 +779,19 @@ mod tests {
     #[test]
     fn an_import_makes_views_of_the_language_its_file_states() {
         let mut harness = harness();
-        let dropped = [("count.v", COUNT), ("gain.va", GAIN), ("level.vams", LEVEL)]
-            .into_iter()
-            .map(|(name, contents)| PickedSource {
-                name: name.to_owned(),
-                contents: contents.to_owned(),
-                folder: None,
-            })
-            .collect();
+        let dropped = [
+            ("count.v", COUNT),
+            ("gain.va", GAIN),
+            ("level.vams", LEVEL),
+            ("doubler.sv", DOUBLER),
+        ]
+        .into_iter()
+        .map(|(name, contents)| PickedSource {
+            name: name.to_owned(),
+            contents: contents.to_owned(),
+            folder: None,
+        })
+        .collect();
         import_dropped_veriloga_sources(
             &harness.model,
             &mut harness.state.source_editing.veriloga,
@@ -640,6 +802,7 @@ mod tests {
             ("count", "verilog", ViewType::Verilog),
             ("gain", "veriloga", ViewType::VerilogA),
             ("level", "verilogams", ViewType::VerilogAms),
+            ("doubler", "systemverilog", ViewType::SystemVerilog),
         ] {
             let imported = publish_veriloga_import(
                 &mut harness.model,

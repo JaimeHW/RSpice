@@ -29,6 +29,7 @@ pub(super) fn parts(placed: &BTreeMap<String, Vec<PartUser>>) -> impl Iterator<I
         description: format!("Revision {}, module {}", model.version, model.module),
         section: None,
         path: None,
+        site: None,
         line: None,
         text: None,
         also_in: Vec::new(),

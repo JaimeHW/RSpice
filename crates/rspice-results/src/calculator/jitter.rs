@@ -89,7 +89,9 @@ fn edges(
     // One pass: the axis runs forward and every sample is defined; the
     // integral for the mean level, and the samples' spread.
     let (mut count, mut mean, mut squares) = (0usize, 0.0, 0.0);
-    let (mut area, mut span) = (0.0, 0.0);
+    let mut amplitude = super::statistics::Amplitude::new();
+    let mut area = crate::compensated::Sum::default();
+    let mut span = 0.0;
     let mut previous: Option<(f64, f64)> = None;
     for (x, y) in series.pairs() {
         if !x.is_finite() || !y.is_finite() || previous.is_some_and(|(x0, _)| x < x0) {
@@ -98,11 +100,18 @@ fn edges(
             )));
         }
         count += 1;
-        let delta = y - mean;
+        let scale = amplitude.include(y.abs());
+        if scale != 1.0 {
+            mean *= scale;
+            squares = (squares * scale) * scale;
+            area.rescale(scale);
+        }
+        let normalized = y * amplitude.factor;
+        let delta = normalized - mean;
         mean += delta / count as f64;
-        squares += delta * (y - mean);
+        squares += delta * (normalized - mean);
         if let Some((x0, y0)) = previous {
-            area += (x - x0) * (y0 + y) / 2.0;
+            area.add((x - x0) * (y0 * amplitude.factor).midpoint(normalized));
             span += x - x0;
         }
         previous = Some((x, y));
@@ -112,12 +121,15 @@ fn edges(
             "{name} needs a trace that spans some time"
         )));
     }
-    let threshold = threshold.unwrap_or(area / span);
+    let threshold = threshold.unwrap_or_else(|| area.value() / span * amplitude.unit);
     let tolerance = 0.1 * (squares / count as f64).sqrt();
     let rising = edge == Edge::Rising;
     // Signed so a rising edge goes from below to above: the distance past
     // the threshold the way the edge goes.
-    let past = |y: f64| if rising { y - threshold } else { threshold - y };
+    let past = |y: f64| {
+        let distance = y * amplitude.factor - threshold * amplitude.factor;
+        if rising { distance } else { -distance }
+    };
     let mut found = Vec::new();
     let mut armed = false;
     let mut candidate: Option<f64> = None;
@@ -132,7 +144,7 @@ fn edges(
             && past(y0) < 0.0
             && past(y) >= 0.0
         {
-            candidate = Some(x0 + (threshold - y0) * (x - x0) / (y - y0));
+            candidate = Some(super::functions::crossing(x0, y0, x, y, threshold));
         }
         if armed && past(y) >= tolerance && past(y) > 0.0 {
             if let Some(at) = candidate.take() {

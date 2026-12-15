@@ -69,6 +69,54 @@ fn plan_of(dc: Option<&DcOpResult>, devices: Option<&DeviceOpReport>) -> OpPlan 
     plan_with("", &OpSort::new(), &BTreeSet::new(), dc, devices)
 }
 
+/// Render this same report against either version of the unit vocabulary.
+#[test]
+#[ignore = "writes the converter operating-point sheet to RSPICE_REVIEW_DIR"]
+fn capture_converter_operating_point_units() {
+    let folder =
+        std::path::PathBuf::from(std::env::var_os("RSPICE_REVIEW_DIR").expect("review folder"));
+    let report = DeviceOpReport {
+        entries: vec![
+            device(
+                "A1",
+                "adc",
+                None,
+                vec![("code", 128.), ("ovr", 0.), ("in", 1.25)],
+            ),
+            device(
+                "A2",
+                "adc",
+                None,
+                vec![("code", 255.), ("ovr", 1.), ("in", 2.75)],
+            ),
+            device("A3", "dac", None, vec![("code", 64.), ("out", 0.625)]),
+            device("A4", "dac", None, vec![("code", 128.), ("iout", 0.002)]),
+        ],
+    };
+    let plan = plan_of(None, Some(&report));
+    let view = OpView {
+        evidence: &evidence(),
+        dc: None,
+        devices: Some(&report),
+        selection: None,
+        mapping: &Mapped {
+            node: false,
+            device: None,
+        },
+        failure_site: None,
+    };
+    let size = egui::vec2(540., 296.);
+    let canvas = rspice_ui_kit::raster::render(size, |ui, _| {
+        let _ = show(ui, Some(&plan), &view);
+    });
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("converter-units.png"),
+        canvas.png(size.y as usize),
+    )
+    .unwrap();
+}
+
 fn titles(plan: &OpPlan) -> Vec<&str> {
     plan.sections
         .iter()

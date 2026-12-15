@@ -52,6 +52,41 @@ fn anode(is: f64) -> f64 {
     0.5 * (low + high)
 }
 
+pub(in crate::feature_tests) fn place_test_diode(e: &mut Engineer) {
+    e.top_sheet();
+    let source = e.place(
+        "voltage source",
+        "Voltage Source",
+        (100, 100),
+        &[("Name", "v1"), ("DC voltage, V", "5")],
+    );
+    e.connect(&source, &["in", "0"]);
+    let resistor = e.place(
+        "resistor",
+        "Resistor",
+        (250, 100),
+        &[("Name", "r1"), ("Resistance, Ω", "1k")],
+    );
+    e.connect(&resistor, &["in", "a"]);
+    let diode = e.place(
+        "diode",
+        "Diode",
+        (400, 100),
+        &[("Name", "d1"), ("Model", "dx")],
+    );
+    e.connect(&diode, &["a", "0"]);
+    e.transient("10n", "100n");
+}
+
+pub(in crate::feature_tests) fn check_saved_diode(e: &mut Engineer, is: f64) {
+    let observed = held_at(&e.run(), "a", 50e-9);
+    let expected = anode(is);
+    assert!(
+        (observed - expected).abs() <= 1e-3,
+        "V(a) {observed} against {expected}"
+    );
+}
+
 /// A diode on its anode's net, its card in a file the project has never
 /// held: Add file… adds the file to the project in its `tt` section, the row
 /// names the file and the section, and the run reads `tt`'s card with no
@@ -78,30 +113,7 @@ fn a_model_file_from_the_page_is_listed_and_runs_the_section_its_row_picks() {
             .collect::<Vec<_>>()
     );
 
-    e.top_sheet();
-    let source = e.place(
-        "voltage source",
-        "Voltage Source",
-        (100, 100),
-        &[("Name", "v1"), ("DC voltage, V", "5")],
-    );
-    e.connect(&source, &["in", "0"]);
-    let resistor = e.place(
-        "resistor",
-        "Resistor",
-        (250, 100),
-        &[("Name", "r1"), ("Resistance, Ω", "1k")],
-    );
-    e.connect(&resistor, &["in", "a"]);
-    let diode = e.place(
-        "diode",
-        "Diode",
-        (400, 100),
-        &[("Name", "d1"), ("Model", "dx")],
-    );
-    e.connect(&diode, &["a", "0"]);
-    e.transient("10n", "100n");
-
+    place_test_diode(&mut e);
     let typical = held_at(&e.run(), "a", 50e-9);
     assert!(
         (typical - anode(1e-14)).abs() <= 1e-3,
@@ -115,6 +127,10 @@ fn a_model_file_from_the_page_is_listed_and_runs_the_section_its_row_picks() {
     assert_eq!(choices.len(), 1);
     assert_eq!(choices[0].file, "diodes");
     assert_eq!(choices[0].sections, ["ff"]);
+    let catalog = e.replay.app.state.model.parts_index();
+    let dx = catalog.part_named("diodes", "dx").unwrap();
+    assert_eq!(dx.text.as_deref(), Some(".model dx d(is=1e-12)"));
+    assert_eq!(dx.line, Some(5));
     let fast = held_at(&e.run(), "a", 50e-9);
     assert!(
         (fast - anode(1e-12)).abs() <= 1e-3,

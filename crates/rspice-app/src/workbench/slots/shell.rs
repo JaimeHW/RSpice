@@ -3,6 +3,10 @@
 /// What the shell keeps open between frames.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ShellState {
+    /// One Save All can own the open project's canonical file.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) project_save:
+        Option<std::rc::Rc<crate::workbench::session::project_transactions::PendingProjectSave>>,
     /// About dialog
     pub about: bool,
     /// Shortcuts help dialog

@@ -130,6 +130,46 @@ fn a_ramps_statistics_are_exact_on_a_random_grid() {
     close(&context, "percentile(V(r), 90)", 0.9, 1e-14);
 }
 
+#[test]
+fn one_ulp_of_ripple_survives_a_dc_offset() {
+    // The exact mean falls between adjacent floating-point numbers.
+    let dy = 1.0_f64.next_up() - 1.0;
+    let waveforms = traces(vec![("V(r)", vec![0., 1.], vec![1., 1. + dy])]);
+    let context = WaveformsContext::new(&waveforms);
+    close(&context, "stddev(V(r))", dy / 12_f64.sqrt(), dy * 1e-14);
+    close(
+        &context,
+        "stddev(V(r), \"sample\")",
+        dy / 2_f64.sqrt(),
+        dy * 1e-14,
+    );
+    close(&context, "skewness(V(r))", 0., 1e-14);
+    close(&context, "kurtosis(V(r))", 1.8, 1e-14);
+}
+
+#[test]
+fn waveform_statistics_are_invariant_to_the_choice_of_units() {
+    // A change of units must scale the deviation and leave the shape alone.
+    for amplitude in [1e-200, 1e-90, 1.0, 1e90, 1e200] {
+        let waveforms = traces(vec![("V(r)", vec![0., 1.], vec![0., amplitude])]);
+        let context = WaveformsContext::new(&waveforms);
+        close(
+            &context,
+            "stddev(V(r))",
+            amplitude / 12_f64.sqrt(),
+            amplitude * 1e-14,
+        );
+        close(
+            &context,
+            "stddev(V(r), \"sample\")",
+            amplitude / 2_f64.sqrt(),
+            amplitude * 1e-14,
+        );
+        close(&context, "skewness(V(r))", 0., 1e-14);
+        close(&context, "kurtosis(V(r))", 1.8, 1e-14);
+    }
+}
+
 /// A pulse train high for a quarter of its span is a two-level
 /// distribution: skewness (1 − 2p)/√(p(1 − p)) and kurtosis
 /// (1 − 3p(1 − p))/(p(1 − p)) with p = ¼, median the low level, and the

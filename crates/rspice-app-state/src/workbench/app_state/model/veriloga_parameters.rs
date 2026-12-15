@@ -236,7 +236,11 @@ pub fn instance_multiplicity_definition() -> PropertyDefinition {
 /// lower-case spelling, which is how an instance's parameter text stores it,
 /// and the label is the module's own spelling.
 fn parameter_property(parameter: &CellParameter, order: i32) -> PropertyDefinition {
-    let definition = PropertyDefinition::new(parameter.name.to_ascii_lowercase())
+    let definition =
+        PropertyDefinition::new(rspice_design::properties::component::parameter_field(
+            ComponentType::CellInstance,
+            &parameter.name.to_ascii_lowercase(),
+        ))
         .with_display_name(&parameter.name)
         .with_max_length(512)
         .with_order(order);

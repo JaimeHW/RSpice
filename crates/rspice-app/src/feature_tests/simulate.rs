@@ -25,7 +25,7 @@ mod inspector;
 #[cfg(not(target_arch = "wasm32"))]
 mod kit_transistors;
 #[cfg(not(target_arch = "wasm32"))]
-mod model_file;
+pub(super) mod model_file;
 mod navigator;
 mod options_page;
 mod page_contracts;

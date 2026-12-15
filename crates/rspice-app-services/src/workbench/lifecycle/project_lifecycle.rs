@@ -6,6 +6,10 @@
 //! one tab from accidentally committing unrelated drafts.
 
 mod accepted_project;
+#[cfg(not(target_arch = "wasm32"))]
+mod canonical_save;
+#[cfg(not(target_arch = "wasm32"))]
+pub use canonical_save::{CanonicalSave, PublishedSave};
 #[cfg(target_arch = "wasm32")]
 mod browser_open_lock;
 mod dirty_answer;
@@ -1216,6 +1220,7 @@ pub fn save_native(
             published.binding,
             scope,
             published.registry,
+            false,
         );
         // Only once the version this save replaced is kept as a checkpoint, with its results,
         // does the folder let go of what the saved file no longer reads.
@@ -1982,7 +1987,7 @@ fn finish_successful_save(
             registry
         }
     };
-    adopt_successful_save(state, candidate, binding, scope, post_save_registry);
+    adopt_successful_save(state, candidate, binding, scope, post_save_registry, false);
 }
 
 pub fn prepare_post_save_registry(
@@ -2065,6 +2070,7 @@ fn adopt_successful_save(
     binding: PersistenceBinding,
     scope: SaveScope,
     post_save_registry: registry::DocumentRegistry,
+    from_worker: bool,
 ) {
     let state = &mut host.lifecycle_parts();
     #[cfg(not(target_arch = "wasm32"))]
@@ -2085,13 +2091,18 @@ fn adopt_successful_save(
         .platform
         .project_lifecycle
         .binding()
-        .filter(|previous| saved_digest(previous) != saved_digest(&binding))
+        .filter(|previous| !from_worker && saved_digest(previous) != saved_digest(&binding))
         .and_then(|_| state.platform.project_lifecycle.accepted_snapshot().ok());
     rebase_pending_operation_dirty_state(state, &candidate, scope);
     // The save wrote each symbol it covers with its pins named as they are
     // now, so those names are the ones Revert to saved returns to.
     // The sheets it rewired went with it.
+    // A delayed write may have saved the old draft while the user renamed
+    // a pin or edited project settings. Only adopt its baseline in that case.
+    let preserve_edits =
+        from_worker && (post_save_registry.any_dirty() || post_save_registry.comparison_failed());
     match scope {
+        _ if preserve_edits => {}
         SaveScope::AllDocuments => {
             state.model.unsaved_pin_renames.clear();
             state.model.symbol_rewired_sheets.clear();
@@ -2112,8 +2123,9 @@ fn adopt_successful_save(
     release_replaced_browser_bindings(&state.platform.project_lifecycle, Some(&binding));
     #[cfg(not(target_arch = "wasm32"))]
     {
-        if scope == SaveScope::AllDocuments
-            || active_document(state) == ProjectDocumentId::ProjectConfiguration
+        if !preserve_edits
+            && (scope == SaveScope::AllDocuments
+                || active_document(state) == ProjectDocumentId::ProjectConfiguration)
         {
             state
                 .model
@@ -2147,6 +2159,7 @@ fn adopt_successful_save(
     }
     #[cfg(not(target_arch = "wasm32"))]
     match scope {
+        _ if preserve_edits => {}
         SaveScope::AllDocuments => {
             state.model.workspace.mark_all_clean();
             state.model.schematic.session.is_dirty = false;
@@ -2168,12 +2181,14 @@ fn adopt_successful_save(
     apply_registry_dirty_flags(state);
     let saved_everything = scope == SaveScope::AllDocuments;
     #[cfg(not(target_arch = "wasm32"))]
-    if let Err(error) = crate::workbench::lifecycle::project_checkpoint::after_save(
-        state.model,
-        previous_path.as_deref(),
-        replaced.as_ref(),
-        saved_everything,
-    ) {
+    if !from_worker
+        && let Err(error) = crate::workbench::lifecycle::project_checkpoint::after_save(
+            state.model,
+            previous_path.as_deref(),
+            replaced.as_ref(),
+            saved_everything,
+        )
+    {
         state.model.report_warning(
             "Checkpoints not updated",
             format!("The project was saved, but {error}."),

@@ -1,0 +1,12 @@
+* RSpice release GUI verification inputs, single time constant and 2:1 divider
+Vref in 0 1
+R1 in mid 1k
+R2 mid 0 1k
+Vdrive drive 0 PULSE(0 1 10u 1n 1n 500u 1m)
+R3 drive out 1k
+C1 out 0 100n
+.options reltol=1e-6
+.tran 100n 150u 0 100n
+.meas tran ratio FIND V(mid) AT=110u
+.meas tran v_tau FIND V(out) AT=110u
+.end

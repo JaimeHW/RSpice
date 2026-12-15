@@ -149,7 +149,18 @@ pub fn start(state: &mut impl RunHost, controller: &mut SimulationController, qu
         // a plan edit, and the frame that makes an edit drops every check
         // started in it, so the run is asked for again and starts on the next
         // frame, against the plan as chosen.
-        if let Some((choice, changed)) = first_run::choose_first_analysis(state.model_mut()) {
+        if let Some(result) = first_run::choose_first_analysis(state.model_mut()) {
+            let (choice, changed) = match result {
+                Ok(choice) => choice,
+                Err(reason) => {
+                    invalidate(&mut state.runs_mut().preflight, controller);
+                    state
+                        .model_mut()
+                        .record(LogSeverity::Info, LogSource::Plan, reason.clone());
+                    state.prompt(reason);
+                    return;
+                }
+            };
             if changed {
                 invalidate(&mut state.runs_mut().preflight, controller);
                 state

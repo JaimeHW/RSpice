@@ -1,0 +1,11 @@
+* RSpice independent comparison
+.options reltol=1e-7 abstol=1e-13 vntol=1e-8
+Vin a 0 dc 0 ac 1
+R1 a b 1k
+C1 b 0 100n
+E1 y 0 b 0 -10
+R2 y out 100
+R3 out 0 1k
+C2 out 0 1n
+.ac dec 10 10 1meg
+.end

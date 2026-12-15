@@ -34,6 +34,33 @@ fn bits(values: &[f64]) -> Vec<u64> {
 }
 
 #[test]
+fn readers_racing_an_arrival_share_one_read_per_key() {
+    let run = stored_run(1);
+    let (x, y) = (&run.waveforms[0].x, &run.waveforms[0].y);
+    let reader = RunReader::new(1 << 20);
+    let start = std::sync::Barrier::new(8);
+    let range = |first| Read::Range { first, count: 1 };
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                start.wait();
+                for first in 0..256 {
+                    reader.request(1, y, x, range(first));
+                }
+            });
+        }
+    });
+    reader.settle();
+    assert_eq!(reader.revision(), 256);
+    for first in 0..256 {
+        let Some(ReadValue::Samples(held)) = reader.request(1, y, x, range(first)) else {
+            panic!("completed range {first} must be cached");
+        };
+        assert_eq!(Some(held[0]), y.sample(first));
+    }
+}
+
+#[test]
 fn the_memory_budget_holds_with_twenty_retained_runs_and_runs_on_screen_go_last() {
     const BUDGET: u64 = 1 << 20;
     let runs: Vec<_> = (0..20).map(stored_run).collect();

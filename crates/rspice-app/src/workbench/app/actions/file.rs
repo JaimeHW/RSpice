@@ -52,13 +52,9 @@ impl RSpiceApp {
             ConfirmationResponse::No => {
                 // Discard changes and proceed
                 if let Some(action) = pending {
-                    if matches!(
-                        action,
-                        ConfirmationAction::ProjectNew
-                            | ConfirmationAction::ProjectOpen
-                            | ConfirmationAction::CloseProject(_)
-                            | ConfirmationAction::Exit
-                    ) {
+                    // A cancelled picker or failed open still owns all the old
+                    // drafts. Replacement itself releases them on success.
+                    if action == ConfirmationAction::Exit {
                         self.state.models.clear_project_model_editor();
                     }
                     self.execute_pending_action(
@@ -105,7 +101,7 @@ impl RSpiceApp {
                     self.state.workbench.confirmation_dialog.pending_example = pending_example;
                     return;
                 }
-                let outcome = if project_action {
+                let outcome = if project_action && self.state.platform.project_lifecycle.is_open() {
                     self.state.save_project_scope(
                         rspice_app_services::workbench::lifecycle::project_lifecycle::SaveScope::AllDocuments,
                     )
@@ -183,7 +179,23 @@ impl RSpiceApp {
         else {
             return;
         };
-        if event.authorizes_destructive_action() {
+        if event.authorizes_destructive_action()
+            && (self.state.external_work()
+                || ModelsPort::model_editor_has_unsaved_changes(&*self.state.models)
+                || self
+                    .state
+                    .project
+                    .configuration
+                    .is_dirty(&self.state.model.workspace.content.configuration_sets))
+        {
+            self.state
+                .workbench
+                .confirmation_dialog
+                .restore_continuation_for_review_because(
+                    pending,
+                    "Review edits made while saving before continuing.",
+                );
+        } else if event.authorizes_destructive_action() {
             self.execute_pending_action(
                 pending.action,
                 pending.path,
@@ -313,6 +325,8 @@ impl RSpiceApp {
                 }
             }
             ConfirmationAction::Exit => {
+                #[cfg(not(target_arch = "wasm32"))]
+                self.state.code.deck_drafts.discard_owned();
                 // Signal exit request - this will be handled by the frame update
                 self.state.shell.exit_requested = true;
             }
@@ -420,11 +434,15 @@ impl RSpiceApp {
         {
             return;
         }
-        if rspice_app_services::workbench::lifecycle::project_lifecycle::has_unsaved_changes_fresh(
-            &self.state,
-        ) || (recent.kind == rspice_app_services::services::recent_files::RecentKind::Project
-            && ModelsPort::model_editor_has_unsaved_changes(&*self.state.models))
-        {
+        let replaced = match recent.kind {
+            rspice_app_services::services::recent_files::RecentKind::Project =>
+                self.state.file_changes() || ModelsPort::model_editor_has_unsaved_changes(&*self.state.models),
+            // Inside a project, the import only touches the active design.
+            rspice_app_services::services::recent_files::RecentKind::Schematic =>
+                self.state.standalone_dirty() ||
+                rspice_app_services::workbench::lifecycle::project_lifecycle::has_unsaved_changes_fresh(&self.state),
+        };
+        if replaced {
             self.state
                 .workbench
                 .confirmation_dialog

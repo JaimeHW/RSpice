@@ -42,7 +42,7 @@ pub use datasheet::{DatasheetAxis, DatasheetCondition, DatasheetCurve};
 pub use definition_metadata::*;
 pub use model::*;
 pub use model_files::*;
-pub use part_text_edit::{PartTextEdit, splice_part_text};
+pub use part_text_edit::{ModelEditSite, PartTextEdit, splice_part_text, splice_part_text_at};
 pub use types::*;
 
 pub use corner_expansion::RetainedClosure;

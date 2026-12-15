@@ -81,8 +81,29 @@ pub fn get_primary_property_name(kind: ComponentType) -> &'static str {
         ComponentType::GenericSwitch => "control",
         ComponentType::CurrentSourceNoise => "na",
         ComponentType::Ground => "name",
+        // A cell's caption is not a module argument. Neither this key nor
+        // the escaped argument below can be a legal HDL parameter name.
+        ComponentType::CellInstance => "$label",
         // Catch-all for any other component types
         _ => "value",
+    }
+}
+
+/// The property form reserves `name` for the reference designator. Keep
+/// a same-named module parameter distinct at the form boundary only.
+pub fn parameter_field(kind: ComponentType, key: &str) -> &str {
+    if kind == ComponentType::CellInstance && key.eq_ignore_ascii_case("name") {
+        "$name"
+    } else {
+        key
+    }
+}
+
+pub fn parameter_key(kind: ComponentType, field: &str) -> &str {
+    if kind == ComponentType::CellInstance && field == "$name" {
+        "name"
+    } else {
+        field
     }
 }
 
@@ -98,7 +119,8 @@ pub fn collect_properties_with_sheet(
         PropertyValue::String(component.name.clone()),
     );
 
-    if let Some(sheet) = sheet
+    if component.kind != ComponentType::CellInstance
+        && let Some(sheet) = sheet
         && let Some(def) = sheet.iter().find(|def| def.name == "symbol")
         && let PropertyValue::Enum { options, .. } = &def.default_value
     {
@@ -122,7 +144,13 @@ pub fn collect_properties_with_sheet(
     // source has no authored value yet, so seed its transaction from the CDF
     // default at this bridge boundary. Once inside a transaction, an explicit
     // empty string remains authored input and is rejected by the PWL editor.
-    if component.value.is_empty() && component.kind.is_pwl_source() {
+    if component.value.trim().is_empty() && primary_prop == "ac" {
+        let source = crate::stimulus_library::resolved::ResolvedSource::new(component);
+        properties.insert(
+            primary_prop.to_owned(),
+            PropertyValue::expression(source.primary()),
+        );
+    } else if component.value.is_empty() && component.kind.is_pwl_source() {
         if let Some(default) = sheet
             .and_then(|sheet| sheet.iter().find(|def| def.name == primary_prop))
             .map(|def| def.default_value.clone())
@@ -182,9 +210,9 @@ pub fn collect_properties_with_sheet(
             continue;
         }
 
-        let prop_value = property_value_from_schema(&key, value, sheet);
-
-        properties.insert(key, prop_value);
+        let field = parameter_field(component.kind, &key);
+        let prop_value = property_value_from_schema(field, value, sheet);
+        properties.insert(field.to_owned(), prop_value);
     }
 
     // On a cell instance `m` is the flattener's physical multiplier, which
@@ -279,7 +307,9 @@ pub fn apply_properties_with_sheet(
         component.value = property_value_to_string(prop_value);
     }
 
-    if let Some(PropertyValue::Enum { selected, .. }) = properties.get("symbol") {
+    if component.kind != ComponentType::CellInstance
+        && let Some(PropertyValue::Enum { selected, .. }) = properties.get("symbol")
+    {
         let variant = (!selected.is_empty() && selected != "default").then(|| selected.clone());
         // A chosen skin replaces the glyph a ground was imported with, so
         // choosing the default afterwards draws RSpice's own.
@@ -317,7 +347,7 @@ pub fn apply_properties_with_sheet(
         // free-text parameter text.
         if key == "name"
             || key == primary_prop
-            || key == "symbol"
+            || (key == "symbol" && component.kind != ComponentType::CellInstance)
             || (component.kind == ComponentType::CellInstance
                 && key == InstanceMultiplicity::PARAMETER_NAME)
         {
@@ -330,29 +360,18 @@ pub fn apply_properties_with_sheet(
             continue;
         }
 
-        // Check if this value differs from the default
-        let is_default = if let Some(sheet) = sheet {
-            if let Some(def) = sheet.iter().find(|d| d.name == *key) {
-                property_values_equal(value, &def.default_value)
-            } else {
-                false // Unknown property, include it
-            }
-        } else {
-            false
-        };
-
-        // Port contract fields stay explicit even at schema defaults. This
-        // makes their durable meaning independent of defaults changing in a
-        // future release and upgrades legacy `dir=`-only components safely.
-        if !is_default || (component.kind == ComponentType::Port && is_port_contract_property(key))
+        // The map contains authored fields only. A numeric zero can override
+        // a model coefficient even when the sheet's own default is zero.
+        // Port order alone uses zero as a sentinel for document order.
+        if component.kind == ComponentType::Port
+            && key == "interface_order"
+            && sheet
+                .and_then(|s| s.get(key))
+                .is_some_and(|def| property_values_equal(value, &def.default_value))
         {
-            secondary_params.insert(key.clone(), string_value);
-        } else if component.kind == ComponentType::Port {
-            // Only the Port branch seeds `secondary_params` from the existing
-            // params, so only it can carry a stale entry past an edit that
-            // returned the field to its default. Every other kind starts empty
-            // and drops defaults by simply not inserting them.
             secondary_params.remove(key);
+        } else {
+            secondary_params.insert(parameter_key(component.kind, key).to_owned(), string_value);
         }
     }
 

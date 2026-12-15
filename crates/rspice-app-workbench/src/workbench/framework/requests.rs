@@ -382,6 +382,38 @@ impl Request for OpenPropertyEditor {
     const DRAIN: Drain = Drain::AfterContribution;
 }
 
+/// A component as listed by the configured Monte Carlo run. The occurrence
+/// locates a particular placement. Editing writes the cell definition, so
+/// the shell also verifies the number of placements the reader reviewed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToleranceTarget {
+    pub cell_view: crate::state::CellViewRef,
+    /// None names the configured top sheet, even from inside a subcircuit.
+    pub occurrence: Option<crate::state::InstancePath>,
+    pub component_id: u64,
+    pub name: String,
+    pub params: String,
+    pub placements: usize,
+}
+
+/// One row of a tolerance transaction. Clearing removes both parameters.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToleranceEdit {
+    pub target: ToleranceTarget,
+    pub tolerance: Option<rspice_design::schematic::tolerance::PartTolerance>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ToleranceRequest {
+    Locate(ToleranceTarget),
+    /// One undoable change across all selected cell definitions.
+    Apply(Vec<ToleranceEdit>),
+}
+
+impl Request for ToleranceRequest {
+    const DRAIN: Drain = Drain::AfterContribution;
+}
+
 /// Show placed instance `component_id` of `occurrence`, which is not the
 /// occurrence on screen: descend the hierarchy to it, then select and centre
 /// the instance there. Raised by the reveal every list that names an

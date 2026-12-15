@@ -106,7 +106,9 @@ fn discrete_side(ui: &egui::Ui, model: &Model) -> bool {
             .is_some_and(|view| {
                 matches!(
                     view.view_type,
-                    crate::state::ViewType::Verilog | crate::state::ViewType::VerilogAms
+                    crate::state::ViewType::Verilog
+                        | crate::state::ViewType::VerilogAms
+                        | crate::state::ViewType::SystemVerilog
                 )
             })
     });

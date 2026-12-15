@@ -60,13 +60,18 @@ pub(super) fn pwl_traces(analysis: &AnalysisResult) -> impl Iterator<Item = &Ret
         .then_some(analysis.waveforms.iter())
         .into_iter()
         .flatten()
-        .filter(|waveform| waveform.complex.is_none())
+        .filter(|waveform| takes_pwl_form(analysis, waveform))
 }
 
 /// Whether `trace` of `analysis` is a waveform in time, which a PWL source
 /// is.
 pub(crate) fn takes_pwl_form(analysis: &AnalysisResult, trace: &RetainedTrace) -> bool {
-    carries_time_waveforms(analysis.analysis_type) && trace.complex.is_none()
+    carries_time_waveforms(analysis.analysis_type)
+        && trace.complex.is_none()
+        && matches!(
+            analysis.display_unit(trace).as_deref(),
+            None | Some("V" | "A")
+        )
 }
 
 /// What a written source file holds.
@@ -235,6 +240,14 @@ fn each_breakpoint(
 
 /// Whether `trace` has a PWL form, checked without reading a sample: one value at each time.
 fn check_pwl(trace: &RetainedTrace) -> Result<(), String> {
+    if let Some(unit) = trace.unit.as_deref()
+        && !matches!(unit, "V" | "A")
+    {
+        return Err(format!(
+            "'{}' reads in {unit}. A PWL source requires volts or amperes.",
+            trace.name
+        ));
+    }
     if trace.x.len() != trace.y.len() {
         return Err(format!(
             "'{}' holds {} times and {} values, so it has no PWL form.",
@@ -329,7 +342,7 @@ pub(super) fn pwl_source<'a>(
                     super::ExportedSignals::Plotted,
                 )
                 .into_iter()
-                .find(|waveform| waveform.complex.is_none()),
+                .find(|waveform| takes_pwl_form(analysis, waveform)),
             };
             match chosen {
                 Some(waveform) => check_pwl(waveform).map(|()| (analysis, waveform)),

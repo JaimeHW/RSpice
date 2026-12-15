@@ -29,9 +29,14 @@ pub(in crate::workbench) const DIALOG_ORDER: &[DialogSpec<RSpiceApp, AppState>] 
         modality: Modality::Dialog,
         is_open: Some(|state| {
             state.workbench.confirmation_dialog.visible
+                || state.deck_review_open()
                 || state.workbench.project_review_dialog.request.is_some()
         }),
-        render: |app, ctx| dialogs::confirmation::render_confirmation_dialog(app, ctx),
+        render: |app, ctx| {
+            if !app.render_external_review(ctx) {
+                dialogs::confirmation::render_confirmation_dialog(app, ctx);
+            }
+        },
     },
     DialogSpec {
         key: DialogKey("design.property"),

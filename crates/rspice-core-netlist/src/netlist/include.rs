@@ -392,6 +392,8 @@ pub struct IncludeProcessor {
     /// Optional authenticated in-memory resolver. When present, every source
     /// lookup is confined to this bundle and filesystem fallback is forbidden.
     sealed_sources: Option<SealedSourceBundle>,
+    /// Host-backed editor snapshots. Sealed processors never consult these.
+    editor_sources: HashMap<PathBuf, Arc<str>>,
     /// Shared parsing and expansion resource policy.
     resource_limits: ResourceLimits,
     /// Canonical dependency sources retained once per expansion. Reusing an
@@ -907,6 +909,7 @@ impl IncludeProcessor {
             active_includes: HashSet::new(),
             lib_paths: Vec::new(),
             sealed_sources: None,
+            editor_sources: HashMap::new(),
             resource_limits: ResourceLimits::default(),
             source_cache: Mutex::new(DependencySourceCache::default()),
             current_depth: 0,
@@ -1511,6 +1514,28 @@ impl IncludeProcessor {
         self.sealed_sources.is_some()
     }
 
+    /// Lend a host processor an open tab's text before expanding the root.
+    /// Includes still walk the normal search chain, including nested .lib
+    /// sections. Only the read of the matching canonical file changes.
+    pub fn add_editor_source(&mut self, path: &Path, text: Arc<str>) {
+        if self.sealed_sources.is_none() {
+            self.editor_sources
+                .insert(lexically_normalize_path(path), text.clone());
+            if let Ok(path) = path.canonicalize() {
+                self.editor_sources.insert(path, text);
+            }
+        }
+    }
+
+    fn editor_source(&self, path: &Path) -> Option<&Arc<str>> {
+        if self.editor_sources.is_empty() {
+            return None;
+        }
+        self.editor_sources
+            .get(path)
+            .or_else(|| self.editor_sources.get(&lexically_normalize_path(path)))
+    }
+
     /// The one chain every external source directive walks:
     /// `.include`/`.inc`/`.lib` and the Verilog-A source directives (`.va`,
     /// `.veriloga`, `.hdl`, `.vams`, `.verilog`, `.ahdl_include`, and the
@@ -1541,7 +1566,7 @@ impl IncludeProcessor {
         if let Some(relative_to_execution_dir) = windows_drive_relative_suffix(clean_name) {
             let relative = spice_relative_path(relative_to_execution_dir);
             let candidate = self.base_dir.join(relative);
-            if candidate.exists() {
+            if candidate.exists() || self.editor_source(&candidate).is_some() {
                 return Ok(IncludeResolution::won(
                     IncludeSearchStage::DriveRelative,
                     candidate,
@@ -1557,7 +1582,7 @@ impl IncludeProcessor {
 
         // If absolute, use as-is
         if path.is_absolute() {
-            if path.exists() {
+            if path.exists() || self.editor_source(path).is_some() {
                 return Ok(IncludeResolution::won(
                     IncludeSearchStage::Absolute,
                     path.to_path_buf(),
@@ -1600,7 +1625,7 @@ impl IncludeProcessor {
             if !seen.insert(lexically_normalize_path(&candidate)) {
                 continue;
             }
-            let exists = candidate.exists();
+            let exists = candidate.exists() || self.editor_source(&candidate).is_some();
             if exists && winner.is_none() {
                 winner = Some((stage, candidate.clone()));
             }
@@ -1727,9 +1752,14 @@ impl IncludeProcessor {
         if let Some(content) = cache.sources.get(path) {
             return Ok(Arc::clone(content));
         }
-        if let Some(sources) = &self.sealed_sources {
-            let content = sources
-                .content(path)
+        if self.sealed_sources.is_some() || self.editor_source(path).is_some() {
+            let content = self
+                .sealed_sources
+                .as_ref()
+                .map_or_else(
+                    || self.editor_source(path).cloned(),
+                    |sources| sources.content(path),
+                )
                 .ok_or_else(|| ParseError::Syntax {
                     line: 0,
                     message: format!(

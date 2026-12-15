@@ -11,6 +11,7 @@ mod deck_disk;
 mod deck_disk_away;
 #[cfg(not(target_arch = "wasm32"))]
 mod deck_in_front;
+mod deck_integrity;
 mod deck_read_away;
 mod deck_run_memory;
 mod deck_run_preparing;

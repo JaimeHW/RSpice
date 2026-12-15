@@ -942,6 +942,14 @@ impl ResultsState {
         self.evidence_checks.checking()
     }
 
+    /// A digest or plot still pending can replace the current strip models
+    /// and start a new measurement even after validation has completed.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn preparing_view_off_frame(&self) -> bool {
+        self.working_view_digesting.dataset().is_some()
+            || self.working_view_plotting.view().is_some()
+    }
+
     /// Wait for the evidence verdicts asked for while the guard is held, as
     /// a gesture that reads what is shown does.
     #[must_use = "the verdicts are waited for only while the guard is held"]

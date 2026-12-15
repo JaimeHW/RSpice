@@ -61,6 +61,11 @@ use rspice_app_services::services::recent_files::RecentKind;
 use rspice_app_workbench::workbench::app::dialogs::confirmation_state::ConfirmationAction;
 
 #[cfg(not(target_arch = "wasm32"))]
+mod canonical_save;
+mod file_review;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use canonical_save::PendingProjectSave;
+#[cfg(not(target_arch = "wasm32"))]
 mod project_pack;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) use project_pack::pack_into_for_tests;
@@ -198,6 +203,7 @@ impl AppState {
         replace_active_schematic_document(self, schematic);
         self.clear_design_execution_context();
         file_workflow::settle_loaded_schematic(&mut self.model, &mut self.platform, origin);
+        self.workbench.activate(Workspace::Design);
         true
     }
 
@@ -1041,6 +1047,10 @@ impl AppState {
     /// Ask the reader to review reverting the active document to what its
     /// project last saved. Returns whether the review opened.
     pub(crate) fn request_revert_active_document(&mut self) -> bool {
+        if self.external_work() && self.workbench.workspace == Workspace::Netlist {
+            self.prompt("Save the edited deck files before reverting the project's deck list.");
+            return false;
+        }
         match rspice_app_services::workbench::lifecycle::project_lifecycle::prepare_revert_active_document(self) {
             Ok(token) => {
                 self.workbench.project_review_dialog.show_revert(token);
@@ -1073,6 +1083,9 @@ impl AppState {
     /// clean, idle project closes at once. Either way the close leaves the
     /// application on the no-project landing, not in the project launcher.
     pub(crate) fn request_close_project(&mut self) -> bool {
+        if self.wait_for_deck_save() {
+            return false;
+        }
         if !self.platform.project_lifecycle.is_open() {
             lifecycle_error(
                 self,
@@ -1092,9 +1105,7 @@ impl AppState {
         if self.closing_loses_nothing() {
             return self.close_project_discard(destination);
         }
-        self.workbench
-            .project_review_dialog
-            .show_close_project(destination);
+        self.review_close(destination);
         true
     }
 
@@ -1103,7 +1114,8 @@ impl AppState {
     /// that would have to stop. A project never saved to a file always has
     /// something to lose.
     pub(crate) fn closing_loses_nothing(&self) -> bool {
-        !self.model.simulation.execution.has_active_execution()
+        !self.external_work()
+            && !self.model.simulation.execution.has_active_execution()
             && !ModelsPort::model_editor_has_unsaved_changes(&*self.models)
             && !self
                 .project
@@ -1134,10 +1146,58 @@ impl AppState {
     /// Save `scope` of the open project where it saves: its own file, a file
     /// the reader picks, or the browser's. Returns how the save went.
     pub(crate) fn save_project_scope(&mut self, scope: SaveScope) -> SaveRequestOutcome {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.shell.project_save.is_some()
+            || self.code.file_save.is_some()
+            || self.code.save_as_task.is_some()
+        {
+            let message = ProjectLifecycleError::TransactionInProgress.to_string();
+            self.prompt(message.clone());
+            return SaveRequestOutcome::Failed(message);
+        }
         if let Err(error) = self.commit_inline_component_edit() {
             self.prompt(format!("Inspector edit was not applied: {error}"));
             return SaveRequestOutcome::Failed(error);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if scope == SaveScope::AllDocuments
+            && rspice_app_code::workbench::documents::deck_files::unsaved_before_run(
+                &self.code.netlist,
+            ) > 0
+        {
+            let transaction = TransactionId::new();
+            if let Err(why) = self
+                .code
+                .start_file_save(Some(transaction), self.workbench.messages())
+            {
+                self.files_failed(&why);
+                return SaveRequestOutcome::Failed(why);
+            }
+            return match self.code.poll_file_save() {
+                None => SaveRequestOutcome::CanonicalPending(transaction),
+                Some(Ok(saved)) => self.save_after_files(scope, saved),
+                Some(Err(why)) => {
+                    self.files_failed(&why);
+                    SaveRequestOutcome::Failed(why)
+                }
+            };
+        }
+        self.save_after_files(scope, Vec::new())
+    }
+
+    fn save_after_files(&mut self, scope: SaveScope, external: Vec<String>) -> SaveRequestOutcome {
+        #[cfg(not(target_arch = "wasm32"))]
+        if !external.is_empty() {
+            self.log_saved_files(&external);
+            // The user can edit while a file worker runs. Recheck the
+            // inspector before even deciding whether the project is clean.
+            if let Err(error) = self.commit_inline_component_edit() {
+                self.prompt(format!("Inspector edit was not applied: {error}"));
+                return SaveRequestOutcome::Failed(error);
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = external;
         // A symbol in front is checked with every save, so the Problems page
         // states what the save wrote. The checks are advice: whatever they
         // find, the save goes ahead.
@@ -1152,7 +1212,11 @@ impl AppState {
         #[cfg(not(target_arch = "wasm32"))]
         if project_lifecycle::nothing_to_save(self, scope) {
             let _ = project_lifecycle::keep_results_now(self);
-            self.prompt("Nothing to save");
+            if external.is_empty() {
+                self.prompt("Nothing to save");
+            } else {
+                self.prompt(format!("Saved {}", external.join(", ")));
+            }
             return SaveRequestOutcome::CanonicalComplete;
         }
         save_scope_for_platform(self, scope)
@@ -1300,6 +1364,9 @@ impl AppState {
     /// Stop the save whose results are being copied: nothing of the copy is left, the project
     /// file is untouched and the project keeps its unsaved changes.
     pub(crate) fn cancel_results_save(&mut self) {
+        if let Some(save) = &self.shell.project_save {
+            save.cancel();
+        }
         if let Some(save) = &self.platform.results_save {
             save.placement.cancel();
         }
@@ -1475,21 +1542,39 @@ fn save_scope_for_platform(state: &mut AppState, scope: SaveScope) -> SaveReques
         Ok(destination) => destination,
         Err(outcome) => return outcome,
     };
-    // The results the file names are kept beside it first, off this thread: a copy to another
-    // volume takes as long as its bytes. The file is written once they are all there.
-    let then = AfterResultsKept::Save {
-        scope,
-        path: path.clone(),
-        authority,
-    };
-    match project_lifecycle::begin_results_save(state, &path, then) {
-        Ok(Some(transaction)) => return SaveRequestOutcome::CanonicalPending(transaction),
-        Ok(None) => {}
-        Err(error) => {
-            let message = error.to_string();
-            lifecycle_error(state, error, "Project save failed");
-            return SaveRequestOutcome::Failed(message);
+    let canonical_worker = scope == SaveScope::AllDocuments
+        && authority == DestinationAuthority::Canonical
+        && rspice_app_code::workbench::documents::deck_files::reads_decks_away();
+    // A project without results has no segments to place. Leave even the
+    // file-presence and read-only checks to the worker in that case. Never
+    // bypass an outstanding result write or a possible sidecar placement.
+    if !canonical_worker
+        || state.platform.results_save.is_some()
+        || !state.model.simulation.retained.runs.is_empty()
+        || !state
+            .model
+            .workspace
+            .content
+            .visualization_documents
+            .is_empty()
+    {
+        let then = AfterResultsKept::Save {
+            scope,
+            path: path.clone(),
+            authority,
+        };
+        match project_lifecycle::begin_results_save(state, &path, then) {
+            Ok(Some(transaction)) => return SaveRequestOutcome::CanonicalPending(transaction),
+            Ok(None) => {}
+            Err(error) => {
+                let message = error.to_string();
+                lifecycle_error(state, error, "Project save failed");
+                return SaveRequestOutcome::Failed(message);
+            }
         }
+    }
+    if canonical_worker && let Some(outcome) = state.start_project_save(&path) {
+        return outcome;
     }
     save_native_scope(state, scope, &path, authority)
         .map_or_else(SaveRequestOutcome::Failed, |()| {
@@ -1555,11 +1640,8 @@ impl RSpiceApp {
     pub(crate) fn close_for_live_mirror(&mut self) {
         let state = &mut self.state;
         let destination = ProjectCloseDestination::LiveMirror;
-        if has_unsaved_changes_fresh(state) {
-            state
-                .workbench
-                .project_review_dialog
-                .show_close_project(destination);
+        if state.file_changes() {
+            state.review_close(destination);
         } else {
             close_project_discard(state, destination);
         }
@@ -1776,11 +1858,7 @@ pub(crate) fn go_on_leaving(
     Option<RecentKind>,
 )> {
     if let ConfirmationAction::CloseProject(destination) = action {
-        // The close review closes at once when nothing is left unsaved.
-        state
-            .workbench
-            .project_review_dialog
-            .show_close_project(destination);
+        state.review_close(destination);
         return None;
     }
     let drafts = if action == ConfirmationAction::Exit {
@@ -1788,11 +1866,7 @@ pub(crate) fn go_on_leaving(
     } else {
         ModelsPort::model_editor_has_unsaved_changes(&*state.models)
     };
-    if !drafts
-        && !rspice_app_services::workbench::lifecycle::project_lifecycle::has_unsaved_changes_fresh(
-            state,
-        )
-    {
+    if !drafts && !state.file_changes() {
         let (path, kind) = recent.unzip();
         return Some((action, path, kind));
     }
@@ -1824,7 +1898,9 @@ pub(crate) fn create_example_project(state: &mut AppState, example: Example) -> 
 /// Open `name` as a new, unsaved project.
 fn open_example(state: &mut AppState, name: &str) {
     if let Some(example) = EXAMPLES.into_iter().find(|example| example.name == name) {
-        let _ = create_example_project(state, example);
+        if let Err(error) = create_example_project(state, example) {
+            state.prompt(error);
+        }
     }
 }
 
@@ -1839,10 +1915,17 @@ pub(crate) fn open_confirmed(state: &mut AppState) {
 /// Open `example` in place of the open project, asking first about any
 /// changes it has, as New project does.
 pub(crate) fn request_example(state: &mut AppState, example: Example) {
-    let unsaved = state.platform.project_lifecycle.is_open()
-        && (rspice_app_services::workbench::lifecycle::project_lifecycle::has_unsaved_changes_fresh(
-            state,
-        ) || ModelsPort::model_editor_has_unsaved_changes(&*state.models));
+    if state
+        .project
+        .configuration
+        .is_dirty(&state.model.workspace.content.configuration_sets)
+    {
+        show_configuration_page(state);
+        state.prompt("Apply or discard the configuration edits before opening an example.");
+        return;
+    }
+    let unsaved =
+        state.file_changes() || ModelsPort::model_editor_has_unsaved_changes(&*state.models);
     if unsaved {
         state
             .workbench
@@ -1872,7 +1955,7 @@ pub(crate) fn start_local_safe_mode(
         options,
     )?;
     if options.isolate_prior_documents
-        && state.platform.project_lifecycle.is_open()
+        && (state.platform.project_lifecycle.is_open() || state.external_work())
         && !state.closing_loses_nothing()
     {
         let destination = ProjectCloseDestination::SafeMode(options);
@@ -1881,10 +1964,7 @@ pub(crate) fn start_local_safe_mode(
             ConfirmationAction::CloseProject(destination),
             None,
         ) {
-            state
-                .workbench
-                .project_review_dialog
-                .show_close_project(destination);
+            state.review_close(destination);
         }
         return Ok(SafeModeStart::AwaitingReview);
     }
@@ -2056,6 +2136,17 @@ mod tests {
             "save_project_scope",
             &[
                 "self.commit_inline_component_edit()",
+                ".start_file_save(",
+                "self.code.poll_file_save()",
+                "self.save_after_files(scope, saved)",
+                "self.save_after_files(scope, Vec::new())",
+            ],
+        );
+        assert_runs_in_order(
+            "save_after_files",
+            &[
+                "self.commit_inline_component_edit()",
+                "project_lifecycle::nothing_to_save(",
                 "save_scope_for_platform(self, scope)",
             ],
         );
@@ -2063,6 +2154,7 @@ mod tests {
             "save_scope_for_platform",
             &[
                 "project_workflow::native_save_destination(",
+                "state.start_project_save(&path)",
                 "save_native_scope(state, scope, &path, authority)",
             ],
         );

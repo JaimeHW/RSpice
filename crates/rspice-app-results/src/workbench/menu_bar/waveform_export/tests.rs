@@ -944,6 +944,38 @@ fn waves_export_preserves_every_displayed_analysis_and_independent_axes() {
 }
 
 #[test]
+fn saved_output_dimensions_round_trip_through_csv() {
+    let traces = vec![
+        waveform("gain", vec![0., 1.], vec![0.5; 2]).with_unit("1"),
+        waveform("gain_db", vec![0., 1.], vec![-6.020599913279624; 2]).with_unit("dB"),
+        waveform("power", vec![0., 1.], vec![0.125; 2]).with_unit("W"),
+    ];
+    let analysis =
+        AnalysisResult::new(1, AnalysisType::Transient, "Transient").with_waveforms(traces.clone());
+    let mut state = state_with_typed_result(analysis);
+    let io = MockExportWorkflowIo::default();
+    action_export_dataset_with_io(
+        &mut state.results_parts(),
+        &io,
+        &DatasetExportChoice::default(),
+    );
+    let datasets = io.datasets.borrow();
+    let csv = crate::io::WaveformWriter::new(crate::io::WaveformFormat::Csv)
+        .write_text(&datasets[0])
+        .unwrap();
+    let parsed = crate::workbench::workflows::result_import_workflow::parse_result_dataset(
+        "outputs.csv",
+        csv.as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(parsed.waveforms.len(), traces.len());
+    for (original, held) in traces.iter().zip(&parsed.waveforms) {
+        assert_eq!(held.unit, original.unit, "{csv}");
+        assert_eq!(held.y, original.y);
+    }
+}
+
+#[test]
 fn csv_export_preserves_single_analysis_axis_shape() {
     let transient = AnalysisResult::new(1, AnalysisType::Transient, "Transient")
         .with_waveforms(vec![waveform("V(out)", vec![0.0, 1.0e-6], vec![0.0, 1.2])]);

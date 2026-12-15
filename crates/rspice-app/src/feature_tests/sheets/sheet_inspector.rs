@@ -27,6 +27,44 @@ fn sheet_panel(ui: &mut egui::Ui, state: &mut AppState) {
     );
 }
 
+#[test]
+fn each_inspector_section_starts_open_and_folds_independently() {
+    let mut sheet = SheetPanel::new();
+    sheet.pass(Vec::new());
+    let rows = [
+        ("Sheet", "Size"),
+        ("Title block", "Template"),
+        ("Document", "Legal owner"),
+        ("Schematic", "Grid"),
+    ];
+    let visible =
+        |panel: &SheetPanel, text: &str| panel.painted.iter().any(|(label, _)| label == text);
+    for (heading, row) in rows {
+        assert!(visible(&sheet, row));
+        sheet.click_text(heading);
+        sheet.pass(Vec::new());
+        assert!(visible(&sheet, heading));
+        for (_, other) in rows {
+            assert_eq!(
+                visible(&sheet, other),
+                other != row,
+                "{heading} toggled {other}"
+            );
+        }
+        sheet.click_text(heading);
+        sheet.pass(Vec::new());
+        assert!(visible(&sheet, row));
+    }
+    sheet.click_text("Document");
+    sheet.pass(Vec::new());
+    sheet.click_text("Sheet");
+    sheet.pass(Vec::new());
+    sheet.app.state.sheets.reveal_sheet_section = true;
+    sheet.pass(Vec::new());
+    assert!(visible(&sheet, "Size"));
+    assert!(!visible(&sheet, "Legal owner"));
+}
+
 /// The sheet panel rendered at the dock's width, driven by real input.
 struct SheetPanel {
     ctx: egui::Context,

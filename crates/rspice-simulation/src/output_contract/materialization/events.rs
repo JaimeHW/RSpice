@@ -147,9 +147,7 @@ impl<C: EvaluationContext> EvaluationContext for WithEvents<'_, C> {
         signal: &str,
         dataset: Option<&str>,
     ) -> Result<EventWord, EvaluationError> {
-        if dataset.is_some() {
-            return Err(EvaluationError::IdentifierNotFound(signal.to_owned()));
-        }
+        rspice_results::calculator::retained::require_local_event(signal, dataset)?;
         self.event_word(signal)
     }
 }
@@ -197,6 +195,12 @@ mod tests {
             ComplexExpressionPolicy::Rectangular,
         )
         .and_then(|(_, value)| value.map(|value| value.value()).ok_or_else(String::new))
+    }
+
+    #[test]
+    fn saved_outputs_never_substitute_active_events_for_another_run() {
+        let message = read(&clocked(), "analog(D(clk)@baseline)").unwrap_err();
+        assert!(message.contains("@baseline"), "{message}");
     }
 
     /// An output reads a logic net by its event history, as the deck's

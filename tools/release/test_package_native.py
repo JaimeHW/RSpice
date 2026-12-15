@@ -77,6 +77,8 @@ class NativeReleasePackageTests(unittest.TestCase):
                 "LICENSE",
                 "NOTICE",
                 "README.md",
+                "GUI_CAPABILITIES.md",
+                "tests/gui-reference/divider-rc.cir",
                 "rspice-app",
             ]:
                 self.assertIn(required, payload_paths)
@@ -153,6 +155,16 @@ class NativeReleasePackageTests(unittest.TestCase):
             with zipfile.ZipFile(archive) as package:
                 self.assertIn(f"{prefix}/rspice.exe", package.namelist())
                 self.assertIn(f"{prefix}/rspice-app.exe", package.namelist())
+                guide = package.read(f"{prefix}/GUI_CAPABILITIES.md").decode("utf-8")
+                self.assertIn(f"/blob/{COMMIT}/crates/", guide)
+                self.assertNotIn("](crates/", guide)
+                reference = "tests/gui-reference/divider-rc.cir"
+                self.assertIn(f"]({reference})", guide)
+                self.assertIn(b".tran", package.read(f"{prefix}/{reference}").lower())
+                for fixture in ("doubler.sv", "types.svh"):
+                    path = f"tests/gui-reference/{fixture}"
+                    self.assertIn(f"]({path})", guide)
+                    self.assertTrue(package.read(f"{prefix}/{path}"))
                 manifest = json.loads(
                     package.read(f"{prefix}/RELEASE-MANIFEST.json").decode("utf-8")
                 )

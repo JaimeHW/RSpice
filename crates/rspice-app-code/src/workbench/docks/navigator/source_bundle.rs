@@ -697,6 +697,7 @@ fn missing_row(ui: &mut Ui, row: &FileRow) -> Response {
         meta_font,
         t.color.err,
     );
+    theme::paint_focus_ring(ui, &response, rect);
     rail::row(ui, &response, row.depth + 1, None);
     response
 }

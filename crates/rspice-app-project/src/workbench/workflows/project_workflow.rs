@@ -601,19 +601,33 @@ pub fn save_native_scope(
         .project
         .name()
         .to_owned();
-    match crate::workbench::lifecycle::project_lifecycle::save_native(
+    let result = crate::workbench::lifecycle::project_lifecycle::save_native(
         &mut parts, scope, path, authority,
-    ) {
+    );
+    let label = documents_saved_together(&written_together)
+        .or_else(|| written_alone.map(|document| format!("Saved {document}")))
+        .unwrap_or_else(|| {
+            saved_prompt(
+                &name_before,
+                parts.lifecycle.model.workspace.content.project.name(),
+            )
+        });
+    report_native_save(parts, path, authority, label, result)
+}
+
+/// Keep the same recent-file, conflict and failure handling for a save
+/// completed on the desktop worker and one published synchronously.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn report_native_save(
+    parts: SaveParts<'_>,
+    path: &Path,
+    authority: DestinationAuthority,
+    label: String,
+    result: Result<(), ProjectLifecycleError>,
+) -> Result<(), String> {
+    match result {
         Ok(()) => {
-            let saved = documents_saved_together(&written_together)
-                .or_else(|| written_alone.map(|document| format!("Saved {document}")))
-                .unwrap_or_else(|| {
-                    saved_prompt(
-                        &name_before,
-                        parts.lifecycle.model.workspace.content.project.name(),
-                    )
-                });
-            parts.workbench.prompt(saved);
+            parts.workbench.prompt(label);
             let LifecycleParts {
                 model, platform, ..
             } = parts.lifecycle;

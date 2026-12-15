@@ -612,11 +612,16 @@ impl CommandSet for ProjectCommand {
                     && reads.platform.project_lifecycle.binding().is_some(),
                 "save the project to a file first",
             ),
-            Self::SaveAll if !open => (false, "no project is open"),
+            Self::SaveAll if !open => (reads.unsaved_files, "no project is open"),
             Self::SaveAll => match in_place_save_refusal(reads.model) {
                 Some(reason) => return refused(reason),
                 None => (
-                    project_has_unsaved_changes(reads),
+                    project_has_unsaved_changes(reads)
+                        || reads.unsaved_files
+                        || reads
+                            .state
+                            .configuration
+                            .is_dirty(&reads.model.workspace.content.configuration_sets),
                     "no unsaved project changes",
                 ),
             },

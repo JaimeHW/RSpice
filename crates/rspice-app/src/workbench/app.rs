@@ -547,6 +547,12 @@ impl RSpiceApp {
         #[cfg(target_arch = "wasm32")]
         follow_browser_results_store(&mut self.state, ctx);
         #[cfg(not(target_arch = "wasm32"))]
+        self.state.poll_deck_save_as();
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(event) = self.state.poll_external_save() {
+            self.handle_save_continuation_event(event);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(event) = self.state.poll_results_save(ctx) {
             self.handle_save_continuation_event(event);
         }
@@ -700,7 +706,16 @@ impl RSpiceApp {
                 .unstamped_mut()
                 .set_active_dirty(editor_dirty);
         }
-        self.sync_window_title(ctx, project_has_unsaved_changes);
+        self.sync_window_title(
+            ctx,
+            project_has_unsaved_changes
+                || self.state.external_work()
+                || self
+                    .state
+                    .project
+                    .configuration
+                    .is_dirty(&self.state.model.workspace.content.configuration_sets),
+        );
         self.handle_image_export();
         self.run_requested_sweep();
     }
@@ -752,6 +767,16 @@ impl RSpiceApp {
                 "{document} — {}{dirty} — RSpice",
                 self.state.model.workspace.content.project.display_name()
             )
+        } else if let Some(file) = self
+            .state
+            .model
+            .schematic
+            .session
+            .current_file
+            .as_deref()
+            .and_then(std::path::Path::file_name)
+        {
+            format!("{}{dirty} — RSpice", file.to_string_lossy())
         } else {
             "RSpice".to_owned()
         };
@@ -1112,6 +1137,27 @@ impl RSpiceApp {
         self.state
             .models
             .keep_unsaved_model_edit(&mut self.state.model);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let state = &mut self.state;
+            if let Err(error) = state.code.deck_drafts.poll_recovery(
+                &mut state.model,
+                &mut state.code.netlist,
+                &mut state.code.netlist_open_documents,
+                state.workbench.messages(),
+            ) {
+                state.report_failure("Draft not restored", error);
+            }
+            let minutes = state.platform.autosave_minutes;
+            if let Err(error) = state.code.deck_drafts.tick(
+                state.code.netlist.open_deck.as_ref(),
+                std::time::Duration::from_secs(u64::from(minutes) * 60),
+                std::time::Instant::now(),
+                ctx,
+            ) {
+                state.report_failure("Deck autosave failed", error);
+            }
+        }
         autosave::project_autosave_tick(&mut self.state, ctx);
         autosave::take_recovered_work(&mut self.state.model, &mut self.state.platform);
         crate::workbench::app_state::services_access::settle_restart_offer(&mut self.state);

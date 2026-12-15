@@ -351,7 +351,11 @@ pub(super) fn hierarchy_view_search_order(requested: &str, is_root: bool) -> Vec
             order.push("spice".to_owned());
         }
         ViewType::Schematic | ViewType::Testbench => order.push("spice".to_owned()),
-        ViewType::Extracted | ViewType::Verilog | ViewType::VerilogA | ViewType::VerilogAms => {
+        ViewType::Extracted
+        | ViewType::Verilog
+        | ViewType::VerilogA
+        | ViewType::VerilogAms
+        | ViewType::SystemVerilog => {
             order.push("spice".to_owned());
         }
         ViewType::Spice => {}
@@ -414,11 +418,12 @@ fn configured_scope(pattern: &str) -> Result<InstancePathPattern, String> {
 /// View types that are terminal implementations: a stop at one of these ends
 /// the hierarchy, and the built-in default stops at them; any other view is
 /// descended into.
-pub const DEFAULT_STOP_VIEW_TYPES: [ViewType; 5] = [
+pub const DEFAULT_STOP_VIEW_TYPES: [ViewType; 6] = [
     ViewType::Spice,
     ViewType::Verilog,
     ViewType::VerilogA,
     ViewType::VerilogAms,
+    ViewType::SystemVerilog,
     ViewType::Extracted,
 ];
 

@@ -76,6 +76,11 @@ fn quantity_unit<'a>(
     retained_unit: Option<&'a str>,
     analysis_unit: &'a str,
 ) -> &'a str {
+    // Retain the explicit "1" for persistence and export, but plot the
+    // ratio alongside a calculator ratio and print just its number.
+    if retained_unit == Some("1") {
+        return "";
+    }
     if let Some(unit) = retained_unit {
         return unit;
     }
@@ -151,6 +156,11 @@ mod tests {
     use super::*;
     #[test]
     fn a_signal_owns_its_unit_rather_than_inheriting_the_analysis_default() {
+        assert_eq!(signal_unit("gain", TraceKind::Value, Some("1"), "dB"), "");
+        assert_eq!(
+            signal_unit("gain_db", TraceKind::Value, Some("dB"), "V"),
+            "dB"
+        );
         // The accessor in the name is authoritative where the run retained no
         // unit of its own.
         assert_eq!(signal_unit("V(out)", TraceKind::Value, None, "V"), "V");
