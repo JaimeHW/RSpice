@@ -1,0 +1,280 @@
+//! Accepted-step checks for trapezoidal derivative history.
+
+mod support;
+
+use rspice_veriloga::device::{
+    VerilogADevice, VerilogADeviceCheckpoint, VerilogAEvaluationSnapshot,
+};
+use rspice_veriloga::vm::IntegrationCoefficients;
+use support::DeviceFixture;
+
+fn model(body: &str) -> DeviceFixture {
+    DeviceFixture::compile(&format!(
+        "module charge(a); inout a; electrical a; real x; analog begin {body} end endmodule"
+    ))
+}
+
+fn point(device: &mut VerilogADevice, t: f64, dt: f64, voltage: f64, trap: bool) -> f64 {
+    device.set_time(t);
+    device.set_timestep(dt);
+    if trap {
+        device.set_integration_coefficients(IntegrationCoefficients {
+            active: true,
+            derivative_scale: 2.0 / dt,
+            previous_value_scale: 2.0 / dt,
+            older_value_scale: 0.0,
+            previous_derivative_scale: 1.0,
+        });
+    }
+    device.update_voltages(&[voltage]);
+    device.try_evaluate().unwrap()[0]
+}
+
+fn device(fixture: &DeviceFixture) -> VerilogADevice {
+    let mut device = fixture.device("C", &[1]);
+    device.set_analysis_type(2);
+    point(&mut device, 0.0, 0.0, 0.0, false);
+    device.try_advance_state().unwrap();
+    device
+}
+
+fn final_error(body: &str, step_ps: f64, expected: fn(f64) -> f64) -> f64 {
+    let mut device = device(&model(body));
+    let max_dt = step_ps * 1e-12;
+    let mut peak: f64 = 0.0;
+    let mut t = 0.0;
+    let mut dt = 0.01 * max_dt;
+    for i in 0.. {
+        t += dt;
+        let ns = t * 1e9;
+        let derivative = point(&mut device, t, dt, ns, i >= 2);
+        device.try_advance_state().unwrap();
+        if ns >= 9.0 {
+            peak = peak.max((derivative - expected(ns)).abs());
+        }
+        if ns >= 10.0 {
+            return peak;
+        }
+        // Two startup steps followed by geometric growth to the ceiling.
+        dt = if i == 0 {
+            0.0003 * max_dt
+        } else {
+            (dt * 2.0).min(max_dt)
+        };
+    }
+    unreachable!()
+}
+
+#[test]
+fn nested_ddt_is_pointwise_accurate_after_variable_step_startup() {
+    for body in [
+        "I(a)<+1e-18*ddt(ddt(V(a)*V(a)));",
+        "x=ddt(V(a)*V(a)); I(a)<+1e-18*ddt(x);",
+        "I(a)<+1e-18*ddt(ddt(1e18*$abstime*$abstime));",
+    ] {
+        for step in [20.0, 10.0, 5.0] {
+            let error = final_error(body, step, |_| 2.0);
+            assert!(error < 1e-3, "{body} at {step} ps: {error}");
+        }
+    }
+}
+
+#[test]
+fn nested_sine_converges_as_the_step_shrinks() {
+    let errors = [20.0, 10.0, 5.0].map(|step| {
+        final_error("I(a)<+1e-18*ddt(ddt(sin(1e9*$abstime)));", step, |ns| {
+            -ns.sin()
+        })
+    });
+    assert!(
+        errors[0] < 0.1 && errors[2] < errors[1] && errors[1] < errors[0],
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn charge_corner_settles_and_integrated_current_converges() {
+    for expression in [
+        r#"$table_model(V(a),"0 0\n0.5 0.5\n1.0 1.5","1")"#,
+        "V(a)+max(V(a)-0.5,0.0)",
+    ] {
+        let fixture = model(&format!("I(a)<+ddt(1e-6*({expression}));"));
+        for count in [1000, 2000, 4000] {
+            let mut device = device(&fixture);
+            let dt = 1.0 / count as f64;
+            let mut last = 1e-6;
+            let mut integral = 0.0;
+            for i in 1..=count {
+                // A step straddles the corner with 28% on the high-slope side.
+                let t = (i as f64 - 0.72) * dt;
+                let h = if i == 1 { t } else { dt };
+                let current = point(&mut device, t, h, t, i > 2);
+                device.try_advance_state().unwrap();
+                if t < 0.49 || t > 0.51 {
+                    let expected = if t < 0.5 { 1e-6 } else { 2e-6 };
+                    assert!(
+                        (current - expected).abs() < 1e-13,
+                        "{expression} {t} {current}"
+                    );
+                }
+                integral += h * (last + current) * 0.5;
+                last = current;
+            }
+            let expected = (2.0 * (1.0 - 0.72 * dt) - 0.5) * 1e-6;
+            assert!(
+                (integral - expected).abs() < 0.25e-6 * dt,
+                "{integral} {expected}"
+            );
+        }
+    }
+}
+
+#[test]
+fn fast_input_oscillation_on_a_ramp_keeps_the_selected_trapezoidal_rule() {
+    let fixture = model("I(a)<+ddt(V(a));");
+    let dt = 0.005;
+    for period in [2.0, 2.5, 3.0, 4.0] {
+        let mut device = device(&fixture);
+        let (mut previous, mut expected) = (0.0, 0.0);
+        for n in 1..=120 {
+            let t = n as f64 * dt;
+            let v = t + 0.0001 * (std::f64::consts::TAU * n as f64 / period + 0.7).sin();
+            let slope = (v - previous) / dt;
+            expected = if n <= 2 {
+                slope
+            } else {
+                2.0 * slope - expected
+            };
+            let actual = point(&mut device, t, dt, v, n > 2);
+            assert!(
+                (actual - expected).abs() < 1e-10,
+                "{period} {t} {actual} vs {expected}"
+            );
+            device.try_advance_state().unwrap();
+            previous = v;
+        }
+    }
+}
+
+#[test]
+fn a_lossless_lc_oscillator_keeps_its_energy() {
+    let capacitor = model("I(a)<+ddt(V(a));");
+    // C = L = 1. Start from unit voltage and zero current. The trapezoidal
+    // LC recurrence rotates the state by 2 atan(h/2) without damping.
+    for period in [4.0, 7.0, 19.0] {
+        let dt = 2.0 * (std::f64::consts::PI / period).tan();
+        let mut instance = capacitor.device("tank", &[1]);
+        instance.set_analysis_type(2);
+        point(&mut instance, 0.0, 0.0, 1.0, false);
+        instance.try_advance_state().unwrap();
+        let (mut v, mut i) = (1.0, 0.0);
+        for n in 1..=1000 {
+            let half = 0.5 * dt;
+            let next = ((1.0 - half * half) * v - dt * i) / (1.0 + half * half);
+            i += half * (next + v);
+            let current = point(&mut instance, dt * n as f64, dt, next, true);
+            assert!((current + i).abs() < 1e-10, "{period} steps/cycle at {n}");
+            assert!((next * next + current * current - 1.0).abs() < 1e-10);
+            instance.try_advance_state().unwrap();
+            v = next;
+        }
+    }
+}
+
+#[test]
+fn rejected_nested_trial_and_checkpoint_resume_keep_the_same_companions() {
+    let fixture = model("I(a)<+1e-18*ddt(ddt(V(a)*V(a)));");
+    let mut reference = device(&fixture);
+    let mut resumed = device(&fixture);
+    let dt = 1e-11;
+    // Capture just before a history restart, with a partial run of
+    // alternating defects. Discarding a speculative point cannot count it.
+    for i in 1..=6 {
+        point(&mut reference, dt * i as f64, dt, 0.01 * i as f64, i > 2);
+        reference.try_advance_state().unwrap();
+    }
+    let saved = reference.checkpoint_state().unwrap();
+    let decode = |words: &[u64]| {
+        VerilogADeviceCheckpoint::from_words(
+            saved.instance_name.clone(),
+            saved.model_name.clone(),
+            saved.source_digest.clone(),
+            saved.shape_identity.clone(),
+            words,
+        )
+    };
+    let mut words = saved.to_words();
+    let loaded = decode(&words).unwrap();
+    assert_eq!(saved, loaded);
+    resumed.validate_checkpoint_state(&loaded).unwrap();
+    resumed.apply_validated_checkpoint_state(&loaded);
+    words[0] -= 1;
+    assert!(
+        decode(&words)
+            .unwrap_err()
+            .contains("unsupported runtime Verilog-A state version")
+    );
+    let mut wrong_size = loaded.clone();
+    wrong_size.ddt_history = Default::default();
+    assert!(resumed.validate_checkpoint_state(&wrong_size).is_err());
+    let mut snapshot = VerilogAEvaluationSnapshot::default();
+    reference.capture_evaluation_state(&mut snapshot);
+    point(&mut reference, 8.0 * dt, 2.0 * dt, -17.0, true);
+    reference.set_time(saved.accepted.time);
+    reference.restore_evaluation_state(&snapshot).unwrap();
+    assert_eq!(reference.checkpoint_state().unwrap(), saved);
+    for i in 7..=26 {
+        let voltage = 0.01 * i as f64;
+        let t = i as f64 * dt;
+        let actual = point(&mut reference, t, dt, voltage, true);
+        assert_eq!(actual, point(&mut resumed, t, dt, voltage, true));
+        if i > 16 {
+            assert!((actual - 2.0).abs() < 1e-8, "step {i}: {actual}");
+        }
+        // Both Jacobians must use the selected rule's tangent even while
+        // restarting a companion on acceptance.
+        let expected = 2.0 * voltage * 1e-18 * (2.0 / dt).powi(2);
+        let jac = reference.try_compute_jacobian().unwrap();
+        assert!(!jac.is_empty());
+        for entry in jac {
+            assert!((entry.value.abs() / expected - 1.0).abs() < 1e-12);
+        }
+        point(&mut reference, t, dt, voltage, true);
+        reference.try_advance_state().unwrap();
+        resumed.try_advance_state().unwrap();
+        assert_eq!(
+            reference.checkpoint_state().unwrap(),
+            resumed.checkpoint_state().unwrap()
+        );
+    }
+    reference.try_begin_analysis(0).unwrap();
+    let mut fresh = fixture.device("C", &[1]);
+    fresh.try_begin_analysis(0).unwrap();
+    assert_eq!(
+        reference.checkpoint_state().unwrap().ddt_history,
+        fresh.checkpoint_state().unwrap().ddt_history
+    );
+}
+
+#[test]
+fn tiny_intervals_and_a_flat_charge_after_a_corner() {
+    let fixture = model("I(a)<+ddt(V(a));");
+    let mut capacitor = device(&fixture);
+    assert!(capacitor.try_set_timestep(1.25e-308).is_err());
+    for i in 1..=24 {
+        let dt = 1e-20;
+        let t = dt * i as f64;
+        let current = point(&mut capacitor, t, dt, t, i >= 3);
+        assert!((current - 1.0).abs() < 1e-11, "step {i}: {current}");
+        capacitor.try_advance_state().unwrap();
+    }
+    capacitor.try_begin_analysis(2).unwrap();
+    for i in 0..=40 {
+        let t = i as f64 * 0.125;
+        let current = point(&mut capacitor, t, 0.125, t.min(1.0), i >= 3);
+        capacitor.try_advance_state().unwrap();
+        if t > 3.0 {
+            assert_eq!(current, 0.0);
+        }
+    }
+}
