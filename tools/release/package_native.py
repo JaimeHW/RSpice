@@ -194,7 +194,7 @@ def apple_bundle_payloads(ui_binary: Path, version: str) -> list[Payload]:
 
 
 def release_payloads(
-    binary: Path, ui_binary: Path, target: str, version: str
+    binary: Path, ui_binary: Path, target: str, version: str, commit: str
 ) -> list[Payload]:
     executable = "rspice.exe" if "windows" in target else "rspice"
     sources = [
@@ -205,7 +205,17 @@ def release_payloads(
         ("CLI-README.md", ROOT / "crates" / "rspice-cli" / "README.md", 0o644),
         ("Cargo.lock", ROOT / "Cargo.lock", 0o644),
     ]
+    for name in ("divider-rc.cir", "doubler.sv", "types.svh"):
+        reference = f"tests/gui-reference/{name}"
+        sources.append((reference, ROOT / reference, 0o644))
     payloads = [file_payload(name, source, mode) for name, source, mode in sources]
+    # Keep the circuit usable offline. Source links point to the exact code
+    # that produced the archived executables.
+    guide = file_payload("GUI_CAPABILITIES.md", ROOT / "GUI_CAPABILITIES.md", 0o644)
+    guide_bytes = guide.content.replace(
+        b"](crates/", f"]({REPOSITORY}/blob/{commit}/crates/".encode()
+    )
+    payloads.append(Payload(guide.path, guide_bytes, guide.mode))
     if "apple-darwin" in target:
         payloads.extend(apple_bundle_payloads(ui_binary, version))
     else:
@@ -323,7 +333,7 @@ def package_release(
         source_date_epoch,
     )
     prefix = f"rspice-{version}-{target}"
-    payloads = release_payloads(binary, ui_binary, target, version)
+    payloads = release_payloads(binary, ui_binary, target, version, commit)
     payloads.append(
         Payload(
             "RELEASE-MANIFEST.json",
