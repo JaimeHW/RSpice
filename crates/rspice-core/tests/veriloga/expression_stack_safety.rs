@@ -107,41 +107,75 @@ fn recursive_expression_forms_return_diagnostics_within(stack_size: usize) {
                 format!("{}1", "1?1:".repeat(nesting)),
                 format!("{}1", "2^-".repeat(nesting)),
                 format!("{}1", "1+".repeat(nesting)),
+                // Each group must be able to use every precedence level.
+                format!("{}1{}", "1||1&&1==1<1+1%1*sin(".repeat(64), ")".repeat(64)),
             ];
             for expression in &expressions {
-                let behavioral = parse_expression_strict(expression);
-                let parameter = parse_expression(expression);
-                assert!(
-                    behavioral.is_err(),
-                    "behavioral parser accepted excessive nesting"
-                );
-                assert!(
-                    parameter.is_err(),
-                    "parameter parser accepted excessive nesting"
-                );
-            }
-            for deck in [
-                format!(
-                    "deep parameter\n.param x={}\nR1 1 0 1k\n.end\n",
-                    expressions[0]
-                ),
-                format!("deep source\nB1 1 0 V={}\n.end\n", expressions[0]),
-            ] {
-                let result = Netlist::parse(&deck)
-                    .map_err(|error| error.to_string())
-                    .and_then(|netlist| {
-                        rspice_core::Engine::default()
-                            .run_dc_op(&netlist)
-                            .map(|_| ())
-                            .map_err(|error| error.to_string())
-                    });
-                let error = result.expect_err("deck must reject excessive nesting");
-                assert!(error.contains("stack safety limit"), "{error}");
+                for error in [
+                    parse_expression_strict(expression).unwrap_err().to_string(),
+                    parse_expression(expression).unwrap_err().to_string(),
+                ] {
+                    assert!(error.contains("stack safety limit"), "{error}");
+                }
+                // Circuit construction has much less stack left for the same
+                // parser than either standalone entry point.
+                for deck in [
+                    format!("deep parameter\n.param x={expression}\nR1 1 0 1k\n.end\n"),
+                    format!("deep source\nB1 1 0 V={expression}\n.end\n"),
+                ] {
+                    let result = Netlist::parse(&deck)
+                        .map_err(|error| error.to_string())
+                        .and_then(|netlist| {
+                            rspice_core::Engine::default()
+                                .run_dc_op(&netlist)
+                                .map(|_| ())
+                                .map_err(|error| error.to_string())
+                        });
+                    let error = result.expect_err("deck must reject excessive nesting");
+                    assert!(error.contains("stack safety limit"), "{error}");
+                }
             }
         })
         .unwrap()
         .join()
         .unwrap();
+}
+
+#[test]
+fn expression_limits_preserve_grouping_precedence_and_signed_powers() {
+    use rspice_core::expr::{Context, Vm, compile};
+    use rspice_core::netlist::expr::{ParamContext, eval_expression};
+    use rspice_core::resource::{MAX_EXPRESSION_PARSE_DEPTH, MAX_EXPRESSION_TREE_DEPTH};
+
+    // One conditional and one unary grammar entry per group and its final operand.
+    let groups = MAX_EXPRESSION_PARSE_DEPTH / 2 - 1;
+    let grouped = format!("{}2+3*4{}", "(".repeat(groups), ")".repeat(groups));
+    let sum = format!("{}1", "1+".repeat(MAX_EXPRESSION_TREE_DEPTH - 1));
+    let width = MAX_EXPRESSION_TREE_DEPTH as f64;
+    for (text, parameter, behavioral) in [
+        (grouped.as_str(), 14.0, 14.0),
+        (sum.as_str(), width, width),
+        ("1?10%3*2:1?7:5", 4.0, 4.0),
+        // numparam binds a sign to the next exponent only. A B-source
+        // lets it capture the rest of the power chain.
+        ("2^-3^2", 1.0 / 64.0, 1.0 / 512.0),
+    ] {
+        assert_eq!(
+            eval_expression(text, &ParamContext::new()).unwrap(),
+            parameter,
+            "{text}"
+        );
+        let program = compile(&parse_expression_strict(text).unwrap());
+        assert_eq!(
+            Vm::new().execute(&program, &Context::dc(&[], &[])),
+            behavioral,
+            "{text}"
+        );
+    }
+    // Adding a call exceeds the retained-tree bound even without another operator.
+    let oversized = format!("sin({sum})");
+    assert!(parse_expression(&oversized).is_err());
+    assert!(parse_expression_strict(&oversized).is_err());
 }
 
 #[test]

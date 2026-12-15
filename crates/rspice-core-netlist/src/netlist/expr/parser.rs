@@ -87,10 +87,7 @@ impl<'a> ExprParser<'a> {
         Ok((expression, self.pos))
     }
 
-    fn nested(
-        &mut self,
-        parse: fn(&mut Self) -> Result<Parsed, ExprError>,
-    ) -> Result<Parsed, ExprError> {
+    fn enter(&mut self) -> Result<(), ExprError> {
         if self.parse_depth >= crate::resource::MAX_EXPRESSION_PARSE_DEPTH {
             return Err(ExprError::InvalidArgument(format!(
                 "Expression nesting exceeds the stack safety limit of {}",
@@ -98,9 +95,7 @@ impl<'a> ExprParser<'a> {
             )));
         }
         self.parse_depth += 1;
-        let result = parse(self).and_then(Self::checked);
-        self.parse_depth -= 1;
-        result
+        Ok(())
     }
 
     fn checked(parsed: Parsed) -> Result<Parsed, ExprError> {
@@ -182,86 +177,149 @@ impl<'a> ExprParser<'a> {
         }
     }
 
-    /// Parse ternary expressions (cond ? then : else) - lowest precedence
+    /// Only a delimited subexpression (a group, call argument or index)
+    /// recurses. A stack of pending operators keeps the number of Rust
+    /// frames independent of the precedence levels in each group.
     fn parse_ternary(&mut self) -> Result<Parsed, ExprError> {
-        self.nested(Self::parse_ternary_inner)
+        let depth = self.parse_depth;
+        let result = self.parse_operators();
+        // A lead-current probe can retry a failed argument as a raw name.
+        self.parse_depth = depth;
+        result
     }
 
-    fn parse_ternary_inner(&mut self) -> Result<Parsed, ExprError> {
-        let (cond, cond_depth) = self.parse_or()?;
-
-        self.skip_ws();
-        if self.consume('?') {
-            self.skip_ws();
-            let (then_expr, then_depth) = self.parse_ternary()?;
-            self.skip_ws();
-            if !self.consume(':') {
-                return Err(ExprError::UnexpectedChar(self.peek().unwrap_or('\0')));
+    fn parse_operators(&mut self) -> Result<Parsed, ExprError> {
+        let mut pending = Operators::default();
+        self.enter()?; // conditional expression
+        loop {
+            self.enter()?; // unary operand or exponent
+            self.prefixes(&mut pending)?;
+            let primary = self.parse_primary()?;
+            let value = self.parse_index(primary)?;
+            ensure_stack_safe_level(value.1)?;
+            if let Some(result) = self.reduce(&mut pending, value)? {
+                return Ok(result);
             }
-            self.skip_ws();
-            let (else_expr, else_depth) = self.parse_ternary()?;
-            // Convert to IF function call
-            Ok((
-                Expr::FnCall {
-                    name: "IF".to_string(),
-                    args: vec![cond, then_expr, else_expr],
-                },
-                1 + cond_depth.max(then_depth).max(else_depth),
-            ))
-        } else {
-            Ok((cond, cond_depth))
         }
     }
 
-    /// Parse the binary operators, loosest first: boolean OR (`|` in Xyce,
-    /// `||` in HSPICE), boolean AND (`&`, `&&`), comparison (`>`, `>=`, `<`,
-    /// `<=`, `<>`, `=`, `==`, `!=`), additive (`+`, `-`), modulo (`%`, looser
-    /// than `*` and `/` as in Xyce) and multiplicative (`*`, `/`). Every level
-    /// is left-associative.
-    fn parse_or(&mut self) -> Result<Parsed, ExprError> {
-        self.parse_binary(BinaryLevel::Or)
-    }
-
-    /// Precedence climbing over [`BinaryLevel`]: the operand below the
-    /// tightest level, then every operator at `lowest` or tighter, each
-    /// folding left onto what is parsed so far with its right operand parsed
-    /// one level tighter.
-    ///
-    /// One frame per operator level reached rather than one per level of the
-    /// grammar: a parenthesis re-enters the whole grammar, and six recursive
-    /// frames per nesting level spent most of a 1 MiB thread's stack in an
-    /// unoptimized build before the nesting limit could refuse the input.
-    fn parse_binary(&mut self, lowest: BinaryLevel) -> Result<Parsed, ExprError> {
-        let (mut left, mut left_depth) = self.parse_unary()?;
+    /// A sign in an exponent applies to the immediate operand. Ordinary
+    /// unary signs bind below power, and ngspice control `not` below addition.
+    fn prefixes(&mut self, pending: &mut Operators) -> Result<(), ExprError> {
+        let exponent = matches!(pending.top, Some(Pending::Binary(_, BinOpKind::Pow, _)));
+        let sign = if exponent {
+            BinaryLevel::Exponent
+        } else {
+            BinaryLevel::Prefix
+        };
         loop {
             self.skip_ws();
-            let start = self.pos;
-            let Some((op, level)) = self.binary_operator() else {
-                self.pos = start;
-                break;
+            let prefix = if self.consume('-') {
+                Pending::Unary(Some(UnaryOpKind::Neg), sign)
+            } else if self.consume('+') {
+                Pending::Unary(None, sign)
+            } else if !exponent && self.word_not() {
+                Pending::Unary(Some(UnaryOpKind::Not), BinaryLevel::WordNot)
+            } else if !exponent && !self.input[self.pos..].starts_with("!=") && self.consume('!') {
+                Pending::Unary(Some(UnaryOpKind::Not), BinaryLevel::Prefix)
+            } else {
+                return Ok(());
             };
-            if level < lowest {
-                self.pos = start;
-                break;
-            }
-            self.skip_ws();
-            let (right, right_depth) = self.parse_binary(level.tighter())?;
-            (left, left_depth) = Self::checked((
-                Expr::BinOp {
-                    op,
-                    left: Box::new(left),
-                    right: Box::new(right),
-                },
-                1 + left_depth.max(right_depth),
-            ))?;
+            self.enter()?;
+            pending.push(prefix);
         }
-        Ok((left, left_depth))
     }
 
-    /// Consume one binary operator and name it with its level, or `None`
-    /// where the text there is none. The caller restores the position on
-    /// `None`. A `!` that is not `!=` is a prefix, and `**` is the power
-    /// operator, which [`Self::parse_power`] owns.
+    /// Fold through the next operator's level (all binary operators, including
+    /// power, associate left). Each prefix and each exponent holds one extra
+    /// grammar level until its operand is complete.
+    fn reduce(
+        &mut self,
+        pending: &mut Operators,
+        mut value: Parsed,
+    ) -> Result<Option<Parsed>, ExprError> {
+        self.skip_ws();
+        let start = self.pos;
+        let next = self.binary_operator();
+        let lowest = next.map_or(BinaryLevel::Or, |(_, level)| level);
+        while let Some(top) = pending.top.as_ref() {
+            match top {
+                Pending::Unary(_, level) | Pending::Binary(_, _, level) if *level >= lowest => {}
+                _ => break,
+            }
+            value = match pending.pop().unwrap() {
+                Pending::Unary(op, _) => {
+                    self.parse_depth -= 1;
+                    match op {
+                        Some(op) => Self::checked((
+                            Expr::UnaryOp {
+                                op,
+                                operand: Box::new(value.0),
+                            },
+                            value.1 + 1,
+                        ))?,
+                        None => value,
+                    }
+                }
+                Pending::Binary((left, depth), op, _) => {
+                    if op == BinOpKind::Pow {
+                        self.parse_depth -= 1;
+                    }
+                    Self::checked((
+                        Expr::BinOp {
+                            op,
+                            left: Box::new(left),
+                            right: Box::new(value.0),
+                        },
+                        1 + depth.max(value.1),
+                    ))?
+                }
+                _ => unreachable!("only prefixes and binary operators fold here"),
+            };
+        }
+        if let Some((op, level)) = next {
+            if op != BinOpKind::Pow {
+                self.parse_depth -= 1;
+            }
+            pending.push(Pending::Binary(value, op, level));
+            return Ok(None);
+        }
+
+        self.pos = start;
+        self.parse_depth -= 1; // complete the last unary operand
+        if self.consume('?') {
+            self.enter()?;
+            pending.push(Pending::Then(value));
+            return Ok(None);
+        }
+        // Conditional arms associate right. The else arm reuses the then
+        // arm's grammar level. Only consume a colon that belongs to this call.
+        while let Some(arm) = pending.pop() {
+            match arm {
+                Pending::Then(condition) => {
+                    if !self.consume(':') {
+                        return Err(ExprError::UnexpectedChar(self.peek().unwrap_or('\0')));
+                    }
+                    pending.push(Pending::Else(condition, value));
+                    return Ok(None);
+                }
+                Pending::Else((cond, cond_depth), (yes, then_depth)) => {
+                    self.parse_depth -= 1;
+                    value = Self::checked((
+                        Expr::FnCall {
+                            name: "IF".into(),
+                            args: vec![cond, yes, value.0],
+                        },
+                        1 + cond_depth.max(then_depth).max(value.1),
+                    ))?;
+                }
+                _ => unreachable!("operators have already folded"),
+            }
+        }
+        Ok(Some(value))
+    }
+
+    /// Consume one binary operator. The caller restores the cursor on a non-operator.
     fn binary_operator(&mut self) -> Option<(BinOpKind, BinaryLevel)> {
         let level = |op| match op {
             BinOpKind::Or => BinaryLevel::Or,
@@ -269,6 +327,7 @@ impl<'a> ExprParser<'a> {
             BinOpKind::Add | BinOpKind::Sub => BinaryLevel::Additive,
             BinOpKind::Mod => BinaryLevel::Modulo,
             BinOpKind::Mul | BinOpKind::Div => BinaryLevel::Multiplicative,
+            BinOpKind::Pow => BinaryLevel::Power,
             _ => BinaryLevel::Comparison,
         };
         if let Some(op) = self.word_operator() {
@@ -299,7 +358,9 @@ impl<'a> ExprParser<'a> {
             '+' => BinOpKind::Add,
             '-' => BinOpKind::Sub,
             '%' => BinOpKind::Mod,
-            '*' if !self.check('*') => BinOpKind::Mul,
+            '^' => BinOpKind::Pow,
+            '*' if self.consume('*') => BinOpKind::Pow,
+            '*' => BinOpKind::Mul,
             '/' => BinOpKind::Div,
             _ => return None,
         };
@@ -337,73 +398,6 @@ impl<'a> ExprParser<'a> {
         .map(|(word, op)| (op, word.len()))?;
         self.pos += length;
         Some(op)
-    }
-
-    /// Parse power expressions (^ / **), left-associative like ngspice
-    /// numparam: `2^3^2` = `(2^3)^2`. A sign in exponent position applies
-    /// to the immediate operand only and the chain keeps folding left, so
-    /// `2^-3^2` = `(2^-3)^2`.
-    fn parse_power(&mut self) -> Result<Parsed, ExprError> {
-        let primary = self.parse_primary()?;
-        let (mut base, mut base_depth) = self.parse_index(primary)?;
-
-        loop {
-            self.skip_ws();
-            let op_start = self.pos;
-            let is_power = if self.consume('^') {
-                true
-            } else if self.consume('*') {
-                if self.consume('*') {
-                    true
-                } else {
-                    self.pos = op_start;
-                    false
-                }
-            } else {
-                false
-            };
-
-            if !is_power {
-                break;
-            }
-
-            self.skip_ws();
-            let (exp, exp_depth) = self.parse_power_exponent()?;
-            (base, base_depth) = Self::checked((
-                Expr::BinOp {
-                    op: BinOpKind::Pow,
-                    left: Box::new(base),
-                    right: Box::new(exp),
-                },
-                1 + base_depth.max(exp_depth),
-            ))?;
-        }
-
-        Ok((base, base_depth))
-    }
-
-    /// Exponent operand: optional signs ahead of a primary, nothing more.
-    fn parse_power_exponent(&mut self) -> Result<Parsed, ExprError> {
-        self.nested(Self::parse_power_exponent_inner)
-    }
-
-    fn parse_power_exponent_inner(&mut self) -> Result<Parsed, ExprError> {
-        self.skip_ws();
-        if self.consume('-') {
-            let (operand, depth) = self.parse_power_exponent()?;
-            Ok((
-                Expr::UnaryOp {
-                    op: UnaryOpKind::Neg,
-                    operand: Box::new(operand),
-                },
-                depth + 1,
-            ))
-        } else if self.consume('+') {
-            self.parse_power_exponent()
-        } else {
-            let primary = self.parse_primary()?;
-            self.parse_index(primary)
-        }
     }
 
     /// In a control expression only, `(a, b)` is the complex number ngspice's
@@ -492,61 +486,6 @@ impl<'a> ExprParser<'a> {
             self.pos += 3;
         }
         matched
-    }
-
-    /// Parse unary expressions (+, -, !)
-    fn parse_unary(&mut self) -> Result<Parsed, ExprError> {
-        self.nested(Self::parse_unary_inner)
-    }
-
-    fn parse_unary_inner(&mut self) -> Result<Parsed, ExprError> {
-        self.skip_ws();
-
-        if self.consume('-') {
-            self.skip_ws();
-            let (operand, depth) = self.parse_unary()?;
-            Ok((
-                Expr::UnaryOp {
-                    op: UnaryOpKind::Neg,
-                    operand: Box::new(operand),
-                },
-                depth + 1,
-            ))
-        } else if self.consume('+') {
-            self.skip_ws();
-            self.parse_unary()
-        } else if self.word_not() {
-            // `not` binds looser than `+` and tighter than a comparison
-            // (frontend/parse-bison.y:89 `%left '~'`).
-            self.skip_ws();
-            let (operand, depth) = self.parse_binary(BinaryLevel::Additive)?;
-            Ok((
-                Expr::UnaryOp {
-                    op: UnaryOpKind::Not,
-                    operand: Box::new(operand),
-                },
-                depth + 1,
-            ))
-        } else if self.consume('!') {
-            // Check this isn't != operator (already consumed by parse_comparison)
-            if !self.check('=') {
-                self.skip_ws();
-                let (operand, depth) = self.parse_unary()?;
-                Ok((
-                    Expr::UnaryOp {
-                        op: UnaryOpKind::Not,
-                        operand: Box::new(operand),
-                    },
-                    depth + 1,
-                ))
-            } else {
-                // Put back the '!' - this shouldn't happen in well-formed input
-                self.pos -= 1;
-                self.parse_power()
-            }
-        } else {
-            self.parse_power()
-        }
     }
 
     /// Parse primary expressions (numbers, params, functions, parens)
@@ -739,33 +678,31 @@ impl<'a> ExprParser<'a> {
         // `ID(2)` or `IC(a+1)` must keep their argument expressions. A
         // bare device name, or a list the ordinary grammar rejects (a
         // hierarchical `X1:Q1` or wildcard reference), is a raw probe.
-        if is_lead_current_call_name(&name) {
-            let arguments_start = self.pos;
-            match self.parse_call_arguments() {
-                Ok((args, depth))
-                    if !is_bare_probe_reference(
-                        &self.input[arguments_start..self.pos - ')'.len_utf8()],
-                    ) =>
-                {
-                    return Ok((Expr::FnCall { name, args }, depth + 1));
-                }
-                Err(error) if self.aborted => return Err(error),
-                _ => self.pos = arguments_start,
-            }
-        }
-        if is_raw_probe_accessor(&name)
+        let lead = is_lead_current_call_name(&name);
+        let raw = is_classic_probe_accessor(&name)
             || (self.control_vectors
                 && name
                     .rsplit_once('.')
-                    .is_some_and(|(_, probe)| matches!(probe, "V" | "I" | "N")))
-        {
-            // Each raw argument is a name, a leaf one level down.
-            let args = self.parse_raw_probe_arguments()?;
-            let depth = if args.is_empty() { 1 } else { 2 };
-            return Ok((Expr::FnCall { name, args }, depth));
+                    .is_some_and(|(_, probe)| matches!(probe, "V" | "I" | "N")));
+        if !raw {
+            let arguments_start = self.pos;
+            match self.parse_call_arguments() {
+                Ok((args, depth))
+                    if !lead
+                        || !is_bare_probe_reference(
+                            &self.input[arguments_start..self.pos - ')'.len_utf8()],
+                        ) =>
+                {
+                    return Ok((Expr::FnCall { name, args }, depth + 1));
+                }
+                Err(error) if !lead || self.aborted => return Err(error),
+                _ => self.pos = arguments_start,
+            }
         }
-        let (args, depth) = self.parse_call_arguments()?;
-        Ok((Expr::FnCall { name, args }, depth + 1))
+        // Each raw argument is a name, a leaf one level down.
+        let args = self.parse_raw_probe_arguments()?;
+        let depth = if args.is_empty() { 1 } else { 2 };
+        Ok((Expr::FnCall { name, args }, depth))
     }
 
     /// Scan the identifier at the cursor: a complete operand, or the name of
@@ -896,18 +833,12 @@ impl<'a> ExprParser<'a> {
 
         self.skip_ws();
         if !self.check(')') {
-            let (first, first_depth) = self.parse_ternary()?;
-            args.push(first);
-            depth = first_depth;
-
             loop {
+                let (arg, arg_depth) = self.parse_ternary()?;
+                args.push(arg);
+                depth = depth.max(arg_depth);
                 self.skip_ws();
-                if self.consume(',') {
-                    self.skip_ws();
-                    let (arg, arg_depth) = self.parse_ternary()?;
-                    args.push(arg);
-                    depth = depth.max(arg_depth);
-                } else {
+                if !self.consume(',') {
                     break;
                 }
             }
@@ -952,32 +883,45 @@ enum Identifier {
     Call(String),
 }
 
-/// The binary operator levels, loosest first, and past the tightest of them
-/// the unary operand that no binary operator continues.
+/// A single sign or a flat binary chain needs only the inline entry.
+#[derive(Default)]
+struct Operators {
+    top: Option<Pending>,
+    rest: Vec<Pending>,
+}
+
+impl Operators {
+    fn push(&mut self, op: Pending) {
+        if let Some(top) = self.top.replace(op) {
+            self.rest.push(top);
+        }
+    }
+
+    fn pop(&mut self) -> Option<Pending> {
+        std::mem::replace(&mut self.top, self.rest.pop())
+    }
+}
+
+enum Pending {
+    Unary(Option<UnaryOpKind>, BinaryLevel),
+    Binary(Parsed, BinOpKind, BinaryLevel),
+    Then(Parsed),
+    Else(Parsed, Parsed),
+}
+
+/// Loosest first, including the two binding strengths of a sign.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum BinaryLevel {
     Or,
     And,
     Comparison,
+    WordNot,
     Additive,
     Modulo,
     Multiplicative,
-    Operand,
-}
-
-impl BinaryLevel {
-    /// The level a right operand is parsed at: one tighter, so that a second
-    /// operator of this level folds left.
-    fn tighter(self) -> Self {
-        match self {
-            Self::Or => Self::And,
-            Self::And => Self::Comparison,
-            Self::Comparison => Self::Additive,
-            Self::Additive => Self::Modulo,
-            Self::Modulo => Self::Multiplicative,
-            Self::Multiplicative | Self::Operand => Self::Operand,
-        }
-    }
+    Prefix,
+    Power,
+    Exponent,
 }
 
 /// Letters outside ASCII count, as in deck names (`.param α=1`, `{α*2}`).
@@ -993,10 +937,6 @@ fn is_expr_ident_start(c: char) -> bool {
 
 fn is_expr_ident_continue(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '_' | '`' | '@' | '#' | '.' | '$')
-}
-
-fn is_raw_probe_accessor(name: &str) -> bool {
-    is_lead_current_call_name(name) || is_classic_probe_accessor(name)
 }
 
 /// Device lead-current names (`IC`, `ID`, ...) outside the classic probe set.
