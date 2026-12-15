@@ -2008,7 +2008,20 @@ impl Engine {
         }
     }
 
-    #[cfg(test)]
+    // A private run must never replay a model's external effects, including
+    // file functions that can run during initialization.
+    fn hb_can_try_private_seed(circuit: &CircuitData) -> bool {
+        #[cfg(feature = "veriloga")]
+        if circuit
+            .veriloga_devices()
+            .iter()
+            .any(|device| device.has_analog_files())
+        {
+            return false;
+        }
+        !circuit.has_point_analog_tasks()
+    }
+
     fn hb_seed_transient_assisted(
         &self,
         netlist: &Netlist,
@@ -2018,7 +2031,24 @@ impl Engine {
         branch_names: &[String],
         abort: &dyn AbortSignal,
     ) -> Result<TransientAssistedSeed, SimulationError> {
-        self.hb_seed_transient_assisted_with_dc_seed(
+        // A speculative period is private to the solver. Keep cancellation,
+        // but do not publish transient samples, reset the caller's metrics,
+        // deliver output, or let a model finish the outer analysis.
+        struct Cancellation<'a>(&'a dyn AbortSignal);
+        impl AbortSignal for Cancellation<'_> {
+            fn is_aborted(&self) -> bool {
+                self.0.is_aborted()
+            }
+            fn abort_reason(&self) -> crate::abort_signal::AbortReason {
+                self.0.abort_reason()
+            }
+        }
+        let cancellation = Cancellation(abort);
+        let private = crate::abort_signal::ModelRunSignal::new(&cancellation);
+        let mut settings = self.config.clone();
+        settings.hdl.output = None;
+        settings.hdl.run_files = None;
+        Self::new_with_resolved_config(settings).hb_seed_transient_assisted_with_dc_seed(
             netlist,
             config,
             state,
@@ -2026,7 +2056,7 @@ impl Engine {
             branch_names,
             None,
             None,
-            abort,
+            &private,
         )
     }
 
@@ -2359,15 +2389,19 @@ impl Engine {
             ))
         })?;
 
-        // Create solver state
-        let mut state = HbSolverState::new(num_nodes, config.num_harmonics);
-        state
-            .try_prepare_mna_branches(solver.exact_mna_branches().len(), config.num_harmonics)
-            .map_err(|error| {
-                SimulationError::Circuit(format!(
-                    "HB canonical MNA state allocation failed: {error}"
-                ))
-            })?;
+        let branch_count = solver.exact_mna_branches().len();
+        let fresh_state = || {
+            let mut state = HbSolverState::new(num_nodes, config.num_harmonics);
+            state
+                .try_prepare_mna_branches(branch_count, config.num_harmonics)
+                .map_err(|error| {
+                    SimulationError::Circuit(format!(
+                        "HB canonical MNA state allocation failed: {error}"
+                    ))
+                })?;
+            Ok::<_, SimulationError>(state)
+        };
+        let mut state = fresh_state()?;
         let retained_state_values = state.try_total_unknowns().map_err(|error| {
             SimulationError::Circuit(format!("HB state qualification failed: {error}"))
         })?;
@@ -2390,6 +2424,8 @@ impl Engine {
         // every periodic unknown takes the standard DC start instead, so the
         // Xyce default never refuses a deck the standard start runs; an
         // authored TAHB=1 says so once.
+        let default_start =
+            initial_state_strategy == HbInitialStateStrategy::DefaultDcSeed && dc_seed.is_none();
         let mut initial_state_strategy = initial_state_strategy;
         let mut dc_seed_policy = dc_seed_policy;
         if initial_state_strategy == HbInitialStateStrategy::TransientAssisted
@@ -2469,8 +2505,50 @@ impl Engine {
         }
 
         if has_supported_nonlinear {
-            let solved =
+            let mut solved =
                 solver.solve_newton_with_abort_seed_policy(&mut state, abort, dc_seed_policy);
+            // At the declared DC bias an idt's initial condition is binding.
+            // The periodic drive can have a different mean, leaving the new
+            // integrand constraint singular at that bias. Only after the
+            // ordinary continuation ladder fails, try one physical period.
+            if matches!(
+                solved,
+                Err(crate::analysis::HbError::ConvergenceFailed { .. })
+            ) && default_start
+                && config.tones.len() <= 1
+                && held_switches.is_empty()
+                && solver.has_bias_dependent_integral()
+                && Self::hb_can_try_private_seed(&circuit)
+            {
+                if abort.is_aborted() {
+                    return Err(SimulationError::Aborted);
+                }
+                let attempted = state.total_iterations;
+                drop(state);
+                state = fresh_state()?;
+                state.total_iterations = attempted;
+                let seed = self.hb_seed_transient_assisted(
+                    netlist,
+                    &config,
+                    &mut state,
+                    &node_names,
+                    &periodic_branch_names[..solver.capacitor_rate_start()],
+                    abort,
+                );
+                if abort.is_aborted() || matches!(seed, Err(SimulationError::Aborted)) {
+                    return Err(SimulationError::Aborted);
+                }
+                // An unavailable seed leaves the original convergence
+                // failure intact. Never publish a transient as an HB answer.
+                if let Ok(TransientAssistedSeed::Seeded) = seed {
+                    initial_state_strategy = HbInitialStateStrategy::TransientAssisted;
+                    solved = solver.solve_newton_with_abort_seed_policy(
+                        &mut state,
+                        abort,
+                        HbDcSeedPolicy::Disabled,
+                    );
+                }
+            }
             // A held switch the solution (or the last iterate of a failed
             // solve) would move out of its state was never in that state.
             if matches!(
@@ -2487,8 +2565,14 @@ impl Engine {
             }
             solved.map_err(|e| match e {
                 crate::analysis::HbError::ConvergenceFailed { iterations, .. } => {
-                    SimulationError::ConvergenceFailed(iterations)
-                        .with_convergence_context(&hb_convergence_account(initial_state_strategy))
+                    let mut account = hb_convergence_account(initial_state_strategy);
+                    if default_start
+                        && initial_state_strategy == HbInitialStateStrategy::TransientAssisted
+                    {
+                        account.insert_str(0, "After the DC operating point start failed, ");
+                    }
+                    SimulationError::ConvergenceFailed(state.total_iterations.max(iterations))
+                        .with_convergence_context(&account)
                 }
                 crate::analysis::HbError::SwitchesToggle {
                     switches,
@@ -3027,6 +3111,38 @@ mod tests {
         );
         assert!(context.contains(".OPTIONS HBINT TAHB=1"), "{error}");
         assert!(context.contains("MAXITER="), "{error}");
+    }
+
+    #[test]
+    fn a_private_hb_seed_forwards_cancellation_and_keeps_samples_private() {
+        struct Observer(crate::abort_signal::CountingAbort);
+        impl AbortSignal for Observer {
+            fn is_aborted(&self) -> bool {
+                self.0.is_aborted()
+            }
+            fn observe_transient_sample(&self, _: crate::abort_signal::TransientSample<'_>) {
+                panic!("a speculative seed published a transient sample");
+            }
+        }
+        let netlist = Netlist::parse("seed\nV1 in 0 SIN(0 1 1meg)\nR1 in 0 1k\n.end\n").unwrap();
+        let config = HbConfig::new(1.0e6).with_harmonics(4);
+        let seed = |checks| {
+            let mut state = HbSolverState::new(1, 4);
+            state.try_prepare_mna_branches(1, 4).unwrap();
+            Engine::new(SimulationConfig::default()).hb_seed_transient_assisted(
+                &netlist,
+                &config,
+                &mut state,
+                &["in".to_string()],
+                &["V1".to_string()],
+                &Observer(crate::abort_signal::CountingAbort::new(checks)),
+            )
+        };
+        assert!(matches!(seed(4), Err(SimulationError::Aborted)));
+        assert!(matches!(
+            seed(usize::MAX),
+            Ok(TransientAssistedSeed::Seeded)
+        ));
     }
 
     #[test]

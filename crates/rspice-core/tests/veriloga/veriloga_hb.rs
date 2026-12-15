@@ -575,26 +575,27 @@ fn an_idt_whose_initial_condition_moves_with_the_orbit_holds_its_input_mean_at_z
     );
 }
 
-/// An `idt` whose bias-dependent initial condition picks one of the two
-/// roots of its integrand, `idt(-k (V(out) - V(in)) (V(out) + V(in)/5), V(in))`
-/// driving `V(out)`: at `V(out) = V(in)`, where the condition puts it, it is
-/// stable, and at `-V(in)/5` it runs away. Harmonic balance's DC seed is the
-/// circuit's operating point, where LRM 2.4 section 4.5.4 holds the output
-/// at its initial condition, so the periodic solve starts on the stable root
-/// and its harmonics are the settled transient's, within 1e-3 of the
-/// fundamental. A seed that held the integrand's mean at zero from a zero
-/// start took the other root: a DC term of -0.1 V against the transient's
-/// 0.5 V.
+fn two_root_deck(test: &str) -> (String, String) {
+    operator_deck(
+        test,
+        "SIN(0.5 0.05 1meg)",
+        "idt(-2.0e7 * (V(out) - V(in)) * (V(out) + 0.2 * V(in)), V(in))",
+    )
+}
+
+/// At a positive bias the integrator is stable near V(in) and unstable
+/// near -V(in)/5. The declared DC 0 makes both roots coincide at the
+/// initial condition, with zero gradient. Once driven, the settled
+/// transient selects the positive orbit.
 #[test]
 fn a_bias_dependent_idt_starts_the_orbit_from_its_initial_condition() {
     const PERIODS: f64 = 24.0;
     const SAMPLES: usize = 512;
-    let (model, deck) = operator_deck(
-        "two_root_integrator",
-        "SIN(0.5 0.05 1meg)",
-        "idt(-2.0e7 * (V(out) - V(in)) * (V(out) + 0.2 * V(in)), V(in))",
-    );
-    let hb = node(&run_hb(&deck, 16), "out");
+    let (model, deck) = two_root_deck("two_root_integrator");
+    let result = run_hb(&deck, 16);
+    assert!(result.converged);
+    let hb = node(&result, "out");
+    assert!((hb[0].re - 0.5000902323).abs() < 1e-6, "DC {}", hb[0]);
     let netlist = Netlist::parse(&deck).expect("parse");
     let tstop = PERIODS / F0;
     let tran = Engine::new(SimulationConfig::default())
@@ -626,6 +627,82 @@ fn a_bias_dependent_idt_starts_the_orbit_from_its_initial_condition() {
             last[k]
         );
     }
+}
+
+#[test]
+fn two_root_idt_with_matched_or_implicit_bias_agrees_with_a_transient_start() {
+    let (model, deck) = two_root_deck("two_root_bias");
+    let assisted = run_hb(&deck.replace(".end", ".options hbint tahb=1\n.end"), 16);
+    assert!(assisted.converged);
+    let expected = node(&assisted, "out");
+    assert!((expected[0].re - 0.5000902323).abs() < 1e-6);
+    for bias in ["DC 0.5 SIN", "SIN"] {
+        let matched = run_hb(&deck.replace("DC 0 SIN", bias), 16);
+        assert!(matched.converged);
+        let actual = node(&matched, "out");
+        for k in 0..=3 {
+            assert!(
+                (actual[k] - expected[k]).norm() <= 1e-3 * expected[1].norm(),
+                "{bias} harmonic {k} is {}, transient start gave {}",
+                actual[k],
+                expected[k]
+            );
+        }
+    }
+    let _ = std::fs::remove_file(model);
+}
+
+#[test]
+fn two_root_idt_respects_explicit_zero_and_dc_strategies() {
+    let (model, deck) = two_root_deck("two_root_explicit");
+    for (mode, start) in [(0, "zero"), (2, "the DC operating point")] {
+        let deck = deck.replace(".end", &format!(".options hbint tahb={mode}\n.end"));
+        let error = Engine::new(SimulationConfig::default())
+            .run_hb(
+                &Netlist::parse(&deck).unwrap(),
+                HbConfig::new(F0).with_harmonics(4),
+            )
+            .expect_err("neither explicit start can leave the double root here");
+        let SimulationError::MixedConvergenceFailed { context, .. } = &error else {
+            panic!("expected a convergence failure, got {error}");
+        };
+        assert!(
+            context.contains(&format!("started Newton's method from {start}")),
+            "{error}"
+        );
+    }
+    let _ = std::fs::remove_file(model);
+}
+
+#[test]
+fn a_strictly_positive_idt_input_cannot_define_a_periodic_orbit() {
+    let (model, deck) = operator_deck(
+        "no_periodic_orbit",
+        "SIN(0.5 0.05 1meg)",
+        "idt(1.0e5 * (1.0 + V(out)*V(out) + V(in)*V(in)), V(in))",
+    );
+    // The transient can supply a starting guess for the first deck. A
+    // lossless line adds periodic port currents the transient cannot seed.
+    for (extra, start) in [
+        ("", "a one-period transient"),
+        (
+            "T1 in 0 x 0 Z0=50 TD=5n\nRz x 0 50\n",
+            "the DC operating point",
+        ),
+    ] {
+        let netlist = Netlist::parse(&deck.replace(".end", &format!("{extra}.end"))).unwrap();
+        let error = Engine::new(SimulationConfig::default())
+            .run_hb(&netlist, HbConfig::new(F0).with_harmonics(4))
+            .expect_err("the integrand can never average to zero");
+        let SimulationError::MixedConvergenceFailed { context, .. } = &error else {
+            panic!("expected a convergence failure, got {error}");
+        };
+        assert!(
+            context.contains(&format!("started Newton's method from {start}")),
+            "{error}"
+        );
+    }
+    let _ = std::fs::remove_file(model);
 }
 
 /// `$abstime` reads each sample's instant. A tone at the analysis's own

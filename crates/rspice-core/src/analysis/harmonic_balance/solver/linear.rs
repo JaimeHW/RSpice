@@ -1258,6 +1258,25 @@ impl HbSolver {
         &self.periodic_mna_branches
     }
 
+    /// Only these integrators replace their DC initial-condition row with
+    /// a zero-mean input constraint when the periodic solve begins.
+    pub(crate) fn has_bias_dependent_integral(&self) -> bool {
+        #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
+        {
+            self.exact_periodic_networks.iter().any(|network| {
+                matches!(
+                    network,
+                    ExactPeriodicNetwork::VerilogAOperator {
+                        transfer: HbOperatorTransfer::MeanFreeIntegral,
+                        ..
+                    }
+                )
+            })
+        }
+        #[cfg(not(any(feature = "veriloga", feature = "veriloga-builtins-base")))]
+        false
+    }
+
     /// Names aligned exactly with [`Self::exact_mna_branches`].
     pub(crate) fn exact_mna_branch_names(&self) -> &[String] {
         &self.periodic_mna_branch_names
