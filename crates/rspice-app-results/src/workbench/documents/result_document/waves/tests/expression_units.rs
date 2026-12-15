@@ -94,6 +94,67 @@ fn panes(state: &mut ResultsTestHost) -> Vec<(String, bool, Vec<usize>)> {
 }
 
 #[test]
+fn historical_saved_outputs_recover_known_units_and_keep_unknown_axes_separate() {
+    use rspice_app_state::product::{
+        AnalysisInstanceId, ContentDigest, ObjectRevision, SavedOutputId,
+    };
+    use rspice_results::saved_output::{
+        ComplexExpressionPolicy, SavedOutputKind, SavedOutputMaterializationStatus,
+        SavedOutputReceipt,
+    };
+    let mut state = power_fixture();
+    let analysis = &mut state.model.simulation.retained.runs[0].analyses[0];
+    // A selected-only run from before saved output units were retained.
+    analysis.waveforms.clear();
+    for (name, expression, value) in [
+        ("ratio", "V(out)/V(in)", 0.5),
+        ("log_ratio", "db(V(out)/V(in))", -6.020599913279624),
+        ("mixed", "V(out)+I(vdd)", 0.25),
+    ] {
+        analysis.waveforms.push(RetainedTrace::new(
+            name,
+            vec![0., 1.],
+            vec![value; 2],
+            "#fff",
+        ));
+        analysis.saved_output_receipts.push(SavedOutputReceipt {
+            output_id: SavedOutputId::new(),
+            output_revision: ObjectRevision::INITIAL,
+            analysis_id: AnalysisInstanceId::new(),
+            contract_digest: ContentDigest::from_bytes([0x7a; 32]),
+            scalar_unit: None,
+            name: name.to_owned(),
+            source_expression: expression.to_owned(),
+            complex_policy: ComplexExpressionPolicy::Magnitude,
+            output_kind: SavedOutputKind::DerivedExpression,
+            save: true,
+            display_intent: Default::default(),
+            source_bindings: None,
+            status: SavedOutputMaterializationStatus::Materialized {
+                waveform_name: name.to_owned(),
+                sample_count: 2,
+            },
+        });
+    }
+    let (labels, _) = draw(&mut state);
+    assert_eq!(
+        panes(&mut state),
+        [
+            (String::new(), false, vec![]),
+            ("dB".to_owned(), false, vec![]),
+            (String::new(), true, vec![]),
+        ]
+    );
+    assert!(labels.iter().any(|label| label == "unit unknown"));
+    assert!(
+        state.model.simulation.retained.runs[0].analyses[0]
+            .waveforms
+            .iter()
+            .all(|wave| wave.unit.is_none())
+    );
+}
+
+#[test]
 fn each_expression_is_drawn_on_the_axis_of_its_own_unit() {
     let mut state = power_fixture();
     for text in [

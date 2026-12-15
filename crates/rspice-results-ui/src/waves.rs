@@ -257,6 +257,8 @@ pub type MarkerPositions = std::sync::Arc<
 #[derive(Debug, Clone)]
 pub(crate) struct TracePane {
     opener: usize,
+    /// A saved expression with no known unit has its own unlabeled axis.
+    unknown_identity: Option<String>,
     traces: PaneTraces,
     drawn: bool,
 }
@@ -603,7 +605,8 @@ impl StripModel {
             | TraceKind::Real
             | TraceKind::Imaginary
             | TraceKind::GroupDelay
-            | TraceKind::NoisePower => {
+            | TraceKind::NoisePower
+            | TraceKind::NoiseDensity => {
                 fmt_column_reading(value, self.trace_unit(trace), significant_digits)
             }
             TraceKind::MagnitudeDb => {
@@ -616,9 +619,6 @@ impl StripModel {
             }
             TraceKind::PhaseDeg => {
                 phase_sample(value.to_radians(), significant_digits, quantity_policy)
-            }
-            TraceKind::NoiseDensity => {
-                fmt_column_reading(value, NOISE_DENSITY_UNIT, significant_digits)
             }
         }
     }
@@ -677,16 +677,23 @@ impl StripModel {
     fn group_traces(&self) -> Vec<TracePane> {
         let mut groups: Vec<TracePane> = Vec::new();
         let mut lists: Vec<Vec<usize>> = Vec::new();
-        let mut units: Vec<&str> = Vec::new();
+        let mut units = Vec::new();
         for (index, trace) in self.traces.iter().enumerate() {
             let unit = self.trace_unit(trace);
+            // An explicit empty unit represents insufficient evidence for
+            // this saved expression. "1" is a known dimensionless ratio,
+            // even though its tick labels are also bare numbers.
+            let unknown = (unit.is_empty() && trace.unit.as_deref() == Some(""))
+                .then_some(trace.source_waveform_name.as_str());
+            let key = (unit, unknown);
             let ordinal = units
                 .iter()
-                .position(|known| *known == unit)
+                .position(|known| *known == key)
                 .unwrap_or_else(|| {
-                    units.push(unit);
+                    units.push(key);
                     groups.push(TracePane {
                         opener: index,
+                        unknown_identity: unknown.map(|name| format!("saved {name} — no unit")),
                         traces: PaneTraces::default(),
                         drawn: false,
                     });
@@ -761,10 +768,10 @@ impl StripModel {
     /// after the quantity panes so magnitude keeps the primary slot.
     pub fn unit_panes(&self) -> Vec<UnitPane<'_>> {
         let (panes, drawn) = self.default_panes();
-        let first_unit = self
-            .traces
+        let first_unit = panes
             .first()
-            .map_or("", |trace| self.trace_unit(trace));
+            .filter(|_| !self.traces.is_empty())
+            .map_or("", |pane| pane.unit);
         if !self.arrangement.is_empty() {
             return self.arranged_panes(panes, &drawn, first_unit);
         }
@@ -1004,7 +1011,8 @@ impl StripModel {
                 let unit = self.trace_unit(&self.traces[group.opener]);
                 UnitPane {
                     traces: group.traces.clone(),
-                    ..UnitPane::of(unit, unit)
+                    unlabeled: group.unknown_identity.is_some(),
+                    ..UnitPane::of(group.unknown_identity.as_deref().unwrap_or(unit), unit)
                 }
             })
             .collect();

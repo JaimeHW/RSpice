@@ -68,7 +68,11 @@ pub fn read_kept(
     }
     let window = window(state, measurement.window, run, analysis)?;
     Ok(KeptReading {
-        value: super::measurement::evaluate_over(analysis, expression, window)?,
+        value: if window.is_none() {
+            super::measurement::whole_reading(state, run, analysis, expression)?
+        } else {
+            super::measurement::evaluate_over(analysis, expression, window)?
+        },
         unit: unit(),
         family: None,
     })

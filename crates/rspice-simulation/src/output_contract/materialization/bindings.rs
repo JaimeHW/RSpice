@@ -97,6 +97,13 @@ pub(super) struct Context<'a, W> {
 }
 
 impl<'a, W: OutputWaveform> Context<'a, W> {
+    pub fn operand(&self, signal: &str) -> Option<&'a RetainedWaveform> {
+        match self.resolve(signal).ok()? {
+            probe::Source::Waveform(waveform) => Some(waveform.as_ref()),
+            probe::Source::Ground => None,
+        }
+    }
+
     pub fn resolve(&self, signal: &str) -> Result<probe::Source<'a, W>, String> {
         match self.bindings.references.get(&signal.to_ascii_lowercase()) {
             Some(SavedOutputBoundSource::Ground) => Ok(probe::Source::Ground),
@@ -197,23 +204,14 @@ pub(super) fn resolve<W: OutputWaveform>(
             |signal| context.resolve(signal),
         )
         .map(|waveform| (waveform, None)),
-        SavedOutputKind::DerivedExpression => {
-            let (mut waveform, scalar) = resolve_derived_with(
-                contract.source_expression(),
-                contract.name(),
-                &super::events::WithEvents::new(&context, analysis.result_payload.as_ref(), source),
-                axis,
-            )?;
-            // A direct quoted trace keeps the producer's units. Composite
-            // calculator expressions retain their existing unstated-unit contract.
-            if let Ok(calculator::ast::CalculatorExpr::WaveformRef { signal, .. }) =
-                calculator::spice_parser::Parser::new(contract.source_expression()).try_parse()
-                && let Ok(probe::Source::Waveform(source)) = context.resolve(&signal)
-            {
-                waveform.as_mut().unit = source.as_ref().unit.clone();
-            }
-            Ok((waveform, scalar))
-        }
+        SavedOutputKind::DerivedExpression => resolve_derived_with(
+            contract.source_expression(),
+            contract.name(),
+            &super::events::WithEvents::new(&context, analysis.result_payload.as_ref(), source),
+            axis,
+            analysis.waveform_coordinate_unit(),
+            |signal| context.operand(signal),
+        ),
         _ => Err("source bindings require a voltage/current or derived output".to_owned()),
     }
 }

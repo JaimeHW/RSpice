@@ -107,6 +107,28 @@ fn a_digital_expression_is_a_logic_lane_with_its_edges_on_the_threshold() {
     );
 }
 
+#[test]
+fn qualified_bus_readings_do_not_use_active_events() {
+    let (mut state, key) = sar_strip(BusRadix::Signed, false);
+    let models = strip(&mut state);
+    let lanes = state.results.results.session.event_lanes.get(&key).cloned();
+    for run in ["baseline", "Run 99999"] {
+        let result = super::super::evaluate_expression_reading(
+            &state.model.simulation,
+            (models[0].analysis_index, None),
+            &format!(r#"analog(D(code)@"{run}")"#),
+            None,
+            ComplexExpressionPolicy::Rectangular,
+            lanes.as_ref(),
+            &super::super::Places::default(),
+        );
+        let Err(reason) = result else {
+            panic!("read active events for {run}")
+        };
+        assert!(reason.contains(run), "{reason}");
+    }
+}
+
 /// The code bus as a staircase is the DAC's input code: at every settled
 /// trial it equals the netlist's own code probe, `bcode`, which reads the
 /// DAC's bit nodes at half the rail (net/sar_analog.cir). The top plate

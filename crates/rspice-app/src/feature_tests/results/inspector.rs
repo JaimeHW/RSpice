@@ -778,6 +778,7 @@ fn deferred_output_app() -> RSpiceApp {
             RetainedTrace::new("out", vec![0.0, 1.0], vec![0.0, 2.0], "#ffbd2e"),
         ]);
     analysis.saved_output_receipts.push(SavedOutputReceipt {
+        scalar_unit: None,
         source_bindings: Some(rspice_app_state::state::SavedOutputSourceBindings {
             axis: rspice_app_state::state::SavedOutputAxis::Waveform {
                 name: "out".to_owned(),

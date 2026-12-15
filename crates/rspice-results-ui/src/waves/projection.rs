@@ -432,11 +432,12 @@ fn column_traces(
             analysis.analysis_type,
             &waveform.name,
         );
+        let unit = analysis.display_unit(waveform);
         let source = TraceSource {
             waveform_index: column,
             source_waveform_name: &waveform.name,
             base_name: &base_name,
-            source_unit: waveform.unit.as_deref(),
+            source_unit: unit.as_deref(),
             signal_color: egui::Color32::TRANSPARENT,
             palette_slot: None,
             kind: TraceKind::Value,
@@ -496,12 +497,14 @@ fn column_kind(
                 })
             })
     };
-    if analysis.analysis_type == AnalysisType::Hbnoise
-        && waveform.name == "Noise figure (SSB)"
-        && waveform.unit.as_deref() == Some("dB")
-    {
-        // Noise figure is already in decibels and has its own unit
-        // pane; only power spectra receive the square-root mapping.
+    let unit = analysis.display_unit(waveform);
+    let density = matches!(
+        unit.as_deref(),
+        None | Some("A²/Hz" | "A^2/Hz" | "V²/Hz" | "V^2/Hz" | "s²/Hz" | "s^2/Hz")
+    );
+    if unit.as_deref().is_some_and(|u| u.starts_with("dB")) {
+        // Already transformed. Neither a magnitude-like alias nor a
+        // noise analysis licenses another conversion.
         TraceKind::Value
     } else if ((analysis.analysis_type.uses_complex_bode_projection()
         || analysis.analysis_type == AnalysisType::Qpnoise)
@@ -515,11 +518,11 @@ fn column_kind(
         && !ac.linear_magnitude
     {
         TraceKind::MagnitudeDb
-    } else if matches!(
-        analysis.analysis_type,
-        AnalysisType::Noise | AnalysisType::Hbnoise
-    ) || (analysis.analysis_type == AnalysisType::Pnoise
-        && waveform.unit.as_deref() != Some("dBc/Hz"))
+    } else if density
+        && matches!(
+            analysis.analysis_type,
+            AnalysisType::Noise | AnalysisType::Hbnoise | AnalysisType::Pnoise
+        )
     {
         // A periodic noise run referred to the carrier's phase keeps
         // decibels, read as they are.
@@ -553,7 +556,7 @@ fn append_column_trace(
                 analysis.analysis_type,
                 &waveform.name,
             ),
-            source_unit: waveform.unit.as_deref(),
+            source_unit: analysis.display_unit(waveform).as_deref(),
             signal_color: color,
             palette_slot,
             kind,
@@ -888,7 +891,7 @@ pub fn build_models<A: AsRef<AnalysisResult<RetainedTrace>>, R: AsRef<Simulation
                                 waveform_index,
                                 source_waveform_name: &waveform.name,
                                 base_name: &name,
-                                source_unit: waveform.unit.as_deref(),
+                                source_unit: analysis.display_unit(waveform).as_deref(),
                                 signal_color,
                                 palette_slot: slot,
                                 kind,

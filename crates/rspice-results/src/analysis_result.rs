@@ -509,7 +509,7 @@ impl<W: AsRef<RetainedWaveform>> AnalysisResult<W> {
             .iter()
             .filter(|receipt| receipt.output_id == output)
             .map(|receipt| ScalarEvidenceCandidate {
-                unit: None,
+                unit: receipt.scalar_unit.clone(),
                 value: receipt
                     .value()
                     .map(crate::saved_output::ScalarOutputValue::value),

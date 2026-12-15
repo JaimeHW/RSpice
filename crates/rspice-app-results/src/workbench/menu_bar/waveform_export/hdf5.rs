@@ -174,6 +174,22 @@ mod tests {
     }
 
     #[test]
+    fn saved_output_dimensions_round_trip_through_hdf5() {
+        let waveforms = [
+            waveform("gain", vec![0., 1.], vec![0.5; 2]).with_unit("1"),
+            waveform("gain_db", vec![0., 1.], vec![-6.020599913279624; 2]).with_unit("dB"),
+            waveform("power", vec![0., 1.], vec![0.125; 2]).with_unit("W"),
+        ];
+        let written = prepared(AnalysisType::Transient, &waveforms).unwrap();
+        let parsed = parse_result_dataset("outputs.h5", &written.bytes).unwrap();
+        for (original, held) in waveforms.iter().zip(&parsed.waveforms) {
+            assert_eq!(original.unit, held.unit);
+            assert_eq!(original.y, held.y);
+        }
+        assert_eq!(waveforms.len(), parsed.waveforms.len());
+    }
+
+    #[test]
     fn a_transient_round_trips_its_names_units_and_values() {
         let waveforms = [
             waveform("V(out)", vec![0.0, 1.0, 2.0], vec![10.0, 11.0, 12.0]).with_unit("V"),

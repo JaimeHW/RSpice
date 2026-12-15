@@ -223,6 +223,10 @@ impl Eq for ScalarOutputValue {}
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SavedOutputReceipt {
+    /// A scalar's physical unit, including an explicit Unknown if it
+    /// cannot be inferred. Historical receipts and waveforms omit this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scalar_unit: Option<rspice_units::MeasurementUnit>,
     pub output_id: SavedOutputId,
     pub output_revision: ObjectRevision,
     pub analysis_id: AnalysisInstanceId,
@@ -251,6 +255,28 @@ pub struct SavedOutputReceipt {
 }
 
 impl SavedOutputReceipt {
+    /// How to label a retained scalar with no requested display unit.
+    /// Only historical scalars may fall back to reading their expression.
+    #[must_use]
+    pub fn scalar_display_unit(&self) -> Option<&str> {
+        self.scalar_unit.as_ref().map(|unit| match unit.symbol() {
+            Some("1") => "",
+            Some(symbol) => symbol,
+            None => "unit unknown",
+        })
+    }
+
+    /// Convert a scalar to its limit's unit before using it in a value
+    /// cell. A failed conversion cannot fall back to an unconverted value.
+    #[must_use]
+    pub fn scalar_in(&self, requested: &str) -> Option<f64> {
+        let value = self.value()?.value();
+        match &self.scalar_unit {
+            Some(unit) if !requested.trim().is_empty() => unit.convert_value(value, requested).ok(),
+            _ => Some(value),
+        }
+    }
+
     /// The one number the output's expression evaluated to on this analysis,
     /// when it evaluated to one.
     #[must_use]

@@ -230,6 +230,7 @@ impl PreparedSavedOutput {
         source_bindings: Option<rspice_results::saved_output::SavedOutputSourceBindings>,
     ) -> SavedOutputReceipt {
         SavedOutputReceipt {
+            scalar_unit: None,
             output_id: self.output_id,
             output_revision: self.output_revision,
             analysis_id: self.analysis_id,

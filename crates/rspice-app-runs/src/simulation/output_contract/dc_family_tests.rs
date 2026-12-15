@@ -77,7 +77,7 @@ fn assert_outputs(spec: AnalysisSpec, member_count: usize) {
         for (name, unit) in [
             ("Output voltage", Some("V")),
             ("Source current", Some("A")),
-            ("Voltage sum", None),
+            ("Voltage sum", Some("V")),
             ("Difference", Some("V")),
         ] {
             let waveform = analysis
@@ -334,7 +334,7 @@ fn operating_point_outputs_resolve_retained_voltages_currents_and_expressions() 
     for (index, (name, expected, unit)) in [
         ("Voltage", 1e-7, Some("V")),
         ("Current", 1e-10, Some("A")),
-        ("Difference", 1e-7, None),
+        ("Difference", 1e-7, Some("V")),
     ]
     .into_iter()
     .enumerate()

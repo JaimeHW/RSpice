@@ -82,6 +82,82 @@ pub fn reject_unbound_dataset(dataset: Option<&str>) -> Result<(), EvaluationErr
     Ok(())
 }
 
+/// Event histories (including the reader's bus layout and signedness) belong
+/// to the current analysis. Never substitute them for a different run's.
+/// For non-D references let `analog` try the ordinary cross-run trace lookup.
+pub fn require_local_event(signal: &str, dataset: Option<&str>) -> Result<(), EvaluationError> {
+    match dataset {
+        Some(run) if signal.starts_with("D(") => Err(EvaluationError::WaveformMismatch(format!(
+            "{signal}@{run} requests another run's events. Digital probes can only read the current run."
+        ))),
+        Some(run) => Err(EvaluationError::IdentifierNotFound(format!(
+            "{signal}@{run}"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// Evidence for the physical quantity read by a calculator operand. A
+/// producer's explicit unit wins, then an accessor. An arbitrary name
+/// alone gives no evidence of volts or decibels.
+pub fn operand_unit(signal: &str, source: Option<&RetainedWaveform>) -> Option<String> {
+    if let Some(unit) = source.and_then(|wave| wave.unit.as_ref()) {
+        return Some(unit.clone());
+    }
+    for name in source
+        .map(|wave| wave.name.as_str())
+        .into_iter()
+        .chain([signal])
+    {
+        let name = name.trim().trim_matches('|');
+        if let Some((accessor, _)) = name.split_once('(') {
+            match accessor.to_ascii_lowercase().as_str() {
+                "v" => return Some("V".into()),
+                "i" => return Some("A".into()),
+                "p" => return Some("W".into()),
+                "d" => return Some("1".into()),
+                "phase" => return Some("°".into()),
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+/// The unit persisted alongside an expression's values, or none where
+/// algebra cannot establish it. A direct alias retains the producer's
+/// exact spelling. "1" is dimensionless, distinct from an unknown unit.
+pub fn saved_expression_unit<'a>(
+    parsed: &super::ast::CalculatorExpr,
+    x: Option<&str>,
+    source: impl Fn(&str) -> Option<&'a RetainedWaveform>,
+) -> Option<String> {
+    struct Units<'a, F> {
+        x: Option<&'a str>,
+        source: F,
+    }
+    impl<'a, F: Fn(&str) -> Option<&'a RetainedWaveform>> super::evaluator::UnitContext
+        for Units<'_, F>
+    {
+        fn signal_unit(&self, signal: &str, _dataset: Option<&str>) -> Option<String> {
+            operand_unit(signal, (self.source)(signal))
+        }
+
+        fn x_unit(&self) -> String {
+            self.x.unwrap_or_default().to_owned()
+        }
+    }
+    if let super::ast::CalculatorExpr::WaveformRef { signal, .. } = parsed {
+        return operand_unit(signal, source(signal));
+    }
+    let unit = super::evaluator::infer_unit(parsed, &Units { x, source }).ok()?;
+    Some(if unit.is_none() {
+        "1".to_owned()
+    } else {
+        unit.label()
+    })
+}
+
 /// The other runs an expression names with `@`: `V(out)@baseline`,
 /// `V(out)@"Run 3"`.
 pub trait DatasetSource {

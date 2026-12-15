@@ -213,6 +213,46 @@ fn remembered<T: Clone>(
     value
 }
 
+fn preview_source(
+    state: ResultsReads<'_>,
+    run: &SimulationRun,
+    analysis: &AnalysisResult,
+    expression: &str,
+) -> PreviewSource {
+    (
+        state.model.simulation.retained.runs.revision(),
+        state.model.simulation.view.data_version,
+        super::super::AnalysisPresentationKey::new(run.dataset_id, analysis),
+        expression.to_owned(),
+    )
+}
+
+/// The preview, Add, and the confirmation reading all evaluate the same
+/// whole-record expression. A changed dataset or point invalidates the key.
+pub(super) fn whole_reading(
+    state: ResultsReads<'_>,
+    run: &SimulationRun,
+    analysis: &AnalysisResult,
+    expression: &str,
+) -> Result<f64, String> {
+    let key = preview_source(state, run, analysis, expression);
+    remembered(&state.results.measurement_preview.value, key, || {
+        evaluate(analysis, expression)
+    })
+}
+
+fn whole_family(
+    state: ResultsReads<'_>,
+    run: &SimulationRun,
+    analysis: &AnalysisResult,
+    expression: &str,
+) -> Result<FamilyMeasurement, String> {
+    let key = preview_source(state, run, analysis, expression);
+    remembered(&state.results.measurement_preview.family, key, || {
+        measure_family(run, analysis, expression)
+    })
+}
+
 /// What the form shows for `draft` on this frame.
 pub fn preview(state: ResultsReads<'_>, draft: &MeasurementDraft) -> MeasurementPreview {
     let test = open_test(state);
@@ -251,12 +291,7 @@ pub fn preview(state: ResultsReads<'_>, draft: &MeasurementDraft) -> Measurement
     );
     let family = family_of(run, analysis);
     let x_unit = x_unit(state, run, analysis);
-    let source = (
-        state.model.simulation.retained.runs.revision(),
-        state.model.simulation.view.data_version,
-        super::super::AnalysisPresentationKey::new(run.dataset_id, analysis),
-        expression.to_owned(),
-    );
+    let source = preview_source(state, run, analysis, expression);
     let memo = &state.results.measurement_preview;
     // The value reads in the expression's unit as the calculator infers it
     // from the waveforms the expression reads, `rms(V(out))` in volts, and a
@@ -454,7 +489,7 @@ pub(super) fn commit(
     // is kept is the definition alone.
     let family = match family_of(run, analysis) {
         Some(_) => {
-            let summary = measure_family(run, analysis, &expression)
+            let summary = whole_family(state.results_reads(), run, analysis, &expression)
                 .and_then(|measured| summarize(&measured, draft))?;
             summary
                 .statistic_value()
@@ -466,7 +501,7 @@ pub(super) fn commit(
             })
         }
         None => {
-            evaluate(analysis, &expression)?;
+            whole_reading(state.results_reads(), run, analysis, &expression)?;
             None
         }
     };
@@ -604,9 +639,9 @@ fn adds_to_test(
     output_check(expression)?;
     if let Some((run, analysis)) = shown {
         if family_of(run, analysis).is_some() {
-            measure_family(run, analysis, expression)?;
+            whole_family(state, run, analysis, expression)?;
         } else {
-            evaluate(analysis, expression)?;
+            whole_reading(state, run, analysis, expression)?;
         }
     }
     Ok(true)
@@ -921,6 +956,7 @@ impl calculator::evaluator::EvaluationContext for MeasuredOperands<'_> {
             Err(calculator::evaluator::EvaluationError::IdentifierNotFound(_))
                 if signal.starts_with("D(") =>
             {
+                rspice_results::calculator::retained::require_local_event(signal, dataset)?;
                 let word = super::super::waves::expression_evaluation::event_word(
                     self.analysis,
                     None,
@@ -966,8 +1002,9 @@ impl calculator::evaluator::EvaluationContext for MeasuredOperands<'_> {
     fn get_event_word(
         &self,
         signal: &str,
-        _dataset: Option<&str>,
+        dataset: Option<&str>,
     ) -> Result<calculator::functions::EventWord, calculator::evaluator::EvaluationError> {
+        rspice_results::calculator::retained::require_local_event(signal, dataset)?;
         // A window reads a net's steps, clipped like any other trace.
         if self.window.is_some() {
             return Err(calculator::evaluator::EvaluationError::IdentifierNotFound(

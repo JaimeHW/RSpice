@@ -80,12 +80,13 @@ impl SignalCatalogue {
             self.internal += usize::from(is_generated_node(&waveform.name));
             self.names.push_str(&waveform.name);
             self.ends.push(self.names.len());
+            let unit = analysis.display_unit(waveform);
             if self
                 .units
                 .last()
-                .is_none_or(|(_, unit)| *unit != waveform.unit)
+                .is_none_or(|(_, held)| held.as_deref() != unit.as_deref())
             {
-                self.units.push((index, waveform.unit.clone()));
+                self.units.push((index, unit.map(|unit| unit.into_owned())));
             }
             let samples = waveform.y.len();
             if self.samples.last().is_none_or(|(_, held)| *held != samples) {

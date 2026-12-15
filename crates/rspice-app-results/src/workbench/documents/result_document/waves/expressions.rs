@@ -706,13 +706,10 @@ impl rspice_results::calculator::evaluator::UnitContext for AnalysisUnits<'_> {
         if self.retained_only && waveform.is_none() {
             return None;
         }
-        let name = waveform.map_or(signal, |waveform| waveform.name.as_str());
-        let unit = rspice_results_ui::waves::browser_signal_unit(
-            name,
-            waveform.and_then(|waveform| waveform.unit.as_deref()),
-            rspice_results_ui::waves::analysis_default_unit(self.analysis.analysis_type),
-        );
-        Some(unit.to_owned())
+        if let Some(unit) = waveform.and_then(|wave| self.analysis.display_unit(wave)) {
+            return (!unit.is_empty()).then(|| unit.into_owned());
+        }
+        rspice_results::calculator::retained::operand_unit(signal, waveform)
     }
 
     fn x_unit(&self) -> String {

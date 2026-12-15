@@ -205,7 +205,10 @@ pub fn materialized_traces(
             crate::state::SavedOutputMaterializationStatus::Evaluated { value } => {
                 refusal.get_or_insert(format!(
                     "This output reads one number, {}, so there is no trace to open.",
-                    rspice_results::verification::format_value(value.value(), "")
+                    rspice_results::verification::format_value(
+                        value.value(),
+                        receipt.scalar_display_unit().unwrap_or("")
+                    )
                 ));
             }
             crate::state::SavedOutputMaterializationStatus::Deferred => {

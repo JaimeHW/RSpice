@@ -115,6 +115,20 @@ fn a_pwl_export_drives_a_run_through_the_retained_samples() {
 /// A current trace becomes a current source, and with no trace named the
 /// first one on the plot is written.
 #[test]
+fn derived_dimensions_cannot_be_written_as_voltage_stimuli() {
+    for unit in ["W", "1", "dB", "Ω"] {
+        let trace = waveform("derived", vec![0., 1.], vec![0., 1.]).with_unit(unit);
+        let analysis = AnalysisResult::new(1, AnalysisType::Transient, "Transient")
+            .with_waveforms(vec![trace.clone()]);
+        assert!(!super::super::pwl::takes_pwl_form(&analysis, &trace));
+        assert!(super::super::pwl::stimulus_table(&trace).is_err());
+        let mut bytes = Vec::new();
+        assert!(super::super::pwl::write_pwl("test", &trace, &mut bytes).is_err());
+        assert!(bytes.is_empty());
+    }
+}
+
+#[test]
 fn a_current_trace_is_a_current_source_and_no_name_takes_the_first_plotted() {
     let mut state = state_with_typed_result(
         AnalysisResult::new(1, AnalysisType::Transient, "Transient").with_waveforms(vec![
