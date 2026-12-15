@@ -861,6 +861,10 @@ fn submenu_row(
     }
     let shown = SubMenu::new().show(ui, &response, |ui| {
         configure_menu_popup(ui, rows);
+        ui.ctx().accesskit_node_builder(submenu_id, |node| {
+            node.set_role(egui::accesskit::Role::Menu);
+            node.set_label(label);
+        });
         let focus_first = ui.data_mut(|data| data.remove_temp::<bool>(focus_first_id));
         let ctx = ui.ctx().clone();
         let mut choice = None;
@@ -883,7 +887,11 @@ fn submenu_row(
         node.set_role(egui::accesskit::Role::MenuItem);
         node.set_label(label);
         node.set_expanded(shown.is_some());
-        node.set_controls([submenu_id.accesskit_id()]);
+        if shown.is_some() {
+            node.set_controls([submenu_id.accesskit_id()]);
+        } else {
+            node.clear_controls();
+        }
         if let Some(access_key) = access_key {
             node.set_access_key(access_key);
         }
