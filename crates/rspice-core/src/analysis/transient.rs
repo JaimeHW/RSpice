@@ -1032,6 +1032,15 @@ pub enum DigitalBusError {
         member: String,
     },
 
+    /// A folded member name matches several HDL traces.
+    #[error("digital bus '{bus}' names ambiguous member '{member}'. Use the exact HDL spelling")]
+    AmbiguousMember {
+        /// Bus that named the member.
+        bus: String,
+        /// Member name without a unique trace.
+        member: String,
+    },
+
     /// Two buses claim the same member node.
     #[error(
         "member '{member}' is claimed by both digital bus '{first}' and digital bus '{second}'"
@@ -1218,12 +1227,30 @@ pub fn validate_digital_bus_table<'a>(
     buses: &[DigitalBusDeclaration],
     trace_names: impl IntoIterator<Item = &'a str>,
 ) -> Result<(), DigitalBusError> {
+    resolve_digital_bus_table(buses, trace_names).map(|_| ())
+}
+
+/// Resolve each member once, so capture validation and export read the
+/// same trace. A folded reference is valid only if its spelling is unique.
+pub(crate) fn resolve_digital_bus_table<'a>(
+    buses: &[DigitalBusDeclaration],
+    trace_names: impl IntoIterator<Item = &'a str>,
+) -> Result<Vec<Vec<usize>>, DigitalBusError> {
     if buses.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
-    let recorded: BTreeSet<String> = trace_names.into_iter().map(canonical_event_name).collect();
+    let mut exact = BTreeMap::new();
+    let mut folded = BTreeMap::new();
+    for (index, name) in trace_names.into_iter().enumerate() {
+        exact.insert(name, index);
+        folded
+            .entry(canonical_event_name(name))
+            .and_modify(|slot| *slot = None)
+            .or_insert(Some(index));
+    }
     let mut names: BTreeSet<String> = BTreeSet::new();
-    let mut owners: BTreeMap<String, &str> = BTreeMap::new();
+    let mut owners = BTreeMap::new();
+    let mut resolved = Vec::with_capacity(buses.len());
     for bus in buses {
         bus.validate()?;
         // An HDL port or VCD reference preserves case. Schematic buses
@@ -1237,24 +1264,39 @@ pub fn validate_digital_bus_table<'a>(
                 bus: bus.name.clone(),
             });
         }
+        let mut members = Vec::with_capacity(bus.members.len());
         for member in &bus.members {
-            let key = canonical_event_name(member);
-            if !recorded.contains(&key) {
-                return Err(DigitalBusError::UnknownMember {
-                    bus: bus.name.clone(),
-                    member: member.clone(),
-                });
-            }
-            if let Some(first) = owners.insert(key, bus.name.as_str()) {
+            let index = if let Some(&index) = exact.get(member.as_str()) {
+                index
+            } else {
+                match folded.get(&canonical_event_name(member)) {
+                    Some(Some(index)) => *index,
+                    Some(None) => {
+                        return Err(DigitalBusError::AmbiguousMember {
+                            bus: bus.name.clone(),
+                            member: member.clone(),
+                        });
+                    }
+                    None => {
+                        return Err(DigitalBusError::UnknownMember {
+                            bus: bus.name.clone(),
+                            member: member.clone(),
+                        });
+                    }
+                }
+            };
+            if let Some(first) = owners.insert(index, bus.name.as_str()) {
                 return Err(DigitalBusError::MemberInTwoBuses {
                     member: member.clone(),
                     first: first.to_owned(),
                     second: bus.name.clone(),
                 });
             }
+            members.push(index);
         }
+        resolved.push(members);
     }
-    Ok(())
+    Ok(resolved)
 }
 
 /// Accepted operating-point parameter history for one device.
@@ -2185,12 +2227,45 @@ impl TransientResult {
         added_values
     }
 
+    /// Preserve the HDL part of a trace name while allowing a deck to
+    /// spell the owning X-card instance in either case.
+    pub(crate) fn named_event<'a, T>(
+        &self,
+        name: &str,
+        candidates: impl IntoIterator<Item = (&'a str, T)>,
+    ) -> Result<Option<T>, String> {
+        let mut wanted = std::borrow::Cow::Borrowed(name);
+        if name.contains('.') {
+            let prefix = self
+                .hdl_sources
+                .iter()
+                .map(|source| source.instance.as_str())
+                .filter(|instance| {
+                    name.split_at_checked(instance.len())
+                        .is_some_and(|(head, tail)| {
+                            tail.starts_with('.') && head.eq_ignore_ascii_case(instance)
+                        })
+                })
+                .max_by_key(|instance| instance.len());
+            if let Some(instance) = prefix
+                && !name.starts_with(instance)
+            {
+                wanted = std::borrow::Cow::Owned(format!("{instance}{}", &name[instance.len()..]));
+            }
+        }
+        crate::xspice::event_trace::event_named(&wanted, candidates)
+    }
+
     /// Get the complete digital event trace for a named XSPICE digital node.
     pub fn digital_trace_named(&self, name: &str) -> Option<&[DigitalTracePoint]> {
-        self.digital_traces
-            .iter()
-            .find(|trace| trace.node_name.eq_ignore_ascii_case(name))
-            .map(|trace| trace.points.as_slice())
+        self.named_event(
+            name,
+            self.digital_traces
+                .iter()
+                .map(|trace| (trace.node_name.as_str(), trace.points.as_slice())),
+        )
+        .ok()
+        .flatten()
     }
 
     /// Which event domain a named node reached this result through, when it
@@ -2398,10 +2473,14 @@ impl TransientResult {
 
     /// Get the complete real-valued event trace for a named XSPICE real node.
     pub fn real_trace_named(&self, name: &str) -> Option<&[RealTracePoint]> {
-        self.real_traces
-            .iter()
-            .find(|trace| trace.node_name.eq_ignore_ascii_case(name))
-            .map(|trace| trace.points.as_slice())
+        self.named_event(
+            name,
+            self.real_traces
+                .iter()
+                .map(|trace| (trace.node_name.as_str(), trace.points.as_slice())),
+        )
+        .ok()
+        .flatten()
     }
 
     /// Get voltage at a node at a specific time index.

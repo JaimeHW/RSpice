@@ -190,9 +190,6 @@ pub use pss::{
     PssError, PssOperatingPoint, PssOperatingPointIdentity,
 };
 pub use pss_noise::{OscPnoiseResult, PeriodicNoiseResult, PnoiseOutputVoltage};
-/// The spelling two event names are compared under, shared with the routes
-/// that have to decide whether a trace is a member of a bus.
-pub(crate) use result::canonical_event_name;
 pub use result::energy::{
     EfficiencyDevice, EfficiencyPick, EfficiencyReport, EfficiencyWindow, LedgerDevice, LedgerKind,
     TransientEnergyLedger,

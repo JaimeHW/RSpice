@@ -24,10 +24,10 @@
 use thiserror::Error;
 
 use crate::Value;
+use crate::analysis::transient::resolve_digital_bus_table;
 use crate::engine::{
     DigitalBusDeclaration, DigitalBusError, DigitalBusSource, DigitalTrace, DigitalTracePoint,
-    MAX_DIGITAL_BUS_WIDTH, RealTrace, RealTracePoint, canonical_event_name,
-    validate_digital_bus_table,
+    MAX_DIGITAL_BUS_WIDTH, RealTrace, RealTracePoint, validate_digital_bus_table,
 };
 use crate::execution::event_bus::{
     BusMemberHistory, BusReassemblyTooLarge, bus_events, split_bus_notation,
@@ -374,25 +374,21 @@ pub fn event_vcd_document_as_declared(
             scope: scope.join("."),
         });
     }
-    validate_digital_bus_table(
+    let resolved = resolve_digital_bus_table(
         digital_buses,
         digital_traces.iter().map(|trace| trace.node_name.as_str()),
     )?;
 
     let mut pending: Vec<PendingSignal> = Vec::new();
-    let mut claimed: BTreeSet<String> = BTreeSet::new();
-    for bus in digital_buses {
-        pending.push(bus_signal(bus, digital_traces)?);
-        claimed.extend(
-            bus.members
-                .iter()
-                .map(|member| canonical_event_name(member)),
-        );
+    let mut claimed = BTreeSet::new();
+    for (bus, members) in digital_buses.iter().zip(resolved) {
+        pending.push(bus_signal(bus, digital_traces, &members)?);
+        claimed.extend(members);
     }
-    for trace in digital_traces {
+    for (index, trace) in digital_traces.iter().enumerate() {
         // Every member is validated to belong to exactly one bus, so the
         // vector above already carries this trace bit for bit.
-        if claimed.contains(&canonical_event_name(&trace.node_name)) {
+        if claimed.contains(&index) {
             continue;
         }
         let grid = TimeGrid::of(&trace.node_name, trace.hdl_time_precision)?;
@@ -514,6 +510,7 @@ fn bus_reference(bus: &DigitalBusDeclaration) -> String {
 fn bus_signal(
     bus: &DigitalBusDeclaration,
     digital_traces: &[DigitalTrace],
+    indices: &[usize],
 ) -> Result<PendingSignal, EventProjectionError> {
     let reference = bus_reference(bus);
     let name = checked_node_name(&reference)?;
@@ -525,15 +522,8 @@ fn bus_signal(
     // A word is on its HDL's tick only when an HDL observes every bit of it;
     // one vector variable cannot carry two grids.
     let mut hdl_precision = Some(Value::INFINITY);
-    for member in &bus.members {
-        let key = canonical_event_name(member);
-        let trace = digital_traces
-            .iter()
-            .find(|trace| canonical_event_name(&trace.node_name) == key)
-            .ok_or_else(|| DigitalBusError::UnknownMember {
-                bus: bus.name.clone(),
-                member: member.clone(),
-            })?;
+    for &index in indices {
+        let trace = &digital_traces[index];
         let mut times = SignalTimes::default();
         for point in &trace.points {
             times.place(&trace.node_name, point.time)?;
@@ -819,7 +809,7 @@ fn logic_bits<'a>(
 
 /// Record a name, refusing a second variable that reduces to the same one.
 fn claim_node(seen: &mut BTreeSet<String>, node: &str) -> Result<(), EventProjectionError> {
-    if seen.insert(canonical_event_name(node)) {
+    if seen.insert(node.to_owned()) {
         Ok(())
     } else {
         Err(EventProjectionError::DuplicateNode {

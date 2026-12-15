@@ -49,7 +49,7 @@ use thiserror::Error;
 use crate::Value;
 use crate::engine::{
     DigitalBusDeclaration, DigitalBusError, DigitalBusSource, DigitalTrace, DigitalTracePoint,
-    RealTrace, RealTracePoint, canonical_event_name, validate_digital_bus_table,
+    RealTrace, RealTracePoint, validate_digital_bus_table,
 };
 use crate::execution::event_bus::{
     BusMemberHistory, BusReassemblyTooLarge, MAX_BUS_EVENT_CELLS, bus_events, split_bus_notation,
@@ -278,12 +278,19 @@ pub fn transient_bus_plot<S: EventSource>(
         .members
         .iter()
         .map(|member| {
-            let key = canonical_event_name(member);
-            digital_traces
-                .iter()
-                .position(|trace| canonical_event_name(&trace.node_name) == key)
+            crate::xspice::event_trace::event_named(
+                member,
+                digital_traces
+                    .iter()
+                    .enumerate()
+                    .map(|(index, trace)| (trace.node_name.as_str(), index)),
+            )
+            .map_err(|_| DigitalBusError::AmbiguousMember {
+                bus: bus.name.clone(),
+                member: member.clone(),
+            })
         })
-        .collect();
+        .collect::<Result<_, _>>()?;
     let total = traces
         .iter()
         .flatten()
@@ -519,11 +526,10 @@ pub fn decode_event_plots(file: &RawFile) -> Result<RawEventTraces, EventPlotErr
 
     for bus in bus_plots {
         for (index, member) in bus.members.iter().enumerate() {
-            let key = canonical_event_name(member);
             if traces
                 .digital_traces
                 .iter()
-                .any(|trace| canonical_event_name(&trace.node_name) == key)
+                .any(|trace| trace.node_name == *member)
             {
                 continue;
             }

@@ -176,21 +176,6 @@ fn level(identifier: &str) -> u32 {
         .saturating_add(1)
 }
 
-/// The one of `candidates` named `identifier` exactly, or else the only one
-/// whose name matches it ignoring case.
-fn named<'s, T>(
-    candidates: impl Iterator<Item = &'s T> + Clone,
-    name: impl Fn(&T) -> &str,
-    identifier: &str,
-) -> Option<&'s T> {
-    if let Some(exact) = candidates.clone().find(|item| name(item) == identifier) {
-        return Some(exact);
-    }
-    let mut folded = candidates.filter(|item| name(item).eq_ignore_ascii_case(identifier));
-    let only = folded.next()?;
-    folded.next().is_none().then_some(only)
-}
-
 impl MixedSignalHost {
     /// The net or variable `identifier` names in this instance's design: the
     /// one declared with exactly that name, or else the only one whose name
@@ -200,27 +185,39 @@ impl MixedSignalHost {
     /// bits are traced each under its own name.
     #[doc(hidden)]
     pub fn hdl_variable(&self, identifier: &str) -> Option<HdlVariable> {
+        self.try_hdl_variable(identifier).ok().flatten()
+    }
+
+    pub(crate) fn try_hdl_variable(&self, identifier: &str) -> Result<Option<HdlVariable>, String> {
         let plan = self.digital_plan();
-        let candidates = plan.signals.iter().filter(|signal| valued(signal));
-        if let Some(signal) = named(candidates, |signal| signal.name.as_str(), identifier) {
-            return Some(Self::traced_variable(signal, signal.name.to_string()));
-        }
-        if let Some(alias) = named(
-            plan.signal_aliases.iter(),
-            |alias| alias.name.as_str(),
-            identifier,
-        ) && let Some(signal) = plan.signals.get(usize::from(alias.signal))
-            && valued(signal)
+        let signals = plan
+            .signals
+            .iter()
+            .map(|signal| (signal.name.as_str(), signal));
+        let aliases = plan.signal_aliases.iter().filter_map(|alias| {
+            let signal = plan.signals.get(usize::from(alias.signal))?;
+            Some((alias.name.as_str(), signal))
+        });
+        let candidates = signals
+            .chain(aliases)
+            .filter(|(_, signal)| valued(signal))
+            .map(|(name, signal)| (name, (name, signal)));
+        if let Some((name, signal)) =
+            crate::xspice::event_trace::event_named(identifier, candidates)?
         {
-            return Some(Self::traced_variable(signal, alias.name.to_string()));
+            return Ok(Some(Self::traced_variable(signal, name.to_owned())));
         }
-        let (vector, bit) = identifier.strip_suffix(']')?.rsplit_once('[')?;
-        let bit: i64 = bit.trim().parse().ok()?;
-        let variable = self.hdl_variable(vector)?;
-        let (msb, lsb) = variable.range?;
-        (msb.min(lsb)..=msb.max(lsb))
-            .contains(&bit)
-            .then_some(variable)
+        if let Some((vector, bit)) = identifier
+            .strip_suffix(']')
+            .and_then(|s| s.rsplit_once('['))
+            && let Ok(bit) = bit.trim().parse::<i64>()
+            && let Some(variable) = self.try_hdl_variable(vector)?
+            && let Some((msb, lsb)) = variable.range
+            && (msb.min(lsb)..=msb.max(lsb)).contains(&bit)
+        {
+            return Ok(Some(variable));
+        }
+        Ok(None)
     }
 
     /// Every signal of this instance's design inside `scope` (the instance
@@ -244,7 +241,7 @@ impl MixedSignalHost {
                     return false;
                 };
                 match rest.strip_prefix('.') {
-                    Some(inside) if head.eq_ignore_ascii_case(scope) => inside,
+                    Some(inside) if head == scope => inside,
                     _ => return false,
                 }
             };
@@ -272,14 +269,15 @@ impl MixedSignalHost {
     /// design (`u1`, `g[0]`): a scope some signal is declared inside.
     #[doc(hidden)]
     pub fn has_hdl_scope(&self, scope: &str) -> bool {
-        self.digital_plan().signals.iter().any(|signal| {
-            signal
-                .name
-                .split_at_checked(scope.len())
-                .is_some_and(|(head, rest)| {
-                    head.eq_ignore_ascii_case(scope) && rest.starts_with('.')
-                })
-        })
+        self.try_hdl_scope(scope).ok().flatten().is_some()
+    }
+
+    pub(crate) fn try_hdl_scope(&self, scope: &str) -> Result<Option<&str>, String> {
+        let scopes = self.digital_plan().signals.iter().filter_map(|signal| {
+            let (head, rest) = signal.name.split_at_checked(scope.len())?;
+            rest.starts_with('.').then_some((head, head))
+        });
+        crate::xspice::event_trace::event_named(scope, scopes)
     }
 
     /// Whether the deck connects this instance to any of its nets: one that

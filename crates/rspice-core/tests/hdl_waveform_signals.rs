@@ -464,6 +464,18 @@ fn sorted(names: impl IntoIterator<Item = String>) -> Vec<String> {
     names
 }
 
+#[test]
+fn exact_scalar_spelling_takes_precedence_over_a_folded_boundary_bus() {
+    let result = run_design(
+        "scalar_vector_case",
+        "module top(word,Word); output word; output [1:0] Word; assign word=1'b1; assign Word=2'b00; endmodule",
+        "top",
+        "X1 a b c top\nRa a 0 1k\nRb b 0 1k\nRc c 0 1k",
+        ".esave x1.word",
+    ).unwrap();
+    assert_eq!(logic(&result, "x1.word"), [(0.0, DigitalState::One)]);
+}
+
 /// `.ESAVE` names a child instance to record what is inside it, its own
 /// ports under its own names; `depth=` stops at a level of the design; a
 /// pattern reaches every signal it matches; a bit records its vector. A

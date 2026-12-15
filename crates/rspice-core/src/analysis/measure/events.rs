@@ -70,7 +70,8 @@ fn operand_key(domain: Domain, name: &str) -> String {
         Domain::Digital => 'D',
         Domain::Real => 'E',
     };
-    format!("{accessor}({})", canonical_symbol(name))
+    // A measurement cache entry belongs to this HDL spelling.
+    format!("{accessor}({name})")
 }
 
 fn is_transient(statement: &MeasureStatement) -> bool {
@@ -355,31 +356,45 @@ fn resolve(
     start: Value,
     end: Value,
 ) -> Result<Steps, String> {
-    let wanted = canonical_symbol(name);
+    let wanted = name.replace(':', ".");
     let digital = |node: &str| {
-        result
-            .digital_traces
-            .iter()
-            .find(|trace| canonical_symbol(&trace.node_name) == canonical_symbol(node))
+        result.named_event(
+            node,
+            result
+                .digital_traces
+                .iter()
+                .map(|trace| (trace.node_name.as_str(), trace)),
+        )
     };
-    let real = result
-        .real_traces
-        .iter()
-        .find(|trace| canonical_symbol(&trace.node_name) == wanted);
+    let real = || {
+        result.named_event(
+            &wanted,
+            result
+                .real_traces
+                .iter()
+                .map(|trace| (trace.node_name.as_str(), trace)),
+        )
+    };
     match domain {
         Domain::Digital => {
-            if let Some(trace) = digital(name) {
+            // A vector and a scalar may themselves differ only by case.
+            let signals = result
+                .digital_traces
+                .iter()
+                .map(|trace| (trace.node_name.as_str(), (Some(trace), None)));
+            let buses = result
+                .digital_buses
+                .iter()
+                .map(|bus| (bus.name.as_str(), (None, Some(bus))));
+            let selected = result.named_event(&wanted, signals.chain(buses))?;
+            if let Some((Some(trace), _)) = selected {
                 let points = trace
                     .points
                     .iter()
                     .map(|point| (point.time, digital_level(point.value)));
                 return Ok(Steps::new(points, start, end));
             }
-            if let Some(bus) = result
-                .digital_buses
-                .iter()
-                .find(|bus| canonical_symbol(&bus.name) == wanted)
-            {
+            if let Some((_, Some(bus))) = selected {
                 if bus.members.len() > MAX_EXACT_BUS_BITS {
                     return Err(format!(
                         "{text} is a {}-bit bus; a measured value is a double, which holds a word \
@@ -391,7 +406,7 @@ fn resolve(
                     .members
                     .iter()
                     .map(|member| {
-                        let trace = digital(member).ok_or_else(|| {
+                        let trace = digital(member)?.ok_or_else(|| {
                             format!(
                                 "{text} is a bus whose member '{member}' has no digital event \
                                  trace"
@@ -406,21 +421,21 @@ fn resolve(
                     .collect::<Result<Vec<_>, String>>()?;
                 return Ok(bus_steps(&members, start, end));
             }
-            if real.is_some() {
+            if real()?.is_some() {
                 return Err(format!(
                     "{text} names '{name}', a real event net: its values are E({name})"
                 ));
             }
         }
         Domain::Real => {
-            if let Some(trace) = real {
+            if let Some(trace) = real()? {
                 let points = trace
                     .points
                     .iter()
                     .map(|point| (point.time, Level::Known(point.value)));
                 return Ok(Steps::new(points, start, end));
             }
-            if digital(name).is_some() {
+            if digital(&wanted)?.is_some() {
                 return Err(format!(
                     "{text} names '{name}', a digital event net: its values are D({name})"
                 ));

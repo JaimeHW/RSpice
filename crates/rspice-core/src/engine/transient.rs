@@ -2008,9 +2008,7 @@ impl TransientCapturePlan {
             })
             .collect();
         Self::retain_declared_buses(&mut event_nodes, node_names, digital_buses, |bus| {
-            listed
-                .as_ref()
-                .is_some_and(|listed| listed.contains(&canonical_event_name(bus)))
+            listed.as_ref().is_some_and(|listed| listed.contains(bus))
         });
         Self {
             voltages,
@@ -2051,25 +2049,33 @@ impl TransientCapturePlan {
         nodes: TransientNodeNamespace<'_>,
         boundary_trace_nodes: &std::collections::BTreeSet<usize>,
         buses: &[DigitalBusDeclaration],
-        mut hdl: impl FnMut(HdlSave<'_>) -> Option<Vec<(String, V)>>,
+        mut hdl: impl FnMut(HdlSave<'_>) -> Result<Option<Vec<(String, V)>>, String>,
     ) -> Result<(Vec<V>, Option<HashSet<String>>), SimulationError> {
         let mut traced = HashSet::new();
         let mut variables = Vec::new();
         let mut keep = |signals: Vec<(String, V)>| {
             for (name, variable) in signals {
-                if traced.insert(name.to_ascii_uppercase()) {
+                if traced.insert(name) {
                     variables.push(variable);
                 }
             }
         };
         let (names, depth) = match &netlist.options.xspice_event_trace_save {
             Option::None => {
-                keep(hdl(HdlSave::Testbenches).unwrap_or_default());
+                keep(
+                    hdl(HdlSave::Testbenches)
+                        .map_err(SimulationError::Circuit)?
+                        .unwrap_or_default(),
+                );
                 return Ok((variables, None));
             }
             Some(crate::netlist::EventSaveSelection::None) => return Ok((variables, None)),
             Some(crate::netlist::EventSaveSelection::All { depth }) => {
-                keep(hdl(HdlSave::All { depth: *depth }).unwrap_or_default());
+                keep(
+                    hdl(HdlSave::All { depth: *depth })
+                        .map_err(SimulationError::Circuit)?
+                        .unwrap_or_default(),
+                );
                 return Ok((variables, None));
             }
             Some(crate::netlist::EventSaveSelection::Nets { names, depth }) => (names, *depth),
@@ -2083,7 +2089,6 @@ impl TransientCapturePlan {
                 kind.is_some() || boundary_trace_nodes.contains(&(index + 1))
             })
             .map(|(_, (name, _))| canonical_event_name(name))
-            .chain(buses.iter().map(|bus| canonical_event_name(&bus.name)))
             .collect();
         // A pattern reaches the nets recorded without a card: a converter's
         // private endpoint carries its deck net's bit, and only its own name
@@ -2108,13 +2113,24 @@ impl TransientCapturePlan {
                     pattern: net,
                     depth,
                 })
+                .map_err(SimulationError::Circuit)?
                 .unwrap_or_default();
-                if nets.is_empty() && signals.is_empty() {
+                let words: Vec<_> = buses
+                    .iter()
+                    .filter(|bus| {
+                        crate::netlist::hierarchy_pattern_matches(
+                            &canonical,
+                            &canonical_event_name(&bus.name),
+                        )
+                    })
+                    .collect();
+                if nets.is_empty() && signals.is_empty() && words.is_empty() {
                     return Err(SimulationError::Circuit(format!(
                         "esave: '{net}' matches no event node or HDL signal"
                     )));
                 }
                 listed.extend(nets.into_iter().cloned());
+                listed.extend(words.into_iter().map(|bus| bus.name.clone()));
                 keep(signals);
                 continue;
             }
@@ -2122,17 +2138,36 @@ impl TransientCapturePlan {
                 listed.insert(canonical);
                 continue;
             }
-            if !named.insert(canonical) {
+            if !named.insert(net) {
                 continue;
             }
-            match hdl(HdlSave::Name { name: net, depth }) {
-                Some(signals) => keep(signals),
-                None => {
-                    return Err(SimulationError::Circuit(format!(
-                        "esave: node '{net}' is not an event node or an HDL variable"
-                    )));
+            // Let the host resolve the SPICE instance prefix and the exact
+            // HDL spelling before matching a case-folded bus. A boundary
+            // vector is already traced through its deck conductors.
+            if let Some(signals) =
+                hdl(HdlSave::Name { name: net, depth }).map_err(SimulationError::Circuit)?
+            {
+                if let [(name, _)] = signals.as_slice()
+                    && buses.iter().any(|bus| bus.name == *name)
+                {
+                    listed.insert(name.clone());
+                } else {
+                    keep(signals);
                 }
+                continue;
             }
+            if let Some(bus) = crate::xspice::event_trace::event_named(
+                net,
+                buses.iter().map(|bus| (bus.name.as_str(), bus)),
+            )
+            .map_err(SimulationError::Circuit)?
+            {
+                listed.insert(bus.name.clone());
+                continue;
+            }
+            return Err(SimulationError::Circuit(format!(
+                "esave: node '{net}' is not an event node or an HDL variable"
+            )));
         }
         Ok((variables, (!listed.is_empty()).then_some(listed)))
     }
@@ -6576,7 +6611,7 @@ impl Engine {
                                 .map(|signal| (signal.1.clone(), signal))
                                 .collect::<Vec<_>>()
                         };
-                    match request {
+                    Ok(match request {
                         HdlSave::All { depth } => {
                             Some(named(circuit.every_hdl_signal(depth, false)))
                         }
@@ -6584,16 +6619,15 @@ impl Engine {
                         HdlSave::Pattern { pattern, depth } => {
                             Some(named(circuit.hdl_signals_matching(pattern, depth)))
                         }
-                        HdlSave::Name { name, depth } => match circuit.resolve_hdl_variable(name) {
-                            Some(signal) => Some(named(vec![signal])),
-                            None => circuit.hdl_scope_signals(name, depth).map(named),
-                        },
-                    }
+                        HdlSave::Name { name, depth } => {
+                            circuit.resolve_hdl_save(name, depth)?.map(named)
+                        }
+                    })
                 }
                 #[cfg(not(feature = "veriloga"))]
                 {
                     let _ = request;
-                    None::<Vec<(String, std::convert::Infallible)>>
+                    Ok(None::<Vec<(String, std::convert::Infallible)>>)
                 }
             },
         )?;

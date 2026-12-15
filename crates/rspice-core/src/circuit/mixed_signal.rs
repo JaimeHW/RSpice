@@ -1902,35 +1902,58 @@ impl CircuitData {
         snapshot.extend(claims.into_iter().map(|(node, _, value)| (node, value)));
     }
 
-    /// The HDL net or variable `name` spells as `.ESAVE` names one: an
-    /// instance path, a dot, and a name in that instance's design
-    /// (`xtb.pass`), with the instance's place among the mixed hosts and the
-    /// name it is traced under, the instance as the deck wrote it and the
-    /// name as the design declared it. The instance path is a deck name and
-    /// is compared ignoring case; when two instance paths fit, the longer one
-    /// is meant.
-    pub(crate) fn resolve_hdl_variable(
+    /// Resolve the longest SPICE instance prefix ignoring case, then
+    /// resolve the remaining HDL signal or scope in that instance's design.
+    pub(crate) fn resolve_hdl_save(
         &self,
         name: &str,
-    ) -> Option<(usize, String, crate::xspice::verilog::HdlVariable)> {
-        self.mixed_signal_hosts
+        depth: Option<u32>,
+    ) -> Result<Option<Vec<(usize, String, crate::xspice::verilog::HdlVariable)>>, String> {
+        let Some((index, host, identifier)) = self
+            .mixed_signal_hosts
             .iter()
             .enumerate()
             .filter_map(|(index, host)| {
                 let instance = host.instance_name();
-                if crate::xspice::is_auto_bridge_name(instance) {
+                let (head, rest) = name.split_at_checked(instance.len())?;
+                if crate::xspice::is_auto_bridge_name(instance)
+                    || !head.eq_ignore_ascii_case(instance)
+                {
                     return None;
                 }
-                let identifier = name.get(instance.len()..)?.strip_prefix('.')?;
-                if !name.get(..instance.len())?.eq_ignore_ascii_case(instance) {
-                    return None;
-                }
-                let variable = host.hdl_variable(identifier)?;
-                let traced = format!("{instance}.{}", variable.identifier);
-                Some((instance.len(), index, traced, variable))
+                let identifier = if rest.is_empty() {
+                    ""
+                } else {
+                    rest.strip_prefix('.')?
+                };
+                Some((index, host, identifier))
             })
-            .max_by_key(|(length, ..)| *length)
-            .map(|(_, index, traced, variable)| (index, traced, variable))
+            .max_by_key(|(_, host, _)| host.instance_name().len())
+        else {
+            return Ok(None);
+        };
+        let signals = if identifier.is_empty() {
+            host.hdl_signals("", depth)
+        } else if let Some(variable) = host.try_hdl_variable(identifier)? {
+            vec![variable]
+        } else if let Some(scope) = host.try_hdl_scope(identifier)? {
+            host.hdl_signals(scope, depth)
+        } else {
+            return Ok(None);
+        };
+        let instance = host.instance_name();
+        Ok(Some(
+            signals
+                .into_iter()
+                .map(|variable| {
+                    (
+                        index,
+                        format!("{instance}.{}", variable.identifier),
+                        variable,
+                    )
+                })
+                .collect(),
+        ))
     }
 
     /// Every signal of every HDL instance's design, down to `depth` levels,
@@ -1960,47 +1983,6 @@ impl CircuitData {
                     })
             })
             .collect()
-    }
-
-    /// The signals of the HDL instance or scope `name` names (`xtb`, or
-    /// `xtb.u1` inside it), down to `depth` levels below it; `None` when it
-    /// names neither.
-    pub(crate) fn hdl_scope_signals(
-        &self,
-        name: &str,
-        depth: Option<u32>,
-    ) -> Option<Vec<(usize, String, crate::xspice::verilog::HdlVariable)>> {
-        let (index, host, scope) = self
-            .mixed_signal_hosts
-            .iter()
-            .enumerate()
-            .filter_map(|(index, host)| {
-                let instance = host.instance_name();
-                if crate::xspice::is_auto_bridge_name(instance) {
-                    return None;
-                }
-                if name.eq_ignore_ascii_case(instance) {
-                    return Some((index, host, ""));
-                }
-                let (head, rest) = name.split_at_checked(instance.len())?;
-                let scope = rest.strip_prefix('.')?;
-                (head.eq_ignore_ascii_case(instance) && host.has_hdl_scope(scope))
-                    .then_some((index, host, scope))
-            })
-            .max_by_key(|(_, host, _)| host.instance_name().len())?;
-        let instance = host.instance_name();
-        Some(
-            host.hdl_signals(scope, depth)
-                .into_iter()
-                .map(|variable| {
-                    (
-                        index,
-                        format!("{instance}.{}", variable.identifier),
-                        variable,
-                    )
-                })
-                .collect(),
-        )
     }
 
     /// Every HDL signal whose traced name `pattern` matches, `*` standing

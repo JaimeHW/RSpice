@@ -3502,6 +3502,23 @@ pub(super) fn parse_meas_signal(
     let mut signal = expect_ident(stream, line_num)?;
 
     if stream.consume(&TokenKind::LParen) {
+        // Event operands can name case-sensitive HDL variables and bits.
+        // Preserve their spelling just as .ESAVE does.
+        if matches!(signal.as_str(), "D" | "E")
+            && matches!(
+                stream.peek().kind,
+                TokenKind::Ident(_) | TokenKind::Number(_)
+            )
+        {
+            let name = expect_authored_node(stream, line_num)?;
+            if !stream.consume(&TokenKind::RParen) {
+                return Err(ParseError::Syntax {
+                    line: line_num,
+                    message: "Expected closing parenthesis for event signal".to_string(),
+                });
+            }
+            return Ok(format!("{signal}({name})"));
+        }
         let mut args = Vec::new();
         loop {
             let arg = match &stream.peek().kind {

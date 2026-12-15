@@ -2421,6 +2421,12 @@ endmodule
     let vcd = String::from_utf8(vcd).unwrap();
     assert_eq!(vcd_bus_words(&vcd, "X1.q [0:2]"), ["b011", "b100"]);
     assert_eq!(vcd_bus_words(&vcd, "X1.Q [2:0]"), ["b101", "b010"]);
+    for port in ["q", "Q"] {
+        let selected = deck.replace(".end", &format!(".esave x1.{port}\n.end"));
+        let result = run(&selected, 4e-9, 0.1e-9);
+        assert_eq!(result.digital_buses.len(), 1);
+        assert_eq!(result.digital_buses[0].name, format!("X1.{port}"));
+    }
 }
 
 /// The last value a boundary net's recorded history holds.

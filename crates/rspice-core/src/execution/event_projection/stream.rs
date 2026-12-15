@@ -242,7 +242,7 @@ pub fn event_vcd_stream<S: EventSource>(
             scope: scope.to_string(),
         });
     }
-    validate_digital_bus_table(
+    let resolved = resolve_digital_bus_table(
         digital_buses,
         digital_traces.iter().map(|trace| trace.node_name.as_str()),
     )?;
@@ -251,7 +251,7 @@ pub fn event_vcd_stream<S: EventSource>(
     let mut declared: Vec<(String, VcdSignalKind, u32)> = Vec::new();
     let mut ticks = TickDivisor::default();
     let mut hdl_period: Option<u128> = None;
-    let mut claimed: BTreeSet<String> = BTreeSet::new();
+    let mut claimed = BTreeSet::new();
     let mut read = |plan: &SignalPlan| -> Result<(), EventProjectionError> {
         for change in signal_changes(plan, points) {
             ticks.push(change?.0);
@@ -263,22 +263,13 @@ pub fn event_vcd_stream<S: EventSource>(
         }
         Ok(())
     };
-    for bus in digital_buses {
+    for (bus, members) in digital_buses.iter().zip(resolved) {
         let reference = bus_reference(bus);
         let name = checked_node_name(&reference)?;
-        let mut members = Vec::with_capacity(bus.members.len());
         let mut total = 0usize;
         let mut hdl_precision = Some(Value::INFINITY);
-        for member in &bus.members {
-            let key = canonical_event_name(member);
-            let (index, trace) = digital_traces
-                .iter()
-                .enumerate()
-                .find(|(_, trace)| canonical_event_name(&trace.node_name) == key)
-                .ok_or_else(|| DigitalBusError::UnknownMember {
-                    bus: bus.name.clone(),
-                    member: member.clone(),
-                })?;
+        for &index in &members {
+            let trace = &digital_traces[index];
             let mut times = SignalTimes::default();
             for point in points.digital(index) {
                 times.place(&trace.node_name, point?.0)?;
@@ -287,7 +278,7 @@ pub fn event_vcd_stream<S: EventSource>(
             hdl_precision = hdl_precision
                 .zip(trace.hdl_time_precision)
                 .map(|(finest, precision)| finest.min(precision));
-            members.push(index);
+            claimed.insert(index);
         }
         let grid = TimeGrid::of(
             &reference,
@@ -323,14 +314,9 @@ pub fn event_vcd_stream<S: EventSource>(
         read(&plan)?;
         plans.push(plan);
         declared.push((name, VcdSignalKind::Logic, bus.width() as u32));
-        claimed.extend(
-            bus.members
-                .iter()
-                .map(|member| canonical_event_name(member)),
-        );
     }
     for (index, trace) in digital_traces.iter().enumerate() {
-        if claimed.contains(&canonical_event_name(&trace.node_name)) {
+        if claimed.contains(&index) {
             continue;
         }
         let plan = SignalPlan::Digital {

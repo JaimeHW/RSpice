@@ -88,6 +88,42 @@ fn both(
 
 use DigitalState::{One, Unknown, Zero};
 
+#[test]
+fn case_distinct_hdl_vectors_keep_their_own_bits_through_vcd_and_raw_export() {
+    let bits = [
+        digital("X1.data[1]", None, &[(0.0, Zero)]),
+        digital("X1.data[0]", None, &[(0.0, One)]),
+        digital("X1.Data[1]", None, &[(0.0, One)]),
+        digital("X1.Data[0]", None, &[(0.0, Zero)]),
+        digital("X1.state", None, &[(0.0, Zero)]),
+        digital("X1.State", None, &[(0.0, One)]),
+    ];
+    let values = [
+        real("X1.temp", &[(0.0, 0.25)]),
+        real("X1.Temp", &[(0.0, 0.5)]),
+    ];
+    let buses = ["X1.data", "X1.Data"].map(|name| {
+        DigitalBusDeclaration::new(
+            name,
+            1,
+            0,
+            vec![format!("{name}[1]"), format!("{name}[0]")],
+            DigitalBusSource::Engine,
+        )
+        .unwrap()
+    });
+    let (held, streamed) = both(&bits, &values, &buses);
+    assert_eq!(held.unwrap(), streamed.unwrap());
+    let document = event_vcd_document("events", &bits, &values, &buses).unwrap();
+    let read = vcd_event_histories(&document).unwrap();
+    assert_eq!(read.digital_traces, bits);
+    assert_eq!(read.real_traces, values);
+    let plots = crate::execution::transient_bus_plots(&bits, &buses).unwrap();
+    assert_eq!(plots.len(), 2);
+    assert_eq!(plots[0].values[0], plots[1].values[1]);
+    assert_ne!(plots[0].values[0], plots[1].values[0]);
+}
+
 /// A dump written while its changes are read, a signal at a time and merged by tick, is the
 /// dump the document gives, byte for byte: femtosecond and HDL grids, delta changes on one
 /// instant and on one HDL tick, a value a later tick settles back to, real events, and a bus

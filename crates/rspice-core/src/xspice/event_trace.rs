@@ -2,6 +2,35 @@
 use super::EventValue;
 use std::sync::Arc;
 
+/// HDL identifiers preserve case. A case-folded deck reference is usable
+/// only when it names a single spelling. Never choose by declaration order.
+pub(crate) fn event_named<'a, T>(
+    name: &str,
+    candidates: impl IntoIterator<Item = (&'a str, T)>,
+) -> Result<Option<T>, String> {
+    let mut folded = None;
+    let mut other = None;
+    for (candidate, value) in candidates {
+        if candidate == name {
+            return Ok(Some(value));
+        }
+        if candidate.eq_ignore_ascii_case(name) {
+            match &folded {
+                Some((first, _)) if candidate != *first => other = Some(candidate),
+                None => folded = Some((candidate, value)),
+                _ => {}
+            }
+        }
+    }
+    match (folded, other) {
+        (Some((first, _)), Some(second)) => Err(format!(
+            "ambiguous event name '{name}' matches both '{first}' and '{second}'. \
+             Use the exact HDL spelling"
+        )),
+        (found, _) => Ok(found.map(|(_, value)| value)),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[doc(hidden)]
 pub struct EventTracePoint {

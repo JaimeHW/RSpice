@@ -104,6 +104,67 @@ fn value(results: &[MeasureResult], name: &str) -> f64 {
     result.value.unwrap_or_else(|| panic!("{name} has a value"))
 }
 
+#[test]
+fn hdl_event_measurements_preserve_spelling_in_both_save_orders() {
+    let scratch = Scratch::new("case");
+    let module = scratch.write(
+        "case.vams",
+        r#"
+module bench;
+ reg state, State;
+ reg [1:0] data, Data;
+ real temp, Temp;
+ initial begin
+    state=0; State=1;
+    data=2'b01; Data=2'b10;
+    temp=0.25; Temp=0.5;
+ end
+endmodule
+"#,
+    );
+    let deck = |names: &str| {
+        parse(&format!(
+            "* case-sensitive trace names\n.hdl \"{module}\" module=bench\n\
+         X1 bench\nV1 p 0 1\nR1 p 0 1k\n.tran 0.1n 4n\n.esave {names}\n\
+         .meas tran lo FIND D(x1.state) AT=2n\n.meas tran hi FIND D(X1.State) AT=2n\n\
+         .meas tran cold FIND E(X1.temp) AT=2n\n.meas tran hot FIND E(x1.Temp) AT=2n\n\
+         .meas tran first FIND D(X1.data) AT=2n\n.meas tran second FIND D(X1.Data) AT=2n\n\
+         .meas tran unclear FIND D(X1.STATE) AT=2n\n.end\n"
+        ))
+    };
+    for names in [
+        "X1.state X1.State X1.temp X1.Temp X1.data X1.Data",
+        "x1.Data x1.data x1.Temp x1.temp x1.State x1.state",
+        "all",
+    ] {
+        let netlist = deck(names);
+        let result = run(&netlist);
+        let measurements = evaluate_tran_measurements(&netlist, &result);
+        for (name, expected) in [
+            ("lo", 0.0),
+            ("hi", 1.0),
+            ("cold", 0.25),
+            ("hot", 0.5),
+            ("first", 1.0),
+            ("second", 2.0),
+        ] {
+            assert_eq!(value(&measurements, name), expected, "{names} {name}");
+        }
+        let error = measure(&measurements, "unclear").error.as_ref().unwrap();
+        assert!(error.contains("ambiguous"), "{error}");
+        assert!(result.digital_trace_named("X1.STATE").is_none());
+        assert_eq!(result.real_trace_named("x1.temp").unwrap()[0].value, 0.25);
+        assert_eq!(result.real_trace_named("X1.Temp").unwrap()[0].value, 0.5);
+    }
+    let error = try_run(&deck("X1.STATE"))
+        .expect_err("ambiguous HDL selection")
+        .to_string();
+    assert!(
+        error.contains("ambiguous") && error.contains("state") && error.contains("State"),
+        "{error}"
+    );
+}
+
 /// The clock pair into a 1 MΩ load on `q`, with `cards` after `.tran`.
 fn clocks_deck(scratch: &Scratch, cards: &str) -> Netlist {
     let module = scratch.write("clocks.vams", CLOCKS);
