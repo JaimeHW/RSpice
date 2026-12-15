@@ -11029,6 +11029,7 @@ mod tests {
             source_digest: "-".into(),
             shape_identity: "0123456789abcdef".repeat(4).into(),
             state_version: rspice_veriloga::device::RUNTIME_CHECKPOINT_STATE_VERSION,
+            ddt_history: Default::default(),
             accepted,
             prev_discontinuity: false,
         }

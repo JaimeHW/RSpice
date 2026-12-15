@@ -100,6 +100,12 @@ pub trait SourceProvider {
         requested: &str,
     ) -> Result<Option<SourceDocument>, PreprocessorError>;
 
+    /// Roots searched after the including file's directory. Only called
+    /// to explain a missing header. Sealed providers use logical names.
+    fn diagnostic_include_paths(&self, configured: &[PathBuf]) -> Vec<String> {
+        configured.iter().map(|path| display_path(path)).collect()
+    }
+
     /// Poll before preprocessing a document or logical line.
     fn checkpoint(&self) -> Result<(), PreprocessorError> {
         Ok(())
@@ -988,16 +994,8 @@ impl Preprocessor {
 
         self.record_dependency(provider, &document)?;
 
-        // Preserve the historical search behavior: every consumed provider
-        // document contributes its containing directory as an include root.
-        if document.origin == SourceDocumentOrigin::Provider
-            && let Some(parent) = logical_path.parent()
-            && !parent.as_os_str().is_empty()
-            && !self.include_paths.contains(&parent.to_path_buf())
-        {
-            self.include_paths.insert(0, parent.to_path_buf());
-        }
-
+        // Providers search the including file's directory first. Visiting a
+        // header must never add its directory to a sibling's search path.
         self.include_stack.insert(logical_path.clone());
         let previous_file = self.current_file.replace(logical_path.clone());
         // A SystemVerilog file's text is read under the 1800-2017 keywords
@@ -2098,8 +2096,37 @@ impl Preprocessor {
             );
         }
 
+        // Recover the active chain from the latest edge entering each
+        // document. Successful lookups require no extra path tracking.
+        let mut chain = Vec::new();
+        let mut searched = Vec::new();
+        if let Some(mut current) = self.current_file.as_deref() {
+            if let Some(parent) = current.parent().filter(|path| !path.as_os_str().is_empty()) {
+                searched.push(display_path(parent));
+            }
+            chain.push(display_path(current));
+            for edge in self.include_graph.iter().rev() {
+                if chain.len() == self.include_stack.len() {
+                    break;
+                }
+                if edge.included_path == current
+                    && self.include_stack.contains(&edge.including_path)
+                {
+                    current = &edge.including_path;
+                    chain.push(display_path(current));
+                }
+            }
+            chain.reverse();
+        }
+        chain.push(filename.to_owned());
+        searched.extend(provider.diagnostic_include_paths(&self.include_paths));
+        searched.push("built-in headers".to_owned());
         Err(PreprocessorError::new(
-            format!("Include file not found: {filename}"),
+            format!(
+                "Include file not found: {filename}\nInclude chain: {}\nSearched: {}",
+                chain.join(" -> "),
+                searched.join(", ")
+            ),
             self.current_file.clone(),
             line_num,
         ))

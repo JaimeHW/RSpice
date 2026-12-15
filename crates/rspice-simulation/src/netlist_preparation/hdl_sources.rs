@@ -222,7 +222,7 @@ pub fn seal_deck_hdl_sources(
         });
     }
     let deck = DeckContext::read(source, origin, include_search, limits);
-    let sites = match &deck.sites {
+    let mut sites = match &deck.sites {
         // The parse names every line the run reads, in the engine's order;
         // the deck's own keep the spelling they were written with.
         Some(parsed) => parsed
@@ -263,8 +263,11 @@ pub fn seal_deck_hdl_sources(
     include_search.apply_to(&mut processor);
 
     let mut reads = Vec::with_capacity(sites.len());
-    for site in &sites {
+    for site in &mut sites {
         let read_from = site.owner.as_deref().or(owner.as_deref());
+        if let Some(owner) = read_from {
+            site.directive.resolve_include_paths(owner);
+        }
         reads.push(read_source(&mut processor, read_from, site)?);
     }
     let mut sealer = Sealer {
@@ -617,7 +620,24 @@ impl Site {
 }
 
 /// A source file under the `define=` macros of the line that names it.
-type SourceUnderMacros = (PathBuf, Vec<(String, Option<String>)>);
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct SourceUnderMacros {
+    path: PathBuf,
+    include_paths: Vec<PathBuf>,
+    defines: Vec<(String, Option<String>)>,
+    undefines: Vec<String>,
+}
+
+impl SourceUnderMacros {
+    fn new(path: &Path, directive: &VerilogAInclude) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            include_paths: directive.include_paths.clone(),
+            defines: directive.defines.clone(),
+            undefines: directive.undefines.clone(),
+        }
+    }
+}
 
 /// The files the engine compiles together, filed in the compiled-module
 /// store by their sealed bytes for every line that names one of them, and
@@ -747,16 +767,13 @@ impl Sealer<'_> {
     ) -> Result<(), Box<DeckHdlRefusal>> {
         let mut groups: Vec<(SourceUnderMacros, usize)> = Vec::new();
         for (index, (site, read)) in sites.iter().zip(reads).enumerate() {
-            let key = (
-                read.resolved_path().to_path_buf(),
-                site.directive.defines.clone(),
-            );
+            let key = SourceUnderMacros::new(read.resolved_path(), &site.directive);
             if !groups.iter().any(|(known, _)| *known == key) {
                 groups.push((key, index));
             }
         }
-        let (unit, alone): (Vec<_>, Vec<_>) = groups.into_iter().partition(|((_, defines), at)| {
-            defines.is_empty() && !declares_connect_items(reads[*at].source())
+        let (unit, alone): (Vec<_>, Vec<_>) = groups.into_iter().partition(|(_, at)| {
+            !sites[*at].directive.standalone() && !declares_connect_items(reads[*at].source())
         });
         if let (Some(map), Some((_, at))) = (&self.deck.library_map, unit.first()) {
             let site = &sites[*at];
@@ -797,7 +814,6 @@ impl Sealer<'_> {
     ) -> Result<(), Box<DeckHdlRefusal>> {
         let (first_key, first) = &members[0];
         let site = &sites[*first];
-        let defines = &first_key.1;
         let refusal = |detail: String| {
             site.refusal(
                 ElaborationErrorKind::CompileRefusal,
@@ -813,8 +829,9 @@ impl Sealer<'_> {
                 text: reads[*at].source().to_owned(),
             })
             .collect();
-        let sources = closure::read_closure(processor, &roots, defines).map_err(&refusal)?;
-        let (bundle, names) = closure::bundle(&sources).map_err(&refusal)?;
+        let sources = closure::read_closure(processor, &roots, first_key).map_err(&refusal)?;
+        let (bundle, names) =
+            closure::bundle(&sources, &first_key.include_paths).map_err(&refusal)?;
         let unit = members.len() > 1;
         let unit_roots = if unit {
             roots
@@ -833,8 +850,9 @@ impl Sealer<'_> {
         let identity = compile_identity(
             &sources,
             &names,
+            bundle.include_paths(),
             roots.len(),
-            defines,
+            first_key,
             self.deck.wreal_resolution,
         );
         let mut set = CompileSet {
@@ -844,7 +862,8 @@ impl Sealer<'_> {
                 external_cells: self.deck.external_cells.clone(),
                 delay_select: self.deck.delay_select,
                 wreal_resolution: self.deck.wreal_resolution,
-                defines: defines.clone(),
+                defines: first_key.defines.clone(),
+                undefines: first_key.undefines.clone(),
                 ..crate::compilation::unified_runtime_compiler_options()
             },
             prepared: None,
@@ -898,7 +917,7 @@ impl Sealer<'_> {
             .and_then(|name| name.to_str())
             .unwrap_or("source.va")
             .to_owned();
-        let (set_index, position) = self.placed[&(path.clone(), directive.defines.clone())];
+        let (set_index, position) = self.placed[&SourceUnderMacros::new(&path, directive)];
         let set = &self.sets[set_index];
         let identity = set.identity;
         let refusal =
@@ -1124,8 +1143,9 @@ fn select_modules(
 fn compile_identity(
     sources: &[closure::HostSource],
     names: &[String],
+    include_paths: &[String],
     roots: usize,
-    defines: &[(String, Option<String>)],
+    profile: &SourceUnderMacros,
     wreal_resolution: DigitalRealResolution,
 ) -> ContentDigest {
     let mut hasher = Sha256::new();
@@ -1141,8 +1161,8 @@ fn compile_identity(
         field(name.as_bytes());
         field(source.text.as_bytes());
     }
-    field(&(defines.len() as u64).to_le_bytes());
-    for (name, value) in defines {
+    field(&(profile.defines.len() as u64).to_le_bytes());
+    for (name, value) in &profile.defines {
         field(name.as_bytes());
         match value {
             Some(value) => {
@@ -1151,6 +1171,14 @@ fn compile_identity(
             }
             None => field(b""),
         }
+    }
+    field(&(profile.undefines.len() as u64).to_le_bytes());
+    for name in &profile.undefines {
+        field(name.as_bytes());
+    }
+    field(&(include_paths.len() as u64).to_le_bytes());
+    for path in include_paths {
+        field(path.as_bytes());
     }
     ContentDigest::from_bytes(hasher.finalize().into())
 }

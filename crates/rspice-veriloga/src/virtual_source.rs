@@ -616,6 +616,12 @@ impl SourceProvider for VirtualBundleProvider<'_> {
         Ok(self.document(&requested))
     }
 
+    fn diagnostic_include_paths(&self, _configured: &[PathBuf]) -> Vec<String> {
+        let mut roots = self.bundle.include_paths.clone();
+        roots.push("bundle root".to_owned());
+        roots
+    }
+
     fn limits(&self) -> SourceProviderLimits {
         // `VirtualCompileLimits` governs project-owned bundle files and bytes.
         // The preprocessor records compiler-owned standard headers in the same

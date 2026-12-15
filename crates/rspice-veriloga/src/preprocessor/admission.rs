@@ -43,6 +43,7 @@ pub struct BoundedFileSystemSourceProvider<'a> {
     root_lines: usize,
     control: &'a dyn PipelineControl,
     admitted: RefCell<BTreeMap<PathBuf, usize>>,
+    missing_headers: RefCell<BTreeSet<PathBuf>>,
 }
 
 impl<'a> BoundedFileSystemSourceProvider<'a> {
@@ -58,7 +59,14 @@ impl<'a> BoundedFileSystemSourceProvider<'a> {
             root_lines,
             control,
             admitted: RefCell::new(BTreeMap::new()),
+            missing_headers: RefCell::new(BTreeSet::new()),
         }
+    }
+
+    /// Missing candidates that would take priority over the headers read
+    /// by this compile. A cache hit must check that they are still absent.
+    pub fn missing_headers(self) -> std::sync::Arc<[PathBuf]> {
+        self.missing_headers.into_inner().into_iter().collect()
     }
 
     fn load(&self, path: &Path, root: bool) -> Result<SourceDocument, PreprocessorError> {
@@ -167,6 +175,7 @@ impl SourceProvider for BoundedFileSystemSourceProvider<'_> {
             if include_candidate_exists(&path)? {
                 return self.load(&path, false).map(Some);
             }
+            self.missing_headers.borrow_mut().insert(path);
         }
         Ok(None)
     }

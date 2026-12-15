@@ -32,6 +32,9 @@
 //! raw-pointer and Send/Sync safety reasoning in the native module and require a
 //! targeted audit before expanding that boundary.
 
+mod ddt_history;
+pub use ddt_history::DdtHistory;
+
 use crate::canonical_ir::CanonicalIrArtifact;
 #[cfg(all(
     not(feature = "native"),
@@ -310,6 +313,7 @@ mod runtime_checkpoint_codec_tests {
             source_digest: "0123456789abcdef".repeat(4).into(),
             shape_identity: "fedcba9876543210".repeat(4).into(),
             state_version: RUNTIME_CHECKPOINT_STATE_VERSION,
+            ddt_history: Default::default(),
             accepted: VmAcceptedCheckpoint {
                 time: 2.5,
                 variables: vec![-0.0, f64::INFINITY],
@@ -1004,6 +1008,8 @@ pub struct VerilogADevice {
     /// Pre-rotation image of each charge slot, kept across steps so an
     /// acceptance allocates nothing.
     dynamic_charge_rotation_scratch: Vec<DynamicChargeRotation>,
+    /// Most recent and preceding uninterrupted trapezoidal step widths.
+    ddt_intervals: [f64; 2],
 }
 
 /// Field by field, so that [`Clone::clone_from`] reuses every buffer the
@@ -1050,6 +1056,7 @@ impl Clone for VerilogADevice {
             dynamic_charge_slots,
             dynamic_charge_third_back,
             dynamic_charge_rotation_scratch,
+            ddt_intervals,
         } = self;
         Self {
             one_step_dae_split_safe: one_step_dae_split_safe.clone(),
@@ -1089,6 +1096,7 @@ impl Clone for VerilogADevice {
             dynamic_charge_slots: dynamic_charge_slots.clone(),
             dynamic_charge_third_back: dynamic_charge_third_back.clone(),
             dynamic_charge_rotation_scratch: dynamic_charge_rotation_scratch.clone(),
+            ddt_intervals: *ddt_intervals,
         }
     }
 
@@ -1131,6 +1139,7 @@ impl Clone for VerilogADevice {
             dynamic_charge_slots,
             dynamic_charge_third_back,
             dynamic_charge_rotation_scratch,
+            ddt_intervals,
         } = source;
         self.one_step_dae_split_safe
             .clone_from(one_step_dae_split_safe);
@@ -1174,12 +1183,13 @@ impl Clone for VerilogADevice {
             .clone_from(dynamic_charge_third_back);
         self.dynamic_charge_rotation_scratch
             .clone_from(dynamic_charge_rotation_scratch);
+        self.ddt_intervals = *ddt_intervals;
     }
 }
 
 /// The accepted-state payload's own version, independent of the outer
 /// checkpoint file format. A payload of any other version is refused.
-pub const RUNTIME_CHECKPOINT_STATE_VERSION: u32 = 15;
+pub const RUNTIME_CHECKPOINT_STATE_VERSION: u32 = 16;
 
 /// What one charge slot held immediately before an accepted-state rotation.
 ///
@@ -1195,6 +1205,10 @@ struct DynamicChargeRotation {
     status: u8,
     /// Whether the slot already carried accepted history.
     initialized: bool,
+    /// Consecutive alternating defects on a smooth sequence of charges.
+    alternations: u8,
+    /// Limit unresolved-ringing reports to one per site per analysis.
+    warned: bool,
 }
 
 /// One `ddt` operand's charge at a probed solution, with the accepted history
@@ -1237,6 +1251,7 @@ pub struct VerilogADeviceCheckpoint {
     pub source_digest: SmolStr,
     pub shape_identity: SmolStr,
     pub state_version: u32,
+    pub ddt_history: DdtHistory,
     pub accepted: VmAcceptedCheckpoint,
     pub prev_discontinuity: bool,
 }
@@ -1370,6 +1385,7 @@ impl VerilogADeviceCheckpoint {
         if let Some(image) = &self.accepted.analog_files {
             encoder.text(image);
         }
+        self.ddt_history.encode(&mut encoder);
         encoder.words
     }
 
@@ -1645,6 +1661,7 @@ impl VerilogADeviceCheckpoint {
         } else {
             None
         };
+        let ddt_history = DdtHistory::decode(&mut decoder)?;
         decoder.finish()?;
         Ok(Self {
             instance_name,
@@ -1652,6 +1669,7 @@ impl VerilogADeviceCheckpoint {
             source_digest,
             shape_identity,
             state_version,
+            ddt_history,
             accepted: VmAcceptedCheckpoint {
                 time,
                 variables,
@@ -3291,6 +3309,7 @@ impl VerilogADevice {
             dynamic_charge_slots: std::sync::Arc::default(),
             dynamic_charge_third_back: Vec::new(),
             dynamic_charge_rotation_scratch: Vec::new(),
+            ddt_intervals: [0.0; 2],
         };
         device.resolve_dynamic_charge_slots();
         device.context.branch_current_values = vec![0.0; num_branch_unknowns];
@@ -4800,6 +4819,10 @@ impl VerilogADevice {
             self.sync_fused_program_active();
         } else {
             self.prev_discontinuity = false;
+            self.ddt_intervals = [0.0; 2];
+            self.dynamic_charge_third_back.fill(0.0);
+            self.dynamic_charge_rotation_scratch
+                .fill(Default::default());
         }
         result
     }
@@ -5360,7 +5383,7 @@ impl VerilogADevice {
         let discontinuity = self.discontinuity_pending();
         self.capture_dynamic_charge_rotation();
         self.context.apply_validated_advance_state();
-        self.publish_dynamic_charge_third_back();
+        self.publish_dynamic_charge_history(discontinuity);
         self.prev_discontinuity = discontinuity;
     }
 
@@ -5373,6 +5396,8 @@ impl VerilogADevice {
             .zip(self.dynamic_charge_slots.iter())
         {
             *scratch = DynamicChargeRotation {
+                alternations: scratch.alternations,
+                warned: scratch.warned,
                 older: self
                     .context
                     .state_values_older
@@ -5414,18 +5439,30 @@ impl VerilogADevice {
     /// seed all four of their charge lanes at the operating point, so their
     /// differences start at zero. Seeding from the rotation's own result gives
     /// a site the same start.
-    fn publish_dynamic_charge_third_back(&mut self) {
-        for ((third_back, &captured), &slot) in self
+    fn publish_dynamic_charge_history(&mut self, discontinuity: bool) {
+        if self.dynamic_charge_slots.is_empty() {
+            return;
+        }
+        let [hp, hpp] = self.ddt_intervals;
+        let h = if discontinuity {
+            0.0
+        } else {
+            ddt_history::interval(self.context.integration_coefficients())
+        };
+        self.ddt_intervals = [h, hp];
+        let trapezoid = ddt_history::Trapezoid::new(h, hp, hpp);
+        for ((third_back, captured), &slot) in self
             .dynamic_charge_third_back
             .iter_mut()
-            .zip(&self.dynamic_charge_rotation_scratch)
+            .zip(&mut self.dynamic_charge_rotation_scratch)
             .zip(self.dynamic_charge_slots.iter())
         {
             let DynamicChargeRotation {
                 older,
                 status,
                 initialized,
-            } = captured;
+                ..
+            } = *captured;
             let status_after = self
                 .context
                 .state_candidate_valid
@@ -5433,7 +5470,45 @@ impl VerilogADevice {
                 .copied()
                 .unwrap_or(status);
             if status_after == status {
+                captured.alternations = 0;
                 continue;
+            }
+            // Consecutive evidence over five intervals avoids mistaking a
+            // single extremum or a resolved input oscillation for ringing.
+            if initialized
+                && let Some(rule) = &trapezoid
+                && let Some(seed) = rule.restart_seed(
+                    [
+                        self.context.state_values_prev[slot],
+                        self.context.state_values_older[slot],
+                        older,
+                        *third_back,
+                    ],
+                    self.context.state_derivatives_prev[slot],
+                )
+            {
+                captured.alternations = captured.alternations.saturating_add(1);
+                if captured.alternations >= 3 {
+                    self.context.state_derivatives_prev[slot] = seed;
+                }
+                // Four full detection windows despite a local restart.
+                if captured.alternations == 12 && !captured.warned {
+                    captured.warned = true;
+                    let location = self
+                        .model
+                        .analog_operator_origin("ddt", slot)
+                        .and_then(|site| site.location())
+                        .unwrap_or_else(|| format!("site {slot}"));
+                    log::warn!(
+                        "Verilog-A instance '{}' model '{}' ddt at {} has persistent trapezoidal ringing at t={}. Reduce the maximum step near this interval.",
+                        self.name,
+                        self.model.name,
+                        location,
+                        self.context.time,
+                    );
+                }
+            } else {
+                captured.alternations = 0;
             }
             *third_back = if initialized {
                 older
@@ -5807,6 +5882,11 @@ impl VerilogADevice {
             source_digest: self.model.source_digest.clone(),
             shape_identity: self.checkpoint_shape_identity(),
             state_version: RUNTIME_CHECKPOINT_STATE_VERSION,
+            ddt_history: DdtHistory::capture(
+                self.ddt_intervals,
+                &self.dynamic_charge_third_back,
+                &self.dynamic_charge_rotation_scratch,
+            ),
             accepted: self.context.accepted_checkpoint()?,
             prev_discontinuity: self.prev_discontinuity,
         };
@@ -5832,6 +5912,13 @@ impl VerilogADevice {
         {
             return Err(invalid(
                 "runtime checkpoint device identity or resolved shape does not match".into(),
+            ));
+        }
+        if checkpoint.ddt_history.sites.len() != self.dynamic_charge_slots.len()
+            || !checkpoint.ddt_history.valid()
+        {
+            return Err(invalid(
+                "invalid checkpoint ddt history or site count".into(),
             ));
         }
         let bound_step_index = self
@@ -5871,6 +5958,16 @@ impl VerilogADevice {
     pub fn apply_validated_checkpoint_state(&mut self, checkpoint: &VerilogADeviceCheckpoint) {
         self.context
             .restore_accepted_checkpoint(&checkpoint.accepted);
+        self.ddt_intervals = checkpoint.ddt_history.intervals;
+        for ((third, rotation), &(value, count)) in self
+            .dynamic_charge_third_back
+            .iter_mut()
+            .zip(&mut self.dynamic_charge_rotation_scratch)
+            .zip(&checkpoint.ddt_history.sites)
+        {
+            *third = value;
+            rotation.alternations = count;
+        }
         self.prev_discontinuity = checkpoint.prev_discontinuity;
     }
 
@@ -12931,6 +13028,7 @@ endmodule
             dynamic_charge_slots: std::sync::Arc::default(),
             dynamic_charge_third_back: Vec::new(),
             dynamic_charge_rotation_scratch: Vec::new(),
+            ddt_intervals: [0.0; 2],
         };
         device.resolve_dynamic_charge_slots();
         device.context.branch_current_values = vec![0.0; num_branch_unknowns];

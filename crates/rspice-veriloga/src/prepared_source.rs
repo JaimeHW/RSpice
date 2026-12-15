@@ -31,6 +31,7 @@ pub struct PreparedRuntimeSource {
     pub(crate) source: String,
     pub(crate) analyzed: crate::semantic::AnalyzedFile,
     pub(crate) dependencies: Vec<PreparedSourceDependency>,
+    pub(crate) missing_headers: std::sync::Arc<[PathBuf]>,
     pub(crate) compiler_options: CompilerOptions,
     pub(crate) metrics: PipelineMetrics,
     pub(crate) diagnostics: Vec<crate::SourceCompileDiagnostic>,
@@ -432,6 +433,11 @@ impl PreparedRuntimeSource {
         &self.dependencies
     }
 
+    /// Absent higher-priority header candidates for a host compilation.
+    pub fn missing_headers(&self) -> std::sync::Arc<[PathBuf]> {
+        self.missing_headers.clone()
+    }
+
     pub fn metrics(&self) -> &PipelineMetrics {
         &self.metrics
     }
@@ -625,6 +631,7 @@ impl VerilogACompiler {
             source: source.to_owned(),
             analyzed,
             dependencies: Vec::new(),
+            missing_headers: Default::default(),
             compiler_options: self.options.clone(),
             metrics: measurements.finish(),
             diagnostics,

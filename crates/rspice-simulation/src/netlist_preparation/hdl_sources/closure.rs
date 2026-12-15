@@ -36,7 +36,7 @@ pub(super) struct HostSource {
 pub(super) fn read_closure(
     processor: &mut IncludeProcessor,
     roots: &[HostSource],
-    defines: &[(String, Option<String>)],
+    profile: &super::SourceUnderMacros,
 ) -> Result<Vec<HostSource>, String> {
     let provider = HostHeaders {
         processor: RefCell::new(processor),
@@ -44,7 +44,13 @@ pub(super) fn read_closure(
         read: RefCell::new(Vec::new()),
     };
     let mut preprocessor = Preprocessor::new();
-    for (name, value) in defines {
+    for path in &profile.include_paths {
+        preprocessor.add_include_path(path);
+    }
+    for name in &profile.undefines {
+        preprocessor.undefine(name);
+    }
+    for (name, value) in &profile.defines {
         preprocessor.define(name, MacroDef::simple(value.as_deref().unwrap_or("")));
     }
     for root in roots {
@@ -161,13 +167,24 @@ fn include_line(owner: &Path, requested: &str) -> usize {
 /// The sealed bundle of `sources`, each named by its path below the deepest
 /// directory that holds them all; the first is the bundle's root. Returns the
 /// bundle and each source's name in it, in order.
-pub(super) fn bundle(sources: &[HostSource]) -> Result<(VirtualSourceBundle, Vec<String>), String> {
+pub(super) fn bundle(
+    sources: &[HostSource],
+    include_paths: &[PathBuf],
+) -> Result<(VirtualSourceBundle, Vec<String>), String> {
+    // Keep only roots that could resolve a bundled file. Search order is
+    // significant. Never pass a host path to the sealed provider.
+    let directories: Vec<_> = include_paths
+        .iter()
+        .filter_map(|path| path.canonicalize().ok())
+        .filter(|dir| sources.iter().any(|source| source.path.starts_with(dir)))
+        .collect();
     let mut common: Option<Vec<Component<'_>>> = None;
-    for source in sources {
-        let parent: Vec<Component<'_>> = source
-            .path
-            .parent()
-            .map_or_else(Vec::new, |parent| parent.components().collect());
+    for directory in sources
+        .iter()
+        .filter_map(|s| s.path.parent())
+        .chain(directories.iter().map(PathBuf::as_path))
+    {
+        let parent: Vec<Component<'_>> = directory.components().collect();
         common = Some(match common {
             None => parent,
             Some(common) => common
@@ -179,38 +196,55 @@ pub(super) fn bundle(sources: &[HostSource]) -> Result<(VirtualSourceBundle, Vec
         });
     }
     let common: PathBuf = common.unwrap_or_default().into_iter().collect();
+    let logical_name = |path: &Path| {
+        let relative = path.strip_prefix(&common).map_err(|_| {
+            format!(
+                "'{}' shares no directory with the other sources of its compile",
+                path.display()
+            )
+        })?;
+        // A configured directory can be the common ancestor itself.
+        // Give it a nonempty logical name in that case.
+        let mut name = if directories.is_empty() {
+            String::new()
+        } else {
+            String::from("unit")
+        };
+        for component in relative.components() {
+            let Component::Normal(part) = component else {
+                return Err(format!(
+                    "'{}' cannot be named among the files kept with the run",
+                    path.display()
+                ));
+            };
+            if !name.is_empty() {
+                name.push('/');
+            }
+            name.push_str(part.to_str().ok_or_else(|| {
+                format!(
+                    "'{}' cannot be represented as a UTF-8 source path",
+                    path.display()
+                )
+            })?);
+        }
+        Ok(name)
+    };
     let names = sources
         .iter()
-        .map(|source| {
-            let relative = source.path.strip_prefix(&common).map_err(|_| {
-                format!(
-                    "'{}' shares no directory with the other sources of its compile",
-                    source.path.display()
-                )
-            })?;
-            let mut name = String::new();
-            for component in relative.components() {
-                let Component::Normal(part) = component else {
-                    return Err(format!(
-                        "'{}' cannot be named among the files kept with the run",
-                        source.path.display()
-                    ));
-                };
-                if !name.is_empty() {
-                    name.push('/');
-                }
-                name.push_str(&part.to_string_lossy());
-            }
-            Ok(name)
-        })
+        .map(|s| logical_name(&s.path))
+        .collect::<Result<Vec<_>, String>>()?;
+    let paths = directories
+        .iter()
+        .map(|dir| logical_name(dir))
         .collect::<Result<Vec<_>, String>>()?;
     let root = names.first().cloned().unwrap_or_default();
-    let bundle = VirtualSourceBundle::new(
+    let bundle = VirtualSourceBundle::new_with_include_paths(
         root,
         sources
             .iter()
             .zip(&names)
             .map(|(source, name)| VirtualSourceFile::new(name.clone(), source.text.clone())),
+        paths,
     )
     .map_err(|error| error.to_string())?;
     Ok((bundle, names))

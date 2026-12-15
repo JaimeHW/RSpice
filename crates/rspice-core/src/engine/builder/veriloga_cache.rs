@@ -779,6 +779,7 @@ pub(super) struct CachedVerilogAModel {
     // this entry is admitted to the in-memory cache. Cache hits therefore only
     // need the comparatively cheap dependency freshness check.
     pub(super) dependencies: Vec<VerilogADependencyFingerprint>,
+    missing_headers: std::sync::Arc<[PathBuf]>,
     pub(super) model: std::sync::Arc<rspice_veriloga::CompiledModel>,
     pub(super) canonical_ir:
         Option<std::sync::Arc<rspice_veriloga::canonical_ir::CanonicalIrArtifact>>,
@@ -872,6 +873,8 @@ pub(super) struct VerilogASourceKey {
     /// Those macros themselves, which the preprocessor reads the source
     /// under when the store looks for its module.
     define_values: Vec<(String, Option<String>)>,
+    undefines: Vec<String>,
+    include_paths: Vec<PathBuf>,
 }
 
 #[cfg(feature = "veriloga")]
@@ -887,6 +890,8 @@ impl VerilogASourceKey {
             delay_select: Default::default(),
             defines: None,
             define_values: Vec::new(),
+            undefines: Vec::new(),
+            include_paths: Vec::new(),
         }
     }
 
@@ -897,6 +902,8 @@ impl VerilogASourceKey {
         self.delay_select = deck.delay_select;
         self.defines = deck.defines_identity();
         self.define_values.clone_from(&deck.defines);
+        self.undefines.clone_from(&deck.undefines);
+        self.include_paths.clone_from(&deck.include_paths);
         self
     }
 
@@ -960,17 +967,32 @@ fn veriloga_model_cache_entry_bytes(
 ) -> Result<usize, String> {
     let encoded_bytes = veriloga_record::encoded_len(&MeasuredEntry::new(entry))
         .map_err(|error| format!("failed to size Verilog-A cache entry: {error}"))?;
-    Ok(veriloga_retained_entry_bytes(key, encoded_bytes))
+    Ok(veriloga_retained_entry_bytes(
+        key,
+        encoded_bytes,
+        &entry.missing_headers,
+    ))
 }
 
 /// What the shared memory cache charges for an entry that encodes to
 /// `encoded_bytes`: the compact measure of everything it holds.
 #[cfg(feature = "veriloga")]
-fn veriloga_retained_entry_bytes(key: &VerilogASourceKey, encoded_bytes: usize) -> usize {
+fn veriloga_retained_entry_bytes(
+    key: &VerilogASourceKey,
+    encoded_bytes: usize,
+    missing_headers: &[PathBuf],
+) -> usize {
+    let paths = key
+        .include_paths
+        .iter()
+        .chain(missing_headers)
+        .map(|path| std::mem::size_of::<PathBuf>() + path.as_os_str().len())
+        .sum::<usize>();
     let key_bytes = key
         .source_path
         .to_string_lossy()
         .len()
+        .saturating_add(paths)
         .saturating_add(key.selected_module.as_ref().map_or(0, String::len));
     crate::resource::estimated_cache_entry_bytes::<VerilogASourceKey, CachedVerilogASource>(
         key_bytes,
@@ -1318,12 +1340,21 @@ pub(super) fn fingerprint_paths(
 
 #[cfg(feature = "veriloga")]
 fn dependencies_are_fresh_with_limits_and_abort(
-    dependencies: &[VerilogADependencyFingerprint],
+    entry: &CachedVerilogAModel,
     limits: ResourceLimits,
     abort: &dyn AbortSignal,
 ) -> Result<bool, SimulationError> {
+    // A newly created header may shadow a previously selected header or
+    // built-in even when every byte of every old dependency still matches.
+    for path in entry.missing_headers.iter() {
+        check_build_abort(abort)?;
+        if !matches!(std::fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+        {
+            return Ok(false);
+        }
+    }
     let mut dependency_bytes = 0_usize;
-    for dependency in dependencies {
+    for dependency in &entry.dependencies {
         match hash_dependency_file_with_limits(
             &dependency.canonical_path,
             dependency_bytes,
@@ -1368,26 +1399,38 @@ pub(super) fn veriloga_cache_root() -> PathBuf {
 /// store's file already. `None` when the preprocessor cannot read the
 /// source, which the compile that follows reports.
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-fn deck_source_closure(source: &VerilogASourceKey, limits: ResourceLimits) -> Option<[u8; 32]> {
+fn deck_source_closure(
+    source: &VerilogASourceKey,
+    limits: ResourceLimits,
+) -> Option<([u8; 32], std::sync::Arc<[PathBuf]>)> {
     let path = source.source_path.as_path();
     let folder = path.parent()?;
     let mut preprocessor = rspice_veriloga::Preprocessor::new();
+    for path in &source.include_paths {
+        preprocessor.add_include_path(path);
+    }
+    for name in &source.undefines {
+        preprocessor.undefine(name);
+    }
     for (name, value) in &source.define_values {
         preprocessor.define(
             name,
             rspice_veriloga::preprocessor::MacroDef::simple(value.as_deref().unwrap_or("")),
         );
     }
+    let provider = rspice_veriloga::preprocessor::BoundedFileSystemSourceProvider::new(
+        rspice_veriloga::SourceProviderLimits {
+            max_dependencies: usize::MAX,
+            max_total_source_bytes: limits.max_dependency_source_bytes,
+            max_include_depth: limits.max_include_depth,
+            max_expanded_bytes: limits.max_expanded_source_bytes,
+        },
+        usize::MAX,
+        usize::MAX,
+        &rspice_veriloga::NoPipelineControl,
+    );
     preprocessor
-        .preprocess_file_with_limits(
-            path,
-            rspice_veriloga::SourceProviderLimits {
-                max_dependencies: usize::MAX,
-                max_total_source_bytes: limits.max_dependency_source_bytes,
-                max_include_depth: limits.max_include_depth,
-                max_expanded_bytes: limits.max_expanded_source_bytes,
-            },
-        )
+        .preprocess_provider_root(&provider, path)
         .ok()?;
     let mut hash = blake3::Hasher::new();
     hash.update(b"rspice.deck-closure\0");
@@ -1405,7 +1448,7 @@ fn deck_source_closure(source: &VerilogASourceKey, limits: ResourceLimits) -> Op
         ));
         text(&document.source);
     }
-    Some(*hash.finalize().as_bytes())
+    Some((*hash.finalize().as_bytes(), provider.missing_headers()))
 }
 
 /// What the module a deck compiles from `source` is filed under in the
@@ -2133,7 +2176,7 @@ fn persist_model_to_store(
                 path.display()
             )
         })?;
-    let Some(closure) = deck_source_closure(source, limits) else {
+    let Some((closure, _)) = deck_source_closure(source, limits) else {
         return Ok(());
     };
     let files = entry
@@ -2223,7 +2266,7 @@ fn load_model_from_store(
         Err(VerilogADependencyReadError::Cancelled) => return Err(SimulationError::Aborted),
     };
     // The compile that follows says why the source cannot be read.
-    let Some(closure) = deck_source_closure(source, limits) else {
+    let Some((closure, missing_headers)) = deck_source_closure(source, limits) else {
         return Ok(None);
     };
     let file = super::veriloga_store::deck_module_path(
@@ -2312,6 +2355,7 @@ fn load_model_from_store(
     Ok(Some(DiskCacheHit {
         entry: CachedVerilogAModel {
             dependencies,
+            missing_headers,
             model: std::sync::Arc::new(model),
             canonical_ir: Some(std::sync::Arc::new(canonical_ir)),
             diagnostics: diagnostics.into(),
@@ -2379,6 +2423,8 @@ pub(super) fn deck_include_compiler_options(deck: &DeckHdl) -> rspice_veriloga::
         external_cells: deck.external_cells.as_deref().cloned(),
         delay_select: deck.delay_select,
         defines: deck.defines.clone(),
+        undefines: deck.undefines.clone(),
+        include_paths: deck.include_paths.clone(),
         ..rspice_veriloga::CompilerOptions::default()
     }
 }
@@ -2397,6 +2443,8 @@ pub(super) struct DeckHdl {
     pub(super) delay_select: rspice_veriloga::canonical_ir::digital::DigitalDelaySelect,
     /// The macros one line's `define=` options predefine for its source alone.
     pub(super) defines: Vec<(String, Option<String>)>,
+    pub(super) undefines: Vec<String>,
+    pub(super) include_paths: Vec<PathBuf>,
 }
 
 #[cfg(feature = "veriloga")]
@@ -2408,18 +2456,23 @@ impl DeckHdl {
     ) -> Self {
         Self {
             wreal_resolution,
-            external_cells: None,
-            delay_select: Default::default(),
-            defines: Vec::new(),
+            ..Self::default()
         }
     }
 
-    /// This deck compiling one source under the macros its line defines.
-    pub(super) fn with_source_defines(&self, defines: &[(String, Option<String>)]) -> Self {
-        Self {
-            defines: defines.to_vec(),
-            ..self.clone()
+    /// Apply the profile of one source without affecting other units.
+    pub(super) fn with_source(&self, source: &crate::netlist::VerilogAInclude) -> Self {
+        let mut options = self.clone();
+        options.defines.clone_from(&source.defines);
+        options.undefines.clone_from(&source.undefines);
+        if is_sealed_veriloga_virtual_path(&source.file_path) {
+            options.include_paths.clear();
+        } else {
+            options
+                .include_paths
+                .splice(0..0, source.include_paths.iter().cloned());
         }
+        options
     }
 
     /// The identity of the macros a line predefines for its source, in the
@@ -2430,11 +2483,21 @@ impl DeckHdl {
             hash.update(&(text.len() as u64).to_le_bytes());
             hash.update(text.as_bytes());
         }
-        if self.defines.is_empty() {
+        if self.defines.is_empty() && self.undefines.is_empty() && self.include_paths.is_empty() {
             return None;
         }
         let mut hash = blake3::Hasher::new();
-        hash.update(b"rspice.hdl-defines\0");
+        hash.update(b"rspice.hdl-preprocessor/v2\0");
+        hash.update(&(self.include_paths.len() as u64).to_le_bytes());
+        for path in &self.include_paths {
+            let bytes = path.as_os_str().as_encoded_bytes();
+            hash.update(&(bytes.len() as u64).to_le_bytes());
+            hash.update(bytes);
+        }
+        hash.update(&(self.undefines.len() as u64).to_le_bytes());
+        for name in &self.undefines {
+            text(&mut hash, name);
+        }
         for (name, value) in &self.defines {
             text(&mut hash, name);
             match value {
@@ -2559,7 +2622,7 @@ fn lookup_veriloga_key_with_limits_and_abort(
         ));
     }
     if let Some(CachedVerilogASource::Runtime(entry)) = memory_entry {
-        if dependencies_are_fresh_with_limits_and_abort(&entry.dependencies, limits, abort)? {
+        if dependencies_are_fresh_with_limits_and_abort(&entry, limits, abort)? {
             VERILOGA_CACHE_TELEMETRY.memory_hits.fetch_add(1, Relaxed);
             log::debug!("Verilog-A cache hit (memory): '{}'", canonical.display());
             return Ok(Some(entry));
@@ -2610,7 +2673,7 @@ fn lookup_veriloga_key_with_limits_and_abort(
         if let Err(error) = retain_veriloga_model_sized(
             canonical.clone(),
             entry.clone(),
-            veriloga_retained_entry_bytes(canonical, encoded_bytes),
+            veriloga_retained_entry_bytes(canonical, encoded_bytes, &entry.missing_headers),
             limits.max_shared_cache_bytes,
             false,
         ) {
@@ -2689,7 +2752,7 @@ fn registered_at_default_resolution(
     let Some((compiled_under, CachedVerilogASource::Runtime(entry))) = entry else {
         return Ok(None);
     };
-    if !dependencies_are_fresh_with_limits_and_abort(&entry.dependencies, limits, abort)? {
+    if !dependencies_are_fresh_with_limits_and_abort(&entry, limits, abort)? {
         return Ok(None);
     }
     if compiled_under != canonical.delay_select {
@@ -3221,6 +3284,7 @@ pub(super) fn compile_and_cache_prepared_with_connections(
     }
     let entry = CachedVerilogAModel {
         dependencies,
+        missing_headers: prepared.missing_headers(),
         model: std::sync::Arc::new(compiled.model),
         canonical_ir: Some(std::sync::Arc::new(compiled.canonical_ir)),
         diagnostics: compiled.diagnostics.into(),
@@ -3295,6 +3359,7 @@ fn register_precompiled_veriloga_entry_with_dependencies(
     };
 
     let entry = CachedVerilogAModel {
+        missing_headers: Default::default(),
         dependencies: dependency_fingerprints,
         model: std::sync::Arc::new(model),
         canonical_ir: canonical_ir.map(std::sync::Arc::new),
@@ -3531,6 +3596,7 @@ fn prepare_project_veriloga_registration(
         cells,
         delay_select: registration.delay_select,
         entry: CachedVerilogASource::Runtime(CachedVerilogAModel {
+            missing_headers: Default::default(),
             dependencies: Vec::new(),
             model: std::sync::Arc::new(registration.model),
             canonical_ir: Some(std::sync::Arc::new(registration.canonical_ir)),
@@ -3934,6 +4000,7 @@ endmodule
             .expect("compile runtime artifacts");
         let dependencies = fingerprint_paths(&runtime.dependencies).expect("fingerprint source");
         CachedVerilogAModel {
+            missing_headers: Default::default(),
             dependencies,
             model: std::sync::Arc::new(runtime.model),
             canonical_ir: Some(std::sync::Arc::new(runtime.canonical_ir)),
@@ -3966,7 +4033,9 @@ endmodule
                 source,
                 path.file_name().and_then(|name| name.to_str()).unwrap(),
                 content.as_bytes(),
-                &deck_source_closure(source, ResourceLimits::default()).expect("read the source"),
+                &deck_source_closure(source, ResourceLimits::default())
+                    .expect("read the source")
+                    .0,
             ),
         )
     }
@@ -4087,6 +4156,7 @@ endmodule
         assert!(plan.delays.is_empty() && !plan.delays.checks.is_empty());
         let key = VerilogASourceKey::new(&source, Some("stamp"));
         let entry = CachedVerilogAModel {
+            missing_headers: Default::default(),
             dependencies: fingerprint_paths(&report.dependencies).unwrap(),
             model: std::sync::Arc::new(report.model),
             canonical_ir: Some(std::sync::Arc::new(report.canonical_ir)),
@@ -4109,7 +4179,9 @@ endmodule
                 &key,
                 "stamp.va",
                 content.as_bytes(),
-                &deck_source_closure(&key, ResourceLimits::default()).unwrap(),
+                &deck_source_closure(&key, ResourceLimits::default())
+                    .unwrap()
+                    .0,
             ),
             &entry.model,
             &damaged,
@@ -4150,6 +4222,7 @@ endmodule
                 )
                 .unwrap();
             let entry = CachedVerilogAModel {
+                missing_headers: Default::default(),
                 dependencies: fingerprint_paths(&report.dependencies).unwrap(),
                 model: std::sync::Arc::new(report.model),
                 canonical_ir: Some(std::sync::Arc::new(report.canonical_ir)),
@@ -4187,8 +4260,9 @@ endmodule
         std::fs::create_dir_all(&root).unwrap();
         let source = root.join("defined.va");
         std::fs::write(&source, "`include \"disciplines.vams\"\nmodule defined(p,n); inout p,n; electrical p,n;\n`ifdef GAIN\nanalog I(p,n) <+ `GAIN*V(p,n);\n`else\nanalog I(p,n) <+ V(p,n);\n`endif\nendmodule\n").unwrap();
-        let gain = |value: &str| {
-            DeckHdl::default().with_source_defines(&[("GAIN".to_owned(), Some(value.to_owned()))])
+        let gain = |value: &str| DeckHdl {
+            defines: vec![("GAIN".to_owned(), Some(value.to_owned()))],
+            ..Default::default()
         };
         assert_eq!(DeckHdl::default().defines_identity(), None);
         assert_ne!(gain("3").defines_identity(), gain("4").defines_identity());
@@ -4210,6 +4284,7 @@ endmodule
                     )
                     .unwrap();
             let entry = CachedVerilogAModel {
+                missing_headers: Default::default(),
                 dependencies: fingerprint_paths(&report.dependencies).unwrap(),
                 model: std::sync::Arc::new(report.model),
                 canonical_ir: Some(std::sync::Arc::new(report.canonical_ir)),
@@ -4851,6 +4926,7 @@ endmodule
         retain_veriloga_model_sized(
             configured.clone(),
             CachedVerilogAModel {
+                missing_headers: Default::default(),
                 dependencies: Vec::new(),
                 model: std::sync::Arc::new(other.model),
                 canonical_ir: Some(std::sync::Arc::new(other.canonical_ir)),

@@ -105,7 +105,7 @@ pub struct PathConfig {
     /// Model library paths
     pub library_paths: Vec<PathBuf>,
 
-    /// Verilog-A include paths
+    /// Verilog-A header directories, relative to the file specifying them.
     pub veriloga_includes: Vec<PathBuf>,
 }
 
@@ -400,6 +400,13 @@ impl Config {
             path: path.to_path_buf(),
             source,
         })?;
+        if let Some(parent) = absolute.parent() {
+            for root in &mut layer.paths.veriloga_includes {
+                if root.is_relative() {
+                    *root = parent.join(&*root);
+                }
+            }
+        }
         if let Ok(canonical) = path.canonicalize()
             && canonical != absolute
         {
