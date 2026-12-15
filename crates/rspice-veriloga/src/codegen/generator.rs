@@ -1589,13 +1589,15 @@ impl CodeGenerator {
                     input,
                     input_derivative,
                     table,
+                    order,
                 } => {
                     self.emit_expr(arena, input, emit_ctx, program)?;
                     self.emit_expr(arena, input_derivative, emit_ctx, program)?;
                     let table_id = self.register_lookup_table(arena.table(table))?;
-                    program
-                        .instructions
-                        .push(Instruction::TableDerivativeApply(table_id));
+                    program.instructions.push(match order {
+                        TableDerivative::First => Instruction::TableDerivativeApply(table_id),
+                        _ => Instruction::TableHigherDerivativeApply(table_id, order),
+                    });
                 }
                 Node::Ddx { .. } => {
                     return Err(CompileError::CodeGen(CodeGenError::new(

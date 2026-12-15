@@ -1279,11 +1279,11 @@ impl FunctionCompiler {
                         NativeOp::TableLookup(table_id) => {
                             self.emit_table_helper_call(table_id, rspice_table_lookup_native)?
                         }
-                        NativeOp::TableDerivativeApply(table_id) => self
+                        NativeOp::TableDerivativeApply(table_id, order) => self
                             .emit_state_operand_helper(
                                 table_id,
                                 2,
-                                crate::native::abi::rspice_table_derivative_apply_native,
+                                crate::native::abi::table_derivative_helper(order),
                             )?,
                         NativeOp::LimitState(index) => self.emit_limit_state(index)?,
                         NativeOp::LimiterPrevious(index) => {

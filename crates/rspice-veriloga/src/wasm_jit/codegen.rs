@@ -2309,7 +2309,15 @@ fn helper_descriptor(op: NativeOp) -> WasmJitResult<HelperDescriptor> {
             set_index(&mut descriptor, 471, parameter as usize)?
         }
         NativeOp::TableLookup(index) => set_index(&mut descriptor, 400, index)?,
-        NativeOp::TableDerivativeApply(index) => set_index(&mut descriptor, 402, index)?,
+        NativeOp::TableDerivativeApply(index, order) => {
+            use crate::codegen::TableDerivative;
+            let opcode = match order {
+                TableDerivative::First => 402,
+                TableDerivative::Second => 403,
+                TableDerivative::Third => 404,
+            };
+            set_index(&mut descriptor, opcode, index)?;
+        }
         NativeOp::LimitState(index) => set_index(&mut descriptor, 410, index)?,
         NativeOp::LimiterPrevious(index) => set_index(&mut descriptor, 411, index)?,
         NativeOp::LimiterStore(index) => set_index(&mut descriptor, 412, index)?,
@@ -4093,7 +4101,7 @@ endmodule
             NativeOp::IfElse,
             NativeOp::IntegerCast,
             NativeOp::TableLookup(0),
-            NativeOp::TableDerivativeApply(0),
+            NativeOp::TableDerivativeApply(0, crate::codegen::TableDerivative::First),
             NativeOp::LimitState(0),
             NativeOp::LimiterPrevious(0),
             NativeOp::LimiterStore(0),

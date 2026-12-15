@@ -19,7 +19,9 @@ use crate::canonical_ir::{
     EquationId, ExprId, HirAnalogOperator, HirExprKind, HirLimiterArgument, MirEquationKind,
     MirModel, NodeId,
 };
-use crate::codegen::{BytecodeProgram, CompiledModel, Instruction, ZiRuntimeLayout};
+use crate::codegen::{
+    BytecodeProgram, CompiledModel, Instruction, LookupTable, TableDerivative, ZiRuntimeLayout,
+};
 use crate::integer_runtime::{
     IntegerArithmeticOperation, IntegerBinaryOperation as RuntimeIntegerBinaryOperation,
     integer_binary, real_to_integer, shift_count,
@@ -227,7 +229,7 @@ pub(crate) enum NativeOp {
     IntegerShiftConst(IntegerBinaryOp, u8),
     IntegerBinaryConst(IntegerBinaryOp, i64),
     TableLookup(usize),
-    TableDerivativeApply(usize),
+    TableDerivativeApply(usize, TableDerivative),
     LimitState(usize),
     LimiterPrevious(usize),
     LimiterStore(usize),
@@ -480,7 +482,7 @@ fn is_derivative_shadow_suffix(suffix: &str) -> bool {
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct NativeLoweringLimits<'a> {
     terminal_count: usize,
     internal_node_count: usize,
@@ -491,6 +493,7 @@ pub(crate) struct NativeLoweringLimits<'a> {
     branch_unknown_count: usize,
     canonical_branch_unknown_map: &'a [BranchUnknownRuntimeMapping],
     lookup_table_count: usize,
+    lookup_tables: &'a [LookupTable],
     laplace_filter_count: usize,
     zi_filter_count: usize,
     available_current_pairs: &'a [usize],
@@ -535,6 +538,7 @@ impl<'a> NativeLoweringLimits<'a> {
             branch_unknown_count,
             canonical_branch_unknown_map: &[],
             lookup_table_count: 0,
+            lookup_tables: &[],
             laplace_filter_count: 0,
             zi_filter_count: 0,
             available_current_pairs: &[],
@@ -558,7 +562,7 @@ impl<'a> NativeLoweringLimits<'a> {
     }
 
     pub(crate) fn for_model(model: &CompiledModel) -> NativeLoweringLimits<'_> {
-        NativeLoweringLimits::new(
+        let mut limits = NativeLoweringLimits::new(
             model.num_terminals,
             model.internal_nodes,
             model.parameters.len(),
@@ -568,7 +572,9 @@ impl<'a> NativeLoweringLimits<'a> {
         .with_variable_names(&model.variable_names)
         .with_lookup_table_count(model.lookup_tables.len())
         .with_laplace_filter_count(model.laplace_filters.len())
-        .with_zi_filter_count(model.zi_filters.len())
+        .with_zi_filter_count(model.zi_filters.len());
+        limits.lookup_tables = &model.lookup_tables;
+        limits
     }
 
     pub(crate) fn with_prevalidated_mir(self) -> Self {
@@ -1539,7 +1545,8 @@ impl NativeProgram {
                     )?;
                     ops.push(NativeOp::TableLookup(*table_id));
                 }
-                Instruction::TableDerivativeApply(table_id) => {
+                Instruction::TableDerivativeApply(table_id)
+                | Instruction::TableHigherDerivativeApply(table_id, _) => {
                     validate_index(
                         model.clone(),
                         "TableDerivativeApply table",
@@ -1554,7 +1561,11 @@ impl NativeProgram {
                         2,
                     )?;
                     depth -= 1;
-                    ops.push(NativeOp::TableDerivativeApply(*table_id));
+                    let order = match instruction {
+                        Instruction::TableHigherDerivativeApply(_, order) => *order,
+                        _ => TableDerivative::First,
+                    };
+                    ops.push(NativeOp::TableDerivativeApply(*table_id, order));
                 }
                 Instruction::LimitState(index) => {
                     require_stack(
@@ -5660,15 +5671,26 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
             table_id,
             self.limits.lookup_table_count,
         )?;
-        // The selected table segment is affine. Its slope is locally constant
-        // at every order; all higher chain-rule terms come from the input.
-        // Evaluate the original input for segment selection, not a derivative
-        // payload. This also preserves the established right-side knot rule.
+        // A spline's own higher derivatives contribute alongside those of
+        // its input. Share the product rule with bytecode's algebra AD.
+        if axes.len() > 1 && self.spline_control(table_id).is_some() {
+            return self.lower_algebra_derivative(expr_id, axes);
+        }
         self.lower(args[0])?;
         self.lower_mixed_derivative(args[0], axes)?;
         self.pop_binary("canonical table derivative action")?;
-        self.ops.push(NativeOp::TableDerivativeApply(table_id));
+        self.ops.push(NativeOp::TableDerivativeApply(
+            table_id,
+            TableDerivative::First,
+        ));
         Ok(())
+    }
+
+    fn spline_control(&self, slot: usize) -> Option<crate::codegen::TableControl> {
+        let control = self.limits.lookup_tables.get(slot)?.control;
+        TableDerivative::First
+            .next(control.interpolation)
+            .map(|_| control)
     }
 
     fn lower_analog_operator_derivative(
@@ -6274,7 +6296,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         if axes.len() > 1 {
             for &axis in axes {
                 if !self.expr_derivative_is_zero(delay, axis)? {
-                    return self.lower_absdelay_higher_derivative(expr_id, axes);
+                    return self.lower_algebra_derivative(expr_id, axes);
                 }
             }
         }
@@ -8316,7 +8338,7 @@ pub(crate) fn native_op_name(op: &NativeOp) -> &'static str {
         NativeOp::IntegerShiftConst(_, _) => "IntegerShiftConst",
         NativeOp::IntegerBinaryConst(_, _) => "IntegerBinaryConst",
         NativeOp::TableLookup(_) => "TableLookup",
-        NativeOp::TableDerivativeApply(_) => "TableDerivativeApply",
+        NativeOp::TableDerivativeApply(..) => "TableDerivativeApply",
         NativeOp::LimitState(_) => "LimitState",
         NativeOp::LimiterPrevious(_) => "LimiterPrevious",
         NativeOp::LimiterStore(_) => "LimiterStore",
@@ -9340,7 +9362,7 @@ pub(crate) fn native_op_stack_effect(op: &NativeOp) -> (usize, usize) {
         | NativeOp::CheckedValue
         | NativeOp::DiscreteValue
         | NativeOp::IntegerBinary(_)
-        | NativeOp::TableDerivativeApply(_)
+        | NativeOp::TableDerivativeApply(..)
         | NativeOp::LimiterStore(_)
         | NativeOp::LimitState(_)
         | NativeOp::AbsDelayState(_)
@@ -9574,6 +9596,7 @@ fn instruction_name(instruction: &Instruction) -> &'static str {
         Instruction::JumpBack(_) => "JumpBack",
         Instruction::IdtJacobian => "IdtJacobian",
         Instruction::TableDerivativeApply(_) => "TableDerivativeApply",
+        Instruction::TableHigherDerivativeApply(..) => "TableHigherDerivativeApply",
         Instruction::LimitState(_) => "LimitState",
         Instruction::NamedLimiterPrevious(_) => "NamedLimiterPrevious",
         Instruction::NamedLimiterStore(_) => "NamedLimiterStore",

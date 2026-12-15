@@ -26,6 +26,6 @@ pub use model::{
     ColumnAxis, CompiledBranchSource, CompiledModel, CompiledNoiseInjection, CompiledNoiseSource,
     CompiledParameter, CompiledShortingSwitch, CompiledZiFilterDefinition, CompiledZiPolynomial,
     Instruction, JacobianEntry, LookupTable, StampIndex, StampLocation, StampProgram, TableControl,
-    TableExtrapolation, TableInterpolation, ZiPolynomialLayout, ZiRuntimeLayout,
+    TableDerivative, TableExtrapolation, TableInterpolation, ZiPolynomialLayout, ZiRuntimeLayout,
 };
 pub use state_renumbering::StateRenumberingError;

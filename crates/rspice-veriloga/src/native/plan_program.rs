@@ -166,7 +166,7 @@ fn state_slot(op: NativeOp) -> Option<(CanonicalStateFamily, usize)> {
         NativeOp::AboveState(slot) => (CanonicalStateOperator::Above, slot),
         NativeOp::TimerState(slot) => (CanonicalStateOperator::Timer, slot),
         NativeOp::LimitState(slot) => (CanonicalStateOperator::Limit, slot),
-        NativeOp::TableLookup(slot) | NativeOp::TableDerivativeApply(slot) => {
+        NativeOp::TableLookup(slot) | NativeOp::TableDerivativeApply(slot, _) => {
             (CanonicalStateOperator::TableLookup, slot)
         }
         _ => return None,

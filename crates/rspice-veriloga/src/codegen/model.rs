@@ -572,6 +572,26 @@ pub enum TableInterpolation {
     Cubic,
 }
 
+/// Polynomial derivative applied to a tangent at the original lookup input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TableDerivative {
+    First,
+    Second,
+    Third,
+}
+
+impl TableDerivative {
+    pub(crate) fn next(self, interpolation: TableInterpolation) -> Option<Self> {
+        match (self, interpolation) {
+            (Self::First, TableInterpolation::Quadratic | TableInterpolation::Cubic) => {
+                Some(Self::Second)
+            }
+            (Self::Second, TableInterpolation::Cubic) => Some(Self::Third),
+            _ => None,
+        }
+    }
+}
+
 /// What `$table_model` does with an input outside the data (the `C`/`L`/`E`
 /// characters of a control-string field).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1138,6 +1158,9 @@ pub enum Instruction {
     /// Resume this many instructions before the one after this jump: a
     /// loop's back edge. Stack: `[] -> []`
     JumpBack(usize),
+    /// Same two operands and site as `TableDerivativeApply`, with an explicit
+    /// polynomial derivative. Appended to keep existing bytecode discriminants.
+    TableHigherDerivativeApply(usize, TableDerivative),
 }
 
 impl CompiledModel {

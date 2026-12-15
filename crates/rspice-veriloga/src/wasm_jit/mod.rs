@@ -69,7 +69,8 @@ use wasmparser::{Encoding, ExternalKind, Imports, Operator, Parser, Payload, Typ
 /// Version 18 adds exact mixed input/timing transport-delay actions.
 /// Version 19 adds a table derivative payload action.
 /// Version 20 adds selected discrete-value validity helper opcode 341.
-pub const WASM_JIT_ABI_VERSION: u32 = 20;
+/// Version 21 adds second and third spline derivative helpers 403 and 404.
+pub const WASM_JIT_ABI_VERSION: u32 = 21;
 
 /// Version of the deterministic encoder. It participates in cache identity
 /// independently of the ABI because code layout may change without changing

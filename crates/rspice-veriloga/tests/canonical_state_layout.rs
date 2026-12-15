@@ -51,7 +51,9 @@ fn bytecode_family(instruction: &Instruction) -> Option<(CanonicalStateFamily, u
         Instruction::LaplaceState(slot) | Instruction::LaplaceStateDerivative(slot) => {
             (CanonicalStateFamily::LaplaceFilter, *slot)
         }
-        Instruction::TableLookup(slot) | Instruction::TableDerivativeApply(slot) => {
+        Instruction::TableLookup(slot)
+        | Instruction::TableDerivativeApply(slot)
+        | Instruction::TableHigherDerivativeApply(slot, _) => {
             (CanonicalStateFamily::LookupTable, *slot)
         }
         _ => return None,
