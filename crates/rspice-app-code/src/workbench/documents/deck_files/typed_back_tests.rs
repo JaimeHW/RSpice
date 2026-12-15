@@ -11,7 +11,7 @@ const OTHER: &str = "* typed back\nV1 in 0 1\nR1 in 0 2k\n.op\n.end\n";
 /// The file of [`READ`], as read from disk.
 fn read() -> OpenFile {
     let mut file = OpenFile::in_memory("typed.cir", READ);
-    file.disk = Some(disk_stamp(&file.path, READ));
+    file.disk = Some(disk_stamp(&file.path, READ, READ.as_bytes()));
     file
 }
 

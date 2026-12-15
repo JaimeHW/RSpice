@@ -302,9 +302,14 @@ impl FrozenDeckPreparation {
     ) -> Result<PreparedRunSnapshot, PreparationError> {
         #[cfg(any(test, feature = "test-support"))]
         thread_preparations::record(SimulationRunIntent::ManualDeck);
-        crate::simulation::execution::preparation::build_prepared_manual_deck_with_abort(
+        crate::simulation::execution::preparation::build_prepared_manual_deck_reading(
             &self.inputs.view(),
             deck_source_inputs(self.deck.deck()),
+            self.deck
+                .editor_sources
+                .iter()
+                .map(|(path, text)| (path.clone(), std::sync::Arc::from(text.as_str())))
+                .collect(),
             abort,
         )
     }
@@ -812,7 +817,9 @@ impl SimulationController {
         // A plan nobody has edited runs what Run chooses from the drawing's
         // sources as it stands, so the deck carries that choice, not the
         // analysis the plan holds from the last Run or a new project.
-        let first_run = crate::workbench::preflight::first_run::first_analysis_plan(model);
+        let first_run = crate::workbench::preflight::first_run::first_analysis_plan(model)
+            .transpose()
+            .map_err(|reason| PreparationError::new(PreparationStage::AnalysisPlan, reason))?;
         let plan = match &first_run {
             Some((plan, _)) => plan,
             None => model

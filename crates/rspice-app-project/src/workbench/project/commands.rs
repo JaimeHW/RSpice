@@ -313,7 +313,7 @@ impl ProjectCommand {
             Self::SaveAs => ("Save as…", "File", open, global, SAVE_PROJECT_AS),
             Self::SaveCopy => ("Save a copy…", "File", open, global, NONE),
             Self::PackWithResults => ("Pack with results…", "File", open, global, NONE),
-            Self::SaveAll => ("Save all", "File", open, global, SAVE_ALL),
+            Self::SaveAll => ("Save all", "File", waits, global, SAVE_ALL),
             Self::CloseProject => ("Close project…", "File", closes, global, CLOSE_PROJECT),
             Self::NewCell => ("New cell…", "File", open, global, NEW_CELL),
             Self::NewView => ("New cell view…", "File", open, global, NONE),

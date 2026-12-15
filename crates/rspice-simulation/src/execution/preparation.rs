@@ -848,7 +848,7 @@ pub fn manual_deck_hdl<R, A>(
     ),
     PreparationError,
 > {
-    expand_manual_deck(inputs, &manual, false, &rspice_core::NoAbort)
+    expand_manual_deck(inputs, &manual, false, Vec::new(), &rspice_core::NoAbort)
         .map(|deck| deck_hdl(&deck.expanded, inputs.execution_limits()))
 }
 
@@ -860,6 +860,7 @@ fn expand_manual_deck<R, A>(
     inputs: &RunPreparationInputs<'_, R, A>,
     manual: &ManualSourceInputs<'_>,
     seal_hdl: bool,
+    editor_sources: Vec<(std::path::PathBuf, std::sync::Arc<str>)>,
     abort: &dyn rspice_core::abort_signal::AbortSignal,
 ) -> Result<ExpandedManualDeck, PreparationError> {
     let source = manual.source;
@@ -899,11 +900,12 @@ fn expand_manual_deck<R, A>(
         ));
     }
     PreparationError::check_abort(abort)?;
+    let include_search = inputs.include_search().with_editor_sources(editor_sources);
     let sealed_hdl = if seal_hdl {
         crate::netlist_preparation::seal_deck_hdl_sources(
             &composed,
             origin,
-            &inputs.include_search(),
+            &include_search,
             inputs.execution_limits(),
         )?
     } else {
@@ -924,7 +926,7 @@ fn expand_manual_deck<R, A>(
         &sealed_hdl.source,
         origin,
         manual.stored,
-        &inputs.include_search(),
+        &include_search,
         &sealed_models,
         &|location| sealed_hdl.included_line(location),
         inputs.execution_limits(),
@@ -969,6 +971,17 @@ pub fn build_prepared_manual_deck_with_abort<R, A>(
     manual: ManualSourceInputs<'_>,
     abort: &dyn rspice_core::abort_signal::AbortSignal,
 ) -> Result<PreparedRunSnapshot, PreparationError> {
+    build_prepared_manual_deck_reading(inputs, manual, Vec::new(), abort)
+}
+
+/// Prepare from an immutable set of editor buffers, resolving all remaining
+/// files by the same search rules as a disk-only run.
+pub fn build_prepared_manual_deck_reading<R, A>(
+    inputs: &RunPreparationInputs<'_, R, A>,
+    manual: ManualSourceInputs<'_>,
+    editor_sources: Vec<(std::path::PathBuf, std::sync::Arc<str>)>,
+    abort: &dyn rspice_core::abort_signal::AbortSignal,
+) -> Result<PreparedRunSnapshot, PreparationError> {
     let source = manual.source;
     let origin = manual.origin;
     let ExpandedManualDeck {
@@ -979,7 +992,7 @@ pub fn build_prepared_manual_deck_with_abort<R, A>(
         deck_hdl_runtimes,
         deck_hdl_dependencies,
         source_lines,
-    } = expand_manual_deck(inputs, &manual, true, abort)?;
+    } = expand_manual_deck(inputs, &manual, true, editor_sources, abort)?;
     // A sealed Verilog-A source is a dependency like an include: the run
     // refuses to dispatch once the host no longer gives the bytes it sealed.
     sealed_source_dependencies.extend(deck_hdl_dependencies);

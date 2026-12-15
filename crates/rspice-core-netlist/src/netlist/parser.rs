@@ -1005,6 +1005,26 @@ fn parse_netlist_impl(
             .iter()
             .map(|variation| variation.parameter.clone()),
     );
+    // A Run Set trial, unlike the batch MC driver, draws while building
+    // this very parse. Keep tolerance references live through flattening,
+    // including a card that precedes its .TOLERANCE declaration.
+    if state
+        .spectre_statistics
+        .trial
+        .is_some_and(|trial| trial.mismatch)
+    {
+        for (index, raw) in lines.iter().enumerate().skip(body_start) {
+            poll_parse_abort(abort, index)?;
+            let mut words = raw.split_whitespace();
+            if words
+                .next()
+                .is_some_and(|word| word.eq_ignore_ascii_case(".tolerance"))
+                && let Some(parameter) = words.next()
+            {
+                state.params.mark_spectre_statistical_parameter(parameter);
+            }
+        }
+    }
     // A Spectre `statistics` block draws as the deck is read, as a random
     // function does, so its decks read every model card.
     if options.skip_unreferenced_models && state.spectre_statistics.variations.is_empty() {

@@ -725,6 +725,8 @@ const fn same_text(a: &str, b: &str) -> bool {
 
 /// What a feature reads to answer whether one of its commands can run.
 pub struct Reads<'a, F: Feature> {
+    /// Files an editor saves independently of the project snapshot.
+    pub unsaved_files: bool,
     pub state: &'a F::State,
     /// What the feature runs.
     pub own: &'a F::Handles,
@@ -743,6 +745,11 @@ pub struct Reads<'a, F: Feature> {
 }
 
 impl<'a, F: Feature> Reads<'a, F> {
+    pub fn with_unsaved_files(mut self, unsaved: bool) -> Self {
+        self.unsaved_files = unsaved;
+        self
+    }
+
     pub fn new(
         state: &'a F::State,
         own: &'a F::Handles,
@@ -754,6 +761,7 @@ impl<'a, F: Feature> Reads<'a, F> {
         commands: &'static Registry,
     ) -> Self {
         Self {
+            unsaved_files: false,
             state,
             own,
             model,

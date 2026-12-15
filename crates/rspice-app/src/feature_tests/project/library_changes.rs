@@ -224,6 +224,15 @@ fn deleting_the_active_library() -> (RSpiceApp, String) {
 /// revision is published, and only then is the deletion recorded.
 #[test]
 fn a_deleted_library_publishes_its_revision_between_what_it_left_and_its_own_record() {
+    // The delete review writes a real checkpoint of this unsaved project.
+    #[cfg(not(target_arch = "wasm32"))]
+    let root =
+        rspice_app_services::workbench::lifecycle::recovery::unique_temp_dir("delete-library");
+    #[cfg(not(target_arch = "wasm32"))]
+    let _unsaved =
+        rspice_app_services::workbench::lifecycle::project_checkpoint::keep_unsaved_checkpoints_in(
+            root.join("unsaved"),
+        );
     let (mut in_place, library) = deleting_the_active_library();
     let cells = in_place
         .state
@@ -240,14 +249,12 @@ fn a_deleted_library_publishes_its_revision_between_what_it_left_and_its_own_rec
         .record(LogSeverity::Info, LogSource::Studio, notice(cells));
 
     let (mut handed, _) = deleting_the_active_library();
-    let Ok(LibraryRemoval {
+    let LibraryRemoval {
         cells: handed_cells,
         pruned,
         mutation,
-    }) = with_cx(&mut handed, commit_delete_library_review)
-    else {
-        panic!("the deletion succeeds in the feature's context");
-    };
+    } = with_cx(&mut handed, commit_delete_library_review)
+        .expect("the deletion succeeds in the feature's context");
     assert_eq!(handed_cells, cells);
     handed
         .state
@@ -270,4 +277,6 @@ fn a_deleted_library_publishes_its_revision_between_what_it_left_and_its_own_rec
     );
     assert_eq!(shown(&handed), shown(&in_place));
     assert_eq!(published(&handed), published(&in_place));
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = std::fs::remove_dir_all(root);
 }

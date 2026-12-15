@@ -253,7 +253,8 @@ fn edited_file_session(folder: &Folder) -> (RSpiceApp, PathBuf) {
 fn block_the_save(folder: &Folder) -> String {
     let blocker = folder.0.join(".amp.cir.saving");
     std::fs::create_dir(&blocker).expect("the blocker");
-    let error = std::fs::write(&blocker, b"").expect_err("a folder is not written as a file");
+    let error =
+        std::fs::File::create_new(&blocker).expect_err("a folder cannot hold the staging file");
     format!("amp.cir was not saved: {error}")
 }
 

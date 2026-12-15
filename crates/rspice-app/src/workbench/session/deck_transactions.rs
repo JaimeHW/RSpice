@@ -350,6 +350,23 @@ impl AppState {
                 self.prompt(messages.text(MessageId::NetlistNoDeckOpen));
                 return false;
             };
+            if !deck.is_stored() {
+                use rspice_app_code::workbench::documents::deck_files::{
+                    dependencies, save_as::SaveAsForm,
+                };
+                match dependencies(&self.model, deck) {
+                    Ok(edges) if !edges.is_empty() => {
+                        self.code.save_as_form =
+                            Some(Box::new(SaveAsForm::at(deck, &deck.root.path)));
+                        return false;
+                    }
+                    Err(why) => {
+                        self.report_failure("Deck not saved", why);
+                        return false;
+                    }
+                    Ok(_) => {}
+                }
+            }
             let folder = if deck.is_stored() {
                 self.model
                     .workspace
@@ -463,6 +480,25 @@ impl AppState {
     /// Write the open deck to `path` and read it from there from now on.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn save_deck_as_at(&mut self, path: &std::path::Path) -> bool {
+        use rspice_app_code::workbench::documents::deck_files::save_as::Review;
+        if let Some(deck) = &self.code.netlist.open_deck {
+            match Review::plan(&self.model, deck, path) {
+                Ok(Some(review)) => {
+                    if review.choice.is_none() {
+                        use rspice_app_code::workbench::documents::deck_files::save_as::SaveAsForm;
+                        self.code.save_as_form = Some(Box::new(SaveAsForm::at(deck, path)));
+                        return false;
+                    }
+                    self.code.save_as_review = Some(Box::new(review));
+                    return false;
+                }
+                Err(why) => {
+                    self.report_failure("Deck not saved", why);
+                    return false;
+                }
+                Ok(None) => {}
+            }
+        }
         match rspice_app_code::workbench::documents::deck_files::save_deck_as(
             &mut self.model,
             &mut self.code.netlist,
@@ -684,7 +720,9 @@ impl AppState {
             return Some(messages.text(MessageId::NetlistDeckOpenWhileRunning));
         }
         if new_project {
-            return None;
+            return self
+                .standalone_dirty()
+                .then(|| "Save the current drawing before opening a deck.".to_owned());
         }
         let reason = self.model.safe_mode.read_only_summary()?;
         Some(messages.format(MessageId::NetlistDeckAddReadOnly, &[("reason", &reason)]))

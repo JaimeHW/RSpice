@@ -12,6 +12,11 @@
 //! include lines read. An edit to one of those is the project's at once,
 //! and saving the project keeps it.
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod drafts;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod save_as;
+
 use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -111,6 +116,8 @@ impl LineEnding {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiskStamp {
     pub digest: crate::product::ContentDigest,
+    /// Before decoding and normalizing line endings, for overwrite checks.
+    pub bytes: [u8; 32],
     pub modified: Option<std::time::SystemTime>,
     pub len: u64,
     /// The length of the text, as the editor holds it, that `digest` was
@@ -131,6 +138,8 @@ pub struct OpenFile {
     pub line_ending: LineEnding,
     /// What was last read from or written to disk.
     pub disk: Option<DiskStamp>,
+    /// A Run save in flight. The disk baseline remains valid until it lands.
+    pub pending_save: Option<u64>,
     /// Whether the text holds edits not yet saved.
     pub dirty: bool,
     /// What the file on disk became while the tab held edits, until the
@@ -168,6 +177,7 @@ impl OpenFile {
             text: RevisedText::new(text),
             encoding,
             disk: None,
+            pending_save: None,
             dirty: false,
             disk_change: None,
             digest: None,
@@ -198,6 +208,7 @@ impl OpenFile {
             text: RevisedText::new(text),
             encoding: TextEncoding::Utf8,
             disk: None,
+            pending_save: None,
             dirty: false,
             disk_change: None,
             digest: None,
@@ -249,7 +260,8 @@ impl OpenFile {
         let Some(stamp) = &self.disk else {
             return false;
         };
-        self.disk_change.is_none()
+        self.pending_save.is_none()
+            && self.disk_change.is_none()
             && self.text.len() == stamp.text_len
             && self.digest == Some((self.text.revision(), stamp.digest))
     }
@@ -353,6 +365,7 @@ impl OpenDeck {
                 encoding: deck.encoding,
                 line_ending,
                 disk: None,
+                pending_save: None,
                 dirty: false,
                 disk_change: None,
                 digest: None,
@@ -470,15 +483,17 @@ pub fn read_file(path: &Path, messages: MessageCatalog) -> Result<OpenFile, Stri
     let bytes = std::fs::read(path)
         .map_err(|error| unreadable(messages, &path.display().to_string(), &error))?;
     let mut file = OpenFile::from_bytes(path.to_path_buf(), &bytes, messages)?;
-    file.disk = Some(disk_stamp(path, &file.text));
+    file.disk = Some(disk_stamp(path, &file.text, &bytes));
     Ok(file)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn disk_stamp(path: &Path, text: &str) -> DiskStamp {
+fn disk_stamp(path: &Path, text: &str, bytes: &[u8]) -> DiskStamp {
+    use sha2::Digest as _;
     let metadata = std::fs::metadata(path).ok();
     DiskStamp {
         digest: crate::state::content_digest(text),
+        bytes: sha2::Sha256::digest(bytes).into(),
         modified: metadata
             .as_ref()
             .and_then(|metadata| metadata.modified().ok()),
@@ -561,8 +576,6 @@ pub fn written_as(text: &RevisedText, line_ending: LineEnding, saved: &str) -> b
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug)]
 enum OnDisk {
-    /// What the session last read or wrote.
-    Same,
     /// The same text, written again: the stamp to keep from now on.
     Touched(DiskStamp),
     /// Other text.
@@ -578,7 +591,7 @@ enum OnDisk {
 #[cfg(not(target_arch = "wasm32"))]
 enum ByMetadata<'a> {
     /// Enough: the file is as last read or written, or not there.
-    Settled(OnDisk),
+    Settled,
     /// They moved since the stamp was taken: the file's text decides.
     Moved(&'a DiskStamp),
 }
@@ -587,14 +600,17 @@ enum ByMetadata<'a> {
 /// last read or written means unchanged. Nothing of the file is read.
 #[cfg(not(target_arch = "wasm32"))]
 fn by_metadata(file: &OpenFile) -> ByMetadata<'_> {
+    if file.pending_save.is_some() {
+        return ByMetadata::Settled;
+    }
     let Some(stamp) = &file.disk else {
-        return ByMetadata::Settled(OnDisk::Same);
+        return ByMetadata::Settled;
     };
     let Ok(metadata) = std::fs::metadata(&file.path) else {
-        return ByMetadata::Settled(OnDisk::Gone);
+        return ByMetadata::Settled;
     };
     if metadata.len() == stamp.len && metadata.modified().ok() == stamp.modified {
-        return ByMetadata::Settled(OnDisk::Same);
+        return ByMetadata::Settled;
     }
     ByMetadata::Moved(stamp)
 }
@@ -613,7 +629,7 @@ fn read_against(path: &Path, since: &DiskStamp, messages: MessageCatalog) -> OnD
     let Some(now) = read.disk else {
         return OnDisk::Gone;
     };
-    if now.digest == since.digest {
+    if now.bytes == since.bytes {
         return OnDisk::Touched(now);
     }
     // What the editor reads of the text when it first shows it is made here,
@@ -625,16 +641,6 @@ fn read_against(path: &Path, since: &DiskStamp, messages: MessageCatalog) -> OnD
         line_ending: read.line_ending,
         stamp: now,
     })
-}
-
-/// Look at the file on disk: same length and time means unchanged, else its
-/// text decides.
-#[cfg(not(target_arch = "wasm32"))]
-fn look_at_disk(file: &OpenFile, messages: MessageCatalog) -> OnDisk {
-    match by_metadata(file) {
-        ByMetadata::Settled(found) => found,
-        ByMetadata::Moved(since) => read_against(&file.path, since, messages),
-    }
 }
 
 /// The open deck's files, the deck first, each with the include key it goes
@@ -788,7 +794,11 @@ pub fn land_disk_looks(
             .open_deck
             .as_ref()
             .and_then(|deck| deck.file(look.include.as_deref()))
-            .is_some_and(|file| file.path == look.path && file.disk.as_ref() == Some(&look.since));
+            .is_some_and(|file| {
+                file.pending_save.is_none()
+                    && file.path == look.path
+                    && file.disk.as_ref() == Some(&look.since)
+            });
         if current {
             notices.extend(take_look(
                 model,
@@ -831,7 +841,7 @@ fn take_look(
         .as_mut()
         .and_then(|deck| deck.file_mut(include))?;
     match found {
-        OnDisk::Same | OnDisk::Gone => None,
+        OnDisk::Gone => None,
         OnDisk::Refused(why) => Some(why),
         OnDisk::Touched(stamp) => {
             file.disk = Some(stamp);
@@ -851,18 +861,57 @@ fn take_look(
 
 /// The open deck's file that changed on disk while its tab held edits, and
 /// waits for the reader to reload it or keep theirs.
-fn changed_under_edits(netlist: &NetlistDocumentState) -> Option<&OpenFile> {
+fn changed_under_edits<'a>(
+    netlist: &'a NetlistDocumentState,
+    path: Option<&Path>,
+) -> Option<&'a OpenFile> {
     let deck = netlist.open_deck.as_ref()?;
     std::iter::once(&deck.root)
         .chain(&deck.includes)
-        .find(|file| file.disk_change.is_some())
+        .find(|file| file.disk_change.is_some() && path.is_none_or(|path| path == file.path))
+}
+
+/// Bring the changed file to the front, including when the initiating
+/// command ran from another page or the include's tab was hidden.
+pub fn show_conflict(
+    model: &mut Model,
+    netlist: &mut NetlistDocumentState,
+    open_documents: &mut HashSet<WorkspaceDocumentId>,
+    runs: &mut RunsState,
+    messages: MessageCatalog,
+) -> bool {
+    show_conflict_at(model, netlist, open_documents, runs, messages, None)
+}
+
+/// Focus the conflict of the pending Run, even if other tabs also have conflicts.
+pub(crate) fn show_conflict_at(
+    model: &mut Model,
+    netlist: &mut NetlistDocumentState,
+    open_documents: &mut HashSet<WorkspaceDocumentId>,
+    runs: &mut RunsState,
+    messages: MessageCatalog,
+    path: Option<&Path>,
+) -> bool {
+    let Some(file) = changed_under_edits(netlist, path) else {
+        return false;
+    };
+    let path = file.path.clone();
+    if netlist
+        .open_deck
+        .as_ref()
+        .is_some_and(|deck| deck.root.path == path)
+    {
+        show_deck(model, netlist)
+    } else {
+        show_include(model, netlist, open_documents, runs, &path, messages).is_ok()
+    }
 }
 
 /// Whether a file of the open deck changed on disk while its tab held
 /// edits, and waits for the reader to reload it or keep theirs.
 #[must_use]
-pub fn waits_for_answer(netlist: &NetlistDocumentState) -> bool {
-    changed_under_edits(netlist).is_some()
+pub fn waits_for_answer(netlist: &NetlistDocumentState, path: &Path) -> bool {
+    changed_under_edits(netlist, Some(path)).is_some()
 }
 
 /// Put what is on disk in the tab of the file `include` names (the deck for
@@ -997,52 +1046,56 @@ pub fn compare_with_disk(
 /// nor one grown past what this machine can read to tell.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn save_file(file: &mut OpenFile, messages: MessageCatalog) -> Result<(), String> {
-    let name = file.name();
-    // A file that had one line and no separator takes the editor's.
-    if file.line_ending == LineEnding::None {
-        file.line_ending = LineEnding::detect(&file.text);
+    let _files = hold_deck_files();
+    let save = ask_to_save(&file.path);
+    file.pending_save = None;
+    if file.disk_change.is_some() {
+        return Err(messages.format(
+            MessageId::NetlistSaveChangedOnDisk,
+            &[("name", &file.name())],
+        ));
     }
-    let bytes = file
-        .encoding
-        .encode(&file.line_ending.write(&file.text))
-        .map_err(|error| not_saved(messages, &name, &error))?;
-    if file.disk_change.is_none() {
-        match look_at_disk(file, messages) {
-            OnDisk::Changed(change) => file.disk_change = Some(Box::new(change)),
-            OnDisk::Touched(stamp) => file.disk = Some(stamp),
-            OnDisk::Refused(why) => return Err(why),
-            OnDisk::Same | OnDisk::Gone => {}
+    let mut edit = EditedFile::capture(None, file, save);
+    match write_edited_file(&mut edit, messages) {
+        Ok((stamp, line_ending)) => {
+            file.line_ending = line_ending;
+            mark_committed(&file.path, save, &stamp);
+            file.disk = Some(stamp);
+            file.dirty = false;
+            Ok(())
+        }
+        Err(error) => {
+            file.disk_change = edit.conflict;
+            Err(error)
         }
     }
-    if file.disk_change.is_some() {
-        return Err(messages.format(MessageId::NetlistSaveChangedOnDisk, &[("name", &name)]));
-    }
-    ask_to_save(&file.path);
-    {
-        let _files = hold_deck_files();
-        write_through_temporary(&file.path, &name, &bytes, messages)?;
-    }
-    file.disk = Some(disk_stamp(&file.path, &file.text));
-    file.dirty = false;
-    Ok(())
 }
 
-/// Write `bytes` to the file `name` at `path` whole: into a temporary file
-/// beside it, renamed over it.
+/// Re-read after staging, without trusting timestamps. A new file is
+/// authorized only while its destination remains absent.
 #[cfg(not(target_arch = "wasm32"))]
-fn write_through_temporary(
-    path: &Path,
-    name: &str,
-    bytes: &[u8],
-    messages: MessageCatalog,
-) -> Result<(), String> {
-    let temporary = path.with_file_name(format!(".{name}.saving"));
-    std::fs::write(&temporary, bytes)
-        .and_then(|()| std::fs::rename(&temporary, path))
-        .map_err(|error| {
-            let _ = std::fs::remove_file(&temporary);
-            not_saved(messages, name, &error)
-        })
+fn validate_write(edit: &mut EditedFile, messages: MessageCatalog) -> Result<(), String> {
+    let path = &edit.path;
+    let name = file_name(path);
+    let metadata = match std::fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if edit.disk.is_none() && error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(());
+        }
+        Err(error) => return Err(not_saved(messages, &name, &error)),
+    };
+    if metadata.permissions().readonly() {
+        return Err(not_saved(messages, &name, &"The destination is read-only."));
+    }
+    if let Some(stamp) = &edit.disk {
+        match read_against(path, stamp, messages) {
+            OnDisk::Touched(_) => return Ok(()),
+            OnDisk::Changed(change) => edit.conflict = Some(Box::new(change)),
+            OnDisk::Refused(why) => return Err(why),
+            OnDisk::Gone => {}
+        }
+    }
+    Err(messages.format(MessageId::NetlistSaveChangedOnDisk, &[("name", &name)]))
 }
 
 /// Save As: write the open deck to `path`, in its own encoding and line
@@ -1074,13 +1127,16 @@ pub fn save_deck_as(
         .open_deck
         .as_mut()
         .ok_or_else(|| messages.text(MessageId::NetlistNoDeckOpen))?;
-    let was = (deck.root.path.clone(), deck.root.disk.take());
-    deck.root.path = path.clone();
-    deck.root.disk_change = None;
-    if let Err(error) = save_file(&mut deck.root, messages) {
-        (deck.root.path, deck.root.disk) = was;
-        return Err(error);
+    if file_identity(&deck.root.path) == file_identity(&path) {
+        save_file(&mut deck.root, messages)?;
+        return Ok(deck.root.name());
     }
+    let mut target = deck.root.clone();
+    target.path = path.clone();
+    target.disk_change = None;
+    target.disk = None;
+    save_file(&mut target, messages)?;
+    deck.root = target;
     let id = deck.id;
     let name = deck.root.name();
     let content = &mut *model.workspace.content;
@@ -1152,28 +1208,24 @@ fn save_stored_deck_as_files(
         }
         writes.push((at, bytes));
     }
-    for (at, bytes) in &writes {
-        if let Some(parent) = at.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| {
-                messages.format(
-                    MessageId::NetlistFolderNotCreated,
+    let mut outputs = Vec::new();
+    for (at, bytes) in writes {
+        match std::fs::read(&at) {
+            Ok(existing) if existing == bytes => continue,
+            Ok(_) => {
+                return Err(messages.format(
+                    MessageId::NetlistSaveAsFilesTaken,
                     &[
-                        ("path", &parent.display().to_string()),
-                        ("error", &error.to_string()),
+                        ("path", &at.display().to_string()),
+                        ("name", &deck.root.name()),
                     ],
-                )
-            })?;
+                ));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => outputs.push((at, bytes, None)),
+            Err(e) => return Err(not_saved(messages, &file_name(&at), &e)),
         }
-        std::fs::write(at, bytes).map_err(|error| {
-            messages.format(
-                MessageId::NetlistFileNotWritten,
-                &[
-                    ("path", &at.display().to_string()),
-                    ("error", &error.to_string()),
-                ],
-            )
-        })?;
     }
+    save_as::stage_and_publish(&outputs)?;
     let id = deck.id;
     let project_folder = model
         .workspace
@@ -1590,6 +1642,77 @@ pub fn deck_from_generated(source: &str, design: &str, when: &str) -> String {
     deck
 }
 
+/// Resolve dependencies with the same search chain as preparation. Open
+/// includes shadow only their own canonical paths, including nested files.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn dependencies(
+    model: &Model,
+    deck: &OpenDeck,
+) -> Result<Vec<rspice_core::netlist::ResolvedIncludeDependency>, String> {
+    if deck.is_stored() {
+        return Ok(Vec::new());
+    }
+    let mut processor = rspice_core::netlist::IncludeProcessor::new(&deck.root.path);
+    model.include_search_chain().apply_to(&mut processor);
+    for file in &deck.includes {
+        processor.add_editor_source(
+            &file.path,
+            Arc::from(file.line_ending.write(&file.text).as_ref()),
+        );
+    }
+    processor
+        .expand_content(&deck.root.text, &deck.root.path)
+        .map_err(|error| error.to_string())?;
+    Ok(processor.resolved_dependencies().to_vec())
+}
+
+/// Physical identity used for dirty buffers as well as include edges.
+pub fn file_identity(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn run_paths(model: &Model, deck: &OpenDeck) -> Result<HashSet<PathBuf>, String> {
+    let mut paths = HashSet::from([file_identity(&deck.root.path)]);
+    let mut seen = std::collections::HashMap::new();
+    for file in std::iter::once(&deck.root).chain(&deck.includes) {
+        if let Some(other) = seen.insert(file_identity(&file.path), &file.text)
+            && other != &file.text
+        {
+            return Err(format!(
+                "Two editors disagree about {}. Compare the files before running.",
+                file.path.display()
+            ));
+        }
+    }
+    if deck
+        .includes
+        .iter()
+        .any(|file| file.dirty || file.disk_change.is_some())
+    {
+        for edge in dependencies(model, deck)? {
+            let resolved = file_identity(edge.resolved_path());
+            if let Some(other) = edge.resolution().shadowed().find(|candidate| {
+                let path = file_identity(candidate.path());
+                path != resolved
+                    && deck
+                        .includes
+                        .iter()
+                        .any(|file| file.dirty && file_identity(&file.path) == path)
+            }) {
+                return Err(format!(
+                    "{} resolves to {}. The edited file {} is shadowed. Choose the intended file in the include line before running.",
+                    edge.requested_path(),
+                    edge.resolved_path().display(),
+                    other.path().display()
+                ));
+            }
+            paths.insert(resolved);
+        }
+    }
+    Ok(paths)
+}
+
 /// Before a run of the open deck: look at the disk ([`check_disk`]) when
 /// `look`, and take each of its files that holds edits as it stands, to be
 /// saved before the deck is prepared ([`save_edited_files`]), so the run
@@ -1625,13 +1748,33 @@ pub fn sync_before_run(
         } else {
             Vec::new()
         };
+        let paths = netlist
+            .open_deck
+            .as_ref()
+            .filter(|d| !d.is_stored())
+            .map(|deck| run_paths(model, deck))
+            .transpose()?
+            .unwrap_or_default();
         let waits = if looks.is_empty() {
-            changed_under_edits(netlist).map(|changed| {
-                WaitsOnDisk::Answer(messages.format(
-                    MessageId::NetlistRunWaitsOnDisk,
-                    &[("name", &changed.name())],
-                ))
-            })
+            netlist
+                .open_deck
+                .as_ref()
+                .and_then(|deck| {
+                    std::iter::once(&deck.root)
+                        .chain(&deck.includes)
+                        .find(|file| {
+                            file.disk_change.is_some() && paths.contains(&file_identity(&file.path))
+                        })
+                })
+                .map(|changed| {
+                    WaitsOnDisk::Answer(
+                        messages.format(
+                            MessageId::NetlistRunWaitsOnDisk,
+                            &[("name", &changed.name())],
+                        ),
+                        changed.path.clone(),
+                    )
+                })
         } else {
             Some(WaitsOnDisk::Reading)
         };
@@ -1646,23 +1789,23 @@ pub fn sync_before_run(
                 waits,
             });
         };
-        let edited = std::iter::once((None, &mut deck.root))
-            .chain(
-                deck.includes
-                    .iter_mut()
-                    .map(|file| (Some(file.key()), file)),
-            )
-            .filter(|(_, file)| file.dirty)
-            .map(|(include, file)| EditedFile {
-                include,
-                save: ask_to_save(&file.path),
-                path: file.path.clone(),
-                text: file.text.clone(),
-                encoding: file.encoding,
-                line_ending: file.line_ending,
-                disk: file.disk.take(),
-            })
-            .collect();
+        let mut unique = HashSet::new();
+        let mut edited = Vec::new();
+        for (include, file) in std::iter::once((None, &mut deck.root)).chain(
+            deck.includes
+                .iter_mut()
+                .map(|file| (Some(file.key()), file)),
+        ) {
+            if !file.dirty
+                || !paths.contains(&file_identity(&file.path))
+                || !unique.insert(file_identity(&file.path))
+            {
+                continue;
+            }
+            let save = ask_to_save(&file.path);
+            file.pending_save = Some(save);
+            edited.push(EditedFile::capture(include, file, save));
+        }
         Ok(BeforeRun {
             notices,
             edited,
@@ -1693,7 +1836,7 @@ pub enum WaitsOnDisk {
     Reading,
     /// The reader's answer for a file changed on disk while its tab held
     /// edits, to reload it or keep theirs: why the run waits, in words.
-    Answer(String),
+    Answer(String, PathBuf),
 }
 
 /// A file of the open deck holding edits, as a press took it: what saving it
@@ -1709,9 +1852,28 @@ pub struct EditedFile {
     text: RevisedText,
     encoding: TextEncoding,
     line_ending: LineEnding,
-    /// What was last read from or written to disk before the press: the
-    /// file's stamp again should the save not write it.
     disk: Option<DiskStamp>,
+    conflict: Option<Box<DiskChange>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl EditedFile {
+    fn capture(include: Option<String>, file: &OpenFile, save: u64) -> Self {
+        Self {
+            include,
+            save,
+            path: file.path.clone(),
+            text: file.text.clone(),
+            encoding: file.encoding,
+            line_ending: file.line_ending,
+            disk: file.disk.clone(),
+            conflict: None,
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
 }
 
 /// What saving a deck's edited files came to: each file, written or not,
@@ -1724,6 +1886,19 @@ pub struct SavedBeforeRun {
 }
 
 impl SavedBeforeRun {
+    pub fn written_paths(&self) -> impl Iterator<Item = &Path> {
+        self.files
+            .iter()
+            .filter_map(|(file, result)| result.as_ref().map(|_| file.path.as_path()))
+    }
+
+    pub fn canceled(files: Vec<EditedFile>) -> Self {
+        Self {
+            files: files.into_iter().map(|file| (file, None)).collect(),
+            refusal: None,
+        }
+    }
+
     /// Why the save stopped, when it did.
     #[must_use]
     pub fn refusal(&self) -> Option<&str> {
@@ -1742,28 +1917,42 @@ static DECK_FILE_WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// asked, so the text a press took never overwrites a newer one the reader
 /// saved meanwhile.
 #[cfg(not(target_arch = "wasm32"))]
-static DECK_FILE_SAVES_ASKED: std::sync::Mutex<std::collections::BTreeMap<PathBuf, u64>> =
+#[derive(Default, Clone, Copy)]
+struct SaveOrder {
+    operation: u64,
+    committed: Option<[u8; 32]>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+static DECK_FILE_SAVES_ASKED: std::sync::Mutex<std::collections::BTreeMap<PathBuf, SaveOrder>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
-/// Ask to save the file at `path`: which save of it this is.
 #[cfg(not(target_arch = "wasm32"))]
-fn ask_to_save(path: &Path) -> u64 {
+fn save_order(path: &Path, update: impl FnOnce(&mut SaveOrder)) -> SaveOrder {
     let mut asked = DECK_FILE_SAVES_ASKED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let count = asked.entry(path.to_path_buf()).or_default();
-    *count += 1;
-    *count
+    let order = asked.entry(path.to_owned()).or_default();
+    update(order);
+    *order
 }
 
-/// Whether `save`, a save of the file at `path`, is the last asked of it.
 #[cfg(not(target_arch = "wasm32"))]
-fn last_save_asked(path: &Path, save: u64) -> bool {
-    DECK_FILE_SAVES_ASKED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(path)
-        == Some(&save)
+fn ask_to_save(path: &Path) -> u64 {
+    save_order(path, |order| {
+        order.operation += 1;
+        order.committed = None;
+    })
+    .operation
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn mark_committed(path: &Path, operation: u64, stamp: &DiskStamp) {
+    save_order(path, |order| {
+        if order.operation == operation {
+            order.committed = Some(stamp.bytes);
+        }
+    });
 }
 
 /// Hold the deck's files for writing, or for reading as a run reads them,
@@ -1785,17 +1974,35 @@ fn hold_deck_files() -> std::sync::MutexGuard<'static, ()> {
 pub fn save_edited_files(edited: Vec<EditedFile>, messages: MessageCatalog) -> SavedBeforeRun {
     let _files = hold_deck_files();
     let mut saved = SavedBeforeRun::default();
-    for file in edited {
-        let written = if saved.refusal.is_none() && last_save_asked(&file.path, file.save) {
-            match write_edited_file(&file, messages) {
-                Ok(written) => Some(written),
+    for mut file in edited {
+        let order = save_order(&file.path, |_| {});
+        let written = if saved.refusal.is_some() {
+            None
+        } else if order.operation != file.save {
+            // A newer manual Save may win. A *failed* newer Save must
+            // never turn into permission to run an unsaved deck.
+            use sha2::Digest as _;
+            if !order.committed.is_some_and(|digest| {
+                std::fs::read(&file.path)
+                    .is_ok_and(|bytes| <[u8; 32]>::from(sha2::Sha256::digest(bytes)) == digest)
+            }) {
+                saved.refusal = Some(format!(
+                    "Run stopped. A newer save of {} did not complete or the file changed again.",
+                    file.path.display()
+                ));
+            }
+            None
+        } else {
+            match write_edited_file(&mut file, messages) {
+                Ok(written) => {
+                    mark_committed(&file.path, file.save, &written.0);
+                    Some(written)
+                }
                 Err(why) => {
                     saved.refusal = Some(why);
                     None
                 }
             }
-        } else {
-            None
         };
         saved.files.push((file, written));
     }
@@ -1806,7 +2013,7 @@ pub fn save_edited_files(edited: Vec<EditedFile>, messages: MessageCatalog) -> S
 /// ending it was written with.
 #[cfg(not(target_arch = "wasm32"))]
 fn write_edited_file(
-    file: &EditedFile,
+    file: &mut EditedFile,
     messages: MessageCatalog,
 ) -> Result<(DiskStamp, LineEnding), String> {
     let name = file_name(&file.path);
@@ -1819,8 +2026,25 @@ fn write_edited_file(
         .encoding
         .encode(&line_ending.write(&file.text))
         .map_err(|error| not_saved(messages, &name, &error))?;
-    write_through_temporary(&file.path, &name, &bytes, messages)?;
-    Ok((disk_stamp(&file.path, &file.text), line_ending))
+    use std::io::Write as _;
+    let temporary = file.path.with_file_name(format!(".{name}.saving"));
+    // Never truncate or remove another writer's staging file.
+    let mut output = std::fs::File::create_new(&temporary)
+        .map_err(|error| not_saved(messages, &name, &error))?;
+    let writing = output.write_all(&bytes).and_then(|()| output.sync_all());
+    drop(output);
+    let result = writing
+        .map_err(|error| not_saved(messages, &name, &error))
+        .and_then(|()| validate_write(file, messages))
+        .and_then(|()| {
+            std::fs::rename(&temporary, &file.path)
+                .map_err(|error| not_saved(messages, &name, &error))
+        });
+    if let Err(why) = result {
+        let _ = std::fs::remove_file(temporary);
+        return Err(why);
+    }
+    Ok((disk_stamp(&file.path, &file.text, &bytes), line_ending))
 }
 
 /// Take what saving the deck's edited files came to into the open deck:
@@ -1843,20 +2067,19 @@ pub fn land_saved_before_run(
             continue;
         };
         // A save the reader made meanwhile holds the file to what it wrote.
-        if file.disk.is_some() {
+        if file.pending_save != Some(edited.save) {
             continue;
         }
+        file.pending_save = None;
         match written {
             Some((stamp, line_ending)) => {
                 file.disk = Some(stamp);
                 if file.line_ending == LineEnding::None {
                     file.line_ending = line_ending;
                 }
-                if file.text.revision() == edited.text.revision() {
-                    file.dirty = false;
-                }
+                file.dirty = file.text.revision() != edited.text.revision();
             }
-            None => file.disk = edited.disk,
+            None => file.disk_change = edited.conflict,
         }
     }
     refusal
@@ -3235,7 +3458,11 @@ pub fn show_include(
     let key = if deck.is_stored() {
         rspice_design::deck::stored_file_path(path)
     } else {
-        path.to_string_lossy().into_owned()
+        let identity = file_identity(path);
+        deck.includes
+            .iter()
+            .find(|file| file_identity(&file.path) == identity)
+            .map_or_else(|| path.to_string_lossy().into_owned(), OpenFile::key)
     };
     let path = &if deck.is_stored() {
         PathBuf::from(&key)
@@ -3259,6 +3486,7 @@ pub fn show_include(
                 encoding: stored.encoding,
                 line_ending,
                 disk: None,
+                pending_save: None,
                 dirty: false,
                 disk_change: None,
                 digest: None,

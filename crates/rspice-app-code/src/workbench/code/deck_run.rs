@@ -83,6 +83,25 @@ fn take_deck(
     if cx.wb.workspace != Workspace::Netlist && !bring_project_deck(cx) {
         return None;
     }
+    // The deck's text is shared with the deck, not copied.
+    let deck = manual_deck_in(&cx.state.netlist).map(ManualDeckCopy::of)?;
+    // An empty deck has nothing to read: it comes to the front and the
+    // notice says it is empty, and nothing more.
+    if is_blank(&deck.text) {
+        deck_files::show_deck(cx.model, &mut cx.state.netlist);
+        let notice = cx
+            .wb
+            .messages()
+            .format(MessageId::NetlistDeckEmpty, &[("name", &deck.name)]);
+        cx.model
+            .record(LogSeverity::Error, LogSource::Netlist, notice.clone());
+        cx.wb.prompt(notice);
+        bring_findings_current(cx);
+        return None;
+    }
+    if action == DeckAction::Check {
+        return Some((snapshot(cx)?, Vec::new()));
+    }
     // A file whose length or time moved since it was read holds the press
     // until it is read, and one changed on disk under edits until the reader
     // answers for it.
@@ -112,23 +131,31 @@ fn take_deck(
             return None;
         }
     };
-    // The deck's text is shared with the deck, not copied.
-    let deck = manual_deck_in(&cx.state.netlist).map(ManualDeckCopy::of)?;
-    // An empty deck has nothing to read: it comes to the front and the
-    // notice says it is empty, and nothing more.
-    if is_blank(&deck.text) {
-        deck_files::show_deck(cx.model, &mut cx.state.netlist);
-        let notice = cx
-            .wb
-            .messages()
-            .format(MessageId::NetlistDeckEmpty, &[("name", &deck.name)]);
-        cx.model
-            .record(LogSeverity::Error, LogSource::Netlist, notice.clone());
-        cx.wb.prompt(notice);
-        bring_findings_current(cx);
-        return None;
-    }
+    let deck = snapshot(cx)?;
     Some((deck, edited))
+}
+
+/// The root and all open dependency buffers at one point in time. Use
+/// their written line endings for retained execution dependency digests.
+fn snapshot(cx: &Cx<'_, SourceFeature>) -> Option<ManualDeckCopy> {
+    let mut copy = ManualDeckCopy::of(manual_deck_in(&cx.state.netlist)?);
+    let open = cx.state.netlist.open_deck.as_ref()?;
+    if !open.is_stored() {
+        copy.editor_sources = open
+            .includes
+            .iter()
+            .map(|file| {
+                let text = match file.line_ending {
+                    deck_files::LineEnding::CrLf | deck_files::LineEnding::Cr => {
+                        file.line_ending.write(&file.text).into_owned().into()
+                    }
+                    _ => file.text.clone(),
+                };
+                (file.path.clone(), text)
+            })
+            .collect();
+    }
+    Some(copy)
 }
 
 /// Hold the press of `action` on the deck Run runs until what it waits for
@@ -151,9 +178,10 @@ fn wait_on_disk(
     };
     let disk = match waits {
         deck_files::WaitsOnDisk::Reading => DiskWait::Reading(id),
-        deck_files::WaitsOnDisk::Answer(why) => {
+        deck_files::WaitsOnDisk::Answer(why, path) => {
+            reveal_conflict(cx, Some(&path));
             cx.wb.prompt(why);
-            DiskWait::Answer(id)
+            DiskWait::Answer(id, path.into())
         }
     };
     cx.runs.preparing_deck = Some(Box::new(PreparingDeck {
@@ -307,23 +335,51 @@ fn save_before_preparing(
     #[cfg(target_arch = "wasm32")]
     {
         let _ = (cx, edited);
-        Box::new(|| true)
+        Box::new(|_| true)
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
         let messages = cx.wb.messages();
         let (sender, saves) = std::sync::mpsc::channel();
         if !edited.is_empty() {
+            let paths = edited
+                .iter()
+                .map(|file| file.path().display().to_string())
+                .collect::<Vec<_>>()
+                .join("\n");
+            cx.model.record(
+                LogSeverity::Info,
+                LogSource::Netlist,
+                format!("Saving before Run\n{paths}"),
+            );
             cx.state.deck_saves.push(saves);
         }
         // A deck with no edits still waits for a save in flight, so it reads
         // its files once they are written.
-        Box::new(move || {
+        Box::new(move |cancelled| {
+            if cancelled {
+                let _ = sender.send(deck_files::SavedBeforeRun::canceled(edited));
+                return false;
+            }
             let saved = deck_files::save_edited_files(edited, messages);
             let written = saved.refusal().is_none();
             let _ = sender.send(saved);
             written
         })
+    }
+}
+
+fn reveal_conflict(cx: &mut Cx<'_, SourceFeature>, path: Option<&std::path::Path>) {
+    if deck_files::show_conflict_at(
+        cx.model,
+        &mut cx.state.netlist,
+        &mut cx.state.netlist_open_documents,
+        cx.runs,
+        cx.wb.messages(),
+        path,
+    ) && cx.wb.workspace != Workspace::Netlist
+    {
+        cx.execute(crate::workbench::framework::command_registry::ids::NETLIST_WORKSPACE);
     }
 }
 
@@ -346,7 +402,15 @@ fn land_disk_looks(cx: &mut Cx<'_, SourceFeature>) {
 /// says why, as a save does.
 fn land_deck_saves(cx: &mut Cx<'_, SourceFeature>) {
     for saved in cx.state.deck_saves.take_landed() {
+        for path in saved.written_paths() {
+            cx.model.record(
+                LogSeverity::Info,
+                LogSource::Netlist,
+                format!("Saved before Run · {}", path.display()),
+            );
+        }
         if let Some(why) = deck_files::land_saved_before_run(&mut cx.state.netlist, saved) {
+            reveal_conflict(cx, None);
             let title = cx.wb.messages().text(MessageId::NetlistDeckNotSavedTitle);
             cx.model.report_failure(title, why);
         }
@@ -370,7 +434,10 @@ fn press_looking(cx: &mut Cx<'_, SourceFeature>, action: DeckAction, look: bool)
     let Some((deck, edited)) = take_deck(cx, action, look) else {
         return;
     };
-    let before = save_before_preparing(cx, edited);
+    let before: BeforePreparing = match action {
+        DeckAction::Check => Box::new(|cancelled| !cancelled),
+        DeckAction::Run => save_before_preparing(cx, edited),
+    };
     {
         let code = RunCodeFacts {
             veriloga_compilation: veriloga_compilation_in(&cx.state.source_editing),
@@ -407,9 +474,16 @@ fn press_looking(cx: &mut Cx<'_, SourceFeature>, action: DeckAction, look: bool)
 /// from it; [`poll_deck_run`] runs it once it is prepared, or says why it
 /// did not run. Where the run is prepared in the press, that is now.
 pub fn request_deck_run(cx: &mut Cx<'_, SourceFeature>) {
-    cx.runs.waiting.deck_run = false;
+    cx.runs.waiting.deck_run = None;
     if waiting::compiling() {
-        cx.runs.waiting.deck_run = true;
+        if let Some(refusal) = land_deck_read(cx) {
+            report_unread_deck(cx, refusal);
+            return;
+        }
+        if cx.wb.workspace != Workspace::Netlist && !bring_project_deck(cx) {
+            return;
+        }
+        queue(cx);
         return;
     }
     press(cx, DeckAction::Run);
@@ -433,7 +507,12 @@ pub fn check_deck(cx: &mut Cx<'_, SourceFeature>) {
 pub fn poll_deck_run(cx: &mut Cx<'_, SourceFeature>) {
     land_deck_saves(cx);
     land_disk_looks(cx);
-    if let Some(disk) = cx.runs.preparing_deck.as_ref().and_then(|deck| deck.disk) {
+    if let Some(disk) = cx
+        .runs
+        .preparing_deck
+        .as_ref()
+        .and_then(|deck| deck.disk.clone())
+    {
         answer_disk_wait(cx, disk);
         return;
     }
@@ -467,7 +546,7 @@ pub fn poll_deck_run(cx: &mut Cx<'_, SourceFeature>) {
         None | Some(DeckRunVerdict::Held) => return,
         Some(DeckRunVerdict::Compiling) => {
             match action {
-                DeckAction::Run => cx.runs.waiting.deck_run = true,
+                DeckAction::Run => queue(cx),
                 DeckAction::Check => cx.wb.prompt(
                     cx.wb
                         .messages()
@@ -533,7 +612,11 @@ pub fn poll_deck_run(cx: &mut Cx<'_, SourceFeature>) {
 fn answer_disk_wait(cx: &mut Cx<'_, SourceFeature>, disk: DiskWait) {
     let (deck, answered, look) = match disk {
         DiskWait::Reading(deck) => (deck, cx.state.disk_looks.is_empty(), false),
-        DiskWait::Answer(deck) => (deck, !deck_files::waits_for_answer(&cx.state.netlist), true),
+        DiskWait::Answer(deck, path) => (
+            deck,
+            !deck_files::waits_for_answer(&cx.state.netlist, &path),
+            true,
+        ),
     };
     let open = cx
         .state
@@ -702,10 +785,76 @@ fn failure_line(error: &PreparationError, text: &str) -> Option<usize> {
     })
 }
 
-/// Run the deck whose run waits, once no source its check reads is
-/// compiling. Called once per frame; does nothing while the compile runs.
-pub fn poll_waiting_deck_run(cx: &mut Cx<'_, SourceFeature>) {
-    if cx.runs.waiting.deck_run && !waiting::compiling() {
-        request_deck_run(cx);
+fn queued_inputs(cx: &Cx<'_, SourceFeature>) -> Option<Box<waiting::QueuedDeck>> {
+    let netlist = &cx.state.netlist;
+    let deck = netlist.open_deck.as_ref()?;
+    if cx.wb.workspace == Workspace::Netlist {
+        manual_deck_in(netlist)?;
+    } else if deck_files::project_run_deck(cx.model, netlist)?.id != deck.id {
+        return None;
     }
+    let revisions = std::iter::once(&deck.root)
+        .chain(&deck.includes)
+        .map(|file| (file.path.clone(), file.text.revision()))
+        .collect();
+    let disk = Vec::new();
+    #[cfg(not(target_arch = "wasm32"))]
+    let disk = if deck.is_stored() || deck.root.disk.is_none() {
+        disk
+    } else {
+        use sha2::Digest as _;
+        let edges = deck_files::dependencies(cx.model, deck).ok()?;
+        std::iter::once(deck.root.path.as_path())
+            .chain(edges.iter().map(|edge| edge.resolved_path()))
+            .map(|path| {
+                (
+                    path.to_owned(),
+                    std::fs::read(path)
+                        .ok()
+                        .map(|bytes| sha2::Sha256::digest(bytes).into()),
+                )
+            })
+            .collect()
+    };
+    Some(Box::new(waiting::QueuedDeck {
+        id: deck.id,
+        revisions,
+        disk,
+        catalog: cx
+            .model
+            .model_library_manager
+            .design_inspection_catalog_key(),
+        selection: format!(
+            "{:?} {:?} {:?}",
+            cx.model.include_search_chain(),
+            cx.model.sim_setup.model_file_choices,
+            cx.model.sim_setup.run_set
+        ),
+    }))
+}
+
+fn queue(cx: &mut Cx<'_, SourceFeature>) {
+    cx.runs.waiting.deck_run = queued_inputs(cx);
+    if cx.runs.waiting.deck_run.is_none() {
+        cx.wb
+            .prompt("Run cancelled. Check the deck and its include paths before running again.");
+    }
+}
+
+/// Revalidate only when compilation finishes, never on each frame.
+pub fn poll_waiting_deck_run(cx: &mut Cx<'_, SourceFeature>) {
+    if waiting::compiling() {
+        return;
+    }
+    let Some(queued) = cx.runs.waiting.deck_run.take() else {
+        return;
+    };
+    if queued_inputs(cx).as_deref() != Some(queued.as_ref()) {
+        let why = "Run cancelled. The deck, its dependencies or the run target changed while compiling. Press Run again.";
+        cx.model
+            .record(LogSeverity::Warning, LogSource::Netlist, why.to_owned());
+        cx.wb.prompt(why);
+        return;
+    }
+    request_deck_run(cx);
 }

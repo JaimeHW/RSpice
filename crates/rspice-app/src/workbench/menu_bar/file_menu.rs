@@ -62,6 +62,29 @@ pub(crate) fn dispatch_file_menu_action(
             );
         }
         FileMenuAction::SaveAll => {
+            if state.standalone_dirty() {
+                state.save_schematic_with_io(file_workflow_io);
+                return;
+            }
+            if state
+                .project
+                .configuration
+                .is_dirty(&state.model.workspace.content.configuration_sets)
+            {
+                crate::workbench::session::project_transactions::show_configuration_page(state);
+                state.prompt("Apply or discard the configuration edits before saving all files.");
+                return;
+            }
+            if ModelsPort::model_editor_has_unsaved_changes(&*state.models)
+                && let Err(error) = rspice_app_models::workbench::surfaces::workspace::save_edit(
+                    &mut state.models.workspace,
+                    &mut state.model,
+                    &state.platform,
+                )
+            {
+                state.report_failure("Model not saved", error);
+                return;
+            }
             state.save_project_scope(
                 rspice_app_services::workbench::lifecycle::project_lifecycle::SaveScope::AllDocuments,
             );
@@ -140,9 +163,7 @@ pub(crate) fn dispatch_file_menu_action(
 }
 
 fn require_save_confirmation_if_dirty(state: &mut AppState, action: ConfirmationAction) -> bool {
-    if !rspice_app_services::workbench::lifecycle::project_lifecycle::has_unsaved_changes_fresh(
-        state,
-    ) {
+    if !state.file_changes() {
         return false;
     }
 
@@ -182,10 +203,7 @@ fn require_project_save_confirmation_if_dirty(
     ) {
         return true;
     }
-    if !rspice_app_services::workbench::lifecycle::project_lifecycle::has_unsaved_changes_fresh(
-        state,
-    ) && !ModelsPort::model_editor_has_unsaved_changes(&*state.models)
-    {
+    if !state.file_changes() && !ModelsPort::model_editor_has_unsaved_changes(&*state.models) {
         return false;
     }
 

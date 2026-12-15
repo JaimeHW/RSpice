@@ -60,6 +60,7 @@ use rspice_app_project::workbench::app::dialogs::project::configuration_dialogs:
 use rspice_app_services::services::recent_files::RecentKind;
 use rspice_app_workbench::workbench::app::dialogs::confirmation_state::ConfirmationAction;
 
+mod file_review;
 #[cfg(not(target_arch = "wasm32"))]
 mod project_pack;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -198,6 +199,7 @@ impl AppState {
         replace_active_schematic_document(self, schematic);
         self.clear_design_execution_context();
         file_workflow::settle_loaded_schematic(&mut self.model, &mut self.platform, origin);
+        self.workbench.activate(Workspace::Design);
         true
     }
 
@@ -1041,6 +1043,10 @@ impl AppState {
     /// Ask the reader to review reverting the active document to what its
     /// project last saved. Returns whether the review opened.
     pub(crate) fn request_revert_active_document(&mut self) -> bool {
+        if self.external_work() && self.workbench.workspace == Workspace::Netlist {
+            self.prompt("Save the edited deck files before reverting the project's deck list.");
+            return false;
+        }
         match rspice_app_services::workbench::lifecycle::project_lifecycle::prepare_revert_active_document(self) {
             Ok(token) => {
                 self.workbench.project_review_dialog.show_revert(token);
@@ -1092,9 +1098,7 @@ impl AppState {
         if self.closing_loses_nothing() {
             return self.close_project_discard(destination);
         }
-        self.workbench
-            .project_review_dialog
-            .show_close_project(destination);
+        self.review_close(destination);
         true
     }
 
@@ -1103,7 +1107,8 @@ impl AppState {
     /// that would have to stop. A project never saved to a file always has
     /// something to lose.
     pub(crate) fn closing_loses_nothing(&self) -> bool {
-        !self.model.simulation.execution.has_active_execution()
+        !self.external_work()
+            && !self.model.simulation.execution.has_active_execution()
             && !ModelsPort::model_editor_has_unsaved_changes(&*self.models)
             && !self
                 .project
@@ -1138,6 +1143,27 @@ impl AppState {
             self.prompt(format!("Inspector edit was not applied: {error}"));
             return SaveRequestOutcome::Failed(error);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let external = if scope == SaveScope::AllDocuments && self.external_work() {
+            match self.save_external_files() {
+                Ok(saved) => saved,
+                Err(why) => {
+                    if rspice_app_code::workbench::documents::deck_files::show_conflict(
+                        &mut self.model,
+                        &mut self.code.netlist,
+                        &mut self.code.netlist_open_documents,
+                        &mut self.runs,
+                        self.workbench.messages(),
+                    ) {
+                        self.workbench.activate(Workspace::Netlist);
+                    }
+                    self.report_failure("Files not saved", why.clone());
+                    return SaveRequestOutcome::Failed(why);
+                }
+            }
+        } else {
+            Vec::new()
+        };
         // A symbol in front is checked with every save, so the Problems page
         // states what the save wrote. The checks are advice: whatever they
         // find, the save goes ahead.
@@ -1152,7 +1178,11 @@ impl AppState {
         #[cfg(not(target_arch = "wasm32"))]
         if project_lifecycle::nothing_to_save(self, scope) {
             let _ = project_lifecycle::keep_results_now(self);
-            self.prompt("Nothing to save");
+            if external.is_empty() {
+                self.prompt("Nothing to save");
+            } else {
+                self.prompt(format!("Saved {}", external.join(", ")));
+            }
             return SaveRequestOutcome::CanonicalComplete;
         }
         save_scope_for_platform(self, scope)
@@ -1555,11 +1585,8 @@ impl RSpiceApp {
     pub(crate) fn close_for_live_mirror(&mut self) {
         let state = &mut self.state;
         let destination = ProjectCloseDestination::LiveMirror;
-        if has_unsaved_changes_fresh(state) {
-            state
-                .workbench
-                .project_review_dialog
-                .show_close_project(destination);
+        if state.file_changes() {
+            state.review_close(destination);
         } else {
             close_project_discard(state, destination);
         }
@@ -1776,11 +1803,7 @@ pub(crate) fn go_on_leaving(
     Option<RecentKind>,
 )> {
     if let ConfirmationAction::CloseProject(destination) = action {
-        // The close review closes at once when nothing is left unsaved.
-        state
-            .workbench
-            .project_review_dialog
-            .show_close_project(destination);
+        state.review_close(destination);
         return None;
     }
     let drafts = if action == ConfirmationAction::Exit {
@@ -1788,11 +1811,7 @@ pub(crate) fn go_on_leaving(
     } else {
         ModelsPort::model_editor_has_unsaved_changes(&*state.models)
     };
-    if !drafts
-        && !rspice_app_services::workbench::lifecycle::project_lifecycle::has_unsaved_changes_fresh(
-            state,
-        )
-    {
+    if !drafts && !state.file_changes() {
         let (path, kind) = recent.unzip();
         return Some((action, path, kind));
     }
@@ -1824,7 +1843,9 @@ pub(crate) fn create_example_project(state: &mut AppState, example: Example) -> 
 /// Open `name` as a new, unsaved project.
 fn open_example(state: &mut AppState, name: &str) {
     if let Some(example) = EXAMPLES.into_iter().find(|example| example.name == name) {
-        let _ = create_example_project(state, example);
+        if let Err(error) = create_example_project(state, example) {
+            state.prompt(error);
+        }
     }
 }
 
@@ -1839,10 +1860,17 @@ pub(crate) fn open_confirmed(state: &mut AppState) {
 /// Open `example` in place of the open project, asking first about any
 /// changes it has, as New project does.
 pub(crate) fn request_example(state: &mut AppState, example: Example) {
-    let unsaved = state.platform.project_lifecycle.is_open()
-        && (rspice_app_services::workbench::lifecycle::project_lifecycle::has_unsaved_changes_fresh(
-            state,
-        ) || ModelsPort::model_editor_has_unsaved_changes(&*state.models));
+    if state
+        .project
+        .configuration
+        .is_dirty(&state.model.workspace.content.configuration_sets)
+    {
+        show_configuration_page(state);
+        state.prompt("Apply or discard the configuration edits before opening an example.");
+        return;
+    }
+    let unsaved =
+        state.file_changes() || ModelsPort::model_editor_has_unsaved_changes(&*state.models);
     if unsaved {
         state
             .workbench
@@ -1872,7 +1900,7 @@ pub(crate) fn start_local_safe_mode(
         options,
     )?;
     if options.isolate_prior_documents
-        && state.platform.project_lifecycle.is_open()
+        && (state.platform.project_lifecycle.is_open() || state.external_work())
         && !state.closing_loses_nothing()
     {
         let destination = ProjectCloseDestination::SafeMode(options);
@@ -1881,10 +1909,7 @@ pub(crate) fn start_local_safe_mode(
             ConfirmationAction::CloseProject(destination),
             None,
         ) {
-            state
-                .workbench
-                .project_review_dialog
-                .show_close_project(destination);
+            state.review_close(destination);
         }
         return Ok(SafeModeStart::AwaitingReview);
     }

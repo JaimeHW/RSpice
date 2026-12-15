@@ -1200,7 +1200,7 @@ fn directory_for(project_path: Option<&Path>, project_id: &str) -> Result<PathBu
 
 /// Where the checkpoints of projects not yet saved are kept.
 #[cfg(not(target_arch = "wasm32"))]
-fn unsaved_root() -> Result<PathBuf, String> {
+pub fn unsaved_root() -> Result<PathBuf, String> {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(root) = UNSAVED_ROOT.with(|root| root.borrow().clone()) {
         return Ok(root);

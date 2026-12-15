@@ -1270,7 +1270,16 @@ impl SourceCheck {
             buffer,
             deck,
             source_path,
-            include_search: model.include_search_chain(),
+            include_search: model.include_search_chain().with_editor_sources(
+                netlist
+                    .open_deck
+                    .as_ref()
+                    .filter(|deck| !deck.is_stored() && !deck.includes.is_empty())
+                    .into_iter()
+                    .flat_map(|deck| &deck.includes)
+                    .map(|file| (file.path.clone(), std::sync::Arc::from(file.text.as_str())))
+                    .collect(),
+            ),
             sealed_sources,
             is_dependency,
             stored,

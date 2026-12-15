@@ -12,11 +12,22 @@
 
 use crate::product::SimulationPlanId;
 
+/// What a queued Run was asked to run. Recheck before consuming it, so
+/// waiting cannot turn a user's next edits into an implicit save and run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueuedDeck {
+    pub id: rspice_app_state::state::DeckId,
+    pub revisions: Vec<(std::path::PathBuf, u64)>,
+    pub disk: Vec<(std::path::PathBuf, Option<[u8; 32]>)>,
+    pub catalog: u64,
+    pub selection: String,
+}
+
 /// What waits for a Verilog-A compile to end.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WaitingPreparations {
     /// Run, pressed for the deck the Netlist workspace runs.
-    pub deck_run: bool,
+    pub deck_run: Option<Box<QueuedDeck>>,
     /// The enabled tests' start: the tests, in the order they run.
     pub enabled_tests: Option<Vec<SimulationPlanId>>,
 }
@@ -24,13 +35,13 @@ pub struct WaitingPreparations {
 impl WaitingPreparations {
     /// Whether nothing waits.
     pub fn is_empty(&self) -> bool {
-        !self.deck_run && self.enabled_tests.is_none()
+        self.deck_run.is_none() && self.enabled_tests.is_none()
     }
 
     /// Drop everything that waits. Returns what was dropped, each as the
     /// reader would name it, for the log line that says so.
     pub fn cancel(&mut self) -> Vec<String> {
-        let deck_run = std::mem::take(&mut self.deck_run).then(|| "the deck's run".to_owned());
+        let deck_run = self.deck_run.take().map(|_| "the deck's run".to_owned());
         let tests = self
             .enabled_tests
             .take()
@@ -40,7 +51,7 @@ impl WaitingPreparations {
 
     /// What the status bar says while something waits.
     pub fn status(&self) -> Option<String> {
-        let what = match (self.deck_run, self.enabled_tests.is_some()) {
+        let what = match (self.deck_run.is_some(), self.enabled_tests.is_some()) {
             (false, false) => return None,
             (true, false) => "Running the deck",
             (false, true) => "Running the enabled tests",

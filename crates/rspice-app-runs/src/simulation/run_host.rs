@@ -117,6 +117,7 @@ pub struct ManualDeckCopy {
     pub name: String,
     pub text: crate::state::RevisedText,
     pub origin: DeckOriginCopy,
+    pub editor_sources: Vec<(std::path::PathBuf, crate::state::RevisedText)>,
 }
 
 /// A [`DeckOrigin`] that owns what it names.
@@ -138,6 +139,7 @@ impl ManualDeckCopy {
             name,
             text: text.into(),
             origin: DeckOriginCopy::File(path),
+            editor_sources: Vec::new(),
         }
     }
 
@@ -147,6 +149,7 @@ impl ManualDeckCopy {
         Self {
             name: deck.name.to_owned(),
             text: deck.text.clone(),
+            editor_sources: Vec::new(),
             origin: match deck.origin {
                 DeckOrigin::File(path) => DeckOriginCopy::File(path.to_path_buf()),
                 DeckOrigin::Stored { files } => DeckOriginCopy::Stored(files.to_vec()),
