@@ -1,0 +1,17 @@
+* RSpice independent comparison
+.options reltol=1e-7 abstol=1e-13 vntol=1e-8
+.temp 27
+Vbias bias 0 0
+Vplus vdd 0 3
+Rd bias nd 1k
+D1 nd 0 dtest
+.model dtest D(Is=1e-14 N=1)
+Rb bias nb 10k
+Rc vdd nc 2k
+Q1 nc nb 0 qtest
+.model qtest NPN(IS=1e-15 BF=100 BR=1 VAF=100)
+Rload vdd nm 1k
+M1 nm bias 0 0 mtest W=10u L=1u
+.model mtest NMOS(level=1 VTO=0.55 KP=100u LAMBDA=0.01)
+.dc Vbias 0 1.8 0.025
+.end

@@ -14,6 +14,8 @@ use rspice_results::run::SimulationRunLifecycle;
 
 use crate::feature_tests::engineer::{Engineer, RUN_LIMIT, Scratch, kept, pin};
 
+mod analog;
+
 /// Regenerate the bundled circuits from the editable drawings before
 /// simulation, excluding preferences, histories, run data and machine paths.
 fn export_example(e: &mut Engineer, name: &str) {
