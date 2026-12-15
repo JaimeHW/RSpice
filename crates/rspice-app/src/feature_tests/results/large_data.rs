@@ -78,7 +78,7 @@ fn settle(ctx: &egui::Context, app: &mut RSpiceApp) -> Duration {
 #[derive(Default)]
 struct Timings {
     frames: Vec<(&'static str, Vec<Duration>)>,
-    settled: Vec<(&'static str, Duration)>,
+    settled: Vec<(&'static str, Vec<Duration>)>,
     walks: Vec<(&'static str, String)>,
 }
 
@@ -106,8 +106,8 @@ impl Timings {
         self.frame(gesture, took);
         let settled = settle(ctx, app);
         match self.settled.iter_mut().find(|(name, _)| *name == gesture) {
-            Some((_, slowest)) => *slowest = (*slowest).max(settled),
-            None => self.settled.push((gesture, settled)),
+            Some((_, samples)) => samples.push(took + settled),
+            None => self.settled.push((gesture, vec![took + settled])),
         }
         took
     }
@@ -118,13 +118,13 @@ impl Timings {
             let mut sorted = frames.to_vec();
             sorted.sort_unstable();
             let at = |q: f64| sorted[((q * sorted.len() as f64).ceil() as usize).max(1) - 1];
-            (millis(at(0.5)), millis(at(0.99)))
+            (millis(at(0.5)), millis(at(0.95)), millis(at(0.99)))
         };
         let mut text = format!("{case}\n");
         for (gesture, frames) in &self.frames {
-            let (p50, p99) = quantiles(frames);
+            let (p50, p95, p99) = quantiles(frames);
             text.push_str(&format!(
-                "  {gesture}: {} frames, p50 {p50:.1} ms, p99 {p99:.1} ms\n",
+                "  {gesture}: {} frames, p50 {p50:.1} ms, p95 {p95:.1} ms, p99 {p99:.1} ms\n",
                 frames.len()
             ));
         }
@@ -133,15 +133,16 @@ impl Timings {
             .iter()
             .flat_map(|(_, frames)| frames.iter().copied())
             .collect();
-        let (p50, p99) = quantiles(&all);
+        let (p50, p95, p99) = quantiles(&all);
         text.push_str(&format!(
-            "  every frame: {} frames, p50 {p50:.1} ms, p99 {p99:.1} ms\n",
+            "  every frame: {} frames, p50 {p50:.1} ms, p95 {p95:.1} ms, p99 {p99:.1} ms\n",
             all.len()
         ));
         for (gesture, settled) in &self.settled {
+            let (_, p95, _) = quantiles(settled);
             text.push_str(&format!(
-                "  {gesture}: in after {:.1} ms at the slowest\n",
-                millis(*settled)
+                "  {gesture}: settled including first frame, p95 {p95:.1} ms, max {:.1} ms\n",
+                millis(settled.iter().copied().max().unwrap_or_default())
             ));
         }
         for (gesture, walks) in &self.walks {

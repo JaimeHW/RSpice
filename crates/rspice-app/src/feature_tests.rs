@@ -6,6 +6,8 @@
 
 mod cloud;
 mod code;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod desktop_review;
 // Its tests run the whole frame through eframe's native test frame, and the
 // browser runner runs no plain test.
 #[cfg(not(target_arch = "wasm32"))]

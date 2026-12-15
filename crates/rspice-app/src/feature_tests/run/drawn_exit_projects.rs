@@ -14,6 +14,113 @@ use rspice_results::run::SimulationRunLifecycle;
 
 use crate::feature_tests::engineer::{Engineer, RUN_LIMIT, Scratch, kept, pin};
 
+/// Regenerate the bundled circuits from the editable drawings before
+/// simulation, excluding preferences, histories, run data and machine paths.
+fn export_example(e: &mut Engineer, name: &str) {
+    let Some(folder) = std::env::var_os("RSPICE_EXAMPLE_DIR") else {
+        return;
+    };
+    let state = &mut e.replay.app.state;
+    state.sync_active_schematic_to_workspace();
+    let content = &state.model.workspace.content;
+    let library = state
+        .model
+        .library_manager
+        .get_library(&content.active_view.library)
+        .unwrap();
+    let drawing = content
+        .schematic_buffers
+        .get(&content.active_view.key())
+        .unwrap();
+    let mut document = drawing.document().clone();
+    let mut sources = Vec::new();
+    for part in &mut document.components {
+        if let Some(reference) = &mut part.library_cell {
+            reference.source_path = None;
+            let owner = rspice_design::project_sources::ProjectSourceOwner::cell_view(
+                rspice_app_state::state::CellViewRef::new(
+                    &reference.library,
+                    &reference.cell,
+                    &reference.view,
+                ),
+            );
+            let bundle = content.project_sources.bundle_for_owner(&owner).unwrap();
+            let file = bundle.root().logical_path().rsplit('/').next().unwrap();
+            sources.push((
+                reference.cell.clone(),
+                reference.view.clone(),
+                file,
+                bundle.root().content(),
+            ));
+        }
+    }
+    let bytes = serde_json::to_vec_pretty(&(library, document, sources)).unwrap();
+    std::fs::write(PathBuf::from(folder).join(format!("{name}.json")), bytes).unwrap();
+}
+
+#[test]
+fn verilog_rc_step_through_the_application() {
+    let mut engineer = Engineer::new_project("logicrc");
+    engineer.module(
+        "gate",
+        "Verilog",
+        "module gate(input pulse, output drive);\n  assign drive = pulse;\nendmodule\n",
+    );
+    engineer.top_sheet();
+    let e = &mut engineer;
+    let pulse = e.place(
+        "pulse",
+        "Pulse Voltage Source",
+        (120, 240),
+        &[
+            ("Name", "vstep"),
+            (value_row("Pulse Voltage Source"), "0"),
+            ("Pulsed value (V2), V", "1.8"),
+            ("Delay time (TD), s", "10u"),
+            ("Rise time (TR), s", "1n"),
+            ("Fall time (TF), s", "1n"),
+            ("Pulse width (PW), s", "500u"),
+            ("Period (PER), s", "1m"),
+        ],
+    );
+    e.connect(&pulse, &["pulse", "0"]);
+    let gate = e.place("gate", "gate", (330, 240), &[("Name", "xgate")]);
+    e.label(pin(&gate, "pulse"), "pulse");
+    e.label(pin(&gate, "drive"), "drive");
+    let buffer = e.place(
+        "behavioral",
+        "Behavioral Source",
+        (560, 240),
+        &[
+            ("Name", "bdac"),
+            (value_row("Behavioral Source"), "V = v(drive)>0.5 ? 1 : 0"),
+        ],
+    );
+    e.connect(&buffer, &["step", "0"]);
+    let resistor = e.place(
+        "resistor",
+        "Resistor",
+        (770, 240),
+        &[("Name", "r1"), (value_row("Resistor"), "1k")],
+    );
+    e.connect(&resistor, &["step", "out"]);
+    let cap = e.place(
+        "capacitor",
+        "Capacitor",
+        (940, 240),
+        &[("Name", "c1"), (value_row("Capacitor"), "100n")],
+    );
+    e.connect(&cap, &["out", "0"]);
+    e.transient("1u", "1.2m");
+    export_example(e, "verilog-rc");
+    let run = e.run();
+    let voltage = value_at(&run, "out", 110e-6);
+    assert!(
+        (voltage - (1.0 - (-1.0_f64).exp())).abs() < 0.003,
+        "V(out) = {voltage}"
+    );
+}
+
 /// A corpus file, by its path under `tests/mixed-corpus`.
 fn corpus(relative: &str) -> PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -406,6 +513,7 @@ mod c04 {
         e.ground(pin(&comparator, "gnd"));
 
         e.transient("1n", "2u");
+        export_example(e, "sar8");
         let designed = e.run();
         let deck = deck_route("c04-sar8/deck/ports.tran.cir", "1n", "2u");
 
@@ -1437,4 +1545,17 @@ mod c02 {
             "the mean reopens as kept"
         );
     }
+}
+
+#[test]
+fn reference_divider_and_one_time_constant_match_desktop_simulators() {
+    let source = include_str!("../../../../../tests/gui-reference/divider-rc.cir");
+    let run = run_manual_batch_at_within(
+        source,
+        &corpus("../gui-reference/divider-rc.cir"),
+        SimulationRunLifecycle::Completed,
+        RUN_LIMIT,
+    );
+    assert!((measured(&run, "ratio") - 0.5).abs() < 1e-7);
+    assert!((measured(&run, "v_tau") - 0.632118721155).abs() < 2e-6);
 }
