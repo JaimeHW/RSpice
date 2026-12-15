@@ -1,0 +1,137 @@
+//! The desktop's existing Save All continuation, extended through the
+//! project file. The authoritative transaction outlives worker publication.
+use super::*;
+use project_lifecycle::{CanonicalSave, PublishedSave, WorkingStamp};
+use rspice_app_code::workbench::documents::deck_files::{FileCancellation, FileJob};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug)]
+pub(crate) struct PendingProjectSave {
+    id: TransactionId,
+    project: rspice_app_state::product::ProjectId,
+    epoch: u64,
+    generation: u64,
+    path: PathBuf,
+    name: String,
+    stamp: WorkingStamp,
+    job: FileJob<Result<Option<Box<PublishedSave>>, ProjectLifecycleError>>,
+}
+
+impl PendingProjectSave {
+    pub(super) fn cancel(&self) {
+        self.job.cancel();
+    }
+}
+
+impl Drop for PendingProjectSave {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+impl AppState {
+    pub(super) fn start_project_save(&mut self, path: &Path) -> Option<SaveRequestOutcome> {
+        let task = match CanonicalSave::capture(self, path) {
+            Ok(task) => task?,
+            Err(error) => {
+                let message = error.to_string();
+                lifecycle_error(self, error, "Project save failed");
+                return Some(SaveRequestOutcome::Failed(message));
+            }
+        };
+        let id = match self.platform.project_lifecycle.authority.begin_save() {
+            Ok(id) => id,
+            Err(error) => {
+                let message = error.to_string();
+                lifecycle_error(self, error, "Project save failed");
+                return Some(SaveRequestOutcome::Failed(message));
+            }
+        };
+        let stamp = project_lifecycle::working_stamp(self);
+        let job = match FileJob::start(move |cancel: FileCancellation| {
+            Ok(task
+                .publish(|| cancel.check().is_err())
+                .map(|result| result.map(Box::new)))
+        }) {
+            Ok(job) => job,
+            Err(why) => {
+                project_lifecycle::cancel_transaction_if(&mut self.platform, id);
+                self.report_failure("Project save failed", why.clone());
+                return Some(SaveRequestOutcome::Failed(why));
+            }
+        };
+        self.shell.project_save = Some(std::rc::Rc::new(PendingProjectSave {
+            id,
+            project: self.model.workspace.content.project.id(),
+            epoch: self.platform.project_lifecycle.authority.epoch(),
+            generation: project_lifecycle::accepted_generation(&self.platform),
+            path: path.to_owned(),
+            name: self.model.workspace.content.project.name().to_owned(),
+            stamp,
+            job,
+        }));
+        Some(SaveRequestOutcome::CanonicalPending(id))
+    }
+
+    pub(super) fn poll_project_save(&mut self) -> Option<SaveContinuationEvent> {
+        let pending = self.shell.project_save.as_ref()?;
+        let current = self
+            .platform
+            .project_lifecycle
+            .authority
+            .is_current_transaction(pending.id)
+            && self.model.workspace.content.project.id() == pending.project
+            && self.platform.project_lifecycle.authority.epoch() == pending.epoch
+            && project_lifecycle::accepted_generation(&self.platform) == pending.generation
+            && self.platform.project_lifecycle.canonical_native_path() == Some(&pending.path);
+        if !current {
+            pending.cancel();
+        }
+        let answer = pending.job.poll()?;
+        let pending = self.shell.project_save.take()?;
+        let id = pending.id;
+        project_lifecycle::cancel_transaction_if(&mut self.platform, id);
+        if !current {
+            return Some(SaveContinuationEvent::Cancelled(id));
+        }
+        let cancelled = pending.job.cancelled();
+        let published = match answer {
+            Err(_) if cancelled => return Some(SaveContinuationEvent::Cancelled(id)),
+            Err(why) => {
+                self.report_failure("Project save failed", why.clone());
+                return Some(SaveContinuationEvent::Failed(id, why));
+            }
+            Ok(Ok(None)) => return Some(SaveContinuationEvent::Cancelled(id)),
+            Ok(Ok(Some(written))) => Ok(written),
+            Ok(Err(error)) => Err(error),
+        };
+
+        // New edits can exist even before the inspector writes them into
+        // the model. They must never authorize a destructive continuation.
+        let mut newer = self.workbench.inline_edit.session().is_some()
+            || !self.workbench.inline_edit.refused().is_empty()
+            || self.external_work();
+        let result = published.map(|written| {
+            newer |= written.adopt(self, &pending.stamp);
+        });
+        let label = if newer {
+            "Saved project. Newer edits remain unsaved.".to_owned()
+        } else {
+            project_workflow::saved_prompt(&pending.name, &pending.name)
+        };
+        Some(
+            match project_workflow::report_native_save(
+                save_parts(self),
+                &pending.path,
+                DestinationAuthority::Canonical,
+                label,
+                result,
+            ) {
+                Ok(()) if newer => SaveContinuationEvent::SavedWithNewerChanges(id),
+                Ok(()) if cancelled => SaveContinuationEvent::Cancelled(id),
+                Ok(()) => SaveContinuationEvent::Saved(id),
+                Err(why) => SaveContinuationEvent::Failed(id, why),
+            },
+        )
+    }
+}

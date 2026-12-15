@@ -147,7 +147,10 @@ impl AppState {
     /// remain interactive and any edits made in the meantime stay dirty.
     pub(crate) fn wait_for_deck_save(&mut self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
-        if self.code.file_save.is_some() || self.code.save_as_task.is_some() {
+        if self.code.file_save.is_some()
+            || self.code.save_as_task.is_some()
+            || self.shell.project_save.is_some()
+        {
             self.prompt("Wait for the file save to finish.");
             return true;
         }
@@ -170,6 +173,9 @@ impl AppState {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn poll_external_save(&mut self) -> Option<SaveContinuationEvent> {
+        if self.shell.project_save.is_some() {
+            return self.poll_project_save();
+        }
         let transaction = self.code.file_save.as_ref()?.transaction;
         let saved = match self.code.poll_file_save()? {
             Ok(paths) => paths,

@@ -378,7 +378,7 @@ fn native_nested_file_timings() {
             let start = Instant::now();
             app.execute_command_key(ProjectCommand::SaveAll.key());
             let save = start.elapsed();
-            while app.state.code.file_save.is_some() {
+            while app.state.code.file_save.is_some() || app.state.shell.project_save.is_some() {
                 assert!(start.elapsed() < Duration::from_secs(60));
                 app.state.poll_external_save();
                 std::thread::sleep(Duration::from_millis(1));
@@ -450,7 +450,7 @@ fn native_save_all_commits_inline_edits_before_and_after_the_worker() {
     update_edit(&mut app.design_cx(), "27k".to_owned());
     drop(blocked);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while app.state.code.file_save.is_some() {
+    while app.state.code.file_save.is_some() || app.state.shell.project_save.is_some() {
         assert!(std::time::Instant::now() < deadline);
         let _ = app.state.poll_external_save();
         std::thread::sleep(std::time::Duration::from_millis(2));
@@ -610,7 +610,7 @@ fn native_project_and_run_timings() {
             let _ = app.state.save_project_scope(scope);
             let dispatch = start.elapsed();
             let mut peak = Duration::ZERO;
-            while app.state.code.file_save.is_some() {
+            while app.state.code.file_save.is_some() || app.state.shell.project_save.is_some() {
                 assert!(start.elapsed() < Duration::from_secs(120));
                 std::thread::sleep(Duration::from_millis(1));
                 let poll = Instant::now();
@@ -637,5 +637,238 @@ fn native_project_and_run_timings() {
                 expected.as_bytes()
             );
         }
+    }
+}
+
+mod canonical {
+    use super::*;
+    use rspice_app_project::workbench::workflows::project_workflow::SaveRequestOutcome;
+    use rspice_app_services::workbench::lifecycle::{
+        project_checkpoint::{self, ProjectCheckpointReason},
+        project_lifecycle::{self, SaveScope},
+    };
+    use rspice_project::lifecycle::SaveContinuationEvent;
+    use std::time::{Duration, Instant};
+
+    fn rename(app: &mut RSpiceApp, name: &str) {
+        let content = &mut app.state.model.workspace.content;
+        content.project.rename(name).unwrap();
+        content.project_metadata_dirty = true;
+    }
+
+    fn on_disk(folder: &Folder) -> String {
+        rspice_app_services::io::load_project_file(&folder.0.join("review.rspiceproj"))
+            .unwrap()
+            .file
+            .workspace
+            .project
+            .name()
+            .to_owned()
+    }
+
+    fn start(app: &mut RSpiceApp) {
+        assert!(
+            matches!(
+                app.state.save_project_scope(SaveScope::AllDocuments),
+                SaveRequestOutcome::CanonicalPending(_)
+            ),
+            "{:?}",
+            app.state.prompt_text()
+        );
+        assert!(app.state.shell.project_save.is_some());
+        assert!(app.state.platform.project_lifecycle.operation_in_progress());
+    }
+
+    fn land(app: &mut RSpiceApp) -> SaveContinuationEvent {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            assert!(Instant::now() < deadline);
+            if let Some(event) = app.state.poll_external_save() {
+                assert!(app.state.shell.project_save.is_none());
+                assert!(!app.state.platform.project_lifecycle.operation_in_progress());
+                return event;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn blocked_save_keeps_new_name_and_autosave_and_refuses_concurrent_replacement() {
+        let (mut app, folder) = setup(SOURCE);
+        let (other, other_folder) = setup(SOURCE);
+        let other_path = other_folder.0.join("review.rspiceproj");
+        drop(other);
+        let before = on_disk(&folder);
+        deck_files::read_decks_away_here();
+        rename(&mut app, "First revision");
+        let blocked = deck_files::hold_next_file_task();
+        start(&mut app);
+        assert!(!app.state.request_close_project());
+        assert!(!app.state.load_project_from_path(&other_path));
+        assert!(matches!(
+            app.state.save_project_scope(SaveScope::AllDocuments),
+            SaveRequestOutcome::Failed(_)
+        ));
+        app.execute_command_key(ShellCommand::Exit.key());
+        frame(&themed_context(), &mut app, DESKTOP);
+        assert!(!app.state.shell.exit_requested && !app.state.shell.exit_reviewed);
+        assert_eq!(on_disk(&folder), before);
+        rename(&mut app, "Second revision");
+        let autosave =
+            project_checkpoint::create(&mut app.state, ProjectCheckpointReason::Autosave).unwrap();
+        drop(blocked);
+        assert!(matches!(
+            land(&mut app),
+            SaveContinuationEvent::SavedWithNewerChanges(_)
+        ));
+        assert_eq!(on_disk(&folder), "First revision");
+        assert_eq!(
+            app.state.model.workspace.content.project.name(),
+            "Second revision"
+        );
+        assert!(project_lifecycle::has_unsaved_changes_fresh(&app.state));
+        let catalog = project_checkpoint::list(&app.state.model).unwrap();
+        assert!(catalog.checkpoints.contains(&autosave));
+        assert!(
+            catalog
+                .checkpoints
+                .iter()
+                .any(|check| check.reason() == ProjectCheckpointReason::Save)
+        );
+        start(&mut app);
+        assert!(land(&mut app).authorizes_destructive_action());
+        assert_eq!(on_disk(&folder), "Second revision");
+        assert!(!project_lifecycle::has_unsaved_changes_fresh(&app.state));
+    }
+
+    #[test]
+    fn cancelled_job_and_changed_project_leave_the_disk_and_edits_alone() {
+        let (mut app, folder) = setup(SOURCE);
+        deck_files::read_decks_away_here();
+        let path = folder.0.join("review.rspiceproj");
+        let old = fs::read(&path).unwrap();
+        rename(&mut app, "Unsaved rename");
+        let blocked = deck_files::hold_next_file_task();
+        start(&mut app);
+        app.state.cancel_results_save();
+        drop(blocked);
+        assert!(matches!(
+            land(&mut app),
+            SaveContinuationEvent::Cancelled(_)
+        ));
+        assert_eq!(fs::read(&path).unwrap(), old);
+        assert!(project_lifecycle::has_unsaved_changes_fresh(&app.state));
+        // Even checking for a moved network file must wait for its worker.
+        let moved = folder.0.join("moved.rspiceproj");
+        fs::rename(&path, &moved).unwrap();
+        let blocked = deck_files::hold_next_file_task();
+        start(&mut app);
+        drop(blocked);
+        assert!(matches!(land(&mut app), SaveContinuationEvent::Failed(..)));
+        assert!(!path.exists());
+        assert!(project_lifecycle::has_unsaved_changes_fresh(&app.state));
+        fs::rename(&moved, &path).unwrap();
+        let blocked = deck_files::hold_next_file_task();
+        start(&mut app);
+        let external = [old.as_slice(), b"\n"].concat();
+        fs::write(&path, &external).unwrap();
+        drop(blocked);
+        assert!(matches!(land(&mut app), SaveContinuationEvent::Failed(..)));
+        assert_eq!(fs::read(&path).unwrap(), external);
+        assert!(project_lifecycle::has_unsaved_changes_fresh(&app.state));
+        assert_eq!(
+            app.state.model.workspace.content.project.name(),
+            "Unsaved rename"
+        );
+    }
+
+    #[test]
+    fn checkpoint_failure_after_publication_still_updates_the_disk_baseline() {
+        let (mut app, folder) = setup(SOURCE);
+        deck_files::read_decks_away_here();
+        let recovery = folder.0.join("review.rspice-recovery");
+        if recovery.is_dir() {
+            fs::rename(&recovery, folder.0.join("unused-directory")).unwrap();
+        }
+        fs::write(&recovery, "blocks checkpoint directory").unwrap();
+        rename(&mut app, "Written once");
+        start(&mut app);
+        assert!(land(&mut app).authorizes_destructive_action());
+        assert_eq!(on_disk(&folder), "Written once");
+        fs::remove_file(&recovery).unwrap();
+        rename(&mut app, "Written twice");
+        start(&mut app);
+        assert!(land(&mut app).authorizes_destructive_action());
+        assert_eq!(on_disk(&folder), "Written twice");
+        assert!(!project_lifecycle::has_unsaved_changes_fresh(&app.state));
+    }
+
+    #[test]
+    fn a_late_publication_cannot_adopt_a_baseline_in_another_session() {
+        let (mut previous, folder) = setup(SOURCE);
+        let (mut next, next_folder) = setup(SOURCE);
+        deck_files::read_decks_away_here();
+        let name = on_disk(&next_folder);
+        let path = folder.0.join("review.rspiceproj");
+        let before = fs::read(&path).unwrap();
+        rename(&mut previous, "Old editor");
+        start(&mut previous);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while fs::read(&path).unwrap() == before {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // Simulate a callback arriving after a session replacement.
+        next.state.shell.project_save = previous.state.shell.project_save.take();
+        assert!(matches!(
+            land(&mut next),
+            SaveContinuationEvent::Cancelled(_)
+        ));
+        assert_eq!(next.state.model.workspace.content.project.name(), name);
+        assert_eq!(on_disk(&next_folder), name);
+        assert_eq!(on_disk(&folder), "Old editor");
+        rename(&mut next, "Current editor");
+        start(&mut next);
+        assert!(land(&mut next).authorizes_destructive_action());
+        assert_eq!(on_disk(&next_folder), "Current editor");
+        assert_eq!(on_disk(&folder), "Old editor");
+    }
+
+    #[test]
+    fn a_close_waits_for_the_project_after_external_files_and_reviews_a_newer_edit() {
+        let (mut app, folder) = setup(SOURCE);
+        edit(&mut app, EDIT);
+        rename(&mut app, "Closing revision");
+        deck_files::read_decks_away_here();
+        app.execute_command_key(ProjectCommand::CloseProject.key());
+        app.answer_confirmation(ConfirmationResponse::Yes);
+        assert!(app.state.code.file_save.is_some());
+        let blocked = deck_files::hold_next_file_task();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while app.state.code.file_save.is_some() {
+            assert!(Instant::now() < deadline);
+            assert!(app.state.poll_external_save().is_none());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(app.state.shell.project_save.is_some());
+        assert_eq!(
+            fs::read_to_string(folder.0.join("A/main.cir")).unwrap(),
+            EDIT
+        );
+        rename(&mut app, "Keep open");
+        drop(blocked);
+        until_ready(&mut app, |app| app.state.shell.project_save.is_none());
+        assert!(app.state.platform.project_lifecycle.is_open());
+        assert!(app.state.workbench.confirmation_dialog.visible);
+        assert_eq!(on_disk(&folder), "Closing revision");
+        assert_eq!(
+            app.state.model.workspace.content.project.name(),
+            "Keep open"
+        );
+        app.answer_confirmation(ConfirmationResponse::Yes);
+        until_ready(&mut app, |app| {
+            !app.state.platform.project_lifecycle.is_open()
+        });
+        assert_eq!(on_disk(&folder), "Keep open");
     }
 }

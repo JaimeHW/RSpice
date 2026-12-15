@@ -60,7 +60,11 @@ use rspice_app_project::workbench::app::dialogs::project::configuration_dialogs:
 use rspice_app_services::services::recent_files::RecentKind;
 use rspice_app_workbench::workbench::app::dialogs::confirmation_state::ConfirmationAction;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod canonical_save;
 mod file_review;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use canonical_save::PendingProjectSave;
 #[cfg(not(target_arch = "wasm32"))]
 mod project_pack;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -1142,6 +1146,15 @@ impl AppState {
     /// Save `scope` of the open project where it saves: its own file, a file
     /// the reader picks, or the browser's. Returns how the save went.
     pub(crate) fn save_project_scope(&mut self, scope: SaveScope) -> SaveRequestOutcome {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.shell.project_save.is_some()
+            || self.code.file_save.is_some()
+            || self.code.save_as_task.is_some()
+        {
+            let message = ProjectLifecycleError::TransactionInProgress.to_string();
+            self.prompt(message.clone());
+            return SaveRequestOutcome::Failed(message);
+        }
         if let Err(error) = self.commit_inline_component_edit() {
             self.prompt(format!("Inspector edit was not applied: {error}"));
             return SaveRequestOutcome::Failed(error);
@@ -1351,6 +1364,9 @@ impl AppState {
     /// Stop the save whose results are being copied: nothing of the copy is left, the project
     /// file is untouched and the project keeps its unsaved changes.
     pub(crate) fn cancel_results_save(&mut self) {
+        if let Some(save) = &self.shell.project_save {
+            save.cancel();
+        }
         if let Some(save) = &self.platform.results_save {
             save.placement.cancel();
         }
@@ -1526,21 +1542,39 @@ fn save_scope_for_platform(state: &mut AppState, scope: SaveScope) -> SaveReques
         Ok(destination) => destination,
         Err(outcome) => return outcome,
     };
-    // The results the file names are kept beside it first, off this thread: a copy to another
-    // volume takes as long as its bytes. The file is written once they are all there.
-    let then = AfterResultsKept::Save {
-        scope,
-        path: path.clone(),
-        authority,
-    };
-    match project_lifecycle::begin_results_save(state, &path, then) {
-        Ok(Some(transaction)) => return SaveRequestOutcome::CanonicalPending(transaction),
-        Ok(None) => {}
-        Err(error) => {
-            let message = error.to_string();
-            lifecycle_error(state, error, "Project save failed");
-            return SaveRequestOutcome::Failed(message);
+    let canonical_worker = scope == SaveScope::AllDocuments
+        && authority == DestinationAuthority::Canonical
+        && rspice_app_code::workbench::documents::deck_files::reads_decks_away();
+    // A project without results has no segments to place. Leave even the
+    // file-presence and read-only checks to the worker in that case. Never
+    // bypass an outstanding result write or a possible sidecar placement.
+    if !canonical_worker
+        || state.platform.results_save.is_some()
+        || !state.model.simulation.retained.runs.is_empty()
+        || !state
+            .model
+            .workspace
+            .content
+            .visualization_documents
+            .is_empty()
+    {
+        let then = AfterResultsKept::Save {
+            scope,
+            path: path.clone(),
+            authority,
+        };
+        match project_lifecycle::begin_results_save(state, &path, then) {
+            Ok(Some(transaction)) => return SaveRequestOutcome::CanonicalPending(transaction),
+            Ok(None) => {}
+            Err(error) => {
+                let message = error.to_string();
+                lifecycle_error(state, error, "Project save failed");
+                return SaveRequestOutcome::Failed(message);
+            }
         }
+    }
+    if canonical_worker && let Some(outcome) = state.start_project_save(&path) {
+        return outcome;
     }
     save_native_scope(state, scope, &path, authority)
         .map_or_else(SaveRequestOutcome::Failed, |()| {
@@ -2120,6 +2154,7 @@ mod tests {
             "save_scope_for_platform",
             &[
                 "project_workflow::native_save_destination(",
+                "state.start_project_save(&path)",
                 "save_native_scope(state, scope, &path, authority)",
             ],
         );

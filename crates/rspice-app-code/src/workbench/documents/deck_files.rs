@@ -17,6 +17,8 @@ pub mod drafts;
 #[cfg(not(target_arch = "wasm32"))]
 mod jobs;
 #[cfg(not(target_arch = "wasm32"))]
+pub use jobs::{Cancel as FileCancellation, Job as FileJob};
+#[cfg(not(target_arch = "wasm32"))]
 pub mod writes;
 #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
 pub use jobs::hold_next_file_task;

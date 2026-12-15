@@ -1,0 +1,193 @@
+//! A Save All to the open project's existing file. A change of location,
+//! a sidecar source or a library transaction still uses save_native.
+
+use super::*;
+use crate::workbench::lifecycle::project_checkpoint;
+use rspice_project::registry::{DocumentRegistry, document_fingerprints};
+
+/// A worker owns only the exact inputs of one request. No live editor
+/// state, locks on the working set, or mutable model cross the boundary.
+pub struct CanonicalSave {
+    candidate: ProjectSnapshot,
+    current: rspice_project::ProjectFile,
+    previous: ProjectSnapshot,
+    binding: PersistenceBinding,
+    autosaves_before: Option<u64>,
+    budget: u64,
+}
+
+#[derive(Debug)]
+pub struct PublishedSave {
+    saved: ProjectSnapshot,
+    binding: PersistenceBinding,
+    comparison: DocumentRegistry,
+    checkpoint_error: Option<String>,
+    had_segments: bool,
+}
+
+impl CanonicalSave {
+    /// The caller has checked the destination and placed any result files.
+    /// Only use the fast path when no relative location needs rebasing.
+    pub fn capture(
+        state: &mut dyn LifecycleHost,
+        path: &Path,
+    ) -> Result<Option<Self>, ProjectLifecycleError> {
+        let view = state.lifecycle_view();
+        let lifecycle = &view.platform.project_lifecycle;
+        let Some(binding) = lifecycle.binding() else {
+            return Ok(None);
+        };
+        if binding.canonical_path != path
+            || lifecycle.unreadable_native_binding.is_some()
+            || view.model.workspace.content.project.path.as_deref() != Some(path)
+            || !view.model.library_files.pending().is_empty()
+            || view
+                .model
+                .workspace
+                .content
+                .project_sources
+                .iter_bundles()
+                .any(|bundle| bundle.file().is_some())
+        {
+            return Ok(None);
+        }
+        require_open_project(view.platform)?;
+        require_project_writable(view.model)?;
+        let binding = binding.clone();
+        let autosaves_before = crate::time_compat::checked_unix_time_ms().ok();
+        let budget = project_checkpoint::budget_bytes(view.model);
+        let previous = lifecycle.accepted_snapshot()?;
+        record_saved_view_times(state, SaveScope::AllDocuments);
+        let candidate = snapshot(state)?;
+        if candidate.file.libraries.references().next().is_some()
+            || candidate.file.workspace.project.path.as_deref() != Some(path)
+            || candidate.file.workspace.project.id() != previous.file.workspace.project.id()
+        {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            candidate,
+            current: capture_snapshot(state, SnapshotContent::Current)?.file,
+            previous,
+            binding,
+            autosaves_before,
+            budget,
+        }))
+    }
+
+    /// The durable compare-and-exchange is the point of no cancellation.
+    /// Once it succeeds, always return the binding for the bytes published.
+    pub fn publish(
+        self,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Option<PublishedSave>, ProjectLifecycleError> {
+        let path = &self.binding.canonical_path;
+        let authority = DestinationAuthority::Canonical;
+        require_file_in_place(path, authority)?;
+        require_file_not_marked_read_only(path)?;
+        let storage = persistence::NativeStorage;
+        let destination =
+            NativeSaveDestination::new(&storage, path, authority, Some(&self.binding), None)?;
+        let ProjectSnapshot {
+            file,
+            workspace_session,
+        } = self.candidate;
+        keep_result_segments(&file, path)?;
+        let mut comparison = DocumentRegistry::default();
+        comparison.rebuild_from_fingerprints(
+            &document_fingerprints(&self.current).map_err(ProjectLifecycleError::InvalidState)?,
+            Some(&document_fingerprints(&file).map_err(ProjectLifecycleError::InvalidState)?),
+        );
+        if cancelled() {
+            return Ok(None);
+        }
+        let published = destination.publish(&storage, file, |_| Ok(comparison))?;
+        let replaced = (self.binding.accepted_digest != published.binding.accepted_digest)
+            .then_some(&self.previous);
+        let checkpoint_error = project_checkpoint::after_save_at(
+            &published.candidate.workspace.project.id().to_string(),
+            Some(path),
+            Some(path),
+            replaced,
+            self.autosaves_before,
+            self.budget,
+        )
+        .err();
+        Ok(Some(PublishedSave {
+            saved: ProjectSnapshot {
+                file: published.candidate,
+                workspace_session,
+            },
+            binding: published.binding,
+            comparison: published.registry,
+            checkpoint_error,
+            had_segments: !file_segments(&self.previous.file).is_empty(),
+        }))
+    }
+}
+
+impl PublishedSave {
+    /// A changed draft still owns its live descriptor, including its name.
+    /// Compare it directly rather than projecting the saved descriptor onto it.
+    /// Even if that comparison fails the new disk binding must be adopted.
+    pub fn adopt(mut self, state: &mut dyn LifecycleHost, before: &WorkingStamp) -> bool {
+        if working_stamp(state) != *before {
+            let comparison = capture_snapshot(state, SnapshotContent::Current).and_then(|now| {
+                let view = state.lifecycle_view();
+                let authority = &view.platform.project_lifecycle.authority;
+                let current = authority.working_fingerprints(&now.file)?;
+                let saved = authority.working_fingerprints(&self.saved.file)?;
+                self.comparison
+                    .rebuild_from_fingerprints(&current, Some(&saved));
+                Ok(())
+            });
+            if let Err(error) = comparison {
+                self.comparison.invalidate();
+                state.lifecycle_parts().model.report_warning(
+                    "Edits not saved",
+                    format!(
+                        "The project was saved but newer edits could not be compared: {error}."
+                    ),
+                );
+            }
+        }
+        let newer = self.comparison.any_dirty() || self.comparison.comparison_failed();
+        // Never collect a segment from underneath a newer edit or before
+        // its old checkpoint has been made durable.
+        if !newer && self.had_segments && self.checkpoint_error.is_none() {
+            let mut read = file_segments(&self.saved.file);
+            read.extend(
+                state
+                    .lifecycle_view()
+                    .model
+                    .simulation
+                    .retained
+                    .deleted_runs
+                    .iter()
+                    .flat_map(|run| {
+                        rspice_formats::project_results::ProjectSimulationRun::from(run)
+                            .stored_segments()
+                    }),
+            );
+            crate::io::result_segments::release_unread_segments(
+                &read,
+                &self.binding.canonical_path,
+            );
+        }
+        adopt_successful_save(
+            state,
+            self.saved,
+            self.binding,
+            SaveScope::AllDocuments,
+            self.comparison,
+            true,
+        );
+        if let Some(error) = self.checkpoint_error {
+            state.lifecycle_parts().model.report_warning(
+                "Checkpoints not updated",
+                format!("The project was saved, but {error}."),
+            );
+        }
+        newer
+    }
+}

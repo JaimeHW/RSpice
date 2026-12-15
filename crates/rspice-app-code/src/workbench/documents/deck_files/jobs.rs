@@ -56,7 +56,7 @@ pub(super) fn cleanup(work: impl FnOnce() + Send + 'static) {
 }
 
 #[derive(Debug, Clone, Default)]
-pub(super) struct Cancel(Arc<AtomicBool>);
+pub struct Cancel(Arc<AtomicBool>);
 
 impl Cancel {
     pub fn check(&self) -> Result<(), String> {
@@ -68,7 +68,7 @@ impl Cancel {
 }
 
 #[derive(Debug)]
-pub(super) struct Job<T> {
+pub struct Job<T> {
     read: ReadAway<Result<T, String>>,
     cancel: Cancel,
 }
