@@ -100,6 +100,13 @@ fn save_first(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog) 
                     cx.wb.prompt(said);
                     let workspace = &mut cx.state.workspace;
                     workspace.switching = None;
+                    if workspace
+                        .editing
+                        .as_ref()
+                        .is_some_and(|edit| edit.unsaved())
+                    {
+                        return;
+                    }
                     super::editor::go_on(workspace, catalog, switch);
                 }
                 // The changes stay, and so does the model, until it can be

@@ -167,6 +167,7 @@ pub struct PartRow {
     pub path: Option<PathBuf>,
     /// The part's first line in its file, from zero.
     pub line: Option<usize>,
+    pub site: Option<rspice_model_library::ModelEditSite>,
     /// The part's text: its card or its block.
     pub text: Option<String>,
     /// Every other source that defines the same name, in lookup order.
@@ -444,6 +445,7 @@ impl PartRow {
             description: String::new(),
             section: None,
             path: None,
+            site: None,
             line: None,
             text: None,
             also_in: Vec::new(),
@@ -919,6 +921,7 @@ fn catalog_of(model: &Model, listing: &Listing, held: Option<&Catalog>) -> Catal
                 description: "SPICE defaults: every parameter at the engine's default.".to_owned(),
                 section: None,
                 path: None,
+                site: None,
                 line: None,
                 text: Some(family.card_source().trim().to_owned()),
                 also_in: Vec::new(),
@@ -1176,6 +1179,7 @@ fn functional_parts(
                 description: functional_description(&part.about),
                 section: None,
                 path: None,
+                site: None,
                 line: None,
                 text: Some(part.text.to_owned()),
                 also_in: Vec::new(),
@@ -1289,12 +1293,50 @@ fn library_parts(
             )
         })
         .collect::<BTreeMap<_, _>>();
-    let text_of = |path: Option<&PathBuf>, name: &str, subcircuit: bool| {
-        let path = path.or(library.root_path.as_ref());
-        path.and_then(|path| texts.get(path))
-            .or_else(|| texts.values().next())
-            .and_then(|source| part_text(source, name, subcircuit))
-    };
+    // Index once per member. Distinguish the defining section from
+    // the corner which includes it.
+    let members = texts
+        .iter()
+        .map(|(path, source)| {
+            let lines = source
+                .trim_start_matches('\u{feff}')
+                .lines()
+                .collect::<Vec<_>>();
+            let mut sections = BTreeMap::new();
+            for (i, line) in lines.iter().enumerate() {
+                let mut words = line.split_whitespace();
+                if let Some(first) = words.next() {
+                    if first.eq_ignore_ascii_case(".lib") {
+                        if let (Some(section), None) = (words.next(), words.next()) {
+                            sections.insert(i, Some(section.to_owned()));
+                        }
+                    } else if first.eq_ignore_ascii_case(".endl") {
+                        sections.insert(i, None);
+                    }
+                }
+            }
+            (path, (lines, sections))
+        })
+        .collect::<BTreeMap<_, _>>();
+    let text_of =
+        |path: Option<&PathBuf>, name: &str, subcircuit: bool, source_line: Option<usize>| {
+            let path = path.or(library.root_path.as_ref())?;
+            let (lines, sections) = members.get(path)?;
+            let text = part_text_at(lines, name, subcircuit, source_line)?;
+            let site = library
+                .source_closure
+                .iter()
+                .find(|pin| pin.path == *path)
+                .map(|member| rspice_model_library::ModelEditSite {
+                    member: member.clone(),
+                    section: sections
+                        .range(..text.first_line)
+                        .next_back()
+                        .and_then(|(_, v)| v.clone()),
+                    first_line: text.first_line,
+                });
+            Some((Some(text), site))
+        };
     let mut parts = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     let mut cards = library
@@ -1385,7 +1427,18 @@ fn library_parts(
         if !seen.insert(name.to_ascii_uppercase()) {
             continue;
         }
-        let text = text_of(card.file_path.as_ref(), &card.name, false);
+        let (mut text, site) =
+            text_of(card.file_path.as_ref(), &card.name, false, card.source_line)
+                .unwrap_or_default();
+        if library.source_authority.is_project_owned()
+            && let Some(typed) = library
+                .model_definition_metadata
+                .get(&card.name)
+                .and_then(|m| m.source_text.as_ref())
+            && let Some(text) = text.as_mut()
+        {
+            text.text.clone_from(typed);
+        }
         let read = reads(&section);
         let datasheet = library.datasheet(&name).into();
         parts.push(PartRow {
@@ -1403,6 +1456,7 @@ fn library_parts(
             section,
             path: card.file_path.clone().or_else(|| library.root_path.clone()),
             line: text.as_ref().map(|text| text.first_line),
+            site,
             text: text.map(|text| text.text),
             also_in: Vec::new(),
             runs: true,
@@ -1430,7 +1484,13 @@ fn library_parts(
             continue;
         }
         let op_amp = is_op_amp(&interface.ports, interface.description.as_deref());
-        let text = text_of(interface.file_path.as_ref(), &interface.name, true);
+        let (text, site) = text_of(
+            interface.file_path.as_ref(),
+            &interface.name,
+            true,
+            interface.source_line,
+        )
+        .unwrap_or_default();
         parts.push(PartRow {
             key: format!("{}\u{1f}{}", library.name, interface.name),
             card: interface.name.clone(),
@@ -1464,6 +1524,7 @@ fn library_parts(
                 .as_ref()
                 .map(|text| text.first_line)
                 .or(interface.source_line),
+            site,
             text: text.map(|text| text.text),
             also_in: Vec::new(),
             runs: true,
@@ -1762,8 +1823,17 @@ pub struct PartText {
 /// The `.model` card or `.subckt … .ends` block named `name` in `source`.
 pub fn part_text(source: &str, name: &str, subcircuit: bool) -> Option<PartText> {
     let lines = source.lines().collect::<Vec<_>>();
+    part_text_at(&lines, name, subcircuit, None)
+}
+
+fn part_text_at(
+    lines: &[&str],
+    name: &str,
+    subcircuit: bool,
+    source_line: Option<usize>,
+) -> Option<PartText> {
     let opener = if subcircuit { ".subckt" } else { ".model" };
-    let first = lines.iter().position(|line| {
+    let opens = |line: &str| {
         let mut words = line.split_whitespace();
         words
             .next()
@@ -1771,7 +1841,18 @@ pub fn part_text(source: &str, name: &str, subcircuit: bool) -> Option<PartText>
             && words
                 .next()
                 .is_some_and(|word| word.eq_ignore_ascii_case(name))
-    })?;
+    };
+    let first = if let Some(line) = source_line {
+        let index = line.checked_sub(1)?;
+        opens(lines.get(index)?).then_some(index)?
+    } else {
+        let mut matches = lines.iter().enumerate().filter(|(_, l)| opens(l));
+        let (first, _) = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        first
+    };
     let mut last = first;
     if subcircuit {
         while last + 1 < lines.len() {

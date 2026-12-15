@@ -345,6 +345,7 @@ fn a_recovered_edit_of_a_linked_part_is_saved_into_its_file() {
         .expect("the part is listed");
     app.state.model.recovered_model_edit = Some(UnsavedModelEdit {
         key,
+        site: None,
         name: "nch".to_owned(),
         card: "nch".to_owned(),
         library: Some(library),
@@ -370,4 +371,55 @@ fn a_recovered_edit_of_a_linked_part_is_saved_into_its_file() {
         std::fs::read_to_string(folder.0.join("alpha.lib")).expect("the file reads"),
         "* alpha process\n.model nch NMOS (LEVEL=1 VTO=0.6)\n"
     );
+}
+
+#[test]
+fn editing_fast_corner_preserves_typical_in_either_order() {
+    use crate::feature_tests::engineer::{Engineer, Scratch};
+    let tt = ".lib tt\n.model dx d(is=1e-14)\n.endl tt\n";
+    let ff = ".lib ff\n.model dx d(is=1e-12)\n.endl ff\n";
+    for source in [
+        format!("* corners\n{tt}{ff}"),
+        format!("* corners\n{ff}{tt}"),
+    ] {
+        let file = Scratch::new("diodes.lib", &source);
+        let mut e = Engineer::new_project("diodes");
+        assert_eq!(e.add_model_file(&file.0), Ok("diodes".to_owned()));
+        crate::feature_tests::simulate::model_file::place_test_diode(&mut e);
+        e.setup_page("Models");
+        e.model_section("tt", "ff");
+        let mut studio = ModelsStudio::open(e.replay.app);
+        studio.click(|label| label.starts_with("Name: dx,"));
+        studio.click(|label| label == "Edit");
+        let edit = studio.app.state.models.workspace.editing.as_ref().unwrap();
+        assert_eq!(edit.text.to_string(), ".model dx d(is=1e-12)");
+        assert_eq!(edit.site.as_ref().unwrap().section.as_deref(), Some("ff"));
+        type_text(&mut studio, ".model dx d(is=7e-12)");
+        studio.click(|label| label == "Save");
+        assert!(saved_cleanly(&studio), "{}", said(&studio));
+        let expected = source.replace("1e-12", "7e-12");
+        assert_eq!(std::fs::read_to_string(&file.0).unwrap(), expected);
+        let library = studio
+            .app
+            .state
+            .model
+            .model_library_manager
+            .get_library("diodes")
+            .unwrap();
+        assert_eq!(library.source_contents[0].bytes, expected.as_bytes());
+        let catalog = studio.app.state.model.parts_index();
+        assert_eq!(
+            catalog.part_named("diodes", "dx").unwrap().text.as_deref(),
+            Some(".model dx d(is=7e-12)")
+        );
+        studio
+            .app
+            .state
+            .workbench
+            .activate(rspice_app_state::workbench::workspace::Workspace::Models);
+        crate::feature_tests::desktop_review::capture(&mut studio.app, "model-editor");
+        e.replay.app = studio.app;
+        e.top_sheet();
+        crate::feature_tests::simulate::model_file::check_saved_diode(&mut e, 7e-12);
+    }
 }

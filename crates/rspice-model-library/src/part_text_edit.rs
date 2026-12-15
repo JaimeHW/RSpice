@@ -23,6 +23,15 @@ use crate::{
     project_owned_source_path,
 };
 
+/// The exact member and definition selected when the editor was opened.
+/// The line is zero-based and includes any leading lines saved by the editor.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct ModelEditSite {
+    pub member: ModelSourcePin,
+    pub section: Option<String>,
+    pub first_line: usize,
+}
+
 /// One part's text as it was read from its file, and as it is to be written.
 #[derive(Debug, Clone, Copy)]
 pub struct PartTextEdit<'a> {
@@ -45,9 +54,8 @@ struct Line {
 }
 
 /// `bytes`, the file `file`, with the lines of the part `edit` names, as
-/// they read `edit.was`, replaced by `edit.text`. The part is found as the
-/// Models workspace reads it: the first `.model` or `.subckt` line that
-/// names it, with the lines `was` holds around it.
+/// they read `edit.was`, replaced by `edit.text`. A name alone is sufficient
+/// only when the member contains exactly one such declaration.
 ///
 /// Refused, with a sentence, when the file no longer holds the part as it
 /// was read; when the text renames it to a name the file already declares;
@@ -56,6 +64,17 @@ pub fn splice_part_text(
     bytes: &[u8],
     file: &str,
     edit: PartTextEdit<'_>,
+) -> Result<Vec<u8>, String> {
+    splice_part_text_at(bytes, file, edit, None)
+}
+
+/// Replace just the span selected by the parser. Even identical cards in
+/// two different corners must never be interchangeable.
+pub fn splice_part_text_at(
+    bytes: &[u8],
+    file: &str,
+    edit: PartTextEdit<'_>,
+    site: Option<&ModelEditSite>,
 ) -> Result<Vec<u8>, String> {
     if utf16(bytes) {
         return Err(format!(
@@ -90,17 +109,35 @@ pub fn splice_part_text(
         .iter()
         .position(|line| opens(line, edit.subcircuit, edit.card))
         .ok_or_else(changed)?;
-    let first = lines
-        .iter()
-        .position(|line| opens(&text_of(line), edit.subcircuit, edit.card))
-        .ok_or_else(|| format!("{file} no longer holds the {kind} {}.", edit.card))?;
-    let start = first.checked_sub(opener).ok_or_else(changed)?;
-    let range = start..start + was.len();
-    if range.end > lines.len()
-        || !lines[range.clone()]
+    let start = if let Some(site) = site {
+        if digest_of(bytes) != site.member.digest {
+            return Err(changed());
+        }
+        site.first_line
+    } else {
+        let mut matching = lines
             .iter()
-            .zip(&was)
-            .all(|(line, was)| text_of(line) == *was)
+            .enumerate()
+            .filter(|(_, line)| opens(&text_of(line), edit.subcircuit, edit.card));
+        let (first, _) = matching
+            .next()
+            .ok_or_else(|| format!("{file} no longer holds the {kind} {}.", edit.card))?;
+        if matching.next().is_some() {
+            return Err(format!(
+                "More than one {kind} named {} in {file}. Reopen the intended section before saving.",
+                edit.card
+            ));
+        }
+        first.checked_sub(opener).ok_or_else(changed)?
+    };
+    if start >= lines.len() || was.len() > lines.len() - start {
+        return Err(changed());
+    }
+    let range = start..start + was.len();
+    if !lines[range.clone()]
+        .iter()
+        .zip(&was)
+        .all(|(line, was)| text_of(line) == *was)
     {
         return Err(changed());
     }
@@ -363,6 +400,27 @@ mod tests {
             was,
             text,
         }
+    }
+
+    #[test]
+    fn identical_cards_need_the_original_member_revision_and_line() {
+        let file = b".lib tt\n.model dx D\n.endl tt\n.lib ff\n.model dx D\n.endl ff\n";
+        let change = edit("dx", ".model dx D", ".model dx D(is=7p)");
+        assert!(splice_part_text(file, "d.lib", change).is_err());
+        let site = ModelEditSite {
+            member: ModelSourcePin {
+                path: "d.lib".into(),
+                digest: digest_of(file),
+            },
+            section: Some("ff".into()),
+            first_line: 4,
+        };
+        let saved = splice_part_text_at(file, "d.lib", change, Some(&site)).unwrap();
+        assert_eq!(
+            saved,
+            b".lib tt\n.model dx D\n.endl tt\n.lib ff\n.model dx D(is=7p)\n.endl ff\n"
+        );
+        assert!(splice_part_text_at(&saved, "d.lib", change, Some(&site)).is_err());
     }
 
     /// Only the part's lines change: the rest of the file, its other line

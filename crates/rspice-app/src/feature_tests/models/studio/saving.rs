@@ -280,7 +280,9 @@ fn a_saved_card_keeps_the_forms_it_was_typed_in() {
         .editing
         .as_mut()
         .expect("the new card is open")
-        .text = TextSnapshot::from(".model dtyped D(is=10f cjo=2e-14 n=1.05)".to_owned());
+        .text = TextSnapshot::from(
+        ".model dtyped D(is=10f cjo=2e-14 n=1.05)\n* temperature data from bench".to_owned(),
+    );
     let mut studio = ModelsStudio::open(app);
     studio.click(|label| label == "Save");
     bind_diode(&mut studio.app.state, "dtyped");
@@ -299,7 +301,8 @@ fn a_saved_card_keeps_the_forms_it_was_typed_in() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(
-        shown.contains(".model dtyped D(is=10f cjo=2e-14 n=1.05)"),
+        shown.contains(".model dtyped D(is=10f cjo=2e-14 n=1.05)")
+            && shown.contains("temperature data from bench"),
         "the Text tab shows the card as it was typed: {shown}"
     );
 
