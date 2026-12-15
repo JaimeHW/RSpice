@@ -2,7 +2,7 @@
 #![allow(dead_code, non_snake_case, unused_parens, unused_variables)]
 
 use rspice_veriloga_runtime::{GeneratedEvalContext, GeneratedSimulationParameters, GeneratedDdtCoefficients, GeneratedParameterAssignment, GeneratedParameterOrigin, GeneratedVerilogAAcceptedStateShapeIdentity, GeneratedVerilogAParameterBound as B, GeneratedVerilogAParameterDescriptor as P, GeneratedVerilogAPersistentState, GeneratedVerilogARollbackState, GeneratedVerilogATerminalDescriptor, GeneratedVerilogATerminalDirection, boxed_zero_bool_array, boxed_zero_f64_array};
-use rspice_veriloga_runtime::{GeneratedParameterBound as ParameterBound, GENERATED_PARAMETER_MAX_EXCLUSIVE_FLAG as PARAMETER_MAX_EXCLUSIVE_FLAG, GENERATED_PARAMETER_MIN_EXCLUSIVE_FLAG as PARAMETER_MIN_EXCLUSIVE_FLAG, find_generated_parameter_index as find_parameter_index, resolve_generated_parameter_bound as resolve_parameter_bound, validate_generated_finite_parameter as validate_finite_parameter, validate_generated_parameter_bound_indices as validate_parameter_bound_indices, validate_generated_parameter_bounds as validate_parameter_bounds};
+use rspice_veriloga_runtime::{GeneratedParameterBound as ParameterBound, find_generated_parameter_index as find_parameter_index, resolve_generated_parameter_bound as resolve_parameter_bound, validate_generated_finite_parameter as validate_finite_parameter, validate_generated_parameter_bound_indices as validate_parameter_bound_indices, validate_generated_parameter_bounds as validate_parameter_bounds};
 
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -127,9 +127,7 @@ fn validate_parameter_metadata(
 		None => computed_max.or(static_max),
 	};
 	if let (Some(min), Some(max)) = (min, max) {
-		let empty = min.value > max.value
-			|| (min.value == max.value
-				&& flags & (PARAMETER_MIN_EXCLUSIVE_FLAG | PARAMETER_MAX_EXCLUSIVE_FLAG) != 0);
+		let empty = min.value >= max.value;
 		if empty {
 			return Err(format!(
 				"parameter '{}' has an empty range: lower bound {}={} exceeds upper bound {}={}",
@@ -527,7 +525,7 @@ impl Instance {
 	pub const DDT_STATE_COUNT: usize = 13;
 	pub const IDT_STATE_COUNT: usize = 0;
 	pub const IDTMOD_STATE_COUNT: usize = 0;
-	pub const ACCEPTED_STATE_SHAPE_IDENTITY: GeneratedVerilogAAcceptedStateShapeIdentity = GeneratedVerilogAAcceptedStateShapeIdentity::from_bytes([254, 197, 185, 19, 41, 98, 154, 185, 168, 237, 88, 84, 48, 116, 35, 18, 149, 190, 206, 48, 205, 109, 67, 202, 225, 253, 222, 66, 79, 146, 199, 171]);
+	pub const ACCEPTED_STATE_SHAPE_IDENTITY: GeneratedVerilogAAcceptedStateShapeIdentity = GeneratedVerilogAAcceptedStateShapeIdentity::from_bytes([41, 172, 250, 102, 9, 140, 129, 102, 86, 1, 169, 107, 50, 63, 73, 52, 99, 67, 231, 128, 117, 47, 0, 205, 234, 126, 171, 150, 158, 176, 100, 11]);
 	pub const EVENT_STATE_COUNT: usize = 2;
 	pub const ONE_STEP_DAE_SPLIT_SAFE: bool = false;
 	pub const HB_ADMISSIBLE: bool = true;
@@ -535,7 +533,8 @@ impl Instance {
 	pub const HB_PERIODIC_SITES: &'static [rspice_veriloga_runtime::GeneratedPeriodicKind] = &[rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative];
 	pub const REQUIRES_NODESET_PHASE: bool = false;
 	pub const GROUND_REFERENCE: rspice_veriloga_runtime::GroundReference<'static> = rspice_veriloga_runtime::GroundReference::Never;
-	pub const CHECKPOINT_MODEL_IDENTITY: &'static str = "0e591f81000a8a6ab71c4b9b527cef0f7ea1f7b0bbd7703fb9adc5d7b2697b99";
+	pub const CHECKPOINT_MODEL_IDENTITY: &'static str = "c70da2e9d974a41838a472188bfeb01dd4f5634945e718a9c29e1ed6a571edb9";
+	pub const LIMEXP_MODE: &'static str = "legacy";
 
 	pub fn new(nodes: &[usize]) -> Self {
 		Self::try_new_with_parameters(nodes, &[]).expect("invalid generated Verilog-A instance defaults")
