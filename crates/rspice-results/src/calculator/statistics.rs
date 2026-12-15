@@ -20,6 +20,7 @@ use super::evaluator::EvaluationError;
 use super::measures::{Argument, keyword, number};
 use super::series::Series;
 use super::value::RealValue;
+use crate::compensated::Sum;
 
 /// The reduction for `name`, already lower-cased.
 pub(super) fn lookup(name: &str) -> Option<super::measures::Reduction> {
@@ -34,10 +35,32 @@ pub(super) fn lookup(name: &str) -> Option<super::measures::Reduction> {
     })
 }
 
-/// The moments of a trace about its mean: its x-span, mean, and the second,
-/// third and fourth central moments per unit of x.
+/// Keep a DC offset separate from the mean excursion. Adding them can
+/// round the mean to one endpoint when the ripple is only one ulp.
+#[derive(Default)]
+struct Center {
+    reference: f64,
+    offset: f64,
+}
+
+impl Center {
+    fn deviation(&self, value: f64) -> f64 {
+        (value - self.reference) - self.offset
+    }
+}
+
+/// Use powers of two so scaling cannot erase a last-bit change. The
+/// fourth power of an ordinary signal fits comfortably without scaling.
+fn amplitude_scale(peak: f64) -> f64 {
+    if peak == 0.0 || (1e-48..=1e48).contains(&peak) {
+        1.0
+    } else {
+        2.0_f64.powi((peak.log2().floor() as i32).clamp(-1022, 1023))
+    }
+}
+
 struct Moments {
-    mean: f64,
+    scale: f64,
     second: f64,
     third: f64,
     fourth: f64,
@@ -50,8 +73,10 @@ fn defined(y0: f64, y1: f64) -> bool {
 
 /// The trace's checks, made in the first pass: an x-axis that runs one way
 /// with some width, and some of it defined. Its defined span and mean.
-fn first_pass(name: &str, series: &Series) -> Result<(f64, f64), EvaluationError> {
-    let (mut span, mut area) = (0.0, 0.0);
+fn first_pass(name: &str, series: &Series) -> Result<(f64, Center, f64), EvaluationError> {
+    let mut peak = 0.0_f64;
+    let (mut span, mut area) = (Sum::default(), Sum::default());
+    let mut reference = None;
     let (mut rises, mut falls) = (false, false);
     let mut previous: Option<(f64, f64)> = None;
     let (mut count, mut undefined) = (0usize, false);
@@ -66,10 +91,12 @@ fn first_pass(name: &str, series: &Series) -> Result<(f64, f64), EvaluationError
         if let Some((x0, y0)) = previous {
             rises |= x > x0;
             falls |= x < x0;
-            if defined(y0, y) {
+            if x0 != x && defined(y0, y) {
                 let dx = (x - x0).abs();
-                span += dx;
-                area += dx * (y0 + y) / 2.0;
+                let base = *reference.get_or_insert(y0);
+                peak = peak.max(y0.abs()).max(y.abs());
+                span.add(dx);
+                area.add(dx * (y0 - base).midpoint(y - base));
             }
         }
         previous = Some((x, y));
@@ -79,6 +106,7 @@ fn first_pass(name: &str, series: &Series) -> Result<(f64, f64), EvaluationError
             "{name} needs an x-axis that runs one way; this sweep turns back"
         )));
     }
+    let span = span.value();
     if count > 0 && span == 0.0 && undefined {
         return Err(EvaluationError::MathError(format!(
             "{name} reads a trace with no defined span: its samples are undefined"
@@ -89,34 +117,46 @@ fn first_pass(name: &str, series: &Series) -> Result<(f64, f64), EvaluationError
             "{name} needs a trace that spans some of its x-axis"
         )));
     }
-    Ok((span, area / span))
+    let center = Center {
+        reference: reference.expect("positive span has a defined segment"),
+        offset: area.value() / span,
+    };
+    if !center.offset.is_finite() {
+        return Err(EvaluationError::MathError(format!(
+            "{name} exceeds the available numeric range"
+        )));
+    }
+    Ok((span, center, amplitude_scale(peak)))
 }
 
 /// The central moments of the trace, each segment integrated exactly:
 /// over a segment from `a` to `b` about the mean, ∫(y − μ)ᵏ dx is
 /// dx · (aᵏ + aᵏ⁻¹b + … + bᵏ) / (k + 1).
-fn moments(name: &str, series: &Series) -> Result<Moments, EvaluationError> {
-    let (span, mean) = first_pass(name, series)?;
-    let (mut second, mut third, mut fourth) = (0.0, 0.0, 0.0);
+fn moments<const SHAPE: bool>(name: &str, series: &Series) -> Result<Moments, EvaluationError> {
+    let (span, center, scale) = first_pass(name, series)?;
+    let normalize = scale.recip();
+    let (mut second, mut third, mut fourth) = (Sum::default(), Sum::default(), Sum::default());
     let mut previous: Option<(f64, f64)> = None;
     for (x, y) in series.pairs() {
-        let b = y - mean;
+        let b = center.deviation(y) * normalize;
         if let Some((x0, a)) = previous
             && defined(a, b)
         {
             let dx = (x - x0).abs();
             let (a2, b2) = (a * a, b * b);
-            second += dx * (a2 + a * b + b2) / 3.0;
-            third += dx * (a2 * a + a2 * b + a * b2 + b2 * b) / 4.0;
-            fourth += dx * (a2 * a2 + a2 * a * b + a2 * b2 + a * b2 * b + b2 * b2) / 5.0;
+            second.add(dx * (a2 + a * b + b2) / 3.0);
+            if SHAPE {
+                third.add(dx * (a2 * a + a2 * b + a * b2 + b2 * b) / 4.0);
+                fourth.add(dx * (a2 * a2 + a2 * a * b + a2 * b2 + a * b2 * b + b2 * b2) / 5.0);
+            }
         }
         previous = Some((x, b));
     }
     Ok(Moments {
-        mean,
-        second: second / span,
-        third: third / span,
-        fourth: fourth / span,
+        scale,
+        second: second.value() / span,
+        third: third.value() / span,
+        fourth: fourth.value() / span,
     })
 }
 
@@ -127,49 +167,68 @@ fn reads_a_sample(name: &str, rest: &[Argument]) -> Result<bool, EvaluationError
 }
 
 /// The unweighted variance of the defined samples, divided by N − 1.
-fn sample_variance(name: &str, series: &Series) -> Result<f64, EvaluationError> {
-    let (mut count, mut sum) = (0usize, 0.0);
+fn sample_variance(name: &str, series: &Series) -> Result<(f64, f64), EvaluationError> {
+    let mut peak = 0.0_f64;
+    let (mut count, mut sum) = (0usize, Sum::default());
+    let mut center = Center::default();
     for (_, y) in series.pairs().filter(|(_, y)| y.is_finite()) {
+        if count == 0 {
+            center.reference = y;
+        }
         count += 1;
-        sum += y;
+        peak = peak.max(y.abs());
+        sum.add(y - center.reference);
     }
     if count < 2 {
         return Err(EvaluationError::MathError(format!(
             "{name} of a sample needs at least two defined samples"
         )));
     }
-    let mean = sum / count as f64;
-    let squares: f64 = series
-        .pairs()
-        .filter(|(_, y)| y.is_finite())
-        .map(|(_, y)| (y - mean) * (y - mean))
-        .sum();
-    Ok(squares / (count - 1) as f64)
+    center.offset = sum.value() / count as f64;
+    if !center.offset.is_finite() {
+        return Err(EvaluationError::MathError(format!(
+            "{name} exceeds the available numeric range"
+        )));
+    }
+    let scale = amplitude_scale(peak);
+    let normalize = scale.recip();
+    let mut squares = Sum::default();
+    for (_, y) in series.pairs().filter(|(_, y)| y.is_finite()) {
+        squares.add((center.deviation(y) * normalize).powi(2));
+    }
+    Ok((squares.value() / (count - 1) as f64, scale))
 }
 
-fn variance_of(name: &str, series: &Series, rest: &[Argument]) -> Result<f64, EvaluationError> {
+/// Variance in scaled units and the amplitude of one unit. Keep these
+/// separate until after the square root, even when variance itself would
+/// underflow or overflow in the signal's original units.
+fn variance_of(
+    name: &str,
+    series: &Series,
+    rest: &[Argument],
+) -> Result<(f64, f64), EvaluationError> {
     if reads_a_sample(name, rest)? {
         sample_variance(name, series)
     } else {
-        moments(name, series).map(|moments| moments.second)
+        moments::<false>(name, series).map(|m| (m.second, m.scale))
     }
 }
 
-/// `stddev(x[, type])` — the standard deviation of the signal's values.
 fn stddev(name: &str, series: &Series, rest: &[Argument]) -> Result<RealValue, EvaluationError> {
-    variance_of(name, series, rest).map(|variance| RealValue::Scalar(variance.sqrt()))
+    let (variance, scale) = variance_of(name, series, rest)?;
+    Ok(RealValue::Scalar(variance.sqrt() * scale))
 }
 
-/// `variance(x[, type])` — the variance of the signal's values.
 fn variance(name: &str, series: &Series, rest: &[Argument]) -> Result<RealValue, EvaluationError> {
-    variance_of(name, series, rest).map(RealValue::Scalar)
+    let (variance, scale) = variance_of(name, series, rest)?;
+    Ok(RealValue::Scalar(variance * scale * scale))
 }
 
 /// The standardized moment `order` (3 or 4), refused for a constant trace,
 /// which has no spread to standardize by.
 fn standardized(name: &str, series: &Series, order: i32) -> Result<f64, EvaluationError> {
-    let moments = moments(name, series)?;
-    if moments.second <= f64::EPSILON * f64::EPSILON * moments.mean.abs().max(f64::MIN_POSITIVE) {
+    let moments = moments::<true>(name, series)?;
+    if moments.second == 0.0 {
         return Err(EvaluationError::MathError(format!(
             "{name} of a constant trace is undefined: it has no spread"
         )));
@@ -232,7 +291,7 @@ fn quantile(name: &str, series: &Series, share: f64) -> Result<f64, EvaluationEr
         return Ok(low);
     }
     loop {
-        let middle = low + (high - low) / 2.0;
+        let middle = low.midpoint(high);
         if middle <= low || middle >= high {
             return Ok(high);
         }

@@ -98,26 +98,24 @@ impl Thresholds {
             Region::Band
         }
     }
+}
 
-    /// The instants strictly inside the segment `(x0, y0)`–`(x1, y1)` at
-    /// which the linear segment crosses a threshold, in time order.
-    fn crossings(&self, x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<f64> {
-        let levels: &[f64] = if self.single {
-            &[self.high][..]
-        } else if y1 >= y0 {
-            &[self.low, self.high][..]
-        } else {
-            &[self.high, self.low][..]
-        };
-        let (lo, hi) = if y0 <= y1 { (y0, y1) } else { (y1, y0) };
-        levels
-            .iter()
-            .filter(|&&level| lo < level && level < hi)
-            .map(|&level| {
-                let fraction = (level - y0) / (y1 - y0);
-                (x0 + fraction * (x1 - x0)).clamp(x0, x1)
-            })
-            .collect()
+/// Interpolate from the nearer endpoint, preserving small offsets near the
+/// end of a segment. Opposite finite extremes can have an infinite difference.
+fn crossing(x0: f64, y0: f64, x1: f64, y1: f64, level: f64) -> f64 {
+    let (y0, y1, level) = if (y1 - y0).is_finite() {
+        (y0, y1, level)
+    } else {
+        (y0 * 0.5, y1 * 0.5, level * 0.5)
+    };
+    let left = (level - y0).abs();
+    let right = (y1 - level).abs();
+    let (from, to) = if left <= right { (x0, x1) } else { (x1, x0) };
+    let fraction = left.min(right) / (y1 - y0).abs();
+    if (to - from).is_finite() {
+        from + fraction * (to - from)
+    } else {
+        (1.0 - fraction) * from + fraction * to
     }
 }
 
@@ -269,19 +267,28 @@ fn convert(
             // A vertical step: the value jumps at this instant.
             conversion.enter(xi, thresholds.region(yi));
         } else {
-            // Each piece between crossings lies in one region, which its
-            // midpoint names; it starts at its first instant. A sample that
-            // sits exactly on a threshold is classified by where the signal
-            // goes next, which is where its level changes.
-            let mut cuts = vec![x0];
-            cuts.extend(thresholds.crossings(x0, y0, xi, yi));
-            cuts.push(xi);
-            for piece in cuts.windows(2) {
-                let (from, to) = (piece[0], piece[1]);
-                if to > from {
-                    let middle = 0.5 * (from + to);
-                    let value = y0 + (yi - y0) * ((middle - x0) / (xi - x0));
-                    conversion.enter(from, thresholds.region(value));
+            // A monotone segment crosses each boundary at most once. Enter
+            // the regions in signal order, even if the interval contains no
+            // representable midpoint. Equality belongs to the outer regions.
+            let at = |level| crossing(x0, y0, xi, yi, level);
+            if yi > y0 {
+                if !thresholds.single && y0 <= thresholds.low && yi > thresholds.low {
+                    conversion.enter(at(thresholds.low), Region::Band);
+                }
+                if y0 < thresholds.high && yi >= thresholds.high {
+                    conversion.enter(at(thresholds.high), Region::High);
+                }
+            } else if yi < y0 {
+                if y0 >= thresholds.high && yi < thresholds.high {
+                    let next = if thresholds.single {
+                        Region::Low
+                    } else {
+                        Region::Band
+                    };
+                    conversion.enter(at(thresholds.high), next);
+                }
+                if !thresholds.single && y0 > thresholds.low && yi <= thresholds.low {
+                    conversion.enter(at(thresholds.low), Region::Low);
                 }
             }
         }
@@ -334,20 +341,29 @@ pub struct EventWord {
     pub end: f64,
 }
 
-/// The integer a word denotes, or `None` when a bit is not 0 or 1.
+/// The integer a word denotes, or `None` when a bit is not 0 or 1. Sign
+/// extend before converting to a sample. Subtracting 2^width after the
+/// conversion would turn e.g. 64 ones into zero instead of -1.
 fn word_value(bits: &[Option<bool>], signed: bool) -> Option<f64> {
-    let mut value = 0.0_f64;
-    for bit in bits {
-        value = value.mul_add(2.0, f64::from(u8::from((*bit)?)));
+    let negative = signed && bits.first().copied().flatten() == Some(true);
+    let mut integer = if negative { -1_i128 } else { 0 };
+    // Keep all bits of ordinary buses until the final rounding. Extend
+    // still wider imported buses from the signed prefix.
+    let (prefix, tail) = bits.split_at(bits.len().min(127));
+    for bit in prefix {
+        integer = (integer << 1) | i128::from((*bit)?);
     }
-    if signed && bits.first().copied().flatten() == Some(true) {
-        value -= 2_f64.powi(i32::try_from(bits.len()).unwrap_or(i32::MAX));
+    let mut value = integer as f64;
+    for bit in tail {
+        value = value.mul_add(2.0, f64::from(u8::from((*bit)?)));
     }
     Some(value)
 }
 
 /// `analog(bus)` — the word's integer value as a staircase through the
-/// analysis' end, with a hole where a word denotes no integer.
+/// analysis' end, with a hole where a word denotes no integer. Samples are
+/// binary64: integers above 2^53 in magnitude can round. Read the digital
+/// lane for the exact bits.
 pub fn analog_staircase(word: &EventWord) -> Result<RealValue, EvaluationError> {
     if word.times.is_empty() || word.times.len() != word.words.len() {
         return Err(EvaluationError::MathError(

@@ -1,6 +1,7 @@
 //! Exact piecewise-linear interval moments with explicit missing coverage.
 //! Axis and signal scaling keep finite extreme inputs out of squared overflow.
 
+use crate::compensated::Sum;
 use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -334,28 +335,6 @@ fn point_statistics(
         mean: value,
         rms: value.abs(),
     })
-}
-
-#[derive(Default)]
-struct Sum {
-    sum: f64,
-    correction: f64,
-}
-
-impl Sum {
-    fn add(&mut self, value: f64) {
-        let next = self.sum + value;
-        self.correction += if self.sum.abs() >= value.abs() {
-            (self.sum - next) + value
-        } else {
-            (value - next) + self.sum
-        };
-        self.sum = next;
-    }
-
-    fn value(self) -> f64 {
-        self.sum + self.correction
-    }
 }
 
 #[cfg(test)]

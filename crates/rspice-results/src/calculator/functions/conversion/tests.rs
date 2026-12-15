@@ -241,6 +241,38 @@ fn a_sample_on_the_threshold_is_high_and_changes_where_the_signal_leaves_it() {
 }
 
 #[test]
+fn very_short_ramps_switch_at_the_representable_crossing() {
+    // Neither half of this segment has a representable midpoint.
+    let start = 1_f64.next_up();
+    let edge = start.next_up();
+    let end = edge.next_up();
+    for (a, b) in [(0., 1.), (1., 0.)] {
+        let wave = RealValue::create_waveform(vec![start, end], vec![a, b]);
+        let (x, y) = digital_of(vec![wave, scalar(0.5)]);
+        assert_eq!(edges(&x, &y), [(start, a), (edge, b)]);
+    }
+}
+
+#[test]
+fn final_sample_can_reach_a_threshold_exactly() {
+    for (start, end, expected) in [(0., 0.75, 1.), (1., 0.25, 0.)] {
+        let wave = RealValue::create_waveform(vec![0., 1.], vec![start, end]);
+        let (x, y) = digital_of(vec![wave, scalar(0.75), scalar(0.25)]);
+        assert_eq!(edges(&x, &y), [(0., start), (1., expected)]);
+    }
+    let wave = RealValue::create_waveform(vec![0., 1.], vec![0., 0.5]);
+    let (x, y) = digital_of(vec![wave, scalar(0.5)]);
+    assert_eq!(edges(&x, &y), [(0., 0.), (1., 1.)]);
+}
+
+#[test]
+fn finite_opposite_extremes_cross_zero_in_the_middle() {
+    let wave = RealValue::create_waveform(vec![0., 2.], vec![-f64::MAX, f64::MAX]);
+    let (x, y) = digital_of(vec![wave, scalar(0.)]);
+    assert_eq!(edges(&x, &y), [(0., 0.), (1., 1.)]);
+}
+
+#[test]
 fn digital_refuses_what_has_no_reading() {
     let refuse = |args: Vec<RealValue>| FunctionRegistry::dispatch("digital", args).unwrap_err();
     assert!(
@@ -291,6 +323,29 @@ fn held_values(value: &RealValue) -> Vec<(f64, f64)> {
         panic!("analog did not return a waveform")
     };
     edges(x, y)
+}
+
+#[test]
+fn signed_bus_steps_keep_small_negatives_and_exact_event_times_at_wide_widths() {
+    for width in [8, 53, 54, 64] {
+        let ones = "1".repeat(width);
+        let zero = "0".repeat(width);
+        let min = format!("1{}", &zero[1..]);
+        let high_z = format!("z{}", &zero[1..]);
+        let mut bus = word(&[0., 1., 3., 5.], &[&ones, &zero, &min, &high_z], true, 8.);
+        let RealValue::Waveform(times, values) = analog_staircase(&bus).unwrap() else {
+            panic!("expected steps")
+        };
+        let minimum = -2_f64.powi(width as i32 - 1);
+        assert_eq!(times[..], [0., 1., 1., 3., 3., 5., 5., 8.]);
+        assert_eq!(values[..6], [-1., -1., 0., 0., minimum, minimum]);
+        assert!(values[6..].iter().all(|value| value.is_nan()));
+        bus.signed = false;
+        assert_eq!(
+            held_values(&analog_staircase(&bus).unwrap())[0].1,
+            ((1_u128 << width) - 1) as f64
+        );
+    }
 }
 
 #[test]
