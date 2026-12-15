@@ -160,6 +160,48 @@ fn a_disabled_junction_does_not_publish_its_undefined_proposal() {
 }
 
 #[test]
+fn a_specialized_child_keeps_its_parents_limexp_equation() {
+    let source = "module junction(p); inout p; electrical p;
+        parameter string kind=\"off\";
+        analog if (kind==\"on\") I(p)<+limexp(V(p));
+        endmodule
+        module parent(p); inout p; electrical p;
+        junction #(.kind(\"on\")) j(p); endmodule";
+    for limexp in [LimexpMode::Strict, LimexpMode::Legacy] {
+        let report = VerilogACompiler::new(CompilerOptions {
+            limexp,
+            ..Default::default()
+        })
+        .compile_runtime(source, Some("parent"))
+        .unwrap();
+        let mut d = DeviceFixture {
+            model: report.model,
+            canonical_ir: report.canonical_ir,
+        }
+        .device("P", &[1]);
+        let slope = stamp(&mut d, 90.0, Mode::NewtonLimited).1;
+        let strict = limexp == LimexpMode::Strict;
+        close(
+            slope,
+            if strict {
+                16.0_f64.exp()
+            } else {
+                80.0_f64.exp()
+            },
+        );
+        assert_eq!(d.limiter_converged(), !strict);
+        close(
+            stamp(&mut d, 90.0, Mode::SmallSignal).1,
+            if strict {
+                90.0_f64.exp()
+            } else {
+                80.0_f64.exp()
+            },
+        );
+    }
+}
+
+#[test]
 fn a_stateful_limexp_must_be_visited_every_iteration() {
     let compiler = VerilogACompiler::new(CompilerOptions {
         limexp: LimexpMode::Strict,

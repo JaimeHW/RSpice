@@ -1372,7 +1372,7 @@ pub(super) fn specialize_module(
         crate::parser::expand_specialized_generates(&mut source)?;
     }
     validate_parameter_ranges(&source, path)?;
-    let mut analyzer = super::SemanticAnalyzer::new();
+    let mut analyzer = super::SemanticAnalyzer::new().with_limexp(analyzed.limexp);
     analyzer.disciplines = analyzed.disciplines.clone();
     analyzer.implicit_discrete_ports = super::interconnect::implicitly_discrete_ports_of(
         &analyzed.source,
