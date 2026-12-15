@@ -165,6 +165,62 @@ for level in calls {{ println!("{{:x}}",f64::to_bits(level)); }}
     );
 }
 
+#[test]
+fn emitted_monitor_retries_without_publishing_or_losing_its_registration() {
+    use rspice_veriloga::canonical_ir::cfg::CfgValueKind;
+    let artifact = artifact(
+        r#"`include "disciplines.vams"
+module watcher(p,n);
+inout p,n; electrical p,n;
+analog begin
+    if (V(p,n) == 0) $monitor("%.17g %.17g", $abstime, V(p,n));
+    I(p,n) <+ V(p,n);
+end
+endmodule"#,
+    );
+    let cfg = CfgModel::from_hir(&artifact.hir, &artifact.mir).unwrap();
+    let mut wanted = cfg.event_state_candidates.clone();
+    let slots = wanted.len();
+    wanted.extend(
+        cfg.function.values.iter().filter_map(|value| {
+            matches!(value.kind, CfgValueKind::AnalogTask(_)).then_some(value.id)
+        }),
+    );
+    let (function, wanted) = optimize_cfg(&cfg.function, &wanted);
+    let (body, names) = emit_body(&function, &wanted, &EmitBindings::default()).unwrap();
+    let next = names[..slots].join(", ");
+    let program = format!(
+        r#"#![allow(unused_variables,unused_mut,unused_parens,dead_code,non_snake_case)]
+{RUNTIME_PRELUDE}
+mod rspice_veriloga_runtime {{
+    pub enum AnalogTaskKind {{ Monitor }}
+    pub enum AnalogTaskArgument {{ Real(f64), Integer(i64), String(String) }}
+}}
+fn main() {{
+    use rspice_veriloga_runtime::{{AnalogTaskArgument as Arg, AnalogTaskKind}};
+    let mut event_state = [0.0f64; {slots}];
+    for (point, voltage) in [0.0f64, 1.0, 1.0, 1.0, 2.0].into_iter().enumerate() {{
+        let time = point as f64;
+        let node_potentials = [voltage, 0.0];
+        let mut calls = Vec::new();
+        let mut analog_output = |_:u32, _:AnalogTaskKind, _:f64, args: Box<[Arg]>| {{
+            let [Arg::String(_), Arg::Real(t), Arg::Real(v)] = &*args else {{ panic!() }};
+            calls.extend([*t,*v]);
+        }};
+        {body}
+        if point == 1 {{ continue; }}
+        event_state = [{next}];
+        for value in calls {{ println!("{{:x}}",value.to_bits()); }}
+    }}
+}}
+"#
+    );
+    assert_eq!(
+        compile_and_run(&scratch("monitor-effects"), "monitor_effects", &program),
+        [0.0, 0.0, 2.0, 1.0, 4.0, 2.0]
+    );
+}
+
 /// A generated model has no task table at run time, so an output task
 /// journals its whole typed argument list, literals included, in source order.
 #[test]

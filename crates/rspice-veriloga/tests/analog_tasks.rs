@@ -426,6 +426,87 @@ fn canonical_validation_rejects_task_metadata_that_disagrees_with_execution() {
 }
 
 #[test]
+fn file_close_without_file_monitors_needs_no_monitor_state() {
+    let fixture = fixture(r#"$monitor("%g", V(p,n)); $fclose(5);"#);
+    assert!(
+        !fixture
+            .model
+            .variable_names
+            .iter()
+            .any(|name| name.starts_with("$rspice$monitor_fd"))
+    );
+}
+
+#[test]
+fn file_monitor_can_register_again_after_a_close_on_a_previous_point() {
+    let fixture = fixture(
+        r#"
+        if (V(p,n) == 0 || V(p,n) == 3) $fmonitor(5, "%g", V(p,n));
+        if (V(p,n) == 1) $fclose(5);
+    "#,
+    );
+    for _ in 0..2 {
+        let mut device = fixture.device("REUSE", &[1, 0]);
+        use AnalogTaskKind::{FileClose, FileMonitor};
+        for (voltage, expected) in [
+            (0.0, Some(FileMonitor)),
+            (1.0, Some(FileClose)),
+            (2.0, None),
+            (3.0, Some(FileMonitor)),
+            (4.0, Some(FileMonitor)),
+        ] {
+            device.update_voltages(&[voltage]);
+            device.try_evaluate().unwrap();
+            device.try_advance_state().unwrap();
+            let calls = accepted(&mut device);
+            assert!(
+                calls.iter().map(|call| call.kind).eq(expected),
+                "at {voltage} V: {calls:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_registered_monitor_does_not_redraw_or_publish_during_observation() {
+    let fixture = fixture(
+        r#"
+        if(V(p,n)==0) $monitor("%s %d %d %g", "word", i, $random, V(p,n));
+        i=V(p,n);
+    "#,
+    );
+    let mut device = fixture.device("MON", &[1, 0]);
+    let mut draw = None;
+    for voltage in [0.0, 1.0, 2.0] {
+        device.update_voltages(&[voltage]);
+        device.try_evaluate().unwrap();
+        fixture.observe(&mut device);
+        device.try_compute_jacobian().unwrap();
+        assert!(accepted(&mut device).is_empty());
+        device.try_advance_state().unwrap();
+        let calls = accepted(&mut device);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].kind, AnalogTaskKind::Monitor);
+        use AnalogTaskArgument::{Integer, Real, String};
+        let [
+            String(format),
+            String(word),
+            Integer(i),
+            Integer(value),
+            Real(signal),
+        ] = &*calls[0].arguments
+        else {
+            panic!("{calls:?}")
+        };
+        assert_eq!(format, "%s %d %d %g");
+        assert_eq!(word, "word");
+        assert_eq!(*i, voltage as i64);
+        assert_eq!(*draw.get_or_insert(*value), *value);
+        assert_eq!(*signal, voltage);
+    }
+}
+
+#[test]
 fn output_tasks_publish_their_typed_arguments_and_line_only_from_accepted_points() {
     let fixture = DeviceFixture::compile(
         "module printer(p,n);

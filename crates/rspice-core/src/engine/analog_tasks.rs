@@ -85,20 +85,15 @@ fn model_finish(
 
 /// One accepted analog output call as the run's HDL output record (a call
 /// whose model has no source text names the model as its file), or `None`
-/// for a call that prints nothing: a `$monitor` whose arguments have not
-/// changed since it last printed, or any call at a small-signal frequency
+/// for a call at a small-signal frequency
 /// point, which linearizes the accepted bias rather than evaluating the model
 /// at a new solution.
 fn analog_output_record(
     event: &AnalogTaskEvent<'_>,
     point: ModelFinishPoint,
-    monitors: &mut std::collections::HashMap<(String, u32), Box<[AnalogTaskArgument]>>,
 ) -> Option<crate::config::HdlOutputRecord> {
     use crate::config::{HdlOrigin, HdlOutputRecord, HdlSeverity, HdlStream};
     let point = output_point(point)?;
-    if event.call.kind == AnalogTaskKind::Monitor && !monitor_has_news(event, monitors) {
-        return None;
-    }
     let mut text = format_analog_output(event);
     let stream = match event.call.kind {
         AnalogTaskKind::Info => HdlStream::Diagnostic {
@@ -146,20 +141,6 @@ fn output_point(point: ModelFinishPoint) -> Option<crate::config::HdlPoint> {
     })
 }
 
-/// Whether a `$monitor` or `$fmonitor` call's arguments changed since it
-/// last printed (LRM 2.4 section 9.4.1), remembering them when they did.
-fn monitor_has_news(
-    event: &AnalogTaskEvent<'_>,
-    monitors: &mut std::collections::HashMap<(String, u32), Box<[AnalogTaskArgument]>>,
-) -> bool {
-    let key = (event.instance.to_owned(), event.call.site);
-    if monitors.get(&key) == Some(&event.call.arguments) {
-        return false;
-    }
-    monitors.insert(key, event.call.arguments.clone());
-    true
-}
-
 /// The descriptor a file task's first operand names: an integer holds the
 /// descriptor's 32 bits.
 fn task_descriptor(event: &AnalogTaskEvent<'_>) -> Option<u32> {
@@ -177,7 +158,6 @@ fn task_descriptor(event: &AnalogTaskEvent<'_>) -> Option<u32> {
 fn analog_file_records(
     event: &AnalogTaskEvent<'_>,
     point: ModelFinishPoint,
-    monitors: &mut std::collections::HashMap<(String, u32), Box<[AnalogTaskArgument]>>,
     files: Option<&mut dyn rspice_veriloga_runtime::AnalogFileTable>,
 ) -> Vec<crate::config::HdlOutputRecord> {
     use crate::config::{HdlOrigin, HdlOutputRecord, HdlSeverity, HdlStream};
@@ -210,9 +190,6 @@ fn analog_file_records(
     let Some(descriptor) = task_descriptor(event) else {
         return vec![warning("the descriptor is not an integer".into())];
     };
-    if event.call.kind == AnalogTaskKind::FileMonitor && !monitor_has_news(event, monitors) {
-        return Vec::new();
-    }
     let text = (event.call.kind != AnalogTaskKind::FileClose).then(|| {
         let mut text =
             format_analog_arguments(&event.call.arguments[1..], event.instance, event.model);
@@ -538,11 +515,10 @@ impl Engine {
         })?;
         let mut invalid = None;
         let output = circuit.analog_task_output.clone();
-        let mut monitors = std::mem::take(&mut circuit.analog_monitor_values);
         let visited = circuit.visit_accepted_analog_tasks(&mut |mut event| {
             if event.call.kind.is_output() {
                 if let Some(sink) = &output
-                    && let Some(record) = analog_output_record(&event, point, &mut monitors)
+                    && let Some(record) = analog_output_record(&event, point)
                 {
                     sink.emit(&record);
                 }
@@ -550,7 +526,7 @@ impl Engine {
             }
             if event.call.kind.writes_file() {
                 let files = event.files.take();
-                let records = analog_file_records(&event, point, &mut monitors, files);
+                let records = analog_file_records(&event, point, files);
                 if let Some(sink) = &output {
                     for record in &records {
                         sink.emit(record);
@@ -583,7 +559,6 @@ impl Engine {
                 sink.emit(&analog_finish_record(&event, point, level, fatal_message));
             }
         });
-        circuit.analog_monitor_values = monitors;
         visited.map_err(SimulationError::Circuit)?;
         #[cfg(feature = "veriloga")]
         for (instance, model, text) in circuit.take_analog_file_warnings() {

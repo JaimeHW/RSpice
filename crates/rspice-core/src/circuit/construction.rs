@@ -149,7 +149,6 @@ impl CircuitData {
             #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
             veriloga_point_time: 0.0,
             analog_task_output: None,
-            analog_monitor_values: HashMap::new(),
             converter_insertions: Vec::new(),
             noiseless_devices: std::collections::HashSet::new(),
             #[cfg(feature = "veriloga")]

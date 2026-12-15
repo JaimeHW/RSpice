@@ -601,8 +601,9 @@ use super::*;
 // Version 192 distinguishes generated digital storage from authored signals.
 // Version 193 records memory-word arguments to `$dumpvars`.
 // Version 194 keys compiled external Verilog-A by its limexp equation.
+// Version 195 compiles monitors as persistent accepted-state observations.
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 194;
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 195;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

@@ -927,10 +927,6 @@ pub struct CircuitData {
     /// Where accepted analog output tasks (`$strobe`, `$display`, ...)
     /// print: the run's HDL output sink, when the run has one.
     pub(crate) analog_task_output: Option<std::sync::Arc<dyn crate::config::HdlOutputSink>>,
-    /// The arguments each `$monitor` call last printed, by instance and
-    /// site: a monitor prints again only when one of them changes.
-    pub(crate) analog_monitor_values:
-        HashMap<(String, u32), Box<[rspice_veriloga_runtime::AnalogTaskArgument]>>,
     /// Every converter the build inserted on a mixed boundary; see
     /// [`CircuitData::converter_insertions`].
     pub(crate) converter_insertions: Vec<ConverterInsertion>,

@@ -85,6 +85,224 @@ fn stdout(records: &[HdlOutputRecord]) -> Vec<String> {
         .collect()
 }
 
+#[test]
+fn analog_monitor_follows_accepted_values_across_rejected_trials() {
+    let directory = scratch("monitor_accepted");
+    for registration in ["@(initial_step)", ""] {
+        let body = format!(
+            "{registration} $monitor(\"watch %.17g %.17g\", $abstime, r);\n\
+             r = 2.0*V(x);\n@(cross(V(x)-0.25,+1)) a = 1;\n\
+             $debug(\"trial %.17g\", $abstime);"
+        );
+        let (outcome, records) = run(&directory, &body, 10e-9);
+        let SimulationOutcome::Completed(result) = outcome.unwrap() else {
+            panic!("run ended early")
+        };
+        let samples = result.try_voltage_waveform_named("X").unwrap();
+        let lines = stdout(&records);
+        let observed: Vec<_> = lines
+            .iter()
+            .filter_map(|line| {
+                let row = line.strip_prefix("watch ")?.trim();
+                let (time, value) = row.split_once(' ').unwrap();
+                Some((time.parse::<f64>().unwrap(), value.parse::<f64>().unwrap()))
+            })
+            .collect();
+        assert_eq!(
+            observed.len(),
+            result.time.len(),
+            "{registration}: {observed:?}"
+        );
+        for ((time, value), (&accepted, &volts)) in
+            observed.iter().zip(result.time.iter().zip(samples))
+        {
+            assert_eq!(*time, accepted);
+            assert!((value - 2.0 * volts).abs() < 1e-10);
+        }
+        assert!(
+            lines
+                .iter()
+                .filter_map(|line| line.strip_prefix("trial "))
+                .any(|time| !result.time.contains(&time.trim().parse::<f64>().unwrap()))
+        );
+    }
+}
+
+#[test]
+fn analog_monitor_prints_bare_clocks_without_triggering_on_them() {
+    let directory = scratch("monitor_clocks");
+    for (expression, changes) in [
+        ("$abstime", false),
+        ("$realtime", false),
+        ("2.0*$abstime", true),
+    ] {
+        let (outcome, records) = run(
+            &directory,
+            &format!("$monitor(\"watch %.17g %g\", {expression}, 7.0);"),
+            1e-9,
+        );
+        let SimulationOutcome::Completed(result) = outcome.unwrap() else {
+            panic!("run ended early")
+        };
+        let lines = stdout(&records);
+        assert_eq!(
+            lines.len(),
+            if changes { result.time.len() } else { 1 },
+            "{expression}: {lines:?}"
+        );
+        assert!(lines[0].starts_with("watch 0 7"), "{lines:?}");
+    }
+}
+
+#[test]
+fn analog_monitor_replacement_guards_inactive_expressions_and_stops_with_the_model() {
+    let directory = scratch("monitor_control");
+    let (outcome, records) = run(
+        &directory,
+        r#"
+        @(initial_step) $monitor("first %.17g", V(x));
+        @(cross(V(x)-0.1,+1)) $monitor("second %.17g", ln(V(x)));
+        @(cross(V(x)-0.2,+1)) $monitoroff;
+        @(cross(V(x)-0.3,+1)) $monitoron;
+        @(cross(V(x)-0.4,+1)) $stop;
+    "#,
+        10e-9,
+    );
+    assert!(matches!(
+        outcome.unwrap(),
+        SimulationOutcome::Finished { .. }
+    ));
+    let rows: Vec<_> = records
+        .iter()
+        .filter(|r| r.stream == HdlStream::Stdout)
+        .collect();
+    assert!(rows.first().unwrap().text.starts_with("first "));
+    assert!(rows.last().unwrap().text.starts_with("second "));
+    for row in rows {
+        let t = row.seconds * 1e9;
+        assert!(!(4.01..5.99).contains(&t) && t <= 8.01, "{row:?}");
+        if t < 1.99 {
+            assert!(row.text.starts_with("first "), "{row:?}");
+        }
+        if t > 2.01 {
+            assert!(row.text.starts_with("second "), "{row:?}");
+        }
+    }
+}
+
+#[test]
+fn analog_file_monitor_stops_at_close() {
+    let directory = scratch("monitor_close");
+    let (outcome, records) = run(
+        &directory,
+        r#"
+        @(initial_step) begin
+          fd = $fopen("observe.txt", "w");
+          $fmonitor(fd, "%.17g", $abstime + V(x));
+        end
+        @(cross(V(x)-0.25,+1)) $fclose(fd);
+    "#,
+        10e-9,
+    );
+    outcome.unwrap();
+    let file = std::fs::read_to_string(directory.join("observe.txt")).unwrap();
+    let rows: Vec<f64> = file.lines().map(|s| s.parse().unwrap()).collect();
+    assert!(rows.len() > 2 && rows.iter().all(|v| *v < 0.251), "{file}");
+    assert!(
+        !records.iter().any(|r| r.text.contains("$fmonitor:")),
+        "{records:?}"
+    );
+}
+
+#[test]
+fn analog_file_monitor_honors_a_lexically_earlier_close_before_descriptor_reuse() {
+    let directory = scratch("monitor_reuse");
+    let (outcome, records) = run(
+        &directory,
+        r#"
+        @(cross(V(x)-0.25,+1)) $fclose(fd);
+        @(initial_step) begin
+          fd = $fopen("original.txt", "w");
+          $fmonitor(fd, "%.17g", V(x));
+        end
+        @(cross(V(x)-0.3,+1)) begin
+          fd = $fopen("next.txt", "w");
+          $fdisplay(fd, "reopened");
+        end
+    "#,
+        10e-9,
+    );
+    outcome.unwrap();
+    let original = std::fs::read_to_string(directory.join("original.txt")).unwrap();
+    assert!(
+        original.lines().count() > 2
+            && original
+                .lines()
+                .all(|line| line.parse::<f64>().unwrap() < 0.251),
+        "{original}"
+    );
+    let reopened = std::fs::read_to_string(directory.join("next.txt")).unwrap();
+    assert_eq!(reopened.trim(), "reopened");
+    assert!(
+        !records.iter().any(|r| r.text.contains("$fmonitor:")),
+        "{records:?}"
+    );
+}
+
+#[test]
+fn analog_monitor_restores_each_instances_trigger_history_from_checkpoint() {
+    let directory = scratch("monitor_resume");
+    std::fs::write(
+        directory.join("watch.va"),
+        r#"`include "disciplines.vams"
+module watch(x); inout x; electrical x;
+analog begin
+  @(initial_step) $monitor("%m %.17g %.17g", $abstime, V(x));
+  I(x) <+ V(x)/1k;
+end
+endmodule
+"#,
+    )
+    .unwrap();
+    let deck = directory.join("deck.cir");
+    std::fs::write(&deck, "* monitoring\n.hdl \"watch.va\"\nV1 a 0 1\nV2 b 0 pwl(0 0 10n 1)\nX1 a watch\nX2 b watch\n.end\n").unwrap();
+    let netlist = Netlist::parse_file(&deck).unwrap();
+    let collector = Arc::new(HdlOutputCollector::new());
+    let mut config = rspice_core::SimulationConfig::default();
+    config.hdl.output = Some(collector.clone());
+    let engine = Engine::new(config);
+    let (_, saved) = engine
+        .run_tran_checkpointed_with_abort(&netlist, 5e-9, 1e-10, &NoAbort)
+        .unwrap();
+    let saved = saved.into_checkpoint().unwrap();
+    let saved = rspice_core::engine::TransientCheckpoint::from_text(&saved.to_text()).unwrap();
+    engine
+        .run_tran_resume_with_abort(&netlist, &saved, 10e-9, 1e-10, &NoAbort)
+        .unwrap();
+    let mut active = Vec::new();
+    let mut constant = 0;
+    for line in stdout(&collector.take()) {
+        let mut fields = line.split_whitespace();
+        let name = fields.next().unwrap();
+        let time = fields.next().unwrap().parse::<f64>().unwrap();
+        let value = fields.next().unwrap().parse::<f64>().unwrap();
+        if name.eq_ignore_ascii_case("x1") {
+            constant += 1;
+            assert_eq!(value, 1.0);
+        } else {
+            assert!(name.eq_ignore_ascii_case("x2"), "{line}");
+            assert!((value - time * 1e8).abs() < 1e-10, "{line}");
+            active.push(time);
+        }
+    }
+    assert_eq!(constant, 1);
+    assert!(
+        active.windows(2).all(|pair| pair[0] < pair[1]),
+        "{active:?}"
+    );
+    assert!(active.iter().any(|time| *time > 5e-9), "{active:?}");
+}
+
 /// `$debug` prints, `$fdisplay` to the standard output prints there, and
 /// `$fwrite` to the standard error lands there.
 #[test]

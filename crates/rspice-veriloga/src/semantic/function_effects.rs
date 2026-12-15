@@ -279,12 +279,19 @@ impl Effects {
     }
 }
 
+/// Retain the file-monitor check from the existing transitive call walk so
+/// ordinary file I/O needs no per-instance monitor storage.
+#[derive(Default)]
+pub(super) struct TaskUsage {
+    pub file_monitor: bool,
+}
+
 /// Validate authored initializer syntax, including unreachable branches and
 /// transitive function calls, before constant folding can erase an illegal use.
 pub(super) fn validate_initialization(
     statements: &[AnalogStatement],
     functions: &HashMap<SmolStr, FunctionDef>,
-) -> CompileResult<()> {
+) -> CompileResult<TaskUsage> {
     let mut effects = Effects::default();
     for statement in statements {
         effects.statement(statement);
@@ -295,7 +302,7 @@ pub(super) fn validate_initialization(
 pub(super) fn validate_initializer_expression(
     expression: &Expression,
     functions: &HashMap<SmolStr, FunctionDef>,
-) -> CompileResult<()> {
+) -> CompileResult<TaskUsage> {
     let mut effects = Effects::default();
     effects.expression(expression);
     validate_effects(effects, functions, true)
@@ -306,7 +313,7 @@ pub(super) fn validate_initializer_expression(
 pub(super) fn validate_control_tasks(
     statements: &[AnalogStatement],
     functions: &HashMap<SmolStr, FunctionDef>,
-) -> CompileResult<()> {
+) -> CompileResult<TaskUsage> {
     let mut effects = Effects::default();
     for statement in statements {
         effects.statement(statement);
@@ -318,7 +325,8 @@ fn validate_effects(
     mut effects: Effects,
     functions: &HashMap<SmolStr, FunctionDef>,
     initialization: bool,
-) -> CompileResult<()> {
+) -> CompileResult<TaskUsage> {
+    let mut usage = TaskUsage::default();
     let mut visited = HashSet::new();
     let builtins = initialization.then(FunctionRegistry::new);
     loop {
@@ -332,9 +340,10 @@ fn validate_effects(
         }
         let pending = std::mem::take(&mut effects.calls);
         if pending.is_empty() {
-            return Ok(());
+            return Ok(usage);
         }
         for (name, span) in pending {
+            usage.file_monitor |= name == "$fmonitor";
             // `$fatal` ends the run wherever it runs; `$stop` suspends a
             // simulation that initialization has not started (LRM 2.4 section
             // 9.7.2), and `$error` there must stop the run past it (9.7.3).

@@ -468,6 +468,7 @@ mod branch_equations;
 mod builtin_limiters;
 mod interconnect;
 mod loop_contributions;
+mod monitors;
 use builtin_limiters::{BUILTIN_LIMITER_NAMES, BuiltinLimiter};
 mod concatenation_operands;
 mod constant_dependencies;
@@ -654,6 +655,7 @@ pub struct SemanticAnalyzer {
     task_vars: HashMap<SmolStr, usize>,
     /// Resets belong to the evaluation prologue even when first used in a loop.
     task_resets: Vec<AnalyzedAssignment>,
+    monitors: monitors::Monitors,
     /// Snapshotted guards for enclosing unfiltered `initial_step` events.
     unfiltered_initial_step_guards: Vec<SmolStr>,
     /// The `reg` variables of the module under analysis, which its analog
@@ -756,6 +758,7 @@ impl SemanticAnalyzer {
             parameter_arrays: HashSet::new(),
             task_vars: HashMap::new(),
             task_resets: Vec::new(),
+            monitors: monitors::Monitors::default(),
             unfiltered_initial_step_guards: Vec::new(),
             module_regs: HashSet::new(),
             warnings: Vec::new(),
@@ -1395,6 +1398,7 @@ impl SemanticAnalyzer {
         self.event_reads.clear();
         self.task_vars.clear();
         self.task_resets.clear();
+        self.monitors = monitors::Monitors::default();
         self.parameter_only_values.clear();
 
         self.module_regs = module
@@ -2628,7 +2632,9 @@ impl SemanticAnalyzer {
                     // start. It must never acquire a second analog assignment.
                     continue;
                 }
-                function_effects::validate_initializer_expression(init, &self.user_functions)?;
+                self.monitors.track_closes |=
+                    function_effects::validate_initializer_expression(init, &self.user_functions)?
+                        .file_monitor;
 
                 if self.arrays.contains_key(&item.name) {
                     self.initialize_array_storage(
@@ -2719,7 +2725,9 @@ impl SemanticAnalyzer {
         // Phase 11: Capture analog initialization independently of the Newton body.
         self.in_analog_initial = true;
         if let Some(block) = &module.analog_initial {
-            function_effects::validate_initialization(&block.statements, &self.user_functions)?;
+            self.monitors.track_closes |=
+                function_effects::validate_initialization(&block.statements, &self.user_functions)?
+                    .file_monitor;
             let site = self.next_analog_site();
             let mut initialization = Vec::new();
             self.open_region();
@@ -2748,7 +2756,9 @@ impl SemanticAnalyzer {
 
         // Phase 12: Analyze analog block
         if let Some(block) = &module.analog_block {
-            function_effects::validate_control_tasks(&block.statements, &self.user_functions)?;
+            self.monitors.track_closes |=
+                function_effects::validate_control_tasks(&block.statements, &self.user_functions)?
+                    .file_monitor;
             for stmt in &block.statements {
                 let state = self.statement_state();
                 if let Err(error) = self.analyze_statement(stmt, &mut analyzed, &mut statements) {
@@ -2760,6 +2770,7 @@ impl SemanticAnalyzer {
             }
         }
 
+        self.finish_monitors(&mut analyzed, &mut statements)?;
         self.finish_discrete_projections(&mut analyzed);
         self.finish_digital_edges(&mut analyzed);
         self.finish_discrete_event_reads(&mut analyzed);
@@ -4372,6 +4383,10 @@ impl SemanticAnalyzer {
             // prints the calls of accepted evaluations only
             AnalogStatement::Call(call) => match call.name.as_str() {
                 "$finish" | "$stop" => self.analyze_control_task(call, module, sink)?,
+                "$monitoroff" | "$monitoron" => {
+                    self.validate_system_task_arity(call, 0, Some(0))?;
+                    self.control_monitor(call, module, sink);
+                }
                 // Elaboration, not evaluation: the net becomes a hidden
                 // terminal, and the statement form discards the value.
                 name if node_aliases::is_alias_call(name) => {
@@ -4579,6 +4594,16 @@ impl SemanticAnalyzer {
             }
         }
         sink.append(&mut lowered);
+        if matches!(kind, AnalogTaskKind::Monitor | AnalogTaskKind::FileMonitor) {
+            self.register_monitor(call, kind, arguments, module, sink);
+            return Ok(());
+        }
+        if kind == AnalogTaskKind::FileClose
+            && self.monitors.track_closes
+            && let [AnalogTaskOperand::Integer(descriptor)] = arguments.as_mut_slice()
+        {
+            self.close_monitors(descriptor, call.span, module, sink);
+        }
         let mut task = AnalogTaskCall {
             kind,
             site: self.next_analog_site().0,
