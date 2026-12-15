@@ -30,6 +30,7 @@ use rspice_schematic_editor::view::navigation::ZoomRequest;
 use crate::state::ViewType;
 use crate::state::stimulus_library::definition::StimulusId;
 use crate::workbench::app::actions::stimulus;
+use crate::workbench::app::actions::workspace::history::tolerance_step_comes_first;
 use crate::workbench::app::actions::workspace::symbol_in_place::{
     SymbolInPlaceExit, in_place_bounds, in_place_placement, in_place_session, in_place_session_mut,
     symbol_in_place_canvas_idle,
@@ -784,7 +785,14 @@ fn routing(reads: &Reads<'_, DesignFeature>) -> bool {
 /// schematic's holds one.
 fn can_undo(reads: &Reads<'_, DesignFeature>) -> bool {
     let model = reads.model;
-    if steps_the_setup(reads.wb.workspace) {
+    if tolerance_step_comes_first(
+        model,
+        &reads.state.symbol,
+        reads.wb.workspace,
+        HistoryDirection::Undo,
+    ) {
+        !reads.state.schematic_edit_in_progress(model) && model.can_undo_project_design()
+    } else if steps_the_setup(reads.wb.workspace) {
         model.can_undo_simulation_setup()
     } else if routing(reads) {
         true
@@ -813,7 +821,14 @@ fn can_undo(reads: &Reads<'_, DesignFeature>) -> bool {
 /// being drawn holds the document still until it ends.
 fn can_redo(reads: &Reads<'_, DesignFeature>) -> bool {
     let model = reads.model;
-    if steps_the_setup(reads.wb.workspace) {
+    if tolerance_step_comes_first(
+        model,
+        &reads.state.symbol,
+        reads.wb.workspace,
+        HistoryDirection::Redo,
+    ) {
+        !reads.state.schematic_edit_in_progress(model) && model.can_redo_project_design()
+    } else if steps_the_setup(reads.wb.workspace) {
         model.can_redo_simulation_setup()
     } else if routing(reads)
         || model.safe_mode.project_read_only()

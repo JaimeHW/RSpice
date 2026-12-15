@@ -277,7 +277,19 @@ fn take_step<H>(
     // The Verify views' specification and acceptance edits are plan changes,
     // steps of the setup's history as the Simulate pages' are.
     if matches!(parts.wb.workspace, Workspace::Simulate | Workspace::Verify) {
-        take_setup_history_step(&mut parts, direction);
+        if tolerance_step_comes_first(
+            parts.model,
+            parts.design.restore.symbol,
+            parts.wb.workspace,
+            direction,
+        ) {
+            if direction == HistoryDirection::Redo {
+                parts.model.retire_replaced_redo_steps();
+            }
+            take_project_history_step(&mut parts, direction);
+        } else {
+            take_setup_history_step(&mut parts, direction);
+        }
         return;
     }
     if direction == HistoryDirection::Redo {
@@ -308,6 +320,20 @@ fn take_step<H>(
     if !take_document_history_step(&mut parts, direction) && !project_first {
         take_project_history_step(&mut parts, direction);
     }
+}
+
+/// The Monte Carlo table writes to the drawings. Expose exactly those
+/// project steps in Simulate, in sequence with the setup edits on the page.
+pub(crate) fn tolerance_step_comes_first(
+    model: &Model,
+    symbol: &SymbolUiState,
+    workspace: Workspace,
+    direction: HistoryDirection,
+) -> bool {
+    workspace == Workspace::Simulate
+        && model.next_project_step_is_tolerances(direction == HistoryDirection::Undo)
+        && project_step_comes_first(model, symbol, direction)
+        && !setup_step_comes_first(model, symbol, Workspace::Design, direction)
 }
 
 /// Whether Undo or Redo `direction` in the Stimulus Library has a step to

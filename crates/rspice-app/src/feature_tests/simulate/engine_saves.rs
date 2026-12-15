@@ -142,6 +142,99 @@ pub(super) fn held(
     names
 }
 
+/// A named linear magnitude stays linear, and explicit decibels are
+/// already transformed. Check what the displayed axis reads as well as
+/// what the project actually retained after dropping the source columns.
+#[test]
+fn divider_dimensions_survive_projection_and_reopening() {
+    use rspice_results::analysis_type::AnalysisType;
+    use rspice_results_ui::waves::{ProjectionOptions, build_models};
+    let mut e = Engineer::new_project("divider-units");
+    divider(&mut e);
+    add_ac(&mut e);
+    add_output(&mut e, "gain", "V(out)/V(in)");
+    add_output(&mut e, "gain_db", "db(V(out)/V(in))");
+    for selected in [false, true] {
+        if selected {
+            save_policy(&mut e, |policy| {
+                policy.output_selection_mode = OutputSelectionMode::ExplicitOnly
+            });
+        }
+        let solved = e.run();
+        let reopened = e.reopened();
+        let retained = &reopened.state.model.simulation.retained;
+        let run = retained
+            .runs
+            .iter()
+            .find(|run| run.run_id == solved.run_id)
+            .expect("the run reopens");
+        let models = build_models(
+            &[run],
+            &retained.executed_decks,
+            &mut Default::default(),
+            &Default::default(),
+            ProjectionOptions {
+                phase_continuous: false,
+                complex_display: Default::default(),
+                ac: Default::default(),
+                selection: None,
+                hidden_family_traces: &Default::default(),
+                waveform_visibility: &Default::default(),
+                signals: None,
+            },
+            |_| None,
+        );
+        for kind in [AnalysisType::Transient, AnalysisType::Ac] {
+            let analysis = run
+                .analyses
+                .iter()
+                .find(|analysis| analysis.analysis_type == kind)
+                .unwrap();
+            let model = models
+                .iter()
+                .find(|model| model.analysis_type == kind)
+                .unwrap();
+            if selected {
+                assert_eq!(held(run, kind), ["gain", "gain_db"]);
+            }
+            for (name, unit, expected) in [("gain", "1", 0.5), ("gain_db", "dB", HALF_IN_DB)] {
+                let wave = analysis
+                    .waveforms
+                    .iter()
+                    .find(|wave| wave.name == name)
+                    .unwrap();
+                assert_eq!(wave.unit.as_deref(), Some(unit), "{kind:?} {name}");
+                let trace = model
+                    .traces
+                    .iter()
+                    .find(|trace| trace.base_name == name)
+                    .unwrap();
+                let displayed = if unit == "1" { "" } else { unit };
+                assert_eq!(model.trace_unit(trace), displayed, "{kind:?} {name}");
+                let reading = model.trace_value(
+                    trace,
+                    trace.x.sample(0).unwrap(),
+                    rspice_ui_kit::plot::SampleInterpolation::Linear,
+                );
+                assert!((reading - expected).abs() < 1e-6);
+                let printed = model.format_trace_value(trace, reading, 6, Default::default());
+                assert_eq!(printed.ends_with("dB"), unit == "dB", "{printed}");
+                assert!(!printed.ends_with('V'), "{printed}");
+                assert!(trace.y.len() > 2);
+                assert!(
+                    trace
+                        .y
+                        .samples(..)
+                        .chain(wave.y.samples(..))
+                        .all(|sample| (sample - expected).abs() < 1e-6)
+                );
+            }
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::feature_tests::desktop_review::capture(&mut e.replay.app, "divider-units");
+}
+
 /// Selected only, with one expression output and nothing else: the deck asks
 /// the engine to keep the two voltages the expression reads, so the transient
 /// stores those two and not `mid`, and the expression still evaluates to
@@ -292,6 +385,197 @@ fn ladder_block_from(e: &mut Engineer, source: fn(&mut Engineer)) {
         }
     }
     e.transient("1u", "2u");
+}
+
+fn toleranced_ladder() -> (Engineer, String) {
+    use rspice_app_state::state::ComponentType;
+    use rspice_simulation_contract::run_set::RunMode;
+    let mut e = Engineer::new_project("tolerance-copies");
+    e.schematic_cell("ladder");
+    // Exercise the same catalog symbols a user will see after Find in
+    // Design. The large engine-only ladder fixture uses bare part records.
+    for (name, x, nets) in [("R1", 360, ["a", "n1"]), ("R2", 560, ["n1", "b"])] {
+        let pins = e.place(
+            "resistor",
+            "Resistor",
+            (x, 220),
+            &[("Name", name), ("Resistance, Ω", "1k")],
+        );
+        e.connect(&pins, &nets);
+    }
+    let part = e
+        .replay
+        .app
+        .state
+        .model
+        .schematic
+        .document_mut_for_test()
+        .components
+        .iter_mut()
+        .find(|part| part.kind == ComponentType::Resistor)
+        .unwrap();
+    part.params = "tol=5%".to_owned();
+    let name = part.name.clone();
+    e.pins("a", "Input", &[(100, 400)]);
+    e.pins("b", "Output", &[(250, 400)]);
+    e.symbol_from_schematic("ladder");
+    e.top_sheet();
+    steady_source(&mut e);
+    for (instance, y) in [("x1", 100), ("x2", 350)] {
+        let pins = e.place("ladder", "ladder", (500, y), &[("Name", instance)]);
+        for (port, at) in pins {
+            if port.eq_ignore_ascii_case("a") {
+                e.label(at, "in");
+            } else {
+                e.ground(at);
+            }
+        }
+    }
+    e.transient("1u", "2u");
+    let setup = &mut e.replay.app.state.model.sim_setup;
+    setup.run_set.mode = RunMode::MonteCarlo;
+    setup.run_set.monte_carlo.trials = 3;
+    setup.run_set.monte_carlo.nominal_first = true;
+    setup
+        .commit_active_plan_configuration_change("Run Set")
+        .unwrap();
+    e.setup_page("Monte Carlo");
+    (e, name)
+}
+
+#[test]
+fn monte_carlo_keeps_a_draw_for_each_toleranced_placement() {
+    let (mut e, name) = toleranced_ladder();
+    crate::feature_tests::desktop_review::capture(&mut e.replay.app, "monte-carlo-closed");
+    let title = "Part tolerances, Independent per instance";
+    e.press(title, egui::accesskit::Role::Heading);
+    let shown = e.painted();
+    for text in [
+        "Instance",
+        "Tolerance",
+        "Distribution",
+        "/x1/R1",
+        "/x2/R1",
+        "±5%",
+        "Gaussian, 3σ",
+    ] {
+        assert!(
+            shown.contains(text),
+            "Missing {text} in the part tolerance table"
+        );
+    }
+    crate::feature_tests::desktop_review::capture(&mut e.replay.app, "monte-carlo-expanded");
+    e.press("Part tolerances", egui::accesskit::Role::Heading);
+    assert!(!e.painted().contains("/x2/R1"));
+    let solved = e.run();
+    assert_eq!(executed_deck(&e, &solved).matches(".TOLERANCE ").count(), 2);
+    let reopened = e.reopened();
+    let kept = reopened
+        .state
+        .model
+        .simulation
+        .retained
+        .runs
+        .iter()
+        .find(|run| run.run_id == solved.run_id)
+        .unwrap();
+    assert_eq!(kept.analyses.len(), 4);
+    assert!(kept.analyses[0].monte_carlo_draws.is_none());
+    for (index, analysis) in kept.analyses.iter().enumerate().skip(1) {
+        let draws = analysis
+            .monte_carlo_draws
+            .as_ref()
+            .expect("a trial retains its draws");
+        assert_eq!(draws.trials(), [index - 1]);
+        let multipliers = ["x1", "x2"].map(|owner| {
+            let path = format!("{owner}/{name}");
+            let column = draws
+                .quantities()
+                .iter()
+                .position(|q| {
+                    q.owner
+                        .name()
+                        .is_some_and(|held| held.eq_ignore_ascii_case(&path))
+                })
+                .unwrap_or_else(|| panic!("missing {path} in {:?}", draws.quantities()));
+            draws.value(0, column).unwrap()
+        });
+        assert_ne!(multipliers[0], multipliers[1]);
+    }
+}
+
+/// Use the row's spoken instance name to press the first column. Its editable
+/// neighbors have the same percentage and law in both placements.
+fn click_part(e: &mut Engineer, label: &str, modifiers: egui::Modifiers) {
+    use egui::{PointerButton, accesskit::Role};
+    let control = e
+        .step(vec![])
+        .iter()
+        .find(|c| c.label.starts_with(label))
+        .unwrap_or_else(|| panic!("missing {label}"));
+    let mut at = control.center;
+    if control.role == Role::Row {
+        at.x = 350.;
+    }
+    e.replay.press_with(at, PointerButton::Primary, modifiers);
+}
+#[test]
+fn monte_carlo_edits_shared_parts_in_one_step() {
+    use crate::feature_tests::{desktop_review::capture, replay::PRIMARY};
+    use egui::{Key, Modifiers, accesskit::Role};
+    let (mut e, _) = toleranced_ladder();
+    e.replay = e.replay.sized(egui::vec2(1400., 900.));
+    e.press("Part tolerances, Independent per instance", Role::Heading);
+    e.press("Filter part tolerances", Role::Button);
+    capture(&mut e.replay.app, "mc-filter");
+    click_part(&mut e, "All parts", Modifiers::NONE);
+    assert!(e.painted().contains("/x1/R2"));
+    capture(&mut e.replay.app, "mc-all");
+    e.press("Filter part tolerances", Role::Button);
+    e.press("Filter parts", Role::TextInput);
+    e.retype("x1", true);
+    assert!(!e.painted().contains("/x2/R1"));
+    click_part(&mut e, "Instance: /x1/R1", Modifiers::NONE);
+    click_part(&mut e, "Instance: /x1/R2", PRIMARY);
+    e.key(Key::Enter, Modifiers::NONE);
+    assert!(e.painted().contains("Edit tolerances · 2 parts"));
+    e.press("Tolerance, %", Role::TextInput);
+    e.retype("2.5", false);
+    capture(&mut e.replay.app, "mc-edit-dropdown");
+    e.press("Distribution", Role::ComboBox);
+    click_part(&mut e, "Uniform", Modifiers::NONE);
+    capture(&mut e.replay.app, "mc-bulk");
+    e.press("Apply", Role::Button);
+    assert_eq!(e.painted().matches("±2.5%").count(), 2);
+    e.press("Filter part tolerances", Role::Button);
+    e.press("Filter parts", Role::TextInput);
+    e.key(Key::Escape, Modifiers::NONE);
+    e.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(e.painted().matches("±2.5%").count(), 4);
+    capture(&mut e.replay.app, "mc-applied");
+    e.replay.key(Key::Z, PRIMARY);
+    let undone = e.painted();
+    assert_eq!(undone.matches("±5%").count(), 2, "{undone}");
+}
+
+#[test]
+fn monte_carlo_edit_form_validates_and_clears_a_shared_tolerance() {
+    use crate::feature_tests::replay::PRIMARY;
+    use egui::{Key, Modifiers, accesskit::Role};
+    let (mut e, _) = toleranced_ladder();
+    e.replay = e.replay.sized(egui::vec2(1400., 900.));
+    e.press("Part tolerances, Independent per instance", Role::Heading);
+    click_part(&mut e, "Edit Tolerance: ±5%", Modifiers::NONE);
+    assert!(e.painted().contains("Edit tolerance · /x1/R1"));
+    e.press("Tolerance, %", Role::TextInput);
+    e.retype("-5", false);
+    assert!(e.painted().contains("non-negative"));
+    e.press("Clear tolerance", Role::Button);
+    e.press("Apply", Role::Button);
+    assert!(!e.painted().contains("±5%"));
+    e.replay.key(Key::Z, PRIMARY);
+    let restored = e.painted();
+    assert_eq!(restored.matches("±5%").count(), 2, "{restored}");
 }
 
 /// Right-clicking a drawn block's instance offers its save rows, each the

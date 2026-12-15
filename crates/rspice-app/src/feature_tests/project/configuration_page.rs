@@ -206,7 +206,8 @@ fn the_default_states_the_built_in_lists() {
         "Stop list 2: verilog",
         "Stop list 3: veriloga",
         "Stop list 4: verilogams",
-        "Stop list 5: extracted",
+        "Stop list 5: systemverilog",
+        "Stop list 6: extracted",
         "Stop netlisting",
     ] {
         assert!(shown.says(fact), "Default must state {fact:?}");
@@ -507,4 +508,50 @@ fn the_cells_tab_lists_each_cell_once_with_its_binding() {
         "{:#?}",
         shown.every_word().collect::<Vec<_>>()
     );
+}
+
+/// The full hierarchy fits in the compact plan. Expanding tolerances must
+/// not materialize a million rows to show page one or filter to the last.
+#[test]
+fn monte_carlo_pages_a_million_resistors_and_finds_the_last() {
+    use crate::feature_tests::{desktop_review::capture, replay::Replay};
+    use egui::accesskit::Role;
+    use rspice_simulation_contract::run_set::RunMode;
+    let mut replay = Replay::of(nested_app(4)).sized(egui::vec2(1400., 900.));
+    let setup = &mut replay.app.state.model.sim_setup;
+    setup.run_set.mode = RunMode::MonteCarlo;
+    setup
+        .commit_active_plan_configuration_change("Run Set")
+        .unwrap();
+    for name in ["Simulate", "Setup", "Monte Carlo"] {
+        replay.click(name, Role::MenuItem);
+    }
+    replay.click("Part tolerances, Independent per instance", Role::Heading);
+    capture(&mut replay.app, "mc-million");
+    let current = |replay: &mut Replay| {
+        replay
+            .frames(vec![])
+            .into_iter()
+            .filter(|row| row.role == Role::Row && row.label.starts_with("Instance: "))
+            .map(|c| c.label)
+            .collect::<Vec<_>>()
+    };
+    let first = current(&mut replay);
+    assert!(!first.is_empty());
+    replay.click("Next page", Role::Button);
+    let next = current(&mut replay);
+    assert!(!next.is_empty());
+    assert_ne!(first[0], next[0]);
+    replay.click("Filter part tolerances", Role::Button);
+    replay.click("Filter parts", Role::TextInput);
+    let last = replay.type_text("x32/x32/x32/x32/r1\n");
+    assert!(last.iter().any(|row| {
+        row.role == Role::Row
+            && row
+                .label
+                .to_ascii_lowercase()
+                .contains("/x32/x32/x32/x32/r1")
+    }));
+    assert!(!last.iter().any(|row| row.label == "Next page"));
+    capture(&mut replay.app, "mc-million-filtered");
 }
