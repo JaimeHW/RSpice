@@ -1700,6 +1700,55 @@ fn planned(user: &User) -> Vec<rspice_simulation_contract::analysis_draft::Analy
         .collect()
 }
 
+#[test]
+fn source_defaults_choose_the_first_run() {
+    use rspice_app_state::state::ComponentType;
+    use rspice_simulation_contract::analysis_draft::AnalysisDraft;
+    for (kind, expected) in [
+        (ComponentType::VoltageSourceExp, "5u"),
+        (ComponentType::CurrentSourcePwl, "10u"),
+        (ComponentType::CurrentSourceAc, "ac"),
+    ] {
+        let mut user = new_project_driven_by(kind, "");
+        if kind == ComponentType::CurrentSourceAc {
+            let source = user
+                .app
+                .state
+                .model
+                .schematic
+                .document()
+                .components
+                .iter()
+                .find(|c| c.kind == kind)
+                .unwrap()
+                .clone();
+            assert_eq!(
+                rspice_design::schematic::value_label::component_value_label(&source),
+                "AC: 1 A"
+            );
+            user.app
+                .state
+                .model
+                .schematic
+                .session
+                .editor
+                .selection
+                .select_only_component(source.id);
+            user.settle();
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::feature_tests::desktop_review::capture(&mut user.app, "source-defaults");
+        }
+        run_to_its_end(&mut user);
+        match planned(&user).as_slice() {
+            [AnalysisDraft::Transient(setup)] => assert_eq!(setup.stop, expected),
+            [AnalysisDraft::Ac(_)] => assert_eq!(expected, "ac"),
+            other => panic!("wrong first analysis for {kind:?}: {other:?}"),
+        }
+        let run = &user.app.state.model.simulation.retained.runs[0];
+        assert!(run.analyses.iter().all(|analysis| analysis.success));
+    }
+}
+
 /// The first Run of a new project's plan runs what its drawing asks for: a
 /// 1 kHz sine gives a transient over five of its periods, which the plan
 /// holds and the Console states. The plan stays Run's to choose, and a
@@ -2699,4 +2748,31 @@ fn the_plot_window_stays_beside_results_on_a_sheet_of_its_own() {
         "and is still there on the drawing"
     );
     assert_eq!(plots_drawn(&user), 1, "the one plot, in its window");
+}
+
+#[test]
+fn retained_rc_input_has_the_exact_executed_transient_settings() {
+    let mut user = example_project();
+    run_to_its_end(&mut user);
+    let id = newest_run(&user);
+    let held = user
+        .app
+        .state
+        .model
+        .simulation
+        .retained
+        .executed_decks
+        .get(id)
+        .unwrap();
+    let text = held.points[0].deck.to_ascii_lowercase();
+    // Preserve what was executed, including the solver's normalized
+    // decimal spellings of the plan's 2 us step and 3 ms stop time.
+    let tran = text
+        .lines()
+        .find(|l| l.starts_with(".tran "))
+        .expect("transient directive");
+    assert_eq!(
+        tran.split_whitespace().collect::<Vec<_>>(),
+        [".tran", "0.000002", "0.003"]
+    );
 }
