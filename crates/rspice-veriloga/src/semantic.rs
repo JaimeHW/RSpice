@@ -6683,6 +6683,7 @@ impl SemanticAnalyzer {
         module: &mut AnalyzedModule,
         sink: &mut Vec<AnalyzedStatement>,
     ) -> CompileResult<()> {
+        self.check_function_scope(assign.target_name(), assign.span)?;
         if self.analyze_whole_array_assignment(assign, module, sink)? {
             return Ok(());
         }
@@ -7002,6 +7003,25 @@ impl SemanticAnalyzer {
                     layout.lower,
                     i128::from(layout.lower) + layout.len as i128 - 1
                 )),
+                span,
+            )));
+        }
+        Ok(())
+    }
+
+    /// A caller's block local can own an unrenamed storage slot. That slot
+    /// stays live while lowering the call, but the name is out of scope.
+    fn check_function_scope(&self, name: &SmolStr, span: Span) -> CompileResult<()> {
+        if !self.inline_stack.is_empty()
+            && self
+                .array_bound_shadows
+                .iter()
+                .any(|scope| scope.contains(name))
+            && self.substitution(name).is_none()
+            && !self.symbols.declared_in_module(name)
+        {
+            return Err(CompileError::Semantic(SemanticError::new(
+                SemanticErrorKind::UndeclaredSymbol { name: name.clone() },
                 span,
             )));
         }
@@ -8445,6 +8465,7 @@ impl SemanticAnalyzer {
 
     fn lower_non_operator_node(&mut self, expr: &Expression) -> CompileResult<Expression> {
         if let Expression::ArrayAccess(access) = expr {
+            self.check_function_scope(&access.array, access.span)?;
             if !access.normalized
                 && self
                     .arrays
@@ -8471,6 +8492,7 @@ impl SemanticAnalyzer {
                 select.span,
             )?,
             Expression::Digital(DigitalExpr::ArraySelect(select)) => {
+                self.check_function_scope(&select.name, select.span)?;
                 if let Some(value) = self.lower_shaped_array_read(select)? {
                     value
                 } else {
@@ -8498,6 +8520,7 @@ impl SemanticAnalyzer {
                 )));
             }
             Expression::Identifier(id) => {
+                self.check_function_scope(&id.name, id.span)?;
                 if self
                     .symbols
                     .lookup(&id.name)
@@ -9989,6 +10012,7 @@ impl SemanticAnalyzer {
     ) -> CompileResult<()> {
         match stmt {
             AnalogStatement::Assignment(assign) => {
+                self.check_function_scope(assign.target_name(), assign.span)?;
                 let LValue::Variable { name, span } = &assign.target else {
                     return Err(CompileError::Semantic(SemanticError::new(
                         SemanticErrorKind::InvalidAnalogOperator(

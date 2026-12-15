@@ -124,6 +124,10 @@ impl SymbolTable {
         self.scopes[self.current].symbols.get(name)
     }
 
+    pub(super) fn declared_in_module(&self, name: &str) -> bool {
+        self.scopes[0].symbols.contains_key(name)
+    }
+
     pub fn lookup_mut(&mut self, name: &str) -> Option<&mut Symbol> {
         let mut scope_idx = Some(self.current);
         while let Some(idx) = scope_idx {
