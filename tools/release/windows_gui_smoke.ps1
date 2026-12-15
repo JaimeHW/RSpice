@@ -32,7 +32,7 @@ Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing
 $env:APPDATA = (New-Item -ItemType Directory -Path (Join-Path $sandbox 'roaming')).FullName
 $env:LOCALAPPDATA = (New-Item -ItemType Directory -Path (Join-Path $sandbox 'local')).FullName
 $process = Start-Process -FilePath $binary -WorkingDirectory $sandbox -PassThru -RedirectStandardError (Join-Path $evidence 'stderr.log') -RedirectStandardOutput (Join-Path $evidence 'stdout.log')
-function Wait-SmokeControl([string]$Pattern) {
+function Wait-SmokeControl([string]$Pattern, [Windows.Automation.ControlType]$ControlType) {
     $until = $timer.Elapsed.TotalSeconds + 60
     do {
         $process.Refresh()
@@ -41,7 +41,8 @@ function Wait-SmokeControl([string]$Pattern) {
             $window = [Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
             $nodes = $window.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
             foreach ($node in $nodes) {
-                if ($node.Current.Name -match $Pattern -and $node.Current.IsEnabled) {
+                if ($node.Current.Name -match $Pattern -and $node.Current.IsEnabled -and
+                    (!$ControlType -or $node.Current.ControlType -eq $ControlType)) {
                     Write-SmokeEvent "Found $($node.Current.Name)"
                     return $node
                 }
@@ -51,13 +52,50 @@ function Wait-SmokeControl([string]$Pattern) {
     } while ($timer.Elapsed.TotalSeconds -lt $until)
     throw "No active control for $Pattern."
 }
-function Invoke-SmokeControl([string]$Pattern) {
-    $control = Wait-SmokeControl $Pattern
+function Open-SmokeHelpMenu($control) {
+    # AccessKit exposes expanded state on menu headings, which excludes Invoke.
+    # Its Windows provider currently lacks ExpandCollapse. Down opens the
+    # focused heading. Post only to this instance, even if foreground changes.
+    if (-not ('RSpice.SmokeKeys' -as [type])) {
+        Add-Type -Namespace RSpice -Name SmokeKeys -MemberDefinition @'
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint owner);
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool PostMessageW(IntPtr hwnd, uint message, IntPtr key, IntPtr data);
+        public static void OpenMenu(IntPtr hwnd, uint pid) {
+            uint owner;
+            if (GetWindowThreadProcessId(hwnd, out owner) == 0 || owner != pid)
+                throw new InvalidOperationException("The application no longer owns the window.");
+            var down = new IntPtr(0x28); // VK_DOWN, extended scan code 0x50
+            if (!PostMessageW(hwnd, 0x100, down, new IntPtr(0x01500001)) ||
+                !PostMessageW(hwnd, 0x101, down, new IntPtr(unchecked((int)0xC1500001))))
+                throw new InvalidOperationException("Could not post Down to the application.");
+        }
+'@
+    }
+    $control.SetFocus()
+    $until = $timer.Elapsed.TotalSeconds + 5
+    while (-not $control.Current.HasKeyboardFocus) {
+        if ($process.HasExited -or $timer.Elapsed.TotalSeconds -ge $until) { throw 'Help did not receive keyboard focus.' }
+        Start-Sleep -Milliseconds 50
+    }
+    $process.Refresh()
+    [RSpice.SmokeKeys]::OpenMenu($process.MainWindowHandle, $process.Id)
+    Write-SmokeEvent 'Opened Help using focused Down key'
+}
+function Invoke-SmokeControl([string]$Pattern, [switch]$MenuItem) {
+    $type = if ($MenuItem) { [Windows.Automation.ControlType]::MenuItem } else { [Windows.Automation.ControlType]::Button }
+    $control = Wait-SmokeControl $Pattern $type
     $invoke = $null
+    $expand = $null
     if ($control.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) {
         $invoke.Invoke()
+    } elseif ($control.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$expand)) {
+        $expand.Expand()
+    } elseif ($MenuItem -and $control.Current.Name -eq 'Help') {
+        Open-SmokeHelpMenu $control
     } else {
-        $control.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        throw "No supported activation pattern for $Pattern."
     }
 }
 function Save-SmokeWindow([string]$Name) {
@@ -75,8 +113,8 @@ function Save-SmokeWindow([string]$Name) {
 }
 try {
     foreach ($pass in 1..2) {
-        Invoke-SmokeControl '^Help$'
-        Invoke-SmokeControl '^Examples'
+        Invoke-SmokeControl '^Help$' -MenuItem
+        Invoke-SmokeControl '^Examples' -MenuItem
         $null = Wait-SmokeControl '^RC Lowpass Filter'
         if ($pass -eq 1) {
             Save-SmokeWindow 'examples'
@@ -86,8 +124,9 @@ try {
     Invoke-SmokeControl '^Open$'
     $null = Wait-SmokeControl 'Active project: RC Lowpass Filter'
     Save-SmokeWindow 'rc'
-    Invoke-SmokeControl '^Run$'
-    $null = Wait-SmokeControl 'Run [0-9]+ complete'
+    # The test button's accessible name includes its operating conditions and shortcut.
+    Invoke-SmokeControl '^Run(?: the test at .+)?$'
+    $null = Wait-SmokeControl 'Run [0-9]+ complete\b'
     Save-SmokeWindow 'completed-run'
     Write-SmokeEvent 'Completed'
 } catch {
