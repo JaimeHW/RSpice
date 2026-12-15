@@ -41,10 +41,10 @@ pub(super) fn plan_conversions(
 
     let names = circuit.node_names_sorted();
     let segments = split_segments(circuit, shared, &physical, &names)?;
-    let merged = merged_real_drivers(circuit, &physical)?;
     let mut pending: Vec<PendingConverter> = Vec::new();
+    let mut default_real: BTreeMap<usize, usize> = BTreeMap::new();
     // Section 7.8.4 insertion rules 3 and 4: the ports on one net that select
-    // one authored connect module in `merged` mode, for one discrete
+    // one connect module in `merged` mode, for one discrete
     // discipline, share one instance, which reads their resolved drive; every
     // other port has its own. Keyed by net, module, discipline and kind, to
     // the pending converter the first such port planned.
@@ -60,23 +60,16 @@ pub(super) fn plan_conversions(
                 continue;
             }
             let segment = segments.get(&port.node);
-            // The ports of one split net are one digital segment, and the
-            // real ports driving one electrical node are one net: either way
-            // its first port plans the one converter, and the rest join it.
-            let members = match (segment, merged.get(&port.node)) {
-                (Some(segment), _) => {
+            // Only XSPICE segments are already joined. Other ports must
+            // select their insertion rule before we know which net they join.
+            let members = match segment {
+                Some(segment) => {
                     if segment.members.first() != Some(&(host_index, port_index)) {
                         continue;
                     }
                     segment.members.clone()
                 }
-                (None, Some(group)) if is_real_output(port.bit, port.direction) => {
-                    if group.first() != Some(&(host_index, port_index)) {
-                        continue;
-                    }
-                    group.clone()
-                }
-                _ => vec![(host_index, port_index)],
+                None => vec![(host_index, port_index)],
             };
             let node_label = xspice_auto_bridge_node_label(Some(&names), port.node);
             let kind = match segment {
@@ -107,15 +100,24 @@ pub(super) fn plan_conversions(
                     host.instance_name(),
                 )?;
             }
-            // A built-in converter, a shipped signature's included, keeps its
-            // per-driver law; an authored module's body is the one instance
-            // the merged ports share.
+            // With no rule, one ideal real-to-voltage converter carries
+            // the resolved drive. An explicit split rule instead gives each
+            // real output its own event net and electrical contribution.
+            let real_output = kind == XspiceAutoBridgeKind::RealToV;
+            if real_output && segment.is_none() && selected.is_none() {
+                if let Some(&index) = default_real.get(&port.node) {
+                    pending[index].0.extend(members);
+                    continue;
+                }
+                default_real.insert(port.node, pending.len());
+            }
+            // Built-in logic converters keep their per-driver law.
             let merge_key = selected
                 .as_ref()
                 .filter(|selected| {
                     selected.merged
                         && selected.execution.is_some()
-                        && selected.signature().is_none()
+                        && (real_output || selected.signature().is_none())
                         && segment.is_none()
                 })
                 .map(|selected| {
@@ -200,8 +202,8 @@ pub(super) fn plan_conversions(
                 && let Some(&(_, index)) = shared_modules.iter().find(|(planned, _)| planned == key)
             {
                 let first = &pending[index].3;
-                let existing = first.connect_module.as_ref().expect("authored converter");
-                let candidate = selected.as_ref().expect("authored converter");
+                let existing = first.connect_module.as_ref().expect("selected converter");
+                let candidate = selected.as_ref().expect("selected converter");
                 // The same module declares the same supply ports in order.
                 debug_assert!(
                     existing
@@ -266,6 +268,16 @@ pub(super) fn plan_conversions(
 
     let mut bridges = Vec::with_capacity(pending.len());
     for (members, name, split, mut bridge) in pending {
+        // Only the ports feeding this converter share a real net. Check it
+        // while diagnostics can still name the original electrical node.
+        if bridge.kind == XspiceAutoBridgeKind::RealToV && members.len() > 1 {
+            circuit.refuse_unresolvable_real_nets(members.iter().filter_map(|&(host, port)| {
+                let host = &circuit.mixed_signal_hosts[host];
+                let (port, signal) = host.direct_event_ports().nth(port)?;
+                let (resolution, drives) = host.real_output_net(port)?;
+                Some((port.node, host.instance_name(), signal, resolution, drives))
+            }))?;
+        }
         if circuit.get_node_by_name(&name).is_some() {
             return Err(SimulationError::Circuit(format!(
                 "generated mixed event endpoint '{name}' conflicts with an existing circuit node"
@@ -542,55 +554,6 @@ fn for_each_event_connection_node(
         }
         _ => {}
     }
-}
-
-/// A real-valued `output` port. A real `inout` converts on its own, because
-/// its receivers read the node through its own converter.
-fn is_real_output(bit: Option<u32>, direction: DigitalLinkDirection) -> bool {
-    bit.is_none() && direction == DigitalLinkDirection::Output
-}
-
-/// The real-valued ports that drive each electrical node, where more than one
-/// does: `(host, port)` in instance order.
-///
-/// Verilog-AMS LRM 2.4 section 7.8.3 merges the discrete ports on one node
-/// into a single connection. Real ports that drive one node therefore join one
-/// real net, which their declared resolution combines, and one converter
-/// carries the resolved value onto the node. A converter per port would put
-/// several ideal sources in parallel on it. A net that two plain `wreal`
-/// ports drive, or that ports of different resolutions join, is refused here,
-/// naming both instances and the node.
-fn merged_real_drivers(
-    circuit: &CircuitData,
-    physical: &BTreeSet<usize>,
-) -> Result<BTreeMap<usize, Vec<(usize, usize)>>, SimulationError> {
-    let mut groups: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
-    let mut ports = Vec::new();
-    for (host_index, host) in circuit.mixed_signal_hosts.iter().enumerate() {
-        for (port_index, (port, signal)) in host.direct_event_ports().enumerate() {
-            if port.node == 0
-                || !physical.contains(&port.node)
-                || !is_real_output(port.bit, port.direction)
-            {
-                continue;
-            }
-            let Some((resolution, drives)) = host.real_output_net(port) else {
-                continue;
-            };
-            groups
-                .entry(port.node)
-                .or_default()
-                .push((host_index, port_index));
-            ports.push((port.node, host.instance_name(), signal, resolution, drives));
-        }
-    }
-    groups.retain(|_, group| group.len() > 1);
-    circuit.refuse_unresolvable_real_nets(
-        ports
-            .into_iter()
-            .filter(|(node, ..)| groups.contains_key(node)),
-    )?;
-    Ok(groups)
 }
 
 /// Construction resolves template parameters and expands subcircuits. Bind

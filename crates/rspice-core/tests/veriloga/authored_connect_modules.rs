@@ -935,6 +935,77 @@ endconnectrules
     }
 }
 
+/// Two 500 ohm drivers into 1k give (1+2)/2.5 V. One merged driver fed
+/// by their sum gives (1+2)/1.5 V. Only the latter needs a resolving net.
+#[test]
+fn real_outputs_convert_per_selected_segment_across_hierarchy() {
+    for (net, mode, initial) in [
+        ("wreal", "split", Some(1.2)),
+        ("wrealsum", "split", Some(1.2)),
+        ("wrealsum", "merged", Some(2.0)),
+        ("wreal", "merged", None),
+    ] {
+        let source = Source::new(&format!(
+            r#"
+`timescale 1ns/1ps
+module driver(r);
+ output r; {net} r;
+ parameter real drive=1.0;
+ real value=drive;
+ initial #5 value=2.0*drive;
+ assign r=value;
+endmodule
+module top(p);
+ inout p; electrical p;
+ driver #(.drive(1.0)) first(p);
+ driver #(.drive(2.0)) second(p);
+endmodule
+connectmodule custom(r,a);
+ input r; logic r; {net} r;
+ output a; electrical a;
+ analog I(a)<+(V(a)-r)/500.0;
+endmodule
+connectrules chosen; connect custom {mode}; endconnectrules
+"#
+        ));
+        for (module, cards) in [
+            ("driver", "X1 p driver drive=1.0\nX2 p driver drive=2.0"),
+            ("driver", "X2 p driver drive=2.0\nX1 p driver drive=1.0"),
+            ("top", "X1 p top"),
+        ] {
+            if module == "top" && initial.is_none() {
+                continue;
+            }
+            let deck = Netlist::parse(&format!(
+                "* real output segments\n.options connectrules=chosen\n\
+                 .hdl \"{}\" module={module}\nRload p 0 1k\n{cards}\n.end\n",
+                source.path()
+            ))
+            .unwrap();
+            let engine = Engine::default();
+            let op = engine.run_dc_op(&deck);
+            let Some(initial) = initial else {
+                let error = op
+                    .expect_err("plain wreal cannot resolve two drivers")
+                    .to_string();
+                assert!(error.contains("one driver of a real-valued net"), "{error}");
+                continue;
+            };
+            let result = engine.run_tran(&deck, 10e-9, 0.25e-9).unwrap();
+            for (value, expected) in [
+                (op.unwrap().try_voltage_named("p").unwrap(), initial),
+                (voltage(&result, "p", 3e-9), initial),
+                (voltage(&result, "p", 8e-9), 2.0 * initial),
+            ] {
+                assert!(
+                    (value - expected).abs() < 1e-8,
+                    "{net} {mode} {cards} V(p) = {value}, expected {expected}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn hierarchy_connect_insertion_keeps_bidirectional_real_drivers_and_loading() {
     for (mode, initial) in [("merged", 2.0), ("split", 1.2)] {
