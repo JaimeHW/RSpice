@@ -1003,6 +1003,25 @@ impl<'a> HierarchyElaborator<'a> {
             } else if let Some(override_expr) = overrides.get(&index) {
                 parameter.default = None;
                 let expanded = parent_scope.parameter_locals.expand(override_expr)?;
+                if !parent_scope.arrays.is_empty() {
+                    let mut mutable = None;
+                    super::flow_probes::visit_expression(&expanded, &mut |value| {
+                        if let Expression::ArrayAccess(read) = value
+                            && parent_scope.arrays.contains_key(&read.array)
+                        {
+                            mutable = Some((read.array.clone(), read.span));
+                        }
+                    });
+                    if let Some((array, span)) = mutable {
+                        return Err(semantic_error(
+                            SemanticErrorKind::InvalidExpression(format!(
+                                "override of parameter '{}' on instance '{path}' reads mutable array '{array}'",
+                                child.parameters[index].name,
+                            )),
+                            span,
+                        ));
+                    }
+                }
                 Some(rewrite_expression(&expanded, parent_scope)?)
             } else {
                 parameter

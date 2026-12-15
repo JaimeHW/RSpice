@@ -811,6 +811,37 @@ fn a_scoped_model_card_takes_its_instances_parameter_values() {
     );
 }
 
+#[test]
+fn a_specialized_parameter_array_reaches_defaults_and_child_overrides() {
+    let source = ModelFile::new(
+        "array_dependencies",
+        r#"`include "disciplines.vams"
+module child(p,n); inout p,n; electrical p,n;
+    parameter real k=1;
+    analog I(p,n)<+V(p,n)*k/1000.0;
+endmodule
+module parent(p,n); inout p,n; electrical p,n;
+    parameter real g[0:1]='{3,4};
+    parameter real copy[1:0]='{g[1],g[0]};
+    parameter real z=copy[1];
+    child #(.k(copy[0])) c(p,n);
+    analog I(p,n)<+V(p,n)*z/1000.0;
+endmodule"#,
+    );
+    for (line, card, expected) in [
+        ("X1 b 0 parent", "", 7.),
+        ("X1 b 0 parent g=[5 8]", "", 13.),
+        ("X1 b 0 configured", ".model configured parent g=[6 9]", 15.),
+        ("X1 b 0 parent g=[5 8] z=12", "", 17.),
+    ] {
+        assert_close(
+            line,
+            device_conductance(line, card, &source),
+            expected / 1000.,
+        );
+    }
+}
+
 /// Every spelling of an array value overrides every element; a card sets one
 /// as well; a wrong length or a scalar is refused by name.
 #[test]

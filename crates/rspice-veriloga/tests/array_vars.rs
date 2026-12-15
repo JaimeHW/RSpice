@@ -38,6 +38,108 @@ fn terminal_current(device: &mut VerilogADevice, voltages: &[f64]) -> f64 {
 }
 
 #[test]
+fn array_element_defaults_follow_array_direction_and_scalar_overrides() {
+    let source = r#"module defaults(p); inout p; electrical p;
+        parameter real gain=3;
+        parameter integer idx=1;
+        parameter real g[2:1]='{gain, gain+1};
+        parameter real z=g[1], dynamic_value=g[idx];
+        analog I(p)<+V(p)*(z+dynamic_value);
+    endmodule"#;
+    let model = compile(source);
+    let mut device = model.device("X", &[1]);
+    for (gain, index, slope) in [(3., 1., 8.), (6., 2., 13.)] {
+        device.try_set_parameter("gain", gain).unwrap();
+        device.try_set_parameter("idx", index).unwrap();
+        device.try_resolve_parameter_defaults().unwrap();
+        assert_eq!(terminal_current(&mut device, &[2.0]), 2.0 * slope);
+        assert_eq!(collect_stamps(&mut device, &[2.0]).0[&(0, 0)], slope);
+    }
+    device.try_set_parameter("z", 11.).unwrap();
+    device.try_resolve_parameter_defaults().unwrap();
+    assert_eq!(terminal_current(&mut device, &[2.0]), 34.);
+    let error = compile_err(&source.replace("z=g[1]", "z=g[0]"));
+    assert!(
+        error.contains("'g'") && error.contains("out of bounds"),
+        "{error}"
+    );
+}
+
+#[test]
+fn array_defaults_close_only_earlier_parameter_arrays() {
+    let source = r#"module chain(p); inout p; electrical p;
+        parameter real gain=3;
+        parameter real g[0:1]='{gain,4};
+        parameter real h[-1:0]='{g[0],g[1]/2};
+        parameter real z=h[-1]+h[0];
+        analog I(p)<+V(p)*z;
+    endmodule"#;
+    let model = compile(source);
+    let mut device = model.device("X", &[1]);
+    for gain in [3., 7.] {
+        device.try_set_parameter("gain", gain).unwrap();
+        device.try_resolve_parameter_defaults().unwrap();
+        assert_eq!(terminal_current(&mut device, &[2.]), 2. * (gain + 2.));
+    }
+    for bad in [
+        source.replace("{gain,4}", "{h[0],4}"),
+        source.replace("g[0],g[1]", "h[0],g[1]"),
+    ] {
+        let error = compile_err(&bad);
+        assert!(
+            error.contains("itself") || error.contains("later parameter"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn child_parameter_overrides_read_the_parents_array_in_its_own_scope() {
+    let source = r#"module child(p); inout p; electrical p;
+        parameter real k=2;
+        analog I(p)<+V(p)*k;
+    endmodule
+    module parent(p); inout p; electrical p;
+        parameter real gain=3;
+        parameter real g[0:1]='{gain,gain+1};
+        child #(.k(g[1])) cell_a(p);
+    endmodule"#;
+    let report = VerilogACompiler::default()
+        .compile_runtime(source, Some("parent"))
+        .unwrap();
+    let model = DeviceFixture {
+        model: report.model,
+        canonical_ir: report.canonical_ir,
+    };
+    let mut device = model.device("X", &[1]);
+    for gain in [3., 7.] {
+        device.try_set_parameter("gain", gain).unwrap();
+        device.try_resolve_parameter_defaults().unwrap();
+        assert_eq!(terminal_current(&mut device, &[2.]), 2. * (gain + 1.));
+        assert_eq!(collect_stamps(&mut device, &[2.]).0[&(0, 0)], gain + 1.);
+    }
+    for (bad, expected) in [
+        (source.replace("g[1]", "g[2]"), "'g' index is out of bounds"),
+        (
+            source.replace(
+                "parameter real g[",
+                "parameter real other[0:1]='{4,5}; real g[",
+            ),
+            "mutable array 'g'",
+        ),
+    ] {
+        let error = VerilogACompiler::default()
+            .compile_runtime(&bad, Some("parent"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(expected) && !error.contains("__rspice"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn parameter_array_values_initialize_copy_and_preserve_jacobians() {
     let model = compile(
         r#"

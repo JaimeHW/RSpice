@@ -1824,6 +1824,11 @@ impl SemanticAnalyzer {
         }
         let mut localparam_defaults = vec![None; module.localparams.len()];
         let mut local_defaults = parameter_defaults::LocalDefaults::default();
+        let array_reads = if self.parameter_arrays.is_empty() {
+            HashSet::new()
+        } else {
+            parameter_arrays::default_array_reads(module)
+        };
         let array_declarations: Vec<_> = if module
             .localparams
             .iter()
@@ -1847,12 +1852,18 @@ impl SemanticAnalyzer {
                 }
                 let localparam = &localparam;
                 if !localparam.dimensions.is_empty() {
-                    local_arrays.push(self.prepare_localparam_array(
+                    let local = self.prepare_localparam_array(
                         localparam,
                         &local_defaults,
                         &array_declarations,
                         &all_indices,
-                    )?);
+                    )?;
+                    if array_reads.contains(&localparam.name)
+                        && let Some(initializer) = &local.0.init
+                    {
+                        self.capture_array_default(localparam, initializer, &mut local_defaults)?;
+                    }
+                    local_arrays.push(local);
                     continue;
                 }
                 let default = self.prepare_localparam_default(localparam, module)?;
@@ -1935,6 +1946,20 @@ impl SemanticAnalyzer {
                     materialized_array_default = materialized_array_default
                         .map(|expression| self.coerce_integer_parameter_array_default(expression))
                         .transpose()?;
+                }
+                if self.errors.len() == errors_before
+                    && array_reads.contains(&param.name)
+                    && let Some(initializer) = &materialized_array_default
+                {
+                    self.capture_array_default(param, initializer, &mut local_defaults)?;
+                    for alias in module
+                        .aliasparams
+                        .iter()
+                        .filter(|alias| alias.target == param.name)
+                    {
+                        let value = local_defaults.arrays[&param.name].clone();
+                        local_defaults.arrays.insert(alias.alias.clone(), value);
+                    }
                 }
             }
             if scope == ParameterScope::Model || also_model {
@@ -2816,6 +2841,13 @@ impl SemanticAnalyzer {
                         .map(|variable| variable.name.clone()),
                 );
             }
+        }
+        if !module
+            .instances
+            .iter()
+            .any(|child| !child.parameters.is_empty())
+        {
+            local_defaults.arrays.clear();
         }
         analyzed.parameter_locals = std::sync::Arc::new(local_defaults);
         self.close_system_call_strings(&mut analyzed.analog_system_calls);

@@ -1,6 +1,232 @@
 //! Numeric parameter-array storage and cold declaration initialization.
 use super::*;
 
+/// Numeric defaults run before declaration assignments. Keep the typed
+/// expressions for the parameter arrays that later defaults or overrides
+/// actually read. Binding in declaration order closes transitive dependencies.
+#[derive(Debug)]
+pub(super) struct ArrayDefault {
+    shape: crate::array_index::UnpackedArrayLayout,
+    elements: Vec<Expression>,
+}
+
+pub(super) fn default_array_reads(module: &Module) -> HashSet<SmolStr> {
+    let mut names = HashSet::new();
+    let defaults = module
+        .parameters
+        .iter()
+        .chain(&module.localparams)
+        .filter_map(|parameter| parameter.default.as_ref());
+    let overrides = module
+        .instances
+        .iter()
+        .flat_map(|child| &child.parameters)
+        .map(|parameter| &parameter.value);
+    for value in defaults.chain(overrides) {
+        flow_probes::visit_expression(value, &mut |value| match value {
+            Expression::ArrayAccess(read) => {
+                names.insert(read.array.clone());
+            }
+            Expression::Digital(DigitalExpr::ArraySelect(read)) => {
+                names.insert(read.name.clone());
+            }
+            _ => {}
+        });
+    }
+    for alias in &module.aliasparams {
+        if names.contains(&alias.alias) {
+            names.insert(alias.target.clone());
+        }
+    }
+    names
+}
+
+impl SemanticAnalyzer {
+    pub(super) fn capture_array_default(
+        &self,
+        parameter: &ParameterDecl,
+        initializer: &Expression,
+        defaults: &mut parameter_defaults::LocalDefaults,
+    ) -> CompileResult<()> {
+        use crate::array_index::UnpackedArrayLayout;
+        let bound = |value: &Expression| {
+            self.eval_const_value(value)
+                .and_then(|value| value.as_exact_i64())
+                .ok_or_else(|| {
+                    array_error(&parameter.name, "requires integer bounds", value.span())
+                })
+        };
+        let bounds = parameter
+            .dimensions
+            .iter()
+            .map(|dimension| {
+                Ok::<_, CompileError>((bound(&dimension.start)?, bound(&dimension.end)?))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let shape = UnpackedArrayLayout::new(&bounds, MAX_PARAMETER_ARRAY_ELEMENTS as usize)
+            .map_err(|_| array_error(&parameter.name, "has an invalid shape", parameter.span))?;
+        // The declaration validator has already materialized replications.
+        let values = crate::array_values::initializer_elements(initializer, &shape, |_| None)
+            .map_err(|reason| array_error(&parameter.name, &reason, initializer.span()))?;
+        let elements = (0..shape.len())
+            .map(|slot| {
+                // Reversing each descending axis is its own inverse.
+                let ordinal = shape.declaration_slot(slot).expect("checked array slot");
+                let value = values[ordinal].clone();
+                if parameter.param_type == ParamType::Real {
+                    self.coerce_substitution(value, ValueType::Real)
+                } else {
+                    Ok(value)
+                }
+            })
+            .collect::<CompileResult<_>>()?;
+        defaults.arrays.insert(
+            parameter.name.clone(),
+            std::sync::Arc::new(ArrayDefault { shape, elements }),
+        );
+        Ok(())
+    }
+}
+
+impl parameter_defaults::LocalDefaults {
+    pub(super) fn expand_array_reads(&self, expression: &mut Expression) -> CompileResult<()> {
+        if self.arrays.is_empty() {
+            return Ok(());
+        }
+        let mut budget = parameter_defaults::MAX_EXPANDED_DEFAULT_NODES;
+        let mut pending = vec![expression];
+        while let Some(value) = pending.pop() {
+            let span = value.span();
+            let (name, indices, array) = match &*value {
+                Expression::ArrayAccess(read) if self.arrays.contains_key(&read.array) => (
+                    &read.array,
+                    vec![read.index.as_ref()],
+                    &self.arrays[&read.array],
+                ),
+                Expression::Digital(DigitalExpr::ArraySelect(read))
+                    if self.arrays.contains_key(&read.name) =>
+                {
+                    let array = &self.arrays[&read.name];
+                    let Some((indices, None)) = read.split(array.shape.axes().len()) else {
+                        return Err(array_error(
+                            &read.name,
+                            "requires one subscript per dimension",
+                            span,
+                        ));
+                    };
+                    (&read.name, indices, array)
+                }
+                _ => {
+                    flow_probes::for_child_mut(value, &mut |child| pending.push(child));
+                    continue;
+                }
+            };
+            *value = array.read(name, &indices, span, &mut budget)?;
+            pending.push(value);
+        }
+        Ok(())
+    }
+}
+
+fn array_error(name: &str, detail: &str, span: Span) -> CompileError {
+    SemanticError::new(
+        SemanticErrorKind::InvalidExpression(format!("parameter array '{name}' {detail}")),
+        span,
+    )
+    .into()
+}
+
+impl ArrayDefault {
+    fn read(
+        &self,
+        name: &str,
+        indices: &[&Expression],
+        span: Span,
+        budget: &mut usize,
+    ) -> CompileResult<Expression> {
+        use crate::array_index::{checked_integer_array_slot, checked_rounded_i64};
+        let shape = &self.shape;
+        if indices.len() != shape.axes().len() {
+            return Err(array_error(
+                name,
+                "requires one subscript per dimension",
+                span,
+            ));
+        }
+        let mut offset = 0;
+        let mut terms = Vec::new();
+        for (axis, &index) in shape.axes().iter().zip(indices) {
+            let lower = axis.left.min(axis.right);
+            if let Some(value) = SemanticAnalyzer::eval_const_value_with(index, &HashMap::new()) {
+                let slot = match value {
+                    ConstantValue::Integer(value) => Ok(value),
+                    ConstantValue::Real(value) => checked_rounded_i64(value),
+                }
+                .and_then(|value| checked_integer_array_slot(value, 0, axis.len(), lower))
+                .map_err(|_| array_error(name, "index is out of bounds", index.span()))?;
+                offset += axis.stride() * slot;
+            } else {
+                let checked = Expression::Unary(UnaryExpr {
+                    op: UnaryOp::ArrayIndex {
+                        lower,
+                        len: axis.len() as u32,
+                    },
+                    operand: Box::new(index.clone()),
+                    span,
+                });
+                terms.push(SemanticAnalyzer::binary_expr(
+                    BinaryOp::Mul,
+                    checked,
+                    SemanticAnalyzer::number_expr(axis.stride() as f64, span),
+                ));
+            }
+        }
+        let mut charge = |expr: &Expression, copies: usize| -> CompileResult<()> {
+            let mut nodes = 0usize;
+            flow_probes::visit_expression(expr, &mut |_| nodes += 1);
+            *budget = budget
+                .checked_sub(nodes.saturating_mul(copies))
+                .ok_or_else(|| array_error(name, "exceeds the parameter expansion limit", span))?;
+            Ok(())
+        };
+        if terms.is_empty() {
+            charge(&self.elements[offset], 1)?;
+            return Ok(self.elements[offset].clone());
+        }
+        // A scalar index can itself be overridden. A balanced selection
+        // keeps expression depth logarithmic and checks source bounds first.
+        let index = terms.into_iter().fold(
+            SemanticAnalyzer::number_expr(offset as f64, span),
+            |lhs, rhs| SemanticAnalyzer::binary_expr(BinaryOp::Add, lhs, rhs),
+        );
+        charge(&index, self.elements.len())?;
+        for element in &self.elements {
+            charge(element, 1)?;
+        }
+        Ok(select(&index, 0, &self.elements))
+    }
+}
+
+fn select(index: &Expression, start: usize, values: &[Expression]) -> Expression {
+    let mid = values.len().div_ceil(2);
+    let span = index.span();
+    let half = |from, slice: &[Expression]| match slice {
+        [] => SemanticAnalyzer::number_expr(0., span),
+        [one] => one.clone(),
+        _ => select(index, from, slice),
+    };
+    Expression::Conditional(ConditionalExpr {
+        condition: Box::new(SemanticAnalyzer::binary_expr(
+            BinaryOp::Lt,
+            index.clone(),
+            SemanticAnalyzer::number_expr((start + mid) as f64, span),
+        )),
+        then_expr: Box::new(half(start, &values[..mid])),
+        else_expr: Box::new(half(start + mid, &values[mid..])),
+        span,
+    })
+}
+
 impl SemanticAnalyzer {
     pub(super) fn prepare_localparam_array(
         &mut self,

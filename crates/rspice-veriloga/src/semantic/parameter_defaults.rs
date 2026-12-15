@@ -183,7 +183,7 @@ impl SemanticAnalyzer {
     }
 }
 
-const MAX_EXPANDED_DEFAULT_NODES: usize = 1_048_576;
+pub(super) const MAX_EXPANDED_DEFAULT_NODES: usize = 1_048_576;
 const MAX_LOCAL_DEPENDENCY_DEPTH: usize = 128;
 
 #[derive(Debug)]
@@ -199,6 +199,7 @@ struct LocalDefault {
 pub(crate) struct LocalDefaults {
     values: HashMap<SmolStr, LocalDefault>,
     strings: HashSet<SmolStr>,
+    pub(super) arrays: HashMap<SmolStr, std::sync::Arc<super::parameter_arrays::ArrayDefault>>,
 }
 
 impl LocalDefaults {
@@ -266,7 +267,7 @@ impl LocalDefaults {
     }
 
     pub(super) fn expand(&self, expression: &Expression) -> CompileResult<Expression> {
-        if self.values.is_empty() && self.strings.is_empty() {
+        if self.values.is_empty() && self.strings.is_empty() && self.arrays.is_empty() {
             return Ok(expression.clone());
         }
         let (nodes, depth) = self.measure(expression);
@@ -307,6 +308,7 @@ impl LocalDefaults {
                 flow_probes::for_child_mut(value, &mut |child| pending.push(child));
             }
         }
+        self.expand_array_reads(&mut expanded)?;
         Ok(expanded)
     }
 }
