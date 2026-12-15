@@ -37,6 +37,183 @@ fn corners(circuit: &Netlist, study: &MonteCarloStudyConfig) -> Vec<Value> {
 }
 
 #[test]
+fn physical_tolerance_recording_keeps_the_exact_seeded_circuit_draws() {
+    use crate::statistical_draws::part_tolerance_parameter;
+    let flat = part_tolerance_parameter("Rfeed", 10);
+    let nested = part_tolerance_parameter("XA/Xcell/C1", 11);
+    let deck = |physical, trial: &str| {
+        let owner = if physical {
+            format!(" RSPICE_PART={flat}")
+        } else {
+            String::new()
+        };
+        let scale = if physical { " RSPICE_SCALE=1e-7" } else { "" };
+        Netlist::parse(&format!(
+            "physical draws\n.param __rspice_tol_10=1k {nested}=1\n\
+             .TOLERANCE __rspice_tol_10 0.05 GAUSS SIGMA=3{owner}\n\
+             .TOLERANCE {nested} 0.1 UNIFORM{scale}\n\
+             V1 in 0 AC 1\nRfeed in out {{__rspice_tol_10}}\n\
+             .subckt leaf o params: scale=1\nC1 o 0 {{100n*scale}}\n.ends leaf\n\
+             .subckt stage o params: cap=1\nXcell o leaf scale={{cap}}\n.ends stage\n\
+             XA out stage cap={{{nested}}}\n{trial}\n.end\n"
+        ))
+        .unwrap()
+    };
+    let engine = Engine::default();
+    let run = |physical| {
+        let recorder = DrawRecorder::new();
+        let _guard = recorder.install();
+        let circuit = deck(physical, ".RSPICE_SPECTRE_STAT S1~T,12345,2,R,PM");
+        let result = corner(&engine, &circuit).unwrap();
+        (result, recorder.take())
+    };
+    let (original, before) = run(false);
+    let (actual, after) = run(true);
+    assert_eq!(original, actual);
+    assert_eq!(after.draws.len(), 2);
+    for (raw, draw) in before.draws.iter().zip(&after.draws) {
+        let (name, factor) = if raw.quantity.parameter == "multiplier" {
+            ("XA/Xcell/C1", 1e-7)
+        } else {
+            ("Rfeed", 1.0)
+        };
+        assert_eq!(draw.quantity.owner, DrawOwner::Instance(name.to_owned()));
+        assert_eq!(draw.quantity.parameter, "value");
+        assert_eq!(draw.quantity.nominal, raw.quantity.nominal * factor);
+        assert_eq!(
+            draw.quantity.spread.value(),
+            raw.quantity.spread.value() * factor
+        );
+        assert_eq!(draw.value, raw.value * factor);
+    }
+    let batch = |physical| {
+        engine
+            .run_monte_carlo_measurements_with_abort(
+                &deck(physical, ""),
+                &MonteCarloStudyConfig::new(12, 91, vec!["fc".to_owned()]),
+                &NoAbort,
+                |engine, trial, _, _| corner(engine, trial),
+            )
+            .unwrap()
+    };
+    let before = batch(false);
+    let after = batch(true);
+    assert_eq!(
+        before.variables["fc"].samples,
+        after.variables["fc"].samples
+    );
+    let (before, after) = (before.draws.unwrap(), after.draws.unwrap());
+    assert_eq!(
+        after.quantities[0].owner,
+        DrawOwner::Instance("Rfeed".to_owned())
+    );
+    assert_eq!(
+        after.quantities[1].owner,
+        DrawOwner::Instance("XA/Xcell/C1".to_owned())
+    );
+    assert_eq!(before.columns[0], after.columns[0]);
+    for (scale, value) in before.columns[1].iter().zip(&after.columns[1]) {
+        assert_eq!(scale * 1e-7, *value);
+    }
+}
+
+#[test]
+fn nested_rc_trials_replay_across_workers_and_match_flat_by_draw() {
+    use crate::statistical_draws::part_tolerance_parameter;
+    let a = part_tolerance_parameter("XA/Xrc/R1", 1);
+    let b = part_tolerance_parameter("XB/Xrc/R1", 1);
+    let header = format!(
+        "two filters\n.param {a}=1 {b}=1\n.TOLERANCE {a} 0.05 GAUSS\n.TOLERANCE {b} 0.1 UNIFORM\nV1 in 0 AC 1\n"
+    );
+    let nested = format!(
+        "{header}\
+        .subckt rc i o params: scale=1 rnom=1k\n\
+        R1 i o {{rnom*scale}}\nC1 o 0 100n\n.ends rc\n\
+        .subckt stage i o params: gain=1 rr=1k\n\
+        Xrc i o rc scale={{gain}} rnom={{rr}}\n.ends stage\n\
+        XA in left stage gain={{{a}}}\nXB in right stage gain={{{b}}} rr=2k\n.end\n"
+    );
+    let flat = format!(
+        "{header}\
+        RA in left {{1k*{a}}}\nCA left 0 100n\n\
+        RB in right {{2k*{b}}}\nCB right 0 100n\n.end\n"
+    );
+    let simulate = |deck: &str, workers: usize, first| {
+        let mut config = Engine::default().config().clone();
+        config.resource_limits.max_parallel_workers = workers;
+        let circuit = Netlist::parse(deck).unwrap();
+        let mut study =
+            MonteCarloStudyConfig::new(24 - first, 91, vec!["left".into(), "right".into()]);
+        study.first_trial = first;
+        Engine::new(config)
+            .run_monte_carlo_measurements_with_abort(
+                &circuit,
+                &study,
+                &NoAbort,
+                |engine, trial, _, _| {
+                    let ac = engine.run_ac(trial, &[1e3])?;
+                    Ok(["left", "right"]
+                        .iter()
+                        .map(|name| {
+                            let i = ac[0]
+                                .node_names
+                                .iter()
+                                .position(|n| n.eq_ignore_ascii_case(name))
+                                .unwrap();
+                            ac[0].voltages[i].norm()
+                        })
+                        .collect())
+                },
+            )
+            .unwrap()
+    };
+    let all = simulate(&nested, 1, 0);
+    let abort = Engine::default().run_monte_carlo_measurements_with_abort(
+        &Netlist::parse(&nested).unwrap(),
+        &MonteCarloStudyConfig::new(24, 91, vec!["left".into()]),
+        &crate::abort_signal::ImmediateAbort,
+        |_, _, _, _| panic!("cancelled trials must not solve"),
+    );
+    assert!(matches!(abort, Err(SimulationError::Aborted)));
+    let draws = all.draws.as_ref().unwrap();
+    assert_eq!(draws.quantities.len(), 2);
+    assert_eq!(
+        draws.quantities[0].owner,
+        DrawOwner::Instance("XA/Xrc/R1".into())
+    );
+    assert_eq!(
+        draws.quantities[1].owner,
+        DrawOwner::Instance("XB/Xrc/R1".into())
+    );
+    assert_ne!(draws.columns[0], draws.columns[1]);
+    assert!(
+        draws.columns[1]
+            .iter()
+            .all(|value| (0.9..=1.1).contains(value))
+    );
+    for (source, first) in [(&nested, 7), (&flat, 0)] {
+        let compared = simulate(source, 4, first);
+        for (column, node) in ["left", "right"].iter().enumerate() {
+            let values = &compared.variables[*node].samples;
+            let scales = &draws.columns[column][first..];
+            assert_eq!(compared.draws.as_ref().unwrap().columns[column], scales);
+            for ((value, expected), scale) in values
+                .iter()
+                .zip(&all.variables[*node].samples[first..])
+                .zip(scales)
+            {
+                let omega_rc = std::f64::consts::TAU * 1e3 * [1e3, 2e3][column] * scale * 100e-9;
+                assert!((value - expected).abs() < 1e-9);
+                assert!(
+                    (value - 1.0 / omega_rc.hypot(1.0)).abs() < 1e-9,
+                    "{node} sample {value}, multiplier {scale}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn gaussian_part_tolerances_give_the_corner_frequency_its_expected_spread() {
     let circuit = low_pass("GAUSS");
     let nominal = corner(&Engine::default(), &circuit).unwrap()[0];

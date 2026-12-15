@@ -32,6 +32,35 @@ pub enum DrawKind {
     Tolerance,
 }
 
+/// The reserved deck parameter carrying a local part's tolerance multiplier.
+/// Preserve the spelling of the occurrence path across SPICE's case folding
+/// and keep punctuation out of the parameter grammar.
+#[must_use]
+pub fn part_tolerance_parameter(path: &str, part: u64) -> String {
+    use std::fmt::Write;
+    let mut name = format!("__RSPICE_TOLX_{part}_");
+    for byte in path.bytes() {
+        write!(name, "{byte:02X}").expect("writing a string");
+    }
+    name
+}
+
+/// The schematic placement encoded by a generated tolerance parameter.
+#[must_use]
+pub fn tolerance_owner(name: &str) -> Option<String> {
+    let (part, path) = name.strip_prefix("__RSPICE_TOLX_")?.split_once('_')?;
+    part.parse::<u64>().ok()?;
+    if !path.is_ascii() || path.is_empty() || !path.len().is_multiple_of(2) {
+        return None;
+    }
+    let bytes = (0..path.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&path[at..at + 2], 16))
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    String::from_utf8(bytes).ok()
+}
+
 /// Whose quantity a draw varies.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum DrawOwner {
@@ -92,6 +121,18 @@ pub struct VariedQuantity {
 }
 
 impl VariedQuantity {
+    /// Give a generated multiplier its schematic identity in trial records
+    /// and exports. Ordinary .TOLERANCE parameters keep their deck names.
+    #[must_use]
+    pub fn as_part_tolerance(mut self) -> Self {
+        self.kind = DrawKind::Tolerance;
+        if let Some(path) = tolerance_owner(&self.parameter) {
+            self.owner = DrawOwner::Instance(path);
+            self.parameter = "multiplier".to_owned();
+        }
+        self
+    }
+
     /// Which quantity this is: its owner and parameter, whose names a deck
     /// matches without regard to case.
     #[must_use]

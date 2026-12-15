@@ -5543,6 +5543,35 @@ pub struct PartTolerance {
     /// Relative tolerance: 0.05 is ±5 %.
     pub relative: Value,
     pub distribution: PartToleranceDistribution,
+    /// Recording metadata from the schematic. The path is the placement,
+    /// and the factor converts one deck draw into its physical R, L or C.
+    /// A top-level draw already has physical units. A nested literal uses
+    /// its exact nominal. Dynamic nested values keep the independent scale.
+    pub physical: Option<(String, Value)>,
+}
+
+impl PartTolerance {
+    /// Project the recorded quantity and return the factor for its samples.
+    /// The sampler, parameter values and circuit always use deck units.
+    #[must_use]
+    pub fn recorded_quantity(
+        &self,
+        quantity: rspice_core_base::statistical_draws::VariedQuantity,
+    ) -> (rspice_core_base::statistical_draws::VariedQuantity, Value) {
+        use rspice_core_base::statistical_draws::{DrawOwner, DrawSpread};
+        let mut quantity = quantity.as_part_tolerance();
+        let Some((path, scale)) = &self.physical else {
+            return (quantity, 1.0);
+        };
+        quantity.owner = DrawOwner::Instance(path.clone());
+        quantity.parameter = "value".to_owned();
+        quantity.nominal *= scale;
+        quantity.spread = match quantity.spread {
+            DrawSpread::StandardDeviation(s) => DrawSpread::StandardDeviation(s * scale.abs()),
+            DrawSpread::HalfRange(s) => DrawSpread::HalfRange(s * scale.abs()),
+        };
+        (quantity, *scale)
+    }
 }
 
 /// LTspice's `.TRAN ... STEADY`: the run ends once the circuit repeats

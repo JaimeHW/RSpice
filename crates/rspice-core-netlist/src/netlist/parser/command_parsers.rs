@@ -2088,6 +2088,7 @@ pub(super) fn parse_tolerance_command(
         )));
     }
     let mut distribution = PartToleranceDistribution::Gaussian { sigmas: 3.0 };
+    let mut physical = None;
     while !stream.is_eof() && !matches!(stream.peek().kind, TokenKind::Newline | TokenKind::Eof) {
         match expect_ident(stream, line_num)?
             .to_ascii_uppercase()
@@ -2097,6 +2098,27 @@ pub(super) fn parse_tolerance_command(
                 distribution = PartToleranceDistribution::Gaussian { sigmas: 3.0 };
             }
             "UNIFORM" | "UNIF" => distribution = PartToleranceDistribution::Uniform,
+            // Schematic-only recording metadata. Do not change the parameter
+            // or its nominal here: both are inputs to deterministic replay.
+            "RSPICE_PART" if physical.is_none() && parameter.starts_with("__RSPICE_TOL_") => {
+                stream.consume(&TokenKind::Equals);
+                let encoded = expect_ident(stream, line_num)?.to_ascii_uppercase();
+                let path = rspice_core_base::statistical_draws::tolerance_owner(&encoded)
+                    .ok_or_else(|| syntax("Invalid schematic part identity".to_owned()))?;
+                physical = Some((path, 1.0));
+            }
+            "RSPICE_SCALE" if physical.is_none() => {
+                let path = rspice_core_base::statistical_draws::tolerance_owner(&parameter)
+                    .ok_or_else(|| {
+                        syntax("A physical scale requires a placement multiplier".to_owned())
+                    })?;
+                stream.consume(&TokenKind::Equals);
+                let scale = expect_value(stream, line_num, params)?;
+                if !scale.is_finite() {
+                    return Err(syntax("The physical scale must be finite".to_owned()));
+                }
+                physical = Some((path, scale));
+            }
             "SIGMA" => {
                 stream.consume(&TokenKind::Equals);
                 let sigmas = expect_value(stream, line_num, params)?;
@@ -2121,6 +2143,7 @@ pub(super) fn parse_tolerance_command(
         parameter,
         relative,
         distribution,
+        physical,
     })
 }
 

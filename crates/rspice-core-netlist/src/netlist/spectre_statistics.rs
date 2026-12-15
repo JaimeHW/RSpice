@@ -186,7 +186,22 @@ impl SpectreStatisticsPlan {
     /// that reports, or nothing drawn.
     #[must_use]
     pub fn trial_draws_line(&self, drawn: &BTreeMap<String, Value>) -> Option<String> {
+        self.trial_draws_line_with_parts(drawn, &[])
+    }
+
+    /// Include the physical units and owners a schematic recorded on its
+    /// tolerance cards, without renaming the sampler's input parameters.
+    #[must_use]
+    pub fn trial_draws_line_with_parts(
+        &self,
+        drawn: &BTreeMap<String, Value>,
+        tolerances: &[super::PartTolerance],
+    ) -> Option<String> {
         let trial = self.trial.filter(|trial| trial.report)?;
+        let physical: BTreeMap<_, _> = tolerances
+            .iter()
+            .filter_map(|part| Some((part.parameter.as_str(), part.physical.as_ref()?)))
+            .collect();
         let mut parts = Vec::new();
         for variation in &self.variations {
             if variation.scope != SpectreVariationScope::Process {
@@ -204,7 +219,17 @@ impl SpectreStatisticsPlan {
                     format!("{} ({}) {:+.4}%", row.parameter, row.model, value * 100.0)
                 }
                 Some(row) => format!("{} ({}) {value:+.4e}", row.parameter, row.model),
-                None => format!("{} {value:.4e}", variation.parameter),
+                None if physical.contains_key(variation.parameter.as_str()) => {
+                    let (path, scale) = physical[variation.parameter.as_str()];
+                    format!("{path} value {:.4e}", value * scale)
+                }
+                None => {
+                    match rspice_core_base::statistical_draws::tolerance_owner(&variation.parameter)
+                    {
+                        Some(path) => format!("{path} multiplier {value:.4e}"),
+                        None => format!("{} {value:.4e}", variation.parameter),
+                    }
+                }
             };
             if !parts.contains(&part) {
                 parts.push(part);

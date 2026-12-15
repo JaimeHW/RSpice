@@ -1466,6 +1466,13 @@ impl<'a> NetlistGenerator<'a> {
             .map(str::trim)
             .filter(|card| !card.is_empty())
             .map(str::to_owned);
+        let tolerance_arguments = if bound_card.is_none()
+            && let Some(master) = indexed_master.as_deref()
+        {
+            self.tolerance_arguments(master, component)
+        } else {
+            String::new()
+        };
         let subckt_name = bound_card.or(indexed_master).unwrap_or_else(|| {
             binding
                 .module_name
@@ -1509,7 +1516,7 @@ impl<'a> NetlistGenerator<'a> {
                 &subckt_name,
                 &params,
             ) {
-                Ok(line) => Some(format!("{line}{multiplicity}")),
+                Ok(line) => Some(format!("{line}{tolerance_arguments}{multiplicity}")),
                 Err(error) => {
                     self.errors.push(format!(
                         "Cell instance '{}' ({}/{}/{}) has an invalid netlist template: {error}",
@@ -1527,7 +1534,7 @@ impl<'a> NetlistGenerator<'a> {
                 }
             };
             Some(format!(
-                "{instance_name} {nodes} {subckt_name}{params}{multiplicity}"
+                "{instance_name} {nodes} {subckt_name}{params}{tolerance_arguments}{multiplicity}"
             ))
         }
     }
