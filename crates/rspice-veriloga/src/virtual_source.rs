@@ -830,6 +830,10 @@ pub(crate) fn compiler_contract_identity(
     for name in &options.undefines {
         hasher.field(name.as_bytes());
     }
+    if let Some(identity) = options.string_overrides.identity() {
+        hasher.field(b"spectrum-argument");
+        hasher.field(identity);
+    }
     // include_paths are intentionally excluded. Virtual compilation never
     // consults them, so ambient paths cannot perturb its identity or result.
     hasher.finish()

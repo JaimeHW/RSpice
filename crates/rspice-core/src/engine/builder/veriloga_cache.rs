@@ -881,6 +881,7 @@ pub(super) struct VerilogASourceKey {
     /// Those macros themselves, which the preprocessor reads the source
     /// under when the store looks for its module.
     define_values: Vec<(String, Option<String>)>,
+    string_overrides: rspice_veriloga::SpectrumParameters,
     undefines: Vec<String>,
     include_paths: Vec<PathBuf>,
 }
@@ -899,6 +900,7 @@ impl VerilogASourceKey {
             delay_select: Default::default(),
             defines: None,
             define_values: Vec::new(),
+            string_overrides: Default::default(),
             undefines: Vec::new(),
             include_paths: Vec::new(),
         }
@@ -912,6 +914,7 @@ impl VerilogASourceKey {
         self.delay_select = deck.delay_select;
         self.defines = deck.defines_identity();
         self.define_values.clone_from(&deck.defines);
+        self.string_overrides.clone_from(&deck.string_overrides);
         self.undefines.clone_from(&deck.undefines);
         self.include_paths.clone_from(&deck.include_paths);
         self
@@ -1419,6 +1422,7 @@ fn deck_source_closure(
     let path = source.source_path.as_path();
     let folder = path.parent()?;
     let mut preprocessor = rspice_veriloga::Preprocessor::new();
+    preprocessor.set_string_overrides(&source.string_overrides);
     for path in &source.include_paths {
         preprocessor.add_include_path(path);
     }
@@ -2438,6 +2442,7 @@ pub(super) fn deck_include_compiler_options(deck: &DeckHdl) -> rspice_veriloga::
         external_cells: deck.external_cells.as_deref().cloned(),
         delay_select: deck.delay_select,
         defines: deck.defines.clone(),
+        string_overrides: deck.string_overrides.clone(),
         undefines: deck.undefines.clone(),
         include_paths: deck.include_paths.clone(),
         ..rspice_veriloga::CompilerOptions::default()
@@ -2459,6 +2464,7 @@ pub(super) struct DeckHdl {
     pub(super) delay_select: rspice_veriloga::canonical_ir::digital::DigitalDelaySelect,
     /// The macros one line's `define=` options predefine for its source alone.
     pub(super) defines: Vec<(String, Option<String>)>,
+    pub(super) string_overrides: rspice_veriloga::SpectrumParameters,
     pub(super) undefines: Vec<String>,
     pub(super) include_paths: Vec<PathBuf>,
 }
@@ -2483,6 +2489,8 @@ impl DeckHdl {
         options.undefines.clone_from(&source.undefines);
         if is_sealed_veriloga_virtual_path(&source.file_path) {
             options.include_paths.clear();
+            // The sealed key already authenticates the selected files.
+            options.string_overrides = Default::default();
         } else {
             options
                 .include_paths
@@ -2499,7 +2507,11 @@ impl DeckHdl {
             hash.update(&(text.len() as u64).to_le_bytes());
             hash.update(text.as_bytes());
         }
-        if self.defines.is_empty() && self.undefines.is_empty() && self.include_paths.is_empty() {
+        if self.defines.is_empty()
+            && self.undefines.is_empty()
+            && self.include_paths.is_empty()
+            && self.string_overrides.identity().is_none()
+        {
             return None;
         }
         let mut hash = blake3::Hasher::new();
@@ -2513,6 +2525,10 @@ impl DeckHdl {
         hash.update(&(self.undefines.len() as u64).to_le_bytes());
         for name in &self.undefines {
             text(&mut hash, name);
+        }
+        if let Some(identity) = self.string_overrides.identity() {
+            hash.update(b"spectrum-arguments\0");
+            hash.update(identity);
         }
         for (name, value) in &self.defines {
             text(&mut hash, name);

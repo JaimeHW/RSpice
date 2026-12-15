@@ -201,7 +201,14 @@ the machine has memory is refused (`VA-INPUT-NESTING`) before it is read.
   injected into `.noise` with amplitude scaling and mode gating. Distinct
   processes are uncorrelated; reusing one process through an assigned
   expression preserves coherent contributions, including cancellation. The
-  trailing name argument is a display label, not a correlation key.
+  trailing name argument supplies the display label. The [spectrum tests](tests/noise_spectra.rs)
+  cover literal pairs, parameter arrays and measured data files. A file has
+  two columns per line, frequency in Hz and power density, separated by
+  whitespace or a comma. Both columns must be finite and nonnegative,
+  and strictly positive for log interpolation. Rows may be out of order.
+  Each frequency must be unique. Values outside the table hold the nearest
+  endpoint. The source provider searches beside the call and then in the
+  header search paths. It seals file bytes with the model for worker replay.
 - **AC stimulus**: `ac_stim([analysis [, mag [, phase]]])` is zero in every
   large-signal analysis. In an `.ac` sweep it drives magnitude `mag` (default
   1) at `phase` radians (default 0) when its analysis is "ac", the default;
@@ -254,7 +261,6 @@ the machine has memory is refused (`VA-INPUT-NESTING`) before it is read.
   `floor`, `ceil`, `pow`, `hypot`, `atan2`, `min`, `max`).
 
 Refused by name, each a compile error rather than a silent miscompile:
-`noise_table` file input, which requires the `{f, p, ...}` pair list inline;
 array locals in analog functions; `output`/`inout` analog-function arguments
 used inside a conditional expression or any other context that must stay free
 of side effects; ground declarations on module ports, which are connected to

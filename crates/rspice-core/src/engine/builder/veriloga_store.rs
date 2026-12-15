@@ -66,6 +66,7 @@ impl CompiledModuleKey {
             include_paths: option_include_paths,
             defines,
             undefines,
+            string_overrides,
             discard_output_tasks,
             limexp,
             wreal_resolution,
@@ -108,6 +109,10 @@ impl CompiledModuleKey {
         frame(&mut hash, &(undefines.len() as u64).to_le_bytes());
         for name in undefines {
             frame(&mut hash, name.as_bytes());
+        }
+        if let Some(identity) = string_overrides.identity() {
+            frame(&mut hash, b"spectrum-argument");
+            frame(&mut hash, identity);
         }
         frame(
             &mut hash,

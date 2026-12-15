@@ -287,6 +287,7 @@ impl<'a> Parser<'a> {
         let mut configs = Vec::new();
         let mut primitives = Vec::new();
         let mut paramsets = Vec::new();
+        let mut spectra = crate::noise_spectrum::Resources::new();
 
         while !self.at_end() {
             if self.check(TokenKind::KeywordSet) {
@@ -323,6 +324,10 @@ impl<'a> Parser<'a> {
             }
             if self.check_identifier_text(crate::preprocessor::LIBRARY_ORDER_MARKER) {
                 self.parse_library_order_marker()?;
+                continue;
+            }
+            if self.check_identifier_text(crate::noise_spectrum::MARKER) {
+                self.parse_noise_data(&mut spectra)?;
                 continue;
             }
 
@@ -450,6 +455,14 @@ impl<'a> Parser<'a> {
         // A primitive may be declared after the modules that instantiate it.
         udp::expand_instances(&mut items, &primitives)?;
         self.bind_paramsets(paramsets, &mut items)?;
+        if !spectra.is_empty() {
+            let resources = std::sync::Arc::new(spectra);
+            for item in &mut items {
+                if let Item::Module(module) | Item::ConnectModule(module) = item {
+                    module.noise_resources = Some(resources.clone());
+                }
+            }
+        }
 
         let end_span = self.previous_span();
         Ok(SourceFile {
@@ -459,6 +472,52 @@ impl<'a> Parser<'a> {
             ignored_directives: std::mem::take(&mut self.ignored_directives),
             span: start_span.extend(end_span),
         })
+    }
+
+    /// Read the provider snapshot once even when many calls share its bytes.
+    fn parse_noise_data(
+        &mut self,
+        resources: &mut crate::noise_spectrum::Resources,
+    ) -> Result<(), ParseError> {
+        self.advance();
+        self.expect(TokenKind::LParen)?;
+        let name = self
+            .expect(TokenKind::StringLiteral)?
+            .text
+            .clone()
+            .unwrap_or_default();
+        self.expect(TokenKind::Comma)?;
+        let content: std::sync::Arc<str> = self
+            .expect(TokenKind::StringLiteral)?
+            .text
+            .as_deref()
+            .unwrap_or_default()
+            .into();
+        while self.match_token(TokenKind::Comma) {
+            let token = self.expect(TokenKind::IntegerLiteral)?;
+            let offset = token
+                .text
+                .as_deref()
+                .and_then(|value| value.parse::<u32>().ok())
+                .ok_or_else(|| ParseError::new(ParseErrorKind::InvalidExpression, token.span))?;
+            if resources
+                .entry(offset)
+                .or_default()
+                .insert(name.as_str().into(), content.clone())
+                .is_some()
+            {
+                return Err(ParseError::new(
+                    ParseErrorKind::Duplicate {
+                        kind: "spectrum".into(),
+                        name,
+                    },
+                    token.span,
+                ));
+            }
+        }
+        self.expect(TokenKind::RParen)?;
+        self.expect(TokenKind::Semicolon)?;
+        Ok(())
     }
 
     fn check_identifier_text(&self, expected: &str) -> bool {

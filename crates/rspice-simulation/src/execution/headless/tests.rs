@@ -194,6 +194,75 @@ fn native_dependencies_are_captured_once_and_sealed_resolution_has_no_host_fallb
 }
 
 #[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn measured_spectrum_reloads_on_the_worker_after_removing_host_files() {
+    let fixture = NativeFixture::new();
+    let path = fixture.0.join("circuit.cir");
+    let model = fixture.0.join("sensor.va");
+    let default = fixture.0.join("default.dat");
+    let requested = fixture.0.join("requested.dat");
+    std::fs::write(
+        &model,
+        r#"module sensor(p,n); inout p,n; electrical p,n;
+        parameter string data="default.dat";
+        analog I(p,n)<+ V(p,n)/1000.0 + noise_table(data,"measured"); endmodule"#,
+    )
+    .unwrap();
+    std::fs::write(&default, "1 1e-13\n10 1e-12\n").unwrap();
+    let deck = "worker noise\nIa 0 out dc 0 ac 1\nX1 out 0 sensor data=\"requested.dat\"\n.va \"sensor.va\" sensor\n.end\n";
+    let prepare = |text: &str| {
+        std::fs::write(&requested, text).unwrap();
+        let sealed = crate::netlist_preparation::seal_deck_hdl_sources(
+            deck,
+            Some(&path),
+            &crate::netlist_preparation::IncludeSearchChain::default(),
+            rspice_core::ResourceLimits::default(),
+        )
+        .unwrap();
+        assert!(
+            sealed
+                .dependencies
+                .iter()
+                .any(|dep| dep.resolved_path().ends_with("requested.dat") && dep.source() == text)
+        );
+        let line = ".noise V(out) Ia lin 3 1 10";
+        let parsed =
+            rspice_core::netlist::Netlist::parse(&format!("task\n{line}\n.end\n")).unwrap();
+        let analysis =
+            crate::manual_deck::command_to_queue_item(27.0, &parsed, &parsed.analyses[0]).unwrap();
+        let mut input = HeadlessRunInput::new(
+            &sealed.source,
+            &path,
+            vec![task(analysis.spec, line.into())],
+        );
+        input.veriloga_runtimes = sealed.runtimes;
+        prepare_headless_run(input, &NoAbort).unwrap()
+    };
+    let first = prepare("1 2e-13\n10 2e-12\n");
+    let second = prepare("1 3e-13\n10 3e-12\n");
+    assert_ne!(first.digest(), second.digest());
+    for file in [requested, default, model] {
+        std::fs::remove_file(file).unwrap();
+    }
+    for (snapshot, expected) in [(first, 1.1e-6), (second, 1.65e-6)] {
+        let results = execute(snapshot);
+        let SimulationResult::Noise {
+            frequencies,
+            output_noise,
+            ..
+        } = &results[0]
+        else {
+            panic!("expected noise result")
+        };
+        assert_eq!(frequencies[1], 5.5);
+        assert!(
+            (output_noise[1] / expected - 1.0).abs() < 1e-9,
+            "{output_noise:?}"
+        );
+    }
+}
+
+#[test]
 fn source_capture_preserves_abort_and_resource_errors() {
     let path = origin();
     assert!(matches!(

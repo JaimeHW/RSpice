@@ -15,6 +15,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 mod admission;
+mod noise;
+pub use noise::SpectrumParameters;
 pub(crate) mod reading;
 mod release_patch;
 pub use admission::{BoundedFileSystemSourceProvider, SourceResource, SourceResourceLimit};
@@ -647,6 +649,8 @@ pub struct Preprocessor {
     macros: HashMap<String, DefinedMacro>,
     /// Include search paths
     include_paths: Vec<PathBuf>,
+    string_overrides: SpectrumParameters,
+    selected_spectra: SpectrumParameters,
     /// Files currently being included (for circular detection)
     include_stack: HashSet<PathBuf>,
     /// Current file being processed
@@ -687,6 +691,8 @@ impl Preprocessor {
         let mut pp = Self {
             macros: HashMap::new(),
             include_paths: Vec::new(),
+            string_overrides: Default::default(),
+            selected_spectra: Default::default(),
             include_stack: HashSet::new(),
             current_file: None,
             dependencies: BTreeSet::new(),
@@ -781,7 +787,20 @@ impl Preprocessor {
         self.reset_dependency_capture();
         provider.checkpoint()?;
         let document = provider.load_root(root)?;
-        self.preprocess_document(provider, document, 1)
+        let mut input = self.preprocess_document(provider, document, 1)?;
+        self.capture_spectra(&mut input, provider)?;
+        Ok(input)
+    }
+
+    /// Discover dependencies across a unit, including parameters passed
+    /// between modules declared in different roots.
+    pub fn collect_unit_dependencies(
+        &mut self,
+        provider: &dyn SourceProvider,
+        roots: &[&Path],
+    ) -> Result<(), PreprocessorError> {
+        self.preprocess_provider_roots_mapped(provider, roots, None)
+            .map(|_| ())
     }
 
     /// Preprocess several roots as one compilation unit, in order. Macros,
@@ -848,6 +867,7 @@ impl Preprocessor {
                 unit.push_source("\n", &config.path, config.line);
             }
         }
+        self.capture_spectra(&mut unit, provider)?;
         Ok((unit, ranges))
     }
 
@@ -880,6 +900,7 @@ impl Preprocessor {
     }
 
     fn reset_dependency_capture(&mut self) {
+        self.selected_spectra = Default::default();
         self.dependencies.clear();
         self.dependency_documents.clear();
         self.dependency_content.clear();

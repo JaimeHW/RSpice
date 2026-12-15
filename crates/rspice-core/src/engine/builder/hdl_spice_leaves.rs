@@ -51,6 +51,73 @@ fn model_device(model_type: &str) -> Option<ModelDevice> {
     })
 }
 
+/// Candidate string parameters for provider-backed inputs. A compile reads a
+/// candidate only if the named module actually uses that parameter as a file.
+/// Sort and deduplicate so instance order does not affect source identity.
+pub fn hdl_string_overrides(netlist: &Netlist) -> rspice_veriloga::SpectrumParameters {
+    let mut result = Vec::new();
+    // Most decks have no string overrides. Build the lookup tables once,
+    // only on the first string. An X card can name a .model whose type is
+    // itself a deck alias for an explicitly selected HDL module.
+    let maps = std::cell::OnceCell::new();
+    let mut add = |master: &str, name: &str, value: &str| {
+        let (cards, aliases) = maps.get_or_init(|| {
+            let cards: rustc_hash::FxHashMap<_, _> = netlist
+                .models
+                .iter()
+                .map(|model| {
+                    (
+                        model.name.to_ascii_lowercase(),
+                        model.model_type.to_ascii_lowercase(),
+                    )
+                })
+                .collect();
+            let aliases: rustc_hash::FxHashMap<_, _> = netlist
+                .veriloga_includes
+                .iter()
+                .filter_map(|include| {
+                    Some((
+                        include.model_name.as_ref()?.to_ascii_lowercase(),
+                        include.selected_module.as_ref()?.to_ascii_lowercase(),
+                    ))
+                })
+                .collect();
+            (cards, aliases)
+        });
+        let master = master.to_ascii_lowercase();
+        let module = cards.get(&master).unwrap_or(&master);
+        let module = aliases.get(module).unwrap_or(module);
+        result.push((module.clone(), name.to_owned(), value.to_owned()));
+    };
+    let mut gather = |elements: &[Element]| {
+        for element in elements {
+            if let ElementKind::Subcircuit {
+                subckt_name,
+                params,
+            } = &element.kind
+            {
+                for (name, value) in params {
+                    if let crate::netlist::ParametricValue::String(text) = value {
+                        add(subckt_name, name, text);
+                    }
+                }
+            }
+        }
+    };
+    gather(&netlist.elements);
+    let mut pending = netlist.subcircuits.iter().collect::<Vec<_>>();
+    while let Some(subckt) = pending.pop() {
+        gather(&subckt.elements);
+        pending.extend(&subckt.nested_subcircuits);
+    }
+    for model in &netlist.models {
+        for (name, value) in &model.string_params {
+            add(&model.model_type, name, value);
+        }
+    }
+    result.into()
+}
+
 /// The cells `netlist` offers a design: its `.subckt`s, then the model cards
 /// whose devices a design may instantiate. A name both declare is the
 /// subcircuit's.

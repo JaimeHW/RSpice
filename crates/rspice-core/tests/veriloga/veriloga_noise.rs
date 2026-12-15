@@ -805,6 +805,121 @@ endmodule
 "#;
 
 #[test]
+fn measured_spectra_match_inline_density_and_integrated_power() {
+    use rspice_core::analysis::IntegratedNoise;
+    for (operator, second, exponent) in
+        [("noise_table", "1e-12", 1), ("noise_table_log", "1e-11", 2)]
+    {
+        let name = format!("measured_{operator}.dat");
+        write_model(&name, &format!("10 {second}\n1 1e-13\n"));
+        let simulate = |operand: &str, suffix: &str| {
+            let source = format!(
+                "module measured(p,n); inout p,n; electrical p,n;
+                analog I(p,n)<+V(p,n)/1000.0+{operator}({operand},\"measured\"); endmodule"
+            );
+            let path = write_model(&format!("measured_{operator}_{suffix}.va"), &source);
+            let deck=Netlist::parse(&format!("measured noise\nIa 0 out dc 0 ac 1\nX1 out 0 measured\n.va \"{path}\" measured\n.end\n")).unwrap();
+            Engine::new(Default::default())
+                .run_noise_named_with_input_source_and_abort(
+                    &deck,
+                    "out",
+                    None,
+                    "Ia",
+                    &[0.25, 1.0, 5.5, 10.0, 20.0],
+                    T_NOM,
+                    &NoAbort,
+                )
+                .unwrap()
+        };
+        let measured = simulate(&format!("\"{name}\""), "file");
+        let inline = simulate(&format!("'{{1,1e-13,10,{second}}}"), "inline");
+        let close = |actual: f64, expected: f64| {
+            assert!(
+                (actual / expected - 1.0).abs() < 1e-9,
+                "{operator} {actual:e} expected {expected:e}"
+            )
+        };
+        for (point, reference) in measured.iter().zip(&inline) {
+            let psd = point.frequency.clamp(1.0, 10.0).powi(exponent) * 1e-13;
+            close(point.input_referred_density, psd);
+            close(point.output_noise_density, psd * 1e6);
+            close(point.output_noise_density, reference.output_noise_density);
+        }
+        if exponent == 1 {
+            close(measured[2].input_referred_density, 5.5e-13);
+        }
+        // Power-law segment, plus both constant tails. The 1 kOhm load is noiseless.
+        let power = 1e-7
+            * (0.75
+                + (10.0_f64.powi(exponent + 1) - 1.0) / f64::from(exponent + 1)
+                + 10.0 * 10.0_f64.powi(exponent));
+        for points in [measured, inline] {
+            close(
+                IntegratedNoise::new(points).total_output_noise().powi(2),
+                power,
+            );
+        }
+    }
+}
+
+#[test]
+fn measured_sources_are_independent_unless_one_process_is_reused() {
+    write_model("correlated.dat", "1 1e-13\n10 1e-12");
+    let expression = "noise_table(\"correlated.dat\",\"shared\")";
+    for (suffix, second, expected) in [("new", expression, 1.1e-6), ("reuse", "sample", 0.0)] {
+        let path=write_model(&format!("correlated_{suffix}.va"),&format!(
+            "module sensor(p,n); inout p,n; electrical p,n; real sample;
+             analog begin sample={expression}; I(p,n)<+V(p,n)/1000.0 + sample - {second}; end endmodule"));
+        let noise = output_noise(
+            &format!("noise\nIa 0 out dc 0\nX1 out 0 sensor\n.va \"{path}\" sensor\n.end\n"),
+            "out",
+            &[5.5],
+        );
+        assert!((noise[0] - expected).abs() < 1e-15, "{suffix} {}", noise[0]);
+    }
+}
+
+#[test]
+fn measured_files_are_instance_parameters_and_cache_dependencies() {
+    let path = write_model(
+        "file_parameter.va",
+        r#"module sensor(p,n); inout p,n; electrical p,n;
+        (* type="instance" *) parameter string data="sensor_a.dat";
+        analog I(p,n)<+V(p,n)/1000.0 + noise_table(data,"measured"); endmodule"#,
+    );
+    write_model("sensor_a.dat", "1 1e-13\n10 1e-12");
+    let b = write_model("sensor_b.dat", "1 2e-13\n10 2e-12");
+    let deck = format!(
+        "noise\nIa 0 a dc 0\nIb 0 b dc 0\nX1 a 0 sensor\nX2 b 0 sensor data=\"sensor_b.dat\"\n.va \"{path}\" sensor\n.end\n"
+    );
+    let paths = Engine::new(Default::default())
+        .veriloga_source_dependencies_with_abort(&Netlist::parse(&deck).unwrap(), &NoAbort)
+        .unwrap();
+    assert!(paths.iter().any(|path| path.ends_with("sensor_b.dat")));
+    let check = |node: &str, expected: f64| {
+        let actual = output_noise(&deck, node, &[5.5])[0];
+        assert!(
+            (actual / expected - 1.0).abs() < 1e-9,
+            "{node} {actual:e} expected {expected:e}"
+        );
+    };
+    check("a", 5.5e-7);
+    check("b", 1.1e-6);
+    std::fs::write(b, "1 3e-13\n10 3e-12").unwrap();
+    check("b", 1.65e-6);
+    check("a", 5.5e-7);
+    let card = deck.replace(
+        "X2 b 0 sensor",
+        ".model sensor_card sensor data=\"sensor_a.dat\"\nX2 b 0 sensor_card",
+    );
+    let actual = output_noise(&card, "b", &[5.5])[0];
+    assert!(
+        (actual / 1.65e-6 - 1.0).abs() < 1e-9,
+        "card override: {actual:e}"
+    );
+}
+
+#[test]
 fn noise_table_interpolates_and_clamps() {
     let tbl = write_model("tblsrc.va", TABLE_SOURCE);
     let quiet = write_model("qres3.va", QUIET_RES);

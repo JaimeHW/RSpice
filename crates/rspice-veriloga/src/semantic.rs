@@ -582,6 +582,8 @@ pub struct SemanticAnalyzer {
     /// The module's string parameters and the values they closed to when it
     /// was elaborated.
     string_parameter_values: HashMap<SmolStr, SmolStr>,
+    noise_resources: Option<std::sync::Arc<crate::noise_spectrum::Resources>>,
+    noise_file_error: Option<Box<(String, Span)>>,
     /// Every string the module's string variables can hold. A string
     /// variable's slot holds the index of its string here, so a variable that
     /// was never assigned holds the empty string.
@@ -733,6 +735,8 @@ impl SemanticAnalyzer {
             occurrence_source: None,
             param_consts: HashMap::new(),
             string_parameter_values: HashMap::new(),
+            noise_resources: None,
+            noise_file_error: None,
             string_table: vec![SmolStr::default()],
             instance_string_slot: None,
             external_parameter_names: HashMap::new(),
@@ -1309,6 +1313,8 @@ impl SemanticAnalyzer {
         let substituted = string_parameters::substituted(module)?;
         let module = substituted.as_ref().unwrap_or(module);
         self.string_parameter_values = string_parameters::closed_values(module)?;
+        self.noise_resources.clone_from(&module.noise_resources);
+        self.noise_file_error = None;
         self.string_table = vec![SmolStr::default()];
         let original_source = module;
         self.in_connect_module = self.connect_modules.contains(&module.name);
@@ -1342,6 +1348,7 @@ impl SemanticAnalyzer {
             default_transition,
             default_discipline: None,
             noise_process_count: 0,
+            noise_file_error: None,
             noise_branches: Default::default(),
             ports: Vec::new(),
             formal_ports: Vec::new(),
@@ -2826,6 +2833,7 @@ impl SemanticAnalyzer {
 
         analyzed.symbol_table = self.symbols.clone();
         analyzed.noise_process_count = self.next_noise_process;
+        analyzed.noise_file_error = self.noise_file_error.take();
         let retained = retained_inputs::record(&mut analyzed);
         if let Some(first) = retained.first() {
             // One finding per module: a released compact model can carry
@@ -8764,7 +8772,13 @@ impl SemanticAnalyzer {
                 let args = f
                     .args
                     .iter()
-                    .map(|a| {
+                    .enumerate()
+                    .map(|(index, a)| {
+                        if index == 0
+                            && matches!(f.name.as_str(), "$noise_table" | "$noise_table_log")
+                        {
+                            return self.lower_noise_vector(a, f.span, f.name.ends_with("_log"));
+                        }
                         let named = matches!(a, Expression::Identifier(_));
                         let outer = std::mem::replace(&mut self.name_argument, named);
                         let lowered = self.lower_expression(a);
@@ -8892,7 +8906,16 @@ impl SemanticAnalyzer {
                     let mut args = call
                         .args
                         .iter()
-                        .map(|a| self.lower_expression(a))
+                        .enumerate()
+                        .map(|(index, a)| {
+                            if index == 0
+                                && matches!(call.name.as_str(), "noise_table" | "noise_table_log")
+                            {
+                                self.lower_noise_vector(a, call.span, call.name.ends_with("_log"))
+                            } else {
+                                self.lower_expression(a)
+                            }
+                        })
                         .collect::<CompileResult<Vec<_>>>()?;
                     if call.name.eq_ignore_ascii_case("transition") {
                         self.materialize_transition_defaults(&call.name, &mut args, call.span)?;
@@ -9035,6 +9058,60 @@ impl SemanticAnalyzer {
             ))
         })?;
         Ok(process_id)
+    }
+
+    fn lower_noise_vector(
+        &mut self,
+        operand: &Expression,
+        span: Span,
+        log: bool,
+    ) -> CompileResult<Expression> {
+        let filename = match operand {
+            Expression::StringLit(literal) => Some(&literal.value),
+            Expression::Identifier(id) if self.lookup_substitution(&id.name).is_none() => {
+                self.string_parameter_values.get(&id.name)
+            }
+            _ => None,
+        };
+        if let Some(name) = filename {
+            let points = self
+                .noise_resources
+                .as_ref()
+                .and_then(|snapshot| snapshot.get(&span.start))
+                .and_then(|files| files.get(name))
+                .ok_or_else(|| {
+                    format!("noise_table file '{name}' was not supplied by the source provider")
+                })
+                .and_then(|text| crate::noise_spectrum::read(name, text, log));
+            let points = match points {
+                Ok(points) => points,
+                Err(message) => {
+                    self.noise_file_error
+                        .get_or_insert_with(|| Box::new((message, operand.span())));
+                    return Ok(Expression::StringLit(StringLit {
+                        value: name.clone(),
+                        span: operand.span(),
+                    }));
+                }
+            };
+            let elements = points
+                .into_iter()
+                .flat_map(|(f, p)| [f, p])
+                .map(|value| ArrayLiteralElement::Value(Self::number_expr(value, operand.span())))
+                .collect();
+            return Ok(Expression::ArrayLiteral(ArrayLiteralExpr {
+                elements,
+                assignment_pattern: true,
+                span: operand.span(),
+            }));
+        }
+        let mut vector = operand.clone();
+        self.freeze_parameter_vector(
+            &mut vector,
+            "noise_table",
+            MAX_PARAMETER_ARRAY_ELEMENTS as usize,
+        )?;
+        self.lower_expression(&vector)
     }
 
     fn lower_noise_process_call(
@@ -9879,52 +9956,64 @@ impl SemanticAnalyzer {
             let Some(argument) = call.args.get_mut(index) else {
                 continue;
             };
-            if let Expression::Identifier(identifier) = &*argument
-                && self.parameter_arrays.contains(&identifier.name)
-            {
-                let declared = self
-                    .digital_selector_constants
-                    .definitions
-                    .iter()
-                    .find(|declaration| declaration.name == identifier.name)
-                    .and_then(|declaration| declaration.default.as_ref());
-                let Some(declared) = declared else {
-                    continue;
-                };
-                *argument = self.materialize_replication_expression(
-                    declared,
-                    MAX_ANALOG_FILTER_VECTOR_ELEMENTS,
-                    MAX_ANALOG_FILTER_VECTOR_ELEMENTS.saturating_mul(4),
-                    &format!("{} array '{}'", call.name, identifier.name),
-                    true,
-                )?;
-            }
-            let Expression::ArrayLiteral(array) = argument else {
-                continue;
-            };
-            for element in &mut array.elements {
-                let ArrayLiteralElement::Value(value) = element else {
-                    continue;
-                };
-                if matches!(value, Expression::Number(_) | Expression::ArrayLiteral(_)) {
-                    continue;
-                }
-                let Some((parameters, folded)) = self.parameter_only_value(value) else {
-                    continue;
-                };
-                // Protected with the physical selectors at the end of the
-                // module: the parameters it read, directly or through a
-                // variable that holds them, become elaboration dependencies.
-                self.physical_selectors.borrow_mut().push(parameters);
-                let span = value.span();
-                *value = Expression::Number(NumberLit {
-                    value: folded,
-                    raw: SmolStr::new(format!("{folded:e}")),
-                    span,
-                });
-            }
+            self.freeze_parameter_vector(argument, &call.name, MAX_ANALOG_FILTER_VECTOR_ELEMENTS)?;
         }
         Ok(call)
+    }
+
+    /// Laplace coefficients and noise spectra both close over parameter values.
+    /// Preserve declaration order, including a descending array's initializer.
+    fn freeze_parameter_vector(
+        &self,
+        argument: &mut Expression,
+        operator: &str,
+        limit: usize,
+    ) -> CompileResult<()> {
+        if let Expression::Identifier(identifier) = &*argument
+            && self.parameter_arrays.contains(&identifier.name)
+        {
+            let declared = self
+                .digital_selector_constants
+                .definitions
+                .iter()
+                .find(|declaration| declaration.name == identifier.name)
+                .and_then(|declaration| declaration.default.as_ref());
+            let Some(declared) = declared else {
+                return Ok(());
+            };
+            *argument = self.materialize_replication_expression(
+                declared,
+                limit,
+                limit.saturating_mul(4),
+                &format!("{operator} array '{}'", identifier.name),
+                true,
+            )?;
+        }
+        let Expression::ArrayLiteral(array) = argument else {
+            return Ok(());
+        };
+        for element in &mut array.elements {
+            let ArrayLiteralElement::Value(value) = element else {
+                continue;
+            };
+            if matches!(value, Expression::Number(_) | Expression::ArrayLiteral(_)) {
+                continue;
+            }
+            let Some((parameters, folded)) = self.parameter_only_value(value) else {
+                continue;
+            };
+            // Protected with the physical selectors at the end of the
+            // module: the parameters it read, directly or through a
+            // variable that holds them, become elaboration dependencies.
+            self.physical_selectors.borrow_mut().push(parameters);
+            let span = value.span();
+            *value = Expression::Number(NumberLit {
+                value: folded,
+                raw: SmolStr::new(format!("{folded:e}")),
+                span,
+            });
+        }
+        Ok(())
     }
 
     /// How deep analog function calls may nest. Each level inlines one body

@@ -1887,77 +1887,17 @@ impl<'a> ExprConverter<'a> {
         }
     }
 
-    /// Parse a noise_table pair list `{f1, p1, f2, p2, ...}` into sorted,
-    /// frequency-unique (frequency, power) points. String (file) input and
-    /// non-constant entries are clean unsupported errors.
+    /// The front end closes file references and parameter arrays at elaboration.
     fn noise_table_points(
         &self,
         arena: &mut ExprArena,
         arg: &Expression,
         log_interp: bool,
     ) -> CompileResult<Vec<(f64, f64)>> {
-        if matches!(arg, Expression::StringLit(_)) {
-            return Err(CodeGenError::new(CodeGenErrorKind::UnsupportedFeature(
-                "noise_table file input (inline the {f, p, ...} pairs instead)".into(),
-            ))
-            .into());
-        }
         let flat = self.const_real_array(arena, arg)?;
-        if flat.is_empty() || flat.len() % 2 != 0 {
-            return Err(CodeGenError::new(CodeGenErrorKind::InvalidExpression(
-                "noise_table needs a non-empty, even-length {f, p, ...} list".into(),
-            ))
-            .into());
-        }
-        let mut points: Vec<(f64, f64)> = flat.chunks_exact(2).map(|c| (c[0], c[1])).collect();
-        if points
-            .iter()
-            .any(|&(frequency, power)| !frequency.is_finite() || !power.is_finite())
-        {
-            return Err(CodeGenError::new(CodeGenErrorKind::InvalidExpression(
-                "noise_table frequencies and powers must be finite".into(),
-            ))
-            .into());
-        }
-        if log_interp
-            && points
-                .iter()
-                .any(|&(frequency, power)| frequency <= 0.0 || power <= 0.0)
-        {
-            return Err(CodeGenError::new(CodeGenErrorKind::InvalidExpression(
-                "noise_table_log requires strictly positive frequencies and powers".into(),
-            ))
-            .into());
-        }
-        if !log_interp
-            && points
-                .iter()
-                .any(|&(frequency, power)| frequency < 0.0 || power < 0.0)
-        {
-            return Err(CodeGenError::new(CodeGenErrorKind::InvalidExpression(
-                "noise_table requires non-negative frequencies and powers".into(),
-            ))
-            .into());
-        }
-        points.sort_by(|left, right| left.0.total_cmp(&right.0));
-        if let Some(duplicate) = points
-            .windows(2)
-            .find(|adjacent| adjacent[0].0 == adjacent[1].0)
-        {
-            let operator = if log_interp {
-                "noise_table_log"
-            } else {
-                "noise_table"
-            };
-            return Err(
-                CodeGenError::new(CodeGenErrorKind::InvalidExpression(format!(
-                    "{operator} frequency points must be unique; duplicate frequency {}",
-                    duplicate[0].0
-                )))
-                .into(),
-            );
-        }
-        Ok(points)
+        crate::noise_spectrum::validate(&flat, log_interp).map_err(|message| {
+            CodeGenError::with_span(CodeGenErrorKind::InvalidExpression(message), arg.span()).into()
+        })
     }
 
     /// Evaluate an array-literal argument to constant reals
@@ -2581,41 +2521,10 @@ impl<'a> ExprConverter<'a> {
                         }
                     }
                 }
-                if flat.is_empty() || flat.len() % 2 != 0 {
-                    return Err(CodeGenError::with_span(
-                        CodeGenErrorKind::InvalidExpression(
-                            "noise_table needs a non-empty, even-length {f, p, ...} list".into(),
-                        ),
-                        *span,
-                    )
-                    .into());
-                }
-                let mut points = flat
-                    .chunks_exact(2)
-                    .map(|pair| (pair[0], pair[1]))
-                    .collect::<Vec<_>>();
-                if points.iter().any(|(frequency, power)| {
-                    !frequency.is_finite() || !power.is_finite() || *frequency < 0.0 || *power < 0.0
-                }) {
-                    return Err(CodeGenError::with_span(
-                        CodeGenErrorKind::InvalidExpression(
-                            "noise_table frequencies and powers must be finite and non-negative"
-                                .into(),
-                        ),
-                        *span,
-                    )
-                    .into());
-                }
-                points.sort_by(|left, right| left.0.total_cmp(&right.0));
-                if points.windows(2).any(|pair| pair[0].0 == pair[1].0) {
-                    return Err(CodeGenError::with_span(
-                        CodeGenErrorKind::InvalidExpression(
-                            "noise_table frequency points must be unique".into(),
-                        ),
-                        *span,
-                    )
-                    .into());
-                }
+                let points =
+                    crate::noise_spectrum::validate(&flat, *log_interp).map_err(|message| {
+                        CodeGenError::with_span(CodeGenErrorKind::InvalidExpression(message), *span)
+                    })?;
                 Ok(arena.push_heavy(Heavy::NoiseTable {
                     site: crate::ir::NoiseSiteId {
                         ordinal: process_id,

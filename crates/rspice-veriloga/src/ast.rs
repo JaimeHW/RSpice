@@ -442,6 +442,8 @@ pub struct Module {
     pub generate_template: Option<Box<GenerateTemplate>>,
     /// Authored tokens reserved against internal symbol allocation.
     pub(crate) reserved_identifiers: std::sync::Arc<std::collections::HashSet<SmolStr>>,
+    /// Provider data carried through generate expansion and instance specialization.
+    pub(crate) noise_resources: Option<std::sync::Arc<crate::noise_spectrum::Resources>>,
     /// Structured source references, interned under collision-free AST symbols.
     pub hierarchical_names: std::collections::BTreeMap<SmolStr, HierarchicalName>,
     /// Concrete source scopes retained for design-level reference binding.
@@ -661,6 +663,7 @@ impl Module {
             generate_template: None,
             hierarchical_names: Default::default(),
             reserved_identifiers: Default::default(),
+            noise_resources: None,
             hierarchical_scopes: Default::default(),
             pending_hierarchical_references: Default::default(),
             reference_sources: None,

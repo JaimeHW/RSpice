@@ -92,6 +92,9 @@ pub struct AnalyzedModule {
     /// IDs are dense from zero and are remapped per instance during hierarchy
     /// elaboration so repeated children never alias one another.
     pub noise_process_count: u32,
+    /// A child can override an unavailable file parameter. Report a failure
+    /// only if this version of the module enters the executable hierarchy.
+    pub(crate) noise_file_error: Option<Box<(String, Span)>>,
     /// The branch a noise process's contribution is written on, as
     /// `[pos, neg]` with ground spelled `0`, for each process whose
     /// contribution flow-probe lowering moved off that branch or reversed it.

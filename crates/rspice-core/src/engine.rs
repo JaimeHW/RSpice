@@ -137,7 +137,9 @@ pub use builder::{
     ProjectVerilogAConnectionLibraryRegistration, ProjectVerilogARuntimeRegistration,
     ProjectVerilogASourceRegistration, SealedVerilogAArtifact, VerilogACacheTelemetry,
     boundary_port_layout,
-    hdl_spice_leaves::{hdl_delay_select, hdl_external_cells, hdl_wreal_resolution},
+    hdl_spice_leaves::{
+        hdl_delay_select, hdl_external_cells, hdl_string_overrides, hdl_wreal_resolution,
+    },
     hold_installed_project_veriloga_runtimes, hold_project_veriloga_sources_for_session,
     open_sealed_veriloga_artifact, register_precompiled_veriloga_model,
     register_precompiled_veriloga_model_with_dependencies,

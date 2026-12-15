@@ -94,6 +94,7 @@ mod keyword_sets;
 pub mod language_catalog;
 pub mod lexer;
 pub mod metrics;
+mod noise_spectrum;
 mod numeric_literal;
 pub mod parser;
 mod prepared_diagnostics;
@@ -177,7 +178,7 @@ pub use parser::Parser;
 pub use preprocessor::{
     FileSystemSourceProvider, PreprocessedDependency, PreprocessedInclude, Preprocessor,
     PreprocessorError, ReleasePatchError, SourceDocument, SourceDocumentOrigin, SourceProvider,
-    SourceProviderLimits, patch_shipped_source,
+    SourceProviderLimits, SpectrumParameters, patch_shipped_source,
 };
 pub use runtime_report::{
     BackendQualificationError, CompileDiagnostic, CompileDiagnosticPhase,
@@ -464,6 +465,9 @@ pub struct CompilerOptions {
     /// applied, letting a caller replace a built-in definition rather than
     /// redefine it.
     pub undefines: Vec<String>,
+    /// (Module, parameter, value) string overrides available for per-instance
+    /// input files. The active provider alone supplies the referenced bytes.
+    pub string_overrides: SpectrumParameters,
     /// Compile `$strobe`, `$display` and the other output tasks as warned
     /// no-ops instead of journaling them for the host to print. The built-in
     /// generator sets it: printing from the shipped compact models changes
@@ -596,6 +600,7 @@ impl VerilogACompiler {
     /// Build a preprocessor configured from the compiler options.
     fn configured_preprocessor(&self) -> Preprocessor {
         let mut pp = Preprocessor::new();
+        pp.set_string_overrides(&self.options.string_overrides);
 
         for inc_path in &self.options.include_paths {
             pp.add_include_path(inc_path);
@@ -621,6 +626,7 @@ impl VerilogACompiler {
     /// consulted.
     fn configured_in_memory_preprocessor(&self) -> Preprocessor {
         let mut pp = Preprocessor::new();
+        pp.set_string_overrides(&self.options.string_overrides);
 
         for name in &self.options.undefines {
             pp.undefine(name);

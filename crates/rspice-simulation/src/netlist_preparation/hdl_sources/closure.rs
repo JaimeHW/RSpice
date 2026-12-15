@@ -37,13 +37,15 @@ pub(super) fn read_closure(
     processor: &mut IncludeProcessor,
     roots: &[HostSource],
     profile: &super::SourceUnderMacros,
-) -> Result<Vec<HostSource>, String> {
+    string_overrides: &rspice_veriloga::SpectrumParameters,
+) -> Result<(Vec<HostSource>, rspice_veriloga::SpectrumParameters), String> {
     let provider = HostHeaders {
         processor: RefCell::new(processor),
         roots,
         read: RefCell::new(Vec::new()),
     };
     let mut preprocessor = Preprocessor::new();
+    preprocessor.set_string_overrides(string_overrides);
     for path in &profile.include_paths {
         preprocessor.add_include_path(path);
     }
@@ -53,12 +55,14 @@ pub(super) fn read_closure(
     for (name, value) in &profile.defines {
         preprocessor.define(name, MacroDef::simple(value.as_deref().unwrap_or("")));
     }
-    for root in roots {
-        preprocessor
-            .preprocess_provider_root(&provider, &root.path)
-            .map_err(|error| error.to_string())?;
-    }
-    Ok(provider.read.into_inner())
+    let paths: Vec<_> = roots.iter().map(|root| root.path.as_path()).collect();
+    preprocessor
+        .collect_unit_dependencies(&provider, &paths)
+        .map_err(|error| error.to_string())?;
+    Ok((
+        provider.read.into_inner(),
+        preprocessor.selected_spectrum_parameters(),
+    ))
 }
 
 /// A source provider over the host that reads a header as the engine's

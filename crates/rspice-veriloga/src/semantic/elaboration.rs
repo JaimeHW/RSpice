@@ -30,6 +30,17 @@ pub(super) mod parameters;
 #[path = "elaboration_references.rs"]
 mod references;
 
+fn check_spectra(module: &AnalyzedModule) -> CompileResult<()> {
+    if let Some((message, span)) = module.noise_file_error.as_deref() {
+        return Err(SemanticError::new(
+            SemanticErrorKind::InvalidAnalogOperator(message.clone()),
+            *span,
+        )
+        .into());
+    }
+    Ok(())
+}
+
 /// Return the selected module itself when it has no hierarchy or retained
 /// generate structure, otherwise a faithfully flattened owned module.  Unsupported or ambiguous structure is
 /// rejected before code generation; it is never omitted.
@@ -37,6 +48,7 @@ pub(crate) fn elaborate_executable_module<'a>(
     analyzed: &'a AnalyzedFile,
     selected: &'a AnalyzedModule,
 ) -> CompileResult<Cow<'a, AnalyzedModule>> {
+    check_spectra(selected)?;
     // Resolve the discrete hierarchy first, retaining the concrete occurrence
     // specializations. The analog pass consumes the same source and analysis,
     // then binds that occurrence's processes to the relocated analog storage.
@@ -830,6 +842,7 @@ impl<'a> HierarchyElaborator<'a> {
                 .map(|value| (&value.source, &value.analyzed))
                 .unwrap_or((child_source, child))
         };
+        check_spectra(child)?;
         self.flattened.hierarchical_connections |= child.hierarchical_connections;
         let mut branch_inventory = super::flow_probes::hierarchy_branches(child);
         let node_reference_aliases =

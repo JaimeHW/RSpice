@@ -100,6 +100,7 @@ const GENERATOR_SOURCE_DIGEST_INPUTS: &[&str] = &[
     "src/laplace.rs",
     "src/lexer.rs",
     "src/metrics.rs",
+    "src/noise_spectrum.rs",
     "src/numeric_literal.rs",
     "src/parameter_override.rs",
     "src/parser",
