@@ -953,20 +953,23 @@ impl<'a> Flattener<'a> {
                     // External modules are linked after hierarchy expansion.
                     // An unselected import may declare a name absent from the
                     // deck; the builder must resolve every preserved leaf.
+                    let element_path = self.qualify_hierarchy_name(prefix, &element.name);
                     let mut new_element = self.resolve_external_subcircuit_params(
                         self.remap_element(element, prefix, node_map),
                         scope,
+                        &element_path,
                         abort,
                     )?;
                     // A `.model` card written inside a subcircuit takes that
                     // instance's parameter values, as any scoped card does.
-                    let element_path = self.qualify_hierarchy_name(prefix, &element.name);
                     if let ElementKind::Subcircuit { subckt_name, .. } = &mut new_element.kind {
-                        *subckt_name = self.resolve_native_scoped_model(
+                        *subckt_name = self.resolve_scoped_model(
                             subckt_name,
+                            None,
                             scope,
                             &element_path,
                             prefix,
+                            ScopedModelKind::External,
                             abort,
                         )?;
                     }
@@ -2626,7 +2629,7 @@ impl<'a> Flattener<'a> {
                     scope,
                     element_path,
                     model_scope_path,
-                    false,
+                    ScopedModelKind::Native,
                     abort,
                 )?,
                 mos_type: *mos_type,
@@ -3472,6 +3475,7 @@ impl<'a> Flattener<'a> {
         expression: &str,
         scope: &ParamContext,
         element_path: &str,
+        kind: ScopedModelKind,
         abort: &dyn AbortSignal,
     ) -> Result<String, ParseWithAbortError> {
         let mut preserved_parameters: HashSet<_> = scope
@@ -3479,7 +3483,14 @@ impl<'a> Flattener<'a> {
             .into_iter()
             .filter(|name| scope.get_parameter_expression(name).is_none())
             .collect();
-        preserved_parameters.extend(super::expr::MODEL_TEMPERATURE_PARAMETERS.map(str::to_string));
+        preserved_parameters.extend(
+            super::expr::MODEL_TEMPERATURE_PARAMETERS
+                .into_iter()
+                .filter(|name| {
+                    kind != ScopedModelKind::External || scope.is_temperature_default(name)
+                })
+                .map(str::to_string),
+        );
         prepare_behavioral_expression_preserving_parameters_with_abort(
             expression,
             scope,
@@ -4448,18 +4459,43 @@ impl<'a> Flattener<'a> {
         &self,
         mut element: Element,
         scope: &ParamContext,
+        element_path: &str,
         abort: &dyn AbortSignal,
     ) -> Result<Element, ParseWithAbortError> {
         if let ElementKind::Subcircuit { params, .. } = &mut element.kind {
-            let mut master_scope = None;
+            // Keep a leaf's lexical bindings, including local functions, but
+            // let the master bind temperature after TEMP/DTEMP/TRISE and its
+            // own parameter declarations have been considered.
+            let resolve = |value: &mut ParametricValue| -> Result<(), ParseWithAbortError> {
+                if matches!(value, ParametricValue::Resolved(_)) {
+                    return Ok(());
+                }
+                if let ParametricValue::Expression(expression) = value
+                    && scope
+                        .model_expression_references_temperature_with_abort(expression, abort)
+                        .map_err(|error| map_preparation_error(error, ParseError::InvalidValue))?
+                {
+                    *expression = self.prepare_scoped_model_expression(
+                        expression,
+                        scope,
+                        element_path,
+                        ScopedModelKind::External,
+                        abort,
+                    )?;
+                } else {
+                    *value = ParametricValue::Resolved(resolve_parametric_value(
+                        value,
+                        scope,
+                        &self.random,
+                        abort,
+                    )?);
+                }
+                Ok(())
+            };
             for (_, value) in params.iter_mut() {
                 if let ParametricValue::Array(elements) = value {
-                    let scope =
-                        master_scope.get_or_insert_with(|| self.external_master_scope(scope));
                     for element in elements {
-                        let resolved =
-                            resolve_parametric_value(element, scope, &self.random, abort)?;
-                        *element = ParametricValue::Resolved(resolved);
+                        resolve(element)?;
                     }
                     continue;
                 }
@@ -4477,41 +4513,10 @@ impl<'a> Flattener<'a> {
                 {
                     continue;
                 }
-                let scope = master_scope.get_or_insert_with(|| self.external_master_scope(scope));
-                let resolved = resolve_parametric_value(value, scope, &self.random, abort)?;
-                *value = ParametricValue::Resolved(resolved);
+                resolve(value)?;
             }
         }
         Ok(element)
-    }
-
-    /// The scope an external master's instance parameters resolve in.
-    ///
-    /// These are the only expressions this pass evaluates for a module it
-    /// cannot see, and `TEMP`/`TEMPER`/`VT`/`TNOM` are what a card writes when
-    /// it scales a device with the run's temperature. Nothing binds `TEMP` in
-    /// a deck's parameter scope — `.OPTIONS TEMP` is an option, not a
-    /// parameter — so without this the expression built-ins fall back to 27 C
-    /// and a card on an 85 C deck silently means 27 C. A deck that binds one
-    /// of these names itself keeps its own binding.
-    fn external_master_scope(&self, scope: &ParamContext) -> ParamContext {
-        let mut master_scope = scope.clone();
-        if let Some(temperature) = self.options_temperature_celsius
-            && !master_scope.has_any_parameter_binding("TEMP")
-            && !master_scope.has_any_parameter_binding("TEMPER")
-        {
-            master_scope.set("TEMP", temperature);
-        }
-        if !master_scope.has_any_parameter_binding("TNOM") {
-            // Unlike `TEMP`, `TNOM` has no expression built-in to fall back
-            // to, so the deck's nominal temperature is bound here with the
-            // same 27 C default every model card reads it with.
-            master_scope.set(
-                "TNOM",
-                self.options_nominal_temperature_celsius.unwrap_or(27.0),
-            );
-        }
-        master_scope
     }
 
     fn resolve_optional_scoped_model(
@@ -4550,7 +4555,7 @@ impl<'a> Flattener<'a> {
             scope,
             element_path,
             model_scope_path,
-            false,
+            ScopedModelKind::Native,
             abort,
         )
     }
@@ -4569,7 +4574,7 @@ impl<'a> Flattener<'a> {
             scope,
             element_path,
             model_scope_path,
-            true,
+            ScopedModelKind::Xspice,
             abort,
         )
     }
@@ -4585,7 +4590,7 @@ impl<'a> Flattener<'a> {
         scope: &ParamContext,
         element_path: &str,
         model_scope_path: &str,
-        preserve_unresolved: bool,
+        kind: ScopedModelKind,
         abort: &dyn AbortSignal,
     ) -> Result<String, ParseWithAbortError> {
         let models = self.models;
@@ -4611,11 +4616,11 @@ impl<'a> Flattener<'a> {
         else {
             return self.resolve_scoped_bin_family(
                 model_name,
-                transistor.filter(|_| !preserve_unresolved),
+                transistor.filter(|_| kind != ScopedModelKind::Xspice),
                 scope,
                 element_path,
                 model_scope_path,
-                preserve_unresolved,
+                kind,
                 abort,
             );
         };
@@ -4640,7 +4645,7 @@ impl<'a> Flattener<'a> {
             scoped_name.clone(),
             scope,
             element_path,
-            preserve_unresolved,
+            kind,
             abort,
         )?;
         self.push_scoped_model(scoped_model, source_model_index);
@@ -4703,7 +4708,7 @@ impl<'a> Flattener<'a> {
         scope: &ParamContext,
         element_path: &str,
         model_scope_path: &str,
-        preserve_unresolved: bool,
+        kind: ScopedModelKind,
         abort: &dyn AbortSignal,
     ) -> Result<String, ParseWithAbortError> {
         // Only a subcircuit's own family, which the parser names
@@ -4751,7 +4756,7 @@ impl<'a> Flattener<'a> {
                 format!("{scoped_family}.{bin}"),
                 scope,
                 element_path,
-                preserve_unresolved,
+                kind,
                 abort,
             )?;
             if kept {
@@ -4832,7 +4837,7 @@ impl<'a> Flattener<'a> {
         scoped_name: String,
         scope: &ParamContext,
         element_path: &str,
-        preserve_unresolved: bool,
+        kind: ScopedModelKind,
         abort: &dyn AbortSignal,
     ) -> Result<ModelDef, ParseWithAbortError> {
         let mut scoped_model = model_def.clone();
@@ -4849,7 +4854,7 @@ impl<'a> Flattener<'a> {
                 replace_model_param(&mut scoped_model, name);
                 scoped_model.expr_params.push((
                     name.clone(),
-                    self.prepare_scoped_model_expression(expr, scope, element_path, abort)?,
+                    self.prepare_scoped_model_expression(expr, scope, element_path, kind, abort)?,
                 ));
                 continue;
             }
@@ -4919,7 +4924,7 @@ impl<'a> Flattener<'a> {
                     return Err(ParseWithAbortError::Aborted);
                 }
                 Err(super::expr::ExpressionEvaluationError::Expression(err))
-                    if preserve_unresolved =>
+                    if kind == ScopedModelKind::Xspice =>
                 {
                     scoped_model.expr_params.push((name.clone(), expr.clone()));
                     log::debug!(
@@ -4954,7 +4959,13 @@ impl<'a> Flattener<'a> {
                 let prepared = exprs
                     .iter()
                     .map(|expression| {
-                        self.prepare_scoped_model_expression(expression, scope, element_path, abort)
+                        self.prepare_scoped_model_expression(
+                            expression,
+                            scope,
+                            element_path,
+                            kind,
+                            abort,
+                        )
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 replace_model_param(&mut scoped_model, name);
@@ -4993,7 +5004,7 @@ impl<'a> Flattener<'a> {
             }
 
             if let Some((expr, err)) = first_error {
-                if preserve_unresolved {
+                if kind == ScopedModelKind::Xspice {
                     scoped_model
                         .real_vector_expr_params
                         .push((name.clone(), exprs.clone()));
@@ -5915,6 +5926,13 @@ fn push_scoped_model_string_value(
         model.string_params.push((name.to_string(), value));
     }
     Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScopedModelKind {
+    Native,
+    External,
+    Xspice,
 }
 
 enum ScopedModelVector {

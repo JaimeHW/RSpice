@@ -39,6 +39,16 @@ const DEFAULT_TEMPERATURE_C: Value = 27.0;
 
 /// Model quantities bound by construction after instance and card overrides.
 pub(crate) const MODEL_TEMPERATURE_PARAMETERS: [&str; 4] = ["TEMP", "TEMPER", "TNOM", "VT"];
+
+fn temperature_bit(key: &str) -> u8 {
+    match key {
+        "TEMP" => 1,
+        "TEMPER" => 2,
+        "VT" => 4,
+        _ => 0,
+    }
+}
+
 const GOLDEN_GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
 
 /// Finalizer from SplitMix64 (Steele, Lea, Flood 2014).
@@ -358,6 +368,9 @@ struct ParameterDirections {
 #[derive(Debug, Clone, Default)]
 pub struct ParamContext {
     params: ScopeMap<String, Value>,
+    /// Numeric bindings supplied by the run, distinguished from parameters
+    /// even when a local definition happens to equal its inherited value.
+    temperature_defaults: u8,
     complex_params: ScopeMap<String, ComplexValue>,
     string_params: ScopeMap<String, String>,
     /// Retained ordinary `.PARAM`/`.CSPARAM` expressions awaiting a forward
@@ -429,6 +442,31 @@ impl ParamContext {
         Self::default()
     }
 
+    /// A physical sweep supplies TEMP as a study coordinate. Its derived
+    /// defaults can still be shadowed by an ordinary TEMPER or VT.
+    #[doc(hidden)]
+    pub fn set_circuit_temperature(&mut self, celsius: Value) {
+        self.temperature_defaults |= temperature_bit("TEMP");
+        self.set_temperature_defaults(celsius);
+    }
+
+    /// Retarget only automatic bindings when an instance sets its temperature.
+    #[doc(hidden)]
+    pub fn set_temperature_defaults(&mut self, celsius: Value) {
+        let vt = crate::constants::thermal_voltage(crate::constants::celsius_to_kelvin(celsius));
+        for (name, value) in [("TEMP", celsius), ("TEMPER", celsius), ("VT", vt)] {
+            if self.is_temperature_default(name) {
+                self.set(name, value);
+                self.temperature_defaults |= temperature_bit(name);
+            }
+        }
+    }
+
+    pub(crate) fn is_temperature_default(&self, name: &str) -> bool {
+        self.temperature_defaults & temperature_bit(name) != 0
+            || !self.has_any_parameter_binding(name)
+    }
+
     /// Set a parameter value
     pub fn set(&mut self, name: &str, value: Value) {
         let key = name.to_uppercase();
@@ -467,6 +505,7 @@ impl ParamContext {
     /// script's `unlet` drops a scalar its `let` bound.
     pub fn remove(&mut self, name: &str) {
         let key = name.to_uppercase();
+        self.temperature_defaults &= !temperature_bit(&key);
         self.params.remove(&key);
         self.complex_params.remove(&key);
         self.string_params.remove(&key);
@@ -549,6 +588,9 @@ impl ParamContext {
     }
 
     fn forget_expression_origin(&mut self, key: &str, global: bool) {
+        if !global && self.temperature_defaults != 0 {
+            self.temperature_defaults &= !temperature_bit(key);
+        }
         if !self.retained_expression_origins.is_empty() {
             self.retained_expression_origins
                 .remove(&(global, key.to_owned()));
@@ -911,6 +953,7 @@ impl ParamContext {
             self.set(k, *v);
             self.reach_copy(k, false, other);
         }
+        self.temperature_defaults |= other.temperature_defaults;
         for (k, v) in other.complex_params.iter() {
             self.set_complex(k, *v);
             self.reach_copy(k, false, other);

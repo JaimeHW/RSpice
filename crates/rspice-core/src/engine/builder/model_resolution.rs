@@ -204,15 +204,7 @@ pub(super) fn instance_parameter_eval_context(
 ) -> crate::netlist::ParamContext {
     let mut context = base_eval_context(netlist);
     let temp_c = crate::constants::kelvin_to_celsius(temperature_kelvin);
-    for (name, value) in [
-        ("TEMP", temp_c),
-        ("TEMPER", temp_c),
-        ("VT", crate::constants::thermal_voltage(temperature_kelvin)),
-    ] {
-        if !context.has_parameter_binding(name) {
-            context.set(name, value);
-        }
-    }
+    context.set_temperature_defaults(temp_c);
     if !context.has_any_parameter_binding("TNOM") {
         context.set("TNOM", netlist.options.tnom.unwrap_or(27.0));
     }

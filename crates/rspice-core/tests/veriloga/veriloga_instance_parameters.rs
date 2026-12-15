@@ -197,6 +197,154 @@ fn an_instance_expression_sees_the_draw_the_rest_of_the_deck_sees() {
     assert_close("agauss draw", node_voltage(&deck, "out"), 0.5);
 }
 
+/// Each output observes a separate binding. The module owns m, even on a
+/// card carrying an engine temperature override.
+const TEMPERATURE_PROBE: &str = r#"
+`include "disciplines.vams"
+module probe(t,a,b,c);
+    inout t,a,b,c;
+    electrical t,a,b,c;
+    parameter real t1=0, m=0, vth=0;
+    parameter real pa[0:2]='{0.0,0.0,0.0};
+    analog begin
+        V(t)<+$temperature-273.15;
+        V(a)<+t1+pa[0];
+        V(b)<+m+pa[1];
+        V(c)<+vth+pa[2];
+    end
+endmodule
+"#;
+
+fn check_probe(result: &rspice_core::SimulationResult, expected: [f64; 4], deck: &str) {
+    for (node, value) in ["t", "a", "b", "c"].into_iter().zip(expected) {
+        assert_close(
+            &format!("V({node}) in {deck}"),
+            result.try_voltage_named(node).unwrap(),
+            value,
+        );
+    }
+}
+
+fn thermal_voltage(celsius: f64) -> f64 {
+    rspice_core::constants::thermal_voltage(celsius + 273.15)
+}
+
+#[test]
+fn instance_and_model_expressions_follow_the_device_temperature() {
+    let source = ModelFile::new("temperature", TEMPERATURE_PROBE);
+    let check = |options: &str, body: &str, expected| {
+        let deck = format!(
+            "* temperature\n.va \"{}\"\n{options}\n{body}\n.op\n.end\n",
+            source.deck_path()
+        );
+        let netlist = Netlist::parse(&deck).unwrap();
+        let result = Engine::default().run_dc_op(&netlist).unwrap();
+        check_probe(&result, expected, &deck);
+    };
+    let values = "t1={TEMP} m={TEMPER} vth={VT}";
+    for (options, ambient) in [
+        ("", 27.),
+        (".options temp=27", 27.),
+        (".options temp=21", 21.),
+    ] {
+        for (control, temp) in [("", ambient), ("temp=70", 70.), ("dtemp=10", ambient + 10.)] {
+            let expected = [temp, temp, temp, thermal_voltage(temp)];
+            check(
+                options,
+                &format!("X1 t a b c probe {control} {values}"),
+                expected,
+            );
+            check(
+                options,
+                &format!(".model th probe ({values})\nX1 t a b c th {control}"),
+                expected,
+            );
+        }
+    }
+    // A binding equal to the ambient value is still a user parameter.
+    check(
+        ".options temp=21\n.param temp=21 vt=35m",
+        &format!("X1 t a b c probe temp=70 {values}"),
+        [70., 21., 70., 0.035],
+    );
+    check(
+        ".options temp=21\n.param vt={base+1m} base=34m",
+        &format!(".model th probe {values}\nX1 t a b c th temp=70"),
+        [70., 70., 70., 0.035],
+    );
+    for body in [
+        "X1 t a b c probe trise=10 pa=[{TEMP} {TEMPER} {VT}]",
+        ".model th probe pa=[{TEMP} {TEMPER} {VT}]\nX1 t a b c th temp={TEMP+10}",
+    ] {
+        check(
+            ".options temp=21",
+            body,
+            [31., 31., 31., thermal_voltage(31.)],
+        );
+    }
+}
+
+#[test]
+fn nested_overrides_keep_local_parameters_and_functions() {
+    let source = ModelFile::new("local_temperature", TEMPERATURE_PROBE);
+    for leaf in [
+        "X1 t a b c probe dtemp=10 t1={local(shift)} m={TEMPER} vth={VT}",
+        ".model th probe t1={local(shift)} m={TEMPER} vth={VT}\nX1 t a b c th dtemp=10",
+    ] {
+        let deck = format!(
+            "* scoped temperature\n.va \"{}\"\n.options temp=21\n\
+             .subckt wrap t a b c params: temper=14 shift=1\n\
+             .func local(x) {{x+TEMP}}\n{leaf}\n.ends\n\
+             Xw t a b c wrap shift=3\n.op\n.end\n",
+            source.deck_path()
+        );
+        let netlist = Netlist::parse(&deck).unwrap();
+        let result = Engine::default().run_dc_op(&netlist).unwrap();
+        check_probe(&result, [31., 34., 14., thermal_voltage(31.)], &deck);
+    }
+}
+
+#[test]
+fn dc_and_step_temperature_points_retarget_instance_expressions() {
+    use rspice_core::netlist::AnalysisCommand;
+    let source = ModelFile::new("swept_temperature", TEMPERATURE_PROBE);
+    for (parameters, authored) in [("", None), (".param temper=14", Some(14.))] {
+        let deck = format!(
+            "* swept temperature\n.va \"{}\"\n.options temp=21\n{parameters}\n\
+         .model th probe t1={{TEMP}} m={{TEMPER}} vth={{VT}}\n\
+         X1 t a b c th dtemp=10\n.step temp list 15 25\n.op\n.end\n",
+            source.deck_path()
+        );
+        let netlist = Netlist::parse(&deck).unwrap();
+        let engine = Engine::default();
+        let check = |ambient, result: &rspice_core::SimulationResult| {
+            let temp = ambient + 10.;
+            check_probe(
+                result,
+                [temp, temp, authored.unwrap_or(temp), thermal_voltage(temp)],
+                &deck,
+            );
+        };
+        let dc = engine
+            .run_dc_sweep(&netlist, "temp", 15., 25., 10.)
+            .unwrap();
+        assert_eq!(dc.len(), 2);
+        for (ambient, result) in dc {
+            check(ambient, &result);
+        }
+        let AnalysisCommand::Step(step) = &netlist.analyses[0] else {
+            panic!("missing step")
+        };
+        let points = engine
+            .step_netlists_for_command(&netlist, step, &[15., 25.])
+            .unwrap();
+        assert_eq!(points.len(), 2);
+        for (ambient, point) in points {
+            check(ambient, &engine.run_dc_op(&point).unwrap());
+        }
+    }
+}
+
 /// `TEMP`, `DTEMP` and `TRISE` on the card reach the device, and mean what
 /// they mean everywhere else.
 #[test]
@@ -771,6 +919,11 @@ fn an_instance_selects_a_module_or_paramset_from_a_source_declaring_several() {
 #[test]
 fn same_named_paramsets_are_selected_per_instance() {
     let source = ModelFile::new("overloads", PARAMSETS);
+    assert_close(
+        "range selection sees the instance temperature",
+        device_conductance("X1 b 0 rr temp=70 w={TEMPER*20n}", "", &source),
+        1.0 / 200.0,
+    );
     assert_close(
         "wide",
         device_conductance("X1 b 0 rr w=2u", "", &source),

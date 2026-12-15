@@ -103,7 +103,7 @@ impl ParserTemperatures {
 
     pub(super) fn install(self, params: &mut ParamContext) {
         if let Some(temp) = self.temp {
-            install_temperature(params, temp);
+            params.set_circuit_temperature(temp);
         }
         if let Some(tnom) = self.tnom {
             params.set("TNOM", tnom);
@@ -171,18 +171,9 @@ pub(super) fn replayed_temperature(
 pub(super) fn apply_replayed_temperature(state: &mut ParseState) -> Result<(), ParseError> {
     if let Some(temperature) = replayed_temperature(&state.parameter_overrides)? {
         state.options.temp = Some(temperature);
-        install_temperature(&mut state.params, temperature);
+        state.params.set_circuit_temperature(temperature);
     }
     Ok(())
-}
-
-fn install_temperature(params: &mut ParamContext, temperature: Value) {
-    params.set("TEMP", temperature);
-    params.set("TEMPER", temperature);
-    params.set(
-        "VT",
-        crate::constants::thermal_voltage(crate::constants::celsius_to_kelvin(temperature)),
-    );
 }
 
 /// A lexical scan supplies hints only. It must not evaluate an expression,

@@ -1982,12 +1982,7 @@ impl Engine {
     fn temperature_point_netlist(netlist: &Netlist, celsius: Value) -> Netlist {
         let mut swept = netlist.clone();
         swept.options.temp = Some(celsius);
-        swept.params.set("TEMP", celsius);
-        swept.params.set("TEMPER", celsius);
-        swept.params.set(
-            "VT",
-            crate::constants::thermal_voltage(crate::constants::celsius_to_kelvin(celsius)),
-        );
+        swept.params.set_circuit_temperature(celsius);
         swept
     }
 

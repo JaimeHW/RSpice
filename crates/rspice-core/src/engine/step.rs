@@ -558,13 +558,10 @@ impl Engine {
                             reparse_overrides.push((step.name.clone(), value));
                         }
                         StepTarget::Temp => {
-                            let vt = thermal_voltage_celsius(value);
-                            reparse_overrides.extend([
-                                ("TEMP".to_string(), value),
-                                ("TEMPER".to_string(), value),
-                                ("VT".to_string(), vt),
-                            ]);
-                            temperature = Some((value, vt));
+                            // The parser derives TEMPER and VT from the run
+                            // temperature unless the source declares them.
+                            reparse_overrides.push(("TEMP".to_string(), value));
+                            temperature = Some(value);
                         }
                         StepTarget::Device | StepTarget::Model => {
                             ast_bindings.push((step, value));
@@ -584,8 +581,8 @@ impl Engine {
             self.config.resource_limits,
             abort,
         )?;
-        if let Some((temp_c, vt)) = temperature {
-            apply_temperature_scalars(&mut netlist, temp_c, vt);
+        if let Some(temp_c) = temperature {
+            apply_temperature_scalars(&mut netlist, temp_c);
         }
         for (step, value) in ast_bindings {
             if abort.is_aborted() {
@@ -1236,12 +1233,7 @@ impl Engine {
                 "Run temperature must be finite and above absolute zero".into(),
             ));
         }
-        let vt = thermal_voltage_celsius(value);
-        let overrides = [
-            ("TEMP".to_string(), value),
-            ("TEMPER".to_string(), value),
-            ("VT".to_string(), vt),
-        ];
+        let overrides = [("TEMP".to_string(), value)];
         let (mut stepped, bindings) = Self::step_run_netlist(
             netlist,
             &overrides,
@@ -1249,7 +1241,7 @@ impl Engine {
             self.config.resource_limits,
             abort,
         )?;
-        apply_temperature_scalars(&mut stepped, value, vt);
+        apply_temperature_scalars(&mut stepped, value);
         Ok((stepped, bindings.max(1)))
     }
 
@@ -2212,18 +2204,12 @@ fn forget_deferred_params(deferred_params: &mut Vec<(String, String)>, aliases: 
         .retain(|(name, _)| !aliases.iter().any(|alias| name.eq_ignore_ascii_case(alias)));
 }
 
-fn apply_temperature_scalars(netlist: &mut Netlist, temp_c: Value, vt: Value) {
+fn apply_temperature_scalars(netlist: &mut Netlist, temp_c: Value) {
     netlist.options.temp = Some(temp_c);
-    netlist.params.set("TEMP", temp_c);
-    netlist.params.set("TEMPER", temp_c);
-    netlist.params.set("VT", vt);
+    netlist.params.set_circuit_temperature(temp_c);
     if let Some(coordinate) = &mut netlist.spectre_statistical_coordinate {
         coordinate.temperature_celsius = temp_c;
     }
-}
-
-fn thermal_voltage_celsius(temp_c: Value) -> Value {
-    crate::constants::thermal_voltage(crate::constants::celsius_to_kelvin(temp_c))
 }
 
 fn step_point_error(

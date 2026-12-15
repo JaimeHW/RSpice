@@ -217,6 +217,7 @@ fn select_paramset<'g>(
     group: &'g [String],
     bindings: &HashMap<String, super::VerilogAModelBinding>,
     context: &mut super::InstanceParameterContext<'_>,
+    circuit_temperature: f64,
 ) -> Result<&'g str, SimulationError> {
     let mut suitable: Vec<SuitableOverload<'g>> = Vec::new();
     'candidates: for key in group {
@@ -227,6 +228,18 @@ fn select_paramset<'g>(
             continue;
         }
         let declares = |name: &str| public_parameter(entry, name).is_some();
+        // One overload may declare a name another uses as a temperature
+        // control. Judge the range at the temperature this candidate would run.
+        context.retarget(circuit_temperature);
+        let temperature = super::veriloga_instance_temperature(
+            &element.name,
+            master,
+            params,
+            &declares,
+            context,
+            circuit_temperature,
+        )?;
+        context.retarget(temperature);
         let mut set = Vec::new();
         for (name, value) in params {
             if is_engine_control(name, &declares) {
@@ -377,8 +390,16 @@ pub(super) fn bind_instance_masters(
                     .chain(params.iter())
                     .cloned()
                     .collect();
-                select_paramset(element, master, &written, group, bindings, &mut context)?
-                    .to_string()
+                select_paramset(
+                    element,
+                    master,
+                    &written,
+                    group,
+                    bindings,
+                    &mut context,
+                    temperature,
+                )?
+                .to_string()
             }
             None => key,
         };
