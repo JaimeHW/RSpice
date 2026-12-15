@@ -257,6 +257,11 @@ impl ParameterHierarchy {
         let local_dependencies = SourceParameters::new(source);
         let parent_dependencies = parent.map(|(source, _, _)| SourceParameters::new(source));
         for (index, parameter) in analyzed.parameters.iter().enumerate() {
+            // The private instance binding has no source declaration and
+            // never participates in specialization.
+            if parameter.instance_string.is_some() {
+                continue;
+            }
             let name = &scope.parameters[&parameter.name];
             let declaration = &source.parameters[index];
             let (dependencies, dependency_scope) = if let Some((_, parent_scope, overrides)) =

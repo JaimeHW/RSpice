@@ -3179,8 +3179,19 @@ impl VerilogADevice {
 
         // Initialize parameters to their constant defaults; dependent
         // defaults are resolved after instance parameters are applied
+        let name: SmolStr = name.into();
         for (i, param) in model.parameters.iter().enumerate() {
-            context.set_param(i, param.default);
+            let value = if let Some(input) = &param.instance_string {
+                if name.is_empty() {
+                    return Err(VmError::ParameterValue(
+                        "$simparam$str(\"instance\") requires a nonempty instance name".into(),
+                    ));
+                }
+                input.index(&name)
+            } else {
+                param.default
+            };
+            context.set_param(i, value);
         }
         context.param_given = model
             .parameters
@@ -3269,7 +3280,7 @@ impl VerilogADevice {
             .map(|stamp| stamp.jacobian_programs.len())
             .sum();
         let mut device = Self {
-            name: name.into(),
+            name,
             discontinuity_slot: model
                 .variable_names
                 .iter()
@@ -5797,7 +5808,7 @@ impl VerilogADevice {
                 instance: &self.name,
                 model: &self.model.name,
                 source: Self::task_source(&self.model, call.site),
-                call: Self::typed_task_call(&self.model, call.clone()),
+                call: self.typed_task_call(call.clone()),
                 files: None,
             }))
     }
@@ -5849,7 +5860,7 @@ impl VerilogADevice {
         // the calls leave the journal before the table is lent out.
         let calls: Vec<_> = self.context.drain_accepted_analog_tasks().collect();
         for call in calls {
-            let call = Self::typed_task_call(&self.model, call);
+            let call = self.typed_task_call(call);
             let files = if call.kind.writes_file() {
                 self.context.analog_files_mut()
             } else {
@@ -5881,7 +5892,7 @@ impl VerilogADevice {
     /// table restores the string literals and the integer typing, in source
     /// order, so the host formats what the author wrote.
     fn typed_task_call(
-        model: &CompiledModel,
+        &self,
         mut call: rspice_veriloga_runtime::AnalogTaskInvocation,
     ) -> rspice_veriloga_runtime::AnalogTaskInvocation {
         use crate::analog_tasks::AnalogTaskOperand;
@@ -5889,7 +5900,7 @@ impl VerilogADevice {
         if !call.kind.records_operands() {
             return call;
         }
-        let Some(task) = model.analog_task(call.site) else {
+        let Some(task) = self.model.analog_task(call.site) else {
             return call;
         };
         let mut values = call.arguments.iter();
@@ -5900,13 +5911,26 @@ impl VerilogADevice {
                     arguments.push(AnalogTaskArgument::String(text.to_string()));
                     continue;
                 }
-                AnalogTaskOperand::Real(_) | AnalogTaskOperand::Integer(_) => values.next(),
+                AnalogTaskOperand::Real(_)
+                | AnalogTaskOperand::Integer(_)
+                | AnalogTaskOperand::StringIndex { .. } => values.next(),
             };
             let Some(AnalogTaskArgument::Real(value)) = value else {
                 return call;
             };
             arguments.push(match operand {
                 AnalogTaskOperand::Integer(_) => AnalogTaskArgument::Integer(value.round() as i64),
+                AnalogTaskOperand::StringIndex { values, path, .. } => {
+                    let text = if *value == -1.0 {
+                        format!("{}{path}", self.name)
+                    } else {
+                        values
+                            .get(*value as usize)
+                            .map(ToString::to_string)
+                            .unwrap_or_default()
+                    };
+                    AnalogTaskArgument::String(text)
+                }
                 _ => AnalogTaskArgument::Real(*value),
             });
         }

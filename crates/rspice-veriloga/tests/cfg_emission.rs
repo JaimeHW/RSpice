@@ -172,8 +172,10 @@ fn emitted_monitor_retries_without_publishing_or_losing_its_registration() {
         r#"`include "disciplines.vams"
 module watcher(p,n);
 inout p,n; electrical p,n;
+string word;
 analog begin
-    if (V(p,n) == 0) $monitor("%.17g %.17g", $abstime, V(p,n));
+    if (V(p,n) == 0) $monitor("%.17g %.17g %s", $abstime, V(p,n), word);
+    word = V(p,n) < 1 ? "low" : "high";
     I(p,n) <+ V(p,n);
 end
 endmodule"#,
@@ -199,12 +201,14 @@ mod rspice_veriloga_runtime {{
 fn main() {{
     use rspice_veriloga_runtime::{{AnalogTaskArgument as Arg, AnalogTaskKind}};
     let mut event_state = [0.0f64; {slots}];
+    let instance_name = "X1";
     for (point, voltage) in [0.0f64, 1.0, 1.0, 1.0, 2.0].into_iter().enumerate() {{
         let time = point as f64;
         let node_potentials = [voltage, 0.0];
         let mut calls = Vec::new();
         let mut analog_output = |_:u32, _:AnalogTaskKind, _:f64, args: Box<[Arg]>| {{
-            let [Arg::String(_), Arg::Real(t), Arg::Real(v)] = &*args else {{ panic!() }};
+            let [Arg::String(_), Arg::Real(t), Arg::Real(v), Arg::String(word)] = &*args else {{ panic!() }};
+            assert_eq!(word, if *v < 1.0 {{ "low" }} else {{ "high" }});
             calls.extend([*t,*v]);
         }};
         {body}

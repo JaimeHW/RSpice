@@ -586,6 +586,8 @@ pub struct SemanticAnalyzer {
     /// variable's slot holds the index of its string here, so a variable that
     /// was never assigned holds the empty string.
     string_table: Vec<SmolStr>,
+    /// Private parameter name and whether any string operand reads it.
+    instance_string_slot: Option<(SmolStr, bool)>,
     /// External parameter queries resolve aliases and ASCII case once.
     external_parameter_names: HashMap<String, SmolStr>,
     /// Immutable packed parameters and closed local literals. Public numeric
@@ -656,6 +658,7 @@ pub struct SemanticAnalyzer {
     /// Resets belong to the evaluation prologue even when first used in a loop.
     task_resets: Vec<AnalyzedAssignment>,
     monitors: monitors::Monitors,
+    has_output_strings: bool,
     /// Snapshotted guards for enclosing unfiltered `initial_step` events.
     unfiltered_initial_step_guards: Vec<SmolStr>,
     /// The `reg` variables of the module under analysis, which its analog
@@ -731,6 +734,7 @@ impl SemanticAnalyzer {
             param_consts: HashMap::new(),
             string_parameter_values: HashMap::new(),
             string_table: vec![SmolStr::default()],
+            instance_string_slot: None,
             external_parameter_names: HashMap::new(),
             exact_parameter_constants: Default::default(),
             invariant_consts: HashMap::new(),
@@ -759,6 +763,7 @@ impl SemanticAnalyzer {
             task_vars: HashMap::new(),
             task_resets: Vec::new(),
             monitors: monitors::Monitors::default(),
+            has_output_strings: false,
             unfiltered_initial_step_guards: Vec::new(),
             module_regs: HashSet::new(),
             warnings: Vec::new(),
@@ -1305,7 +1310,6 @@ impl SemanticAnalyzer {
         let module = substituted.as_ref().unwrap_or(module);
         self.string_parameter_values = string_parameters::closed_values(module)?;
         self.string_table = vec![SmolStr::default()];
-        self.intern_assigned_strings(module);
         let original_source = module;
         self.in_connect_module = self.connect_modules.contains(&module.name);
         let (expanded, mut physical_nodes) = node_vectors::declarations(module, &self.disciplines)?;
@@ -1399,7 +1403,25 @@ impl SemanticAnalyzer {
         self.task_vars.clear();
         self.task_resets.clear();
         self.monitors = monitors::Monitors::default();
+        self.has_output_strings = false;
         self.parameter_only_values.clear();
+        self.instance_string_slot = None;
+        if module.reserved_identifiers.contains("$simparam$str") {
+            let mut slot = SmolStr::new_static("$rspice$instance");
+            let mut n = 0;
+            while module.reserved_identifiers.contains(&slot) {
+                n += 1;
+                slot = format!("$rspice$instance{n}").into();
+            }
+            self.define_symbol(Symbol {
+                name: slot.clone(),
+                kind: SymbolKind::Parameter,
+                value_type: ValueType::Integer,
+                span: module.span,
+                attrs: Default::default(),
+            })?;
+            self.instance_string_slot = Some((slot, false));
+        }
 
         self.module_regs = module
             .digital_variables
@@ -2180,6 +2202,7 @@ impl SemanticAnalyzer {
             }
 
             analyzed.parameters.push(AnalyzedParameter {
+                instance_string: None,
                 is_given: param.is_given,
                 name: param.name.clone(),
                 is_public: true,
@@ -2874,8 +2897,35 @@ impl SemanticAnalyzer {
         }
         analyzed.parameter_locals = std::sync::Arc::new(local_defaults);
         self.close_system_call_strings(&mut analyzed.analog_system_calls);
+        self.close_output_strings(&mut analyzed);
         self.protect_physical_parameters(original_source, &mut analyzed)?;
         self.promote_node_aliases(&mut analyzed)?;
+        // The final table includes texts first seen in later comparisons.
+        // No executable backend needs string operations or a model per name.
+        if let Some((name, true)) = self.instance_string_slot.take() {
+            analyzed.parameters.push(AnalyzedParameter {
+                name,
+                instance_string: Some(Box::new(crate::types::InstanceString {
+                    suffix: SmolStr::default(),
+                    values: self.string_table.clone().into_boxed_slice(),
+                })),
+                is_public: false,
+                is_given: false,
+                scope: ParameterScope::Instance,
+                also_model: false,
+                param_type: ParamType::Integer,
+                value_type: ValueType::Integer,
+                elaboration_value: None,
+                elaboration_given: None,
+                packed_bounds: None,
+                dimensions: Vec::new(),
+                default: Some(-1.0),
+                default_expr: None,
+                range: None,
+                units: None,
+                description: None,
+            });
+        }
         analyzed.formal_ports = self.formal_ports(&analyzed);
         Ok(analyzed)
     }
@@ -4477,12 +4527,9 @@ impl SemanticAnalyzer {
 
     /// `$strobe`, `$display`, `$write`, `$monitor`, `$debug`, `$info`,
     /// `$warning`, `$error` and `$fatal`, and the file tasks `$fdisplay`,
-    /// `$fwrite`, `$fstrobe`, `$fmonitor`, `$fdebug` and `$fclose`: a string literal
-    /// stays text for the host's formatter, and every other argument is a
-    /// numeric operand captured when the call runs. A file task's descriptor
-    /// and `$fatal`'s level lead as integers. An argument of another type (a
-    /// string parameter) keeps the call a warned no-op rather than printing
-    /// something other than what it names.
+    /// `$fwrite`, `$fstrobe`, `$fmonitor`, `$fdebug` and `$fclose`. Fixed strings
+    /// stay in the task table. A string variable supplies its text index
+    /// when the call runs or when a registered monitor observes a change.
     fn analyze_output_task(
         &mut self,
         call: &CallStmt,
@@ -4494,9 +4541,6 @@ impl SemanticAnalyzer {
         if self.discard_output_tasks && !control && !Self::is_descriptor_task(&call.name) {
             self.warn_no_effect_system_task(call);
             return Ok(());
-        }
-        if let Some(per_string) = self.output_call_per_string(call) {
-            return self.analyze_statement(&per_string, module, sink);
         }
         let kind = match call.name.as_str() {
             "$display" => AnalogTaskKind::Display,
@@ -4549,6 +4593,18 @@ impl SemanticAnalyzer {
             let descriptor = position == 0 && kind.writes_file();
             if !descriptor && let Some(text) = self.fixed_string_text(argument) {
                 arguments.push(AnalogTaskOperand::String(text));
+                continue;
+            }
+            if !descriptor && self.is_string_operand(argument) {
+                self.has_output_strings = true;
+                let selector = self.string_variable_value(argument)?;
+                let index =
+                    self.lower_expression_with_side_effects(&selector, module, &mut lowered)?;
+                arguments.push(AnalogTaskOperand::StringIndex {
+                    index,
+                    values: Default::default(),
+                    path: SmolStr::default(),
+                });
                 continue;
             }
             let typed = self
@@ -8327,8 +8383,8 @@ impl SemanticAnalyzer {
             })));
         }
         if function.name.eq_ignore_ascii_case("$simparam$str") {
-            // "module" closed to the module's name before analysis
-            // (`string_parameters`); every other name is refused by name.
+            // Module names closed before analysis. The instance query is
+            // handled where a string operand is expected.
             let [Expression::StringLit(query)] = function.args.as_slice() else {
                 return Err(invalid(
                     "$simparam$str expects one string literal query name".into(),
@@ -8338,8 +8394,8 @@ impl SemanticAnalyzer {
                 "module" => "its value is the module's name, which only a string comparison \
                              or a string parameter can read"
                     .to_string(),
-                "instance" | "path" => "a compiled model is shared by every instance, so it \
-                                        holds no instance name or hierarchical path"
+                "instance" => "the instance name requires a string operand".to_string(),
+                "path" => "the call-site path includes lexical scopes beyond the instance name"
                     .to_string(),
                 "cwd" => "a compiled model is shared across runs and working directories, so \
                           it cannot hold one"
@@ -8348,7 +8404,7 @@ impl SemanticAnalyzer {
                                                       analysis() queries, such as \
                                                       analysis(\"tran\")"
                     .to_string(),
-                _ => "the only name answered is \"module\"".to_string(),
+                _ => "supported names are \"module\" and \"instance\"".to_string(),
             };
             return Err(CompileError::Semantic(SemanticError::new(
                 SemanticErrorKind::UnsupportedFeature(format!(

@@ -2032,6 +2032,15 @@ impl<'a> Emitter<'a> {
                             "rspice_veriloga_runtime::AnalogTaskArgument::String(String::from({:?}))",
                             text.as_str()
                         ),
+                        AnalogTaskOperand::StringIndex { index, values, path } => format!(
+                            "rspice_veriloga_runtime::AnalogTaskArgument::String(match {} as i64 {{ \
+                                -1 => format!(\"{{}}{{}}\", instance_name, {:?}), \
+                                i => {:?}.get(i as usize).copied().unwrap_or_default().to_owned(), \
+                            }})",
+                            self.numeric_operand(*index),
+                            path.as_str(),
+                            values
+                        ),
                         AnalogTaskOperand::Integer(value) => format!(
                             "rspice_veriloga_runtime::AnalogTaskArgument::Integer(({}).round() as i64)",
                             self.numeric_operand(*value)

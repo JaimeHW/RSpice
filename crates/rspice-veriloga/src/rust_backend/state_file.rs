@@ -346,7 +346,15 @@ pub(super) fn generate_state_file_with_extensions(
         .iter()
         .filter(|variable| variable.is_state)
         .count();
+    let needs_name = artifact
+        .mir
+        .parameters
+        .iter()
+        .any(|p| p.instance_string.is_some());
     out.push_str("pub struct Instance {\n");
+    if needs_name {
+        out.push_str("    pub(crate) instance_name: Box<str>,\n");
+    }
     out.push_str(&format!("    pub nodes: [usize; {node_count}],\n"));
     out.push_str(&format!("    pub branches: [usize; {branch_count}],\n"));
     out.push_str(&format!(
@@ -393,6 +401,9 @@ pub(super) fn generate_state_file_with_extensions(
     out.push_str("    fn clone(&self) -> Self {\n");
     out.push_str("        Self {\n");
     out.push_str("            nodes: self.nodes,\n");
+    if needs_name {
+        out.push_str("            instance_name: self.instance_name.clone(),\n");
+    }
     out.push_str("            branches: self.branches,\n");
     if has_equation_abstols {
         out.push_str("            equation_active: self.equation_active,\n            equation_abstols: self.equation_abstols,\n");
@@ -532,13 +543,41 @@ pub(super) fn generate_state_file_with_extensions(
         "    /// Capture simulator queries before resolving parameter defaults and ranges.\n",
     );
     out.push_str("    pub fn try_new_with_simulation_parameters(nodes: &[usize], assignments: &[GeneratedParameterAssignment<'_>], simulation_parameters: &GeneratedSimulationParameters) -> Result<Self, String> {\n");
+    if needs_name {
+        out.push_str(r#"        Err("$simparam$str(\"instance\") requires a name. Use try_new_named_with_simulation_parameters".into())
+    }
+
+    /// Bind the full elaborated instance name before resolving defaults.
+    pub fn try_new_named_with_simulation_parameters(instance_name: &str, nodes: &[usize], assignments: &[GeneratedParameterAssignment<'_>], simulation_parameters: &GeneratedSimulationParameters) -> Result<Self, String> {
+        if instance_name.is_empty() {
+            return Err("$simparam$str(\"instance\") requires a nonempty instance name".into());
+        }
+"#);
+    }
     out.push_str("        if nodes.len() != Self::NODE_COUNT { return Err(format!(\"generated Verilog-A node count mismatch: expected {}, got {}\", Self::NODE_COUNT, nodes.len())); }\n");
     out.push_str("        let mut mapped = [0usize; Self::NODE_COUNT];\n");
     out.push_str("        mapped.copy_from_slice(nodes);\n");
     out.push_str("        let params = Parameters::new_box_with_simulation_parameters(simulation_parameters);\n");
+    if needs_name {
+        out.push_str("        let mut params = params;\n");
+        for (index, parameter) in artifact.mir.parameters.iter().enumerate() {
+            if let Some(input) = &parameter.instance_string {
+                let texts = input
+                    .values
+                    .iter()
+                    .map(|s| format!("{s:?}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                writeln!(out, "        params.values[{index}] = [{texts}].iter().position(|s| s.strip_prefix(instance_name) == Some({:?})).map_or(-1., |i| i as f64);", input.suffix).unwrap();
+            }
+        }
+    }
     out.push_str("        let model_params = params.clone();\n");
     out.push_str("        let mut instance = Self {\n");
     out.push_str("            nodes: mapped,\n");
+    if needs_name {
+        out.push_str("            instance_name: instance_name.into(),\n");
+    }
     out.push_str("            branches: [0usize; Self::BRANCH_COUNT],\n");
     out.push_str("            params,\n");
     out.push_str("            model_params,\n");
@@ -1862,7 +1901,8 @@ pub(super) fn finalize_checkpoint_identity(
 // Version 30 executes numeric parameter arrays in declaration storage.
 // Version 31 ties to ground an internal node that no contribution reaches.
 // Version 32 enforces all declared numeric intervals at instance setup.
-const GENERATED_MODEL_SEMANTICS_VERSION: u32 = 32;
+// Version 33 binds hierarchical names before evaluating model defaults.
+const GENERATED_MODEL_SEMANTICS_VERSION: u32 = 33;
 
 fn generated_model_semantic_identity(device: &GeneratedRustDevice) -> String {
     let mut hasher = blake3::Hasher::new();

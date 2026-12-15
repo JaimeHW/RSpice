@@ -3072,6 +3072,23 @@ impl ModelPlan {
             options.runtime_path,
             runtime_support.join(", ")
         );
+        // Output operands and the task journal share the CFG emitter's
+        // runtime name, including when the host embeds its runtime module.
+        if options.runtime_path != "rspice_veriloga_runtime"
+            && std::iter::once(&self.function)
+                .chain(self.initialization.iter().map(|plan| &plan.function))
+                .any(|function| {
+                    function.values.iter().any(|value|
+                    matches!(&value.kind, CfgValueKind::AnalogTask(task) if task.kind.is_output())
+                )
+                })
+        {
+            let _ = writeln!(
+                out,
+                "use {} as rspice_veriloga_runtime;",
+                options.runtime_path
+            );
+        }
         if self.model_stage().is_some() {
             out.push_str(
                 "use std::collections::HashMap;\n\
@@ -5028,6 +5045,16 @@ impl ModelPlan {
             let _ = writeln!(out, "{pad}let time = {source};");
         }
         if wants.analog_tasks && wants.analog_output {
+            if artifact
+                .mir
+                .parameters
+                .iter()
+                .any(|p| p.instance_string.is_some())
+            {
+                let _ = writeln!(out, "{pad}let instance_name: &str = &self.instance_name;");
+            } else {
+                let _ = writeln!(out, "{pad}let instance_name: &str = \"\";");
+            }
             let guard = if initialization {
                 ""
             } else {

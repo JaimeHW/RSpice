@@ -1375,6 +1375,7 @@ impl<'a> Parser<'a> {
         // A `(` straight after the name opens an unnamed instance, which only
         // a primitive may be (section 8.6); see `udp::expand_instances`.
         if self.peek_is(TokenKind::Identifier)
+            || self.peek_is(TokenKind::EscapedIdentifier)
             || self.peek_is(TokenKind::Hash)
             || (self.peek_is(TokenKind::LParen) && !first_text.starts_with("__rspice_"))
         {
@@ -5266,6 +5267,12 @@ mod tests {
             endmodule"#,
         );
         assert_eq!(m.analog_block.as_ref().unwrap().statements.len(), 2);
+    }
+
+    #[test]
+    fn escaped_instance_name_requires_no_parameter_list() {
+        let m = parse_module(r#"module parent(p); inout p; leaf \odd-name (p); endmodule"#);
+        assert_eq!(m.instances[0].name.as_str(), "odd-name");
     }
 
     #[test]

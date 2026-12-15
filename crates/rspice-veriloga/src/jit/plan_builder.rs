@@ -4679,7 +4679,9 @@ fn plan_task(
         .arguments
         .into_iter()
         .filter_map(|argument| match argument {
-            AnalogTaskOperand::Real(program) | AnalogTaskOperand::Integer(program) => Some(program),
+            AnalogTaskOperand::Real(program)
+            | AnalogTaskOperand::Integer(program)
+            | AnalogTaskOperand::StringIndex { index: program, .. } => Some(program),
             AnalogTaskOperand::String(_) => None,
         })
         .collect();

@@ -727,6 +727,44 @@ fn device_conductance(master_line: &str, model_line: &str, source: &ModelFile) -
 }
 
 #[test]
+fn instance_query_binds_device_and_child_names_on_cache_reuse() {
+    let file = ModelFile::new(
+        "identity",
+        r#"
+module leaf(p);
+    inout p; electrical p;
+    analog V(p) <+ ($simparam$str("instance") == "X1" ? 1 : 0)
+        + ($simparam$str("instance") == "Xouter.Xsub" ? 2 : 0)
+        + ($simparam$str("instance") == "Xtop.group[0].u" ? 4 : 0)
+        + ($simparam$str("instance") == "Xtop.odd-name" ? 8 : 0)
+        + ($simparam$str("module") != "leaf" ? 16 : 0);
+endmodule
+module holder(a,b);
+    inout a,b; electrical a,b;
+    genvar i;
+    generate for (i=0; i<1; i=i+1) begin : group
+        leaf u(a);
+    end endgenerate
+    leaf \odd-name (b);
+endmodule
+"#,
+    );
+    let deck = |name: &str| {
+        format!(
+            "name query\n.hdl \"{}\"\n.subckt wrap n\nXsub n leaf\n.ends\nX1 a leaf\n{name} b leaf\nXouter c wrap\nXtop d e holder\n.op\n.end\n",
+            file.deck_path()
+        )
+    };
+    for name in ["X2", "Xchanged", "X2"] {
+        let netlist = Netlist::parse(&deck(name)).unwrap();
+        let result = Engine::default().run_dc_op(&netlist).unwrap();
+        for (node, voltage) in [("a", 1.), ("b", 0.), ("c", 2.), ("d", 4.), ("e", 8.)] {
+            assert_close(node, result.try_voltage_named(node).unwrap(), voltage);
+        }
+    }
+}
+
+#[test]
 fn interval_sets_agree_on_model_instance_and_sweep_values() {
     use rspice_core::netlist::AnalysisCommand;
     let source = ModelFile::new(

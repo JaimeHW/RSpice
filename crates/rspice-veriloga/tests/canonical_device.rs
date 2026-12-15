@@ -3301,6 +3301,39 @@ assert_eq!(instance.params.values, before, "failed cross-scope validation must r
 }
 
 #[test]
+fn generated_instance_query_requires_a_name_and_binds_it_once() {
+    let (state, stamp, noise) = generated_parts(
+        r#"
+module named_device(p,n);
+    inout p,n; electrical p,n;
+    analog begin
+        $display("%s %d", $simparam$str("instance"), $simparam$str("instance") == "X1");
+        I(p,n) <+ ($simparam$str("instance") == "X1" ? 2.0 : 1.0)*V(p,n);
+    end
+endmodule"#,
+        "instance string",
+    );
+    assert!(stamp.contains("use crate::runtime as rspice_veriloga_runtime;"));
+    let body = r#"
+let error = device::state::Instance::try_new_with_parameters(&[0,1], &[]).err().unwrap();
+assert!(error.contains("try_new_named"), "{error}");
+for (name, matches) in [("X1", 1), ("Xother", 0)] {
+    let mut instance = device::state::Instance::try_new_named_with_simulation_parameters(
+        name, &[0,1], &[], &runtime::GeneratedSimulationParameters::default()
+    ).unwrap().clone();
+    let ctx = runtime::GeneratedEvalContext { voltages: &[1.,0.], temperature: 300. };
+    instance.stamp(&ctx, &mut runtime::GeneratedStamper::default());
+    let calls = instance.candidate_analog_tasks().unwrap();
+    assert_eq!(calls.len(),1);
+    assert_eq!(calls[0].arguments[1], runtime::AnalogTaskArgument::String(name.into()));
+    assert_eq!(calls[0].arguments[2], runtime::AnalogTaskArgument::Integer(matches));
+}
+"#;
+    run_generated_main("instance string", &state, &stamp, &noise, body)
+        .unwrap_or_else(|report| panic!("instance probe failed:\n{report}"));
+}
+
+#[test]
 fn generated_interval_sets_validate_completed_instance_and_roll_back() {
     let (state, stamp, noise) = generated_parts(
         r#"

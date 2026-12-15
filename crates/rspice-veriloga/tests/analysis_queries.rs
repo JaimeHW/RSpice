@@ -47,12 +47,10 @@ endmodule
     assert!(error.to_string().contains("string"), "{error}");
 }
 
-/// `$simparam$str` (LRM 2.4 Table 9-27): `"module"` is the enclosing module's
-/// name, fixed at elaboration, so a comparison with it folds. A compiled model
-/// is shared by every instance and run, so the other names are refused by
-/// name. The call once reached code generation as an unsupported feature.
+/// LRM 2.4 Table 9-28 gives the enclosing module and the hierarchical
+/// instance name different lifetimes. Reuse one artifact across both names.
 #[test]
-fn simparam_str_answers_the_module_name_and_refuses_the_rest_by_name() {
+fn simparam_str_answers_module_and_instance_independently() {
     let model = DeviceFixture::compile(
         r#"
 `include "disciplines.vams"
@@ -67,15 +65,39 @@ endmodule
     let mut device = model.device("S1", &[1, 0]);
     device.update_voltages(&[0.0]);
     assert_eq!(device.try_evaluate().unwrap()[0], 12.0);
+    assert!(model.parameters.is_empty());
+
+    let shared = DeviceFixture::compile(
+        r#"
+module who(p,n);
+    inout p,n; electrical p,n;
+    string held;
+    analog begin
+        held = $simparam$str("instance");
+        I(p,n) <+ ($simparam$str("instance") == "X1" ? 1 : 0)
+             + ("X2" == held ? 2 : 0)
+             + ($simparam$str("instance") != "X1" ? 4 : 0)
+             + (held != $simparam$str("instance") ? 8 : 0);
+    end
+endmodule"#,
+    );
+    assert!(shared.parameters.iter().all(|p| !p.is_public));
+    let mut a = shared.device("X1", &[1, 0]);
+    let mut b = shared.device("X2", &[1, 0]);
+    let mut renamed = shared.device("x1", &[1, 0]);
+    for _ in 0..2 {
+        assert_eq!(a.try_evaluate().unwrap()[0], 1.);
+        assert_eq!(b.try_evaluate().unwrap()[0], 6.);
+        assert_eq!(renamed.try_evaluate().unwrap()[0], 4.);
+    }
 
     let compiler = rspice_veriloga::VerilogACompiler::default();
     for (query, reason) in [
-        ("instance", "no instance name or hierarchical path"),
-        ("path", "no instance name or hierarchical path"),
+        ("path", "call-site path"),
         ("cwd", "cannot hold one"),
         ("analysis_name", "analysis(\"tran\")"),
         ("analysis_type", "analysis(\"tran\")"),
-        ("vendor", "the only name answered is \"module\""),
+        ("vendor", "supported names are \"module\" and \"instance\""),
     ] {
         let error = compiler
             .compile(&format!(

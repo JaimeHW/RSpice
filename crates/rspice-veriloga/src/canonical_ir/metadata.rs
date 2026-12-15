@@ -311,7 +311,8 @@ use smol_str::SmolStr;
 /// so a scope dump can keep every user-declared identifier.
 /// Version 203 records the array and evaluated index of a `$dumpvars` word.
 /// Version 204 preserves unions and excluded intervals in numeric parameter ranges.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 204;
+/// Version 205 binds instance names and retains dynamic string task operands.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 205;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

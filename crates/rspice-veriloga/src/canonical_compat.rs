@@ -137,6 +137,17 @@ fn validate_parameters(model: &CompiledModel, mir: &MirModel) -> Result<(), Stri
     }
 
     for (index, (canonical, compiled)) in mir.parameters.iter().zip(&model.parameters).enumerate() {
+        if canonical.instance_string != compiled.instance_string
+            || (compiled.instance_string.is_some()
+                && (compiled.is_public
+                    || !compiled.is_integer
+                    || compiled.is_array
+                    || compiled.default_program.is_some()))
+        {
+            return Err(format!(
+                "canonical parameter {index} instance-string binding is invalid"
+            ));
+        }
         if canonical.name != compiled.name {
             return Err(format!(
                 "canonical parameter {index} name '{}' does not match compiled parameter '{}'",

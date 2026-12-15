@@ -318,6 +318,7 @@ pub struct InternalNodeDef {
 /// Parameter definition
 #[derive(Debug, Clone)]
 pub struct ParamDef {
+    pub instance_string: Option<Box<crate::types::InstanceString>>,
     pub name: SmolStr,
     /// Exposed through the selected module's instance-facing ABI.
     pub is_public: bool,
@@ -760,6 +761,7 @@ impl DeviceIR {
                 .unwrap_or_else(crate::types::ParameterRange::unrestricted);
 
             ir.parameters.push(ParamDef {
+                instance_string: param.instance_string.clone(),
                 name: param.name.clone(),
                 is_public: param.is_public,
                 aliases: Vec::new(),

@@ -431,6 +431,7 @@ impl CodeGenerator {
                     .map(|expr| self.compile_expr(&arena, expr, &emit_ctx))
                     .transpose()?;
                 Ok(CompiledParameter {
+                    instance_string: p.instance_string,
                     name: p.name,
                     is_public: p.is_public,
                     aliases: p.aliases,

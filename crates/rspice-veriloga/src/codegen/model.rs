@@ -621,6 +621,8 @@ pub struct TableControl {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompiledParameter {
+    #[serde(default)]
+    pub instance_string: Option<Box<crate::types::InstanceString>>,
     pub name: SmolStr,
     /// Exposed through the selected module's instance-facing ABI. Hidden
     /// hierarchy slots still participate in default and range evaluation.

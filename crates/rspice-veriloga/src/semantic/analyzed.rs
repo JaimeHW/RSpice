@@ -417,6 +417,7 @@ pub struct AnalyzedFormalPort {
 /// Analyzed parameter
 #[derive(Debug, Clone)]
 pub struct AnalyzedParameter {
+    pub instance_string: Option<Box<crate::types::InstanceString>>,
     /// Supplied in the elaborated source; retained for exact parameters.
     pub is_given: bool,
     pub name: SmolStr,

@@ -468,6 +468,53 @@ fn file_monitor_can_register_again_after_a_close_on_a_previous_point() {
 }
 
 #[test]
+fn independent_string_operands_use_one_task_per_source_site() {
+    use rspice_veriloga::codegen::AssignmentStep;
+    let fixture = DeviceFixture::compile(
+        r#"
+module variable_text(p,n);
+inout p,n; electrical p,n;
+string a, b;
+analog begin
+    if (V(p,n) == 0) $monitor("%s%s", a, b);
+    a = V(p,n) < 1 ? "A" : "B";
+    b = V(p,n) < 2 ? "C" : "D";
+    $display("%s%s", a, b);
+    I(p,n) <+ V(p,n);
+end
+endmodule"#,
+    );
+    assert_eq!(
+        fixture
+            .model
+            .assignment_steps
+            .iter()
+            .filter(|step| matches!(step, AssignmentStep::Task(_)))
+            .count(),
+        2
+    );
+    let mut device = fixture.device("STRINGS", &[1, 0]);
+    for (voltage, first, second) in [(0.0, "A", "C"), (1.0, "B", "C"), (2.0, "B", "D")] {
+        device.update_voltages(&[voltage]);
+        device.try_evaluate().unwrap();
+        device.try_advance_state().unwrap();
+        let calls = accepted(&mut device);
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        for call in calls {
+            use AnalogTaskArgument::String;
+            assert_eq!(
+                &*call.arguments,
+                &[
+                    String("%s%s".into()),
+                    String(first.into()),
+                    String(second.into())
+                ]
+            );
+        }
+    }
+}
+
+#[test]
 fn a_registered_monitor_does_not_redraw_or_publish_during_observation() {
     let fixture = fixture(
         r#"

@@ -142,6 +142,25 @@ impl ArrayDimension {
     }
 }
 
+/// One module occurrence's private string-table input. The compiled model
+/// contains only its relative suffix and the strings it can compare against.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct InstanceString {
+    pub suffix: SmolStr,
+    pub values: Box<[SmolStr]>,
+}
+
+impl InstanceString {
+    /// No source literal equals the instance name when the index is -1.
+    /// Output tasks then print the actual name supplied by the host.
+    pub(crate) fn index(&self, name: &str) -> f64 {
+        self.values
+            .iter()
+            .position(|s| s.strip_prefix(name) == Some(self.suffix.as_str()))
+            .map_or(-1., |i| i as f64)
+    }
+}
+
 /// One endpoint of a numeric interval. An absent limit is distinct from an
 /// expression that evaluates to a non-finite number.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]

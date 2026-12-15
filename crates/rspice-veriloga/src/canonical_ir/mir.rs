@@ -50,6 +50,8 @@ pub struct MirNode {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MirParameterSlot {
+    #[serde(default)]
+    pub instance_string: Option<Box<crate::types::InstanceString>>,
     pub id: ParamId,
     pub name: SmolStr,
     #[serde(default = "default_true")]
@@ -177,6 +179,7 @@ impl MirModel {
             .parameters
             .iter()
             .map(|parameter| MirParameterSlot {
+                instance_string: parameter.instance_string.clone(),
                 id: parameter.id,
                 name: parameter.name.clone(),
                 is_public: parameter.is_public,

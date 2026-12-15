@@ -15,12 +15,9 @@
 //! elaborated (`string_parameters`), so where a call takes a string it reads
 //! as the literal it closed to.
 
-use super::{SemanticAnalyzer, SymbolKind};
-use crate::analog_tasks::AnalogSystemCall;
-use crate::ast::{
-    AnalogStatement, CallStmt, CaseItem, CaseStmt, ConditionalExpr, Expression, Identifier, LValue,
-    Module, NumberLit, StringLit, VarType, VariableDecl,
-};
+use super::{AnalyzedModule, AnalyzedRegion, AnalyzedStatement, SemanticAnalyzer, SymbolKind};
+use crate::analog_tasks::{AnalogSystemCall, AnalogTaskCall, AnalogTaskOperand};
+use crate::ast::{ConditionalExpr, Expression, Identifier, NumberLit};
 use crate::error::{CompileError, CompileResult, SemanticError, SemanticErrorKind};
 use crate::source::Span;
 use crate::types::ValueType;
@@ -40,6 +37,12 @@ fn refuse(detail: String, span: Span) -> CompileError {
         SemanticErrorKind::UnsupportedFeature(detail),
         span,
     ))
+}
+
+fn instance_query(expression: &Expression) -> bool {
+    matches!(expression, Expression::SystemFunction(function)
+        if function.name == "$simparam$str"
+        && matches!(function.args.as_slice(), [Expression::StringLit(query)] if query.value == "instance"))
 }
 
 impl SemanticAnalyzer {
@@ -77,6 +80,19 @@ impl SemanticAnalyzer {
     ) -> CompileResult<Expression> {
         match expression {
             Expression::StringLit(literal) => Ok(self.intern_string(&literal.value, literal.span)),
+            Expression::SystemFunction(function) if instance_query(expression) => {
+                let Some((name, used)) = &mut self.instance_string_slot else {
+                    return Err(refuse(
+                        "no instance binding for $simparam$str".into(),
+                        function.span,
+                    ));
+                };
+                *used = true;
+                Ok(Expression::Identifier(Identifier {
+                    name: name.clone(),
+                    span: function.span,
+                }))
+            }
             Expression::Identifier(identifier) => match self.string_symbol(identifier) {
                 Some((SymbolKind::Parameter, name)) => {
                     let value = self
@@ -116,6 +132,7 @@ impl SemanticAnalyzer {
     pub(super) fn is_string_operand(&self, expression: &Expression) -> bool {
         match expression {
             Expression::StringLit(_) => true,
+            Expression::SystemFunction(_) => instance_query(expression),
             Expression::Identifier(identifier) => self.string_symbol(identifier).is_some(),
             Expression::Conditional(conditional) => self.is_string_operand(&conditional.then_expr),
             _ => false,
@@ -149,99 +166,50 @@ impl SemanticAnalyzer {
         }
     }
 
-    /// Add every text a string variable of `module` is assigned to the
-    /// string table before any statement is read, so that the table is whole
-    /// wherever a call reads a variable: an assignment later in the source
-    /// can set the variable before the call runs again.
-    pub(super) fn intern_assigned_strings(&mut self, module: &Module) {
-        fn declared(variables: &[VariableDecl], names: &mut Vec<SmolStr>) {
-            names.extend(
-                variables
-                    .iter()
-                    .filter(|declaration| declaration.var_type == VarType::String)
-                    .flat_map(|declaration| &declaration.items)
-                    .map(|item| item.name.clone()),
-            );
+    /// Complete the string table after lowering the whole module. An output
+    /// before an assignment can observe its text at a later accepted point.
+    /// Structured and flat sites share the table, regardless of operand count.
+    pub(super) fn close_output_strings(&self, module: &mut AnalyzedModule) {
+        if !self.has_output_strings {
+            return;
         }
-        fn texts(analyzer: &SemanticAnalyzer, value: &Expression, found: &mut Vec<SmolStr>) {
-            match value {
-                Expression::StringLit(literal) => found.push(literal.value.clone()),
-                Expression::Identifier(identifier) => {
-                    if let Some(text) = analyzer.string_parameter_values.get(&identifier.name) {
-                        found.push(text.clone());
-                    }
+        let table: std::sync::Arc<[SmolStr]> = self.string_table.as_slice().into();
+        let close = |task: &mut AnalogTaskCall<Expression, Span>| {
+            for argument in &mut task.arguments {
+                if let AnalogTaskOperand::StringIndex { values, .. } = argument {
+                    *values = table.clone();
                 }
-                Expression::Conditional(conditional) => {
-                    texts(analyzer, &conditional.then_expr, found);
-                    texts(analyzer, &conditional.else_expr, found);
+            }
+        };
+        let mut statements = vec![module.statements.as_mut_slice()];
+        while let Some(body) = statements.pop() {
+            for statement in body {
+                match statement {
+                    AnalyzedStatement::Task(task) => close(task),
+                    AnalyzedStatement::Loop(loop_) => statements.push(&mut loop_.body),
+                    AnalyzedStatement::Initialization { body, .. } => statements.push(body),
+                    AnalyzedStatement::Assignment(_) => {}
                 }
-                _ => {}
             }
         }
-        fn walk(
-            analyzer: &SemanticAnalyzer,
-            statement: &AnalogStatement,
-            names: &mut Vec<SmolStr>,
-            found: &mut Vec<SmolStr>,
-        ) {
-            match statement {
-                AnalogStatement::Assignment(assignment) => {
-                    if let LValue::Variable { name, .. } = &assignment.target
-                        && names.contains(name)
-                    {
-                        texts(analyzer, &assignment.value, found);
+        let mut regions = vec![module.body.as_mut_slice()];
+        while let Some(body) = regions.pop() {
+            for region in body {
+                match region {
+                    AnalyzedRegion::Task(task) => close(task),
+                    AnalyzedRegion::Loop { body, .. }
+                    | AnalyzedRegion::Initialization { body, .. } => regions.push(body),
+                    AnalyzedRegion::Conditional {
+                        then_body,
+                        else_body,
+                        ..
+                    } => {
+                        regions.push(then_body);
+                        regions.push(else_body);
                     }
+                    AnalyzedRegion::Assignment(_) | AnalyzedRegion::Contribution(_) => {}
                 }
-                AnalogStatement::Block(block) => {
-                    declared(&block.variables, names);
-                    for statement in &block.statements {
-                        walk(analyzer, statement, names, found);
-                    }
-                }
-                AnalogStatement::Conditional(conditional) => {
-                    walk(analyzer, &conditional.then_branch, names, found);
-                    if let Some(otherwise) = &conditional.else_branch {
-                        walk(analyzer, otherwise, names, found);
-                    }
-                }
-                AnalogStatement::Case(case) => {
-                    for item in &case.items {
-                        walk(analyzer, &item.statement, names, found);
-                    }
-                    if let Some(default) = &case.default {
-                        walk(analyzer, default, names, found);
-                    }
-                }
-                AnalogStatement::For(statement) => walk(analyzer, &statement.body, names, found),
-                AnalogStatement::While(statement) => {
-                    walk(analyzer, &statement.body, names, found);
-                }
-                AnalogStatement::Repeat(statement) => {
-                    walk(analyzer, &statement.body, names, found);
-                }
-                AnalogStatement::EventControl(statement) => {
-                    walk(analyzer, &statement.statement, names, found);
-                }
-                _ => {}
             }
-        }
-        let mut names = Vec::new();
-        declared(&module.variables, &mut names);
-        let mut found = Vec::new();
-        for block in [
-            &module.analog_initial,
-            &module.analog_block,
-            &module.analog_final,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            for statement in &block.statements {
-                walk(self, statement, &mut names, &mut found);
-            }
-        }
-        for text in found {
-            self.intern_string(&text, module.span);
         }
     }
 
@@ -261,43 +229,6 @@ impl SemanticAnalyzer {
             },
             _ => None,
         }
-    }
-
-    /// An output call that prints a string variable, as one call per text
-    /// the variable can hold, chosen by a `case` on it: the host formats a
-    /// call's text, and a variable holds only its text's index. `None` when
-    /// every string the call prints is fixed.
-    pub(super) fn output_call_per_string(&self, call: &CallStmt) -> Option<AnalogStatement> {
-        let position = call.args.iter().position(|argument| {
-            self.is_string_operand(argument) && self.fixed_string_text(argument).is_none()
-        })?;
-        let items = self
-            .string_table
-            .iter()
-            .map(|text| {
-                let literal = Expression::StringLit(StringLit {
-                    value: text.clone(),
-                    span: call.args[position].span(),
-                });
-                let mut args = call.args.clone();
-                args[position] = literal.clone();
-                CaseItem {
-                    matches: vec![literal],
-                    statement: Box::new(AnalogStatement::Call(CallStmt {
-                        name: call.name.clone(),
-                        args,
-                        span: call.span,
-                    })),
-                    span: call.span,
-                }
-            })
-            .collect();
-        Some(AnalogStatement::Case(CaseStmt {
-            expr: call.args[position].clone(),
-            items,
-            default: None,
-            span: call.span,
-        }))
     }
 
     /// What the string argument `argument` of the call `name` names; `what`

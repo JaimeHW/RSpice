@@ -224,6 +224,8 @@ struct ScopeMap {
     port_flows: HashMap<SmolStr, SmolStr>,
     port_connected: HashMap<SmolStr, bool>,
     instance_path: Option<SmolStr>,
+    /// Relative path of a child that reads its instance name.
+    instance_suffix: SmolStr,
     /// `(global base, local count)` for this concrete module occurrence.
     /// The root is not rewritten and therefore leaves this unset.
     noise_process_range: Option<(u32, u32)>,
@@ -987,6 +989,15 @@ impl<'a> HierarchyElaborator<'a> {
         for (index, parameter) in child.parameters.iter().enumerate() {
             let mut parameter = parameter.clone();
             parameter.name = scope.parameters[&parameter.name].clone();
+            if let Some(input) = &mut parameter.instance_string {
+                let suffix = path
+                    .strip_prefix(self.flattened.name.as_str())
+                    .ok_or_else(|| {
+                        internal_error(format!("instance '{path}' is outside the selected module"))
+                    })?;
+                input.suffix = suffix.into();
+                scope.instance_suffix = input.suffix.clone();
+            }
             parameter.is_public = false;
             // Child supplied state is immutable in the hierarchy. Its query
             // has already been resolved in that scope; this hidden numeric slot
@@ -1792,6 +1803,7 @@ pub(super) fn bind_parameter_overrides(
     let names: Vec<_> = child
         .parameters
         .iter()
+        .filter(|p| p.instance_string.is_none())
         .map(|parameter| parameter.name.clone())
         .collect();
     let aliases = child
@@ -1905,6 +1917,7 @@ fn rewrite_statement(
                 rewrite_expression(expression, scope)
             })?;
             rewritten.site = base.site(AnalogSiteId(task.site))?.0;
+            bind_task_instance(&mut rewritten, scope);
             AnalyzedStatement::Task(rewritten)
         }
         AnalyzedStatement::Assignment(assignment) => {
@@ -1943,6 +1956,7 @@ fn rewrite_region(
                 rewrite_expression(expression, scope)
             })?;
             rewritten.site = base.site(AnalogSiteId(task.site))?.0;
+            bind_task_instance(&mut rewritten, scope);
             AnalyzedRegion::Task(rewritten)
         }
         AnalyzedRegion::Assignment(assignment) => {
@@ -2322,6 +2336,19 @@ fn rewrite_digital_probes(expression: &mut Expression, scope: &ScopeMap) -> Comp
         }
     }
     Ok(())
+}
+
+fn bind_task_instance<E, S>(
+    call: &mut crate::analog_tasks::AnalogTaskCall<E, S>,
+    scope: &ScopeMap,
+) {
+    if !scope.instance_suffix.is_empty() {
+        for operand in &mut call.arguments {
+            if let crate::analog_tasks::AnalogTaskOperand::StringIndex { path, .. } = operand {
+                *path = scope.instance_suffix.clone();
+            }
+        }
+    }
 }
 
 fn qualify_noise_call_name(name: &str, arguments: &mut [Expression], scope: &ScopeMap) {

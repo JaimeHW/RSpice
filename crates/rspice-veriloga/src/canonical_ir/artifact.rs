@@ -699,6 +699,7 @@ fn validate_hir_mir_parameters(
         if hir_parameter.id != mir_parameter.id
             || hir_parameter.name != mir_parameter.name
             || hir_parameter.is_public != mir_parameter.is_public
+            || hir_parameter.instance_string != mir_parameter.instance_string
             || hir_parameter.scope != mir_parameter.scope
             || hir_parameter.also_model != mir_parameter.also_model
             || hir_parameter.value_type != mir_parameter.value_type
@@ -1113,6 +1114,15 @@ fn write_hir_formal_port(out: &mut String, port: &HirFormalPort) {
 }
 
 fn write_hir_parameter(out: &mut String, parameter: &HirParameter) {
+    if let Some(input) = &parameter.instance_string {
+        writeln!(
+            out,
+            "instance_string suffix={} values={}",
+            enc_str(&input.suffix),
+            join_smol(&input.values)
+        )
+        .expect("write to string");
+    }
     writeln!(
         out,
         "parameter id={} name={} public={} scope={} also_model={} type={} dimensions={} default={} default_expr={} range={} aliases={}",
@@ -1344,6 +1354,15 @@ fn write_mir_node(out: &mut String, node: &MirNode) {
 }
 
 fn write_mir_parameter(out: &mut String, parameter: &MirParameterSlot) {
+    if let Some(input) = &parameter.instance_string {
+        writeln!(
+            out,
+            "instance_string suffix={} values={}",
+            enc_str(&input.suffix),
+            join_smol(&input.values)
+        )
+        .expect("write to string");
+    }
     writeln!(
         out,
         "parameter id={} name={} public={} scope={} also_model={} type={} dimensions={} default={} default_expr={} range={} aliases={}",

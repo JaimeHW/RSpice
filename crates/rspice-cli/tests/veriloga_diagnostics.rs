@@ -643,6 +643,75 @@ fn documented_bus_example_runs_with_its_header_and_supply() {
     }
 }
 
+#[test]
+fn analog_monitor_matches_accepted_string_and_integer_changes() {
+    let root = common::test_dir("analog_monitor_strings");
+    std::fs::write(
+        root.join("watch.va"),
+        r#"module watch(a);
+inout a; electrical a;
+integer k, fd;
+string word, phase;
+analog begin
+    @(initial_step) begin
+        fd = $fopen("watch.txt", "w");
+        $monitor("watch %.17g %s %0d %s", $abstime, word, k, phase);
+        $fmonitor(fd, "%.17g %s %s", V(a), word, phase);
+    end
+    word = V(a) < 0.35 ? "low" : "high";
+    phase = V(a) < 0.55 ? "early" : "late";
+    k = V(a) >= 0.7;
+    I(a) <+ 0;
+end
+endmodule"#,
+    )
+    .unwrap();
+    std::fs::write(root.join("watch.cir"),
+        "Analog monitors\n.hdl \"watch.va\"\nV1 a 0 pwl(0 0 1n 1)\nX1 a watch\n.tran 100p 1n 0 100p\n.end\n"
+    ).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_rspice"))
+        .current_dir(root.path())
+        .args([
+            "run",
+            "watch.cir",
+            "-f",
+            "csv",
+            "-o",
+            "data.csv",
+            "--no-store",
+        ])
+        .env("RSPICE_VERILOGA_CACHE_DIR", root.join("cache"))
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let stdout = String::from_utf8(result.stdout).unwrap();
+    let mut lines = stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("watch "));
+    let file = std::fs::read_to_string(root.join("watch.txt")).unwrap();
+    let mut rows = file.lines();
+    let csv = std::fs::read_to_string(root.join("data.csv")).unwrap();
+    let mut previous = None;
+    for (time, volts) in common::csv_column(&csv, "time")
+        .into_iter()
+        .zip(common::csv_column(&csv, "V(A)"))
+    {
+        let word = if volts < 0.35 { "low" } else { "high" };
+        let phase = if volts < 0.55 { "early" } else { "late" };
+        let value = i32::from(volts >= 0.7);
+        let (number, text) = rows.next().unwrap().split_once(' ').unwrap();
+        assert_eq!(number.parse::<f64>().unwrap(), volts);
+        assert_eq!(text, format!("{word} {phase}"), "{file}");
+        if previous.replace((word, phase, value)) != Some((word, phase, value)) {
+            let (number, text) = lines.next().unwrap().split_once(' ').unwrap();
+            assert_eq!(number.parse::<f64>().unwrap(), time);
+            assert_eq!(text, format!("{word} {value} {phase}"), "{stdout}");
+        }
+    }
+    assert_eq!(previous, Some(("high", "late", 1)));
+    assert!(lines.next().is_none() && rows.next().is_none());
+}
+
 /// A contribution that evaluates to NaN is named by the file, line and text
 /// it was written as, not only by an index the author never sees.
 #[test]

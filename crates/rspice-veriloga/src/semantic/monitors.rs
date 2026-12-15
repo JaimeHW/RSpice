@@ -312,8 +312,9 @@ impl SemanticAnalyzer {
                 let mut updates = Vec::new();
                 for (mut operand, trigger) in site.arguments {
                     if trigger
-                        && let AnalogTaskOperand::Real(value) | AnalogTaskOperand::Integer(value) =
-                            &mut operand
+                        && let AnalogTaskOperand::Real(value)
+                        | AnalogTaskOperand::Integer(value)
+                        | AnalogTaskOperand::StringIndex { index: value, .. } = &mut operand
                     {
                         let current = slot(module);
                         let previous = slot(module);

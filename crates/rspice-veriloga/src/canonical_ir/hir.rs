@@ -338,6 +338,8 @@ pub struct HirFormalPort {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HirParameter {
+    #[serde(default)]
+    pub instance_string: Option<Box<crate::types::InstanceString>>,
     pub id: ParamId,
     pub name: SmolStr,
     #[serde(default = "default_true")]
@@ -1352,6 +1354,7 @@ impl HirModel {
                     lowered
                 });
                 HirParameter {
+                    instance_string: parameter.instance_string.clone(),
                     id: ParamId::from(index),
                     name: parameter.name.clone(),
                     is_public: parameter.is_public,
@@ -2959,6 +2962,23 @@ impl HirModel {
                                                 == Some(flat.id)
                                         }
                                         (String(body), String(flat)) => body == flat,
+                                        (
+                                            StringIndex {
+                                                index: body,
+                                                values,
+                                                path,
+                                            },
+                                            StringIndex {
+                                                index: flat,
+                                                values: table,
+                                                path: suffix,
+                                            },
+                                        ) => {
+                                            values == table
+                                                && path == suffix
+                                                && model.executed_correspondence.executed(body.id)
+                                                    == Some(flat.id)
+                                        }
                                         _ => false,
                                     }
                                 },

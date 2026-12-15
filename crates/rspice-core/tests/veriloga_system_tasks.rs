@@ -86,6 +86,29 @@ fn stdout(records: &[HdlOutputRecord]) -> Vec<String> {
 }
 
 #[test]
+fn instance_name_matches_console_scope_and_survives_variable_assignment() {
+    let directory = scratch("instance_query");
+    let (outcome, records) = run(
+        &directory,
+        r#"
+        @(initial_step) begin
+            string who;
+            who = $simparam$str("instance");
+            $display("scope %m %s %s %s", $simparam$str("module"), $simparam$str("instance"), who);
+        end
+    "#,
+        1e-9,
+    );
+    outcome.unwrap();
+    let rows = stdout(&records);
+    assert!(
+        rows.iter().any(|row| row.trim() == "scope xa tasks xa xa"),
+        "{rows:?}"
+    );
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
 fn analog_monitor_follows_accepted_values_across_rejected_trials() {
     let directory = scratch("monitor_accepted");
     for registration in ["@(initial_step)", ""] {

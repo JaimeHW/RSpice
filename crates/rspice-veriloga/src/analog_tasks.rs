@@ -201,6 +201,13 @@ pub enum AnalogTaskOperand<E> {
     Real(E),
     Integer(E),
     String(SmolStr),
+    /// One numeric journal entry selects the text, even if several string
+    /// arguments change independently. All slots use the same module table.
+    StringIndex {
+        index: E,
+        values: std::sync::Arc<[SmolStr]>,
+        path: SmolStr,
+    },
 }
 
 /// A call at one source site. The enclosing guard belongs to the flattened
@@ -236,9 +243,9 @@ impl<E, S> AnalogTaskCall<E, S> {
             self.arguments
                 .iter()
                 .filter_map(|argument| match argument {
-                    AnalogTaskOperand::Real(value) | AnalogTaskOperand::Integer(value) => {
-                        Some(value)
-                    }
+                    AnalogTaskOperand::Real(value)
+                    | AnalogTaskOperand::Integer(value)
+                    | AnalogTaskOperand::StringIndex { index: value, .. } => Some(value),
                     AnalogTaskOperand::String(_) => None,
                 })
                 .collect()
@@ -271,7 +278,9 @@ impl<E, S> AnalogTaskCall<E, S> {
         self.guard
             .iter()
             .chain(self.arguments.iter().filter_map(|argument| match argument {
-                AnalogTaskOperand::Real(value) | AnalogTaskOperand::Integer(value) => Some(value),
+                AnalogTaskOperand::Real(value)
+                | AnalogTaskOperand::Integer(value)
+                | AnalogTaskOperand::StringIndex { index: value, .. } => Some(value),
                 AnalogTaskOperand::String(_) => None,
             }))
     }
@@ -283,9 +292,9 @@ impl<E, S> AnalogTaskCall<E, S> {
                 self.arguments
                     .iter_mut()
                     .filter_map(|argument| match argument {
-                        AnalogTaskOperand::Real(value) | AnalogTaskOperand::Integer(value) => {
-                            Some(value)
-                        }
+                        AnalogTaskOperand::Real(value)
+                        | AnalogTaskOperand::Integer(value)
+                        | AnalogTaskOperand::StringIndex { index: value, .. } => Some(value),
                         AnalogTaskOperand::String(_) => None,
                     }),
             )
@@ -307,6 +316,15 @@ impl<E, S> AnalogTaskCall<E, S> {
                     AnalogTaskOperand::Real(value) => AnalogTaskOperand::Real(lower(value)?),
                     AnalogTaskOperand::Integer(value) => AnalogTaskOperand::Integer(lower(value)?),
                     AnalogTaskOperand::String(value) => AnalogTaskOperand::String(value.clone()),
+                    AnalogTaskOperand::StringIndex {
+                        index,
+                        values,
+                        path,
+                    } => AnalogTaskOperand::StringIndex {
+                        index: lower(index)?,
+                        values: values.clone(),
+                        path: path.clone(),
+                    },
                 })
             })
             .collect::<Result<_, Error>>()?;

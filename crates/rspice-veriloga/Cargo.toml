@@ -19,7 +19,7 @@ required-features = ["rust-codegen"]
 # Core dependencies
 thiserror.workspace = true
 log.workspace = true
-serde = { workspace = true, features = ["derive"] }
+serde = { workspace = true, features = ["derive", "rc"] }
 serde_json.workspace = true
 blake3 = "1.5"
 rspice-veriloga-runtime = { workspace = true, features = ["serde"] }
