@@ -89,26 +89,33 @@ fn app_frame(ctx: &egui::Context, app: &mut RSpiceApp) -> Duration {
 
 /// Frames until nothing is drawn or measured off the frame: how long the gesture's picture
 /// took to come in.
-fn settle(ctx: &egui::Context, app: &mut RSpiceApp) -> (Duration, Duration, [usize; 6]) {
+fn settle(ctx: &egui::Context, app: &mut RSpiceApp) -> (Duration, Duration, [usize; 7]) {
     let started = Instant::now();
     let reader = run_reader();
     let mut longest = Duration::ZERO;
-    let mut waits = [0; 6];
+    let mut waits = [0; 7];
     loop {
         let revision = reader.revision();
         let measuring = rspice_results_ui::waves::readout::measuring_off_frame(ctx);
+        let validating = app.state.results.results.validating_off_frame();
+        let preparing_view = app.state.results.results.preparing_view_off_frame();
         longest = longest.max(app_frame(ctx, app));
         // A tile arriving during tessellation still needs another frame
         // before its exact envelope can have been presented. A cancelled
         // measurement completing inside this frame likewise needs another
         // pass to collect it and launch the current generation.
+        // Every case begins on a populated plot. Validation can finish
+        // after chrome chose a placeholder and before the first poll.
+        // Don't time a subsequent gesture against that placeholder.
+        let awaiting_plot = app.state.results.results.session.cache.work().strokes == 0;
         let busy = [
-            rspice_ui_kit::plot::drawing_off_frame(ctx),
+            awaiting_plot || rspice_ui_kit::plot::drawing_off_frame(ctx),
             measuring || rspice_results_ui::waves::readout::measuring_off_frame(ctx),
-            app.state.results.results.validating_off_frame(),
+            validating || app.state.results.results.validating_off_frame(),
             rspice_results_ui::derived::classifying_off_frame(),
             app.state.platform.results_save.is_some(),
             reader.work().1 || reader.revision() != revision,
+            preparing_view || app.state.results.results.preparing_view_off_frame(),
         ];
         if !busy.contains(&true) {
             return (started.elapsed(), longest, waits);
@@ -172,7 +179,7 @@ impl Timings {
             let after = run_reader().work().0;
             writeln!(
                 std::io::stdout().lock(),
-                "  {gesture} over 100 ms: first {took:?}, settle {settled:?}, longest followup {slowest:?}, busy frames [draw, measure, validate, classify, save, read] {waits:?}, {cache:?}, worker reads {} queued {:?} reading {:?}",
+                "  {gesture} over 100 ms: first {took:?}, settle {settled:?}, longest followup {slowest:?}, busy frames [draw, measure, validate, classify, save, read, view] {waits:?}, {cache:?}, worker reads {} queued {:?} reading {:?}",
                 after.reads - readings.reads, after.queued - readings.queued, after.reading - readings.reading
             ).unwrap();
         }
@@ -400,6 +407,9 @@ fn five_million_samples(place: Place, held: Held) {
         let after = run_reader().work().0;
         if held == Held::Store && rspice_results::waveform::read_service().is_some() {
             assert!(after.tiles > 0, "the desktop reader fetched no tiles");
+        }
+        if held == Held::Memory && gesture == "pan repeat" {
+            assert_eq!(cache.index_builds, 0, "warm pan rescanned the entire trace");
         }
         writeln!(
             std::io::stdout().lock(),
