@@ -51,9 +51,10 @@ pub fn device_param_unit(family: &str, name: &str) -> &'static str {
         return "A";
     }
     match name {
-        "i" | "id" | "ig" | "is" | "ic" | "ib" | "ie" | "igs" | "igd" | "idiode" | "idsw" => "A",
+        "i" | "id" | "ig" | "is" | "ic" | "ib" | "ie" | "igs" | "igd" | "idiode" | "idsw"
+        | "iout" => "A",
         "v" | "vd" | "vgs" | "vds" | "vbs" | "vbe" | "vce" | "vth" | "vdsat" | "output_vdsat"
-        | "vdsw" => "V",
+        | "in" | "out" | "vdsw" => "V",
         "g" | "gm" | "gds" | "gd" | "gdsw" | "gmb" | "gmbs" | "gpi" | "gmu" | "go" => "S",
         "cd" | "cdsw" | "c" | "cpi" | "cmu" => "F",
         "qbe" | "qbc" | "qd" => "C",
@@ -140,7 +141,10 @@ mod tests {
         "HFET1",
         "HFET2",
         "NONLINEAR_CORE",
+        "ELECTRONIC_LOAD",
         "VERILOGA",
+        "adc",
+        "dac",
         "cutoff",
         "linear",
         "triode",
@@ -151,9 +155,14 @@ mod tests {
         "active",
         "reverse",
         "forward",
+        "regulating",
+        "below the knee",
+        "current-limited",
+        "off below turn-on",
     ];
-    /// A current gain is a ratio.
-    const UNITLESS: &[&str] = &["beta"];
+    /// A current gain is a ratio, a converter code is an integer, and
+    /// the ADC over-range flag is a Boolean indicator.
+    const UNITLESS: &[&str] = &["beta", "code", "ovr"];
     /// A nonlinear core's state, reported in Xyce's convention: its unit
     /// follows the core's LEVEL and BHSIUNITS, which the label does not carry.
     const UNIT_SET_BY_THE_MODEL: &[&str] = &["m", "h", "b"];
@@ -191,6 +200,16 @@ mod tests {
             ("CAPACITOR", "c", "F"),
             ("MOSFET", "vgs_intrinsic", "V"),
             ("BJT", "beta", ""),
+            ("ELECTRONIC_LOAD", "i", "A"),
+            ("ELECTRONIC_LOAD", "v", "V"),
+            ("ELECTRONIC_LOAD", "power", "W"),
+            ("ELECTRONIC_LOAD", "g", "S"),
+            ("adc", "in", "V"),
+            ("adc", "code", ""),
+            ("adc", "ovr", ""),
+            ("dac", "out", "V"),
+            ("dac", "iout", "A"),
+            ("dac", "code", ""),
         ] {
             assert_eq!(device_param_unit(family, name), unit, "{family} {name}");
         }
@@ -198,6 +217,8 @@ mod tests {
 
     #[test]
     fn a_compiled_model_reports_terminal_currents_under_its_ports_names() {
+        assert_eq!(device_param_unit("vamp", "in"), "A");
+        assert_eq!(device_param_unit("vamp", "out"), "A");
         assert_eq!(device_param_unit("vamp", "iout"), "A");
         assert_eq!(device_param_unit("psp104", "id"), "A");
     }
