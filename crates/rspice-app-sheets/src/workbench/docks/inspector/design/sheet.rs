@@ -20,7 +20,7 @@ mod format;
 use egui::Ui;
 
 use super::super::shared::{
-    checks_current, checks_status, count_label, findings_problem, sheet_floating_net_findings,
+    checks_status, count_label, findings_problem, sheet_floating_net_findings,
     sheet_open_pin_findings,
 };
 use crate::io::file_exchange::{self, FileKind};
@@ -49,8 +49,7 @@ use crate::workbench::state::WorkbenchSession;
 use rspice_schematic_editor::view::drawing_sheet::{ActiveDrawingSheet, decode_owner_logo};
 use rspice_ui_kit::panels::{
     PropertyRowAction, WorkbenchIcon, property_row_input_action_with_default,
-    property_row_input_action_with_hint, section_header, section_header_explained,
-    section_header_words,
+    property_row_input_action_with_hint, section_header_folding,
 };
 
 /// The sheet's inspector section over the parts it reads and writes: the
@@ -73,12 +72,38 @@ pub const TEMPLATE_CHOICES: [DrawingSheetTitleBlockTemplate; 3] = [
     DrawingSheetTitleBlockTemplate::None,
 ];
 
+/// Share the inspector layout preference across sheets. Focus requests
+/// reopen just the section holding the field that was requested.
+fn section_open(ui: &mut Ui, title: &str, status: Option<&str>, reveal: bool) -> bool {
+    let key = egui::Id::new(("design.sheet.section", title));
+    let mut open = reveal || ui.data_mut(|data| data.get_persisted::<bool>(key).unwrap_or(true));
+    let response = section_header_folding(ui, title, status, open);
+    let clicked = response.clicked();
+    if clicked {
+        open = !open;
+    }
+    if title == "Document" {
+        response.on_hover_text("A change here applies to every sheet in the project.");
+    }
+    if reveal || clicked {
+        ui.data_mut(|data| data.insert_persisted(key, open));
+    }
+    open
+}
+
+fn focused_field(ui: &Ui) -> Option<DrawingSheetTitleFieldId> {
+    match ui.data(|data| data.get_temp::<SheetText>(focus_request_id())) {
+        Some(SheetText::Field(field)) => Some(field),
+        _ => None,
+    }
+}
+
 /// Draw the sheet's section: the inspector with nothing selected.
 pub fn sheet_panel(ui: &mut Ui, mut panel: SheetInspector<'_>) {
     let sheet = panel.model.active_drawing_sheet();
     let identity = sheet_identity(panel.model);
     let editable = drawing_sheet_editable(panel.workbench, panel.model);
-    let cut = cut_fields(panel.model, &sheet);
+
     let mut edit = None;
     let mut schematic_edit = None;
     // The column a part's panel states, so the fields stay on one x as the
@@ -89,6 +114,7 @@ pub fn sheet_panel(ui: &mut Ui, mut panel: SheetInspector<'_>) {
         std::iter::empty(),
     );
     rspice_ui_kit::panels::label_column_at_least(ui, "design-sheet-inspector", labels, |ui| {
+        let cut = cut_fields(panel.model, &sheet);
         format::sheet_section(ui, &mut panel, &sheet, &identity, editable, &mut edit);
         title_block_section(
             ui,
@@ -228,7 +254,9 @@ pub enum SchematicEdit {
 /// The grid and net-name characters of the open schematic. Preferences only
 /// seeds them for new schematics, so this is where an open one changes.
 fn schematic_section(ui: &mut Ui, model: &Model, editable: bool, edit: &mut Option<SchematicEdit>) {
-    section_header(ui, "Schematic", None);
+    if !section_open(ui, "Schematic", None, false) {
+        return;
+    }
     let policy = &model.schematic.document().document_policy;
     let unit = model.active_sheet_display_unit();
     let grids = SchematicGridPitch::ALL.map(|pitch| (pitch, grid_pitch_label(pitch, unit)));
@@ -298,7 +326,14 @@ fn title_block_section(
     cut: &[DrawingSheetTitleFieldId],
     edit: &mut Option<PanelEdit>,
 ) {
-    section_header(ui, "Title block", None);
+    if !section_open(
+        ui,
+        "Title block",
+        None,
+        focused_field(ui).is_some_and(|field| !is_document_field(field)),
+    ) {
+        return;
+    }
     let format = &sheet.format;
     let template = format.title_block.template;
     let templates = TEMPLATE_CHOICES
@@ -647,12 +682,14 @@ fn document_section(
     if format.title_block.template == DrawingSheetTitleBlockTemplate::None {
         return;
     }
-    section_header_explained(
+    if !section_open(
         ui,
         "Document",
-        "All sheets",
-        "Every sheet in the project letters these values, so a change here changes them all.",
-    );
+        Some("All sheets"),
+        focused_field(ui).is_some_and(is_document_field),
+    ) {
+        return;
+    }
     let fields = format
         .title_block_field_order()
         .into_iter()
@@ -1070,10 +1107,8 @@ fn checks_section(ui: &mut Ui, model: &Model) {
     // A current check's status is its count of errors; any other says why
     // there is none to count, "not run" or "stale".
     let status = checks_status(model);
-    if checks_current(model) {
-        section_header(ui, "Checks", status.as_deref());
-    } else {
-        section_header_words(ui, "Checks", status.as_deref());
+    if !section_open(ui, "Checks", status.as_deref(), false) {
+        return;
     }
     if !open_pins.is_empty() {
         property_row_problem(
