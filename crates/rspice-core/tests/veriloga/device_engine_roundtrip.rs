@@ -1329,19 +1329,26 @@ mod bsim4_veriloga_cross_check {
         fallback.is_file().then_some(fallback)
     }
 
-    /// Terminal drain current -i(vd) of the VA model at a bias point, the
-    /// exact recipe of tests/veriloga/veriloga_bsim4_oracle.rs.
-    fn va_drain_current(model: &Path, vgs: Value, vds: Value, temp_c: Option<Value>) -> Value {
+    /// Terminal drain current -i(vd). Set TNOM on the model instance so
+    /// $param_given(tnom) can distinguish a supplied value from a default.
+    fn va_drain_current(
+        model: &Path,
+        vgs: Value,
+        vds: Value,
+        temp_c: Option<Value>,
+        tnom_c: Option<Value>,
+    ) -> Value {
         let temp_line = match temp_c {
             Some(t) => format!(".options temp={t}\n"),
             None => String::new(),
         };
+        let nominal = tnom_c.map_or_else(String::new, |t| format!(" TNOM={t}"));
         let deck = format!(
             "* bsim4 va bias point\n\
              {temp_line}\
              vg g 0 {vgs}\n\
              vd d 0 {vds}\n\
-             XM1 d g 0 0 bsim4va l=1e-7 w=1e-6\n\
+             XM1 d g 0 0 bsim4va l=1e-7 w=1e-6{nominal}\n\
              .va \"{}\" bsim4va\n\
              .end\n",
             model.display().to_string().replace('\\', "/")
@@ -1361,11 +1368,23 @@ mod bsim4_veriloga_cross_check {
             .expect("samples")
     }
 
-    /// Terminal drain current of the native port with the all-defaults
-    /// card (the VA deck gives no model parameters): channel current plus
-    /// the reverse drain-junction current, i.e. what -i(vd) measures.
-    fn native_drain_current(tnom_k: Value, temp_k: Value, vgs: Value, vds: Value) -> Value {
-        let model = Arc::new(Bsim4v8Model::from_params(&HashMap::new(), false, tnom_k));
+    /// Channel current plus the reverse drain-junction current, as measured
+    /// by -i(vd). The native model card takes TNOM in degrees Celsius.
+    fn native_drain_current(
+        default_tnom_k: Value,
+        temp_k: Value,
+        vgs: Value,
+        vds: Value,
+        tnom_c: Option<Value>,
+    ) -> Value {
+        let mut params = HashMap::new();
+        if let Some(t) = tnom_c {
+            params.insert("TNOM".to_string(), t);
+        }
+        let model = Arc::new(Bsim4v8Model::from_params(&params, false, default_tnom_k));
+        if let Some(t) = tnom_c {
+            assert_eq!(model.tnom, t + 273.15);
+        }
         let dev = Bsim4v8::new(
             "m1".to_string(),
             model,
@@ -1385,7 +1404,7 @@ mod bsim4_veriloga_cross_check {
 
     /// Native (C-transcription) vs Verilog-A at the fixture bias points.
     /// Run with `cargo test -p rspice-core --features veriloga --test
-    /// device_engine_roundtrip -- --ignored --nocapture` to see the delta
+    /// veriloga native_vs_veriloga_bias_points -- --ignored --nocapture` to see the delta
     /// table.
     #[test]
     #[ignore = "requires an externally supplied models/veriloga/bsim4.va and the veriloga engine"]
@@ -1395,8 +1414,7 @@ mod bsim4_veriloga_cross_check {
             return;
         };
 
-        // (label, vgs, vds, temp_c). The temperature rows mirror the VA
-        // fixture's tnom=25 protocol; the rest run at the 27C default.
+        // Device temperature is independent of nominal model temperature.
         let points: [(&str, Value, Value, Option<Value>); 10] = [
             ("idvg deep subthreshold", 0.0, 1.2, None),
             ("idvg subthreshold", 0.3, 1.2, None),
@@ -1410,34 +1428,53 @@ mod bsim4_veriloga_cross_check {
             ("temp 125C", 1.0, 1.2, Some(125.0)),
         ];
 
-        println!(
-            "{:<26} {:>13} {:>13} {:>9}",
-            "bias", "native", "veriloga", "delta"
-        );
-        let mut worst: Value = 0.0;
-        for (label, vgs, vds, temp_c) in points {
-            let (tnom_k, temp_k) = match temp_c {
-                // VA temperature fixtures: tnom=25, swept device temp.
-                Some(t) => (25.0 + 273.15, t + 273.15),
-                None => (T300, T300),
-            };
-            let native = native_drain_current(tnom_k, temp_k, vgs, vds);
-            let va = va_drain_current(&model, vgs, vds, temp_c);
-            let delta = (va - native) / native.abs().max(1e-30);
-            worst = worst.max(delta.abs());
+        let mut va_at_25 = [0.0; 10];
+        let mut nominal_changes_current = false;
+        for (label_group, tnom_c) in [
+            (
+                "original defaults (VA TNOM omitted, native 27 C or 25 C for temperature sweep)",
+                None,
+            ),
+            ("matched TNOM=25 C", Some(25.0)),
+            ("matched TNOM=27 C", Some(27.0)),
+        ] {
+            println!("{label_group}");
             println!(
-                "{label:<26} {native:>13.6e} {va:>13.6e} {:>+8.2}%",
-                delta * 100.0
+                "{:<26} {:>13} {:>13} {:>9}",
+                "bias", "native", "veriloga", "delta"
             );
-            // Documented variant gap is 0.6-1% strong inversion, ~5% deep
-            // subthreshold; anything past 15% would mean one of the two
-            // models is broken, not a default deviation.
-            assert!(
-                delta.abs() < 0.15,
-                "{label}: native {native:.6e} vs VA {va:.6e} ({:+.2}%)",
-                delta * 100.0
-            );
+            let mut worst: Value = 0.0;
+            for (index, (label, vgs, vds, temp_c)) in points.into_iter().enumerate() {
+                let (tnom_k, temp_k) = match temp_c {
+                    // VA temperature fixtures: tnom=25, swept device temp.
+                    Some(t) => (25.0 + 273.15, t + 273.15),
+                    None => (T300, T300),
+                };
+                let native = native_drain_current(tnom_k, temp_k, vgs, vds, tnom_c);
+                let va = va_drain_current(&model, vgs, vds, temp_c, tnom_c);
+                if tnom_c == Some(25.0) {
+                    va_at_25[index] = va;
+                } else if tnom_c == Some(27.0) {
+                    nominal_changes_current |= va != va_at_25[index];
+                }
+                let delta = (va - native) / native.abs().max(1e-30);
+                worst = worst.max(delta.abs());
+                println!(
+                    "{label:<26} {native:>13.6e} {va:>13.6e} {:>+8.2}%",
+                    delta * 100.0
+                );
+                // The same gross-divergence bound applies to every external source.
+                assert!(
+                    delta.abs() < 0.15,
+                    "{label_group}, {label}: native {native:.6e} vs VA {va:.6e} ({:+.2}%)",
+                    delta * 100.0
+                );
+            }
+            println!("worst |delta| = {:.4}%", worst * 100.0);
         }
-        println!("worst |delta| = {:.2}%", worst * 100.0);
+        assert!(
+            nominal_changes_current,
+            "changing explicit TNOM left every VA current unchanged"
+        );
     }
 }
