@@ -2566,6 +2566,8 @@ pub struct FunctionDef {
     pub name: SmolStr,
     pub return_type: VarType,
     pub params: Vec<FunctionParam>,
+    /// Both parameter and localparam declarations are read-only here.
+    pub localparams: Vec<ParameterDecl>,
     /// Function-local variable declarations
     pub locals: Vec<VariableDecl>,
     pub body: AnalogBlock,

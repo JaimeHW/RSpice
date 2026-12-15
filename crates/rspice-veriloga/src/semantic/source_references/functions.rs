@@ -21,6 +21,14 @@ impl Resolver {
         }
         locals.insert(function.name.clone(), symbol.clone());
         function.name = symbol.clone();
+        for parameter in &mut function.localparams {
+            if let Some(value) = &mut parameter.default {
+                self.bind_function_expression(owner, target, value, &locals)?;
+            }
+            let name = self.fresh_import(owner);
+            locals.insert(parameter.name.clone(), name.clone());
+            parameter.name = name;
+        }
         self.declare_locals(owner, &function.locals, &mut locals, false);
         self.bind_function_declarations(owner, target, &mut function.locals, &locals)?;
         for statement in &mut function.body.statements {

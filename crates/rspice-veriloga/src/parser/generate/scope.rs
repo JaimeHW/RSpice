@@ -83,11 +83,21 @@ impl Unroller<'_> {
                 copy.params
                     .iter()
                     .map(|argument| argument.name.clone())
+                    .chain(
+                        copy.localparams
+                            .iter()
+                            .map(|parameter| parameter.name.clone()),
+                    )
                     .chain(copy.locals.iter().flat_map(|declaration| {
                         declaration.items.iter().map(|item| item.name.clone())
                     }))
                     .collect::<Vec<_>>();
             let shadows = self.hide(locals);
+            for parameter in &mut copy.localparams {
+                if let Some(value) = &mut parameter.default {
+                    self.substitute(value);
+                }
+            }
             for declaration in &mut copy.locals {
                 self.substitute_variables(declaration, false);
             }

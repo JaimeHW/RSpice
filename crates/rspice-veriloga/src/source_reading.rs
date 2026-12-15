@@ -1877,6 +1877,15 @@ impl Reader<'_> {
                     format!("{direction} {}", var_type(parameter.param_type)),
                 );
             }
+            for parameter in &function.localparams {
+                self.declare(
+                    inner,
+                    &parameter.name,
+                    SymbolKind::Parameter,
+                    span(parameter.span),
+                    format!("localparam {}", param_type(parameter.param_type)),
+                );
+            }
             self.variables(inner, &function.locals);
             self.block(inner, &function.body);
         }

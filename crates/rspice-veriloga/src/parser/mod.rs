@@ -2525,6 +2525,7 @@ impl<'a> Parser<'a> {
 
         // Parse function body: input/output declarations, variable declarations, statements
         let mut params: Vec<FunctionParam> = Vec::new();
+        let mut localparams = Vec::new();
         let mut explicit_types = Vec::new();
         let mut statements: Vec<AnalogStatement> = Vec::new();
         let mut local_vars: Vec<VariableDecl> = Vec::new();
@@ -2557,6 +2558,9 @@ impl<'a> Parser<'a> {
                             span: param_start,
                         });
                     }
+                }
+                TokenKind::Parameter | TokenKind::Localparam => {
+                    localparams.extend(self.parse_parameter(&[])?);
                 }
                 TokenKind::Real | TokenKind::Integer => {
                     // Variable declaration inside function
@@ -2610,11 +2614,28 @@ impl<'a> Parser<'a> {
             declaration.items = locals;
         }
         local_vars.retain(|declaration| !declaration.items.is_empty());
+        if !localparams.is_empty() {
+            let mut names: std::collections::HashSet<&str> = std::iter::once(name.as_str())
+                .chain(params.iter().map(|argument| argument.name.as_str()))
+                .chain(local_vars.iter().flat_map(|declaration| {
+                    declaration.items.iter().map(|item| item.name.as_str())
+                }))
+                .collect();
+            for local in &localparams {
+                if !names.insert(local.name.as_str()) {
+                    return Err(self.error(ParseErrorKind::InvalidParameter(format!(
+                        "duplicate declaration of '{}' in analog function '{name}'",
+                        local.name
+                    ))));
+                }
+            }
+        }
 
         Ok(FunctionDef {
             name: name.into(),
             return_type,
             params,
+            localparams,
             locals: local_vars,
             body: AnalogBlock {
                 statements,

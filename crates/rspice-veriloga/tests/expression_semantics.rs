@@ -264,6 +264,60 @@ fn dependent_integer_division_truncates_before_real_parameter_assignment() {
 }
 
 #[test]
+fn analog_function_parameters_are_typed_local_constants() {
+    let fixture = DeviceFixture::compile_per_statement(
+        "module function_params(p,q,r,s); inout p,q,r,s; electrical p,q,r,s;
+         parameter real gain=3, k=99;
+         analog function real f; input x; real x;
+            parameter real k=gain, half=k/2;
+            localparam integer step=1.6;
+            begin f=x*half+step; end
+         endfunction
+         analog function real copy; input x; output y; real x,y;
+            parameter real k=1;
+            begin y=x+k; copy=y; end
+         endfunction
+         real out;
+         analog begin I(p)<+f(V(p)); I(q)<+copy(V(p),out); I(r)<+out; I(s)<+k; end
+         endmodule",
+    );
+    let mut device = fixture.device("X", &[1, 2, 3, 4]);
+    for gain in [3.0, 5.0] {
+        device.try_set_parameter("gain", gain).unwrap();
+        device.try_resolve_parameter_defaults().unwrap();
+        let bias = [2.0, 0., 0., 0.];
+        device.update_voltages(&bias);
+        assert_eq!(device.try_evaluate().unwrap(), [gain + 2.0, 3.0, 3.0, 99.0]);
+        let (matrix, _) = support::collect_stamps(&mut device, &bias);
+        assert_eq!(matrix[&(0, 0)], gain / 2.0);
+        assert_eq!(matrix[&(1, 0)], 1.);
+        assert_eq!(matrix[&(2, 0)], 1.);
+    }
+}
+
+#[test]
+fn analog_function_parameters_cannot_be_arguments_or_assignment_targets() {
+    for (declaration, statement, detail) in [
+        ("parameter real k=x;", "", "previously declared parameters"),
+        ("parameter real k;", "", "requires a default"),
+        ("localparam real k=1;", "k=2;", "read-only"),
+        ("parameter real x=1, k=0;", "", "duplicate declaration"),
+    ] {
+        let source = format!(
+            "module bad(p); inout p; electrical p;
+             analog function real f; input x; real x; {declaration}
+             begin {statement} f=k+x; end endfunction
+             analog I(p)<+f(1); endmodule"
+        );
+        let error = rspice_veriloga::VerilogACompiler::default()
+            .compile_runtime(&source, None)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(detail), "{source}: {error}");
+    }
+}
+
+#[test]
 fn analog_function_substitution_preserves_declared_real_types() {
     let fixture = DeviceFixture::compile_per_statement(
         r#"

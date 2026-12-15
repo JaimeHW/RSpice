@@ -6684,6 +6684,7 @@ impl SemanticAnalyzer {
         sink: &mut Vec<AnalyzedStatement>,
     ) -> CompileResult<()> {
         self.check_function_scope(assign.target_name(), assign.span)?;
+        self.check_function_parameter_write(assign.target_name(), assign.span)?;
         if self.analyze_whole_array_assignment(assign, module, sink)? {
             return Ok(());
         }
@@ -7196,6 +7197,7 @@ impl SemanticAnalyzer {
             .push((call.name.clone(), self.subst_stack.len()));
         self.subst_stack.push(frame);
         let body_result = (|| -> CompileResult<()> {
+            self.bind_function_parameters(&func)?;
             for var_decl in &func.locals {
                 for item in &var_decl.items {
                     if func.params.iter().any(|param| param.name == item.name) {
@@ -9901,6 +9903,7 @@ impl SemanticAnalyzer {
             .push((name.clone(), self.subst_stack.len()));
         self.subst_stack.push(frame);
         let result = (|| {
+            self.bind_function_parameters(&func)?;
             // Bind initializers once, in declaration order, after the formal
             // arguments are visible. Keeping raw initializer syntax in the
             // frame would make it read later writes when a local is used.
@@ -9954,6 +9957,7 @@ impl SemanticAnalyzer {
     ) -> CompileResult<LValue> {
         match arg {
             Expression::Identifier(id) => {
+                self.check_function_parameter_write(&id.name, id.span)?;
                 let resolved = self.resolve_substituted_name(&id.name);
                 Ok(LValue::Variable {
                     name: resolved,
@@ -10013,6 +10017,9 @@ impl SemanticAnalyzer {
         match stmt {
             AnalogStatement::Assignment(assign) => {
                 self.check_function_scope(assign.target_name(), assign.span)?;
+                if !variable_types.contains_key(assign.target_name()) {
+                    self.check_function_parameter_write(assign.target_name(), assign.span)?;
+                }
                 let LValue::Variable { name, span } = &assign.target else {
                     return Err(CompileError::Semantic(SemanticError::new(
                         SemanticErrorKind::InvalidAnalogOperator(

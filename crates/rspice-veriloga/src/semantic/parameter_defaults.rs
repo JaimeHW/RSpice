@@ -20,6 +20,110 @@ pub(super) fn declaration_order(module: &Module) -> Vec<(bool, usize)> {
 }
 
 impl SemanticAnalyzer {
+    /// A function parameter is a constant of its declaration scope. It has
+    /// no model slot and cannot capture an actual argument or caller local.
+    pub(super) fn bind_function_parameters(&mut self, function: &FunctionDef) -> CompileResult<()> {
+        if function.localparams.is_empty() {
+            return Ok(());
+        }
+        let mut constants = LocalDefaults::default();
+        for parameter in &function.localparams {
+            let fail = |detail: &str| {
+                SemanticError::new(
+                    SemanticErrorKind::InvalidExpression(format!(
+                        "analog function '{}' parameter '{}' {detail}",
+                        function.name, parameter.name
+                    )),
+                    parameter.span,
+                )
+            };
+            if parameter.param_type == ParamType::String
+                || !parameter.dimensions.is_empty()
+                || parameter.packed_range.is_some()
+                || parameter.range.is_some()
+                || parameter.signedness.is_some()
+            {
+                return Err(fail("requires an unconstrained numeric scalar declaration").into());
+            }
+            let value = parameter
+                .default
+                .as_ref()
+                .ok_or_else(|| fail("requires a default"))?;
+            let mut invalid = false;
+            flow_probes::visit_expression(value, &mut |expr| {
+                let name = match expr {
+                    Expression::Identifier(id) => &id.name,
+                    Expression::ArrayAccess(access) => &access.array,
+                    Expression::BranchAccess(_)
+                    | Expression::AnalogOperator(_)
+                    | Expression::NoiseSource(_) => {
+                        invalid = true;
+                        return;
+                    }
+                    _ => return,
+                };
+                if !constants.values.contains_key(name) && name != "inf" {
+                    invalid |= self.substitution(name).is_some()
+                        || function.localparams.iter().any(|p| p.name == *name)
+                        || !self
+                            .symbols
+                            .lookup(name)
+                            .is_some_and(|s| s.kind == SymbolKind::Parameter);
+                }
+            });
+            if invalid {
+                return Err(fail("must depend only on previously declared parameters").into());
+            }
+            // Use the same expansion budget as module localparams before
+            // substituting any repeated references into the function frame.
+            let value = constants.expand(value)?;
+            let mut value =
+                self.lower_expression_without_side_effects(&value, "analog function parameter")?;
+            if parameter.type_is_explicit {
+                let target = match parameter.param_type {
+                    ParamType::Integer => ValueType::Integer,
+                    ParamType::Real => ValueType::Real,
+                    ParamType::String => unreachable!(),
+                };
+                value = self.coerce_substitution(value, target)?;
+            }
+            constants.insert(parameter.name.clone(), value);
+        }
+        let frame = self.subst_stack.last_mut().expect("function frame");
+        frame.extend(
+            constants
+                .values
+                .into_iter()
+                .map(|(name, local)| (name, local.expression)),
+        );
+        Ok(())
+    }
+
+    pub(super) fn check_function_parameter_write(
+        &self,
+        name: &SmolStr,
+        span: Span,
+    ) -> CompileResult<()> {
+        if let Some((function, start)) = self.inline_stack.last()
+            && self.user_functions[function]
+                .localparams
+                .iter()
+                .any(|p| &p.name == name)
+            && !self.subst_stack[*start + 1..]
+                .iter()
+                .any(|frame| frame.contains_key(name))
+        {
+            return Err(SemanticError::new(
+                SemanticErrorKind::InvalidExpression(format!(
+                    "analog function '{function}' parameter '{name}' is read-only"
+                )),
+                span,
+            )
+            .into());
+        }
+        Ok(())
+    }
+
     pub(super) fn prepare_localparam_default(
         &mut self,
         localparam: &ParameterDecl,
