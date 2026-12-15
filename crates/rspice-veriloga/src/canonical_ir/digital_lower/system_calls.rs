@@ -536,6 +536,51 @@ impl ProcessLowerer<'_> {
         }
     }
 
+    /// Capture only the subscript at registration. The host observes the
+    /// selected cell itself for the rest of the dump.
+    fn dump_word(
+        &mut self,
+        block: BlockId,
+        argument: &Expression,
+        operands: &mut Vec<ValueId>,
+    ) -> DigitalSystemArgument {
+        let selected = match argument {
+            Expression::ArrayAccess(access) if self.array_rank(&access.array) == 1 => {
+                Some((access.array.as_str(), vec![access.index.as_ref()]))
+            }
+            Expression::Digital(crate::ast::DigitalExpr::ArraySelect(access)) => access
+                .split(self.array_rank(&access.name))
+                .and_then(|(indices, packed)| {
+                    packed.is_none().then_some((access.name.as_str(), indices))
+                }),
+            _ => None,
+        };
+        let Some((name, indices, array)) = selected.and_then(|(name, indices)| {
+            self.digital_array(name).map(|array| (name, indices, array))
+        }) else {
+            self.invalid(
+                "`$dumpvars` needs a complete unpacked memory word",
+                argument.span(),
+            );
+            return DigitalSystemArgument::Empty;
+        };
+        let (value, signed) = self.array_element_index(block, name, &indices);
+        let class = if indices.len() == 1 && self.is_real_expression(indices[0]) {
+            DigitalValueClass::Real
+        } else {
+            DigitalValueClass::FourState {
+                width: self.value_width(value),
+                signed,
+            }
+        };
+        operands.push(value);
+        DigitalSystemArgument::MemoryWord {
+            array,
+            operand: (operands.len() - 1) as u32,
+            class,
+        }
+    }
+
     /// A reference argument: a signal, or a module instance or block scope.
     /// It is argument `position` of call `site`.
     fn reference_argument(
@@ -753,6 +798,16 @@ impl ProcessLowerer<'_> {
                     let argument =
                         self.input_argument(block, argument, &mut operands, kind.formats());
                     arguments.push(argument);
+                }
+                DigitalArgumentUse::Reference
+                    if kind == DigitalSystemCallKind::Dumpvars
+                        && matches!(
+                            argument,
+                            Expression::ArrayAccess(_)
+                                | Expression::Digital(crate::ast::DigitalExpr::ArraySelect(_))
+                        ) =>
+                {
+                    arguments.push(self.dump_word(block, argument, &mut operands));
                 }
                 DigitalArgumentUse::Reference => {
                     let argument =

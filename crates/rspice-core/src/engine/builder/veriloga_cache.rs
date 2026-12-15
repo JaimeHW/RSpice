@@ -599,8 +599,9 @@ use super::*;
 // differentiated every table segment as an affine function.
 //
 // Version 192 distinguishes generated digital storage from authored signals.
+// Version 193 records memory-word arguments to `$dumpvars`.
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 192;
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 193;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

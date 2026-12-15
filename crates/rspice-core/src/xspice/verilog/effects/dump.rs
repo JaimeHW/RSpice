@@ -40,8 +40,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use rspice_veriloga::canonical_ir::digital::{
-    CanonicalDigitalPlan, DigitalParameterValue, DigitalScopeKind, DigitalSystemArgument,
-    DigitalSystemCall, DigitalSystemCallKind as Kind,
+    CanonicalDigitalPlan, DigitalParameterValue, DigitalScopeKind, DigitalSignal,
+    DigitalSystemArgument, DigitalSystemCall, DigitalSystemCallKind as Kind, DigitalValueClass,
 };
 use rspice_veriloga::canonical_ir::digital_eval::{
     DigitalClock, DigitalEnvironment, DigitalEvalError, DigitalScalar,
@@ -412,6 +412,20 @@ enum DumpItem {
     Parameter(u32),
 }
 
+fn signal_kind(signal: &DigitalSignal) -> (u8, &'static str) {
+    if signal.event {
+        (0, "event")
+    } else if signal.kind.is_real() {
+        (4, "real")
+    } else if signal.integer {
+        (4, "integer")
+    } else if signal.procedurally_assignable {
+        (3, "reg")
+    } else {
+        (1, "wire")
+    }
+}
+
 impl DumpTree {
     fn new(plan: &CanonicalDigitalPlan) -> Self {
         let mut tree = Self {
@@ -459,17 +473,7 @@ impl DumpTree {
             {
                 continue;
             }
-            let (rank, kind) = if signal.event {
-                (0, "event")
-            } else if real {
-                (4, "real")
-            } else if signal.integer {
-                (4, "integer")
-            } else if signal.procedurally_assignable {
-                (3, "reg")
-            } else {
-                (1, "wire")
-            };
+            let (rank, kind) = signal_kind(signal);
             tree.member(plan, &signal.name, rank, kind, index);
         }
         for alias in &plan.signal_aliases {
@@ -914,8 +918,13 @@ impl HdlEffects {
                 .tree
                 .get_or_insert_with(|| Arc::new(DumpTree::new(plan))),
         );
-        // A scope, or a variable as its scope and place.
-        let mut items: Vec<(usize, Option<usize>)> = Vec::new();
+        // A scope scan omits memories. Explicit words join the selection
+        // in argument order without adding every cell to the scope tree.
+        enum Variable {
+            Member(usize),
+            Word(DumpMember),
+        }
+        let mut items: Vec<(usize, Option<Variable>)> = Vec::new();
         for argument in site.arguments.iter().skip(1) {
             let item = match argument {
                 DigitalSystemArgument::Signal(signal) => plan
@@ -926,6 +935,41 @@ impl HdlEffects {
                     .signal_aliases
                     .get(*alias as usize)
                     .and_then(|alias| tree.var(plan, &alias.name, alias.signal.index())),
+                DigitalSystemArgument::MemoryWord {
+                    array,
+                    operand,
+                    class,
+                } => {
+                    let signed = matches!(class, DigitalValueClass::FourState { signed: true, .. });
+                    let selected = args
+                        .get(*operand as usize)
+                        .and_then(|index| index.selection_index(signed))
+                        .and_then(|index| array.element(index))
+                        .and_then(|signal| plan.signal(signal));
+                    let Some(signal) = selected else {
+                        self.warn(
+                            plan,
+                            site,
+                            clock,
+                            "skipping a memory word with an unknown or out-of-range index",
+                        );
+                        continue;
+                    };
+                    let (scope, name) = hierarchy(plan, &signal.name, tree.linked);
+                    if let Some(&node) = tree.by_path.get(&scope) {
+                        let (rank, kind) = signal_kind(signal);
+                        items.push((
+                            node,
+                            Some(Variable::Word(DumpMember {
+                                rank,
+                                kind,
+                                name: format!("\\{name}"),
+                                item: DumpItem::Signal(signal.id.index()),
+                            })),
+                        ));
+                    }
+                    None
+                }
                 DigitalSystemArgument::Scope(scope) => {
                     let found = plan
                         .scopes
@@ -936,7 +980,7 @@ impl HdlEffects {
                 }
                 _ => None,
             };
-            items.extend(item.map(|(node, member)| (node, Some(member))));
+            items.extend(item.map(|(node, member)| (node, Some(Variable::Member(member)))));
         }
         if site.arguments.len() <= 1 {
             items = tree.roots.iter().map(|&root| (root, None)).collect();
@@ -953,9 +997,14 @@ impl HdlEffects {
             let scope = &tree.nodes[node];
             match member {
                 Some(member) => {
-                    let var = &scope.vars[member];
+                    let (var, scanned) = match &member {
+                        Variable::Member(index) => {
+                            (&scope.vars[*index], self.dump.scanned.contains(&scope.path))
+                        }
+                        Variable::Word(word) => (word, false),
+                    };
                     let full = format!("{}.{}", scope.path, var.name);
-                    if self.dump.scanned.contains(&scope.path) || self.dump.named.contains(&full) {
+                    if scanned || self.dump.named.contains(&full) {
                         self.warn(
                             plan,
                             site,

@@ -4155,6 +4155,12 @@ impl SemanticAnalyzer {
                 }
                 DigitalArgumentUse::Reference => match argument {
                     Expression::Identifier(_) | Expression::NullArgument(_) => {}
+                    Expression::ArrayAccess(_)
+                    | Expression::Digital(crate::ast::DigitalExpr::ArraySelect(_))
+                        if kind == DigitalSystemCallKind::Dumpvars =>
+                    {
+                        self.check_digital_expression(argument, signals, index);
+                    }
                     other if kind == DigitalSystemCallKind::PrintTimeScale => self.record_error_at(
                         SemanticErrorKind::InvalidExpression(
                             "the argument of `$printtimescale` names a module (IEEE \

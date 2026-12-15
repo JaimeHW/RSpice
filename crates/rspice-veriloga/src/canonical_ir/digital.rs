@@ -2256,6 +2256,13 @@ pub enum DigitalSystemArgument {
     /// A port joined to another scope's net, named by a reference argument:
     /// an index into [`CanonicalDigitalPlan::signal_aliases`].
     Alias(u32),
+    /// One unpacked memory word named by `$dumpvars`. The index is
+    /// evaluated once when the call selects the word to follow.
+    MemoryWord {
+        array: DigitalArrayRef,
+        operand: u32,
+        class: DigitalValueClass,
+    },
 }
 
 /// The source line a call was written on, for its diagnostics.

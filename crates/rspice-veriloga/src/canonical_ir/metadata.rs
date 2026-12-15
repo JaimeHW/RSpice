@@ -309,7 +309,8 @@ use smol_str::SmolStr;
 /// Verilog-A. An earlier artifact folded CODATA 2018's in as a constant.
 /// Version 202 records the origin of compiler-generated digital storage
 /// so a scope dump can keep every user-declared identifier.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 202;
+/// Version 203 records the array and evaluated index of a `$dumpvars` word.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 203;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

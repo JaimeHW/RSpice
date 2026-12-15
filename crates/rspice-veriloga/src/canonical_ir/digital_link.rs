@@ -785,7 +785,8 @@ pub fn link_digital_plans(
             }
             for argument in &mut site.arguments {
                 match argument {
-                    DigitalSystemArgument::Array { array, .. } => {
+                    DigitalSystemArgument::Array { array, .. }
+                    | DigitalSystemArgument::MemoryWord { array, .. } => {
                         relocate_array(array, &layout.map)?;
                     }
                     DigitalSystemArgument::Scope(scope) => {

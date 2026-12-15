@@ -437,6 +437,64 @@ endmodule
     );
 }
 
+#[test]
+fn dumpvars_selects_memory_words_once_at_registration() {
+    use crate::io::vcd::{VcdValue, parse_vcd_bytes_with_limits};
+    let directory = run_directory("memory-words");
+    let report = bench_in(
+        &directory,
+        r#"`timescale 1ns/1ns
+module tb;
+  reg [7:0] mem[3:-1];
+  integer i;
+  initial begin
+    i = -1;
+    $dumpfile("words.vcd");
+    $dumpvars(0, mem[1], mem[i], mem[1], mem[4]);
+    i = 0;
+    #1 mem[1] = 8'h42;
+    #1 mem[-1] = 8'h81;
+    #1 mem[i] = 8'hff;
+    #1 $finish;
+  end
+endmodule
+"#,
+        false,
+    );
+    let text = written(&report, "words.vcd");
+    let doc = parse_vcd_bytes_with_limits(text.as_bytes(), Default::default())
+        .unwrap_or_else(|error| panic!("{error}\n{text}"));
+    assert_eq!(doc.signals.len(), 2, "{text}");
+    for (signal, (name, tick, word)) in doc.signals.iter().zip([
+        (r"\mem[1] [7:0]", 1, "01000010"),
+        (r"\mem[-1] [7:0]", 2, "10000001"),
+    ]) {
+        assert_eq!(signal.variables[0].scope, ["tb"]);
+        assert_eq!(signal.variables[0].name, name);
+        assert_eq!(signal.changes.len(), 2, "{text}");
+        assert_eq!(signal.changes[1].tick, tick);
+        let VcdValue::Logic(bits) = &signal.changes[1].value else {
+            panic!("{text}")
+        };
+        assert_eq!(
+            bits.iter().map(|bit| bit.as_char()).collect::<String>(),
+            word
+        );
+    }
+    let diagnostics = warnings(&report);
+    assert!(
+        diagnostics
+            .iter()
+            .any(|line| line.contains("already dumped"))
+    );
+    assert!(
+        diagnostics
+            .iter()
+            .any(|line| line.contains("out-of-range index"))
+    );
+    let _ = std::fs::remove_dir_all(directory);
+}
+
 /// The header from its first `$scope` through `$enddefinitions`.
 fn dump_header(text: &str) -> &str {
     let start = text

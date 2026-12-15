@@ -450,6 +450,19 @@ pub enum DigitalScalar {
     Effect,
 }
 
+impl DigitalScalar {
+    /// Resolve a host call's captured array index with the same conversion
+    /// and unknown-value rules as an array read.
+    pub fn selection_index(&self, signed: bool) -> Option<i64> {
+        match self {
+            Self::FourState(value) => value.bit_index(signed),
+            Self::Integer(value) => Some(i64::from(*value)),
+            Self::Real(value) => crate::array_index::checked_rounded_i64(*value).ok(),
+            Self::Effect => None,
+        }
+    }
+}
+
 // ============================================================================
 // Outcomes
 // ============================================================================

@@ -1637,6 +1637,7 @@ impl CanonicalDigitalPlan {
                         matches!(
                             argument,
                             DigitalSystemArgument::Value { .. }
+                                | DigitalSystemArgument::MemoryWord { .. }
                                 | DigitalSystemArgument::RealTime { .. }
                                 | DigitalSystemArgument::Output {
                                     operand: Some(_),
@@ -1667,7 +1668,10 @@ impl CanonicalDigitalPlan {
                 }
                 for argument in &entry.arguments {
                     let (operand, class) = match argument {
-                        DigitalSystemArgument::Value { operand, class } => (*operand, *class),
+                        DigitalSystemArgument::Value { operand, class }
+                        | DigitalSystemArgument::MemoryWord { operand, class, .. } => {
+                            (*operand, *class)
+                        }
                         DigitalSystemArgument::RealTime { operand } => {
                             (*operand, DigitalValueClass::Real)
                         }
@@ -1803,6 +1807,16 @@ impl CanonicalDigitalPlan {
                             ));
                         }
                         outputs += 1;
+                    }
+                    DigitalSystemArgument::MemoryWord { array, .. } => {
+                        if site.kind != DigitalSystemCallKind::Dumpvars
+                            || !self
+                                .arrays
+                                .iter()
+                                .any(|declared| declared.storage == *array)
+                        {
+                            return Err(error("invalid digital memory word reference"));
+                        }
                     }
                     DigitalSystemArgument::Array { array, class } => {
                         let cells = self
