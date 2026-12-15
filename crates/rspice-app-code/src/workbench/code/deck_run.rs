@@ -536,6 +536,7 @@ pub fn check_deck(cx: &mut Cx<'_, SourceFeature>) {
 /// preparation goes on, or while a run prepared waits for the reader to run
 /// it anyway.
 pub fn poll_deck_run(cx: &mut Cx<'_, SourceFeature>) {
+    crate::workbench::documents::netlist_document::poll_findings(cx.model, &mut cx.state.netlist);
     land_deck_saves(cx);
     land_disk_looks(cx);
     if let Some(disk) = cx

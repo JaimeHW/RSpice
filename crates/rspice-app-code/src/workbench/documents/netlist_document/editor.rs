@@ -739,11 +739,18 @@ fn refresh_diagnostics(
     }
 }
 
-/// Bring the findings to the shown source as it stands, whichever workspace
-/// is in front: a check of it already running is waited for, else it is
-/// checked here. Run and Check and netlist call this, so what Problems
-/// lists after the press is what the text they read holds, never what an
-/// older text held. Findings are worded in `messages`.
+/// Run and Check can leave the editor hidden. Take the worker's answer
+/// even then, checking the same revision and lookup basis as the editor.
+pub(crate) fn poll_findings(model: &super::Model, netlist: &mut super::NetlistDocumentState) {
+    if let Some(checked) = netlist.live_check.take_finished() {
+        let basis = CheckBasis::of(model, netlist);
+        receive_check(netlist, &basis, checked);
+    }
+}
+
+/// A check may parse every included file. On desktop, let the editor's
+/// live check do this without holding up Run or waiting for another paint
+/// of the editor. Headless and single-threaded hosts need the answer now.
 pub(crate) fn bring_findings_current(
     model: &super::Model,
     netlist: &mut super::NetlistDocumentState,
@@ -753,16 +760,30 @@ pub(crate) fn bring_findings_current(
     let revision = netlist.revision;
     let basis = CheckBasis::of(model, netlist);
     netlist.live_check.stop_unless(revision, &basis);
-    netlist.live_check.wait();
+    let away = crate::workbench::documents::deck_files::reads_decks_away();
+    if !away {
+        netlist.live_check.wait();
+    }
     if let Some(checked) = netlist.live_check.take_finished() {
         receive_check(netlist, &basis, checked);
     }
     if netlist.diag_revision == Some(revision) && netlist.diag_basis == basis {
         return;
     }
-    let checked = SourceCheck::of(model, netlist, include_resolutions, revision, messages)
-        .run(&rspice_core::abort_signal::NoAbort);
-    publish_check(netlist, checked);
+    if away {
+        mark_findings_stale(&mut netlist.diagnostics);
+        if !netlist.live_check.is_checking(revision, &basis) {
+            let check = SourceCheck::of(model, netlist, include_resolutions, revision, messages);
+            netlist.live_check.start(
+                check,
+                crate::workbench::documents::deck_files::wake_deck_frame,
+            );
+        }
+    } else {
+        let checked = SourceCheck::of(model, netlist, include_resolutions, revision, messages)
+            .run(&rspice_core::abort_signal::NoAbort);
+        publish_check(netlist, checked);
+    }
 }
 
 /// Take what a check found: shown when it read the text as it stands
@@ -1130,6 +1151,8 @@ struct SourceCheck {
     deck: CheckedDeck,
     source_path: Option<PathBuf>,
     include_search: rspice_simulation::netlist_preparation::IncludeSearchChain,
+    /// Share editor revisions until the worker needs contiguous text.
+    editor_sources: Vec<(PathBuf, crate::state::RevisedText)>,
     sealed_sources:
         Option<Result<crate::state::model_library::SealedModelExecutionSources, String>>,
     /// Only a parse of the buffer itself, as its own root, says which of its
@@ -1270,16 +1293,15 @@ impl SourceCheck {
             buffer,
             deck,
             source_path,
-            include_search: model.include_search_chain().with_editor_sources(
-                netlist
-                    .open_deck
-                    .as_ref()
-                    .filter(|deck| !deck.is_stored() && !deck.includes.is_empty())
-                    .into_iter()
-                    .flat_map(|deck| &deck.includes)
-                    .map(|file| (file.path.clone(), std::sync::Arc::from(file.text.as_str())))
-                    .collect(),
-            ),
+            include_search: model.include_search_chain(),
+            editor_sources: netlist
+                .open_deck
+                .as_ref()
+                .filter(|deck| !deck.is_stored())
+                .into_iter()
+                .flat_map(|deck| &deck.includes)
+                .map(|file| (file.path.clone(), file.text.clone()))
+                .collect(),
             sealed_sources,
             is_dependency,
             stored,
@@ -1318,6 +1340,7 @@ impl SourceCheck {
             deck,
             source_path,
             include_search,
+            editor_sources,
             sealed_sources,
             is_dependency,
             stored,
@@ -1328,6 +1351,12 @@ impl SourceCheck {
             messages,
             machine,
         } = self;
+        let include_search = include_search.with_editor_sources(
+            editor_sources
+                .into_iter()
+                .map(|(path, text)| (path, Arc::from(text.as_str())))
+                .collect(),
+        );
         // A deck the project keeps as text: its files put together, and the
         // libraries sealed when a line of it names a file to read, here
         // rather than on the frame.
