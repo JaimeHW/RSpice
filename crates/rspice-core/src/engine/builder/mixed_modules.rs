@@ -677,9 +677,8 @@ fn classify_boundary_ports(
         }
         if let Some((msb, lsb)) = signal.bounds {
             layout.buses.push(BoundaryBus {
-                // Spelled as the deck spells the nets beside it (`X1.B` next
-                // to `S`): the parser folds deck names to upper case.
-                name: format!("{}.{}", element.name, port.name).to_uppercase(),
+                // Only the X-card instance is a SPICE name.
+                name: format!("{}.{}", element.name, port.name),
                 msb,
                 lsb,
                 members: terminal_nodes[first..first + bits.len()].to_vec(),

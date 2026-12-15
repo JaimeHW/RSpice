@@ -2387,6 +2387,42 @@ fn vcd_bus_words(vcd: &str, reference: &str) -> Vec<String> {
         .collect()
 }
 
+#[test]
+fn physical_ports_differing_only_in_case_keep_distinct_bits_and_bus_ranges() {
+    let model = ModelFile::new(
+        "case_ports",
+        r#"
+`timescale 1ns/1ps
+module top(q,Q);
+ output [0:2] q; reg [0:2] q;
+ output [2:0] Q; reg [2:0] Q;
+ initial begin q=3'b011; Q=3'b101; #2 q=3'b100; Q=3'b010; end
+endmodule
+"#,
+    );
+    let deck = format!(
+        "* six independent pins and a user node resembling a private endpoint\n\
+         .hdl \"{}\" module=top\nX1 a b c d e f top\n\
+         Ra a 0 1k\nRb b 0 1k\nRc c 0 1k\nRd d 0 1k\nRe e 0 1k\nRf f 0 1k\n\
+         Vkeep X1.Q__EVENT_2 0 0.75\n.end\n",
+        model.deck_path()
+    );
+    let result = run(&deck, 4e-9, 0.1e-9);
+    assert!((waveform(&result, "X1.Q__EVENT_2").last().unwrap() - 0.75).abs() < 1e-9);
+    let document = rspice_core::execution::event_vcd_document(
+        "tran",
+        &result.digital_traces,
+        &result.real_traces,
+        &result.digital_buses,
+    )
+    .unwrap();
+    let mut vcd = Vec::new();
+    rspice_core::io::write_vcd(&mut vcd, &document).unwrap();
+    let vcd = String::from_utf8(vcd).unwrap();
+    assert_eq!(vcd_bus_words(&vcd, "X1.q [0:2]"), ["b011", "b100"]);
+    assert_eq!(vcd_bus_words(&vcd, "X1.Q [2:0]"), ["b101", "b010"]);
+}
+
 /// The last value a boundary net's recorded history holds.
 fn final_state(result: &TransientResult, net: &str) -> rspice_core::xspice::DigitalState {
     result

@@ -1226,7 +1226,13 @@ pub fn validate_digital_bus_table<'a>(
     let mut owners: BTreeMap<String, &str> = BTreeMap::new();
     for bus in buses {
         bus.validate()?;
-        if !names.insert(canonical_event_name(&bus.name)) {
+        // An HDL port or VCD reference preserves case. Schematic buses
+        // name SPICE nets and retain the deck's comparison rule.
+        let name = match bus.source {
+            DigitalBusSource::Schematic => canonical_event_name(&bus.name),
+            DigitalBusSource::Engine | DigitalBusSource::Import => bus.name.clone(),
+        };
+        if !names.insert(name) {
             return Err(DigitalBusError::DuplicateBus {
                 bus: bus.name.clone(),
             });

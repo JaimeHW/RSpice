@@ -267,7 +267,7 @@ pub(super) fn plan_conversions(
     }
 
     let mut bridges = Vec::with_capacity(pending.len());
-    for (members, name, split, mut bridge) in pending {
+    for (members, mut name, split, mut bridge) in pending {
         // Only the ports feeding this converter share a real net. Check it
         // while diagnostics can still name the original electrical node.
         if bridge.kind == XspiceAutoBridgeKind::RealToV && members.len() > 1 {
@@ -279,9 +279,17 @@ pub(super) fn plan_conversions(
             }))?;
         }
         if circuit.get_node_by_name(&name).is_some() {
-            return Err(SimulationError::Circuit(format!(
-                "generated mixed event endpoint '{name}' conflicts with an existing circuit node"
-            )));
+            // HDL identifiers differing only by case need distinct private
+            // nodes after SPICE folding. Also leave authored deck nodes alone.
+            let base = name;
+            let mut suffix = 1;
+            loop {
+                name = format!("{base}__{suffix}");
+                if circuit.get_node_by_name(&name).is_none() {
+                    break;
+                }
+                suffix += 1;
+            }
         }
         let event_node = circuit.get_or_create_node(&name);
         for (host_index, port_index) in members {
