@@ -340,7 +340,9 @@ pub(super) fn recover(
         name: recovered.name,
         card: recovered.card,
         library: recovered.library,
-        source_name: part.map(|part| part.source_name.clone()).unwrap_or_default(),
+        source_name: part
+            .map(|part| part.source_name.clone())
+            .unwrap_or_default(),
         path: recovered
             .site
             .as_ref()
