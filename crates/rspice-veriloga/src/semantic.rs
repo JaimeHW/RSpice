@@ -3699,6 +3699,20 @@ impl SemanticAnalyzer {
         sink: &mut Vec<AnalyzedStatement>,
     ) -> CompileResult<()> {
         crate::compile_stack::reading_at(stmt.span());
+        if !self.inline_stack.is_empty()
+            && matches!(
+                stmt,
+                AnalogStatement::Contribution(_) | AnalogStatement::EventControl(_)
+            )
+        {
+            return Err(SemanticError::new(
+                SemanticErrorKind::InvalidAnalogOperator(
+                    "an analog function cannot contribute to a branch or wait on an event".into(),
+                ),
+                stmt.span(),
+            )
+            .into());
+        }
         match stmt {
             AnalogStatement::Contribution(contrib) => {
                 self.analyze_contribution(contrib, module, sink)?;
@@ -3749,9 +3763,9 @@ impl SemanticAnalyzer {
                     };
                     for item in &var_decl.items {
                         self.local_counter += 1;
-                        let hoisted = if self
-                            .block_local_canonical_name_is_taken(module, &item.name)
-                        {
+                        let hoisted = if !self.inline_stack.is_empty() {
+                            format!("__fn{}@local_{}", self.local_counter, item.name).into()
+                        } else if self.block_local_canonical_name_is_taken(module, &item.name) {
                             loop {
                                 let candidate: SmolStr =
                                     format!("{}__blk{}", item.name, self.local_counter).into();
@@ -3787,9 +3801,19 @@ impl SemanticAnalyzer {
                                         span: item.span,
                                     }),
                                 );
-                                if item.init.is_some() {
-                                    for (offset, expression) in
-                                        self.array_initializer_values(item, module)?
+                                if item.init.is_some() || !self.inline_stack.is_empty() {
+                                    // Each call re-enters this scope, including a call
+                                    // inside a loop. Never read the previous invocation's
+                                    // cells or their derivatives on an unwritten path.
+                                    let zero = Self::function_zero(var_decl.var_type, item.span);
+                                    let (values, zeros) = if item.init.is_some() {
+                                        (self.array_initializer_values(item, module)?, 0)
+                                    } else {
+                                        (Vec::new(), layout.len)
+                                    };
+                                    for (offset, expression) in values
+                                        .into_iter()
+                                        .chain((0..zeros).map(|offset| (offset, &zero)))
                                     {
                                         let target =
                                             module.variables[layout.base + offset].name.clone();
@@ -6779,7 +6803,7 @@ impl SemanticAnalyzer {
                 };
                 if let Some(k) = self.constant_array_index(&index, &array_name)? {
                     // Compile-time index: target the element slot directly
-                    self.check_array_bounds(&array_name, &layout, k, *span)?;
+                    self.check_array_bounds(name, &layout, k, *span)?;
                     let elem = Self::array_element_name(&array_name, &layout, k);
                     (array_name, elem, *span, None)
                 } else {
@@ -7103,7 +7127,7 @@ impl SemanticAnalyzer {
         let Expression::Call(call) = expr else {
             return Ok(None);
         };
-        let Some(func) = self.user_function_for_call(call).cloned() else {
+        let Some(mut func) = self.user_function_for_call(call).cloned() else {
             return Ok(None);
         };
         if !self.function_should_materialize(&func) {
@@ -7194,19 +7218,33 @@ impl SemanticAnalyzer {
             self.analyze_assignment(&assignment, module, sink)?;
         }
 
+        // Preserve declaration order across scalars and arrays. Lower the
+        // whole group through the block path so a call gets private checked
+        // storage, ordinary element writes and the same shadow Jacobians.
+        let local_block = func
+            .locals
+            .iter()
+            .flat_map(|decl| &decl.items)
+            .any(|item| !item.dimensions.is_empty())
+            .then(|| {
+                for decl in &mut func.locals {
+                    for item in &mut decl.items {
+                        if item.dimensions.is_empty() && item.init.is_none() {
+                            item.init = Some(Self::function_zero(decl.var_type, item.span));
+                        }
+                    }
+                }
+                AnalogStatement::Block(BlockStmt {
+                    name: None,
+                    span: func.span,
+                    variables: std::mem::take(&mut func.locals),
+                    statements: std::mem::take(&mut func.body.statements),
+                })
+            });
         for var_decl in &func.locals {
             for item in &var_decl.items {
                 if func.params.iter().any(|param| param.name == item.name) {
                     continue;
-                }
-                if !item.dimensions.is_empty() {
-                    return Err(CompileError::Semantic(SemanticError::new(
-                        SemanticErrorKind::UnsupportedFeature(format!(
-                            "array local '{}' in analog function '{}'",
-                            item.name, func.name
-                        )),
-                        item.span,
-                    )));
                 }
                 let temp_name = make_name(&item.name);
                 self.register_function_temp(
@@ -7230,6 +7268,9 @@ impl SemanticAnalyzer {
         self.subst_stack.push(frame);
         let body_result = (|| -> CompileResult<()> {
             self.bind_function_parameters(&func)?;
+            if let Some(block) = &local_block {
+                return self.analyze_statement(block, module, sink);
+            }
             for var_decl in &func.locals {
                 for item in &var_decl.items {
                     if func.params.iter().any(|param| param.name == item.name) {
@@ -8826,7 +8867,7 @@ impl SemanticAnalyzer {
                 // unrolled loop variables) resolve straight to the element
                 // variable; everything else stays a runtime indexed access
                 if let Some(k) = self.constant_array_index(&index, &array_name)? {
-                    self.check_array_bounds(&array_name, &layout, k, a.span)?;
+                    self.check_array_bounds(&a.array, &layout, k, a.span)?;
                     self.checked_discrete_read(Expression::Identifier(Identifier {
                         name: Self::array_element_name(&array_name, &layout, k),
                         span: a.span,

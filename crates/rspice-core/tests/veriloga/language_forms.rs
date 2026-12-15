@@ -71,6 +71,29 @@ fn assert_close(found: f64, expected: f64, tolerance: f64, what: &str) {
     );
 }
 
+#[test]
+fn function_array_identity_has_unity_dc_and_ac_gain() {
+    let model = Model::new(
+        r#"`include "disciplines.vams"
+module identity(a,y); inout a,y; electrical a,y;
+    analog function real f; input i; real i; real b[0:2];
+        begin b[0]=i; f=b[0]; end
+    endfunction
+    analog V(y)<+f(V(a));
+endmodule"#,
+    );
+    let deck = netlist(
+        &model,
+        "V1 a 0 dc 2 ac 1\nX1 a y identity\nRy y 0 1k\n.op\n",
+    );
+    let point = Engine::default().run_dc_op(&deck).unwrap();
+    assert_close(point.try_voltage_named("y").unwrap(), 2., 1e-10, "DC");
+    for gain in ac(&deck, &[1., 1e6], "y") {
+        assert_close(gain.re, 1., 1e-10, "real gain");
+        assert_close(gain.im, 0., 1e-10, "imaginary gain");
+    }
+}
+
 /// The textbook RC ladder, one section per pass of a genvar loop with `ddt`
 /// in its body, against the same ladder in R and C and against its ABCD
 /// closed form.

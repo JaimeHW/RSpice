@@ -48,6 +48,9 @@ impl Effects {
     fn declarations(&mut self, declarations: &[VariableDecl]) {
         for declaration in declarations {
             for item in &declaration.items {
+                // Array writes need storage and statement order. Carry that
+                // requirement through callers just as for an output argument.
+                self.ordered |= !item.dimensions.is_empty();
                 if let Some(initializer) = &item.init {
                     self.expression(initializer);
                 }

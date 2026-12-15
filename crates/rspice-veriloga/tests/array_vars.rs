@@ -140,6 +140,98 @@ fn child_parameter_overrides_read_the_parents_array_in_its_own_scope() {
 }
 
 #[test]
+fn function_arrays_are_private_per_call_and_carry_element_derivatives() {
+    let fixture = compile(
+        r#"
+module functions(p,q,r,s,t); inout p,q,r,s,t; electrical p,q,r,s,t;
+  real b[3:2]='{6,7};
+  real out;
+  integer idx;
+  analog function real update;
+    input x, i; real x; integer i; output y; real y;
+    real b[3:2]='{x,x*x};
+    begin
+      if (i==3) b[i]=x*x+1; else b[i]=x*x-1;
+      y=b[i];
+      update=b[3]+b[2];
+    end
+  endfunction
+  analog function real positive;
+    input x; real x;
+    begin
+      real b[-2:-1];
+      if (x>0) b[-1]=x;
+      positive=b[-1];
+    end
+  endfunction
+  analog function real magnitude;
+    input x; real x;
+    magnitude=positive(x)+positive(-x);
+  endfunction
+  analog function real poly;
+    input x; real x;
+    real b[4:2]; integer i;
+    begin
+      b[2]=1;
+      for (i=3;i<=4;i=i+1) b[i]=b[i-1]*x;
+      poly=b[2]+2*b[3]+3*b[4];
+    end
+  endfunction
+  analog begin
+    idx=V(p)>0 ? 3 : 2;
+    I(p)<+update(V(p),idx,out);
+    I(q)<+out;
+    I(r)<+magnitude(V(p));
+    I(s)<+poly(V(p));
+    I(t)<+b[2];
+  end
+endmodule"#,
+    );
+    let mut device = fixture.device("X", &[1, 2, 3, 4, 5]);
+    for x in [2.0_f64, -1.5, 0.5, -2.0] {
+        let bias = [x, 0., 0., 0., 0.];
+        let y = x * x + x.signum();
+        let other = if x > 0. { x * x } else { x };
+        let derivative = if x > 0. { 2. * x } else { 1. };
+        device.update_voltages(&bias);
+        assert_eq!(
+            device.try_evaluate().unwrap(),
+            [y + other, y, x.abs(), 1. + 2. * x + 3. * x * x, 7.]
+        );
+        let (matrix, _) = collect_stamps(&mut device, &bias);
+        for (row, slope) in [2. * x + derivative, 2. * x, x.signum(), 2. + 6. * x, 0.]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(
+                matrix.get(&(row, 0)).copied().unwrap_or(0.),
+                slope,
+                "row {row} at {x}"
+            );
+        }
+    }
+}
+
+#[test]
+fn function_arrays_check_indices_and_keep_operator_restrictions() {
+    for (statement, detail) in [
+        ("b[1]=x;", "outside 'b[2:3]'"),
+        ("f=b[4];", "outside 'b[2:3]'"),
+        ("b[2]=ddt(x);", "inside a user-defined analog function"),
+        ("I(p)<+x;", "cannot contribute"),
+    ] {
+        let source = format!(
+            "module bad(p); inout p; electrical p;
+            analog function real f; input x; real x; real b[3:2];
+              begin {statement} f=b[2]; end endfunction
+            analog I(p)<+f(V(p)); endmodule"
+        );
+        let error = compile_err(&source);
+        assert!(error.contains(detail), "{statement}: {error}");
+    }
+}
+
+#[test]
 fn parameter_array_values_initialize_copy_and_preserve_jacobians() {
     let model = compile(
         r#"
