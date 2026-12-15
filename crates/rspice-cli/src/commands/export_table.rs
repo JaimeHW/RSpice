@@ -255,6 +255,16 @@ pub(crate) fn complex_table(
     }
 }
 
+/// A table has no HDL symbol table, so the event column carries the
+/// resolved spelling of its operand.
+pub(super) fn event_operand(name: &str) -> Option<&str> {
+    let (operator, rest) = name.trim().split_once('(')?;
+    match operator {
+        "D" | "d" | "E" | "e" => rest.strip_suffix(')').map(str::trim),
+        _ => None,
+    }
+}
+
 impl ExportTable {
     /// This table, its scale declared as swept by decade or octave when
     /// `logarithmic` is true. Only a caller that knows how the analysis
@@ -436,7 +446,7 @@ impl ExportTable {
         for want in requested {
             let name = want.trim().to_ascii_lowercase();
             let qualified = name.contains('(') && name.ends_with(')');
-            let matches: Vec<_> = aliases
+            let mut matches: Vec<_> = aliases
                 .get(&name)
                 .into_iter()
                 .flatten()
@@ -445,6 +455,19 @@ impl ExportTable {
                     !qualified || self.columns[index].name.trim().eq_ignore_ascii_case(&name)
                 })
                 .collect();
+            // Only event operands may disambiguate a folded match. Keep
+            // ordinary SPICE quantity and alias collisions ambiguous.
+            if matches.len() > 1
+                && matches
+                    .iter()
+                    .all(|&i| event_operand(&self.columns[i].name).is_some())
+            {
+                let operand = event_operand(want).unwrap_or_else(|| want.trim());
+                let exact = |&i: &usize| event_operand(&self.columns[i].name) == Some(operand);
+                if matches.iter().any(exact) {
+                    matches.retain(exact);
+                }
+            }
             match matches.as_slice() {
                 [] => {
                     return Err(CliError::InvalidArgument {

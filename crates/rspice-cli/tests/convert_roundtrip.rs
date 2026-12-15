@@ -925,6 +925,47 @@ endmodule
             .unwrap_or_else(|| panic!("missing {name} in {document:?}"));
         assert_eq!(signal.changes[0].value, expected, "{name}");
     }
+
+    // A typed result retains both the event timelines and the sampled real
+    // columns. Exercise exact selection on each representation.
+    let typed = simulate(&dir, &deck, "json", "run.json");
+    let selected = dir.join("selected.vcd");
+    for (args, name, value) in [
+        (
+            vec!["--variables", "X1.d"],
+            "X1.d [1:0]",
+            Logic(vec![Zero, One]),
+        ),
+        (
+            vec!["--expand-buses", "--variables", "X1.D[1]"],
+            "X1.D[1]",
+            Logic(vec![One]),
+        ),
+    ] {
+        convert(&typed, &selected, "vcd", &args);
+        let doc =
+            parse_vcd_bytes_with_limits(&std::fs::read(&selected).unwrap(), Default::default())
+                .unwrap();
+        assert_eq!(doc.signals.len(), 1);
+        assert_eq!(doc.signals[0].variables[0].name, name);
+        assert_eq!(doc.signals[0].changes[0].value, value);
+    }
+    let real = dir.join("real.csv");
+    convert(&typed, &real, "csv", &["--variables", "e(X1.T)"]);
+    let table = std::fs::read_to_string(real).unwrap();
+    assert_eq!(table.lines().next().unwrap(), "time,E(X1.T)");
+    assert_eq!(
+        table
+            .lines()
+            .nth(1)
+            .unwrap()
+            .split(',')
+            .nth(1)
+            .unwrap()
+            .parse::<f64>()
+            .unwrap(),
+        0.5
+    );
 }
 
 /// A run that declares a bus publishes it as one vector, on every carrier.

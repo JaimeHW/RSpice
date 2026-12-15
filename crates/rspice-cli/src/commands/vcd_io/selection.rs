@@ -45,7 +45,10 @@ pub(super) fn trace_buses(
     document: &VcdDocument,
     buses: &[DigitalBusDeclaration],
 ) -> Result<Vec<ExpandedBus>, CliError> {
-    let indices: std::collections::HashMap<_, _> = document
+    if buses.is_empty() {
+        return Ok(Vec::new());
+    }
+    let logic: Vec<_> = document
         .signals
         .iter()
         .enumerate()
@@ -54,27 +57,22 @@ pub(super) fn trace_buses(
             signal
                 .variables
                 .first()
-                .map(|variable| (variable.name.to_ascii_lowercase(), index))
+                .map(|variable| (index, variable.name.as_str()))
         })
         .collect();
-    rspice_core::engine::validate_digital_bus_table(buses, indices.keys().map(String::as_str))
-        .map_err(|error| conversion_error(path, error))?;
-    buses
+    let resolved = rspice_core::analysis::transient::resolve_digital_bus_table(
+        buses,
+        logic.iter().map(|&(_, name)| name),
+    )
+    .map_err(|error| conversion_error(path, error))?;
+    Ok(buses
         .iter()
-        .map(|bus| {
-            let members = bus
-                .members
-                .iter()
-                .map(|member| {
-                    indices
-                        .get(&member.to_ascii_lowercase())
-                        .copied()
-                        .ok_or_else(|| {
-                            conversion_error(path, format!("missing bus member '{member}'"))
-                        })
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(ExpandedBus {
+        .zip(resolved)
+        .map(|(bus, mut members)| {
+            for index in &mut members {
+                *index = logic[*index].0;
+            }
+            ExpandedBus {
                 signal: VcdSignal {
                     identifier: String::new(),
                     variables: vec![VcdVariable {
@@ -86,9 +84,9 @@ pub(super) fn trace_buses(
                     changes: Vec::new(),
                 },
                 members,
-            })
+            }
         })
-        .collect()
+        .collect())
 }
 
 pub(super) fn select_with_buses(
@@ -126,27 +124,37 @@ pub(super) fn select_with_buses(
                 message: format!("variable selector '{want}' is ambiguous"),
                 suggestion: Some("use an unambiguous full signal or bus name".into()),
             };
-            for (index, (signal, name)) in document.signals.iter().zip(&names).enumerate() {
-                let note = match signal_selection(signal, name, want, shared_scope) {
-                    Selection::No => continue,
-                    Selection::Ambiguous => return Err(ambiguous()),
-                    Selection::Whole => None,
-                    Selection::WholeBusForOneBit { .. } if signal.width == 1 => None,
-                    Selection::WholeBusForOneBit { bus, .. } => Some(format!(
-                        "'{want}' names one bit of digital bus '{bus}', and a VCD vector is written whole or not at all, so the whole bus is kept; use --expand-buses or convert to a table format to select one member"
-                    )),
-                };
-                matches.insert(vec![index], (name.as_str(), note));
-            }
-            for (bus, name) in buses.iter().zip(&bus_names) {
-                let mut members = match signal_selection(&bus.signal, name, want, shared_scope) {
-                    Selection::No => continue,
-                    Selection::Ambiguous => return Err(ambiguous()),
-                    Selection::Whole => bus.members.clone(),
-                    Selection::WholeBusForOneBit { position, .. } => vec![bus.members[position]],
-                };
-                members.sort_unstable();
-                matches.entry(members).or_insert((name.as_str(), None));
+            // Prefer exact HDL spellings across all forms of a reference,
+            // including bus aliases. Fall back only if none matched.
+            for equal in [str::eq as NameMatch, str::eq_ignore_ascii_case] {
+                for (index, (signal, name)) in document.signals.iter().zip(&names).enumerate() {
+                    let note = match signal_selection(signal, name, want, shared_scope, equal) {
+                        Selection::No => continue,
+                        Selection::Ambiguous => return Err(ambiguous()),
+                        Selection::Whole => None,
+                        Selection::WholeBusForOneBit { .. } if signal.width == 1 => None,
+                        Selection::WholeBusForOneBit { bus, .. } => Some(format!(
+                            "'{want}' names one bit of digital bus '{bus}', and a VCD vector is written whole or not at all, so the whole bus is kept; use --expand-buses or convert to a table format to select one member"
+                        )),
+                    };
+                    matches.insert(vec![index], (name.as_str(), note));
+                }
+                for (bus, name) in buses.iter().zip(&bus_names) {
+                    let mut members =
+                        match signal_selection(&bus.signal, name, want, shared_scope, equal) {
+                            Selection::No => continue,
+                            Selection::Ambiguous => return Err(ambiguous()),
+                            Selection::Whole => bus.members.clone(),
+                            Selection::WholeBusForOneBit { position, .. } => {
+                                vec![bus.members[position]]
+                            }
+                        };
+                    members.sort_unstable();
+                    matches.entry(members).or_insert((name.as_str(), None));
+                }
+                if !matches.is_empty() {
+                    break;
+                }
             }
             if matches.is_empty() {
                 return Err(CliError::InvalidArgument {
@@ -208,15 +216,18 @@ pub(super) enum Selection {
     },
 }
 
+type NameMatch = fn(&str, &str) -> bool;
+
 /// Whether one `--variables` name selects this signal, and what it cost.
 pub(super) fn signal_selection(
     signal: &VcdSignal,
     column: &str,
     want: &str,
     shared_scope: &[String],
+    equal: NameMatch,
 ) -> Selection {
     let want = want.trim();
-    if column.eq_ignore_ascii_case(want) {
+    if equal(column, want) {
         return Selection::Whole;
     }
     let want = if let Some(inner) = inner_name(want, DIGITAL_COLUMN_PREFIX) {
@@ -232,12 +243,10 @@ pub(super) fn signal_selection(
     } else {
         want
     };
-    if signal_references(signal, column, shared_scope)
-        .any(|reference| reference.eq_ignore_ascii_case(want))
-    {
+    if signal_references(signal, column, shared_scope).any(|reference| equal(&reference, want)) {
         return Selection::Whole;
     }
-    bus_selection(signal, column, want, shared_scope)
+    bus_selection(signal, column, want, shared_scope, equal)
 }
 
 /// Raw references, never quantity wrappers: a node literally named `D(clk)`
@@ -278,6 +287,7 @@ fn bus_selection(
     column: &str,
     want: &str,
     shared_scope: &[String],
+    equal: NameMatch,
 ) -> Selection {
     if signal.kind != VcdSignalKind::Logic
         || (signal.width <= 1
@@ -294,15 +304,14 @@ fn bus_selection(
         let (msb, lsb) = range.unwrap_or((i64::from(signal.width) - 1, 0));
         // The bus by name, or by its range in either spelling.
         let (wanted_base, wanted_range) = split_bus_notation(want);
-        if wanted_base.eq_ignore_ascii_case(base)
-            && (wanted_range.is_none() || wanted_range == Some((msb, lsb)))
+        if equal(wanted_base, base) && (wanted_range.is_none() || wanted_range == Some((msb, lsb)))
         {
             return Selection::Whole;
         }
         // One of its bits. `split_bus_notation` deliberately leaves a
         // bit-select whole — it is the name of a conductor, not a range — so
         // the index is read here.
-        if let Some(index) = bit_select_index(want, base)
+        if let Some(index) = bit_select_index(want, base, equal)
             && (msb.min(lsb)..=msb.max(lsb)).contains(&index)
         {
             let position = msb.abs_diff(index) as usize;
@@ -320,10 +329,10 @@ fn bus_selection(
 }
 
 /// The `k` of `base[k]`, when `want` is spelled that way for this base.
-fn bit_select_index(want: &str, base: &str) -> Option<i64> {
+fn bit_select_index(want: &str, base: &str, equal: NameMatch) -> Option<i64> {
     let trimmed = want.trim_end();
     let open = trimmed.rfind('[')?;
-    if !trimmed[..open].trim_end().eq_ignore_ascii_case(base) {
+    if !equal(trimmed[..open].trim_end(), base) {
         return None;
     }
     trimmed[open + 1..].strip_suffix(']')?.trim().parse().ok()

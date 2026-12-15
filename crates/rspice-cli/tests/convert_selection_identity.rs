@@ -45,6 +45,34 @@ fn qualified_table_names_and_repeated_aliases_select_only_the_requested_column()
 }
 
 #[test]
+fn event_selectors_prefer_exact_spelling_and_refuse_ambiguous_fallbacks() {
+    let dir = test_dir("case_distinct_event_selection");
+    let source = dir.join("source.csv");
+    std::fs::write(&source, "time,D(X1.state),D(X1.State),E(X1.t)\n0,0,1,2\n").unwrap();
+    let dump = dir.join("source.vcd");
+    let result = convert(&source, &dump, "vcd", &[]);
+    assert!(result.status.success(), "{result:?}");
+    for input in [&source, &dump] {
+        let output = dir.join("selected.vcd");
+        let result = convert(input, &output, "vcd", &["d(X1.State)", "X1.T"]);
+        assert!(result.status.success(), "{result:?}");
+        let selected = std::fs::read_to_string(&output).unwrap();
+        assert!(selected.contains("X1.State") && selected.contains("X1.t"));
+        assert!(!selected.contains("X1.state"));
+        let result = convert(input, &output, "vcd", &["X1.STATE"]);
+        assert_eq!(result.status.code(), Some(2), "{result:?}");
+        assert!(String::from_utf8_lossy(&result.stderr).contains("ambiguous"));
+    }
+    let table = dir.join("selected.json");
+    let result = convert(&source, &table, "json", &["X1.state"]);
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(signal_names(&table), ["D(X1.state)"]);
+    let result = convert(&source, &table, "json", &["X1.STATE"]);
+    assert_eq!(result.status.code(), Some(2), "{result:?}");
+    assert!(String::from_utf8_lossy(&result.stderr).contains("ambiguous"));
+}
+
+#[test]
 fn ambiguous_table_aliases_cannot_replace_an_output_or_the_input() {
     let dir = test_dir("ambiguous_table_selection");
     for header in ["V(x),I(x)", "VDB(x),MAG(x)"] {

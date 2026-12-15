@@ -1230,9 +1230,9 @@ pub fn validate_digital_bus_table<'a>(
     resolve_digital_bus_table(buses, trace_names).map(|_| ())
 }
 
-/// Resolve each member once, so capture validation and export read the
-/// same trace. A folded reference is valid only if its spelling is unique.
-pub(crate) fn resolve_digital_bus_table<'a>(
+/// Validate declarations and return indices into the supplied trace names,
+/// in bus and member order. A folded reference is valid only if unique.
+pub fn resolve_digital_bus_table<'a>(
     buses: &[DigitalBusDeclaration],
     trace_names: impl IntoIterator<Item = &'a str>,
 ) -> Result<Vec<Vec<usize>>, DigitalBusError> {

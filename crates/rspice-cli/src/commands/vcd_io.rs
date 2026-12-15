@@ -1131,7 +1131,7 @@ mod tests {
             "D(x1.count [1:0])",
         ] {
             assert_eq!(
-                signal_selection(&bus, column, want, &[]),
+                signal_selection(&bus, column, want, &[], str::eq_ignore_ascii_case),
                 Selection::Whole,
                 "'{want}' names this vector"
             );
@@ -1140,7 +1140,7 @@ mod tests {
         // A different bus, and a range the variable does not declare, do not.
         for want in ["x1.other", "x1.count[3:0]", "x2.count"] {
             assert_eq!(
-                signal_selection(&bus, column, want, &[]),
+                signal_selection(&bus, column, want, &[], str::eq_ignore_ascii_case),
                 Selection::No,
                 "'{want}' does not name this vector"
             );
@@ -1153,7 +1153,7 @@ mod tests {
         let column = "D(data [7:4])";
         for (index, position) in [("data[7]", 0), ("DATA[4]", 3), ("data[5]", 2)] {
             assert_eq!(
-                signal_selection(&bus, column, index, &[]),
+                signal_selection(&bus, column, index, &[], str::eq_ignore_ascii_case),
                 Selection::WholeBusForOneBit {
                     bus: "data".to_string(),
                     position
@@ -1163,7 +1163,10 @@ mod tests {
         }
         // An index outside the declared range is not one of its bits.
         for index in ["data[3]", "data[8]", "other[5]"] {
-            assert_eq!(signal_selection(&bus, column, index, &[]), Selection::No);
+            assert_eq!(
+                signal_selection(&bus, column, index, &[], str::eq_ignore_ascii_case),
+                Selection::No
+            );
         }
 
         let mut document = VcdDocument::new(VcdTimescale::ALL[11]);
