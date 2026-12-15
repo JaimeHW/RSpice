@@ -465,6 +465,9 @@ impl CodeGenerator {
                         .into_iter()
                         .map(|expr| self.compile_expr(&arena, expr, &emit_ctx))
                         .collect::<CompileResult<Vec<_>>>()?,
+                    intervals: p.intervals.iter().map(|interval| {
+                        interval.try_map(|expr| self.compile_expr(&arena, *expr, &emit_ctx))
+                    }).collect::<CompileResult<Vec<_>>>()?,
                 })
             })
             .collect::<CompileResult<Vec<_>>>()?;

@@ -603,7 +603,8 @@ use super::*;
 // Version 194 keys compiled external Verilog-A by its limexp equation.
 // Version 195 compiles monitors as persistent accepted-state observations.
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 195;
+// Version 196 stores interval sets and their dependent endpoint programs.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 196;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

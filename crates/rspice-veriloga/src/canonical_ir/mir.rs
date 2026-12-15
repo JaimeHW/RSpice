@@ -1570,10 +1570,14 @@ fn validate_parameter_default_exprs(
                     expressions,
                 );
             }
-            for expression in &range.exclude_expressions {
+            for expression in range
+                .exclude_expressions
+                .iter()
+                .chain(range.intervals.iter().flat_map(|i| i.expressions()))
+            {
                 validate_expr_ref(
                     diagnostics,
-                    &format!("parameter '{}' excluded range value", parameter.name),
+                    &format!("parameter '{}' range value", parameter.name),
                     expression,
                     expressions,
                 );

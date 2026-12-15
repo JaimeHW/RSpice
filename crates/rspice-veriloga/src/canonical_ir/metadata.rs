@@ -310,7 +310,8 @@ use smol_str::SmolStr;
 /// Version 202 records the origin of compiler-generated digital storage
 /// so a scope dump can keep every user-declared identifier.
 /// Version 203 records the array and evaluated index of a `$dumpvars` word.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 203;
+/// Version 204 preserves unions and excluded intervals in numeric parameter ranges.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 204;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

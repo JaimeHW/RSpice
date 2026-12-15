@@ -1993,6 +1993,8 @@ fn canonical_parameter_array_contract_rejects_matching_default_and_metadata_tamp
         min_text: None,
         max_text: None,
         exclude_texts: Vec::new(),
+        intervals: Vec::new(),
+        interval_texts: Vec::new(),
     };
     assert_matching_parameter_array_tamper_rejected(
         parameter_array_source(),

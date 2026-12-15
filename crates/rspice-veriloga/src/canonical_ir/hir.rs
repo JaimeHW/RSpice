@@ -92,6 +92,12 @@ pub struct HirParamRange {
     pub exclude_parameters: Vec<SmolStr>,
     #[serde(default)]
     pub exclude_expressions: Vec<HirExprRef>,
+    /// The complete set for a union or any interval exclusion.
+    #[serde(default)]
+    pub intervals: Vec<crate::types::NumericInterval<HirExprRef>>,
+    /// Source labels for the dependent endpoints in declaration order.
+    #[serde(default)]
+    pub interval_texts: Vec<SmolStr>,
     /// How [`Self::min_expression`] reads in the preprocessed source. Only
     /// for presentation: the expression is what gets evaluated.
     #[serde(default)]
@@ -119,6 +125,8 @@ impl HirParamRange {
             exclude: range.exclude.clone(),
             exclude_parameters: range.exclude_parameters.clone(),
             exclude_expressions: Vec::new(),
+            intervals: Vec::new(),
+            interval_texts: Vec::new(),
             min_text: None,
             max_text: None,
             exclude_texts: Vec::new(),
@@ -143,6 +151,12 @@ impl HirParamRange {
         self.min_text = self.min_expression.as_ref().map(text);
         self.max_text = self.max_expression.as_ref().map(text);
         self.exclude_texts = self.exclude_expressions.iter().map(text).collect();
+        self.interval_texts = self
+            .intervals
+            .iter()
+            .flat_map(|i| i.expressions())
+            .map(text)
+            .collect();
     }
 }
 
@@ -1329,6 +1343,11 @@ impl HirModel {
                         .exclude_expressions
                         .iter()
                         .map(|expression| lowerer.lower_expr(expression))
+                        .collect();
+                    lowered.intervals = range
+                        .intervals
+                        .iter()
+                        .map(|interval| interval.map(|expression| lowerer.lower_expr(expression)))
                         .collect();
                     lowered
                 });
@@ -2630,10 +2649,14 @@ impl HirModel {
                         expression,
                     );
                 }
-                for expression in &range.exclude_expressions {
+                for expression in range
+                    .exclude_expressions
+                    .iter()
+                    .chain(range.intervals.iter().flat_map(|i| i.expressions()))
+                {
                     self.validate_expr_ref(
                         diagnostics,
-                        &format!("parameter '{}' excluded range value", parameter.name),
+                        &format!("parameter '{}' range value", parameter.name),
                         expression,
                     );
                 }

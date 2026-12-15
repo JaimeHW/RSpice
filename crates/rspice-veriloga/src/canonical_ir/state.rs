@@ -978,6 +978,13 @@ impl EmissionCensus {
                 roots.extend(range.min_expression.iter().map(|expr| expr.id));
                 roots.extend(range.max_expression.iter().map(|expr| expr.id));
                 roots.extend(range.exclude_expressions.iter().map(|expr| expr.id));
+                roots.extend(
+                    range
+                        .intervals
+                        .iter()
+                        .flat_map(|i| i.expressions())
+                        .map(|expr| expr.id),
+                );
             }
             for root in roots {
                 parameters += count_sites(hir, root, |_| true);

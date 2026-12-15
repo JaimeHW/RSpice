@@ -176,6 +176,7 @@ fn reject_numeric_uses(module: &AnalyzedModule, names: &HashSet<&str>) -> Compil
                 .iter()
                 .chain(&range.max_expression)
                 .chain(&range.exclude_expressions)
+                .chain(range.intervals.iter().flat_map(|i| i.expressions()))
             {
                 inspect(expression);
             }

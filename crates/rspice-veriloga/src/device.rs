@@ -4107,15 +4107,12 @@ impl VerilogADevice {
         given: bool,
         resolve_dynamic_constraints: bool,
     ) -> Result<(), ParameterValueError> {
-        let parameter = self
-            .model
-            .parameters
-            .get(parameter_index)
-            .cloned()
-            .ok_or_else(|| ParameterValueError::InvalidConstraint {
+        let parameter = self.model.parameters.get(parameter_index).ok_or_else(|| {
+            ParameterValueError::InvalidConstraint {
                 parameter: "<unknown>".into(),
                 detail: format!("parameter index {parameter_index} is out of bounds"),
-            })?;
+            }
+        })?;
         if !value.is_finite() {
             return Err(ParameterValueError::NonFinite {
                 parameter: parameter.name.clone(),
@@ -4221,6 +4218,56 @@ impl VerilogADevice {
             Vec::new()
         };
 
+        if !parameter.intervals.is_empty() {
+            use crate::types::{IntervalMatch, NumericInterval};
+            let outcome = NumericInterval::check(&parameter.intervals, value, |program| {
+                if resolve_dynamic_constraints {
+                    evaluate_program(program, "interval endpoint".into())
+                        .map(|(bound, _)| Some(bound))
+                } else {
+                    Ok(None)
+                }
+            })?;
+            match outcome {
+                IntervalMatch::Allowed => {}
+                IntervalMatch::Empty(lo, hi) => {
+                    return Err(ParameterValueError::InvalidConstraint {
+                        parameter: parameter.name.clone(),
+                        detail: format!("range is empty for lower bound {lo} and upper bound {hi}"),
+                    });
+                }
+                IntervalMatch::Excluded => {
+                    return Err(ParameterValueError::Excluded {
+                        parameter: parameter.name.clone(),
+                        value,
+                    });
+                }
+                IntervalMatch::Outside => {
+                    return Err(ParameterValueError::OutOfRange {
+                        parameter: parameter.name.clone(),
+                        value,
+                        constraint: parameter
+                            .intervals
+                            .iter()
+                            .map(|interval| {
+                                interval
+                                    .try_map(|program| {
+                                        if resolve_dynamic_constraints {
+                                            evaluate_program(program, "interval endpoint".into())
+                                                .map(|(n, _)| n.to_string())
+                                        } else {
+                                            Ok("<expression>".into())
+                                        }
+                                    })
+                                    .map(|resolved| resolved.to_string())
+                            })
+                            .collect::<Result<Vec<_>, _>>()?
+                            .join(" "),
+                    });
+                }
+            }
+        }
+
         let dynamic_bound = |index: Option<usize>, label: &str| {
             index
                 .map(|index| {
@@ -4274,7 +4321,7 @@ impl VerilogADevice {
             .or(parameter.max);
 
         if let (Some(min), Some(max)) = (min, max)
-            && (min > max || (min == max && (parameter.min_exclusive || parameter.max_exclusive)))
+            && min >= max
         {
             return Err(ParameterValueError::InvalidConstraint {
                 parameter: parameter.name.clone(),

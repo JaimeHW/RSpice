@@ -182,9 +182,17 @@ pub(super) fn generate_state_file_with_extensions(
     if idtmod_state_count > 0 {
         writeln!(out, "use {}::GeneratedIdtModState;", options.runtime_path).unwrap();
     }
+    if artifact
+        .mir
+        .parameters
+        .iter()
+        .any(|p| p.range.as_ref().is_some_and(|r| !r.intervals.is_empty()))
+    {
+        writeln!(out, "use {}::ParameterIntervals;", options.runtime_path).unwrap();
+    }
     if !artifact.mir.parameters.is_empty() {
         out.push_str(&format!(
-            "use {}::{{GeneratedParameterBound as ParameterBound, GENERATED_PARAMETER_MAX_EXCLUSIVE_FLAG as PARAMETER_MAX_EXCLUSIVE_FLAG, GENERATED_PARAMETER_MIN_EXCLUSIVE_FLAG as PARAMETER_MIN_EXCLUSIVE_FLAG, find_generated_parameter_index as find_parameter_index, resolve_generated_parameter_bound as resolve_parameter_bound, validate_generated_finite_parameter as validate_finite_parameter, validate_generated_parameter_bound_indices as validate_parameter_bound_indices, validate_generated_parameter_bounds as validate_parameter_bounds}};\n",
+            "use {}::{{GeneratedParameterBound as ParameterBound, find_generated_parameter_index as find_parameter_index, resolve_generated_parameter_bound as resolve_parameter_bound, validate_generated_finite_parameter as validate_finite_parameter, validate_generated_parameter_bound_indices as validate_parameter_bound_indices, validate_generated_parameter_bounds as validate_parameter_bounds}};\n",
             options.runtime_path,
         ));
     }
@@ -1501,6 +1509,20 @@ fn public_parameter_descriptors_use_bounds(artifact: &CanonicalIrArtifact) -> bo
         .any(|range| range.min.is_some() || range.max.is_some())
 }
 
+fn interval_clauses(range: &crate::canonical_ir::HirParamRange) -> String {
+    let mut texts = range.interval_texts.iter();
+    range
+        .intervals
+        .iter()
+        .map(|interval| {
+            interval
+                .map(|e| texts.next().unwrap_or(&e.kind).clone())
+                .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn emit_public_parameter_descriptors(artifact: &CanonicalIrArtifact, out: &mut String) {
     let public_parameters = artifact
         .mir
@@ -1544,6 +1566,9 @@ fn emit_public_parameter_descriptors(artifact: &CanonicalIrArtifact, out: &mut S
             descriptor.push_str(&format!(".aliases(&[{aliases}])"));
         }
         if let Some(range) = parameter.range.as_ref() {
+            if !range.intervals.is_empty() {
+                descriptor.push_str(&format!(".intervals({:?})", interval_clauses(range)));
+            }
             if let Some(value) = range.min {
                 let bound = if range.min_exclusive {
                     "exclusive"
@@ -1583,6 +1608,10 @@ fn emit_public_parameter_descriptors(artifact: &CanonicalIrArtifact, out: &mut S
                 || range.max_expression.is_some()
                 || !range.exclude_parameters.is_empty()
                 || !range.exclude_expressions.is_empty()
+                || range
+                    .intervals
+                    .iter()
+                    .any(|i| i.expressions().next().is_some())
         });
         if has_dynamic_constraints {
             descriptor.push_str(".dynamic_constraints()");
@@ -1832,7 +1861,8 @@ pub(super) fn finalize_checkpoint_identity(
 // Version 29 shares DDT candidate history with its derivatives and recovers range loss.
 // Version 30 executes numeric parameter arrays in declaration storage.
 // Version 31 ties to ground an internal node that no contribution reaches.
-const GENERATED_MODEL_SEMANTICS_VERSION: u32 = 31;
+// Version 32 enforces all declared numeric intervals at instance setup.
+const GENERATED_MODEL_SEMANTICS_VERSION: u32 = 32;
 
 fn generated_model_semantic_identity(device: &GeneratedRustDevice) -> String {
     let mut hasher = blake3::Hasher::new();
@@ -1875,6 +1905,7 @@ fn parameter_simparam_queries(
                 range
                     .exclude_expressions
                     .iter()
+                    .chain(range.intervals.iter().flat_map(|i| i.expressions()))
                     .map(|expression| expression.id),
             );
         }
@@ -2484,9 +2515,7 @@ fn validate_parameter_metadata(
         None => computed_max.or(static_max),
     };
     if let (Some(min), Some(max)) = (min, max) {
-        let empty = min.value > max.value
-            || (min.value == max.value
-                && flags & (PARAMETER_MIN_EXCLUSIVE_FLAG | PARAMETER_MAX_EXCLUSIVE_FLAG) != 0);
+        let empty = min.value >= max.value;
         if empty {
             return Err(format!(
                 "parameter '{}' has an empty range: lower bound {}={} exceeds upper bound {}={}",
@@ -2619,15 +2648,51 @@ fn emit_computed_parameter_exclusion_function(
     out.push_str("    let params = parameters;\n");
     out.push_str("    match index {\n");
     for parameter in &artifact.mir.parameters {
-        let expressions = parameter
-            .range
-            .as_ref()
-            .map(|range| range.exclude_expressions.as_slice())
-            .unwrap_or_default();
-        if expressions.is_empty() {
+        let Some(range) = &parameter.range else {
+            continue;
+        };
+        let expressions = &range.exclude_expressions;
+        if expressions.is_empty() && range.intervals.is_empty() {
             continue;
         }
         out.push_str(&format!("        {} => {{\n", usize::from(parameter.id)));
+        if !range.intervals.is_empty() {
+            use crate::types::RangeEndpoint;
+            out.push_str("            let mut intervals = ParameterIntervals::default();\n");
+            for interval in &range.intervals {
+                for (endpoint, name, infinity) in [
+                    (&interval.lower, "lower", "f64::NEG_INFINITY"),
+                    (&interval.upper, "upper", "f64::INFINITY"),
+                ] {
+                    let expression = match endpoint {
+                        RangeEndpoint::Unbounded => infinity.to_string(),
+                        RangeEndpoint::Constant(n) => format_f64(*n),
+                        RangeEndpoint::Expression(e) => lower_parameter_default_expr(
+                            artifact,
+                            e.id,
+                            parameter_fields,
+                            ParameterGivenLowering::Unsupported,
+                        )?,
+                    };
+                    writeln!(out, "            let {name} = {expression};").unwrap();
+                    if matches!(endpoint, RangeEndpoint::Expression(_)) {
+                        writeln!(out, "            validate_finite_parameter(PARAMETER_DISPLAY_NAMES[index], {name})?;").unwrap();
+                    }
+                }
+                writeln!(
+                    out,
+                    "            intervals.add(value, Some(lower), Some(upper), {}, {}, {});",
+                    interval.lower_exclusive, interval.upper_exclusive, interval.excluded
+                )
+                .unwrap();
+            }
+            writeln!(
+                out,
+                "            intervals.validate(PARAMETER_DISPLAY_NAMES[index], value, {:?})?;",
+                interval_clauses(range)
+            )
+            .unwrap();
+        }
         for (expression_index, expression) in expressions.iter().enumerate() {
             let excluded = lower_parameter_default_expr(
                 artifact,

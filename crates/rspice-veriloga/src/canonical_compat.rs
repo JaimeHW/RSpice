@@ -230,6 +230,11 @@ fn validate_parameters(model: &CompiledModel, mir: &MirModel) -> Result<(), Stri
             .as_ref()
             .map(|range| range.exclude.as_slice())
             .unwrap_or_default();
+        let intervals = canonical
+            .range
+            .as_ref()
+            .map(|r| r.intervals.as_slice())
+            .unwrap_or_default();
         let same_optional_float = |left: Option<f64>, right: Option<f64>| match (left, right) {
             (Some(left), Some(right)) => left.to_bits() == right.to_bits(),
             (None, None) => true,
@@ -269,6 +274,11 @@ fn validate_parameters(model: &CompiledModel, mir: &MirModel) -> Result<(), Stri
                 .is_some_and(|range| range.max_exclusive)
                 != compiled.max_exclusive
             || !same_float_slice(canonical_exclude, &compiled.exclude)
+            || intervals.len() != compiled.intervals.len()
+            || intervals
+                .iter()
+                .zip(&compiled.intervals)
+                .any(|(hir, target)| hir.map(|_| ()) != target.map(|_| ()))
             || canonical_exclude_parameters != compiled.exclude_parameters
             || canonical
                 .range

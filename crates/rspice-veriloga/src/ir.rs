@@ -343,6 +343,7 @@ pub struct ParamDef {
     pub exclude: Vec<f64>,
     pub exclude_parameters: Vec<SmolStr>,
     pub exclude_exprs: Vec<NodeId>,
+    pub intervals: Vec<crate::types::NumericInterval<NodeId>>,
 }
 
 /// Variable definition  
@@ -779,6 +780,7 @@ impl DeviceIR {
                 exclude: range.exclude,
                 exclude_parameters: range.exclude_parameters,
                 exclude_exprs: Vec::new(),
+                intervals: Vec::new(),
             });
         }
 
@@ -890,6 +892,12 @@ impl DeviceIR {
                 ir.parameters[idx].min_expr = min_expr;
                 ir.parameters[idx].max_expr = max_expr;
                 ir.parameters[idx].exclude_exprs = exclude_exprs;
+                for interval in &range.intervals {
+                    let lowered = interval.try_map(|expr| {
+                        convert_range_expr(&mut ir.exprs, expr, "interval endpoint")
+                    })?;
+                    ir.parameters[idx].intervals.push(lowered);
+                }
             }
         }
 

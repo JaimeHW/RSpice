@@ -142,9 +142,143 @@ impl ArrayDimension {
     }
 }
 
+/// One endpoint of a numeric interval. An absent limit is distinct from an
+/// expression that evaluates to a non-finite number.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum RangeEndpoint<T> {
+    Unbounded,
+    Constant(#[serde(with = "crate::json_float")] f64),
+    Expression(T),
+}
+
+/// Additional storage is needed only for unions and interval exclusions.
+/// The same shape follows expressions from analysis through code generation.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct NumericInterval<T> {
+    pub lower: RangeEndpoint<T>,
+    pub upper: RangeEndpoint<T>,
+    pub lower_exclusive: bool,
+    pub upper_exclusive: bool,
+    pub excluded: bool,
+}
+
+impl<T> NumericInterval<T> {
+    pub(crate) fn try_map<U, E>(
+        &self,
+        mut convert: impl FnMut(&T) -> Result<U, E>,
+    ) -> Result<NumericInterval<U>, E> {
+        let mut bound = |b: &RangeEndpoint<T>| {
+            Ok::<_, E>(match b {
+                RangeEndpoint::Unbounded => RangeEndpoint::Unbounded,
+                RangeEndpoint::Constant(n) => RangeEndpoint::Constant(*n),
+                RangeEndpoint::Expression(e) => RangeEndpoint::Expression(convert(e)?),
+            })
+        };
+        Ok(NumericInterval {
+            lower: bound(&self.lower)?,
+            upper: bound(&self.upper)?,
+            lower_exclusive: self.lower_exclusive,
+            upper_exclusive: self.upper_exclusive,
+            excluded: self.excluded,
+        })
+    }
+
+    pub(crate) fn map<U>(&self, mut convert: impl FnMut(&T) -> U) -> NumericInterval<U> {
+        self.try_map(|expression| Ok::<_, std::convert::Infallible>(convert(expression)))
+            .unwrap()
+    }
+
+    pub(crate) fn expressions(&self) -> impl Iterator<Item = &T> {
+        [&self.lower, &self.upper]
+            .into_iter()
+            .filter_map(|b| match b {
+                RangeEndpoint::Expression(e) => Some(e),
+                _ => None,
+            })
+    }
+
+    pub(crate) fn expressions_mut(&mut self) -> impl Iterator<Item = &mut T> {
+        [&mut self.lower, &mut self.upper]
+            .into_iter()
+            .filter_map(|b| match b {
+                RangeEndpoint::Expression(e) => Some(e),
+                _ => None,
+            })
+    }
+
+    pub(crate) fn invalid_constants(&self) -> Option<(f64, f64)> {
+        match (&self.lower, &self.upper) {
+            (RangeEndpoint::Constant(lo), RangeEndpoint::Constant(hi)) if lo >= hi => {
+                Some((*lo, *hi))
+            }
+            _ => None,
+        }
+    }
+
+    /// A partial check can reject known violations, but a dependent endpoint
+    /// may change when later overrides are installed.
+    pub fn permits_static(intervals: &[Self], value: f64) -> bool {
+        matches!(
+            Self::check(intervals, value, |_| Ok::<_, std::convert::Infallible>(
+                None
+            )),
+            Ok(IntervalMatch::Allowed)
+        )
+    }
+
+    pub(crate) fn check<E>(
+        intervals: &[Self],
+        value: f64,
+        mut evaluate: impl FnMut(&T) -> Result<Option<f64>, E>,
+    ) -> Result<IntervalMatch, E> {
+        let mut resolve = |endpoint: &RangeEndpoint<T>, infinity| {
+            Ok::<_, E>(match endpoint {
+                RangeEndpoint::Unbounded => Some(infinity),
+                RangeEndpoint::Constant(n) => Some(*n),
+                RangeEndpoint::Expression(e) => evaluate(e)?,
+            })
+        };
+        let mut membership = rspice_veriloga_runtime::ParameterIntervals::default();
+        for interval in intervals {
+            let lower = resolve(&interval.lower, f64::NEG_INFINITY)?;
+            let upper = resolve(&interval.upper, f64::INFINITY)?;
+            membership.add(
+                value,
+                lower,
+                upper,
+                interval.lower_exclusive,
+                interval.upper_exclusive,
+                interval.excluded,
+            );
+        }
+        Ok(membership.outcome())
+    }
+}
+
+pub(crate) use rspice_veriloga_runtime::IntervalMatch;
+
+impl<T: fmt::Display> fmt::Display for NumericInterval<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let endpoint = |f: &mut fmt::Formatter<'_>, bound: &RangeEndpoint<T>, infinity| match bound
+        {
+            RangeEndpoint::Unbounded => f.write_str(infinity),
+            RangeEndpoint::Constant(n) => write!(f, "{n}"),
+            RangeEndpoint::Expression(e) => write!(f, "{e}"),
+        };
+        f.write_str(if self.excluded { "exclude " } else { "from " })?;
+        f.write_str(if self.lower_exclusive { "(" } else { "[" })?;
+        endpoint(f, &self.lower, "-inf")?;
+        f.write_str(":")?;
+        endpoint(f, &self.upper, "inf")?;
+        f.write_str(if self.upper_exclusive { ")" } else { "]" })
+    }
+}
+
 /// Parameter range constraint
 #[derive(Debug, Clone)]
 pub struct ParameterRange {
+    /// Complete interval set when there are multiple or excluded intervals.
+    pub intervals: Vec<NumericInterval<crate::ast::Expression>>,
     /// Minimum value (exclusive if `min_exclusive`)
     pub min: Option<f64>,
     /// Maximum value (exclusive if `max_exclusive`)
@@ -173,6 +307,7 @@ impl ParameterRange {
     /// Create an unrestricted range
     pub fn unrestricted() -> Self {
         Self {
+            intervals: Vec::new(),
             min: None,
             max: None,
             min_parameter: None,
@@ -190,6 +325,7 @@ impl ParameterRange {
     /// Create a range (min, max) exclusive
     pub fn open(min: f64, max: f64) -> Self {
         Self {
+            intervals: Vec::new(),
             min: Some(min),
             max: Some(max),
             min_parameter: None,
@@ -207,6 +343,7 @@ impl ParameterRange {
     /// Create a range [min, max] inclusive
     pub fn closed(min: f64, max: f64) -> Self {
         Self {
+            intervals: Vec::new(),
             min: Some(min),
             max: Some(max),
             min_parameter: None,
@@ -251,7 +388,8 @@ impl ParameterRange {
         }
 
         // Check exclusions
-        if self.exclude.contains(&value) {
+        if self.exclude.contains(&value) || !NumericInterval::permits_static(&self.intervals, value)
+        {
             return false;
         }
 
@@ -261,34 +399,43 @@ impl ParameterRange {
 
 impl fmt::Display for ParameterRange {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "from ")?;
+        if self.intervals.is_empty() {
+            write!(f, "from ")?;
 
-        let open = if self.min_exclusive { "(" } else { "[" };
-        let close = if self.max_exclusive { ")" } else { "]" };
+            let open = if self.min_exclusive { "(" } else { "[" };
+            let close = if self.max_exclusive { ")" } else { "]" };
 
-        let min = self
-            .min_parameter
-            .as_ref()
-            .map(ToString::to_string)
-            .or_else(|| {
-                self.min_expression
-                    .as_ref()
-                    .map(|_| "<expression>".to_string())
-            })
-            .or_else(|| self.min.map(|value| value.to_string()))
-            .unwrap_or_else(|| "-inf".to_string());
-        let max = self
-            .max_parameter
-            .as_ref()
-            .map(ToString::to_string)
-            .or_else(|| {
-                self.max_expression
-                    .as_ref()
-                    .map(|_| "<expression>".to_string())
-            })
-            .or_else(|| self.max.map(|value| value.to_string()))
-            .unwrap_or_else(|| "inf".to_string());
-        write!(f, "{open}{min}:{max}{close}")?;
+            let min = self
+                .min_parameter
+                .as_ref()
+                .map(ToString::to_string)
+                .or_else(|| {
+                    self.min_expression
+                        .as_ref()
+                        .map(|_| "<expression>".to_string())
+                })
+                .or_else(|| self.min.map(|value| value.to_string()))
+                .unwrap_or_else(|| "-inf".to_string());
+            let max = self
+                .max_parameter
+                .as_ref()
+                .map(ToString::to_string)
+                .or_else(|| {
+                    self.max_expression
+                        .as_ref()
+                        .map(|_| "<expression>".to_string())
+                })
+                .or_else(|| self.max.map(|value| value.to_string()))
+                .unwrap_or_else(|| "inf".to_string());
+            write!(f, "{open}{min}:{max}{close}")?;
+        } else {
+            for (i, interval) in self.intervals.iter().enumerate() {
+                if i > 0 {
+                    f.write_str(" ")?;
+                }
+                write!(f, "{}", interval.map(|_| "<expression>"))?;
+            }
+        }
 
         if !self.exclude.is_empty()
             || !self.exclude_parameters.is_empty()

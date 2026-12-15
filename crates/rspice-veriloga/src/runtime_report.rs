@@ -641,12 +641,16 @@ fn declared_text(source: &str, expression: &Expression) -> SmolStr {
         .map_or_else(|| SmolStr::new_static("computed"), SmolStr::from)
 }
 
-/// The values a parameter accepts: one `from` interval and its `exclude`
+/// The values a parameter accepts: the `from` intervals and their `exclude`
 /// clauses. Bounds that name other parameters are reported as they read in
 /// the source; the compiled model checks them once an instance's values are
 /// known.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RuntimeAbiParameterRange {
+    /// Complete interval set for a union or interval exclusion. In that case
+    /// the compatibility bounds below stay unbounded.
+    #[serde(default)]
+    pub intervals: Vec<crate::types::NumericInterval<SmolStr>>,
     pub lower: RuntimeAbiRangeBound,
     pub upper: RuntimeAbiRangeBound,
     /// Values the parameter may not take: the constants first, then those
@@ -742,7 +746,13 @@ impl RuntimeAbiParameterRange {
                     }),
             )
             .collect();
-        Self::constrained(lower, upper, exclude)
+        let mut labels = range.interval_texts.iter();
+        let intervals = range
+            .intervals
+            .iter()
+            .map(|i| i.map(|e| labels.next().unwrap_or(&e.kind).clone()))
+            .collect();
+        Self::constrained(lower, upper, exclude, intervals)
     }
 
     /// The range a declaration states, its dependent bounds and exclusions
@@ -794,18 +804,26 @@ impl RuntimeAbiParameterRange {
                 RuntimeAbiRangeValue::Dependent(declared_text(source, expression))
             }))
             .collect();
-        Self::constrained(lower, upper, exclude)
+        let intervals = range
+            .intervals
+            .iter()
+            .map(|i| i.map(|e| declared_text(source, e)))
+            .collect();
+        Self::constrained(lower, upper, exclude, intervals)
     }
 
     fn constrained(
         lower: RuntimeAbiRangeBound,
         upper: RuntimeAbiRangeBound,
         exclude: Vec<RuntimeAbiRangeValue>,
+        intervals: Vec<crate::types::NumericInterval<SmolStr>>,
     ) -> Option<Self> {
         let unconstrained = lower == RuntimeAbiRangeBound::Unbounded
             && upper == RuntimeAbiRangeBound::Unbounded
+            && intervals.is_empty()
             && exclude.is_empty();
         (!unconstrained).then_some(Self {
+            intervals,
             lower,
             upper,
             exclude,
@@ -1626,6 +1644,7 @@ endmodule
         exclude: Vec<RuntimeAbiRangeValue>,
     ) -> Option<RuntimeAbiParameterRange> {
         Some(RuntimeAbiParameterRange {
+            intervals: Vec::new(),
             lower,
             upper,
             exclude,

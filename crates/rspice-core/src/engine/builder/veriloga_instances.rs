@@ -178,6 +178,14 @@ fn is_model_only(entry: &CachedVerilogAModel, parameter: &str) -> bool {
 /// A value the declared bounds and exclusions of `parameter` admit. Bounds
 /// that depend on other parameters are the instance setup's to check.
 fn in_declared_range(parameter: &rspice_veriloga::codegen::CompiledParameter, value: f64) -> bool {
+    let value = if parameter.is_integer {
+        let Ok(converted) = rspice_veriloga_runtime::integer::real_to_integer(value) else {
+            return false;
+        };
+        f64::from(converted)
+    } else {
+        value
+    };
     let above = parameter.min.is_none_or(|min| {
         if parameter.min_exclusive {
             value > min
@@ -192,7 +200,10 @@ fn in_declared_range(parameter: &rspice_veriloga::codegen::CompiledParameter, va
             value <= max
         }
     });
-    above && below && !parameter.exclude.contains(&value)
+    above
+        && below
+        && !parameter.exclude.contains(&value)
+        && rspice_veriloga::types::NumericInterval::permits_static(&parameter.intervals, value)
 }
 
 /// One paramset of a same-named group that fits an instance, and what ranks
@@ -283,7 +294,10 @@ fn select_paramset<'g>(
                 .filter(|p| {
                     !p.is_public
                         && !p.name.contains('.')
-                        && (p.min.is_some() || p.max.is_some() || !p.exclude.is_empty())
+                        && (p.min.is_some()
+                            || p.max.is_some()
+                            || !p.exclude.is_empty()
+                            || !p.intervals.is_empty())
                 })
                 .count(),
             unconnected_ports: entry.model.num_terminals - element.nodes.len(),

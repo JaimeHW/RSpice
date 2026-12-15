@@ -726,6 +726,69 @@ fn device_conductance(master_line: &str, model_line: &str, source: &ModelFile) -
     ))
 }
 
+#[test]
+fn interval_sets_agree_on_model_instance_and_sweep_values() {
+    use rspice_core::netlist::AnalysisCommand;
+    let source = ModelFile::new(
+        "interval_cards",
+        "module bands(p,n); inout p,n; electrical p,n;
+         parameter real mscale=1 from [0:1] from [3:4] exclude 3.5;
+         (* type=\"instance\" *) parameter real w=2 from [0:1] from [3:4] exclude (3.25:3.75);
+         analog I(p,n)<+mscale*w*V(p,n)/1000; endmodule",
+    );
+    assert_close(
+        "overridden placeholder",
+        device_conductance(
+            "X1 b 0 configured w=3",
+            ".model configured bands mscale=4",
+            &source,
+        ),
+        0.012,
+    );
+    for (model, instance) in [
+        ("2", "w=3"),
+        ("3.5", "w=3"),
+        ("3", ""),
+        ("1", "w=2"),
+        ("1", "w=3.5"),
+    ] {
+        let deck = format!(
+            "bands\n.hdl \"{}\"\n.model configured bands mscale={model}\nV1 b 0 1\nX1 b 0 configured {instance}\n.end\n",
+            source.deck_path()
+        );
+        let message = refusal(&deck);
+        assert!(
+            message.contains("from [0:1]") || message.contains("excluded"),
+            "{message}"
+        );
+    }
+    let deck = format!(
+        "sweep\n.hdl \"{}\"\n.param width=1\nV1 a 0 1\nR1 a b 1k\nX1 b 0 bands w={{width}}\n.step param width list 1 2 3\n.op\n.end\n",
+        source.deck_path()
+    );
+    let netlist = Netlist::parse(&deck).unwrap();
+    let AnalysisCommand::Step(step) = &netlist.analyses[0] else {
+        panic!("missing step")
+    };
+    let engine = Engine::default();
+    let points = engine
+        .step_netlists_for_command(&netlist, step, &[1., 2., 3.])
+        .unwrap();
+    assert_eq!(points.len(), 3);
+    for (w, point) in points {
+        let result = engine.run_dc_op(&point);
+        if w == 2. {
+            assert!(result.unwrap_err().to_string().contains("from [0:1]"));
+        } else {
+            assert_close(
+                "point",
+                result.unwrap().try_voltage_named("b").unwrap(),
+                1. / (1. + w),
+            );
+        }
+    }
+}
+
 /// A `.model` card binds a module the way Spectre's `model` statement and an
 /// ngspice OSDI `.model` do: `X` and `N` both name it, and the card's values
 /// reach the device.

@@ -393,24 +393,98 @@ endmodule
 }
 
 #[test]
+fn disjoint_ranges_accept_both_intervals_and_subtract_exclusions() {
+    let model = DeviceFixture::compile(
+        "module multiple_ranges(p,n); inout p,n; electrical p,n;
+         parameter real x=0.5 from [0:1] from [3:4] exclude (1.0/4);
+         parameter real y=0 from (-inf:2) from [1:inf) exclude (1:3] exclude [5:6);
+         parameter integer k=0 from [0:1] from [3:4];
+         parameter real z=0 exclude (-inf:0) exclude [2:inf);
+         analog I(p,n) <+ x*V(p,n)+y+k+z; endmodule",
+    );
+    let mut device = model.device("X", &[1, 0]);
+    device.update_voltages(&[2.0]);
+    for x in [0., 1., 3., 4.] {
+        assert_eq!(device.try_set_parameter("x", x), Ok(true));
+        device.try_resolve_parameter_defaults().unwrap();
+        assert_eq!(device.try_evaluate().unwrap()[0], 2. * x);
+    }
+    for x in [-1., 2., 5.] {
+        let error = device.try_set_parameter("x", x).unwrap_err();
+        assert!(
+            error.to_string().contains("from [0:1] from [3:4]"),
+            "{error}"
+        );
+    }
+    for (name, value) in [
+        ("x", 0.25),
+        ("y", 1.5),
+        ("y", 3.),
+        ("y", 5.),
+        ("z", -1.),
+        ("z", 2.),
+    ] {
+        assert!(
+            matches!(
+                device.try_set_parameter(name, value),
+                Err(ParameterValueError::Excluded { .. })
+            ),
+            "{name}={value}"
+        );
+    }
+    for y in [-100., 1., 3.1, 6., 100.] {
+        assert_eq!(device.try_set_parameter("y", y), Ok(true));
+    }
+    assert!(device.try_set_parameter("k", 1.5).is_err());
+    assert_eq!(device.try_set_parameter("k", 2.5), Ok(true));
+    device.try_resolve_parameter_defaults().unwrap();
+    assert_eq!(device.try_evaluate().unwrap()[0], 111.);
+}
+
+#[test]
+fn dependent_interval_sets_use_final_values_and_validate_every_interval() {
+    let model = DeviceFixture::compile(
+        "module intervals(p,n); inout p,n; electrical p,n;
+         parameter real x=0 from [0:1] from [lo:hi+1] exclude (lo+1:hi) exclude (lo > 2 ? lo+0.5 : lo);
+         parameter real lo=3, hi=5;
+         analog I(p,n)<+x; endmodule",
+    );
+    for (x, lo, hi, valid) in [
+        (8., 5., 7., true),
+        (8., 5., 6., false),
+        (3.5, 3., 5., false),
+        (5., 3., 5., true),
+        (4.5, 3., 5., false),
+        (0., 7., 5., false),
+    ] {
+        let mut device = model.device("X", &[1, 0]);
+        for (name, value) in [("x", x), ("lo", lo), ("hi", hi)] {
+            assert_eq!(device.try_set_parameter(name, value), Ok(true));
+        }
+        let result = device.try_resolve_parameter_defaults();
+        assert_eq!(result.is_ok(), valid, "x={x} lo={lo} hi={hi} {result:?}");
+        if valid {
+            assert_eq!(device.try_evaluate().unwrap()[0], x);
+        }
+    }
+}
+
+#[test]
 fn unsupported_range_forms_fail_at_compile_time() {
     let compiler = rspice_veriloga::VerilogACompiler::default();
-    let multiple = compiler
-        .compile(
-            r#"
-module multiple_ranges(p, n);
-    inout p, n;
-    electrical p, n;
-    parameter real x = 0.5 from [0:1] from [2:3];
-    analog I(p, n) <+ x * V(p, n);
-endmodule
-"#,
-        )
-        .expect_err("multiple ranges must never be silently truncated");
-    assert!(
-        multiple.to_string().contains("multiple parameter"),
-        "{multiple}"
-    );
+    for clause in [
+        "from [4:3]",
+        "exclude (1:1]",
+        "from [inf:3]",
+        "exclude [0:V(p,n)]",
+        "from [0:x]",
+        "from [0:y+$temperature]",
+    ] {
+        let source = format!(
+            "module bad(p,n); inout p,n; electrical p,n; parameter real y=2; parameter real x=0.5 from [0:1] {clause}; analog I(p,n)<+x; endmodule"
+        );
+        assert!(compiler.compile(&source).is_err(), "{clause}");
+    }
 
     let non_parameter = compiler
         .compile(

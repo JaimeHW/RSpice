@@ -1414,6 +1414,7 @@ pub(super) fn integration_emission_contexts(model: &CompiledModel) -> Vec<Emissi
             .chain(parameter.min_program.iter())
             .chain(parameter.max_program.iter())
             .chain(parameter.exclude_programs.iter())
+            .chain(parameter.intervals.iter().flat_map(|i| i.expressions()))
         {
             tag_program(&mut tags, program, EmissionContext::Parameter);
         }

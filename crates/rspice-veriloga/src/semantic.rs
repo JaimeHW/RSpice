@@ -2118,14 +2118,6 @@ impl SemanticAnalyzer {
                 && param.param_type != ParamType::String
                 && let Some(declared_range) = &param.range
             {
-                if declared_range.bounds.len() > 1 {
-                    self.record_error_at(
-                        SemanticErrorKind::UnsupportedFeature(
-                            "multiple parameter 'from' ranges are not yet supported".into(),
-                        ),
-                        declared_range.span,
-                    );
-                }
                 if let Some(set) = declared_range.string_sets.first() {
                     self.record_error_at(
                         SemanticErrorKind::TypeMismatch {
@@ -2278,8 +2270,16 @@ impl SemanticAnalyzer {
                     *excluded = self.normalize_integer_expression(excluded)?;
                 }
                 let range = self.parse_range(&range, &param_names);
-                if let (Some(min), Some(max)) = (range.min, range.max)
-                    && (min > max || (min == max && (range.min_exclusive || range.max_exclusive)))
+                if let Some((min, max)) = range
+                    .min
+                    .zip(range.max)
+                    .filter(|(lo, hi)| lo >= hi)
+                    .or_else(|| {
+                        range
+                            .intervals
+                            .iter()
+                            .find_map(|interval| interval.invalid_constants())
+                    })
                 {
                     self.record_error_at(
                         SemanticErrorKind::InvalidExpression(format!(
@@ -11126,13 +11126,40 @@ impl SemanticAnalyzer {
             .then(|| expression.clone())
         };
 
-        // The interval comes from the first `from` clause. `exclude` needs no
-        // `from` (VAMS-2.4 3.4.2): without one both ends stay unbounded and
-        // the exclusions are still enforced.
-        let bound = range.bounds.first();
+        // Keep the compact single-range path for ordinary declarations.
+        // With interval exclusions or a union, retain the entire set. Even a
+        // direct parameter reference is an expression in that representation.
+        use crate::types::{NumericInterval, RangeEndpoint};
+        let bound = range
+            .bounds
+            .first()
+            .filter(|b| range.bounds.len() == 1 && !b.excluded);
+        let endpoint = |expr: &Option<Expression>| match expr {
+            None => RangeEndpoint::Unbounded,
+            Some(e) => fold(e).map_or_else(
+                || RangeEndpoint::Expression(e.clone()),
+                RangeEndpoint::Constant,
+            ),
+        };
+        let intervals = if bound.is_some() {
+            Vec::new()
+        } else {
+            range
+                .bounds
+                .iter()
+                .map(|b| NumericInterval {
+                    lower: endpoint(&b.lower),
+                    upper: endpoint(&b.upper),
+                    lower_exclusive: !b.lower_inclusive,
+                    upper_exclusive: !b.upper_inclusive,
+                    excluded: b.excluded,
+                })
+                .collect()
+        };
         let lower = bound.and_then(|bound| bound.lower.as_ref());
         let upper = bound.and_then(|bound| bound.upper.as_ref());
         TypedParameterRange {
+            intervals,
             min: lower.and_then(fold),
             max: upper.and_then(fold),
             min_parameter: lower

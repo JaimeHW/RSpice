@@ -1066,6 +1066,9 @@ impl<'a> HierarchyElaborator<'a> {
                     .iter()
                     .map(|expr| rewrite_expression(expr, &scope))
                     .collect::<CompileResult<Vec<_>>>()?;
+                for expression in range.intervals.iter_mut().flat_map(|i| i.expressions_mut()) {
+                    *expression = rewrite_expression(expression, &scope)?;
+                }
             }
             self.flattened.parameters.push(parameter);
         }

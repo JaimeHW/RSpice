@@ -401,6 +401,43 @@ fn source_admission_preserves_typed_resource_failures() {
 }
 
 #[test]
+fn interval_set_summary_preserves_every_clause_and_dependent_endpoint() {
+    let dir = common::test_dir("interval_summary");
+    let input = dir.join("bands.va");
+    let result = dir.join("bands.json");
+    std::fs::write(
+        &input,
+        SOURCE.replace(
+            "R=1000;",
+            "top=4; parameter real R=1 from [0:1] from [3:top+1) exclude (3.5:4] exclude 0;",
+        ),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
+        .arg("compile-va")
+        .arg(&input)
+        .arg("--detailed")
+        .arg("-o")
+        .arg(&result)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        printed.contains("from [0:1] from [3:top+1) exclude (3.5:4] exclude 0"),
+        "{printed}"
+    );
+    let json = common::read_json(&result);
+    assert_eq!(json["schema_version"], 4);
+    let range = &json["parameters"][1];
+    assert_eq!(range["intervals"].as_array().unwrap().len(), 3);
+    assert_eq!(range["intervals"][1]["upper"]["Expression"], "top+1");
+    assert_eq!(range["intervals"][1]["upper_exclusive"], true);
+    assert_eq!(range["intervals"][2]["excluded"], true);
+    assert_eq!(range["exclude"], serde_json::json!([0.0]));
+}
+
+#[test]
 fn module_selection_quiet_and_versioned_interface_work_together() {
     let dir = common::test_dir("selection");
     let input = dir.join("models.va");

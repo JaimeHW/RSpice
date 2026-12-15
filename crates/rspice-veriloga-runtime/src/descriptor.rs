@@ -11,7 +11,8 @@ use super::Value;
 ///
 /// Version 6 carries each parameter's units and description from its source.
 /// Version 7 carries the module's operating-point outputs.
-pub const GENERATED_VERILOGA_DESCRIPTOR_ABI_VERSION: u32 = 7;
+/// Version 8 carries union and exclusion intervals as declaration clauses.
+pub const GENERATED_VERILOGA_DESCRIPTOR_ABI_VERSION: u32 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GeneratedVerilogAParameterScope {
@@ -63,6 +64,77 @@ impl GeneratedVerilogAParameterBound {
     }
 }
 
+/// Partial or final membership in the union of `from` intervals minus the
+/// union of `exclude` intervals. A missing endpoint is unresolved, while
+/// an explicitly unbounded side is represented by signed infinity.
+#[derive(Default)]
+pub struct ParameterIntervals {
+    has_from: bool,
+    included: bool,
+    excluded: bool,
+    empty: Option<(Value, Value)>,
+}
+
+pub enum IntervalMatch {
+    Allowed,
+    Excluded,
+    Outside,
+    Empty(Value, Value),
+}
+
+impl ParameterIntervals {
+    pub fn add(
+        &mut self,
+        value: Value,
+        lower: Option<Value>,
+        upper: Option<Value>,
+        lower_exclusive: bool,
+        upper_exclusive: bool,
+        excluded: bool,
+    ) {
+        if let (Some(lo), Some(hi)) = (lower, upper)
+            && lo >= hi
+        {
+            self.empty = Some((lo, hi));
+        }
+        let inside = lower.is_none_or(|lo| value > lo || (!lower_exclusive && value == lo))
+            && upper.is_none_or(|hi| value < hi || (!upper_exclusive && value == hi));
+        if excluded {
+            self.excluded |= lower.is_some() && upper.is_some() && inside;
+        } else {
+            self.has_from = true;
+            self.included |= inside;
+        }
+    }
+
+    pub fn outcome(self) -> IntervalMatch {
+        if let Some((lo, hi)) = self.empty {
+            IntervalMatch::Empty(lo, hi)
+        } else if self.excluded {
+            IntervalMatch::Excluded
+        } else if self.has_from && !self.included {
+            IntervalMatch::Outside
+        } else {
+            IntervalMatch::Allowed
+        }
+    }
+
+    pub fn validate(self, name: &str, value: Value, clauses: &str) -> Result<(), String> {
+        match self.outcome() {
+            IntervalMatch::Allowed => Ok(()),
+            IntervalMatch::Excluded => Err(format!(
+                "parameter '{name}' value {value} is explicitly excluded by {clauses}"
+            )),
+            IntervalMatch::Outside => Err(format!(
+                "parameter '{name}' value {value} is outside {clauses}"
+            )),
+            IntervalMatch::Empty(lo, hi) => Err(format!(
+                "parameter '{name}' has an empty interval with endpoints {lo} and {hi}"
+            )),
+        }
+    }
+}
+
 /// Immutable, engine-neutral parameter metadata emitted by the compiler.
 ///
 /// `default` is `None` when the source default is an expression rather than a
@@ -80,6 +152,9 @@ pub struct GeneratedVerilogAParameterDescriptor {
     pub minimum: Option<GeneratedVerilogAParameterBound>,
     pub maximum: Option<GeneratedVerilogAParameterBound>,
     pub excluded_values: &'static [Value],
+    /// Full `from` and `exclude` intervals when a single pair of bounds
+    /// cannot describe the set. Scalar exclusions remain in excluded_values.
+    pub interval_clauses: &'static str,
     pub has_dynamic_constraints: bool,
     /// The declaration's `units` attribute, empty when it has none.
     pub units: &'static str,
@@ -103,6 +178,7 @@ impl GeneratedVerilogAParameterDescriptor {
             minimum: None,
             maximum: None,
             excluded_values: &[],
+            interval_clauses: "",
             has_dynamic_constraints: false,
             units: "",
             description: "",
@@ -159,6 +235,12 @@ impl GeneratedVerilogAParameterDescriptor {
     #[inline]
     pub const fn excluded_values(mut self, excluded_values: &'static [Value]) -> Self {
         self.excluded_values = excluded_values;
+        self
+    }
+
+    #[inline]
+    pub const fn intervals(mut self, clauses: &'static str) -> Self {
+        self.interval_clauses = clauses;
         self
     }
 

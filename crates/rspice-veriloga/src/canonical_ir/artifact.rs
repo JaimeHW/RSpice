@@ -1579,7 +1579,7 @@ fn analog_operator_label(op: &HirAnalogOperator) -> String {
 fn range_label(range: Option<&HirParamRange>) -> String {
     range
         .map(|range| {
-            format!(
+            let mut label = format!(
                 "min:{} max:{} min_parameter:{} max_parameter:{} min_expression:{} max_expression:{} min_exclusive:{} max_exclusive:{} exclude:{} exclude_parameters:{} exclude_expressions:{}",
                 option_f64(range.min),
                 option_f64(range.max),
@@ -1618,7 +1618,20 @@ fn range_label(range: Option<&HirParamRange>) -> String {
                         .map(|expression| expr_ref_label(Some(expression)))
                         .collect::<Vec<_>>()
                 ),
-            )
+            );
+            if !range.intervals.is_empty() {
+                let endpoint = |bound: &crate::types::RangeEndpoint<_>| match bound {
+                    crate::types::RangeEndpoint::Constant(value) => f64_label(*value),
+                    crate::types::RangeEndpoint::Unbounded => "-".to_string(),
+                    crate::types::RangeEndpoint::Expression(e) => expr_ref_label(Some(e)),
+                };
+                label.push_str(" intervals:");
+                label.push_str(&enc_list(range.intervals.iter().map(|i| format!(
+                    "{} {} {} {} {}", i.excluded, i.lower_exclusive, i.upper_exclusive,
+                    endpoint(&i.lower), endpoint(&i.upper)
+                )).collect::<Vec<_>>()));
+            }
+            label
         })
         .unwrap_or_else(|| "-".to_string())
 }

@@ -687,6 +687,9 @@ pub struct CompiledParameter {
     /// Programs computing parameter-dependent excluded values.
     #[serde(default)]
     pub exclude_programs: Vec<BytecodeProgram>,
+    /// Complete interval set, with programs for instance-dependent endpoints.
+    #[serde(default)]
+    pub intervals: Vec<crate::types::NumericInterval<BytecodeProgram>>,
 }
 
 const fn default_true() -> bool {

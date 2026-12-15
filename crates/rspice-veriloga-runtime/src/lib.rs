@@ -3504,6 +3504,7 @@ mod fixed_lane_tests {
                     exclusive: true,
                 }),
                 excluded_values: &[50.0],
+                interval_clauses: "",
                 has_dynamic_constraints: true,
                 units: "K/W",
                 description: "Thermal resistance",
@@ -3513,7 +3514,7 @@ mod fixed_lane_tests {
         const INSTANCE_PARAMETER: GeneratedVerilogAParameterDescriptor =
             GeneratedVerilogAParameterDescriptor::instance("instance_only", Some(1.0));
 
-        assert_eq!(GENERATED_VERILOGA_DESCRIPTOR_ABI_VERSION, 7);
+        assert_eq!(GENERATED_VERILOGA_DESCRIPTOR_ABI_VERSION, 8);
         const ARRAY: GeneratedVerilogAParameterDescriptor =
             GeneratedVerilogAParameterDescriptor::instance("coefficients", Some(0.0)).array();
         const {

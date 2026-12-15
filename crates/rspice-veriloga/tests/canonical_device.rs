@@ -3301,6 +3301,45 @@ assert_eq!(instance.params.values, before, "failed cross-scope validation must r
 }
 
 #[test]
+fn generated_interval_sets_validate_completed_instance_and_roll_back() {
+    let (state, stamp, noise) = generated_parts(
+        r#"
+module interval_set(p, n);
+    inout p, n;
+    electrical p, n;
+    parameter real scale=1 from [0:1] from [3:top+1] exclude (3.25:4] exclude 0.5;
+    (* type = "instance" *) parameter real top=4;
+    analog I(p,n) <+ scale*V(p,n);
+endmodule
+"#,
+        "interval set",
+    );
+    assert!(state.contains(".intervals(\"from [0:1] from [3:top+1] exclude (3.25:4]\")"));
+    let body = r#"
+use runtime::{GeneratedParameterAssignment as Assignment, GeneratedParameterOrigin as Origin};
+let mut instance = device::state::Instance::new(&[0, 1]);
+for scale in [0., 1., 3., 3.25, 6.] {
+    instance.apply_parameters(&[
+        Assignment::new("scale", scale, Origin::ModelCard),
+        Assignment::new("top", 5., Origin::Instance),
+    ]).unwrap();
+    assert_eq!(instance.params.values, [scale,5.]);
+}
+for (scale, top) in [(0.5, 5.), (2., 5.), (4., 5.), (6., 4.), (1., 1.)] {
+    let before = instance.params.values;
+    let error = instance.apply_parameters(&[
+        Assignment::new("scale", scale, Origin::ModelCard),
+        Assignment::new("top", top, Origin::Instance),
+    ]).unwrap_err();
+    assert!(error.contains("scale"), "{error}");
+    assert_eq!(instance.params.values, before);
+}
+"#;
+    run_generated_main("interval set", &state, &stamp, &noise, body)
+        .unwrap_or_else(|report| panic!("interval probe failed:\n{report}"));
+}
+
+#[test]
 fn generated_exclude_without_from_refuses_the_excluded_value() {
     let (state, stamp, noise) = generated_parts(
         r#"

@@ -540,6 +540,22 @@ impl StateSlotMapping {
                         .map(|expr| expr.id),
                 ));
             }
+            let mut endpoints = range
+                .into_iter()
+                .flat_map(|r| &r.intervals)
+                .flat_map(|i| i.expressions());
+            for (position, program) in parameter
+                .intervals
+                .iter()
+                .flat_map(|i| i.expressions())
+                .enumerate()
+            {
+                slots.push((
+                    format!("parameter[{index}].endpoint[{position}]"),
+                    program,
+                    endpoints.next().map(|expr| expr.id),
+                ));
+            }
             for (label, program, root) in slots {
                 match root {
                     Some(root) => self.pair_rooted_program(
@@ -1180,6 +1196,12 @@ pub(crate) fn for_each_program_mut(
             .chain(parameter.min_program.iter_mut())
             .chain(parameter.max_program.iter_mut())
             .chain(parameter.exclude_programs.iter_mut())
+            .chain(
+                parameter
+                    .intervals
+                    .iter_mut()
+                    .flat_map(|i| i.expressions_mut()),
+            )
         {
             visit(program);
         }

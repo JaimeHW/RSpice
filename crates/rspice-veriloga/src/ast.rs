@@ -1158,6 +1158,8 @@ pub struct StringValueSet {
 /// Single range bound
 #[derive(Debug, Clone)]
 pub struct RangeBound {
+    /// Whether this interval removes values from the union of `from` intervals.
+    pub excluded: bool,
     /// Lower bound (None = -inf)
     pub lower: Option<Expression>,
     /// Lower bound inclusive

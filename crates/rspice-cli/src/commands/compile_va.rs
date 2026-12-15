@@ -214,9 +214,13 @@ pub fn execute(
     if let Some(ref output_path) = args.output {
         // Version 3: `ports` gives each header port's direction,
         // discipline, domain and declared range.
+        // Version 4 is needed only when a parameter has an interval set.
+        let has_intervals = parameters
+            .iter()
+            .any(|p| p.range.as_ref().is_some_and(|r| !r.intervals.is_empty()));
         let mut json = crate::observability::versioned_envelope(
             "rspice.compile_va",
-            3,
+            if has_intervals { 4 } else { 3 },
             serde_json::json!({
                 "source": args.input.display().to_string(),
                 "model": model.name,
@@ -381,6 +385,7 @@ fn range_text(range: &RuntimeAbiParameterRange) -> String {
         RuntimeAbiRangeBound::Exclusive(bound) => (range_value_text(bound), ')'),
     };
     let mut clauses = Vec::new();
+    clauses.extend(range.intervals.iter().map(ToString::to_string));
     if range.lower != RuntimeAbiRangeBound::Unbounded
         || range.upper != RuntimeAbiRangeBound::Unbounded
     {
@@ -425,7 +430,7 @@ fn parameter_json(parameter: &DeclaredParameter) -> serde_json::Value {
     let range = parameter.range.as_ref();
     let (min, min_exclusive, min_expression) = bound(range.map(|range| &range.lower));
     let (max, max_exclusive, max_expression) = bound(range.map(|range| &range.upper));
-    serde_json::json!({
+    let mut json = serde_json::json!({
         "name": parameter.name.as_str(),
         "type": type_name(parameter.value_type),
         "default": match &parameter.default {
@@ -444,7 +449,11 @@ fn parameter_json(parameter: &DeclaredParameter) -> serde_json::Value {
         "exclude": range
             .map(|range| range.exclude.iter().map(value_json).collect::<Vec<_>>())
             .unwrap_or_default(),
-    })
+    });
+    if let Some(range) = range.filter(|r| !r.intervals.is_empty()) {
+        json["intervals"] = serde_json::json!(range.intervals);
+    }
+    json
 }
 
 fn usage_source_path(input: &std::path::Path) -> Result<String, CliError> {

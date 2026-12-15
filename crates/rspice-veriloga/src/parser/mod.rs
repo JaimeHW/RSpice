@@ -2142,11 +2142,13 @@ impl<'a> Parser<'a> {
                     if self.at_string_value_set() {
                         string_sets.push(self.parse_string_value_set(false)?);
                     } else {
-                        bounds.push(self.parse_range_bound()?);
+                        bounds.push(self.parse_range_bound(false)?);
                     }
                 } else if self.match_token(TokenKind::Exclude) {
                     if self.at_string_value_set() {
                         string_sets.push(self.parse_string_value_set(true)?);
+                    } else if self.at_excluded_interval() {
+                        bounds.push(self.parse_range_bound(true)?);
                     } else {
                         exclude.push(self.parse_expression()?);
                     }
@@ -2267,8 +2269,38 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// An excluded point can itself be parenthesized. Look for the interval
+    /// separator, ignoring colons in nested selects and conditional expressions.
+    fn at_excluded_interval(&self) -> bool {
+        if !self.check(TokenKind::LParen) {
+            return self.check(TokenKind::LBracket);
+        }
+        let (mut depth, mut conditionals) = (0usize, 0usize);
+        for token in &self.tokens[self.pos + 1..] {
+            match token.kind {
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                    if depth == 0 {
+                        return false;
+                    }
+                    depth -= 1;
+                }
+                TokenKind::Question if depth == 0 => conditionals += 1,
+                TokenKind::Colon if depth == 0 => {
+                    if conditionals == 0 {
+                        return true;
+                    }
+                    conditionals -= 1;
+                }
+                TokenKind::Semicolon => break,
+                _ => {}
+            }
+        }
+        false
+    }
+
     /// Parse a single range bound: `[lb:ub]`, `(lb:ub)`, `[lb:ub)`, `(lb:ub]`
-    fn parse_range_bound(&mut self) -> Result<RangeBound, ParseError> {
+    fn parse_range_bound(&mut self, excluded: bool) -> Result<RangeBound, ParseError> {
         let start = self.current_span();
 
         let lower_inclusive = if self.match_token(TokenKind::LBracket) {
@@ -2285,8 +2317,6 @@ impl<'a> Parser<'a> {
         let lower = if self.check(TokenKind::Minus) && self.peek_is(TokenKind::Inf) {
             self.advance();
             self.advance();
-            None
-        } else if self.match_token(TokenKind::Inf) {
             None
         } else {
             Some(self.parse_expression()?)
@@ -2316,6 +2346,7 @@ impl<'a> Parser<'a> {
         };
 
         Ok(RangeBound {
+            excluded,
             lower,
             lower_inclusive,
             upper,
