@@ -1,0 +1,6 @@
+Analog task probe
+.hdl "task_probe.va"
+X1 a task_probe operation=0 timed=1
+Ra a 0 1k
+.tran 100p 3n 0 100p
+.end

@@ -130,6 +130,154 @@ fn an_hdl_call_routes_to_the_one_project_bundle_that_holds_its_file() {
     );
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn run_check_deck(path: std::path::PathBuf, deck: String) -> (RunTestHost, u64) {
+    let export_io = MockExportWorkflowIo::default();
+    let mut state = RunTestHost::default();
+    state.model.simulation.execution.run_intent = SimulationRunIntent::ManualDeck;
+    state.manual_deck = Some(crate::simulation::ManualDeckCopy::new(path, deck));
+    let mut controller = SimulationController::new();
+    controller
+        .prepare_deck_run(&state)
+        .expect("the deck prepares");
+    state.model.simulation.execution.trigger_simulation = true;
+    controller.update(&mut state, &export_io);
+    let run_sequence = controller.current_run_id.expect("the batch has a run");
+    while controller.has_active_batch() {
+        test_execution::wait_until_settled(&controller);
+        test_execution::poll_until_kept(&mut controller, &mut state, &export_io);
+    }
+    (state, run_sequence)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn analog_control_tasks_retain_output_checks_and_the_last_sample() {
+    use rspice_app_state::workbench::app_state::diagnostic_store::DiagnosticLevel;
+    use rspice_core::config::{HdlPoint, HdlSeverity};
+    use rspice_core::{ModelFinishPoint, ModelFinishTask};
+    use rspice_results::analysis_result::CheckVerdict::{Failed, Passed};
+
+    crate::diagnostics::engine_log::studio_logger_for_tests();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/verilog/ams/examples/console.cir");
+    let template = std::fs::read_to_string(&path).unwrap();
+    for (timed, analysis) in [(0, ".op"), (1, ".tran 100p 3n 0 100p")] {
+        for (operation, verdict, finish, diagnostic) in [
+            (0, None, None, None),
+            (1, Some(Passed), Some(ModelFinishTask::Stop), None),
+            (
+                2,
+                Some(Failed),
+                None,
+                Some((HdlSeverity::Error, "error-msg")),
+            ),
+            (
+                3,
+                Some(Failed),
+                Some(ModelFinishTask::Fatal),
+                Some((HdlSeverity::Fatal, "fatal-msg")),
+            ),
+        ] {
+            let deck = template
+                .replace(
+                    "operation=0 timed=1",
+                    &format!("operation={operation} timed={timed}"),
+                )
+                .replace(".tran 100p 3n 0 100p", analysis);
+            let (state, sequence) = run_check_deck(path.clone(), deck);
+            let run = state
+                .model
+                .simulation
+                .retained
+                .run_by_sequence(sequence)
+                .unwrap();
+            assert_eq!(
+                run.lifecycle,
+                crate::state::SimulationRunLifecycle::Completed
+            );
+            assert_eq!(
+                run.check_verdict(),
+                verdict,
+                "{analysis} operation {operation}"
+            );
+            let kind = if timed == 0 {
+                AnalysisType::DcOp
+            } else {
+                AnalysisType::Transient
+            };
+            let result = run
+                .analyses
+                .iter()
+                .find(|a| a.analysis_type == kind)
+                .unwrap();
+            assert!(result.success, "{:?}", result.error_message);
+            let (point, end) = if timed == 0 {
+                let voltages = &result.dc_op.as_ref().unwrap().node_voltages;
+                assert!(voltages.iter().any(|v| v.value == 0.75), "{voltages:?}");
+                (HdlPoint::OperatingPoint, ModelFinishPoint::OperatingPoint)
+            } else {
+                let wave = result
+                    .waveforms
+                    .iter()
+                    .find(|w| w.name == "A")
+                    .expect("manual deck retains node A");
+                let last = if finish.is_some() { 1e-9 } else { 3e-9 };
+                assert_eq!(wave.x.read_whole().unwrap().last(), Some(&last));
+                assert_eq!(wave.y.read_whole().unwrap().last(), Some(&0.75));
+                (
+                    HdlPoint::Transient { time: 1e-9 },
+                    ModelFinishPoint::Transient { time: 1e-9 },
+                )
+            };
+            let checks = &result.checks;
+            assert_eq!(checks.finish.as_ref().map(|f| f.task), finish);
+            let line = 11 + operation;
+            if let Some(request) = &checks.finish {
+                assert_eq!(request.point, end);
+                assert_eq!(request.instance, "X1");
+                assert_eq!(request.source.as_ref().unwrap().line, line);
+            }
+            assert_eq!(checks.hdl.len(), usize::from(diagnostic.is_some()));
+            let records = state.model.diagnostics.published_run_records(sequence);
+            let rows: Vec<_> = records
+                .iter()
+                .filter(|r| r.canonical.code.starts_with("HDL-"))
+                .collect();
+            // A stop request gets an informational row without an HDL
+            // severity record. A fatal request shares its severity row.
+            assert_eq!(rows.len(), usize::from(operation != 0), "{rows:?}");
+            if finish == Some(ModelFinishTask::Stop) {
+                assert_eq!(rows[0].canonical.code.as_ref(), "HDL-STOP");
+                assert_eq!(rows[0].level, DiagnosticLevel::Info);
+                assert!(rows[0].message.starts_with("$stop "), "{rows:?}");
+            }
+            if let Some((severity, message)) = diagnostic {
+                assert_eq!(rows[0].level, DiagnosticLevel::Error);
+                let record = &checks.hdl[0];
+                assert_eq!(record.point, point);
+                assert_eq!(record.severity, severity);
+                assert_eq!(record.origin.line, line);
+                assert_eq!(record.origin.scope, "X1");
+                assert_eq!(record.text.trim_end(), message);
+                assert!(rows[0].message.ends_with(message), "{rows:?}");
+            }
+            let displayed = run
+                .log
+                .lines()
+                .iter()
+                .filter(|row| row.message.contains("param=actual-text"))
+                .count();
+            assert_eq!(
+                displayed,
+                usize::from(operation == 0),
+                "{:?}",
+                run.log.lines()
+            );
+        }
+    }
+}
+
 /// Corpus design C12, variant fail, run as a manual deck through the prepared
 /// route the app takes: the testbench flags codes 1 to 15 with `$error` at
 /// line 40, 99 us into each 100 us slot, and ends on `$finish`. The Problems
@@ -144,22 +292,7 @@ fn corpus_c12_fail_files_one_row_per_testbench_error_as_the_cli_prints_them() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/mixed-corpus/c12-ldo-tb/deck/fail.tran.cir");
     let deck = std::fs::read_to_string(&path).expect("read the corpus deck");
-    let export_io = MockExportWorkflowIo::default();
-    let mut state = RunTestHost::default();
-    state.model.simulation.execution.run_intent = SimulationRunIntent::ManualDeck;
-    state.manual_deck = Some(crate::simulation::ManualDeckCopy::new(path, deck));
-    let mut controller = SimulationController::new();
-    controller
-        .prepare_deck_run(&state)
-        .expect("the corpus deck prepares");
-    state.model.simulation.execution.trigger_simulation = true;
-    controller.update(&mut state, &export_io);
-    let run_sequence = controller.current_run_id.expect("the batch has a run");
-    while controller.has_active_batch() {
-        test_execution::wait_until_settled(&controller);
-        test_execution::poll_until_kept(&mut controller, &mut state, &export_io);
-    }
-
+    let (state, run_sequence) = run_check_deck(path, deck);
     let run = state
         .model
         .simulation

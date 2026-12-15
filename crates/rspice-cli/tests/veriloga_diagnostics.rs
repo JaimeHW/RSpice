@@ -525,6 +525,82 @@ fn analog_finish_reports_its_caller_and_the_early_end() {
     assert!(stderr.contains("finish.va:5, X1)"), "{stderr}");
 }
 
+#[test]
+fn analog_control_tasks_report_status_and_keep_the_last_sample() {
+    let root = common::test_dir("analog_control_tasks");
+    std::fs::write(
+        root.join("task_probe.va"),
+        include_str!("../../../tests/verilog/ams/examples/task_probe.va"),
+    )
+    .unwrap();
+    for (timed, analysis, time) in [(0, ".op", "0 s"), (1, ".tran 100p 3n 0 100p", "1 ns")] {
+        for (operation, status, task, ending, message) in [
+            (0, 0, "", false, ""),
+            (1, 0, "stopped by $stop", true, ""),
+            (2, 3, "$error", false, ": error-msg"),
+            (3, 3, "$fatal", true, ": fatal-msg"),
+        ] {
+            let deck = include_str!("../../../tests/verilog/ams/examples/console.cir")
+                .replace(
+                    "operation=0 timed=1",
+                    &format!("operation={operation} timed={timed}"),
+                )
+                .replace(".tran 100p 3n 0 100p", analysis);
+            std::fs::write(root.join("probe.cir"), deck).unwrap();
+            let result = Command::new(env!("CARGO_BIN_EXE_rspice"))
+                .current_dir(root.path())
+                .args([
+                    "run",
+                    "probe.cir",
+                    "-f",
+                    "csv",
+                    "-o",
+                    "probe.csv",
+                    "--no-store",
+                ])
+                .env("RSPICE_VERILOGA_CACHE_DIR", root.join("cache"))
+                .output()
+                .unwrap();
+            assert_eq!(result.status.code(), Some(status), "{result:?}");
+            let stdout = String::from_utf8(result.stdout).unwrap();
+            let stderr = String::from_utf8(result.stderr).unwrap();
+            assert_eq!(
+                stdout.matches("param=actual-text\n").count(),
+                usize::from(operation == 0),
+                "{stdout}"
+            );
+            if !task.is_empty() {
+                let line = 11 + operation;
+                let expected = format!("{task} at {time} (task_probe.va:{line}, X1){message}");
+                assert_eq!(stderr.matches(&expected).count(), 1, "{stderr}");
+            }
+            let csv = std::fs::read_to_string(root.join("probe.csv")).unwrap();
+            std::fs::remove_file(root.join("probe.csv")).unwrap();
+            let sample = common::delimited_data_text(&csv, b',')
+                .lines()
+                .next_back()
+                .unwrap()
+                .split(',')
+                .collect::<Vec<_>>();
+            if timed == 0 {
+                assert_eq!(sample[0], "V(A)");
+            } else {
+                assert_eq!(
+                    stdout.contains("Transient ended early at 1 ns of the requested 3 ns"),
+                    ending,
+                    "{stdout}"
+                );
+                assert!(csv.starts_with("time,V(A),"));
+                assert_eq!(
+                    sample[0].parse::<f64>().unwrap(),
+                    if ending { 1e-9 } else { 3e-9 }
+                );
+            }
+            assert_eq!(sample[1].parse::<f64>().unwrap(), 0.75);
+        }
+    }
+}
+
 /// A contribution that evaluates to NaN is named by the file, line and text
 /// it was written as, not only by an index the author never sees.
 #[test]

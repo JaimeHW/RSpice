@@ -1,0 +1,18 @@
+module task_probe(a);
+inout a;
+electrical a;
+parameter integer operation = 0;
+parameter integer timed = 0;
+parameter string text = "actual-text";
+analog begin
+    V(a) <+ 0.75;
+    @(initial_step or timer(1n)) if (timed == ($abstime > 0)) begin
+        case (operation)
+            0: $display("param=%s", text);
+            1: $stop;
+            2: $error("error-msg");
+            3: $fatal(1, "fatal-msg");
+        endcase
+    end
+end
+endmodule
