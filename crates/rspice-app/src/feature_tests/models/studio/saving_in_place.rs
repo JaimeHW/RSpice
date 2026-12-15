@@ -423,3 +423,61 @@ fn editing_fast_corner_preserves_typical_in_either_order() {
         crate::feature_tests::simulate::model_file::check_saved_diode(&mut e, 7e-12);
     }
 }
+
+/// The process file selects a nested vendor member whose corners occur in
+/// the opposite order. Recovery must retain the exact selected definition.
+#[test]
+fn recovered_corner_edit_changes_only_the_selected_nested_vendor_card() {
+    use crate::feature_tests::engineer::{Engineer, Scratch};
+
+    let process = "* foundry\n.lib tt\n.lib 'cards/diodes.lib' tt\n.endl tt\n.lib ff\n.lib 'cards/diodes.lib' ff\n.endl ff\n";
+    let cards = "* devices\r\n.lib ff\r\n.model dx d(is=1e-12)\r\n.endl ff\r\n.lib tt\r\n.model dx d(is=1e-14)\r\n.endl tt\r\n";
+    let root = Scratch::new("process.lib", process);
+    let member = root.0.with_file_name("cards").join("diodes.lib");
+    std::fs::create_dir(member.parent().unwrap()).unwrap();
+    std::fs::write(&member, cards).unwrap();
+    let mut engineer = Engineer::new_project("process");
+    assert_eq!(engineer.add_model_file(&root.0), Ok("process".into()));
+    crate::feature_tests::simulate::model_file::place_test_diode(&mut engineer);
+    engineer.setup_page("Models");
+    engineer.model_section("tt", "ff");
+    let mut studio = ModelsStudio::open(engineer.replay.app);
+    studio.click(|label| label.starts_with("Name: dx,"));
+    studio.click(|label| label == "Edit");
+    type_text(&mut studio, ".model dx d(is=7e-12)");
+    let state = &mut studio.app.state;
+    state.models.keep_unsaved_model_edit(&mut state.model);
+    let recovered = state.model.unsaved_model_edit.take().unwrap();
+    let site = recovered.site.as_ref().unwrap();
+    assert_eq!(site.section.as_deref(), Some("ff"));
+    assert_eq!(
+        site.member.path.canonicalize().unwrap(),
+        member.canonicalize().unwrap()
+    );
+    state.models.workspace.editing = None;
+    state.model.recovered_model_edit = Some(recovered);
+    state.models.keep_unsaved_model_edit(&mut state.model);
+    studio.pass(Vec::new());
+    assert_eq!(std::fs::read(&member).unwrap(), cards.as_bytes());
+    studio.click(|label| label == "Save");
+    assert!(saved_cleanly(&studio), "{}", said(&studio));
+    assert_eq!(std::fs::read(&root.0).unwrap(), process.as_bytes());
+    let expected = cards.replace("1e-12", "7e-12");
+    assert_eq!(std::fs::read(&member).unwrap(), expected.as_bytes());
+    let held = studio
+        .app
+        .state
+        .model
+        .model_library_manager
+        .get_library("process")
+        .unwrap();
+    let copy = held
+        .source_contents
+        .iter()
+        .find(|source| source.path.ends_with("diodes.lib"))
+        .unwrap();
+    assert_eq!(copy.bytes, expected.as_bytes());
+    engineer.replay.app = studio.app;
+    engineer.top_sheet();
+    crate::feature_tests::simulate::model_file::check_saved_diode(&mut engineer, 7e-12);
+}
