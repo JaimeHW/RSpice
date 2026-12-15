@@ -768,8 +768,32 @@ pub(crate) fn shared_task_pool() -> Result<Arc<rayon::ThreadPool>, SimulationErr
     static POOL: std::sync::OnceLock<Result<Arc<rayon::ThreadPool>, String>> =
         std::sync::OnceLock::new();
     POOL.get_or_init(|| {
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(std::thread::available_parallelism().map_or(1, |cores| cores.get()))
+        let builder = rayon::ThreadPoolBuilder::new();
+        // Nested AC joins previously exhausted a Windows debug worker
+        // stack. Keep extra headroom for unoptimized solver frames.
+        // Limit the extra reserve to this shared pool in debug builds.
+        // On 28 logical cores that reserves 224 MiB, committed on demand.
+        #[cfg(all(windows, debug_assertions))]
+        let builder = {
+            #[cfg(any(test, feature = "test-support"))]
+            let reproduce = std::env::var_os("RSPICE_TEST_DEFAULT_STACK").as_deref()
+                == Some(std::ffi::OsStr::new("1"));
+            #[cfg(not(any(test, feature = "test-support")))]
+            let reproduce = false;
+            if reproduce {
+                builder
+            } else {
+                builder.stack_size(8 * 1024 * 1024)
+            }
+        };
+        let workers = std::thread::available_parallelism().map_or(1, |cores| cores.get());
+        #[cfg(any(test, feature = "test-support"))]
+        let workers = std::env::var("RSPICE_TEST_TASK_THREADS")
+            .ok()
+            .and_then(|value| value.parse::<std::num::NonZeroUsize>().ok())
+            .map_or(workers, std::num::NonZeroUsize::get);
+        builder
+            .num_threads(workers)
             .thread_name(|index| format!("rspice-task-{index}"))
             .build()
             .map(Arc::new)
@@ -1335,6 +1359,48 @@ fn positive_period(frequency: f64) -> f64 {
     }
 }
 
+/// Optional diagnostics for tasks still in flight when a test process exits abnormally.
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
+struct TaskTrace(std::path::PathBuf);
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
+impl TaskTrace {
+    // Each task has a separate file, including work stolen by a worker
+    // already inside a solve. Only unfinished tasks survive process abort.
+    fn start(input: &NetlistInput, request: &SimulationRequest) -> Option<Self> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let root = std::env::var_os("RSPICE_TASK_TRACE")?;
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path =
+            std::path::PathBuf::from(root).join(format!("task-{}-{id}.txt", std::process::id()));
+        let name = std::thread::current();
+        let trace = Self(path);
+        trace.phase(&format!(
+            "{} · {:?} · {} bytes · preparing",
+            name.name().unwrap_or("worker"),
+            initial_status_for_request(request),
+            input.netlist.len()
+        ));
+        Some(trace)
+    }
+    fn phase(&self, phase: &str) {
+        use std::io::Write as _;
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.0)
+        {
+            let _ = writeln!(file, "{phase}");
+        }
+    }
+}
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
+impl Drop for TaskTrace {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// Simulation execution in background thread
 ///
 /// Runs the actual rspice-core simulation engine.
@@ -1358,6 +1424,8 @@ pub(in crate::runner) fn run_simulation_thread_with_progress_observer(
 ) -> Result<SimulationResult, SimulationError> {
     use super::engine_bridge::EngineBridge;
 
+    #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
+    let trace = TaskTrace::start(&input, &request);
     let RunStreams {
         progress_observer,
         transient_samples,
@@ -1411,6 +1479,10 @@ pub(in crate::runner) fn run_simulation_thread_with_progress_observer(
     #[cfg(not(target_arch = "wasm32"))]
     let _live_segment = live_segment.map(crate::results_store::install_live_segment);
 
+    #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
+    if let Some(task) = &trace {
+        task.phase("parsing");
+    }
     // Update status: parsing
     {
         let mut p = lock_progress(&progress, "run_simulation_thread(parse)");
@@ -1443,6 +1515,10 @@ pub(in crate::runner) fn run_simulation_thread_with_progress_observer(
             ))
         })?;
 
+    #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
+    if let Some(task) = &trace {
+        task.phase("dispatching analysis");
+    }
     if let SimulationRequest::Spec { spec, .. } = &request
         && let Some(reason) =
             crate::execution::execution_resource_policy_blocker(spec, input.execution_limits)

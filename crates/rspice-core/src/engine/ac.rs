@@ -3491,8 +3491,9 @@ impl Engine {
                             .collect()
                     })
                 };
-                let chunk_results = self
-                    .install_parallel(|| split_frequency_chunks(circuit, &chunks, &solve_chunk))?;
+                let chunk_results = self.install_parallel(|| {
+                    split_frequency_chunks(&mut circuit, &chunks, &solve_chunk)
+                })?;
                 return chunk_results.map(|chunks| chunks.into_iter().flatten().collect());
             }
         }
@@ -3603,9 +3604,13 @@ pub(super) fn validate_ac_frequencies(frequencies: &[Value]) -> Result<(), Simul
 /// instances was a third of the analysis; now the longest chain of copies is
 /// five. Every copy is still taken from a circuit that has solved nothing,
 /// and each chunk keeps its frequencies and its order.
+///
+/// Borrow both private circuits across the scoped join. Passing them by
+/// value put a full CircuitData inside each closure, exhausting the Windows
+/// worker stack in nested debug joins when a waiting thread stole work.
 #[cfg(feature = "parallel")]
 fn split_frequency_chunks<F>(
-    mut circuit: CircuitData,
+    circuit: &mut CircuitData,
     chunks: &[(usize, &[Value])],
     solve_chunk: &F,
 ) -> Result<Vec<Vec<AcResult>>, SimulationError>
@@ -3614,13 +3619,13 @@ where
 {
     match chunks {
         [] => Ok(Vec::new()),
-        [(chunk_start, chunk)] => Ok(vec![solve_chunk(&mut circuit, *chunk_start, chunk)?]),
+        [(chunk_start, chunk)] => Ok(vec![solve_chunk(circuit, *chunk_start, chunk)?]),
         _ => {
             let (left, right) = chunks.split_at(chunks.len() / 2);
-            let right_circuit = circuit.clone();
+            let mut right_circuit = circuit.clone();
             let (left, right) = rayon::join(
                 || split_frequency_chunks(circuit, left, solve_chunk),
-                || split_frequency_chunks(right_circuit, right, solve_chunk),
+                || split_frequency_chunks(&mut right_circuit, right, solve_chunk),
             );
             let mut results = left?;
             results.extend(right?);
@@ -3632,6 +3637,78 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn frequency_splits_keep_circuit_state_private_and_worker_frames_small() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // Run both sides on the same worker so the root and leaf stack addresses
+        // are comparable. Leave ample headroom even when this test regresses.
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .stack_size(8 * 1024 * 1024)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            let chunks = (0..64).map(|i| (i, &[1.0][..])).collect::<Vec<_>>();
+            let root = std::ptr::from_ref(&chunks).addr();
+            let deepest = AtomicUsize::new(0);
+            let solved =
+                split_frequency_chunks(&mut CircuitData::new(), &chunks, &|worker, i, _| {
+                    let leaf = std::ptr::from_ref(&i).addr();
+                    deepest.fetch_max(root.abs_diff(leaf), Ordering::Relaxed);
+                    assert!(worker.analog_touched_nodes.is_none());
+                    worker.analog_touched_nodes = Some(vec![true]);
+                    Ok(Vec::new())
+                })
+                .unwrap();
+            assert_eq!(solved.len(), chunks.len());
+            let depth = deepest.into_inner();
+            assert!(depth < 512 * 1024, "six levels used {depth} stack bytes");
+            let cancelled = split_frequency_chunks(&mut CircuitData::new(), &chunks, &|_, i, _| {
+                if i == 31 {
+                    Err(SimulationError::Aborted)
+                } else {
+                    Ok(Vec::new())
+                }
+            });
+            assert!(matches!(cancelled, Err(SimulationError::Aborted)));
+        });
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn frequency_splits_preserve_order_and_single_worker_results() {
+        let netlist = Netlist::parse(
+            "Parallel AC determinism\nV1 in 0 DC 0 AC 1\nR1 in out 1k\nC1 out 0 1n\n.end\n",
+        )
+        .unwrap();
+        let frequencies = (0..65)
+            .map(|i| 10f64.powf(f64::from(i) / 8.0))
+            .collect::<Vec<_>>();
+        let mut single = Engine::default();
+        single.config.resource_limits.max_parallel_workers = 1;
+        let expected = single.run_ac(&netlist, &frequencies).unwrap();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            let mut parallel = Engine::default();
+            parallel.config.resource_limits.max_parallel_workers = 4;
+            let actual = parallel.run_ac(&netlist, &frequencies).unwrap();
+            assert_eq!(actual.len(), expected.len());
+            for (a, b) in actual.iter().zip(&expected) {
+                assert_eq!(a.frequency, b.frequency);
+                assert_eq!(a.node_names, b.node_names);
+                assert_eq!(a.branch_names, b.branch_names);
+                let bits = |v: &Complex64| (v.re.to_bits(), v.im.to_bits());
+                assert!(a.voltages.iter().map(bits).eq(b.voltages.iter().map(bits)));
+                assert!(a.currents.iter().map(bits).eq(b.currents.iter().map(bits)));
+            }
+        });
+    }
 
     #[test]
     fn xspice_ac_checks_scalar_vector_and_selected_output_coefficients() {

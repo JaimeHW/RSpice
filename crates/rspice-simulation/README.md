@@ -132,4 +132,13 @@ is in the [CLI README](../rspice-cli/README.md).
 cargo test -p rspice-simulation
 ```
 
+In native test builds and builds with `test-support`, set
+`RSPICE_TEST_TASK_THREADS` to a positive integer to size the shared
+simulation pool independently of the test harness's `--test-threads`.
+The pool is initialized once, so use a fresh process for each setting.
+On Windows debug test builds, `RSPICE_TEST_DEFAULT_STACK=1` uses the
+platform default worker stack in place of the 8 MiB reserve. Leave
+`RUST_MIN_STACK` unset for that comparison. Set `RSPICE_TASK_TRACE` to
+an existing directory to retain the phases of tasks unfinished at a crash.
+
 Licensed under the [RSpice License](../../LICENSE).
