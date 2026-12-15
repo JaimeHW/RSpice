@@ -196,7 +196,7 @@ impl VerilogABuildProfile {
         }
     }
 
-    fn validate(&self) -> Result<(), String> {
+    pub(super) fn validate(&self) -> Result<(), String> {
         if self.schema != VERILOGA_BUILD_PROFILE_SCHEMA {
             return Err(format!(
                 "Unsupported Verilog-A build-profile schema '{}'; expected '{VERILOGA_BUILD_PROFILE_SCHEMA}'.",

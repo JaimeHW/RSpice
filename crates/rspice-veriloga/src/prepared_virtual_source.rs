@@ -290,12 +290,23 @@ impl VerilogACompiler {
         bundle: &VirtualSourceBundle,
         limits: VirtualCompileLimits,
     ) -> Result<VirtualSourceClosure, VirtualRuntimeCompileFailure> {
+        self.preprocess_virtual_source(bundle, limits)
+            .map(|(_, closure)| closure)
+    }
+
+    /// Read the same sealed documents as a compile, retaining the expanded
+    /// text for a syntax-only survey before selecting a module.
+    pub fn preprocess_virtual_source(
+        &self,
+        bundle: &VirtualSourceBundle,
+        limits: VirtualCompileLimits,
+    ) -> Result<(String, VirtualSourceClosure), VirtualRuntimeCompileFailure> {
         let limits = virtual_source::validate_bundle_request(bundle, limits)
             .map_err(CompileError::from)
             .map_err(VirtualRuntimeCompileFailure::unmapped)?;
         let provider = virtual_source::VirtualBundleProvider::new(bundle, limits);
         let mut preprocessor = self.configured_in_memory_preprocessor();
-        preprocessor
+        let expanded = preprocessor
             .preprocess_provider_root_mapped(&provider, std::path::Path::new(bundle.root_path()))
             .map_err(|error| {
                 VirtualRuntimeCompileFailure::from_preprocessor(
@@ -303,14 +314,17 @@ impl VerilogACompiler {
                     preprocessor.dependency_documents(),
                 )
             })?;
-        Ok(VirtualSourceClosure {
-            dependency_closure: virtual_source::dependencies_from_preprocessor(
-                preprocessor.take_dependency_documents(),
-            ),
-            include_graph: virtual_source::includes_from_preprocessor(
-                preprocessor.take_include_graph(),
-            ),
-        })
+        Ok((
+            expanded.source,
+            VirtualSourceClosure {
+                dependency_closure: virtual_source::dependencies_from_preprocessor(
+                    preprocessor.take_dependency_documents(),
+                ),
+                include_graph: virtual_source::includes_from_preprocessor(
+                    preprocessor.take_include_graph(),
+                ),
+            },
+        ))
     }
 
     pub fn prepare_virtual_runtime_source(

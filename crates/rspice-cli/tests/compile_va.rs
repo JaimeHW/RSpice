@@ -4,6 +4,218 @@ use std::process::Command;
 const SOURCE: &str = "`include \"disciplines.vams\"\nmodule resistor(p,n);\ninout p,n; electrical p,n;\nparameter real R=1000;\nanalog I(p,n) <+ V(p,n)/R;\nendmodule\n";
 
 #[test]
+fn exported_lookups_keep_bundle_root_and_local_shadows_or_refuse_the_card() {
+    use rspice_design::project_sources::{
+        ProjectSourceBundle, ProjectSourceDependency, ProjectSourceFile, ProjectSourceOwner,
+        project_veriloga_bundle_source_key,
+    };
+    use rspice_simulation::project_veriloga::{
+        build_profile::VerilogABuildProfile, source_profile::export_project_veriloga_source,
+    };
+    let project = rspice_vocabulary::product::ProjectId::new();
+    let root = "proj/models/amp.va";
+    let setup = "proj/lib/setup.vh";
+    let source = "`include \"proj/lib/setup.vh\"\n`include \"gain.vh\"\nmodule amp(y); inout y; electrical y; analog V(y)<+`LOCAL+`REMOTE; endmodule\n";
+    let mut profile = VerilogABuildProfile::starter("amp");
+    profile.include_paths.push("../lib".into());
+    let mut bundle = ProjectSourceBundle::try_new_with_build_profile(
+        ProjectSourceOwner::ProjectWide,
+        root,
+        source,
+        [
+            ProjectSourceFile::try_new(setup, "`include \"gain.vh\"\n").unwrap(),
+            ProjectSourceFile::try_new("proj/lib/gain.vh", "`define REMOTE 2\n").unwrap(),
+            ProjectSourceFile::try_new("proj/models/gain.vh", "`define LOCAL 3\n").unwrap(),
+            ProjectSourceFile::try_new("profile.toml", profile.to_toml().unwrap()).unwrap(),
+        ],
+        [
+            (root, setup),
+            (setup, "proj/lib/gain.vh"),
+            (root, "proj/models/gain.vh"),
+            (root, "profile.toml"),
+        ]
+        .map(|(from, to)| ProjectSourceDependency::try_new(from, to).unwrap()),
+        Some("profile.toml".to_owned()),
+    )
+    .unwrap();
+    bundle.set_file(Some(std::path::Path::new(root)), None);
+    let export = |bundle: &ProjectSourceBundle| {
+        let key = project_veriloga_bundle_source_key(project, bundle, "amp").unwrap();
+        export_project_veriloga_source(project, bundle, &format!(".veriloga \"{key}\" amp"), "cell")
+    };
+    let out = export(&bundle).unwrap();
+    assert!(
+        out.directive.contains("cell/proj/models/amp.va"),
+        "{}",
+        out.directive
+    );
+    let dir = common::test_dir("export_shadow");
+    for file in out.files {
+        let path = dir.join(file.logical_path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, file.source).unwrap();
+    }
+    run_usage(
+        &dir,
+        [&out.directive, "X1 y amp"],
+        "Ry y 0 1k\n.op",
+        &[("y", 5.0)],
+    );
+
+    for spelling in ["GAIN.VH", "/external/gain.vh", "C:/external/gain.vh"] {
+        bundle
+            .replace_file_content(root, source.replace("gain.vh", spelling))
+            .unwrap();
+        let refusal = export(&bundle).unwrap_err();
+        assert!(refusal.contains(spelling), "{refusal}");
+    }
+}
+
+#[test]
+fn saved_project_profiles_survive_relocation_worker_compile_and_source_export() {
+    use rspice_design::project_sources::{
+        ProjectSourceBundle, ProjectSourceDependency, ProjectSourceFile, ProjectSourceOwner,
+        project_veriloga_bundle_alias, project_veriloga_bundle_source_key,
+    };
+    use rspice_simulation::project_veriloga::{
+        build_profile::VerilogABuildProfile,
+        compile_project_bundle_source_against,
+        source_profile::{
+            export_project_veriloga_source, survey_veriloga_bundle, survey_veriloga_import,
+        },
+        worker::{WorkerCompileRequest, WorkerCompileTarget},
+    };
+    use rspice_veriloga::VirtualSourceFile;
+
+    let project = rspice_vocabulary::product::ProjectId::new();
+    let root = "models/amp.va";
+    let source = r#"module spare; endmodule
+`ifndef __VAMS_COMPACT_MODELING__
+`include "../common/setup.vh"
+module dut(y); inout y; electrical y; analog V(y)<+(`OFFSET)+`LEVEL; endmodule
+`else
+module dut(y); inout y; electrical y; analog V(y)<+9; endmodule
+`endif
+"#;
+    let mut profile = VerilogABuildProfile::starter("dut");
+    profile.include_paths.push("headers".to_owned());
+    profile
+        .preprocessor
+        .undefines
+        .push("__VAMS_COMPACT_MODELING__".to_owned());
+    profile
+        .preprocessor
+        .defines
+        .insert("OFFSET".to_owned(), "1 + 1".to_owned());
+    let setup = "common/setup.vh";
+    let nested = "headers/level.vh";
+    let files = [
+        (root, source),
+        (setup, "`include \"level.vh\"\n"),
+        (nested, "`define LEVEL 0\n"),
+    ];
+    let initial = survey_veriloga_import(
+        root,
+        files.map(|(path, text)| VirtualSourceFile::new(path, text)),
+        &profile,
+    )
+    .unwrap();
+    assert_eq!(initial.tops[1].name, "dut");
+    assert_eq!(initial.tops[1].ports, ["y"]);
+    let bundle = || {
+        ProjectSourceBundle::try_new_with_build_profile(
+            ProjectSourceOwner::ProjectWide,
+            root,
+            source,
+            [
+                ProjectSourceFile::try_new(setup, files[1].1).unwrap(),
+                ProjectSourceFile::try_new(nested, files[2].1).unwrap(),
+                ProjectSourceFile::try_new("build.toml", profile.to_toml().unwrap()).unwrap(),
+            ],
+            [(root, setup), (setup, nested), (root, "build.toml")]
+                .map(|(from, to)| ProjectSourceDependency::try_new(from, to).unwrap()),
+            Some("build.toml".to_owned()),
+        )
+        .unwrap()
+    };
+    let dir = common::test_dir("project_profile");
+    let moved = dir.join("reopened project");
+    std::fs::create_dir_all(&moved).unwrap();
+    let mut first = bundle();
+    let mut second = bundle();
+    second
+        .replace_file_content(nested, "`define LEVEL 7\n".to_owned())
+        .unwrap();
+    let card = |bundle: &ProjectSourceBundle| {
+        let key = project_veriloga_bundle_source_key(project, bundle, "dut").unwrap();
+        let alias = project_veriloga_bundle_alias(bundle, "dut").unwrap();
+        (
+            rspice_simulation::netlist_preparation::project_veriloga_directive(&key, &alias),
+            alias,
+        )
+    };
+    let (original, _) = card(&first);
+    let mut last_digest = None;
+    for level in [0, 3] {
+        if level != 0 {
+            first
+                .replace_file_content(nested, format!("`define LEVEL {level}\n"))
+                .unwrap();
+            assert!(export_project_veriloga_source(project, &first, &original, "stale").is_err());
+        }
+        let local =
+            compile_project_bundle_source_against(&first, Some("dut"), None, Default::default())
+                .unwrap();
+        assert_ne!(last_digest.as_ref(), Some(&local.model.source_digest));
+        last_digest = Some(local.model.source_digest.clone());
+        std::fs::write(dir.join("source.json"), serde_json::to_vec(&first).unwrap()).unwrap();
+        std::fs::copy(dir.join("source.json"), moved.join("source.json")).unwrap();
+        let reopened: ProjectSourceBundle =
+            serde_json::from_slice(&std::fs::read(moved.join("source.json")).unwrap()).unwrap();
+        assert_eq!(reopened, first);
+        assert_eq!(survey_veriloga_bundle(&reopened).unwrap(), initial);
+        let worker = WorkerCompileRequest::try_new(&reopened, Some("dut"))
+            .unwrap()
+            .compile(WorkerCompileTarget::Bytecode)
+            .unwrap();
+        assert_eq!(worker.report.model.source_digest, local.model.source_digest);
+        assert_eq!(
+            worker.report.canonical_ir.mir_digest,
+            local.canonical_ir.mir_digest
+        );
+        let export = |bundle: &ProjectSourceBundle, name: &str| {
+            let (line, alias) = card(bundle);
+            let out = export_project_veriloga_source(project, bundle, &line, name).unwrap();
+            assert_eq!(out.files.len(), 3);
+            for file in out.files {
+                let path = moved.join(file.logical_path);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, file.source).unwrap();
+            }
+            (out.directive, alias)
+        };
+        let (a, alias_a) = export(&reopened, "first cell");
+        let (b, alias_b) = export(&second, "second cell");
+        run_usage(
+            &moved,
+            [&a, &b],
+            &format!("X1 a {alias_a}\nX2 b {alias_b}\nRa a 0 1k\nRb b 0 1k\n.op"),
+            &[("a", 2.0 + f64::from(level)), ("b", 9.0)],
+        );
+    }
+    profile
+        .preprocessor
+        .defines
+        .insert("UNUSED".to_owned(), "\"can't\"".to_owned());
+    first
+        .replace_file_content("build.toml", profile.to_toml().unwrap())
+        .unwrap();
+    let error =
+        export_project_veriloga_source(project, &first, &card(&first).0, "bad").unwrap_err();
+    assert!(error.contains("losslessly"), "{error}");
+}
+
+#[test]
 fn native_qualification_constructs_the_selected_module_with_defaults() {
     let dir = common::test_dir("compile_va_backend");
     let source = "`include \"dut.vh\"\nmodule unused; endmodule\n";

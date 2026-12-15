@@ -22,6 +22,7 @@ pub mod external_runtimes;
 pub mod live_check;
 pub mod preparation;
 pub mod receipt;
+pub mod source_profile;
 pub mod worker;
 
 /// Compilation failures before projection into editor or worker diagnostics.
