@@ -32,12 +32,15 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// The pickers' file types: Verilog, Verilog-A and Verilog-AMS sources and
-/// the headers they include. Native pickers also offer every file.
+/// Both pickers accept Verilog, Verilog-A, Verilog-AMS and supported
+/// SystemVerilog sources and their headers. Native pickers also offer all files.
 const VERILOGA_FILE_TYPES: (&str, &[&str]) = (
     "Verilog/Verilog-A/AMS",
-    &["v", "va", "vams", "vh", "h", "inc", "include"],
+    &["v", "va", "vams", "sv", "vh", "svh", "h", "inc", "include"],
 );
+
+#[cfg(not(target_arch = "wasm32"))]
+const NATIVE_ALL_FILES: (&str, &[&str]) = ("All files", &["*"]);
 
 /// A file picked or dropped for import: its name, its text, and the folder it
 /// was read from when it came from disk.
@@ -77,9 +80,10 @@ pub fn poll_veriloga_import(
             "Import Verilog/Verilog-A/AMS source".to_owned()
         };
         let (types, extensions) = VERILOGA_FILE_TYPES;
+        let (all_files, wildcard) = NATIVE_ALL_FILES;
         let dialog = crate::io::native_window::FileDialog::new()
             .add_filter(types, extensions)
-            .add_filter("All files", &["*"])
+            .add_filter(all_files, wildcard)
             .set_title(title);
         let paths = if locating.is_some() {
             dialog.pick_file().map(|path| vec![path])
@@ -536,4 +540,20 @@ pub fn import_dropped_veriloga_sources(
     // A file dropped on an editor is a file to import, not a replacement for
     // the source under the pointer: it goes to the import form like any other.
     open_veriloga_import_forms(model, veriloga, dropped)
+}
+
+#[test]
+fn hdl_picker_includes_systemverilog_sources_and_headers() {
+    let (label, extensions) = VERILOGA_FILE_TYPES;
+    assert_eq!(label, "Verilog/Verilog-A/AMS");
+    for extension in ["v", "va", "vams", "vh", "h", "inc", "include", "sv", "svh"] {
+        assert!(extensions.contains(&extension), "picker omits .{extension}");
+    }
+    assert!(!extensions.contains(&"*"));
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let (label, extensions) = NATIVE_ALL_FILES;
+        assert_eq!(label, "All files");
+        assert_eq!(extensions, ["*"]);
+    }
 }
