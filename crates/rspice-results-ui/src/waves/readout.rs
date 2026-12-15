@@ -532,9 +532,19 @@ impl MeasurementPlan {
                 self.window,
                 planned.branch,
             );
-            let period = (planned.period && stats.is_ok())
-                .then(|| interval_period(&planned.x, &planned.y, &planned.shape, self.window))
-                .flatten();
+            // Changing the view can cancel this measurement during the
+            // statistics pass. Avoid another scan of a discarded trace.
+            if stop.load(Ordering::Relaxed) {
+                return None;
+            }
+            let period = interval_period(
+                &planned.x,
+                &planned.y,
+                &planned.shape,
+                self.window,
+                planned.period,
+                stats,
+            );
             // The whole record's extent is the window's own when there is
             // none.
             let extent = match (self.window, planned.branch) {
@@ -1136,123 +1146,19 @@ fn whole_extent(x: &WaveformValues, y: &WaveformValues, shape: &SweepShape) -> O
         .map(|whole| (whole.min, whole.max))
 }
 
-/// The mean period of the samples `x` and `y` hold over `window`, or over
-/// the whole of them, as the calculator's `period()` reads that part of
-/// them: `None` where they do not repeat, or are not one ascending sweep.
+/// Reuse the statistics already measured for the same trace and window.
 fn interval_period(
     x: &WaveformValues,
     y: &WaveformValues,
     shape: &SweepShape,
     window: Option<(f64, f64)>,
+    requested: bool,
+    stats: WindowStats,
 ) -> Option<f64> {
-    use rspice_results::calculator::functions::FunctionRegistry;
-    use rspice_results::calculator::value::RealValue;
-
-    if !shape.is_single_ascending()
-        || x.len() != y.len()
-        || window.is_some_and(|(a, b)| !a.is_finite() || !b.is_finite())
-    {
+    if !requested || !shape.is_single_ascending() {
         return None;
     }
-    if x.is_stored() || y.is_stored() {
-        return stored_period(x, y, window);
-    }
-    let range = match window {
-        Some((a, b)) => window_rows(x, 0..x.len(), a.min(b), a.max(b)),
-        None => 0..x.len(),
-    };
-    let xs = x.read_range(range.clone()).ok()?;
-    let ys = y.read_range(range).ok()?;
-    let mut wave = RealValue::create_waveform(xs.to_vec(), ys.to_vec());
-    if let Some((a, b)) = window {
-        wave = FunctionRegistry::dispatch(
-            "clip",
-            vec![
-                wave,
-                RealValue::Scalar(a.min(b)),
-                RealValue::Scalar(a.max(b)),
-            ],
-        )
-        .ok()?;
-    }
-    match FunctionRegistry::dispatch("period", vec![wave]) {
-        Ok(RealValue::Scalar(period)) if period.is_finite() && period > 0.0 => Some(period),
-        _ => None,
-    }
-}
-
-/// [`interval_period`] of a stored trace: `period()` of it, or of `clip()`
-/// of it over `window`, as the calculator reads a stored trace, a block at
-/// a time.
-fn stored_period(
-    x: &WaveformValues,
-    y: &WaveformValues,
-    window: Option<(f64, f64)>,
-) -> Option<f64> {
-    use rspice_results::calculator::ast::CalculatorExpr;
-    use rspice_results::calculator::evaluator::{CalcValue, RealValue, evaluate};
-
-    let trace = CalculatorExpr::WaveformRef {
-        signal: StoredTrace::NAME.to_owned(),
-        dataset: None,
-    };
-    let measured = match window {
-        Some((a, b)) => CalculatorExpr::FunctionCall {
-            name: "clip".to_owned(),
-            args: vec![
-                trace,
-                CalculatorExpr::Number(a.min(b)),
-                CalculatorExpr::Number(a.max(b)),
-            ],
-        },
-        None => trace,
-    };
-    let period = CalculatorExpr::FunctionCall {
-        name: "period".to_owned(),
-        args: vec![measured],
-    };
-    match evaluate(&period, &StoredTrace { x, y }) {
-        Ok(CalcValue::Real(RealValue::Scalar(period))) if period.is_finite() && period > 0.0 => {
-            Some(period)
-        }
-        _ => None,
-    }
-}
-
-/// One stored trace, for the calculator to measure through its columns.
-struct StoredTrace<'a> {
-    x: &'a WaveformValues,
-    y: &'a WaveformValues,
-}
-
-impl StoredTrace<'_> {
-    const NAME: &'static str = "trace";
-}
-
-impl rspice_results::calculator::evaluator::EvaluationContext for StoredTrace<'_> {
-    /// A stored trace is not read as one value: only through its columns.
-    fn get_waveform(
-        &self,
-        signal: &str,
-        _dataset: Option<&str>,
-    ) -> Result<
-        rspice_results::calculator::evaluator::CalcValue,
-        rspice_results::calculator::evaluator::EvaluationError,
-    > {
-        Err(
-            rspice_results::calculator::evaluator::EvaluationError::IdentifierNotFound(
-                signal.to_owned(),
-            ),
-        )
-    }
-
-    fn stored_columns(
-        &self,
-        signal: &str,
-        dataset: Option<&str>,
-    ) -> Option<(&WaveformValues, &WaveformValues)> {
-        (signal == Self::NAME && dataset.is_none()).then_some((self.x, self.y))
-    }
+    rspice_results::calculator::period_of_interval(x, y, window, &stats.ok()?)
 }
 
 /// The samples of `range` of the ascending axis `x` that a measurement over
@@ -1310,9 +1216,14 @@ pub fn measurement_values(
         }
         for branch in measured_branches(trace) {
             let stats = trace_interval_statistics(derived, model, trace, window, branch);
-            let period = (time && keeps(trace, branch) && stats.is_ok())
-                .then(|| interval_period(&trace.x, &trace.y, &trace.shape, window))
-                .flatten();
+            let period = interval_period(
+                &trace.x,
+                &trace.y,
+                &trace.shape,
+                window,
+                time && keeps(trace, branch),
+                stats,
+            );
             let extent = if trace.y.is_stored() {
                 whole_extent(&trace.x, &trace.y, &trace.shape)
             } else {
