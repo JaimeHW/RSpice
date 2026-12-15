@@ -850,6 +850,83 @@ fn every_carrier_of_the_event_history_converts_to_the_same_dump() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn esave_all_exports_case_distinct_hdl_events_to_csv_and_vcd() {
+    use rspice_core::io::{
+        VcdBit::{One, Zero},
+        VcdValue::{Logic, Real},
+        parse_vcd_bytes_with_limits,
+    };
+
+    let dir = test_dir("hdl_case");
+    let model = dir.join("dut.vams");
+    std::fs::write(
+        &model,
+        r#"`timescale 1ns/1ps
+module dut;
+    reg state, State, __flag, stat$ok;
+    reg [1:0] d, D;
+    real t, T;
+    initial begin
+        state=0; State=1; __flag=1; stat$ok=0; d=1; D=2; t=0.25; T=0.5;
+        #2 state=1; State=0;
+    end
+endmodule
+"#,
+    )
+    .unwrap();
+    let deck = format!(
+        "* case-sensitive event traces\n.va \"{}\" module=dut\n\
+         X1 dut\nV1 a 0 1\nR1 a 0 1k\n.esave all\n.tran 100p 4n 0 100p\n\
+         .meas tran a1 find D(X1.state) at=1n\n.meas tran b1 find D(X1.State) at=1n\n\
+         .meas tran a3 find D(X1.state) at=3n\n.meas tran b3 find D(X1.State) at=3n\n.end\n",
+        model.display().to_string().replace('\\', "/")
+    );
+    let csv = std::fs::read_to_string(simulate(&dir, &deck, "csv", "run.csv")).unwrap();
+    let mut rows = csv.lines().filter(|row| !row.starts_with('#'));
+    let header = rows.next().unwrap();
+    let first = rows.next().unwrap();
+    let last = rows.next_back().unwrap();
+    for (name, expected) in [
+        ("D(X1.state)", [0.0, 1.0]),
+        ("D(X1.State)", [1.0, 0.0]),
+        ("D(X1.__flag)", [1.0; 2]),
+        ("D(X1.stat$ok)", [0.0; 2]),
+        ("D(X1.d[0])", [1.0; 2]),
+        ("D(X1.D[0])", [0.0; 2]),
+        ("E(X1.t)", [0.25; 2]),
+        ("E(X1.T)", [0.5; 2]),
+    ] {
+        let index = header
+            .split(',')
+            .position(|column| column == name)
+            .unwrap_or_else(|| panic!("missing {name} in {header}"));
+        let values =
+            [first, last].map(|row| row.split(',').nth(index).unwrap().parse::<f64>().unwrap());
+        assert_eq!(values, expected, "{name}");
+    }
+    let dump = simulate(&dir, &deck, "vcd", "run.vcd");
+    let document =
+        parse_vcd_bytes_with_limits(&std::fs::read(dump).unwrap(), Default::default()).unwrap();
+    for (name, expected) in [
+        ("X1.d [1:0]", Logic(vec![Zero, One])),
+        ("X1.D [1:0]", Logic(vec![One, Zero])),
+        ("X1.state", Logic(vec![Zero])),
+        ("X1.State", Logic(vec![One])),
+        ("X1.__flag", Logic(vec![One])),
+        ("X1.stat$ok", Logic(vec![Zero])),
+        ("X1.t", Real(0.25)),
+        ("X1.T", Real(0.5)),
+    ] {
+        let signal = document
+            .signals
+            .iter()
+            .find(|signal| signal.variables[0].name == name)
+            .unwrap_or_else(|| panic!("missing {name} in {document:?}"));
+        assert_eq!(signal.changes[0].value, expected, "{name}");
+    }
+}
+
 /// A run that declares a bus publishes it as one vector, on every carrier.
 ///
 /// The declaration is the only thing about a vector port that the member node

@@ -94,14 +94,25 @@ impl SignalDescriptor {
             return Err(SignalSchemaError::EmptyDisplayName);
         }
         validate_descriptor(kind, &unit, value_type, shape, &owner)?;
+        // Event operators are case insensitive, but their operands can be
+        // case-sensitive HDL identifiers. The simulator has already resolved
+        // SPICE node names before they reach the event inventory.
+        let mut canonical_name = canonical_name.trim().to_owned();
+        match (kind, canonical_name.as_bytes()) {
+            (SignalKind::Digital, [b'D' | b'd', b'(', .., b')'])
+            | (SignalKind::Scalar, [b'E' | b'e', b'(', .., b')']) => {
+                canonical_name[..1].make_ascii_lowercase();
+            }
+            _ => canonical_name.make_ascii_lowercase(),
+        }
         Ok(Self {
-            canonical_name: canonical_name.trim().to_ascii_lowercase(),
+            canonical_name,
             display_name: display_name.trim().to_string(),
             kind,
             unit: canonicalize_unit(unit)?,
             value_type,
             shape,
-            owner: canonicalize_owner(owner)?,
+            owner: canonicalize_owner(owner, kind)?,
         })
     }
 
@@ -141,10 +152,15 @@ impl SignalDescriptor {
     }
 }
 
-fn canonicalize_owner(owner: SignalOwner) -> Result<SignalOwner, SignalSchemaError> {
+fn canonicalize_owner(
+    owner: SignalOwner,
+    kind: SignalKind,
+) -> Result<SignalOwner, SignalSchemaError> {
     let canonical = |value: String| {
         if value.trim().is_empty() {
             Err(SignalSchemaError::EmptyOwner)
+        } else if kind == SignalKind::Digital {
+            Ok(value.trim().to_owned())
         } else {
             Ok(value.trim().to_ascii_lowercase())
         }
@@ -475,6 +491,50 @@ mod tests {
             SignalOwner::Node(name.to_string()),
         )
         .expect("valid voltage descriptor")
+    }
+
+    #[test]
+    fn event_operators_fold_case_but_hdl_identifiers_keep_it() {
+        let digital = |name: &str| {
+            SignalDescriptor::new(
+                format!("D({name})"),
+                format!("D({name})"),
+                SignalKind::Digital,
+                SignalUnit::Logic,
+                SignalValueType::Logic,
+                SignalShape::Vector,
+                SignalOwner::Node(name.to_owned()),
+            )
+            .unwrap()
+        };
+        let real = |name: &str| {
+            SignalDescriptor::new(
+                name,
+                name,
+                SignalKind::Scalar,
+                SignalUnit::Unspecified,
+                SignalValueType::Real,
+                SignalShape::Scalar,
+                SignalOwner::Analysis,
+            )
+            .unwrap()
+        };
+        let schema = SignalSchema::new(vec![
+            digital("X1.d"),
+            digital("X1.D"),
+            real("E(X1.t)"),
+            real("E(X1.T)"),
+        ])
+        .unwrap();
+        assert_eq!(schema.descriptors()[1].canonical_name(), "d(X1.D)");
+        assert_eq!(
+            schema.descriptors()[1].owner(),
+            &SignalOwner::Node("X1.D".into())
+        );
+        assert!(matches!(
+            SignalSchema::new(vec![real("E(X1.T)"), real("e(X1.T)")]),
+            Err(SignalSchemaError::DuplicateSignal { .. })
+        ));
     }
 
     #[test]
