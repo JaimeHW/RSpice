@@ -6,6 +6,77 @@
 
 use super::*;
 
+/// IEEE 1364-2005 sections 17.7 and 19.8. The same task runs first from
+/// the ns parent, then locally in ps. Its nested task returns at half a ns.
+#[test]
+fn hierarchical_time_queries_use_the_declaring_module_across_calls_and_delays() {
+    let printed = both_orders(
+        r#"`timescale 1ns/1ps
+module top;
+  child u();
+  initial begin
+    #2 $display("fn %g caller %g", u.biased(1.0), $realtime);
+    u.sample;
+    $display("caller %g %0d", $realtime, $time);
+  end
+endmodule
+`timescale 1ps/1ps
+module child;
+  leaf v();
+  function real biased(input real bias); biased = $realtime + bias; endfunction
+  task sample;
+    begin
+      #2 $display("ps %g %0d %0d %g %b", $realtime, $time, $stime, $abstime, $time > 1000);
+      v.probe;
+      $display("ps %g", $realtime);
+    end
+  endtask
+  initial #3000 sample;
+endmodule
+`timescale 1ns/1ps
+module leaf;
+  task probe;
+    #0.498 $display("ns %g %0d %0d", $realtime, $time, $stime);
+  endtask
+endmodule
+"#,
+    );
+    assert_eq!(
+        printed,
+        "fn 2001 caller 2\n\
+         ps 2002 2002 2002 2.002e-09 1\n\
+         ns 2.5 3 3\n\
+         ps 2500\n\
+         caller 2.5 3\n\
+         ps 3002 3002 3002 3.002e-09 1\n\
+         ns 3.5 4 4\n\
+         ps 3500\n"
+    );
+}
+
+/// The expression must see ps both when the task starts waiting and when
+/// gate changes. A wrong unit at either evaluation loses the rising edge.
+#[test]
+fn hierarchical_time_queries_in_a_suspended_tasks_event_expression() {
+    let printed = both_orders(
+        r#"`timescale 1ns/1ps
+module top;
+  child u();
+  initial #2 u.sample;
+endmodule
+`timescale 1ps/1ps
+module child;
+  reg gate;
+  initial begin gate = 0; #2001 gate = 1; end
+  task sample;
+    @(posedge (gate == ($time > 1000))) $display("woke %g", $realtime);
+  endtask
+endmodule
+"#,
+    );
+    assert_eq!(printed, "woke 2001\n");
+}
+
 /// A downward read, write and event wait two levels down, and an upward read
 /// by the scope's top-level module name.
 #[test]

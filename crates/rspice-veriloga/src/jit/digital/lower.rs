@@ -1597,7 +1597,7 @@ impl<'p> Lowering<'p> {
                 operands::resolver_driver(&cx.ops(), &*cx.environment, index)
             }),
             CfgValueKind::DigitalTime { query } => self.node(id, move |cx| {
-                operands::time_query(&*cx.environment, cx.plan, cx.process.time_scale, query)
+                operands::time_query(&*cx.environment, cx.plan, cx.time_scale, query)
             }),
             CfgValueKind::DigitalArrayOffset {
                 dimensions,

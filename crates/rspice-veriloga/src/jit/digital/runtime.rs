@@ -305,7 +305,7 @@ pub(crate) struct KernelContext<'r> {
     frame_cells: Vec<Cell>,
     /// The function the thread started in, which a return from every frame
     /// above it lands in.
-    bottom: (&'r CfgFunction, &'r Kernel),
+    bottom: (&'r CfgFunction, &'r Kernel, ModuleTimeScale),
     depth: usize,
     /// Step accounting, as the interpreter's block loop counts.
     steps: usize,
@@ -583,7 +583,7 @@ impl<'r> KernelContext<'r> {
             self.program,
             self.plan,
             self.process,
-            (function, kernel),
+            (function, kernel, self.time_scale),
             Start::Expression,
             &mut *self.environment,
             &mut storage,
@@ -617,7 +617,7 @@ impl<'r> KernelContext<'r> {
                     declared.time_scale,
                 )
             }
-            None => (self.bottom.0, self.bottom.1, self.process.time_scale),
+            None => self.bottom,
         })
     }
 
@@ -851,7 +851,7 @@ impl DigitalProgram {
             self,
             plan,
             process,
-            (&process.function, kernel),
+            (&process.function, kernel, process.time_scale),
             start,
             environment,
             scratch,
@@ -869,7 +869,7 @@ fn run_thread<'r>(
     program: &'r DigitalProgram,
     plan: &'r CanonicalDigitalPlan,
     process: &'r CfgDigitalProcess,
-    bottom: (&'r CfgFunction, &'r Kernel),
+    bottom: (&'r CfgFunction, &'r Kernel, ModuleTimeScale),
     start: Start,
     environment: &'r mut dyn DigitalEnvironment,
     scratch: &'r mut DigitalKernelScratch,
@@ -894,7 +894,7 @@ fn run_thread<'r>(
         function: bottom.0,
         kernel: bottom.1,
         routine: None,
-        time_scale: process.time_scale,
+        time_scale: bottom.2,
         wide,
         slots: Vec::new(),
         frame_cells,

@@ -608,7 +608,7 @@ pub(crate) fn resolver_driver<O: DigitalOperands + ?Sized, E: DigitalEnvironment
     Ok(DigitalScalar::Real(value))
 }
 
-/// `$time`, `$stime`, `$realtime` and `$abstime` in the process's own unit.
+/// `$time`, `$stime` and `$realtime` use the active frame's unit. `$abstime` is in seconds.
 pub(crate) fn time_query<E: DigitalEnvironment + ?Sized>(
     environment: &E,
     plan: &CanonicalDigitalPlan,

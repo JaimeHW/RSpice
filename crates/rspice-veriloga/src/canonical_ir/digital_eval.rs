@@ -116,7 +116,7 @@ use operands::{DigitalOperands, OperandRef};
 /// its own previous contents cannot implement the trait usefully anyway.
 pub trait DigitalEnvironment {
     /// Reporting tick and physical time of this activation. The containing plan
-    /// supplies tick precision and the process supplies its module's time unit.
+    /// supplies tick precision and the active frame supplies its module's time unit.
     /// A host must set this before starting or resuming a process.
     fn read_clock(&self) -> Option<DigitalClock>;
 
@@ -637,18 +637,7 @@ impl DigitalExpressionWait {
         let process = plan
             .process(self.process)
             .ok_or(DigitalEvalError::ProcessNotInPlan(self.process))?;
-        let function = match self.routine {
-            Some(routine) => {
-                &plan
-                    .routine(routine)
-                    .ok_or(DigitalEvalError::InvalidRoutineCall {
-                        routine,
-                        detail: "the plan does not declare it",
-                    })?
-                    .function
-            }
-            None => &process.function,
-        };
+        let frame = frame_function(plan, process, self.routine)?;
         let mut occurred = false;
         for state in &mut self.states {
             let assignment_change = state.assignment.is_some_and(|selection| {
@@ -661,7 +650,7 @@ impl DigitalExpressionWait {
                 continue;
             }
             let mut interpreter =
-                Interpreter::with_function(plan, process, function, environment, scratch);
+                Interpreter::with_function(plan, process, frame, environment, scratch);
             interpreter.routine = self.routine;
             for id in &state.program.instructions {
                 let value = interpreter.compute(*id)?;
@@ -2072,8 +2061,14 @@ pub fn run_observer<E: DigitalEnvironment + ?Sized>(
         return Err(DigitalEvalError::EntryBlockHasParameters(function.entry));
     }
     scratch.arguments.clear();
-    match Interpreter::with_function(plan, process, function, environment, scratch)
-        .run(function.entry, Some(function.blocks.len()))?
+    match Interpreter::with_function(
+        plan,
+        process,
+        (function, process.time_scale),
+        environment,
+        scratch,
+    )
+    .run(function.entry, Some(function.blocks.len()))?
     {
         DigitalProcessOutcome::Finished => Ok(()),
         DigitalProcessOutcome::Suspended(_)
@@ -2115,9 +2110,7 @@ pub fn evaluate_override<E: DigitalEnvironment + ?Sized>(
         return Err(DigitalEvalError::EntryBlockHasParameters(function.entry));
     }
     scratch.arguments.clear();
-    match Interpreter::with_function(plan, process, function, environment, scratch)
-        .run(function.entry, None)?
-    {
+    match Interpreter::new(plan, process, environment, scratch).run(function.entry, None)? {
         DigitalProcessOutcome::Finished => scratch
             .table
             .get(function, value.result)
@@ -2413,6 +2406,25 @@ pub(crate) fn default_scalar(value_type: CfgValueType) -> DigitalScalar {
     }
 }
 
+/// A suspended task's event expressions and its continuation share the
+/// declaring module's time unit, even when another module called the task.
+fn frame_function<'a>(
+    plan: &'a CanonicalDigitalPlan,
+    process: &'a CfgDigitalProcess,
+    routine: Option<DigitalRoutineId>,
+) -> Result<(&'a CfgFunction, crate::time_scale::ModuleTimeScale), DigitalEvalError> {
+    let Some(routine) = routine else {
+        return Ok((&process.function, process.time_scale));
+    };
+    let routine = plan
+        .routine(routine)
+        .ok_or(DigitalEvalError::InvalidRoutineCall {
+            routine,
+            detail: "the plan does not declare it",
+        })?;
+    Ok((&routine.function, routine.time_scale))
+}
+
 impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
     fn routine_of(
         &self,
@@ -2424,20 +2436,6 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
                 routine,
                 detail: "the plan does not declare it",
             })
-    }
-
-    /// The function and time unit of a frame running `routine`.
-    fn frame_function(
-        &self,
-        routine: Option<DigitalRoutineId>,
-    ) -> Result<(&'a CfgFunction, crate::time_scale::ModuleTimeScale), DigitalEvalError> {
-        Ok(match routine {
-            Some(routine) => {
-                let routine = self.routine_of(routine)?;
-                (&routine.function, routine.time_scale)
-            }
-            None => (&self.process.function, self.process.time_scale),
-        })
     }
 
     /// Make `routine` the running frame and copy the inputs into its storage
@@ -2740,7 +2738,7 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
         slots: Vec<DigitalScalar>,
         callers: Vec<DigitalCallerFrame>,
     ) -> Result<(), DigitalEvalError> {
-        let (function, time_scale) = self.frame_function(routine)?;
+        let (function, time_scale) = frame_function(self.plan, self.process, routine)?;
         self.function = function;
         self.time_scale = time_scale;
         self.routine = routine;
@@ -2748,7 +2746,7 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
         self.scratch.table.enter(function.values.len());
         self.frames.clear();
         for caller in callers {
-            let (function, time_scale) = self.frame_function(caller.routine)?;
+            let (function, time_scale) = frame_function(self.plan, self.process, caller.routine)?;
             if usize::from(caller.ret) >= function.blocks.len() {
                 return Err(DigitalEvalError::ResumeBlockOutOfRange {
                     block: caller.ret,
@@ -2787,7 +2785,7 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
         let mut nested = Interpreter::with_function(
             self.plan,
             self.process,
-            &routine.function,
+            (&routine.function, routine.time_scale),
             &mut *self.environment,
             &mut scratch,
         );
@@ -2807,13 +2805,19 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
         environment: &'a mut E,
         scratch: &'s mut DigitalEvalScratch,
     ) -> Self {
-        Self::with_function(plan, process, &process.function, environment, scratch)
+        Self::with_function(
+            plan,
+            process,
+            (&process.function, process.time_scale),
+            environment,
+            scratch,
+        )
     }
 
     fn with_function(
         plan: &'a CanonicalDigitalPlan,
         process: &'a CfgDigitalProcess,
-        function: &'a CfgFunction,
+        (function, time_scale): (&'a CfgFunction, crate::time_scale::ModuleTimeScale),
         environment: &'a mut E,
         scratch: &'s mut DigitalEvalScratch,
     ) -> Self {
@@ -2838,7 +2842,7 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
             halted: None,
             routine: None,
             slots: Vec::new(),
-            time_scale: process.time_scale,
+            time_scale,
             frames: Vec::new(),
             unwinding: None,
         }
@@ -3240,7 +3244,7 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
                 let mut interpreter = Interpreter::with_function(
                     self.plan,
                     self.process,
-                    function,
+                    (function, self.time_scale),
                     self.environment,
                     &mut storage,
                 );
@@ -3289,12 +3293,9 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
             CfgValueKind::DigitalResolverDriver { index } => {
                 operands::resolver_driver(&self.ops(), &*self.environment, *index)
             }
-            CfgValueKind::DigitalTime { query } => operands::time_query(
-                &*self.environment,
-                self.plan,
-                self.process.time_scale,
-                *query,
-            ),
+            CfgValueKind::DigitalTime { query } => {
+                operands::time_query(&*self.environment, self.plan, self.time_scale, *query)
+            }
             CfgValueKind::FourStateConstant(value) => Ok(DigitalScalar::FourState(value.clone())),
             CfgValueKind::IntegerConstant(value) => Ok(DigitalScalar::Integer(*value)),
             CfgValueKind::DigitalArrayOffset {
