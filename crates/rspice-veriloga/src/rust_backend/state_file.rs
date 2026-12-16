@@ -2769,20 +2769,29 @@ fn emit_chunked_parameter_metadata_array<F>(
 where
     F: FnMut(&MirParameterSlot) -> Result<String, RustBackendError>,
 {
-    for chunk in parameters_by_index.chunks(entries_per_line) {
-        let mut entries = Vec::with_capacity(chunk.len());
-        for parameter in chunk {
-            let Some(parameter) = parameter else {
-                return Err(RustBackendError::unsupported(
-                    "<generated>",
-                    "<parameter metadata>",
-                    "missing generated parameter id",
-                ));
-            };
-            entries.push(emit_entry(parameter)?);
-        }
+    let mut entries = Vec::with_capacity(parameters_by_index.len());
+    for parameter in parameters_by_index {
+        let Some(parameter) = parameter else {
+            return Err(RustBackendError::unsupported(
+                "<generated>",
+                "<parameter metadata>",
+                "missing generated parameter id",
+            ));
+        };
+        entries.push(emit_entry(parameter)?);
+    }
+    // Every entry is a Copy constant. Fold only after validating every
+    // parameter, including late entries in a nominally uniform table.
+    if let [first, rest @ ..] = entries.as_slice()
+        && !rest.is_empty()
+        && rest.iter().all(|entry| entry == first)
+    {
+        out.push_str(&format!("    {first}; {}\n", entries.len()));
+        return Ok(());
+    }
+    for chunk in entries.chunks(entries_per_line) {
         out.push_str("    ");
-        out.push_str(&entries.join(", "));
+        out.push_str(&chunk.join(", "));
         out.push_str(",\n");
     }
     Ok(())
