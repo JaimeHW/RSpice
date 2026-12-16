@@ -48,11 +48,10 @@ use super::codegen::{compile_value_function, compile_value_function_from_ssa};
 use super::image::{A64_SEGMENT_THRESHOLD_BYTES, A64ImageBuilder};
 use super::unwind::{analyze_function, append_windows_unwind_data};
 use super::verifier::verify_exact_function;
-use crate::jit::cfg_prelude::CfgPrelude;
 use crate::jit::plan_builder::build_model_plan_with_canonical_ir;
 use crate::native::JitResult;
-use crate::native::census_models::shipped_census_models_matching;
-use crate::native::cfg_prelude_census::prelude_inputs;
+use crate::native::census_models::{SHIPPED_CENSUS_MODELS, shipped_census_models_matching};
+use crate::native::cfg_prelude_census::{census_prelude, prelude_inputs};
 use crate::native::model::CodeOffset;
 use crate::native::model_plan::NativeModelPlan;
 use crate::native::plan_program::{PlanProgram, PlanProgramRef};
@@ -95,10 +94,12 @@ fn plan_value_entries(plan: &NativeModelPlan) -> Vec<&PlanProgram> {
     entries.extend(plan.parameter_defaults.iter().flatten());
     entries.extend(plan.static_conditions.iter().flatten());
     entries.extend(plan.stamp_values.iter());
+    entries.extend(plan.limiter_corrections.iter().flatten());
     entries.extend(plan.jacobians.iter().flatten());
     entries.extend(plan.reactive_jacobians.iter().flatten());
     entries.extend(plan.noise_psd.iter());
     entries.extend(plan.noise_exponents.iter().flatten());
+    entries.extend(plan.noise.gains.iter().flatten());
     entries
 }
 
@@ -125,10 +126,12 @@ fn the_aarch64_prelude_encoding_census() {
     let filter = std::env::var("RSPICE_CFG_CENSUS_FILTER").ok();
     let mut models = 0_usize;
     let mut encoded = 0_usize;
+    let mut limiter_refusals = 0_usize;
     let mut refused = Vec::new();
     let mut postfix_islands = Vec::new();
 
     for shipped in shipped_census_models_matching(filter.as_deref()) {
+        let (shipped, integrated) = shipped.postfix_and_integrated_prelude();
         let module = shipped.name.clone();
         models += 1;
 
@@ -150,6 +153,7 @@ fn the_aarch64_prelude_encoding_census() {
                         }
                         Err(error) => {
                             println!("a64-postfix model={module} entry refused={error}");
+                            refused.push((module.clone(), format!("postfix entry: {error}")));
                         }
                     }
                 }
@@ -161,29 +165,18 @@ fn the_aarch64_prelude_encoding_census() {
                     postfix_islands.push((module.clone(), islands));
                 }
             }
-            Err(error) => println!("a64-postfix model={module} plan refused={error}"),
+            Err(error) => panic!("a64-postfix model={module} plan refused={error}"),
         }
 
-        let Some(inputs) = prelude_inputs(&module, &shipped.model, &shipped.canonical_ir) else {
+        let inputs = prelude_inputs(&module, &shipped.model, &shipped.canonical_ir)
+            .unwrap_or_else(|| panic!("{module}: missing prelude inputs"));
+        let Some((prelude, slots)) = census_prelude(&module, &inputs, integrated) else {
+            limiter_refusals += 1;
             continue;
-        };
-        let prelude = match CfgPrelude::build(
-            &module,
-            &inputs.function,
-            &inputs.entries,
-            &inputs.state,
-            &inputs.bindings,
-            &inputs.slots,
-        ) {
-            Ok(prelude) => prelude,
-            Err(refusal) => {
-                println!("a64-prelude model={module} refused={refusal}");
-                continue;
-            }
         };
 
         let started = Instant::now();
-        let bytes = match compile_value_function_from_ssa(prelude.program().ssa()) {
+        let bytes = match compile_value_function_from_ssa(prelude.ssa()) {
             Ok(bytes) => bytes,
             Err(error) => {
                 println!("a64-prelude model={module} encode refused={error}");
@@ -219,8 +212,8 @@ fn the_aarch64_prelude_encoding_census() {
             "a64-prelude model={module} slots={} block_instructions={} function_bytes={} \
              over_xdata_limit={} islands={} image={published} windows_unwind={windows_unwind} \
              seconds={encode_seconds:.1}",
-            prelude.slot_count(),
-            prelude.program().ssa().instructions().len(),
+            slots,
+            prelude.ssa().instructions().len(),
             bytes.len(),
             bytes.len() > A64_SEGMENT_THRESHOLD_BYTES,
             constant_islands(&bytes),
@@ -228,10 +221,13 @@ fn the_aarch64_prelude_encoding_census() {
     }
 
     println!(
-        "a64-prelude models={models} encoded={encoded} refused={}",
+        "a64-prelude models={models} encoded={encoded} limiter_refusals={limiter_refusals} refused={}",
         refused.len()
     );
     assert!(models > 0, "the filter matched no shipped module");
+    if filter.is_none() {
+        assert_eq!(models, SHIPPED_CENSUS_MODELS);
+    }
     assert!(
         postfix_islands.is_empty(),
         "these shipped postfix plans placed constant islands, so their A64 bytes moved: \
@@ -239,6 +235,7 @@ fn the_aarch64_prelude_encoding_census() {
     );
     assert!(
         refused.is_empty(),
-        "these modules' preludes do not encode on AArch64: {refused:?}"
+        "these modules' entries or preludes do not encode on AArch64: {refused:?}"
     );
+    assert_eq!(encoded + limiter_refusals, models);
 }
