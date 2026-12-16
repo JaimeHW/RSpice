@@ -260,19 +260,27 @@ endmodule
     );
 }
 
-/// Section 6.1.3: a delay is fixed at elaboration, so one that reads a
-/// variable is refused, and so is one on a driver of a real net.
+/// Section 6.1.3. Changing only the delay does not reschedule a
+/// pending transition, but the next input change uses the new value.
 #[test]
-fn a_delay_that_is_not_a_constant_is_refused() {
-    let sources = vec![(
-        std::path::PathBuf::from("tb.v"),
-        "module top;\n  reg [3:0] d; reg a;\n  wire y;\n  assign #(d) y = a;\nendmodule\n"
-            .to_owned(),
-    )];
-    let error = run_digital_testbench(&sources, &HdlTestbenchOptions::default())
-        .expect_err("a delay read from a variable is refused")
-        .to_string();
-    assert!(error.contains("not a constant expression"), "{error}");
+fn variable_driver_delays_sample_the_delay_on_each_transition() {
+    let source = r#"`timescale 1ns/1ns
+module top;
+  reg [3:0] d = 3;
+  reg a = 0;
+  wire y;
+  assign #(d) y = a;
+  initial begin #1 d = 1; #4 a = 1; end
+  always @(y) $display("%0t %b", $time, y);
+endmodule"#;
+    assert_eq!(stdout(&bench(source, &[])), "3 0\n6 1\n");
+    let error = run_digital_testbench(
+        &[("tb.v".into(), source.replace("#(d)", "#(undefined_delay)"))],
+        &HdlTestbenchOptions::default(),
+    )
+    .expect_err("a variable delay must resolve")
+    .to_string();
+    assert!(error.contains("undefined_delay"), "{error}");
 }
 
 /// Section 5.3: elaboration keeps the selected value of every `min : typ :
