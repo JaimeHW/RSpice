@@ -283,6 +283,7 @@ module stored_x64_image(p, n);
   parameter real is = 1e-14;
   analog begin
     I(p, n) <+ is * (limexp(V(p, n) / 0.025) - 1) + sin(V(p, n)) + exp(-V(p, n));
+    I(p, n) <+ $table_model(V(p), V(n), "0 0 0; 2 0 0; 0 2 0; 2 2 4", "1,1");
   end
 endmodule
 "#;
@@ -314,9 +315,13 @@ endmodule
             image.calls
         );
         let stored = image.to_stored_image().expect("every helper is listed");
+        let mut found_grid = false;
         for &offset in &image.calls.absolute {
-            assert!(address_at(&stored.bytes, offset) < CALL_HELPER_NAMES.len() as u64);
+            let position = address_at(&stored.bytes, offset);
+            assert!(position < CALL_HELPER_NAMES.len() as u64);
+            found_grid |= CALL_HELPER_NAMES[position as usize] == "table_grid_native";
         }
+        assert!(found_grid, "the stored image relocates the grid lookup");
 
         let restored =
             X64Image::from_stored_image(stored, &model).expect("restore the stored image");

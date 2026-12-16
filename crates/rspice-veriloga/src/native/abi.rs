@@ -1625,45 +1625,6 @@ pub unsafe extern "C" fn rspice_table_lookup_native(
     }
 }
 
-/// The marshaller writes exactly the count encoded by operand_array_call.
-unsafe extern "C" fn table_grid_native(
-    operands: *const f64,
-    ctx: *const EvalContext,
-    descriptor: usize,
-) -> f64 {
-    if ctx.is_null() || operands.is_null() {
-        set_native_context_error_ptr(ctx, "missing table grid operands or context");
-        return 0.0;
-    }
-    let ctx = unsafe { &*ctx };
-    let slot = descriptor & ((1 << 27) - 1);
-    let count = (descriptor >> 27) & 31;
-    let orders = ((descriptor as u64) >> 32) as u32;
-    if ctx.lookup_tables.is_null() || slot >= ctx.lookup_tables_len {
-        set_native_context_error(ctx, "missing table grid storage");
-        return 0.0;
-    }
-    let table = unsafe { &*ctx.lookup_tables.add(slot) };
-    let Some(grid) = table
-        .grid
-        .as_ref()
-        .filter(|grid| grid.controls.len() == count)
-    else {
-        set_native_context_error(ctx, "inconsistent table grid dimensions");
-        return 0.0;
-    };
-    match grid.evaluate(
-        unsafe { std::slice::from_raw_parts(operands, count) },
-        orders,
-    ) {
-        Ok(value) => value,
-        Err(err) => {
-            ctx.record_invalid_numeric_result(err);
-            0.0
-        }
-    }
-}
-
 /// Apply a table slope to a payload before final rounding.
 ///
 /// # Safety
@@ -4117,6 +4078,45 @@ unsafe extern "C" fn table_third_derivative_native(
             table_id,
             crate::codegen::TableDerivative::Third,
         )
+    }
+}
+
+/// The marshaller writes exactly the count encoded by operand_array_call.
+unsafe extern "C" fn table_grid_native(
+    operands: *const f64,
+    ctx: *const EvalContext,
+    descriptor: usize,
+) -> f64 {
+    if ctx.is_null() || operands.is_null() {
+        set_native_context_error_ptr(ctx, "missing table grid operands or context");
+        return 0.0;
+    }
+    let ctx = unsafe { &*ctx };
+    let slot = descriptor & ((1 << 27) - 1);
+    let count = (descriptor >> 27) & 31;
+    let orders = ((descriptor as u64) >> 32) as u32;
+    if ctx.lookup_tables.is_null() || slot >= ctx.lookup_tables_len {
+        set_native_context_error(ctx, "missing table grid storage");
+        return 0.0;
+    }
+    let table = unsafe { &*ctx.lookup_tables.add(slot) };
+    let Some(grid) = table
+        .grid
+        .as_ref()
+        .filter(|grid| grid.controls.len() == count)
+    else {
+        set_native_context_error(ctx, "inconsistent table grid dimensions");
+        return 0.0;
+    };
+    match grid.evaluate(
+        unsafe { std::slice::from_raw_parts(operands, count) },
+        orders,
+    ) {
+        Ok(value) => value,
+        Err(err) => {
+            ctx.record_invalid_numeric_result(err);
+            0.0
+        }
     }
 }
 

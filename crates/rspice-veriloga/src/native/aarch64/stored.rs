@@ -190,6 +190,7 @@ module stored_a64_image(p, n);
   parameter real is = 1e-14;
   analog begin
     I(p, n) <+ is * (limexp(V(p, n) / 0.025) - 1) + sin(V(p, n)) + exp(-V(p, n));
+    I(p, n) <+ $table_model(V(p), V(n), "0 0 0; 2 0 0; 0 2 0; 2 2 4", "1,1");
   end
 endmodule
 "#;
@@ -236,10 +237,13 @@ endmodule
             );
             assert_eq!(image.unrelocatable_calls, 0);
             let stored = stored(&image);
+            let mut found_grid = false;
             for &site in &image.helper_address_sites {
                 let position = helper_call_address(&stored.bytes, site).expect("a helper call");
                 assert!(position < CALL_HELPER_NAMES.len() as u64);
+                found_grid |= CALL_HELPER_NAMES[position as usize] == "table_grid_native";
             }
+            assert!(found_grid, "the stored image relocates the grid lookup");
 
             let restored = restore(stored, &model).expect("restore the stored image");
             assert_eq!(restored.bytes, image.bytes);
