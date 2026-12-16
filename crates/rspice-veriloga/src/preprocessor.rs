@@ -1736,11 +1736,12 @@ impl Preprocessor {
         })
     }
 
-    /// The first `` `name `` in `text`, outside string literals, that is not a
-    /// defined macro, with the byte offset of its backtick.
+    /// The first unsupported backtick token in source text, outside strings.
+    /// A doubled backtick joins tokens in a macro definition, while its use
+    /// to stringify a macro directly in an expression is a dialect extension.
     fn first_undefined_macro<'t>(&self, text: &'t str) -> Option<(usize, &'t str)> {
         let mut chars = TextCursor { text, at: 0 };
-        while let Some((offset, name)) = chars.invocation() {
+        while let Some((offset, name)) = chars.invocation_or_join(true) {
             if !self.macros.contains_key(name) && !PREDEFINED_MACROS.contains(&name) {
                 return Some((offset, name));
             }
@@ -1893,7 +1894,16 @@ impl Preprocessor {
                 .copied(),
         )
         .filter(|_| directive_position);
-        let message = if Self::is_known_directive(name) || Self::is_parser_directive(name) {
+        let message = if name == "`" {
+            "double-backtick stringification outside a macro definition is unsupported. \
+             Use a quoted string or macro quotes in a `define body."
+                .to_owned()
+        } else if matches!(name, "protect" | "endprotect") {
+            format!(
+                "legacy `{name} directives are unsupported. \
+                 Provide plain-text source without protection markers."
+            )
+        } else if Self::is_known_directive(name) || Self::is_parser_directive(name) {
             format!(
                 "compiler directive `{name} must begin its line; only `ifdef, `ifndef, \
                  `elsif, `else and `endif may stand in mid-line"
@@ -2722,11 +2732,15 @@ impl<'a> TextCursor<'a> {
     }
 
     fn invocation(&mut self) -> Option<(usize, &'a str)> {
+        self.invocation_or_join(false)
+    }
+
+    fn invocation_or_join(&mut self, report_join: bool) -> Option<(usize, &'a str)> {
         if self.at == 0 && !self.text.contains('`') {
             return None;
         }
         while let Some((start, token)) = self.macro_token(false) {
-            if !matches!(token, "``" | "`\"" | "`\\`\"") {
+            if !matches!(token, "`\"" | "`\\`\"") && (report_join || token != "``") {
                 return Some((start, &token[1..]));
             }
         }
@@ -3153,6 +3167,14 @@ value = `KEEP("a, \"quoted\", {braces}, [brackets], (parentheses)");
     #[test]
     fn undefined_macros_and_unknown_directives_are_refused_at_their_column() {
         for (source, line, column, message) in [
+            (
+                "module m `protect ();",
+                1,
+                10,
+                "legacy `protect directives are unsupported",
+            ),
+            ("x = ``NAME;", 1, 5, "double-backtick stringification"),
+            ("`define K 4\n`undef K\ny=`K;", 3, 3, "undefined macro `K"),
             (
                 "`inculde \"opts.vams\"\n",
                 1,
