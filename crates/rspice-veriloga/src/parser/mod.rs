@@ -1199,14 +1199,15 @@ impl<'a> Parser<'a> {
                     }) =>
             {
                 // SystemVerilog's explicitly unsigned integer is a four-state
-                // 32-bit variable. Keep ordinary Verilog-A integer declarations
+                // 32-bit reg. The IR integer marker is reserved for signed
+                // cross-domain values. Keep ordinary Verilog-A declarations
                 // (including a variable named `unsigned`) on their own path.
                 let start = self.current_span();
                 self.advance();
                 self.advance();
                 let items = self.parse_digital_decl_items()?;
                 module.digital_variables.push(DigitalVariableDecl {
-                    kind: DigitalVariableKind::Integer,
+                    kind: DigitalVariableKind::Reg,
                     signedness: Signedness::Unsigned,
                     range: Some(digital_routines::fixed_range(31, start)),
                     items,
