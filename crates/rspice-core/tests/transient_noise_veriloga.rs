@@ -1065,6 +1065,68 @@ endmodule
     }
 
     #[test]
+    fn circular_noise_tracks_delayed_wraps_after_late_activation_and_gain_refresh() {
+        let file = ModelFile::new(
+            "lategate",
+            r#"
+`include "disciplines.vams"
+module lategate(raw, out, en, g, n);
+  inout raw, out, en, g, n; electrical raw, out, en, g, n;
+  real x;
+  analog begin
+    x = 0.0;
+    if (V(en,n)>0.5) x = white_noise(1e-18, "gated");
+    I(raw,n) <+ V(raw,n) + x;
+    I(out,n) <+ V(out,n) - V(g,n)*absdelay(idtmod(1e13*x, 0.25, 1.0, -0.5), 0.375n);
+  end
+endmodule
+"#,
+        );
+        let deck = format!(
+            "delayed wrap\nx1 p q en g 0 lategate\nVen en 0 PWL(0 0 2n 0 3n 1 32n 1)\nVg g 0 PWL(0 1 15n 1 16n -2 32n -2)\n.va \"{}\" lategate\n.tran 1n 32n NOISEFMAX=500meg NOISESEED=7\n.end\n",
+            file.deck_path()
+        );
+        let result = run(&deck, 32e-9, NT);
+        let raw = result.try_voltage_waveform_named("p").unwrap();
+        let out = result.try_voltage_waveform_named("q").unwrap();
+        let mut integrated = vec![0.25];
+        let mut wraps = 0;
+        let wrap = |x: f64| (x + 0.5).rem_euclid(1.0) - 0.5;
+        for (i, &time) in result.time.iter().enumerate().skip(1) {
+            let candidate = integrated[i - 1] - raw[i] * 1e13 * (time - result.time[i - 1]);
+            if !(-0.5..0.5).contains(&candidate) {
+                wraps += 1;
+            }
+            integrated.push(wrap(candidate));
+            if time < 2.0 * NT {
+                assert!(raw[i].abs() < 1e-15);
+            }
+            if time < 4.0 * NT || (15.0 * NT..16.5 * NT).contains(&time) {
+                continue;
+            }
+            let delayed = time - 0.375 * NT;
+            let j = result.time.partition_point(|t| *t < delayed);
+            let gain = if time < 15.0 * NT { 1.0 } else { -2.0 };
+            let expected =
+                gain * wrap(integrated[j - 1] - raw[j] * 1e13 * (delayed - result.time[j - 1]));
+            assert!(
+                (out[i] - expected).abs() < 1e-8,
+                "delayed wrap at {time:e}: {} vs {expected}",
+                out[i]
+            );
+        }
+        assert!(wraps >= 2);
+        for k in 4..32 {
+            let arrival = (k as f64 + 0.375) * NT;
+            assert!(
+                result.time.iter().any(|t| (t - arrival).abs() < 1e-7 * NT),
+                "late activation missed {arrival:e}"
+            );
+        }
+        assert_noise_checkpoint(&Netlist::parse(&deck).unwrap(), &["p", "q"]);
+    }
+
+    #[test]
     fn circular_noise_tracks_only_a_stationary_deterministic_phase() {
         let error = refused(
             "drifting",

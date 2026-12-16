@@ -24,6 +24,7 @@ struct Span {
     start: f64,
     /// Interpolation approaches this value at the far end. A zero-width
     /// zi sample is visible exactly there, never smeared over the interval.
+    /// For circular paths this is the *unwrapped* phase displacement.
     before_end: f64,
     end: f64,
 }
@@ -64,11 +65,16 @@ impl Interval {
 
 /// All samples left of the delay window can be discarded. Read from the
 /// in-flight interval when the delay is shorter than this candidate step.
-fn delayed(history: &VecDeque<Interval>, current: Interval, delay: f64) -> Span {
+fn delayed(
+    history: &VecDeque<Interval>,
+    current: Interval,
+    delay: f64,
+    circular: Option<(CircularCut, f64)>,
+) -> Result<Span, VmError> {
     let first = history.front().unwrap_or(&current).begin + delay;
-    let read = |time: f64, right: bool| {
+    let read = |time: f64, right: bool| -> Result<(f64, f64), VmError> {
         if (time < first && !coincident(time, first)) || (!right && coincident(time, first)) {
-            return (0.0, 0.0);
+            return Ok((0.0, 0.0));
         }
         let index = history.partition_point(|interval| {
             let edge = interval.end + delay;
@@ -80,16 +86,37 @@ fn delayed(history: &VecDeque<Interval>, current: Interval, delay: f64) -> Span 
         });
         let interval = history.get(index).unwrap_or(&current);
         if coincident(interval.end + delay, time) {
-            return (interval.value.before_end, interval.value.end);
+            let before = if circular.is_some() {
+                interval.value.end
+            } else {
+                interval.value.before_end
+            };
+            return Ok((before, interval.value.end));
         }
         let value = interval.interpolate(time - delay);
-        (value, value)
+        // Interpolate before applying the wrap. Joining the two folded
+        // endpoints by a straight line invents a ramp across the cut.
+        let value = if let Some((branch, gain)) = circular {
+            gain * branch.displacement(value / gain)?
+        } else {
+            value
+        };
+        Ok((value, value))
     };
-    let (before_end, end) = read(current.end, false);
-    Span {
-        start: read(current.begin, true).1,
+    let (before_end, end) = read(current.end, false)?;
+    Ok(Span {
+        start: read(current.begin, true)?.1,
         before_end,
         end,
+    })
+}
+
+impl CircularCut {
+    fn displacement(self, unwrapped: f64) -> Result<f64, VmError> {
+        let phase = rspice_veriloga_runtime::arithmetic::IdtModOrigin::ZERO
+            .wrapped_value(self.phase + unwrapped, self.modulus, self.offset)
+            .map_err(|error| VmError::InvalidNumericResult(error.into()))?;
+        Ok(phase - self.phase)
     }
 }
 
@@ -224,6 +251,32 @@ impl Calls {
                 accepted: 0.0,
                 prior_input: 0.0,
             });
+        }
+        // A raw drive is held over each interval, so one circular phase
+        // and its slope determine the exact value at any fractional delay.
+        // Other combinations need additional interior knots or trajectories.
+        if !self.circular.is_empty() {
+            let mut discontinuous = vec![false; stages.len()];
+            for (i, stage) in stages.iter().enumerate() {
+                discontinuous[i] = stage.circular.is_some();
+                if stage.terms.prior.iter().any(|&(j, _)| discontinuous[j]) {
+                    match (&stage.transfer, stage.terms.prior.as_slice()) {
+                        (Transfer::Zi(_, _), _) => {}
+                        (Transfer::Delay(_), [(j, _)])
+                            if stage.terms.input == 0.0
+                                && stages[*j].circular.is_some()
+                                && stages[*j].terms.prior.is_empty() =>
+                        {
+                            discontinuous[i] = true;
+                        }
+                        _ => {
+                            return Err(VmError::NonRationalOperator(
+                                "idtmod cascade requiring additional interior wrap history",
+                            ));
+                        }
+                    }
+                }
+            }
         }
         let mut outputs = vec![Terms::default(); count];
         for &(row, _, gain) in fixed {
@@ -439,7 +492,10 @@ impl NoiseHistory {
                         value: input,
                     },
                     *delay,
-                ),
+                    stage.terms.prior.first().and_then(|&(source, gain)| {
+                        self.stages[source].circular.map(|branch| (branch, gain))
+                    }),
+                )?,
                 Transfer::Integral => {
                     if stage.shared == Some(0) {
                         values[i] = Span::held(0.0);
@@ -455,18 +511,15 @@ impl NoiseHistory {
                     } else {
                         0.5 * (input.start + input.before_end) * dt
                     };
+                    let before_end = stage.accepted + increment;
                     let end = if let Some(branch) = stage.circular {
-                        let raw = (branch.phase + stage.accepted) + increment;
-                        let phase = rspice_veriloga_runtime::arithmetic::IdtModOrigin::ZERO
-                            .wrapped_value(raw, branch.modulus, branch.offset)
-                            .map_err(|error| VmError::InvalidNumericResult(error.into()))?;
-                        phase - branch.phase
+                        branch.displacement(before_end)?
                     } else {
-                        stage.accepted + increment
+                        before_end
                     };
                     Span {
                         start: stage.accepted,
-                        before_end: end,
+                        before_end,
                         end,
                     }
                 }
@@ -653,6 +706,28 @@ mod tests {
             assert_eq!(probe(&original, time, 3.0), probe(&resumed, time, 3.0));
             original.commit(time, 3.0).unwrap();
             resumed.commit(time, 3.0).unwrap();
+        }
+    }
+
+    #[test]
+    fn delayed_phase_interpolates_before_wrapping_inside_a_step() {
+        let mut path = path(&[Transfer::Integral, Transfer::Delay(1.25)]);
+        path.stages[0].circular = Some(CircularCut {
+            slot: 0,
+            phase: 0.25,
+            modulus: 1.0,
+            offset: -0.5,
+            stationary: true,
+        });
+        path.commit(1.0, 0.5).unwrap();
+        let words = path.checkpoint_words();
+        let mut restored = path.clone();
+        restored.restore_words(&words, 1.0, 0.0).unwrap();
+        for history in [path, restored] {
+            assert_eq!(probe(&history, 1.5, 0.0), 0.125);
+            assert_eq!(probe(&history, 1.75, 0.0), -0.75);
+            assert_eq!(probe(&history, 2.0, 0.0), -0.625);
+            assert_eq!(probe(&history, 2.25, 0.0), -0.5);
         }
     }
 
