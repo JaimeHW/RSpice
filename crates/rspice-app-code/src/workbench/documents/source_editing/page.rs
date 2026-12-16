@@ -8,6 +8,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 #![cfg_attr(not(test), deny(clippy::panic, clippy::unreachable))]
 
+use crate::workbench::app::dialogs::veriloga_build_settings::PreprocessingDraft;
 use crate::{
     product::{ContentDigest, ProjectId},
     state::{ProjectSourceId, VerilogAPlacementHandoff},
@@ -185,12 +186,29 @@ pub struct VerilogAImportFormState {
     pub project_id: ProjectId,
     /// The root file, by the path it takes in the bundle.
     pub file_name: String,
+    /// Picked HDL files grouped with this root by the initial survey.
+    /// A file reached as a header may itself be the intended top.
+    pub root_choices: Vec<String>,
     /// Every file the import holds, root included, by the path it takes in
     /// the bundle: what was picked or dropped, what was read from the root's
     /// folder, and what Locate supplied.
     pub files: std::collections::BTreeMap<String, String>,
     /// The folder the root was read from, where its includes are looked for.
     pub folder: Option<std::path::PathBuf>,
+    /// Live text and the validated snapshot used by the most recent preview.
+    /// A pause during typing must never take text out of an editor.
+    pub preprocessing: PreprocessingDraft,
+    pub preview_preprocessing: Option<PreprocessingDraft>,
+    pub settings_open: bool,
+    pub dependencies_open: bool,
+    pub module_filter: String,
+    pub missing_folder: Option<String>,
+    pub survey_pending: bool,
+    pub survey_due: Option<std::time::Duration>,
+    /// Only unexpected destinations need a preview. Replan after a survey,
+    /// selection or catalog change, and always replan at publication.
+    pub destination_preview:
+        Option<crate::workbench::app::dialogs::library::veriloga_import::ImportDestinations>,
     /// What the root's includes reach, and the top modules it declares.
     pub closure: crate::state::workspace::ImportClosure,
     /// The library the cells go to. Only a writable library is offered.

@@ -15,7 +15,9 @@
 //! Add model files brings a Verilog-A file in without this dialog: its sheet
 //! asks the same questions, and [`import_veriloga_file`] makes the cells.
 
-use std::path::Path;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use egui::Context;
 
@@ -25,7 +27,7 @@ use crate::state::{
     CellViewRef, ProjectSourceBundle, ProjectSourceDependency, ProjectSourceFile,
     ProjectSourceOwner,
 };
-use crate::ui::widgets::{CommandForm, DialogChoice};
+use crate::ui::widgets::{CommandForm, DialogChoice, FormRows, TableColumn};
 use crate::workbench::app_state::Model;
 use crate::workbench::documents::source_editing::{
     PickedSource, VerilogAImportFormState, VerilogAWorkbenchState, close_veriloga_import_form,
@@ -87,14 +89,23 @@ fn import_bundle(
         .files
         .get(&form.file_name)
         .ok_or_else(|| format!("{} is not in the import.", form.file_name))?;
-    ProjectSourceBundle::try_new(
+    let mut bundle = ProjectSourceBundle::try_new(
         owner,
         form.file_name.as_str(),
         root.as_str(),
         imported_files(form)?,
         imported_edges(form)?,
     )
-    .map_err(|error| error.to_string())
+    .map_err(|error| error.to_string())?;
+    if form.preprocessing != Default::default() {
+        let file =
+            ProjectSourceFile::try_new(".rspice/veriloga-build.toml", form.profile().to_toml()?)
+                .map_err(|error| error.to_string())?;
+        bundle
+            .add_build_profile_file(&form.file_name, file)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(bundle)
 }
 
 fn systemverilog_message(file: &str, line: Option<usize>, message: &str) -> String {
@@ -220,31 +231,12 @@ fn copy_into_project(copy: &CopyPlan) -> Result<Vec<std::path::PathBuf>, String>
 fn keep_in_file(
     model: &Model,
     form: &VerilogAImportFormState,
-    module: &str,
     bundle: &mut ProjectSourceBundle,
 ) -> Result<Vec<std::path::PathBuf>, String> {
     let Some(folder) = form.folder.as_deref() else {
         return Ok(Vec::new());
     };
     let project_folder = model.workspace.content.project.data_root();
-    if !form.include_folders.is_empty() {
-        let mut profile =
-            rspice_simulation::project_veriloga::build_profile::VerilogABuildProfile::starter(
-                module,
-            );
-        // Every module of the file is a cell's, so none is singled out.
-        profile.entry_modules.clear();
-        profile.include_paths = form
-            .include_folders
-            .iter()
-            .map(|folder| folder.display().to_string())
-            .collect();
-        let file = ProjectSourceFile::try_new(".rspice/veriloga-build.toml", profile.to_toml()?)
-            .map_err(|error| error.to_string())?;
-        bundle
-            .add_build_profile_file(&form.file_name, file)
-            .map_err(|error| error.to_string())?;
-    }
     let (target, written) = match copy_plan(form, project_folder).filter(|_| form.copy) {
         Some(copy) => (
             project_folder.map_or_else(
@@ -255,9 +247,54 @@ fn keep_in_file(
         ),
         None => (folder.join(&form.file_name), Vec::new()),
     };
-    if let Err(error) =
+    let result =
         crate::state::workspace::keep_bundle_in_file(bundle, Some(&target), project_folder)
-    {
+            .and_then(|_| {
+                // A file may have changed while the form was open. A copy can
+                // also encounter a different, higher-priority header.
+                let base = if written.is_empty() {
+                    folder
+                } else {
+                    project_folder.unwrap_or(folder)
+                };
+                let mut current = bundle
+                    .files()
+                    .iter()
+                    .filter(|f| !bundle.is_build_profile(f.logical_path()))
+                    .map(|f| (f.logical_path().to_lowercase(), f.content()))
+                    .collect::<std::collections::BTreeMap<_, _>>();
+                let same = Some(bundle.root().content())
+                    == form.files.get(&form.file_name).map(String::as_str)
+                    && form
+                        .closure
+                        .files
+                        .iter()
+                        .filter(|file| file.include == ImportedInclude::Found)
+                        .all(|file| {
+                            let logical = if form.from_folders.contains(&file.path) {
+                                file.path.clone()
+                            } else {
+                                rspice_design::project_sources::disk_logical_path(
+                                    &base.join(&file.path).to_string_lossy(),
+                                )
+                                .unwrap_or_default()
+                            };
+                            current.remove(&logical.to_lowercase()).is_some_and(|text| {
+                                form.files
+                                    .get(&file.path)
+                                    .is_some_and(|expected| text == expected)
+                            })
+                        })
+                    && current.is_empty();
+                if !same {
+                    return Err(format!(
+                        "The files for {} changed. Read the modules again before creating cells.",
+                        form.file_name
+                    ));
+                }
+                Ok(())
+            });
+    if let Err(error) = result {
         for path in &written {
             let _ = std::fs::remove_file(path);
         }
@@ -274,10 +311,12 @@ fn import_refusal(
     messages: crate::workbench::MessageCatalog,
     form: &VerilogAImportFormState,
     libraries: &[String],
-    copy: Option<&CopyPlan>,
+    clash: Option<&str>,
 ) -> Option<String> {
+    if form.survey_pending {
+        return form.error.clone();
+    }
     let missing = form.closure.missing().collect::<Vec<_>>();
-    let clash = copy.filter(|_| form.copy).and_then(CopyPlan::clash);
     match (missing.as_slice(), &form.closure.modules) {
         ([], Err(reason)) => Some(messages.format(
             MessageId::VerilogAImportRefused,
@@ -286,10 +325,14 @@ fn import_refusal(
         ([], Ok(_)) if libraries.is_empty() => {
             Some(messages.text(MessageId::VerilogAImportNoLibrary))
         }
-        ([], Ok(_)) if form.chosen_modules().is_empty() => {
+        ([], Ok(modules)) if modules.is_empty() => {
+            Some(messages.text(MessageId::VerilogABuildSettingsNoModules))
+        }
+        ([], Ok(_)) if form.chosen.is_empty() => {
             Some(messages.text(MessageId::VerilogAImportNoModuleChosen))
         }
         ([], Ok(_)) => clash
+            .filter(|_| form.copy)
             .map(|file| messages.format(MessageId::VerilogAImportCopyClash, &[("file", file)]))
             .or_else(|| form.error.clone()),
         ([file], _) => Some(messages.format(
@@ -366,6 +409,299 @@ fn copy_hint(messages: &MessageCatalog, form: &VerilogAImportFormState, copy: &C
     }
 }
 
+/// Planning can walk the library and probe a large tree on disk. Do that
+/// once per relevant change. The commit still checks the live files and
+/// library, even if they changed while the dialog was open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportDestinations {
+    catalog: u64,
+    project_folder: Option<PathBuf>,
+    path: String,
+    copy_hint: Option<String>,
+    clash: Option<String>,
+    changes: Vec<(String, String, bool)>,
+}
+
+impl ImportDestinations {
+    fn read(model: &Model, form: &VerilogAImportFormState, messages: &MessageCatalog) -> Self {
+        let project = model.workspace.content.project.data_root();
+        let copy = copy_plan(form, project);
+        let changes = planned_cells(model, form)
+            .into_iter()
+            .filter(|(module, view, new)| !new || view.cell != module.name)
+            .map(|(module, view, new)| (module.name, view.display_path(), new))
+            .collect();
+        Self {
+            catalog: model.library_manager.catalog().stamp(),
+            project_folder: project.map(Path::to_path_buf),
+            path: shown_path(form, project),
+            copy_hint: copy.as_ref().map(|plan| copy_hint(messages, form, plan)),
+            clash: copy.as_ref().and_then(CopyPlan::clash).map(str::to_owned),
+            changes,
+        }
+    }
+
+    fn show_changes(&self, rows: &mut FormRows<'_>, messages: &MessageCatalog) {
+        if self.changes.is_empty() {
+            return;
+        }
+        let module = messages.text(MessageId::VerilogAImportModule);
+        let to = messages.text(MessageId::VerilogAImportDestination);
+        let add = messages.text(MessageId::VerilogAImportAddView);
+        let create = messages.text(MessageId::VerilogAImportNewCell);
+        let changes = self
+            .changes
+            .iter()
+            .map(|(name, dest, new)| {
+                let action = if *new { &create } else { &add };
+                vec![name.clone(), format!("{action} · {dest}")]
+            })
+            .collect::<Vec<_>>();
+        rows.table(
+            &[
+                TableColumn {
+                    header: &module,
+                    mono: true,
+                },
+                TableColumn {
+                    header: &to,
+                    mono: false,
+                },
+            ],
+            &changes,
+        );
+    }
+}
+
+fn settings_summary(form: &VerilogAImportFormState, messages: &MessageCatalog) -> String {
+    let profile = form
+        .preview_preprocessing
+        .as_ref()
+        .unwrap_or(&form.preprocessing);
+    [
+        (
+            MessageId::VerilogAImportOneFolder,
+            MessageId::VerilogAImportFoldersCount,
+            profile.include_paths.len(),
+        ),
+        (
+            MessageId::VerilogAImportOneDefine,
+            MessageId::VerilogAImportDefinesCount,
+            profile.defines.len(),
+        ),
+        (
+            MessageId::VerilogAImportOneUndefine,
+            MessageId::VerilogAImportUndefinesCount,
+            profile.undefines.len(),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(one, many, count)| match count {
+        0 => None,
+        1 => Some(messages.text(one)),
+        _ => Some(messages.format(many, &[("count", &count.to_string())])),
+    })
+    .collect::<Vec<_>>()
+    .join(" · ")
+}
+
+/// Absolute search roots have a logical spelling in the bundle. Show the
+/// original drive and directory here so the user can find the file on disk.
+fn external_header(form: &VerilogAImportFormState, path: &str) -> String {
+    let profile = form
+        .preview_preprocessing
+        .as_ref()
+        .unwrap_or(&form.preprocessing);
+    profile
+        .include_paths
+        .iter()
+        .find_map(|root| {
+            let prefix = rspice_design::project_sources::disk_logical_path(root)?;
+            let relative = Path::new(path).strip_prefix(&prefix).ok()?;
+            Some(Path::new(root).join(relative).display().to_string())
+        })
+        .unwrap_or_else(|| path.to_owned())
+}
+
+/// Missing files already have a Locate row. The disclosure is only for
+/// files the preprocessor actually resolved with these settings.
+fn dependencies(
+    rows: &mut FormRows<'_>,
+    form: &VerilogAImportFormState,
+    linked: bool,
+    open: &mut bool,
+    messages: &MessageCatalog,
+) {
+    let count = form.closure.files.len() - form.closure.missing().count();
+    if count == 0
+        || !rows.foldout(
+            &messages.text(MessageId::VerilogAImportDependencies),
+            &if count == 1 {
+                messages.text(MessageId::VerilogAImportOneDependency)
+            } else {
+                messages.format(
+                    MessageId::VerilogAImportDependencyCount,
+                    &[("count", &count.to_string())],
+                )
+            },
+            open,
+        )
+    {
+        return;
+    }
+    let files = form
+        .closure
+        .files
+        .iter()
+        .filter_map(|file| {
+            let (status, path) = match file.include {
+                ImportedInclude::Missing { .. } => return None,
+                ImportedInclude::BuiltIn => (MessageId::VerilogAImportBuiltIn, file.path.clone()),
+                ImportedInclude::Found if form.from_folders.contains(&file.path) => (
+                    MessageId::VerilogAImportExternal,
+                    external_header(form, &file.path),
+                ),
+                ImportedInclude::Found if linked => {
+                    let absolute = form
+                        .folder
+                        .as_ref()?
+                        .join(Path::new(&file.path).components().collect::<PathBuf>());
+                    (
+                        MessageId::VerilogAImportExternal,
+                        absolute.display().to_string(),
+                    )
+                }
+                ImportedInclude::Found => (MessageId::VerilogAImportBundled, file.path.clone()),
+            };
+            Some(vec![path, messages.text(status)])
+        })
+        .collect::<Vec<_>>();
+    let file = messages.text(MessageId::VerilogAImportFile);
+    let to = messages.text(MessageId::VerilogAImportLocation);
+    rows.table(
+        &[
+            TableColumn {
+                header: &file,
+                mono: true,
+            },
+            TableColumn {
+                header: &to,
+                mono: false,
+            },
+        ],
+        &files,
+    );
+}
+
+const FILTER_THRESHOLD: usize = 8;
+
+/// A lone module is normally chosen on arrival. A user may have explicitly
+/// deselected it before changing a macro hid the others. Offer it again
+/// without silently reversing their choice.
+fn show_module_choices(modules: &[DeclaredModule], chosen: &[String]) -> bool {
+    modules.len() > 1 || (modules.len() == 1 && chosen.is_empty())
+}
+
+fn module_choices(
+    rows: &mut FormRows<'_>,
+    modules: &[DeclaredModule],
+    chosen: &[String],
+    filter: &mut String,
+    messages: &MessageCatalog,
+) -> Option<Vec<String>> {
+    if !show_module_choices(modules, chosen) {
+        return None;
+    }
+    let label = messages.text(MessageId::VerilogAImportModules);
+    let searchable = modules.len() > FILTER_THRESHOLD;
+    let bulk = if searchable {
+        rows.filter_actions(
+            &label,
+            egui::Id::new("veriloga-import-filter"),
+            filter,
+            &messages.text(MessageId::VerilogAImportFilterModules),
+            &messages.text(MessageId::VerilogAImportSelectAll),
+            &messages.text(MessageId::VerilogAImportSelectNone),
+        )
+    } else {
+        None
+    };
+    let needle = if searchable {
+        filter.trim().to_ascii_lowercase()
+    } else {
+        String::new()
+    };
+    let selected = chosen.iter().collect::<BTreeSet<_>>();
+    let mut states = modules
+        .iter()
+        .map(|module| selected.contains(&module.name))
+        .collect::<Vec<_>>();
+    let mut matching = modules
+        .iter()
+        .zip(&mut states)
+        .filter(|(module, _)| {
+            needle.is_empty() || module.name.to_ascii_lowercase().contains(&needle)
+        })
+        .map(|(module, on)| (module.name.as_str(), on))
+        .collect::<Vec<_>>();
+    if let Some(select) = bulk {
+        for (_, on) in &mut matching {
+            **on = select;
+        }
+    }
+    let changed = if matching.is_empty() {
+        rows.derived(&messages.text(MessageId::VerilogAImportNoMatch));
+        false
+    } else {
+        rows.checks(if searchable { "" } else { &label }, &mut matching)
+    };
+    if searchable {
+        let visible = matching.iter().filter(|(_, on)| **on).count();
+        let total = states.iter().filter(|on| **on).count();
+        let mut count = messages.format(
+            MessageId::VerilogAImportSelected,
+            &[
+                ("selected", &total.to_string()),
+                ("total", &modules.len().to_string()),
+            ],
+        );
+        if total > visible {
+            count.push_str(" · ");
+            count.push_str(&messages.format(
+                MessageId::VerilogAImportHiddenSelections,
+                &[("count", &(total - visible).to_string())],
+            ));
+        }
+        rows.derived(&count);
+    }
+    (changed || bulk.is_some()).then(|| {
+        modules
+            .iter()
+            .zip(states)
+            .filter(|(_, on)| *on)
+            .map(|(module, _)| module.name.clone())
+            .collect()
+    })
+}
+
+/// Allow a burst of typing to settle before walking include directories.
+/// The optional manual refresh bypasses the delay, and commits draft text.
+const PREVIEW_DELAY: Duration = Duration::from_millis(350);
+
+fn refresh_due(
+    ctx: &Context,
+    form: &mut VerilogAImportFormState,
+    messages: &MessageCatalog,
+    now: Duration,
+) {
+    let Some(due) = form.survey_due else { return };
+    if due > now {
+        ctx.request_repaint_after(due - now);
+    } else if let Err(reason) = form.preview_modules(messages) {
+        form.error = Some(reason);
+    }
+}
+
 /// Draw Import Verilog-A/AMS while it is open, over the Verilog-A views'
 /// state, the model and the reader's messages. Returns whether the reader
 /// asked to import a plan that is ready.
@@ -380,15 +716,24 @@ pub(in crate::workbench) fn render_veriloga_import_dialog(
     messages: &MessageCatalog,
     ctx: &Context,
 ) -> bool {
-    let Some(form) = veriloga.import_form.clone() else {
+    let Some(form) = veriloga.import_form.as_mut() else {
         return false;
     };
+    let now = Duration::from_secs_f64(ctx.input(|input| input.time).max(0.0));
+    refresh_due(ctx, form, messages, now);
     let libraries = writable_libraries(&model.library_manager);
-    let plan = planned_cells(model, &form);
     let project_folder = model.workspace.content.project.data_root();
-    let copy = copy_plan(&form, project_folder);
-    let refusal = import_refusal(*messages, &form, &libraries, copy.as_ref());
-    let ready = refusal.is_none() && !plan.is_empty();
+    if form.destination_preview.as_ref().is_none_or(|preview| {
+        preview.catalog != model.library_manager.catalog().stamp()
+            || preview.project_folder.as_deref() != project_folder
+    }) {
+        form.destination_preview = Some(ImportDestinations::read(model, form, messages));
+    }
+    let Some(preview) = &form.destination_preview else {
+        return false;
+    };
+    let refusal = import_refusal(*messages, form, &libraries, preview.clash.as_deref());
+    let ready = refusal.is_none() && !form.survey_pending;
     let title = messages.text(MessageId::VerilogAImportTitle);
     let primary = messages.text(MessageId::VerilogAImportPrimary);
     let description = messages.text(MessageId::VerilogAImportDescription);
@@ -398,98 +743,169 @@ pub(in crate::workbench) fn render_veriloga_import_dialog(
     let modules_label = messages.text(MessageId::VerilogAImportModules);
     let not_found_label = messages.text(MessageId::VerilogAImportNotFound);
     let locate = messages.text(MessageId::VerilogAImportLocate);
-    let hint = copy.as_ref().map(|copy| copy_hint(messages, &form, copy));
-    let path = shown_path(&form, project_folder);
-    let missing = form
-        .closure
-        .missing()
-        .map(|file| file.path.clone())
-        .collect::<Vec<_>>();
-    let modules = form
-        .closure
-        .modules
-        .as_ref()
-        .map_or_else(|_| Vec::new(), Clone::clone);
-    let mut chosen = modules
-        .iter()
-        .map(|module| form.chosen.contains(&module.name))
-        .collect::<Vec<_>>();
+    let settings = messages.text(MessageId::VerilogAImportSettings);
+    let source_root = messages.text(MessageId::VerilogAImportSourceRoot);
+    let survey = messages.text(MessageId::VerilogAImportSurvey);
+    let includes = messages.text(MessageId::VerilogABuildSettingsIncludePaths);
+    let undefines = messages.text(MessageId::VerilogABuildSettingsUndefines);
+    let mut settings_open = form.settings_open;
+    let mut dependencies_open = form.dependencies_open;
+    let mut filter = form.module_filter.clone();
+    let mut preprocessing = form.preprocessing.clone();
+    let mut edited = false;
+    let mut folder = None;
+    let mut selected_root = None;
     let mut copy_on = form.copy;
     let mut picked = None;
     let mut locate_path = None;
-    let mut chosen_changed = false;
+    let mut chosen = None;
     let labels = [
         file_label.as_str(),
         library_label.as_str(),
         modules_label.as_str(),
         not_found_label.as_str(),
+        source_root.as_str(),
+        includes.as_str(),
+        undefines.as_str(),
     ];
-    let choice = CommandForm::new(&title, &primary)
+    let pending = messages.text(if form.survey_due.is_some() {
+        MessageId::VerilogAImportRefreshing
+    } else {
+        MessageId::VerilogAImportPending
+    });
+    let invalid_field = form.survey_pending && preprocessing.has_invalid_entry(messages);
+    let refreshing = form.survey_due.is_some() && !invalid_field;
+    let summary = if refreshing {
+        pending.clone()
+    } else {
+        settings_summary(form, messages)
+    };
+    let dialog = CommandForm::new(&title, &primary)
         .describe(&description)
         .fit_labels(ctx, &labels)
         .primary_enabled(ready)
         .status(match refusal.as_deref() {
+            _ if invalid_field && settings_open => Ok(None),
             Some(reason) => Err(reason),
+            None if form.survey_pending && !refreshing => Ok(Some(&pending)),
             None => Ok(None),
-        })
-        .show(ctx, |rows| {
-            rows.value_mono(&file_label, &path);
-            if let Some(hint) = hint.as_deref() {
-                rows.check_with_hint("", &copy_label, &mut copy_on, hint);
+        });
+    let dialog = if settings_open
+        || form.survey_pending
+        || form.error.is_some()
+        || preview.clash.is_some()
+    {
+        dialog.secondary(&survey).secondary_enabled(!invalid_field)
+    } else {
+        dialog
+    };
+    let choice = dialog.show_sections(ctx, |rows| {
+        if form.root_choices.len() > 1 {
+            selected_root = rows.select(
+                &file_label,
+                "veriloga-import-root",
+                &form.file_name,
+                &form.root_choices,
+            );
+            edited |= selected_root.is_some();
+        } else {
+            rows.value_mono(&file_label, &preview.path);
+        }
+        if let Some(hint) = preview.copy_hint.as_deref() {
+            rows.check_with_hint("", &copy_label, &mut copy_on, hint);
+        }
+        if libraries.is_empty() {
+            rows.value(&library_label, &form.library);
+        } else {
+            picked = rows.select(&library_label, LIBRARY_ID, &form.library, &libraries);
+        }
+        rows.group_enabled(!form.survey_pending && !edited, |rows| {
+            if let Ok(modules) = &form.closure.modules {
+                chosen = module_choices(rows, modules, &form.chosen, &mut filter, messages);
             }
-            if libraries.is_empty() {
-                rows.value(&library_label, &form.library);
-            } else {
-                picked = rows.select(&library_label, LIBRARY_ID, &form.library, &libraries);
+            if chosen.is_none() && picked.is_none() {
+                preview.show_changes(rows, messages);
             }
-            // One module is chosen by importing at all; several are each the
-            // reader's choice.
-            if modules.len() > 1 {
-                let mut items = modules
-                    .iter()
-                    .zip(chosen.iter_mut())
-                    .map(|(module, on)| (module.name.as_str(), on))
-                    .collect::<Vec<_>>();
-                chosen_changed = rows.checks(&modules_label, &mut items);
-            }
-            for (index, name) in missing.iter().enumerate() {
-                let label = if index == 0 {
-                    not_found_label.as_str()
-                } else {
-                    ""
-                };
-                if rows.value_action(label, name, &locate) {
-                    locate_path = Some(name.clone());
+            for (index, file) in form.closure.missing().enumerate() {
+                let label = if index == 0 { &not_found_label } else { "" };
+                if rows.value_action(label, &file.path, &locate) {
+                    locate_path = Some(file.path.clone());
                 }
             }
-            None
         });
-    if let Some(form) = veriloga.import_form.as_mut() {
-        if let Some(index) = picked
-            && let Some(library) = libraries.get(index)
-        {
-            form.library = library.clone();
+        if rows.foldout(&settings, &summary, &mut settings_open) {
+            if let Some(base) = &form.folder {
+                let options = form
+                    .source_folders()
+                    .into_iter()
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>();
+                if let Some(index) = rows.select(
+                    &source_root,
+                    "veriloga-import-source-folder",
+                    &base.display().to_string(),
+                    &options,
+                ) {
+                    folder = options.get(index).map(std::path::PathBuf::from);
+                    edited |= folder.as_ref() != Some(base);
+                }
+            }
+            edited |= preprocessing.render(rows, messages, form.missing_folder.as_deref());
+        }
+        let linked = form.folder.is_some()
+            && (project_folder.is_none() || (preview.copy_hint.is_some() && !copy_on));
+        rows.group_enabled(!form.survey_pending && !edited, |rows| {
+            dependencies(rows, form, linked, &mut dependencies_open, messages);
+        });
+        None
+    });
+    form.settings_open = settings_open;
+    form.dependencies_open = dependencies_open;
+    form.module_filter = filter;
+    if edited {
+        form.preprocessing = preprocessing;
+        if let Some(index) = selected_root {
+            form.select_root(index);
+        }
+        if let Some(folder) = folder {
+            form.select_source_folder(folder);
+        }
+        form.survey_pending = true;
+        form.survey_due = Some(now + PREVIEW_DELAY);
+        form.error = None;
+        form.missing_folder = None;
+        ctx.request_repaint_after(PREVIEW_DELAY);
+    }
+    if let Some(index) = picked
+        && let Some(library) = libraries.get(index)
+    {
+        form.library = library.clone();
+        form.destination_preview = None;
+        if !form.survey_pending {
             form.error = None;
         }
-        if chosen_changed {
-            form.chosen = modules
-                .iter()
-                .zip(&chosen)
-                .filter(|(_, on)| **on)
-                .map(|(module, _)| module.name.clone())
-                .collect();
+    }
+    if let Some(chosen) = chosen {
+        form.chosen = chosen;
+        form.destination_preview = None;
+        form.error = None;
+    }
+    if copy_on != form.copy {
+        form.copy = copy_on;
+        if !form.survey_pending {
             form.error = None;
         }
-        if copy_on != form.copy {
-            form.copy = copy_on;
-            form.error = None;
-        }
+    }
+    if choice == DialogChoice::Secondary
+        && let Err(error) = form.resurvey(messages)
+    {
+        form.error = Some(error);
     }
     if let Some(path) = locate_path {
         request_veriloga_import_locate(veriloga, &path);
     }
     match choice {
-        DialogChoice::Primary if ready => true,
+        DialogChoice::Primary if ready && !edited => true,
         DialogChoice::Ghost | DialogChoice::Cancelled => {
             close_veriloga_import_form(veriloga);
             false
@@ -518,6 +934,9 @@ pub fn publish_veriloga_import(
         .ok_or_else(|| "No HDL import is open.".to_owned())?;
     if form.project_id != model.workspace.content.project.id() {
         return Err("The active project changed while the import was open.".to_owned());
+    }
+    if form.survey_pending {
+        return Err("Read the modules with the current settings before creating cells.".to_owned());
     }
     if let Some(missing) = form.closure.missing().next() {
         return Err(format!("{} is missing.", missing.path));
@@ -582,7 +1001,7 @@ pub fn publish_veriloga_import(
     // A file read from this computer stays a file: the source is read from
     // it, and saved to it.
     #[cfg(not(target_arch = "wasm32"))]
-    let written = keep_in_file(model, &form, &plan[0].0.name, &mut bundle)?;
+    let written = keep_in_file(model, &form, &mut bundle)?;
     let bundle_id = bundle.id();
     if let Err(error) = model.publish_veriloga_cells(&plan, first_is_new, bundle, None) {
         #[cfg(not(target_arch = "wasm32"))]
@@ -676,6 +1095,88 @@ mod tests {
     const COUNT: &str = "module count(clk, q);\n  input clk;\n  output reg q;\n  always @(posedge clk) q <= !q;\nendmodule\n";
     const DOUBLER: &str = "package p; nettype real rnet; endpackage\nmodule doubler(x, y); import p::*; input rnet x; output rnet y; assign y = 2.0 * x; endmodule\n";
 
+    #[test]
+    fn a_debounced_macro_edit_keeps_the_remaining_unchecked_module_selectable() {
+        use rspice_simulation::project_veriloga::build_profile::resolve_veriloga_build_profile;
+        let mut h = harness();
+        let editor = &mut h.state.source_editing.veriloga;
+        let text = "module amplifier(p,n); inout p,n; electrical p,n; analog I(p,n) <+ V(p,n); endmodule\n`ifndef HIDE_SENSOR\nmodule sensor(p,n); inout p,n; electrical p,n; analog I(p,n) <+ 0.5 * V(p,n); endmodule\n`endif\n";
+        import_dropped_veriloga_sources(
+            &h.model,
+            editor,
+            vec![PickedSource {
+                name: "amplifier.va".into(),
+                contents: text.into(),
+                folder: None,
+            }],
+        )
+        .unwrap();
+        let messages = MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates);
+        let ctx = Context::default();
+        let form = editor.import_form.as_mut().unwrap();
+        assert_eq!(form.chosen, ["amplifier", "sensor"]);
+        form.chosen = vec!["sensor".into()];
+        form.preprocessing.define_draft = "HIDE_SENSOR=1".into();
+        form.survey_pending = true;
+        form.survey_due = Some(PREVIEW_DELAY);
+        refresh_due(&ctx, form, &messages, Duration::ZERO);
+        assert_eq!(form.chosen, ["sensor"]);
+        assert!(publish_veriloga_import(&mut h.model, editor).is_err());
+
+        let form = editor.import_form.as_mut().unwrap();
+        refresh_due(&ctx, form, &messages, PREVIEW_DELAY);
+        assert!(!form.survey_pending);
+        assert_eq!(form.survey_due, None);
+        assert_eq!(form.preprocessing.define_draft, "HIDE_SENSOR=1");
+        let modules = form.closure.modules.as_ref().unwrap();
+        assert_eq!(modules.len(), 1);
+        assert_eq!(modules[0].name, "amplifier");
+        assert!(form.chosen.is_empty());
+        assert!(show_module_choices(modules, &form.chosen));
+
+        form.chosen.push("amplifier".into());
+        let first = publish_veriloga_import(&mut h.model, editor).unwrap().first;
+        let bundle = h
+            .model
+            .workspace
+            .content
+            .project_sources
+            .bundle_for_owner(&ProjectSourceOwner::cell_view(first))
+            .unwrap();
+        let profile = resolve_veriloga_build_profile(bundle).unwrap().profile;
+        assert_eq!(profile.preprocessor.defines["HIDE_SENSOR"], "1");
+    }
+
+    #[test]
+    fn invalid_draft_keeps_the_entire_edit_and_blocks_a_stale_import() {
+        let mut h = harness();
+        let editor = &mut h.state.source_editing.veriloga;
+        import_dropped_veriloga_sources(
+            &h.model,
+            editor,
+            vec![PickedSource {
+                name: "count.v".into(),
+                contents: COUNT.into(),
+                folder: None,
+            }],
+        )
+        .unwrap();
+        let messages = MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates);
+        let form = editor.import_form.as_mut().unwrap();
+        form.preprocessing.include_draft = "valid".into();
+        form.preprocessing.define_draft = "3invalid=1".into();
+        assert!(form.preview_modules(&messages).is_err());
+        assert_eq!(form.preprocessing.include_draft, "valid");
+        assert!(form.preprocessing.include_paths.is_empty());
+        assert!(form.survey_pending);
+        assert!(publish_veriloga_import(&mut h.model, editor).is_err());
+        let form = editor.import_form.as_mut().unwrap();
+        form.preprocessing.define_draft = "VALID=1".into();
+        form.resurvey(&messages).unwrap();
+        assert_eq!(form.preprocessing.include_paths, ["valid"]);
+        assert!(!form.survey_pending);
+    }
+
     /// Browser picks deliver one in-memory file at a time. Locate must add
     /// the package to the same closure, without promoting it to a root.
     #[test]
@@ -730,6 +1231,179 @@ mod tests {
             .unwrap();
         assert_eq!(source.file_content("types.svh"), Some(header));
         assert_eq!(source.root().content(), root);
+    }
+
+    #[test]
+    fn import_profile_resurveys_dropped_systemverilog_and_keeps_only_the_active_header() {
+        use rspice_simulation::project_veriloga::build_profile::resolve_veriloga_build_profile;
+        let mut h = harness();
+        let editor = &mut h.state.source_editing.veriloga;
+        let root = "`ifdef USE_PACKAGE\n`ifndef __VAMS_ENABLE__\n`include \"types.svh\"\n`endif\n`else\n`include \"unavailable.svh\"\n`endif\nmodule doubler(x,y); import p::*; input rnet x; output rnet y; assign y=2.0*x; endmodule\n";
+        let header = "package p; nettype real rnet; endpackage\n";
+        let files = [
+            (
+                "wrapper.sv",
+                "`ifndef USE_PACKAGE\n`include \"device.sv\"\n`endif\n",
+            ),
+            ("device.sv", root),
+            ("active/types.svh", header),
+            ("unused/types.svh", "invalid"),
+            ("types.svh", "invalid"),
+        ];
+        import_dropped_veriloga_sources(
+            &h.model,
+            editor,
+            files
+                .into_iter()
+                .map(|(name, contents)| PickedSource {
+                    name: name.into(),
+                    contents: contents.into(),
+                    folder: None,
+                })
+                .collect(),
+        )
+        .unwrap();
+        let form = editor.import_form.as_mut().unwrap();
+        assert!(form.settings_open);
+        assert_eq!(form.root_choices, ["wrapper.sv", "device.sv"]);
+        assert_eq!(form.file_name, "wrapper.sv");
+        assert_eq!(
+            form.closure.missing().next().unwrap().path,
+            "unavailable.svh"
+        );
+        form.select_root(1);
+        form.preprocessing.include_paths = vec!["active".into(), "unused".into()];
+        form.preprocessing.define_draft = "USE_PACKAGE=1".to_owned();
+        form.preprocessing.undefine_draft = "__VAMS_ENABLE__".to_owned();
+        form.survey_pending = true;
+        assert!(publish_veriloga_import(&mut h.model, editor).is_err());
+        let form = editor.import_form.as_mut().unwrap();
+        form.resurvey(&MessageCatalog::new(
+            crate::workbench::UiTextLocale::EnglishUnitedStates,
+        ))
+        .unwrap();
+        assert_eq!(form.chosen, ["doubler"], "{:?}", form.closure);
+        let first = publish_veriloga_import(&mut h.model, editor).unwrap().first;
+        let bundle = h
+            .model
+            .workspace
+            .content
+            .project_sources
+            .bundle_for_owner(&ProjectSourceOwner::cell_view(first))
+            .unwrap();
+        assert_eq!(bundle.file_content("active/types.svh"), Some(header));
+        assert_eq!(bundle.root().logical_path(), "device.sv");
+        assert_eq!(
+            bundle.files().len(),
+            2,
+            "only the active header and profile"
+        );
+        let profile = resolve_veriloga_build_profile(bundle).unwrap().profile;
+        assert_eq!(profile.include_paths, ["active", "unused"]);
+        assert_eq!(profile.preprocessor.defines["USE_PACKAGE"], "1");
+        assert_eq!(profile.preprocessor.undefines, ["__VAMS_ENABLE__"]);
+        assert_eq!(
+            crate::state::workspace::survey_veriloga_bundle(bundle)
+                .unwrap()
+                .tops[0]
+                .name,
+            "doubler"
+        );
+    }
+
+    #[test]
+    fn import_profile_distinguishes_disk_folders_and_rejects_ambiguous_virtual_names() {
+        let mut h = harness();
+        let editor = &mut h.state.source_editing.veriloga;
+        let source = |name: &str, module: &str, folder: Option<&str>| PickedSource {
+            name: name.into(),
+            contents: format!("module {module}; endmodule\n"),
+            folder: folder.map(Into::into),
+        };
+        let conflict = vec![
+            source("gain.va", "amp", None),
+            source("Gain.va", "other", None),
+        ];
+        assert!(
+            import_dropped_veriloga_sources(&h.model, editor, conflict)
+                .unwrap_err()
+                .contains("distinct paths")
+        );
+        assert!(editor.import_form.is_none());
+        let distinct = vec![
+            source("gain.va", "amp", Some("one")),
+            source("gain.va", "other", Some("two")),
+        ];
+        import_dropped_veriloga_sources(&h.model, editor, distinct).unwrap();
+        assert_eq!(editor.import_form.as_ref().unwrap().chosen, ["amp"]);
+        assert_eq!(editor.import_queue[0].chosen, ["other"]);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn import_profile_selects_a_source_tree_and_refuses_changed_disk_content() {
+        let tree = std::env::temp_dir().join(format!("rspice-hdl-profile-{}", std::process::id()));
+        let models = tree.join("models");
+        let common = tree.join("common");
+        std::fs::create_dir_all(&models).unwrap();
+        std::fs::create_dir_all(&common).unwrap();
+        let root = "`include \"../common/gain.vh\"\n`include \"body.vh\"\n";
+        let body = "module gain; parameter real g = `GAIN; endmodule\n";
+        let header = common.join("gain.vh");
+        std::fs::write(&header, "`define GAIN 2\n").unwrap();
+        std::fs::write(common.join("body.vh"), body).unwrap();
+        std::fs::write(models.join("gain.va"), root).unwrap();
+        let mut h = harness();
+        let editor = &mut h.state.source_editing.veriloga;
+        import_dropped_veriloga_sources(
+            &h.model,
+            editor,
+            vec![read_source(&models.join("gain.va")).unwrap()],
+        )
+        .unwrap();
+        let form = editor.import_form.as_mut().unwrap();
+        assert!(form.settings_open);
+        form.select_source_folder(tree);
+        form.preprocessing.include_draft = "../common".to_owned();
+        let messages = MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates);
+        form.resurvey(&messages).unwrap();
+        assert_eq!(form.file_name, "models/gain.va");
+        assert_eq!(form.chosen, ["gain"], "{:?}", form.closure);
+        std::fs::write(&header, "`define GAIN 3\n").unwrap();
+        assert!(
+            publish_veriloga_import(&mut h.model, editor)
+                .err()
+                .unwrap()
+                .contains("changed")
+        );
+        editor
+            .import_form
+            .as_mut()
+            .unwrap()
+            .resurvey(&messages)
+            .unwrap();
+        let first = publish_veriloga_import(&mut h.model, editor).unwrap().first;
+        let bundle = h
+            .model
+            .workspace
+            .content
+            .project_sources
+            .bundle_for_owner(&ProjectSourceOwner::cell_view(first))
+            .unwrap();
+        assert_eq!(bundle.files().len(), 3);
+        assert_eq!(
+            crate::state::workspace::survey_veriloga_bundle(bundle)
+                .unwrap()
+                .tops[0]
+                .name,
+            "gain"
+        );
+        for path in [models.join("gain.va"), header, common.join("body.vh")] {
+            std::fs::remove_file(path).unwrap();
+        }
+        std::fs::remove_dir(&common).unwrap();
+        std::fs::remove_dir(&models).unwrap();
+        std::fs::remove_dir(models.parent().unwrap()).unwrap();
     }
 
     #[test]

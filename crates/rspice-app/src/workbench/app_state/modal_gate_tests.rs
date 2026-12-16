@@ -132,8 +132,18 @@ const OUTSIDE_THE_APPLICATION_GATE: &[GateRow] = &[
             rspice_app_code::workbench::documents::source_editing::VerilogAImportFormState {
                 project_id: state.model.workspace.content.project.id(),
                 file_name: "gain.va".to_owned(),
+                root_choices: vec!["gain.va".to_owned()],
                 files: std::collections::BTreeMap::new(),
                 folder: None,
+                preprocessing: Default::default(),
+                settings_open: false,
+                dependencies_open: false,
+                module_filter: String::new(),
+                survey_due: None,
+                missing_folder: None,
+                preview_preprocessing: None,
+                destination_preview: None,
+                survey_pending: false,
                 closure: rspice_app_state::state::workspace::ImportClosure {
                     files: Vec::new(),
                     edges: Vec::new(),

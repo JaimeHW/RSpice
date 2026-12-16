@@ -6,13 +6,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::state::workspace::{
-    DeclaredModule, ImportClosure, ImportedInclude, resolve_veriloga_import,
+    DeclaredModule, ImportClosure, ImportedInclude, resolve_veriloga_import_with_profile,
 };
 use crate::state::{LibraryManager, MAX_PROJECT_CODE_SOURCE_BYTES};
 use crate::workbench::MessageId;
 #[cfg(any(test, feature = "test-support"))]
 use crate::workbench::documents::source_editing::SourceEditingParts;
 use rspice_app_state::workbench::app_state::model::Model;
+use rspice_design::project_sources::{disk_logical_path, logical_include_folder};
+use rspice_simulation::project_veriloga::build_profile::{
+    VerilogABuildProfile, module_name_from_path,
+};
 
 use super::super::SourceEditingState;
 use super::super::VerilogAImportFormState;
@@ -275,44 +279,82 @@ fn is_hdl_root(name: &str) -> bool {
     crate::state::ViewType::of_hdl_root(name).is_some()
 }
 
-/// Open File > Import's form for each root among `picked`, the first now
-/// and the rest in turn. A root is a `.v`, `.va`, `.vams` or `.sv` file no other
-/// picked root includes; every picked file is a file each form can resolve.
+/// A disk pick from a different folder is a separate namespace. For each
+/// group the default survey only suggests which roots to queue. Keep every
+/// selected HDL file available even if that survey reached it as a header.
 fn open_veriloga_import_forms(
     model: &Model,
     veriloga: &mut VerilogAWorkbenchState,
     picked: Vec<PickedSource>,
 ) -> Result<(), String> {
-    let files = picked
-        .iter()
-        .map(|file| (file.name.clone(), file.contents.clone()))
-        .collect::<BTreeMap<_, _>>();
-    let candidates = picked
-        .iter()
-        .filter(|file| is_hdl_root(&file.name))
-        .collect::<Vec<_>>();
-    let included = candidates
-        .iter()
-        .flat_map(|candidate| {
-            let mut files = files.clone();
-            resolve_veriloga_import(&candidate.name, &mut files, &|_| None)
-                .files
-                .into_iter()
-                .filter(|file| file.include == ImportedInclude::Found)
-                .map(|file| file.path.to_lowercase())
-        })
-        .collect::<BTreeSet<_>>();
-    let mut forms = candidates
-        .into_iter()
-        .filter(|candidate| !included.contains(&candidate.name.to_lowercase()))
-        .map(|root| {
-            VerilogAImportFormState::read(
+    let mut groups = BTreeMap::<_, Vec<_>>::new();
+    for (index, file) in picked.iter().enumerate() {
+        groups
+            .entry(file.folder.as_ref())
+            .or_default()
+            .push((index, file));
+    }
+    let mut ordered = Vec::new();
+    for (folder, group) in groups {
+        let mut names = BTreeSet::new();
+        let mut files = BTreeMap::new();
+        for (_, file) in &group {
+            if !names.insert(file.name.to_lowercase()) {
+                return Err(format!(
+                    "More than one selected file is named {}. Import the files separately or give them distinct paths.",
+                    file.name
+                ));
+            }
+            // Reject absolute or escaping paths before the survey can read
+            // adjacent files or offer a copy into the project.
+            crate::state::ProjectSourceFile::try_new(&file.name, "").map_err(|e| e.to_string())?;
+            files.insert(file.name.clone(), file.contents.clone());
+        }
+        let (mut forms, mut included) = (Vec::new(), BTreeSet::new());
+        for (index, source) in group
+            .into_iter()
+            .filter(|(_, file)| is_hdl_root(&file.name))
+        {
+            let form = VerilogAImportFormState::read(
                 model,
-                root.name.clone(),
+                source.name.clone(),
                 files.clone(),
-                root.folder.clone(),
-            )
-        })
+                folder.cloned(),
+            );
+            included.extend(
+                form.closure
+                    .files
+                    .iter()
+                    .filter(|f| f.include == ImportedInclude::Found)
+                    .map(|f| f.path.to_lowercase()),
+            );
+            forms.push((index, form));
+        }
+        let (mut roots, mut nested): (Vec<_>, Vec<_>) = forms
+            .into_iter()
+            .partition(|(_, form)| !included.contains(&form.file_name.to_lowercase()));
+        // A cycle need not be active under the selected profile.
+        if roots.is_empty() && !nested.is_empty() {
+            roots.push(nested.remove(0));
+        }
+        for (_, nested) in nested {
+            let owner = roots
+                .iter()
+                .position(|(_, root)| {
+                    root.closure
+                        .files
+                        .iter()
+                        .any(|f| f.path == nested.file_name)
+                })
+                .unwrap_or(0);
+            roots[owner].1.root_choices.push(nested.file_name);
+        }
+        ordered.extend(roots);
+    }
+    ordered.sort_unstable_by_key(|(index, _)| *index);
+    let mut forms = ordered
+        .into_iter()
+        .map(|(_, form)| form)
         .collect::<Vec<_>>();
     if forms.is_empty() {
         return Err(match picked.as_slice() {
@@ -358,9 +400,19 @@ impl VerilogAImportFormState {
         .unwrap_or_default();
         let mut form = Self {
             project_id: model.workspace.content.project.id(),
+            root_choices: vec![file_name.clone()],
             file_name,
             files,
             folder,
+            preprocessing: Default::default(),
+            settings_open: false,
+            dependencies_open: false,
+            module_filter: String::new(),
+            missing_folder: None,
+            preview_preprocessing: None,
+            survey_pending: false,
+            survey_due: None,
+            destination_preview: None,
             closure: ImportClosure {
                 files: Vec::new(),
                 edges: Vec::new(),
@@ -375,6 +427,8 @@ impl VerilogAImportFormState {
             copy: true,
         };
         form.resolve();
+        form.settings_open =
+            form.closure.modules.is_err() || form.closure.missing().next().is_some();
         form.chosen = form
             .closure
             .modules
@@ -385,23 +439,162 @@ impl VerilogAImportFormState {
         form
     }
 
-    /// Walk the root's includes again: over the files the import holds, then
-    /// the root's folder and each include folder for any it does not hold
-    /// yet.
+    pub(crate) fn profile(&self) -> VerilogABuildProfile {
+        let mut profile = VerilogABuildProfile::starter(&module_name_from_path(&self.file_name));
+        profile.entry_modules.clear();
+        self.preview_preprocessing
+            .as_ref()
+            .unwrap_or(&self.preprocessing)
+            .clone()
+            .apply_to(&mut profile);
+        profile
+    }
+
+    pub(crate) fn select_root(&mut self, index: usize) {
+        let Some(name) = self.root_choices.get(index) else {
+            return;
+        };
+        if name == &self.file_name {
+            return;
+        }
+        name.clone_into(&mut self.file_name);
+        self.closure.files.clear();
+        self.closure.edges.clear();
+        self.closure.modules = Ok(Vec::new());
+        self.chosen.clear();
+        self.module_filter.clear();
+        self.error = None;
+        self.settings_open = true;
+        self.survey_pending = true;
+    }
+
+    /// Any ancestor can be the tree to copy. The selected file on disk
+    /// stays fixed while its relative name gains or loses a parent folder.
+    pub(crate) fn source_folders(&self) -> Vec<PathBuf> {
+        let Some(folder) = &self.folder else {
+            return Vec::new();
+        };
+        let root = folder.join(&self.file_name);
+        root.ancestors().skip(1).map(Path::to_path_buf).collect()
+    }
+
+    pub(crate) fn select_source_folder(&mut self, folder: PathBuf) {
+        let Some(base) = &self.folder else { return };
+        let path = base.join(&self.file_name);
+        let Ok(relative) = path.strip_prefix(&folder) else {
+            return;
+        };
+        for name in &mut self.root_choices {
+            if let Ok(relative) = base.join(&*name).strip_prefix(&folder) {
+                *name = relative.to_string_lossy().replace('\\', "/");
+            }
+        }
+        self.file_name = relative.to_string_lossy().replace('\\', "/");
+        self.files.clear();
+        self.folder = Some(folder);
+        self.survey_pending = true;
+    }
+
+    /// Read with pending text, retaining the editor (including an in-place
+    /// edit) exactly as typed. Publishing will use this same checked profile.
+    pub(crate) fn preview_modules(
+        &mut self,
+        messages: &crate::workbench::MessageCatalog,
+    ) -> Result<(), String> {
+        let editor = self.preprocessing.clone();
+        let result = self.resurvey(messages);
+        if self.preprocessing != editor {
+            let checked = std::mem::replace(&mut self.preprocessing, editor);
+            self.preview_preprocessing = result.is_ok().then_some(checked);
+        }
+        result
+    }
+
+    pub(crate) fn resurvey(
+        &mut self,
+        messages: &crate::workbench::MessageCatalog,
+    ) -> Result<(), String> {
+        self.survey_due = None;
+        self.survey_pending = true;
+        self.preview_preprocessing = None;
+        let mut draft = self.preprocessing.clone();
+        draft.take_pending(messages)?;
+        self.preprocessing = draft;
+        self.profile().to_toml()?;
+        if let Some(folder) = &self.folder {
+            let source = read_beside_root(Some(folder), &self.file_name)
+                .ok_or_else(|| format!("{} could not be read.", self.file_name))?;
+            self.files.clear();
+            self.files.insert(self.file_name.clone(), source);
+            self.from_folders.clear();
+        }
+        self.resolve();
+        self.survey_pending = false;
+        Ok(())
+    }
+
+    /// File-backed search paths are relative to the main file, virtual
+    /// ones to the bundle. Absolute folders stay external on a copy.
     fn resolve(&mut self) {
-        let folder = self.folder.clone();
-        let folders = self.include_folders.clone();
+        self.destination_preview = None;
+        self.missing_folder = self.preprocessing.missing_folder(
+            self.folder
+                .as_ref()
+                .map(|folder| folder.join(&self.file_name)),
+        );
+        let profile = self.profile();
+        let mut search = Vec::new();
+        let mut external = Vec::new();
+        for path in &profile.include_paths {
+            if let Some(folder) = &self.folder {
+                if let Some(logical) = disk_logical_path(path) {
+                    external.push((logical.clone(), PathBuf::from(path)));
+                    search.push(logical);
+                } else {
+                    let file = folder.join(&self.file_name);
+                    let Some(root) = disk_logical_path(&folder.to_string_lossy()) else {
+                        continue;
+                    };
+                    let joined = file.parent().unwrap_or(folder).join(path);
+                    let relative = disk_logical_path(&joined.to_string_lossy()).and_then(|p| {
+                        Path::new(&p)
+                            .strip_prefix(&root)
+                            .ok()
+                            .map(|p| p.to_string_lossy().into_owned())
+                    });
+                    let Some(relative) = relative else {
+                        self.closure.files.clear();
+                        self.closure.edges.clear();
+                        self.closure.modules = Err(format!(
+                            "Choose a source folder containing the include folder {path}."
+                        ));
+                        self.error = None;
+                        return;
+                    };
+                    search.push(relative);
+                }
+            } else if let Some(logical) = logical_include_folder(None, path) {
+                search.push(logical);
+            } else {
+                self.closure.files.clear();
+                self.closure.edges.clear();
+                self.closure.modules = Err(format!(
+                    "Use a folder inside the selected files for {path}."
+                ));
+                self.error = None;
+                return;
+            }
+        }
         let from_folders = std::cell::RefCell::new(BTreeSet::new());
         let read = |logical: &str| {
-            read_beside_root(folder.as_deref(), logical).or_else(|| {
-                let found = folders
-                    .iter()
-                    .find_map(|folder| read_beside_root(Some(folder), logical));
-                if found.is_some() {
+            for (prefix, folder) in &external {
+                if let Ok(path) = Path::new(logical).strip_prefix(prefix) {
+                    let source = read_beside_root(Some(folder), path.to_str()?)?;
                     from_folders.borrow_mut().insert(logical.to_owned());
+                    return Some(source);
                 }
-                found
-            })
+            }
+            read_beside_root(self.folder.as_deref(), logical)
         };
         let before = self
             .closure
@@ -409,8 +602,15 @@ impl VerilogAImportFormState {
             .iter()
             .flatten()
             .map(|module| module.name.clone())
-            .collect::<Vec<_>>();
-        self.closure = resolve_veriloga_import(&self.file_name, &mut self.files, &read);
+            .collect::<BTreeSet<_>>();
+        self.closure = resolve_veriloga_import_with_profile(
+            &self.file_name,
+            &mut self.files,
+            &read,
+            &profile.preprocessor,
+            &search,
+            self.folder.is_some(),
+        );
         if crate::state::ViewType::of_hdl_root(&self.file_name)
             == Some(crate::state::ViewType::SystemVerilog)
             && self.closure.modules.is_err()
@@ -425,22 +625,24 @@ impl VerilogAImportFormState {
         self.from_folders.extend(from_folders.into_inner());
         // A module the walk reads for the first time, once a located file
         // completes the source, is chosen like every module was at first.
-        let arrived = self
+        let selected = self.chosen.iter().collect::<BTreeSet<_>>();
+        self.chosen = self
             .closure
             .modules
             .iter()
             .flatten()
-            .filter(|module| !before.contains(&module.name))
+            .filter(|module| !before.contains(&module.name) || selected.contains(&module.name))
             .map(|module| module.name.clone())
-            .collect::<Vec<_>>();
-        self.chosen.extend(arrived);
+            .collect();
         self.error = None;
     }
-
     /// `contents` is the missing file `path`: keep it and walk the includes
     /// again, which may reach files it includes in turn. A file read from
     /// this computer is found through its folder instead.
     pub(crate) fn locate(&mut self, path: String, contents: String) {
+        if let Some(checked) = self.preview_preprocessing.take() {
+            self.preprocessing = checked;
+        }
         self.files.insert(path, contents);
         self.resolve();
     }
@@ -449,7 +651,14 @@ impl VerilogAImportFormState {
     /// holds it under the name the include asks for becomes an include
     /// folder, and the includes are walked again.
     pub(crate) fn locate_folder(&mut self, path: &str, located: &Path) {
+        if let Some(checked) = self.preview_preprocessing.take() {
+            self.preprocessing = checked;
+        }
         let folder = include_folder_of(path, located);
+        let path = folder.display().to_string();
+        if !self.preprocessing.include_paths.contains(&path) {
+            self.preprocessing.include_paths.push(path);
+        }
         if !self.include_folders.contains(&folder) {
             self.include_folders.push(folder);
         }
@@ -458,11 +667,12 @@ impl VerilogAImportFormState {
 
     /// The top modules that get a cell, in the order the file declares them.
     pub(crate) fn chosen_modules(&self) -> Vec<DeclaredModule> {
+        let selected = self.chosen.iter().collect::<BTreeSet<_>>();
         self.closure
             .modules
             .iter()
             .flatten()
-            .filter(|module| self.chosen.contains(&module.name))
+            .filter(|module| selected.contains(&module.name))
             .cloned()
             .collect()
     }

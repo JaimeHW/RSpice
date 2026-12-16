@@ -14,6 +14,67 @@ use rspice_app_code::workbench::documents::source_editing;
 use rspice_app_state::state::workspace::ImportedInclude;
 use rspice_app_state::state::{CellViewRef, ProjectSourceOwner};
 
+/// A shared compile must use each instance's own inspector spelling in
+/// both the analog equation and the messages retained in the Run console.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_instance_query_matches_the_inspector_and_run_console() {
+    use crate::feature_tests::engineer::{Engineer, pin};
+    use egui::accesskit::Role;
+    use rspice_app_state::state::Point;
+
+    let mut e = Engineer::new_project("identity");
+    e.module(
+        "reporter",
+        "Verilog-A",
+        r#"`include "disciplines.vams"
+module reporter(p,n);
+  inout p,n; electrical p,n;
+  analog begin
+    @(initial_step) $display("reported %m %s", $simparam$str("instance"));
+    V(p,n) <+ ($simparam$str("instance") == "X1");
+  end
+endmodule
+"#,
+    );
+    e.top_sheet();
+    for (x, name, node) in [(160, "X1", "first"), (560, "X2", "second")] {
+        let block = e.place("reporter", "reporter", (x, 200), &[("Name", name)]);
+        e.tap(Point::new(x, 200));
+        let inspector = e
+            .step(Vec::new())
+            .iter()
+            .find(|c| c.role == Role::TextInput && c.label == "Name")
+            .unwrap();
+        assert_eq!(inspector.value, name);
+        e.escape();
+        e.label(pin(&block, "p"), node);
+        e.ground(pin(&block, "n"));
+        let load = e.place(
+            "resistor",
+            "Resistor",
+            (x + 200, 200),
+            &[("Resistance, Ω", "1k")],
+        );
+        e.connect(&load, &[node, "0"]);
+    }
+    e.transient("100p", "2n");
+    let run = e.run();
+    for (name, node, expected) in [("X1", "first", 1.), ("X2", "second", 0.)] {
+        let message = format!("reported {name} {name}");
+        assert!(
+            run.log
+                .lines()
+                .iter()
+                .any(|row| row.message.contains(&message)),
+            "missing {message}: {:?}",
+            run.log.lines()
+        );
+        let volts = e.measure(&format!("avg(V({node}), 1n, 1.5n)"));
+        assert!((volts - expected).abs() < 1e-8, "{name} produced {volts} V");
+    }
+}
+
 /// A root whose parameter and body live in files of their own, as the model
 /// authors' sources keep them.
 const ROOT: &str = "`include \"disciplines.vams\"\nmodule gainer(a, b);\n  inout a, b;\n  electrical a, b;\n`include \"params.inc\"\n  analog begin\n`include \"body.inc\"\n  end\nendmodule\n";
@@ -186,7 +247,8 @@ pub(super) fn named(output: &egui::FullOutput, name: &str) -> Option<egui::Rect>
         .accesskit_update
         .iter()
         .flat_map(|update| update.nodes.iter())
-        .find(|(_, node)| node.label() == Some(name) || node.value() == Some(name))
+        .filter(|(_, node)| node.label() == Some(name) || node.value() == Some(name))
+        .min_by_key(|(_, node)| node.role() != egui::accesskit::Role::TextInput)
         .and_then(|(_, node)| node.bounds())
         .map(|bounds| {
             egui::Rect::from_min_max(
@@ -216,6 +278,194 @@ pub(super) fn click(ctx: &egui::Context, app: &mut RSpiceApp, name: &str) {
         vec![egui::Event::PointerMoved(at), button(true)],
     );
     frame_with(ctx, app, DESKTOP, vec![button(false)]);
+}
+
+#[test]
+fn import_section_headers_share_a_rule_and_take_clicks_to_the_window_edge() {
+    let mut app = open_project_app();
+    let ctx = themed_context();
+    let source = "`include \"disciplines.vams\"\nmodule gain; endmodule\n";
+    app.execute_command_key(SourceCommand::ImportVerilogA.key());
+    source_editing::complete_veriloga_files_pick(
+        &mut app.source_editing_parts(),
+        &[("gain.va", source)],
+        None,
+    );
+    frame(&ctx, &mut app, DESKTOP);
+    let output = frame(&ctx, &mut app, DESKTOP);
+    let settings = named(&output, "Preprocessor settings").unwrap();
+    let files = named(&output, "Dependencies, 1 file").unwrap();
+    let right =
+        named(&output, "Create cells").unwrap().right() + rspice_ui_kit::widgets::DIALOG_BODY_INSET;
+    assert!(
+        (settings.right() - right).abs() <= 1.0,
+        "{settings:?}, edge {right}"
+    );
+    assert!((settings.center().x - DESKTOP.x * 0.5).abs() <= 1.0);
+    assert_eq!(settings.x_range(), files.x_range());
+    assert!((settings.bottom() - files.top()).abs() <= 1.0);
+    let edge = egui::pos2(files.left() + 2.0, files.center().y);
+    let button = |pressed| egui::Event::PointerButton {
+        pos: edge,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame_with(
+        &ctx,
+        &mut app,
+        DESKTOP,
+        vec![egui::Event::PointerMoved(edge), button(true)],
+    );
+    frame_with(&ctx, &mut app, DESKTOP, vec![button(false)]);
+    assert!(form(&app).dependencies_open);
+}
+
+#[test]
+fn import_tables_touch_and_the_source_folder_has_equal_padding() {
+    let mut app = open_project_app();
+    let ctx = themed_context();
+    let source = "`include \"disciplines.vams\"\nmodule gain; endmodule\n";
+    let folder = folder_with("layout", &[("gain.va", source)]);
+    app.execute_command_key(SourceCommand::ImportVerilogA.key());
+    source_editing::complete_veriloga_files_pick(
+        &mut app.source_editing_parts(),
+        &[("gain.va", source)],
+        Some(&folder),
+    );
+    click(&ctx, &mut app, "Preprocessor settings");
+    frame(&ctx, &mut app, DESKTOP);
+    let output = frame(&ctx, &mut app, DESKTOP);
+    std::fs::remove_file(folder.join("gain.va")).unwrap();
+    std::fs::remove_dir(folder).unwrap();
+
+    let heading = |name: &str| {
+        output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .map(|(_, node)| node)
+            .find(|node| {
+                node.role() == egui::accesskit::Role::Heading && node.label() == Some(name)
+            })
+            .and_then(|node| node.bounds())
+            .unwrap_or_else(|| panic!("no visible heading for {name}"))
+            .y0 as f32
+    };
+    let bounds = |name: &str| named(&output, name).unwrap_or_else(|| panic!("missing {name}"));
+    let folder = bounds("Source folder");
+    let above = folder.top() - bounds("Preprocessor settings").bottom();
+    let below = heading("Include folders") - folder.bottom();
+    assert!(
+        above > 0.0 && (above - below).abs() < 1.0,
+        "above {above}, below {below}"
+    );
+    for (table, next) in [
+        ("Include folders", "Defines"),
+        ("Defines", "Undefines"),
+        ("Undefines", "Dependencies, 1 file"),
+    ] {
+        let gap = heading(next) - bounds(table).bottom();
+        assert!(gap.abs() < 1.0, "{gap} points between {table} and {next}");
+    }
+}
+
+#[test]
+fn import_filters_modules_without_changing_hidden_selections() {
+    let mut app = open_project_app();
+    let ctx = themed_context();
+    let source = (0..12)
+        .map(|i| format!("module stage_{i}; endmodule\n"))
+        .collect::<String>();
+    app.execute_command_key(SourceCommand::ImportVerilogA.key());
+    source_editing::complete_veriloga_files_pick(
+        &mut app.source_editing_parts(),
+        &[("stages.va", &source)],
+        None,
+    );
+    assert_eq!(form(&app).chosen.len(), 12);
+    click(&ctx, &mut app, "Filter modules");
+    frame_with(
+        &ctx,
+        &mut app,
+        DESKTOP,
+        vec![egui::Event::Text("STAGE_1".into())],
+    );
+    click(&ctx, &mut app, "None");
+    let selected = form(&app).chosen;
+    assert_eq!(selected.len(), 9);
+    assert!(selected.iter().all(|name| !name.starts_with("stage_1")));
+    click(&ctx, &mut app, "All");
+    assert_eq!(form(&app).chosen.len(), 12);
+}
+
+#[test]
+fn import_exposes_a_deselected_module_when_a_macro_hides_the_other_one() {
+    let mut app = open_project_app();
+    let ctx = themed_context();
+    let source =
+        "module amplifier; endmodule\n`ifndef HIDE_SENSOR\nmodule sensor; endmodule\n`endif\n";
+    app.execute_command_key(SourceCommand::ImportVerilogA.key());
+    source_editing::complete_veriloga_files_pick(
+        &mut app.source_editing_parts(),
+        &[("amplifier.va", source)],
+        None,
+    );
+    click(&ctx, &mut app, "amplifier");
+    assert_eq!(form(&app).chosen, ["sensor"]);
+    click(&ctx, &mut app, "Preprocessor settings");
+    click(&ctx, &mut app, "Defines");
+    let idle = frame(&ctx, &mut app, DESKTOP);
+    let editor = named(&idle, "Defines").unwrap();
+    frame_with(
+        &ctx,
+        &mut app,
+        DESKTOP,
+        vec![egui::Event::Text("HIDE_SENSOR=1".into())],
+    );
+    let pending = frame(&ctx, &mut app, DESKTOP);
+    assert_eq!(named(&pending, "Defines"), Some(editor));
+    assert!(
+        pending
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("sensor") && node.is_disabled())
+    );
+    assert!(app.commit_veriloga_import().is_err());
+    // egui advances the synthetic clock each frame. No refresh click is needed.
+    for _ in 0..32 {
+        if !form(&app).survey_pending {
+            break;
+        }
+        frame(&ctx, &mut app, DESKTOP);
+    }
+    let updated = form(&app);
+    assert!(!updated.survey_pending);
+    assert_eq!(updated.closure.modules.unwrap().len(), 1);
+    assert!(updated.chosen.is_empty());
+    click(&ctx, &mut app, "amplifier");
+    assert_eq!(form(&app).chosen, ["amplifier"]);
+    let view = app.commit_veriloga_import().unwrap();
+    assert_eq!(view.cell, "amplifier");
+    let bundle = app
+        .state
+        .model
+        .workspace
+        .content
+        .project_sources
+        .bundle_for_owner(&ProjectSourceOwner::cell_view(view))
+        .unwrap();
+    let saved =
+        rspice_simulation::project_veriloga::build_profile::resolve_veriloga_build_profile(bundle)
+            .unwrap();
+    assert_eq!(saved.profile.preprocessor.defines["HIDE_SENSOR"], "1");
 }
 
 fn form(
