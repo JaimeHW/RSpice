@@ -1,0 +1,202 @@
+//! Independent circuit solve from the device stamp, without the engine.
+//! All models in this file are linear for a fixed control voltage.
+
+use rspice_veriloga::{CompilerOptions, VerilogACompiler, device::VerilogADevice};
+
+fn solve(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Vec<f64> {
+    assert!(a.iter().flatten().chain(&b).all(|v| v.is_finite()));
+    for i in 0..b.len() {
+        let k = (i..b.len())
+            .max_by(|&j, &k| a[j][i].abs().total_cmp(&a[k][i].abs()))
+            .unwrap();
+        a.swap(i, k);
+        b.swap(i, k);
+        let pivot = a[i][i];
+        assert!(pivot.abs() > 1e-16, "singular at row {i}, matrix {a:?}");
+        b[i] /= pivot;
+        for x in &mut a[i] {
+            *x /= pivot;
+        }
+        for r in 0..b.len() {
+            if r != i {
+                let f = a[r][i];
+                b[r] -= f * b[i];
+                for c in 0..b.len() {
+                    a[r][c] -= f * a[i][c];
+                }
+            }
+        }
+    }
+    assert!(b.iter().all(|v| v.is_finite()));
+    b
+}
+
+struct Circuit {
+    device: VerilogADevice,
+    size: usize,
+    switches: Vec<usize>,
+}
+
+impl Circuit {
+    fn new(body: &str) -> Self {
+        let source = format!(
+            "module dut(p,g); inout p,g; electrical p,g;
+            branch(p) a,b; integer i,j; real k; parameter integer n=1;
+            analog begin {body} end endmodule"
+        );
+        let report = VerilogACompiler::new(CompilerOptions::default())
+            .compile_runtime(&source, None)
+            .unwrap_or_else(|error| panic!("{source}\n{error}"));
+        let end = 2 + report.model.internal_nodes;
+        let size = end + report.model.branch_sources.len();
+        let switches = report.model.switch_branch_variables.clone();
+        let mut device = VerilogADevice::try_new_with_canonical_ir(
+            "X1",
+            report.model,
+            &report.canonical_ir,
+            &[1, 2],
+        )
+        .unwrap();
+        device.set_internal_node_indices(&(3..=end).collect::<Vec<_>>());
+        device.set_branch_current_indices(&((end + 1)..=size).collect::<Vec<_>>());
+        Self {
+            device,
+            size,
+            switches,
+        }
+    }
+
+    /// Drive p from a Norton source and clamp g. The remaining rows belong
+    /// to the device, including any private branch current unknowns.
+    fn stamp(&mut self, gate: f64, conductance: f64, current: f64) -> (Vec<Vec<f64>>, Vec<f64>) {
+        let mut a = vec![vec![0.; self.size]; self.size];
+        let mut b = vec![0.; self.size];
+        let mut point = b.clone();
+        point[1] = gate;
+        a[0][0] = conductance;
+        b[0] = current;
+        a[1][1] = 1.;
+        b[1] = gate;
+        self.device
+            .try_stamp(&point, |r, c, v| a[r][c] += v, |r, v| b[r] += v)
+            .unwrap();
+        (a, b)
+    }
+
+    fn pullup(&mut self, gate: f64) -> Vec<f64> {
+        let (a, b) = self.stamp(gate, 1e-3, 5e-3);
+        solve(a, b)
+    }
+
+    fn accepted_kind(&self) -> f64 {
+        let checkpoint = self.device.checkpoint_state().unwrap();
+        checkpoint.accepted.variables[self.switches[0]]
+    }
+}
+
+fn close(actual: f64, expected: f64) {
+    assert!(
+        (actual - expected).abs() < 1e-9,
+        "got {actual}, expected {expected}"
+    );
+}
+
+#[test]
+fn branch_matrix_matches_external_load() {
+    for body in ["if(V(g)>0.5)V(p)<+0;", "if(V(g)>0.5)V(p)<+0;else I(p)<+0;"] {
+        let mut circuit = Circuit::new(body);
+        assert_eq!(circuit.switches.len(), 1, "{body}");
+        assert_eq!(circuit.size, 3);
+        for gate in [0., 1., 0.] {
+            let (a, b) = circuit.stamp(gate, 1e-3, 5e-3);
+            // The anonymous branch's canonical direction is ground to p.
+            close(a[0][2], -gate);
+            close(a[2][0], -gate);
+            close(a[2][2], 1. - gate);
+            let solved = solve(a, b);
+            close(solved[0], 5. * (1. - gate));
+            close(-solved[2], 5e-3 * gate);
+        }
+    }
+}
+
+#[test]
+fn branch_guard_retains_source_order_and_skips_invalid_arithmetic() {
+    for (body, off, on, switches) in [
+        ("if(V(g)>0.5) V(a)<+ln(V(g))+2;", 5., 2., 1),
+        ("if(abs(V(g))>0.5) V(a)<+2;", 5., 2., 1),
+        ("k=V(g); if(k) begin k=0; V(a)<+2; end else k=1;", 5., 2., 1),
+        (
+            "if (V(g)>0) if(V(p)>-1) V(a)<+2; if(V(g)>0.5) V(a)<+1;",
+            5.,
+            3.,
+            1,
+        ),
+        ("V(a)<+2; if(V(g)>0.5) V(a)<+1;", 2., 3., 0),
+        ("if(V(g)>0.5) V(a)<+1; else V(a)<+2;", 2., 1., 0),
+        ("if(n==1) V(a)<+3;", 3., 3., 0),
+        ("if(n==0) V(a)<+3;", 5., 5., 0),
+        (
+            "if(V(g)>0.5) V(a)<+2; I(a)<+1e-3; if(V(g)>0.5) V(a)<+1;",
+            4.,
+            1.,
+            1,
+        ),
+    ] {
+        let mut circuit = Circuit::new(body);
+        assert_eq!(circuit.switches.len(), switches, "{body}");
+        close(circuit.pullup(0.)[0], off);
+        close(circuit.pullup(1.)[0], on);
+    }
+}
+
+#[test]
+fn branch_guards_follow_solver_phase_and_held_event_state() {
+    use rspice_veriloga_runtime::AnalogAnalysisPhase::{Equilibrium, Point};
+
+    let mut phase = Circuit::new("if(analysis(\"static\")) V(a)<+1;");
+    assert!(phase.switches.is_empty());
+    phase
+        .device
+        .try_begin_analysis_in_phase(2, Equilibrium)
+        .unwrap();
+    close(phase.pullup(0.)[0], 1.);
+    phase.device.try_set_analysis_phase(Point).unwrap();
+    close(phase.pullup(0.)[0], 5.);
+
+    let mut held = Circuit::new("@(initial_step) k=V(g); if(k>0.5) V(a)<+1;");
+    for gate in [1., 0.] {
+        held.device.try_begin_analysis(2).unwrap();
+        held.device.try_set_analysis_step(true, false).unwrap();
+        let expected = if gate == 1. { 1. } else { 5. };
+        close(held.pullup(gate)[0], expected);
+        held.device.try_advance_state().unwrap();
+        held.device.try_set_analysis_step(false, false).unwrap();
+        close(held.pullup(1. - gate)[0], expected);
+    }
+}
+
+#[test]
+fn branch_retry_and_checkpoint_restore_the_accepted_kind() {
+    let mut circuit = Circuit::new("if(V(g)>0.5) V(a)<+0;");
+    let kind = circuit.switches[0];
+    close(circuit.pullup(0.)[0], 5.);
+    circuit.device.try_advance_state().unwrap();
+    let open = circuit.device.checkpoint_state().unwrap();
+    assert_eq!(open.accepted.variables[kind], 0.);
+    for _ in 0..2 {
+        let closed = circuit.pullup(1.);
+        close(closed[0], 0.);
+        close(closed[2], 5e-3);
+        // Reject the trial and retry at an earlier, open point.
+        assert_eq!(circuit.accepted_kind(), 0.);
+        close(circuit.pullup(0.)[0], 5.);
+    }
+    close(circuit.pullup(1.)[0], 0.);
+    circuit.device.try_advance_state().unwrap();
+    assert_eq!(circuit.accepted_kind(), 1.);
+    circuit.device.validate_checkpoint_state(&open).unwrap();
+    circuit.device.apply_validated_checkpoint_state(&open);
+    close(circuit.pullup(0.)[0], 5.);
+    assert_eq!(circuit.accepted_kind(), 0.);
+}

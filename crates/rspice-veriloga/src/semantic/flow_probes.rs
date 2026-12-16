@@ -298,6 +298,43 @@ struct FlowBranch {
     switch: Option<super::switch_branches::SwitchState>,
 }
 
+#[derive(Default)]
+struct SourceKinds {
+    flow: bool,
+    potential: bool,
+    dynamic_guard: bool,
+}
+
+/// A voltage equation already has an unconditional constraint if a source
+/// writes it directly or both arms of a conditional do. A loop itself never
+/// guarantees a write. Its final contribution is outside the loop.
+fn guaranteed_potentials(
+    body: &[AnalyzedRegion],
+    resolver: &BranchResolver<'_>,
+) -> BTreeSet<BranchKey> {
+    let mut guaranteed = BTreeSet::new();
+    for region in body {
+        match region {
+            AnalyzedRegion::Contribution(source) if !source.is_current && !source.indirect => {
+                guaranteed.insert(resolver.contribution(source).0);
+            }
+            AnalyzedRegion::Conditional {
+                then_body,
+                else_body,
+                ..
+            } if !then_body.is_empty() && !else_body.is_empty() => {
+                let left = guaranteed_potentials(then_body, resolver);
+                if !left.is_empty() {
+                    let right = guaranteed_potentials(else_body, resolver);
+                    guaranteed.extend(left.intersection(&right).cloned());
+                }
+            }
+            _ => {}
+        }
+    }
+    guaranteed
+}
+
 fn validate_indirect_source_pairs(
     module: &AnalyzedModule,
     resolver: &BranchResolver<'_>,
@@ -412,7 +449,8 @@ pub(crate) fn lower<'a>(
         }
     }
     let mut existing_unknowns = HashSet::new();
-    let mut source_kinds = HashMap::<_, u8>::new();
+    let mut source_kinds = HashMap::<_, SourceKinds>::new();
+    let mut dynamic = None;
     let mut incident = branches.clone();
     for contribution in &module.contributions {
         let (key, pos, neg, _) = resolver.contribution(contribution);
@@ -424,13 +462,30 @@ pub(crate) fn lower<'a>(
             source: false,
             switch: None,
         });
-        *source_kinds.entry(key.clone()).or_default() |= if contribution.indirect {
-            4
-        } else if contribution.is_current {
-            1
-        } else {
-            2
-        };
+        if !contribution.indirect {
+            let kinds = source_kinds.entry(key.clone()).or_default();
+            kinds.flow |= contribution.is_current;
+            kinds.potential |= !contribution.is_current;
+            if !contribution.is_current
+                && contribution.expression_guard == AnalogSiteGuard::Select
+                && let Expression::Conditional(guard) = &contribution.expression
+            {
+                // The flat guard reads the snapshot taken at the original
+                // site. Include held state and discrete inputs even though
+                // their values need not come from an analog assignment.
+                let dynamic = dynamic.get_or_insert_with(|| {
+                    let state = module
+                        .variables
+                        .iter()
+                        .filter(|v| v.is_state)
+                        .map(|v| v.name.clone())
+                        .collect();
+                    super::branch_equations::bias_dependent_variables(&module.statements, state)
+                });
+                kinds.dynamic_guard |=
+                    super::branch_equations::reads_bias(&guard.condition, dynamic);
+            }
+        }
         branch.source |= contribution.is_current;
         if !contribution.is_current || contribution.indirect {
             existing_unknowns.insert(key);
@@ -453,10 +508,21 @@ pub(crate) fn lower<'a>(
         }
     }
     // Potential and indirect branches already carry solver-owned currents.
-    // A switched source needs its current even while the potential arm is off.
+    // An unwritten branch is a zero-flow source (VAMS 2.4 §5.6.1.3).
+    // Keep instance-static topology in the IR's existing guard peel. Only
+    // a branch that can open during evaluation needs a retained source kind.
+    let mut guaranteed = None;
     let switches: BTreeSet<_> = source_kinds
         .into_iter()
-        .filter_map(|(key, kinds)| (kinds == 3).then_some(key))
+        .filter_map(|(key, kinds)| {
+            (kinds.potential
+                && (kinds.flow
+                    || kinds.dynamic_guard
+                        && !guaranteed
+                            .get_or_insert_with(|| guaranteed_potentials(&module.body, &resolver))
+                            .contains(&key)))
+            .then_some(key)
+        })
         .collect();
     // A switch's current is private when nothing probes the branch or a port
     // flow it carries. Its potential arm shorts the nodes when every
@@ -480,7 +546,7 @@ pub(crate) fn lower<'a>(
     }
     branches.retain(|key, _| !existing_unknowns.contains(key));
     for (key, branch) in &branches {
-        if !branch.source && potential_reads.contains(key) {
+        if !branch.source && !switches.contains(key) && potential_reads.contains(key) {
             return Err(CompileError::Semantic(SemanticError::new(
                 SemanticErrorKind::InvalidAnalogOperator(
                     "cannot probe both flow and potential on a branch without a source contribution".into(),

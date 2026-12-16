@@ -113,7 +113,7 @@ fn groups(module: &AnalyzedModule) -> Vec<Vec<(usize, bool)>> {
     }
     super::flow_probes::visit_statements(&module.statements, &mut inspect);
 
-    let dynamic = bias_dependent_variables(&module.statements);
+    let dynamic = bias_dependent_variables(&module.statements, BTreeSet::new());
     let writes = statement_writes(&module.statements);
     let mut grouped: BTreeMap<(BranchKey, Activation), Vec<(usize, f64)>> = BTreeMap::new();
     for (index, contribution) in module.contributions.iter().enumerate() {
@@ -271,7 +271,7 @@ fn activation(
 
 /// Whether `expression` reads the bias, the time or an operator's state, or a
 /// variable computed from one: a value no instance holds fixed.
-fn reads_bias(expression: &Expression, dynamic: &BTreeSet<SmolStr>) -> bool {
+pub(super) fn reads_bias(expression: &Expression, dynamic: &BTreeSet<SmolStr>) -> bool {
     let mut found = false;
     visit_expression(expression, &mut |expression| {
         found |= match expression {
@@ -291,7 +291,10 @@ fn reads_bias(expression: &Expression, dynamic: &BTreeSet<SmolStr>) -> bool {
 
 /// The variables some assignment computes from the bias, directly or through
 /// another such variable, or inside a loop whose condition does.
-fn bias_dependent_variables(statements: &[AnalyzedStatement]) -> BTreeSet<SmolStr> {
+pub(super) fn bias_dependent_variables(
+    statements: &[AnalyzedStatement],
+    mut dynamic: BTreeSet<SmolStr>,
+) -> BTreeSet<SmolStr> {
     fn sweep(
         statements: &[AnalyzedStatement],
         enclosing: bool,
@@ -326,7 +329,6 @@ fn bias_dependent_variables(statements: &[AnalyzedStatement]) -> BTreeSet<SmolSt
             }
         }
     }
-    let mut dynamic = BTreeSet::new();
     loop {
         let mut changed = false;
         sweep(statements, false, &mut dynamic, &mut changed);

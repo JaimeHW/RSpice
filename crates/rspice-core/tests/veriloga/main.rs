@@ -32,6 +32,8 @@ mod assertions;
 mod authored_connect_modules;
 #[cfg(feature = "veriloga")]
 mod boundary_supply_derivation;
+#[cfg(feature = "veriloga")]
+mod branch_sources;
 mod capability_refusals;
 #[cfg(feature = "veriloga")]
 mod connect_module_insertion;

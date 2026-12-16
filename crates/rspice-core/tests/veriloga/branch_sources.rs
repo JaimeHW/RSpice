@@ -1,0 +1,109 @@
+//! Coupled branch-source regressions from the December 16 Verilog audit.
+
+use crate::veriloga_source_fixture::Fixture;
+use rspice_core::{Engine, Netlist};
+
+const PULLUP: &str = "V1 v 0 DC 5 AC 1\nR1 v p 1k";
+const GATE: &str = "Vg g 0 DC 0 PWL(0 0 1n 0 2n 1 3n 1 4n 0 6n 0)";
+
+fn close(actual: f64, expected: f64) {
+    assert!(
+        actual.is_finite()
+            && (actual - expected).abs() <= 1e-8_f64.max(1e-7 * expected.abs().max(actual.abs())),
+        "got {actual}, expected {expected}"
+    );
+}
+
+fn deck(source: &str, instances: &str, load: &str) -> (Fixture, Netlist) {
+    let fixture = Fixture::new("branches");
+    let path = fixture
+        .write("dut.vams", source)
+        .display()
+        .to_string()
+        .replace('\\', "/");
+    let netlist = Netlist::parse(&format!(
+        "* branch-source audit\n.va \"{path}\" module=dut\n{instances}\n{load}\n.end\n"
+    ))
+    .unwrap();
+    (fixture, netlist)
+}
+
+fn sweep(netlist: &Netlist, name: &str, start: f64, stop: f64, checks: &[(&str, [f64; 2])]) {
+    let points = Engine::default()
+        .run_dc_sweep(netlist, name, start, stop, stop - start)
+        .unwrap();
+    assert_eq!(points.len(), 2);
+    for (i, (x, result)) in points.iter().enumerate() {
+        close(*x, [start, stop][i]);
+        for &(node, expected) in checks {
+            close(result.try_voltage_named(node).unwrap(), expected[i]);
+        }
+    }
+}
+
+fn ac(netlist: &Netlist, expected: f64) {
+    let points = Engine::default().run_ac(netlist, &[1., 10.]).unwrap();
+    assert_eq!(points.len(), 2);
+    for point in points {
+        let p = point
+            .node_names
+            .iter()
+            .position(|node| node.eq_ignore_ascii_case("p"))
+            .unwrap();
+        close(point.voltages[p].re, expected);
+        close(point.voltages[p].im, 0.);
+    }
+}
+
+fn transient(netlist: &Netlist, times_ns: [f64; 3]) {
+    let result = Engine::default().run_tran(netlist, 6e-9, 0.1e-9).unwrap();
+    let p = result
+        .node_names
+        .iter()
+        .position(|node| node.eq_ignore_ascii_case("p"))
+        .unwrap();
+    for (t, expected) in times_ns.into_iter().zip([5., 0., 5.]) {
+        let (i, dt) = result
+            .time
+            .iter()
+            .enumerate()
+            .map(|(i, sample)| (i, (sample * 1e9 - t).abs()))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .unwrap();
+        assert!(dt < 0.051, "no sample near {t} ns");
+        close(result.voltages[p][i], expected);
+    }
+}
+
+#[test]
+fn relay_implicit_off_matches_explicit_off() {
+    for otherwise in ["", "else I(sw)<+0;"] {
+        let relay = format!(
+            "module dut(p,n,g);
+            inout p,n,g; electrical p,n,g; branch(p,n) sw;
+            analog begin
+              @(cross(V(g,n)-0.5,0));
+              if(V(g,n)>0.5) V(sw)<+0; {otherwise}
+            end endmodule"
+        );
+        let (_files, analog) = deck(&relay, "X1 p 0 g dut", &format!("{GATE}\n{PULLUP}"));
+        sweep(&analog, "Vg", 0., 1., &[("p", [5., 0.])]);
+        sweep(&analog, "Vg", 1., 0., &[("p", [0., 5.])]);
+        ac(&analog, 1.);
+        transient(&analog, [0.6, 2.5, 4.5]);
+
+        for (wire, control) in [("", "k"), ("wire w; assign w=k;", "w")] {
+            let mixed = format!(
+                "`timescale 1ns/1ps
+                module dut(p);
+                inout p; electrical p; branch(p) sw; reg k=0; {wire}
+                initial begin #2 k=1; #2 k=0; end
+                analog begin if({control}) V(sw)<+0; {otherwise} end
+                endmodule"
+            );
+            let (_files, digital) = deck(&mixed, "X1 p dut", PULLUP);
+            transient(&digital, [1., 3., 5.]);
+            ac(&digital, 1.);
+        }
+    }
+}
