@@ -89,6 +89,19 @@ fn generated_host_tasks_deliver_only_accepted_calls_and_resume_once() {
         end
     "#,
     );
+    device(
+        &mut code,
+        "file_monitor",
+        r#"
+        integer fd;
+        analog initial fd=$fopen("monitor","w");
+        analog begin
+            if (V(x)==0) $fmonitor(fd,"%g",V(x));
+            if (V(x)==2) $fclose(fd);
+            I(x)<+V(x);
+        end
+    "#,
+    );
     code.push_str(include_str!("task_host.rs"));
     code.push_str(include_str!("file_host.rs"));
     runtime_host::run("host-tasks", &code);

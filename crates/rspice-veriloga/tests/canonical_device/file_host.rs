@@ -209,6 +209,7 @@ fn file_continuation() {
             .contains("cannot reopen")
     );
     check_file_only();
+    check_monitor();
 }
 fn check_file_only() {
     let mut missing = file_only::Instance::new(&[1]);
@@ -233,4 +234,51 @@ fn check_file_only() {
     let mut j = open_only::Instance::new(&[1]);
     j.set_analog_files(Box::new(Files::default())).unwrap();
     j.restore_persistent_state(&cp).unwrap();
+}
+
+fn check_monitor() {
+    let host = Files::default();
+    let log = host.log.clone();
+    let mut i = file_monitor::Instance::new(&[1]);
+    i.set_analog_files(Box::new(host)).unwrap();
+    let ctx = GeneratedEvalContext::with_analysis(&[0.], 300.15, 1, GeneratedAnalysisKind::Tran);
+    i.initialize_analysis(&ctx);
+    let mut seen = Vec::new();
+    for (step, x) in [0., 1., 1., 2., 3.].into_iter().enumerate() {
+        i.set_timepoint(
+            step as f64,
+            1.,
+            GeneratedDdtCoefficients::backward_euler(1.).unwrap(),
+        );
+        trial(-1., true, |ctx, s| i.stamp(ctx, s)).unwrap();
+        trial(x, true, |ctx, s| i.stamp(ctx, s)).unwrap();
+        i.validate_advance_state().unwrap();
+        i.apply_validated_advance_state();
+        let status = i
+            .dispatch_accepted_analog_tasks(
+                "u",
+                "m",
+                Some(&mut |event| match event.call.kind {
+                    FileMonitor => {
+                        let [Integer(fd), String(_), Real(value)] = &*event.call.arguments else {
+                            panic!("monitor arguments")
+                        };
+                        seen.push(*value);
+                        event
+                            .files
+                            .unwrap()
+                            .deliver(*fd as u32, Some(&value.to_string()));
+                    }
+                    FileClose => write_file(event),
+                    _ => panic!("unexpected task"),
+                }),
+            )
+            .unwrap();
+        assert_eq!(status, GeneratedTaskStatus::default());
+    }
+    assert_eq!(seen, [0., 1.]);
+    assert_eq!(
+        *log.lock().unwrap(),
+        ["w monitor", "80000003 0", "80000003 1", "80000003 closed"]
+    );
 }
