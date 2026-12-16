@@ -35,6 +35,17 @@ pub struct CoordinatorCheckpoint {
 }
 
 impl MixedDigitalCoordinator {
+    pub(crate) fn periodic_state(
+        &self,
+        time: f64,
+    ) -> Result<crate::xspice::verilog::host::checkpoint::PeriodicHostState, String> {
+        self.validate_checkpoint_boundary(time)?;
+        if !self.accepted_observers.is_empty() {
+            return Err("absdelta histories have no periodic boundary".into());
+        }
+        self.digital.settled(|host| host.periodic_state(time))
+    }
+
     #[doc(hidden)]
     pub fn validate_checkpoint_boundary(&self, time: f64) -> Result<(), String> {
         if self.trial_open || self.accepted_time != Some(time) {

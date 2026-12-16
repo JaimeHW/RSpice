@@ -415,6 +415,8 @@ fn plain_name(name: &str) -> String {
 
 /// What put a circuit on the event carrier, named as a refusal says it.
 enum EventCause {
+    #[cfg(feature = "veriloga")]
+    Mixed(String),
     /// A voltage- or current-controlled switch, which changes state inside
     /// the period.
     Switch(String),
@@ -441,6 +443,10 @@ impl EventCause {
             .first()
             .map(|switch| switch.name.clone())
             .or_else(|| circuit.iswitches.first().map(|switch| switch.name.clone()));
+        #[cfg(feature = "veriloga")]
+        if let Some(host) = circuit.mixed_signal_hosts.first() {
+            return Some(Self::Mixed(host.instance_name().to_owned()));
+        }
         switch.map(Self::Switch).or_else(|| {
             crate::engine::analysis_capability::native_shooting_refused_veriloga(circuit)
                 .map(Self::VerilogA)
@@ -450,6 +456,8 @@ impl EventCause {
     fn instance(&self) -> &str {
         match self {
             Self::Switch(name) | Self::VerilogA(name) => name,
+            #[cfg(feature = "veriloga")]
+            Self::Mixed(name) => name,
         }
     }
 
@@ -458,6 +466,10 @@ impl EventCause {
     fn why(cause: Option<&Self>) -> String {
         match cause {
             Some(Self::Switch(name)) => format!("switch {name} changes state inside the period"),
+            #[cfg(feature = "veriloga")]
+            Some(Self::Mixed(name)) => format!(
+                "mixed Verilog-AMS instance '{name}' advances its discrete state inside the period"
+            ),
             Some(Self::VerilogA(name)) => {
                 format!("Verilog-A instance '{name}' keeps a state of its own between time points")
             }
@@ -478,6 +490,8 @@ pub(in crate::engine) fn native_carrier_refusal(
     let cause = EventCause::of(netlist, config);
     let why = EventCause::why(cause.as_ref());
     let needs = match &cause {
+        #[cfg(feature = "veriloga")]
+        Some(EventCause::Mixed(_)) => "a steady state without a running HDL scheduler",
         Some(EventCause::Switch(_)) => "a steady state in which no switch changes state",
         Some(EventCause::VerilogA(_)) => "a steady state in which no device keeps such a state",
         None => "a steady state in which nothing changes state",
@@ -495,6 +509,12 @@ pub(in crate::engine) fn native_carrier_refusal(
         AnalysisKind::Pxf => ("PXF cannot run", "PXF", ""),
         AnalysisKind::Stb => ("STB cannot run", "STB", ""),
         _ => ("PAC cannot run", "PAC", ""),
+    };
+    #[cfg(feature = "veriloga")]
+    let instead = if matches!(cause, Some(EventCause::Mixed(_))) {
+        ""
+    } else {
+        instead
     };
     let refusal = UnsupportedCapabilityError::new(
         EVENT_CARRIER,
@@ -515,6 +535,10 @@ pub(in crate::engine) fn native_carrier_refusal(
 /// shooting carries: a hysteretic switch, or a runtime Verilog-A module's
 /// events, retained variables or integrators.
 pub(in crate::engine) fn takes_event_shooting(circuit: &CircuitData) -> bool {
+    #[cfg(feature = "veriloga")]
+    if circuit.has_mixed_signal_hosts() {
+        return true;
+    }
     !circuit.vswitches.is_empty()
         || !circuit.iswitches.is_empty()
         || crate::engine::analysis_capability::native_shooting_refuses_runtime_veriloga(circuit)
@@ -528,16 +552,26 @@ pub(in crate::engine) fn admission_refusal(
     netlist: &Netlist,
     config: &PssConfig,
 ) -> Option<SimulationError> {
+    #[cfg(feature = "veriloga")]
+    if let Some(refusal) = super::analysis_capability::mixed_periodic_refusal(
+        circuit,
+        super::CapabilityAnalysis::Pss,
+        config.period(),
+    ) {
+        return Some(refusal.into());
+    }
     if let Some(refusal) =
         crate::engine::analysis_capability::event_shooting_capability_refusal(circuit)
     {
         return Some(refusal.into());
     }
     use crate::engine::periodic_capability::{PeriodicDeviceFamily as F, pss_state_gaps};
-    if let Some(gap) = pss_state_gaps(circuit)
-        .into_iter()
-        .find(|gap| !matches!(gap.family, F::VoltageSwitch | F::CurrentSwitch))
-    {
+    if let Some(gap) = pss_state_gaps(circuit).into_iter().find(|gap| {
+        !matches!(
+            gap.family,
+            F::VoltageSwitch | F::CurrentSwitch | F::MixedSignalHost
+        )
+    }) {
         return Some(Refusal::refusal(
             OPAQUE_MODEL_STATE,
             format!(
@@ -821,7 +855,6 @@ impl Engine {
             discrete_iterations,
         )?;
         Self::publish_label_currents(&mut event.analysis.result, &image.circuit, netlist);
-        Self::mark_instance_unknowns(&mut event.analysis.result, &image.circuit);
         Ok(event)
     }
 
@@ -1037,8 +1070,9 @@ impl Orbit<'_> {
             }
             seen.push(end.clone());
             let quantity = start
-                .first_difference(&end)
-                .map_or("the discrete state", |index| {
+                .visible
+                .first_difference(&end.visible)
+                .map_or("the digital scheduler, processes or drivers", |index| {
                     self.basis.discrete_name(index)
                 });
             if let Some(repeat) = seen
@@ -1351,15 +1385,41 @@ impl Certified {
                 }
             }
         }
-        let mut result = PssResult::new(period, waveform.node_names.len(), order.len());
+        let mut result = PssResult::new(period, 0, order.len());
         result.time = order.iter().map(|(time, _)| *time).collect();
         result.iterations = solved.iterations;
         result.residual_norm = solved.residual * config.tolerance;
-        result.node_names = waveform.node_names.clone();
         let sampled = |trace: &Vec<Value>| {
             PeriodicWaveform::from_values(order.iter().map(|&(_, index)| trace[index]).collect())
         };
-        result.waveforms = waveform.voltages.iter().map(sampled).collect();
+        // Pure digital and real nets have no voltage column in a transient.
+        // Keep each surviving column's original MNA kind, including branch
+        // unknowns after an omitted digital port. A bridged output has an
+        // analog trace and stays visible.
+        let kinds = image.circuit.instance_unknown_kinds();
+        for (index, (name, trace)) in waveform
+            .node_names
+            .iter()
+            .zip(&waveform.voltages)
+            .enumerate()
+        {
+            if trace.is_empty() && image.circuit.event_only_net_kind(index + 1).is_some() {
+                continue;
+            }
+            if trace.len() != waveform.time.len() {
+                return Err(SimulationError::Circuit(format!(
+                    "PSS has an incomplete voltage trace for '{name}'"
+                )));
+            }
+            result.node_names.push(name.clone());
+            result.waveforms.push(sampled(trace));
+            result
+                .instance_unknowns
+                .push(kinds.get(index + 1).copied().flatten());
+        }
+        if result.instance_unknowns.iter().all(Option::is_none) {
+            result.instance_unknowns.clear();
+        }
         // A current the traversal names but keeps no samples of (a terminal
         // meter's label the deck does not read as a current) is not a branch
         // of the orbit.

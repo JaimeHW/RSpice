@@ -146,6 +146,7 @@ mod analog_samples;
 pub mod checkpoint;
 pub(super) mod digital_edges;
 mod drive_edges;
+mod periodic;
 mod shared;
 mod standalone;
 mod traced;

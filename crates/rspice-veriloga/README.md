@@ -148,7 +148,26 @@ target, build features and [reported backend](../rspice-core/tests/veriloga/exec
 | Small signal | AC, noise, transfer function and sensitivity use the held discrete equilibrium. Pole-zero analysis rejects runtime analog bodies with `absdelay`, `zi_*` or `idtmod`. | [Held state](../rspice-core/tests/veriloga/mixed_small_signal_held.rs), [poles and zeros](../rspice-core/tests/veriloga/pole_zero_veriloga_rational.rs) |
 | AC excitation | `ac_stim` can occur inside an expression such as a table lookup or nonlinear function. The bias sets the slope. The stimulus contributes zero in DC and transient. | [Complex transfers, inline and temporary forms](../rspice-core/tests/veriloga/language_forms.rs), [large-argument derivatives](tests/expression_semantics.rs) |
 | Transient noise | White, flicker and tabulated processes support `ddt`, `idt`, bias-independent Laplace dynamics, fixed `absdelay` and sampled `zi_*` filters. Delay and sample histories start from zero. Delays preserve held edges and interpolate continuous signals between accepted points. Sampled filters follow the authored clock and ramp width. Noise can drive `idtmod` across wrap boundaries when its deterministic phase is stationary. Multiple processes sharing one circular slot require direct input gains. | [Noise waveforms](../rspice-core/tests/transient_noise_veriloga.rs) |
-| Periodic analyses | Harmonic balance and shooting PSS check the operators in each analog instance. Running digital or real-net state precludes a periodic solve. Runtime Verilog-A also excludes envelope and quasi-periodic analyses. | [Engine rules](../rspice-core/src/engine/analysis_capability.rs), [analysis tests](../rspice-core/tests/veriloga/capability_refusals.rs) |
+| Driven periodic analyses | [Mixed event shooting](#mixed-periodic-solves) checks the analog orbit and the linked HDL scheduler together. Harmonic balance checks the operators in each analog instance. | [Divider and real-net waveforms](../rspice-core/tests/veriloga/mixed_periodic.rs), [analysis tests](../rspice-core/tests/veriloga/capability_refusals.rs) |
+| Envelope and quasi-periodic analyses | These analyses exclude runtime Verilog-A. | [Engine rules](../rspice-core/src/engine/analysis_capability.rs) |
+
+### Mixed periodic solves
+
+For a driven PSS analysis, use the frequency of the complete circuit's orbit.
+A divide-by-two output requires half the clock frequency. The period must
+span a whole number of linked HDL ticks. Event shooting chooses a quiet
+phase, restores the accepted transient image for each trial and solves for
+the analog coordinates. It compares four-state values, real nets, drivers,
+suspended processes and queued updates one period apart. Future events
+are compared in ticks relative to each boundary, preserving same-tick
+order. A slow pending one-shot can therefore prevent closure even if the
+observed output has already settled.
+
+The inserted fixed-supply D/A converter may switch instantly. Nonzero
+bridge delay or ramps, timing checks, `absdelta`, absolute time reads
+and external effects require a transient run. The mixed shooting map
+also rejects `idtmod`, `laplace_*`, `zi_*` and `absdelay` histories.
+Ordinary small-signal analyses still hold the digital equilibrium.
 
 ### Building a component
 

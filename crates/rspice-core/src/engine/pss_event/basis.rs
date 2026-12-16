@@ -47,6 +47,8 @@ pub(super) struct Probe {
     pub(super) time: Value,
     /// On-state of every voltage and then current switch.
     switches: Vec<u64>,
+    /// Exact four-state words and real nets from every mixed participant.
+    signals: Vec<u64>,
     /// Every runtime Verilog-A instance's retained variables, in device order.
     retained: Vec<Value>,
     /// Every `cross` detector's expression value and side, in device order.
@@ -62,6 +64,7 @@ impl Probe {
         Self {
             time,
             switches: Vec::new(),
+            signals: Vec::new(),
             retained: Vec::new(),
             crossings: Vec::new(),
             ramping: None,
@@ -91,6 +94,7 @@ pub(super) struct ShootingBasis {
     units: Vec<CoordinateUnit>,
     /// How many switches lead the discrete fingerprint.
     switches: usize,
+    signals: usize,
     /// Indices into [`Probe::retained`] of the discrete retained variables.
     discrete_retained: Vec<usize>,
     discrete_names: Vec<String>,
@@ -126,6 +130,7 @@ pub(super) fn probe(time: Value, circuit: &CircuitData) -> Result<Probe, Simulat
     let mut probe = Probe {
         time,
         switches,
+        signals: Vec::new(),
         retained: Vec::new(),
         crossings: Vec::new(),
         ramping: None,
@@ -135,18 +140,46 @@ pub(super) fn probe(time: Value, circuit: &CircuitData) -> Result<Probe, Simulat
 }
 
 #[cfg(feature = "veriloga")]
+fn models(circuit: &CircuitData) -> impl Iterator<Item = &crate::device::veriloga::VerilogADevice> {
+    circuit.veriloga_devices().iter().chain(
+        circuit
+            .mixed_signal_hosts
+            .iter()
+            .map(|host| host.analog_device()),
+    )
+}
+
+#[cfg(feature = "veriloga")]
+fn checkpoints(
+    circuit: &CircuitData,
+) -> Result<Vec<crate::device::veriloga::VerilogADeviceCheckpoint>, SimulationError> {
+    let mut states = circuit
+        .runtime_veriloga_checkpoint_states()
+        .map_err(SimulationError::Circuit)?;
+    for host in &circuit.mixed_signal_hosts {
+        states.push(
+            host.analog_device()
+                .checkpoint_state()
+                .map_err(|error| SimulationError::Circuit(error.to_string()))?,
+        );
+    }
+    Ok(states)
+}
+
+#[cfg(feature = "veriloga")]
 fn probe_models(
     time: Value,
     circuit: &CircuitData,
     probe: &mut Probe,
 ) -> Result<(), SimulationError> {
-    if circuit.veriloga_devices().is_empty() {
+    if circuit.veriloga_devices().is_empty() && !circuit.has_mixed_signal_hosts() {
         return Ok(());
     }
-    let states = circuit
-        .runtime_veriloga_checkpoint_states()
-        .map_err(SimulationError::Circuit)?;
-    for (checkpoint, live) in states.iter().zip(circuit.veriloga_devices().iter()) {
+    for host in &circuit.mixed_signal_hosts {
+        host.periodic_signal_words(|_, word| probe.signals.push(word));
+    }
+    let states = checkpoints(circuit)?;
+    for (checkpoint, live) in states.iter().zip(models(circuit)) {
         let accepted = &checkpoint.accepted;
         for slot in retained_slots(live) {
             probe
@@ -247,6 +280,7 @@ impl ShootingBasis {
             names,
             units,
             switches: circuit.vswitches.len() + circuit.iswitches.len(),
+            signals: 0,
             discrete_retained: Vec::new(),
             discrete_names,
         };
@@ -256,19 +290,20 @@ impl ShootingBasis {
 
     #[cfg(feature = "veriloga")]
     fn lay_out_models(&mut self, circuit: &CircuitData) -> Result<(), SimulationError> {
-        if circuit.veriloga_devices().is_empty() {
+        if circuit.veriloga_devices().is_empty() && !circuit.has_mixed_signal_hosts() {
             return Ok(());
         }
-        let states = circuit
-            .runtime_veriloga_checkpoint_states()
-            .map_err(SimulationError::Circuit)?;
+        for host in &circuit.mixed_signal_hosts {
+            host.periodic_signal_words(|name, _| {
+                self.discrete_names
+                    .push(format!("{}.{}", host.instance_name(), name));
+                self.signals += 1;
+            });
+        }
+        let states = checkpoints(circuit)?;
         let mut flat = 0;
         let mut cross_names = Vec::new();
-        for (device, (checkpoint, live)) in states
-            .iter()
-            .zip(circuit.veriloga_devices().iter())
-            .enumerate()
-        {
+        for (device, (checkpoint, live)) in states.iter().zip(models(circuit)).enumerate() {
             let instance = live.name.to_string();
             let accepted = &checkpoint.accepted;
             let mut coordinates = ModelCoordinates {
@@ -345,18 +380,19 @@ impl ShootingBasis {
     /// a crossing detector. A retained variable an event block writes follows
     /// the event that wrote it.
     pub(super) fn is_state_dependent(&self, quantity: usize) -> bool {
-        quantity < self.switches || quantity >= self.switches + self.discrete_retained.len()
+        quantity < self.switches || quantity >= self.crossing_offset()
     }
 
     /// Where the crossing detectors start in the fingerprint.
     pub(super) fn crossing_offset(&self) -> usize {
-        self.switches + self.discrete_retained.len()
+        self.switches + self.signals + self.discrete_retained.len()
     }
 
     /// The discrete state a probe read.
     pub(super) fn fingerprint(&self, probe: &Probe) -> DiscreteFingerprint {
         let mut values = Vec::with_capacity(self.discrete_names.len());
         values.extend_from_slice(&probe.switches);
+        values.extend_from_slice(&probe.signals);
         values.extend(self.discrete_retained.iter().map(|&index| {
             probe
                 .retained
@@ -406,9 +442,7 @@ impl ShootingBasis {
         if self.models.is_empty() {
             return Ok(());
         }
-        let states = circuit
-            .runtime_veriloga_checkpoint_states()
-            .map_err(SimulationError::Circuit)?;
+        let states = checkpoints(circuit)?;
         for model in &self.models {
             let accepted = &states
                 .get(model.device)
@@ -458,9 +492,7 @@ impl ShootingBasis {
         if self.models.is_empty() {
             return Ok(());
         }
-        let mut states = circuit
-            .runtime_veriloga_checkpoint_states()
-            .map_err(SimulationError::Circuit)?;
+        let mut states = checkpoints(circuit)?;
         let mut cursor = 0;
         for model in &self.models {
             let accepted = &mut states
@@ -482,9 +514,15 @@ impl ShootingBasis {
                 cursor += 1;
             }
         }
+        let (runtime, mixed) = states.split_at(circuit.veriloga_devices().len());
         circuit
-            .restore_runtime_veriloga_checkpoint_states(&states)
-            .map_err(SimulationError::Circuit)
+            .restore_runtime_veriloga_checkpoint_states(runtime)
+            .map_err(SimulationError::Circuit)?;
+        for (host, state) in circuit.mixed_signal_hosts.iter_mut().zip(mixed) {
+            host.apply_periodic_state(state)
+                .map_err(SimulationError::Circuit)?;
+        }
+        Ok(())
     }
 
     #[cfg(not(feature = "veriloga"))]

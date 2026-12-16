@@ -39,6 +39,15 @@ use crate::engine::transient::state_capture::{
 use crate::engine::{Engine, SimulationError, TransientResult};
 use crate::{CircuitData, Netlist, Value};
 
+/// Scheduler state belongs only at the two ends of a period. Including
+/// future wake times in every probe would turn waiting into an event.
+#[derive(Clone, PartialEq)]
+pub(super) struct BoundaryState {
+    pub(super) visible: DiscreteFingerprint,
+    #[cfg(feature = "veriloga")]
+    pending: Option<Box<crate::xspice::verilog::host::checkpoint::PeriodicHostState>>,
+}
+
 /// The finite-difference step, relative to each coordinate's scale: well
 /// above what a traversal's Newton tolerance leaves in its end state, so a
 /// difference over it is the map's and not the traversal's.
@@ -737,8 +746,21 @@ impl Orbit<'_> {
     pub(super) fn discrete_state(
         &self,
         image: &CapturedTransientState,
-    ) -> Result<DiscreteFingerprint, SimulationError> {
+    ) -> Result<BoundaryState, SimulationError> {
         let probe = super::basis::probe(image.time, &image.circuit)?;
-        Ok(self.basis.fingerprint(&probe))
+        Ok(BoundaryState {
+            visible: self.basis.fingerprint(&probe),
+            #[cfg(feature = "veriloga")]
+            pending: image
+                .circuit
+                .mixed_periodic_state(image.time)
+                .map_err(|reason| {
+                    Refusal::refusal(
+                        super::OPAQUE_MODEL_STATE,
+                        format!("PSS cannot compare the accepted digital state because {reason}."),
+                    )
+                })?
+                .map(Box::new),
+        })
     }
 }

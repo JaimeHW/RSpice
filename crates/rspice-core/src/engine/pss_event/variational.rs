@@ -317,6 +317,12 @@ impl Orbit<'_> {
     /// Whether the recurrence is the exact derivative of this circuit's
     /// traversals, before any is linearized.
     pub(super) fn admits_variational(&self, image: &CapturedTransientState) -> bool {
+        // The continuous stamp alone omits the digital scheduler. Difference
+        // full, signature-preserving traversals of a mixed orbit instead.
+        #[cfg(feature = "veriloga")]
+        if image.circuit.has_mixed_signal_hosts() {
+            return false;
+        }
         self.engine.config.spice_dialect != crate::SpiceDialect::Xyce
             && self.basis.dimension() == image.solution.len()
             && image.circuit.segment_takes_every_charge_from_its_start()

@@ -95,6 +95,34 @@ struct EventImage {
 }
 
 impl SchedulerCheckpoint {
+    /// Compare two drained HDL queues at the same phase. Only pending
+    /// events affect the next period. Their order in this image already is
+    /// (time, region, insertion order), including same-tick ties.
+    #[cfg(feature = "veriloga")]
+    pub(crate) fn rebase_periodic_queue(
+        &mut self,
+        origin: u64,
+        resolution: TimeResolution,
+    ) -> Result<(), String> {
+        self.current_bits = 0;
+        self.current_rank = 0;
+        self.next_sequence = self.events.len() as u64;
+        self.events_executed = 0;
+        self.delta_cycles = 0;
+        self.activations.fill(0);
+        for (order, event) in self.events.iter_mut().enumerate() {
+            let tick = Instant::from_parts(event.at_bits, event.at_rank)
+                .tick(resolution)
+                .map_err(|error| error.to_string())?;
+            event.at_bits = tick
+                .checked_sub(origin)
+                .ok_or("pending HDL event precedes its shooting boundary")?;
+            event.at_rank = 0;
+            event.sequence = order as u64;
+        }
+        Ok(())
+    }
+
     #[cfg(any(feature = "veriloga", test))]
     #[doc(hidden)]
     pub fn targets(&self) -> &[EventTarget] {

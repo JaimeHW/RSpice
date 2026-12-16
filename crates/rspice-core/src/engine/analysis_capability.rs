@@ -340,7 +340,7 @@ const SHAPED_NOISE_VERILOGA: &str =
 /// The reason periodic analyses refuse a running discrete state, and the
 /// route that answers instead: a transient runs the digital half, and
 /// transient noise carries the circuit's noise sources through it.
-const DISCRETE_STATE_REASON: &str = "a periodic steady state with a running discrete state has no formulation yet: the digital half's event queue, process resumptions and drivers are not part of a period map; a transient runs the circuit with its digital half live, and transient noise (.TRAN with NOISEFMAX) gives its noise";
+const DISCRETE_STATE_REASON: &str = "this analysis cannot replay or linearize the running digital scheduler, process resumptions and drivers. Run a transient analysis for the coupled waveform";
 const DISCRETE_STATE: &str = "analysis.mixed_signal.discrete_state";
 const PERIODIC_VERILOGA: &str = "analysis.periodic.veriloga";
 
@@ -720,6 +720,10 @@ pub const fn capability_cell(
                 "analysis.periodic.device",
                 "every instance whose declared periodic contracts admit it",
             ),
+            F::VerilogAmsMixed if matches!(analysis, A::Pss) => periodic_contracts(
+                DISCRETE_STATE,
+                "driven event shooting with a linked HDL clock, replayable processes and exact discrete boundary closure",
+            ),
             F::XspiceEvent | F::RealNumber => CellSupport::Refused {
                 token: DISCRETE_STATE,
                 reason: DISCRETE_STATE_REASON,
@@ -901,6 +905,41 @@ fn xspice_is_analog_only(instance: &crate::xspice::XspiceInstance) -> bool {
         .ports()
         .iter()
         .all(|port| port.default_type.is_analog())
+}
+
+/// The fixed-supply, instantaneous converter is entirely determined by
+/// the linked driver's resolved value and strength at a quiet boundary.
+/// A delayed or ramping bridge also needs its own transition history.
+pub(in crate::engine) fn mixed_instant_dac(
+    circuit: &CircuitData,
+    instance: &crate::xspice::XspiceInstance,
+) -> bool {
+    #[cfg(feature = "veriloga")]
+    {
+        circuit.has_mixed_signal_hosts()
+            && crate::xspice::is_auto_bridge_name(&instance.name)
+            && instance.model_name() == "__rspice_connect_dac"
+            && ["trise", "tfall", "tdelay"]
+                .iter()
+                .all(|name| instance.param(name) == 0.0)
+    }
+    #[cfg(not(feature = "veriloga"))]
+    {
+        let _ = (circuit, instance);
+        false
+    }
+}
+
+#[cfg(feature = "veriloga")]
+fn linked_hdl_family(circuit: &CircuitData, family: CapabilityFamily) -> bool {
+    matches!(
+        family,
+        CapabilityFamily::RealNumber | CapabilityFamily::XspiceEvent
+    ) && circuit.has_mixed_signal_hosts()
+        && circuit
+            .xspice_instances
+            .iter()
+            .all(|instance| xspice_is_analog_only(instance) || mixed_instant_dac(circuit, instance))
 }
 
 /// The refusal of one restricted cell's gate, evaluated here.
@@ -1746,6 +1785,41 @@ pub(in crate::engine) fn native_shooting_refused_veriloga(circuit: &CircuitData)
         .and_then(|refusal| refusal.instance)
 }
 
+/// A periodic solve restores and replays an accepted state in private.
+/// Effects visible outside the circuit and absolute time reads cannot be
+/// replayed. The linked scheduler runs at the finest participant precision.
+#[cfg(feature = "veriloga")]
+pub(in crate::engine) fn mixed_periodic_refusal(
+    circuit: &CircuitData,
+    analysis: CapabilityAnalysis,
+    period: crate::Value,
+) -> Option<UnsupportedCapabilityError> {
+    let hosts = &circuit.mixed_signal_hosts;
+    let finest = hosts
+        .iter()
+        .min_by_key(|host| host.digital_plan().timing.precision_exponent)?;
+    let off_grid = !matches!(
+        finest
+            .time_resolution()
+            .coincident_tick(period, 32.0 * f64::EPSILON * period),
+        Some(1..)
+    );
+    for host in hosts {
+        let Some(reason) = host.periodic_blocker().or_else(|| {
+            off_grid.then_some("the period must be a positive integer number of linked HDL ticks")
+        }) else {
+            continue;
+        };
+        let instance = host.instance_name();
+        let module = host.analog_device().model_name();
+        return Some(UnsupportedCapabilityError::new(
+            DISCRETE_STATE,
+            format!("{} cannot replay mixed Verilog-AMS instance '{instance}' (module '{module}') because {reason}. Run a transient analysis instead.", analysis.label()),
+        ).for_analysis_kind(analysis.kind()).for_instance(instance.to_owned()).for_module(module.to_owned()));
+    }
+    None
+}
+
 /// Native shooting's refusal of a runtime Verilog-A operator whose history
 /// event shooting does not carry either (`idtmod`, a `laplace_*` or `zi_*`
 /// filter, `absdelay`), naming the operator where the module wrote it.
@@ -1753,7 +1827,12 @@ pub(in crate::engine) fn native_shooting_refused_veriloga(circuit: &CircuitData)
 pub(in crate::engine) fn event_shooting_operator_refusal(
     circuit: &CircuitData,
 ) -> Option<UnsupportedCapabilityError> {
-    for device in circuit.veriloga_devices().iter() {
+    for device in circuit.veriloga_devices().iter().chain(
+        circuit
+            .mixed_signal_hosts
+            .iter()
+            .map(|host| host.analog_device()),
+    ) {
         let inventory = device.analog_operator_inventory();
         let Some(operator) = ["idtmod", "laplace_*", "zi_*", "absdelay"]
             .into_iter()
@@ -1796,6 +1875,12 @@ pub(in crate::engine) fn event_shooting_capability_refusal(
     }
     for family in REFUSAL_ORDER {
         if family == CapabilityFamily::VerilogARuntime {
+            continue;
+        }
+        // Real nets wholly inside the linked HDL host are checkpointed with
+        // all drivers. A separate XSPICE real-valued network is not.
+        #[cfg(feature = "veriloga")]
+        if linked_hdl_family(circuit, family) {
             continue;
         }
         let refusal = match capability_cell(family, analysis) {

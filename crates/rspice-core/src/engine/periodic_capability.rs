@@ -406,12 +406,11 @@ const XSPICE_SAMPLED: &str = "a code model that declares itself memoryless, its 
 /// instance whose port noise densities are white with a flicker corner.
 const XSPICE_NOISE: &str = "a code model the collocation sampler reads whose port noise \
      densities are white with a flicker corner";
-/// One reason covers all six contracts for a mixed Verilog-AMS module, so it
-/// is stated once instead of six near-identical times.
+/// A live scheduler is carried by driven event shooting only. The native
+/// shooting basis and its periodic small-signal derivatives have no HDL map.
 const MIXED_SIGNAL_INTERLEAVE: &str = "periodic steady state with running discrete state: a mixed Verilog-AMS module's \
-     discrete half runs as a transient event interleave, and its event queue, process \
-     resumptions and drivers are not part of a period map; small-signal analyses linearize \
-     it around its held equilibrium instead";
+     event queue, process resumptions and drivers require the driven event-shooting map; \
+     small-signal analyses linearize it around its held equilibrium instead";
 
 /// The declaration table.
 ///
@@ -730,21 +729,10 @@ pub(crate) const fn periodic_capability_descriptor(
             pss_state: Restricted(GENERATED_VERILOGA_PSS_STATE),
             envelope: Restricted(GENERATED_VERILOGA_ENVELOPE),
         },
-        // A mixed module refuses all six outright, and for one reason rather
-        // than six: its discrete half is a running digital design advanced by
-        // the transient event interleave. There is no periodic steady state to
-        // linearize around, no charge state to export as a finite descriptor,
-        // and no period map that carries an event queue and every process's
-        // resumption point. The periodic analyses refuse it by name before
-        // they reach this table (the analysis capability matrix's
-        // `analysis.mixed_signal.discrete_state` cells, P7); the family is
-        // declared here so that the table stays exhaustive over what
-        // `CircuitData` can hold, and so a route that ever reaches a gap query
-        // without passing that guard fails closed instead of omitting the host.
-        //
-        // Pole-zero is the exception: it linearizes the held equilibrium, so
-        // the descriptor is the analog half's, held exactly like a runtime
-        // module's.
+        // This table describes the native smooth-state contracts. Driven
+        // event shooting admits its own mixed participants after checking
+        // their live HDL image and held DACs. Pole-zero linearizes only the
+        // analog half at the held equilibrium.
         F::MixedSignalHost => PeriodicCapabilityDescriptor {
             residual_jacobian: Absent(MIXED_SIGNAL_INTERLEAVE),
             dynamic_state: Restricted(RUNTIME_VERILOGA_RATIONAL_DESCRIPTOR),
@@ -1499,10 +1487,12 @@ pub(in crate::engine) fn pss_state_gaps(circuit: &CircuitData) -> Vec<Capability
                         ));
                     }
                 }
-                F::XspiceInstance => gaps.extend(xspice_gaps(
-                    circuit,
-                    crate::xspice::XspiceInstance::periodic_refusal,
-                )),
+                F::XspiceInstance => gaps.extend(xspice_gaps(circuit, |instance| {
+                    if super::analysis_capability::mixed_instant_dac(circuit, instance) {
+                        return None;
+                    }
+                    instance.periodic_refusal()
+                })),
                 F::TransmissionLine => {
                     if circuit
                         .tlines

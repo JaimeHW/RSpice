@@ -82,6 +82,75 @@ pub struct HostCheckpoint {
     sdf: Option<SdfSection>,
 }
 
+/// An equality witness only. Its queue times are relative integer ticks,
+/// so the representation must never be injected as an absolute checkpoint.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PeriodicHostState(HostCheckpoint);
+
+impl DigitalHost {
+    pub(crate) fn periodic_state(&self, time: f64) -> Result<PeriodicHostState, String> {
+        self.validate_checkpoint_time(time)?;
+        let mut image = self.checkpoint(HostCheckpointLimits::default())?;
+        if image.specify.is_some() || image.sdf.is_some() {
+            return Err("specify and SDF timing histories have no periodic boundary".into());
+        }
+        let origin = match self
+            .resolution
+            .coincident_tick(time, 32.0 * f64::EPSILON * time)
+        {
+            Some(tick) => tick,
+            None => self
+                .resolution
+                .seconds_to_floor_ticks(time)
+                .map_err(|error| error.to_string())?,
+        };
+        let relative = |tick: &mut u64| -> Result<(), String> {
+            *tick = tick
+                .checked_sub(origin)
+                .ok_or("a pending update precedes the periodic boundary")?;
+            Ok(())
+        };
+        image
+            .scheduler
+            .rebase_periodic_queue(origin, self.resolution)?;
+        for (tick, _) in &mut image.delayed {
+            relative(tick)?;
+        }
+        if let Some(section) = &mut image.strength {
+            for (tick, _) in &mut section.decays {
+                relative(tick)?;
+            }
+        }
+        if let Some(section) = &mut image.pending_drives {
+            for update in &mut section.updates {
+                relative(&mut update.due)?;
+            }
+        }
+        let expressions = image.store.rebase_periodic_store();
+        let rekey = |token: &mut u64| -> Result<(), String> {
+            *token = *expressions
+                .get(token)
+                .ok_or("missing live HDL expression subscription")?;
+            Ok(())
+        };
+        for thread in &mut image.threads {
+            // The checkpoint requires a drained slot. Every change which
+            // could have been blocked by this wait barrier is already past.
+            thread.after = 0;
+            if let StatusImage::Expression(token) = &mut thread.status {
+                rekey(token)?;
+            }
+        }
+        for (token, _) in &mut image.expressions {
+            rekey(token)?;
+        }
+        for (order, event) in image.events.iter_mut().enumerate() {
+            event.sequence = order as u64;
+        }
+        Ok(PeriodicHostState(image))
+    }
+}
+
 const SDF_SECTION_VERSION: u32 = 1;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

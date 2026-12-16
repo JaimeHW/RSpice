@@ -490,9 +490,8 @@ mod veriloga_pole_zero {
 ///
 /// The operating point is committed as the held equilibrium, so
 /// every small-signal analysis, pole-zero and a DC sweep run on a mixed
-/// deck. A periodic analysis asks for a steady state with a *running*
-/// discrete half, which has no formulation yet, and refuses through the
-/// capability matrix with a typed token, analysis kind, instance and module.
+/// deck. A periodic solve must also replay the running scheduler. A
+/// refusal names the analysis, instance and module.
 #[cfg(feature = "veriloga")]
 mod mixed_signal_discrete_state {
     use super::{Engine, SimulationError, capability_token, node, parse};
@@ -629,14 +628,17 @@ mod mixed_signal_discrete_state {
         let _ = std::fs::remove_file(model);
     }
 
-    /// A periodic analysis asks for a steady state with the discrete half
-    /// running, which the matrix refuses. Each refusal names the
-    /// analysis kind, the instance and its module as typed fields, not only
-    /// in prose.
+    /// Absolute time distinguishes otherwise identical periods. Each refusal
+    /// names the analysis, instance and module as typed fields.
     #[test]
-    fn a_periodic_analysis_refuses_a_running_discrete_state_by_name() {
+    fn mixed_periodic_refuses_a_clock_read_by_name() {
         use rspice_core::identity::AnalysisKind;
         let model = write_model("periodic");
+        std::fs::write(
+            &model,
+            CLOCK_DIVIDER.replace("~clk", "($time >= 5) ? ~clk : clk"),
+        )
+        .unwrap();
         let netlist = parse(&clock_divider_deck(&model));
         let engine = Engine::default();
 
@@ -645,7 +647,7 @@ mod mixed_signal_discrete_state {
                 &netlist,
                 rspice_core::analysis::PssConfig::new(1.0e6).with_harmonics(2),
             )
-            .expect_err("a mixed deck has no periodic steady state yet");
+            .expect_err("a clock read can break discrete periodicity");
         assert_refusal(
             &pss,
             "analysis.mixed_signal.discrete_state",

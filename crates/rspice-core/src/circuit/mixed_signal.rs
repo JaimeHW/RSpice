@@ -693,6 +693,21 @@ impl CircuitData {
         !self.mixed_signal_hosts.is_empty()
     }
 
+    pub(crate) fn mixed_periodic_state(
+        &self,
+        time: f64,
+    ) -> Result<Option<crate::xspice::verilog::host::checkpoint::PeriodicHostState>, String> {
+        if !self.has_mixed_signal_hosts() {
+            return Ok(None);
+        }
+        self.scheduler
+            .mixed_digital_coordinator
+            .as_ref()
+            .ok_or("the digital scheduler has no accepted image")?
+            .periodic_state(time)
+            .map(Some)
+    }
+
     /// Whether the accepted point stepped a digital-to-analog drive of any
     /// instance: the solution accepted there is the drive's left limit, and
     /// the interval leaving it opens on a right limit no accepted sample

@@ -70,7 +70,7 @@ pub(super) struct PendingDrives {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct PendingDriveImage {
-    due: u64,
+    pub(super) due: u64,
     owner: PendingOwner,
     value: FourStateValue,
 }

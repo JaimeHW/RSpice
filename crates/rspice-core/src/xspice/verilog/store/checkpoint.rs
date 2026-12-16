@@ -46,6 +46,23 @@ struct ExpressionCheckpoint {
     remaining: DigitalEventCountCheckpoint,
 }
 
+impl StoreCheckpoint {
+    /// A settled slot has delivered every change through `sequence`.
+    /// Only the relative order of live subscriptions remains observable.
+    pub(crate) fn rebase_periodic_store(&mut self) -> std::collections::BTreeMap<u64, u64> {
+        self.sequence = 0;
+        self.clock = None;
+        self.expressions
+            .iter_mut()
+            .enumerate()
+            .map(|(order, expression)| {
+                let token = std::mem::replace(&mut expression.token, order as u64);
+                (token, order as u64)
+            })
+            .collect()
+    }
+}
+
 impl DigitalSignalStore {
     pub(crate) fn checkpoint_expression(
         &self,
