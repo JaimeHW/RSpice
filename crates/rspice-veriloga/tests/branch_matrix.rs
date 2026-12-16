@@ -231,6 +231,12 @@ fn branch_guard_retains_source_order_and_skips_invalid_arithmetic() {
         ("if(V(g)>0.5) V(a)<+1; else V(a)<+2;", 2., 1., 0),
         ("if(n==1) V(a)<+3;", 3., 3., 0),
         ("if(n==0) V(a)<+3;", 5., 5., 0),
+        ("i=n; j=i; i=V(g); if(j==2) V(a)<+0;", 5., 5., 0),
+        ("i=n; j=i; i=V(g); if(j==1) V(a)<+0;", 0., 0., 0),
+        ("k=n; if(k==2) V(a)<+2; k=V(g);", 5., 5., 0),
+        ("k=V(g); if(k>0) V(a)<+2; k=n;", 5., 2., 1),
+        ("k=n; k=V(g); if(k>0) V(a)<+2;", 5., 2., 1),
+        ("k=V(g); k=n; if(k==2) V(a)<+2;", 5., 5., 0),
         (
             "if(V(g)>0.5) V(a)<+2; I(a)<+1e-3; if(V(g)>0.5) V(a)<+1;",
             4.,

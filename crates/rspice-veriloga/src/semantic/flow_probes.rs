@@ -438,6 +438,36 @@ fn mutable_guard_inputs(module: &AnalyzedModule) -> BTreeSet<SmolStr> {
     names
 }
 
+/// In a straight-line scalar pass each guard snapshot reads exactly the
+/// preceding definitions. A later bias-dependent reuse of a scratch slot
+/// cannot change a mode already copied from it. For loop-carried, indexed
+/// or retained values use the conservative fixed point instead.
+fn dynamic_guard_inputs(module: &AnalyzedModule) -> BTreeSet<SmolStr> {
+    use super::branch_equations::{bias_dependent_variables, reads_bias};
+
+    let mut dynamic = mutable_guard_inputs(module);
+    if !dynamic.is_empty()
+        || !module.arrays.is_empty()
+        || !module.statements.iter().all(|statement| match statement {
+            AnalyzedStatement::Assignment(assignment) => assignment.index.is_none(),
+            AnalyzedStatement::Task(_) => true,
+            _ => false,
+        })
+    {
+        return bias_dependent_variables(&module.statements, dynamic);
+    }
+    for statement in &module.statements {
+        if let AnalyzedStatement::Assignment(assignment) = statement {
+            if reads_bias(&assignment.expression, &dynamic) {
+                dynamic.insert(assignment.target.clone());
+            } else {
+                dynamic.remove(&assignment.target);
+            }
+        }
+    }
+    dynamic
+}
+
 pub(crate) fn lower<'a>(
     mut module: Cow<'a, AnalyzedModule>,
 ) -> CompileResult<Cow<'a, AnalyzedModule>> {
@@ -537,12 +567,7 @@ pub(crate) fn lower<'a>(
                 // The flat guard reads the snapshot taken at the original
                 // site. Include held state and discrete inputs even though
                 // their values need not come from an analog assignment.
-                let dynamic = dynamic.get_or_insert_with(|| {
-                    super::branch_equations::bias_dependent_variables(
-                        &module.statements,
-                        mutable_guard_inputs(&module),
-                    )
-                });
+                let dynamic = dynamic.get_or_insert_with(|| dynamic_guard_inputs(&module));
                 kinds.dynamic_guard |=
                     super::branch_equations::reads_bias(&guard.condition, dynamic);
             }

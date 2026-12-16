@@ -2142,16 +2142,39 @@ impl DeviceIR {
         }
     }
 
-    /// Fixpoint over the assignment tree: a variable is instance-static if
-    /// every assignment to it uses only parameters, constants, and other
-    /// instance-static variables. These variables hold the same value for
-    /// every evaluation of a given instance (BSIM4's mode selectors like
-    /// BSIM4rdsMod), so guards built from them may gate topology.
+    /// Determine the variables whose values at the end of the assignment
+    /// pass are fixed for an instance. Guards built from these variables
+    /// may gate topology.
     fn compute_instance_static_vars(
         arena: &ExprArena,
         items: &[IrAssignmentItem],
         variables: &[VarDef],
     ) -> HashSet<SmolStr> {
+        // Match flow_probes::dynamic_guard_inputs for straight-line writes.
+        // In particular, a guard copied before a scratch variable is reused
+        // must still be peeled here. Otherwise a false static guard would
+        // leave an active zero-volt source instead of an open branch.
+        if items.iter().all(|item| match item {
+            IrAssignmentItem::Assign(a) => a.index.is_none(),
+            IrAssignmentItem::Task(_) => true,
+            _ => false,
+        }) {
+            let mut static_vars = HashSet::new();
+            for item in items {
+                if let IrAssignmentItem::Assign(a) = item {
+                    let target = &variables[a.var_index];
+                    if !target.is_state
+                        && Self::is_instance_static_expr(arena, a.expr, &static_vars)
+                    {
+                        static_vars.insert(target.name.clone());
+                    } else {
+                        static_vars.remove(&target.name);
+                    }
+                }
+            }
+            return static_vars;
+        }
+
         // Start from "all assigned variables are static" and remove any
         // with a non-static assignment until stable. Variables assigned
         // inside runtime loops stay eligible only if the loop condition is
