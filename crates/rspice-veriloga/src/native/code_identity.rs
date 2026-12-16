@@ -202,6 +202,37 @@ use super::census_models::{SHIPPED_CENSUS_MODELS, shipped_census_models};
 /// and the largest image is `hisimhv_va`'s, 11,877,895 to 21,659,207. The
 /// entries run only in a noise analysis.
 ///
+/// `3088203a…` is the Linux System V census of `9f39e6ad86`, nightly
+/// 49765404211, job 153310473061. All sixty images moved since `b6284be6…`
+/// with unchanged model sources. The two intervals account for them:
+///
+/// - By nightly 49697326342 (`d577ba2efd`, `f1fd0207…`) exactly the 58
+///   noise-bearing modules moved. `ac08b01e2c` stopped allocating derivative
+///   shadows for noise powers and restricted second derivatives to the axes
+///   read by `ddx`. The two silent modules (`EPFL_HEMT_10a`, `vbic_4T_et_cf`)
+///   kept their digests. Forty-five of the 58 kept their size and call count,
+///   nine shrank at the same call count, and `bsimsoi_va` (BSIM-SOI 4.6.1)
+///   lost 3,005,536 bytes and 4,713 calls. The three HiSIM-HV variants each
+///   lost 752 bytes and three calls. They are also the only generated stamp
+///   kernels changed by `9122d555ab` after integer loop unrolling was fixed
+///   in `20903fc05d`. Each drops a conversion and folds two comparisons.
+/// - From there only `JUNCAP200`, `asmesd_dio`, `r2_cmc` and `r2_et_cmc`
+///   stayed identical. The stable derivative of `asinh` (`689b8b6ccb`) added
+///   one helper call per occurrence, five each in `bsimbulk` and BSIM-SOI
+///   100.1.1 `bsimsoi` and one in `EPFL_HEMT_10a`. A Win64 census after this
+///   fix and before `09d83af72e` reproduces the intermediate Linux helper
+///   counts plus those eleven calls, module for module.
+///
+/// `09d83af72e` limits Jacobian shadows to reaching writes and loop back
+/// edges. Across that change all sixty Win64 HIR and MIR digests stayed
+/// fixed. The 56 modules above lost 123,551 variable slots. Their images
+/// moved except for `EPFL_HEMT_10a`, whose sole image change was at `asinh`.
+/// Fifteen lost 13,295 calls in all: BSIM-CMG 108, BSIM-SOI 4.7 and 4.6.1,
+/// `ekv3_rf`, all three HiSIM-HV, all three HiSIM-SOI, HiSIM-SOTB and all
+/// four VBIC 1.3 modules. The final Win64 helper counts match all sixty
+/// Linux counts. Linux totals went from 178,880,337 bytes and 315,385 calls
+/// at the previous pin to 167,912,147 bytes and 297,379 calls here.
+///
 /// # How it is re-baselined
 ///
 /// Only with evidence that names the modules that moved and why. The census
@@ -498,7 +529,7 @@ use super::census_models::{SHIPPED_CENSUS_MODELS, shipped_census_models};
 /// `hicumL2va` `flicker_Pwr`, `r3_cmc` `gc`) — and the other thirty-five were
 /// digest identical (measured 2026-09-03 on `1ba20f27c`, peers idle, 893 s).
 const SHIPPED_CENSUS_DIGEST: &str =
-    "b6284be6f7dffdbd8bedeb8bd981fd07421487d5a8bb6f9a795468672006cddc";
+    "3088203a42b56b5a40672d4405ca7a84ba3b56c6eb4ac018ce4a4445800f72ab";
 
 /// One shipped module's compiled machine-code digest.
 struct ModelImageDigest {
