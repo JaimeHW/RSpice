@@ -286,6 +286,19 @@ class BrowserJitGateTests(unittest.TestCase):
 
 
 class CiConfigurationTests(unittest.TestCase):
+    def test_veriloga_followup_ci_contract(self):
+        ci = read_text(".github/workflows/ci.yml")
+        nightly = read_text(".github/workflows/nightly.yml")
+        native = workflow_job_body(ci, "test-linux-native")
+        followup = workflow_job_body(nightly, "veriloga-followup")
+        release = workflow_job_body(nightly, "release-build")
+        self.assertIn("veriloga_audit.py --followup smoke", native)
+        self.assertIn("veriloga_audit.py --followup full", followup)
+        self.assertIn("veriloga_audit.py --dec16", followup)
+        for route in ("cli", "vm", "native"):
+            self.assertIn(f"target/followup-report/dec16-{route}.tsv", followup)
+        self.assertIn("--followup principal --followup-cli target/release/rspice", release)
+
     def test_veriloga_audit_names_and_live_evidence(self):
         gate = runpy.run_path(str(ROOT / "tools/ci/veriloga_audit.py"))
         gate["check_inventory"]()

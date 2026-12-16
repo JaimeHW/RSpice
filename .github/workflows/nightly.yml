@@ -748,6 +748,35 @@ jobs:
           cargo test --locked -p rspice-conformance --release
           --test verilog_ivtest -- --nocapture
 
+  veriloga-followup:
+    name: Verilog-A numerical follow-up (Linux x64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust toolchain
+        run: rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal
+      - name: Check all 1,241 observations with cold and warm caches
+        run: python3 tools/ci/veriloga_audit.py --followup full --followup-out target/followup-report
+      - name: Verify the original December 16 evidence independently
+        run: >-
+          python3 tools/ci/veriloga_audit.py --dec16
+          target/followup-report/dec16-cli.tsv
+          target/followup-report/dec16-vm.tsv
+          target/followup-report/dec16-native.tsv
+      - name: Upload numerical evidence and build identities
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: veriloga-followup
+          path: |
+            target/followup-report/*.json
+            target/followup-report/*.tsv
+          if-no-files-found: error
+
   release-build:
     name: Release build (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -769,6 +798,9 @@ jobs:
       - name: Verify the full SAR sequence and VCD timing with the shipped CLI
         if: runner.os == 'Linux'
         run: python3 tools/ci/veriloga_audit.py --sar target/release/rspice
+      - name: Verify the 43 principal cases with the shipped release CLI
+        if: runner.os == 'Linux'
+        run: python3 tools/ci/veriloga_audit.py --followup principal --followup-cli target/release/rspice
       - name: Stage release artifacts
         shell: bash
         run: |

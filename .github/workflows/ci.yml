@@ -501,6 +501,8 @@ jobs:
           --test veriloga_system_tasks
           --test veriloga_transient
           -- --test-threads=1
+      - name: Check the follow-up inventory and native numerical smoke cases
+        run: python3 tools/ci/veriloga_audit.py --followup smoke
       # The generated-model half of the interpreter lane's pair, same reason.
       - name: Test the tri-family and generated-route suites through the native JIT (Linux x64)
         run: >-
