@@ -27,7 +27,11 @@ pub(super) fn add_network(
     rows: &mut OutputRows,
 ) -> Result<(), Error> {
     #[cfg(not(any(feature = "veriloga", feature = "veriloga-builtins-base")))]
-    let _ = (storage, rows);
+    let _ = storage;
+    // Generated models carry derivatives in storage. Only runtime integrals
+    // and Laplace filters replace output equations in the slow-time solve.
+    #[cfg(not(feature = "veriloga"))]
+    let _ = rows;
     match network {
         // A carried derivative y-su=0 stores -u on its output row.
         #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
