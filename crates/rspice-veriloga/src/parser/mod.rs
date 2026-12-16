@@ -975,6 +975,23 @@ impl<'a> Parser<'a> {
                         nettype,
                     });
                 } else {
+                    if ansi_context.is_none()
+                        && (matches!(
+                            self.current().kind,
+                            TokenKind::Dot
+                                | TokenKind::LBrace
+                                | TokenKind::Comma
+                                | TokenKind::RParen
+                        ) || self.peek_is(TokenKind::LBracket))
+                    {
+                        return Err(self.error(ParseErrorKind::UnsupportedConstruct {
+                            context: "non-ANSI module port mapping".into(),
+                            found: "explicit port expressions and empty slots in a module header \
+                                    require separate external and internal bindings. Declare one \
+                                    name per port and wire aliases or concatenations inside the module"
+                                .into(),
+                        }));
+                    }
                     let name: SmolStr = self.expect_identifier("port name")?.into();
                     module.ports.push(Port {
                         name: name.clone(),
@@ -1014,6 +1031,23 @@ impl<'a> Parser<'a> {
         }
 
         self.expect(TokenKind::RParen)?;
+        if ansi_context.is_none() && module.ports.len() > 1 {
+            let mut names = std::collections::HashSet::with_capacity(module.ports.len());
+            for port in &module.ports {
+                if !names.insert(&port.name) {
+                    return Err(ParseError::new(
+                        ParseErrorKind::UnsupportedConstruct {
+                            context: "non-ANSI module port mapping".into(),
+                            found: format!(
+                                "repeated terminal `{}` needs a distinct external name for each port",
+                                port.name
+                            ),
+                        },
+                        port.span,
+                    ));
+                }
+            }
+        }
         Ok(())
     }
 

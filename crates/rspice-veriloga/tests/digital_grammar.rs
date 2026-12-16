@@ -150,6 +150,18 @@ fn digital_declarations_resolve_their_shape() {
     );
 }
 
+#[test]
+fn non_ansi_port_expressions_are_refused_at_the_header() {
+    for ports in [".a(b)", "a[7:4], a[2:0]", "{a,b}", ",a,b", "a,a"] {
+        let error = parse_error(&format!("module mapped({ports}); endmodule"));
+        assert!(
+            error.contains("Unsupported non-ANSI module port mapping"),
+            "{error}"
+        );
+    }
+    parse("module ordinary(a,b); input a,b; endmodule");
+}
+
 /// IEEE 1364-2005 section 12.3.3: a port declaration carries the same
 /// signedness and range as a net declaration.
 #[test]
