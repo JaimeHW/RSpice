@@ -7731,17 +7731,6 @@ impl VerilogADevice {
                 })
             };
             if let Some(method) = method {
-                if matches!(method, PzMethod::Sampled { .. })
-                    && base
-                        .tape
-                        .zi_timing
-                        .iter()
-                        .any(|&(_, width, _)| width != 0.0)
-                {
-                    return Err(VmError::NonRationalOperator(
-                        "zi_* with a nonzero transition width in a sampled study",
-                    ));
-                }
                 let calls = Calls::measure(base, run, transfer)?;
                 return calls.realize_study(&base.entries, place, method, &base.tape);
             }
