@@ -753,6 +753,16 @@ jobs:
         run: >-
           cargo test --locked -p rspice-conformance --release
           --test verilog_ivtest -- --nocapture
+      - name: Check Verilog-AMS cases against Icarus
+        if: ${{ !cancelled() }}
+        run: >-
+          cargo run --locked -p rspice-conformance --release
+          --bin rspice-ivtest -- oracle --ams
+      - name: Compare Verilog-AMS cases with the separate RSpice manifest
+        if: ${{ !cancelled() }}
+        run: >-
+          cargo run --locked -p rspice-conformance --release
+          --bin rspice-ivtest -- run --ams
 
   veriloga-followup:
     name: Verilog-A numerical follow-up (Linux x64)
