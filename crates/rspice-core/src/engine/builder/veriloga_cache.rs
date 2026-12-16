@@ -609,7 +609,8 @@ use super::*;
 // Version 199 stores nested table isolines and mixed derivative opcodes.
 // Version 200 adds four-state real net resolution and explicit X/Z images.
 // Version 201 stores per-site transition corner tolerances.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 201;
+// Version 202 stores explicit Laplace output tolerances on dynamic filters.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 202;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

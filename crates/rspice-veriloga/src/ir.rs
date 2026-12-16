@@ -5639,12 +5639,14 @@ pub mod autodiff {
                     // companion-rule input gain.
                     Heavy::LaplaceND {
                         site,
+                        abstol,
                         expr,
                         numerator,
                         denominator,
                     }
                     | Heavy::LaplaceNDDerivative {
                         site,
+                        abstol,
                         expr,
                         numerator,
                         denominator,
@@ -5652,6 +5654,7 @@ pub mod autodiff {
                         let derivative = differentiate!(expr);
                         arena.push_heavy(Heavy::LaplaceNDDerivative {
                             site,
+                            abstol,
                             expr: derivative,
                             numerator,
                             denominator,
@@ -5659,6 +5662,7 @@ pub mod autodiff {
                     }
                     Heavy::LaplaceZP {
                         site,
+                        abstol,
                         expr,
                         zeros,
                         poles,
@@ -5666,6 +5670,7 @@ pub mod autodiff {
                     }
                     | Heavy::LaplaceZPDerivative {
                         site,
+                        abstol,
                         expr,
                         zeros,
                         poles,
@@ -5674,6 +5679,7 @@ pub mod autodiff {
                         let derivative = differentiate!(expr);
                         arena.push_heavy(Heavy::LaplaceZPDerivative {
                             site,
+                            abstol,
                             expr: derivative,
                             zeros,
                             poles,

@@ -727,8 +727,7 @@ impl MirEquationLowerer<'_, '_> {
                 this.lower_mixed_derivative(fallback, axes)
             }),
             "laplace_zp" | "laplace_zd" | "laplace_np" | "laplace_nd" => {
-                self.require_intrinsic_arity(name, args, 3)?;
-                let slot = self.laplace_slot(expression)?;
+                let slot = self.laplace_slot(expression, name, args)?;
                 self.lower_mixed_derivative(args[0], axes)?;
                 self.append_unary(NativeOp::LaplaceStateDerivative(slot))
             }

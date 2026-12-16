@@ -188,6 +188,9 @@ pub struct StateSpaceFilter {
     /// Arbitrary matrices and older serialized filters use the matrix path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     transfer_function: Option<TransferFunctionCoefficients>,
+    /// Explicit LRM 4.5.11 epsilon, in units of the dynamic output Cx.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    output_abstol: Option<f64>,
     /// Candidate state vector for the in-flight timestep
     state: Vec<f64>,
     /// Physical derivative of the in-flight state candidate.
@@ -257,6 +260,7 @@ impl StateSpaceFilter {
             state_prev,
             state_older,
             derivative_prev,
+            output_abstol: None,
             candidate_valid: false,
             candidate_seeds_history: false,
             order,
@@ -331,6 +335,7 @@ impl StateSpaceFilter {
                 state_prev: vec![],
                 state_older: vec![],
                 derivative_prev: vec![],
+                output_abstol: None,
                 candidate_valid: false,
                 candidate_seeds_history: false,
                 order: 0,
@@ -400,6 +405,7 @@ impl StateSpaceFilter {
             state_prev: vec![0.0; n],
             state_older: vec![0.0; n],
             derivative_prev: vec![0.0; n],
+            output_abstol: None,
             candidate_valid: false,
             candidate_seeds_history: false,
             order: n,
@@ -434,6 +440,7 @@ impl StateSpaceFilter {
                 state_prev: vec![],
                 state_older: vec![],
                 derivative_prev: vec![],
+                output_abstol: None,
                 candidate_valid: false,
                 candidate_seeds_history: false,
                 order: 0,
@@ -537,6 +544,7 @@ impl StateSpaceFilter {
             state_prev: vec![],
             state_older: vec![],
             derivative_prev: vec![],
+            output_abstol: None,
             candidate_valid: false,
             candidate_seeds_history: false,
             order: 0,
@@ -751,6 +759,84 @@ impl StateSpaceFilter {
     ) -> Result<f64, LaplaceError> {
         self.validate_structure()?;
         checked_product(self.d, input_derivative, "static DAE input action")
+    }
+
+    /// A stateless realization only multiplies the current input by D. The
+    /// front end still validates epsilon, but there is no integration error
+    /// to control. Omission preserves the solver's existing timestep policy.
+    pub(crate) fn set_output_abstol(&mut self, abstol: Option<f64>) {
+        self.output_abstol = abstol.filter(|_| self.order != 0);
+    }
+
+    pub(crate) fn output_abstol(&self) -> Option<f64> {
+        self.output_abstol
+    }
+
+    /// Read the converged candidate once, before commit. The state coordinates
+    /// depend on the realization and can have different units. Project through
+    /// C before comparing to epsilon and leave the algebraic D*u out entirely.
+    /// A rejected candidate never enters the accepted differences.
+    pub(crate) fn truncation_limit(
+        &self,
+        rule: IntegrationCoefficients,
+        dt: f64,
+        previous_dt: f64,
+        reltol: f64,
+    ) -> Option<f64> {
+        let abstol = self.output_abstol?;
+        if !self.candidate_valid || self.candidate_seeds_history || !rule.active {
+            return None;
+        }
+        let trap = rule.previous_derivative_scale != 0.0;
+        let second_order = (trap || rule.older_value_scale != 0.0) && previous_dt > 0.0;
+        let mut current = 0.0;
+        let mut previous = 0.0;
+        let mut slope_change = 0.0;
+        let mut old_defect = 0.0;
+        for (i, &c) in self.c.iter().enumerate() {
+            current += c * self.state[i];
+            previous += c * self.state_prev[i];
+            slope_change += c * (dt * (self.state_derivative[i] - self.derivative_prev[i]));
+            if second_order {
+                old_defect += c
+                    * (previous_dt * self.derivative_prev[i]
+                        - (self.state_prev[i] - self.state_older[i]));
+            }
+        }
+        let tolerance = abstol + reltol * current.abs().max(previous.abs());
+        let error = if second_order {
+            // Reconstruct the previous slope change from the endpoint and
+            // the secant. For trapezoidal this is exactly p*(y'_n-y'_{n-1}).
+            // Subtract it at the current width h to estimate
+            // h^2*(h+p)*d³y/dt³/2. Convert that to the local output defect:
+            // h^3*d³y/dt³/12 for trapezoidal, h*(h+p)*d³y/dt³/(6*a0) for BDF2.
+            let ratio = dt / previous_dt;
+            let difference = slope_change - 2.0 * ratio * ratio * old_defect;
+            if trap {
+                difference.abs() * (dt / (dt + previous_dt)) / 6.0
+            } else {
+                difference.abs() / (3.0 * (dt * rule.derivative_scale))
+            }
+        } else {
+            // Backward Euler: h^2*y''/2.
+            0.5 * slope_change.abs()
+        };
+        if error == 0.0 {
+            return None;
+        }
+        let budget = tolerance / error;
+        let factor = if second_order {
+            budget.cbrt()
+        } else {
+            budget.sqrt()
+        };
+        // The solver retries limits at or below 90% of this width. Keep
+        // severe retries bounded even across a discontinuous input.
+        let limit = dt * (0.9 * factor).max(0.1);
+        log::trace!(
+            "Laplace LTE dt={dt:e} abstol={abstol:e} tolerance={tolerance:e} error={error:e} limit={limit:e}"
+        );
+        Some(limit)
     }
 
     /// Commit the most recently evaluated candidate.
@@ -1748,6 +1834,110 @@ endmodule
     }
 
     #[test]
+    fn all_laplace_forms_resolve_epsilon_without_changing_the_transfer() {
+        for expression in [
+            "laplace_nd(V(p,n), '{1}, '{1,1}, 1u)",
+            "laplace_np(V(p,n), '{1}, '{-1,0}, Voltage)",
+            "laplace_zd(V(p,n),, '{1,1}, V)",
+            "laplace_zp(V(p,n),, '{-1,0}, 2e-6 / 2)",
+        ] {
+            let model = compile_filter(expression).unwrap();
+            let filter = &model.laplace_filters[0];
+            assert_eq!(filter.output_abstol(), Some(1e-6), "{expression}");
+            let (real, imag) = filter.transfer_at(1.0).unwrap();
+            assert!((real - 0.5).abs() < 1e-14 && (imag + 0.5).abs() < 1e-14);
+        }
+        for expression in [
+            "laplace_nd(V(p,n), '{1}, '{1,1})",
+            "laplace_nd(V(p,n), '{2}, '{1}, 1e-12)",
+        ] {
+            let model = compile_filter(expression).unwrap();
+            assert_eq!(model.laplace_filters[0].output_abstol(), None);
+        }
+    }
+
+    #[test]
+    fn laplace_access_uses_the_root_and_named_derived_nature_uses_its_own_abstol() {
+        let source = r#"
+nature Precise : Voltage; abstol=3e-9; endnature
+module lp(p,n); inout p,n; electrical p,n;
+  analog begin
+    I(p,n) <+ laplace_nd(V(p,n), '{1}, '{1,1}, V);
+    I(p,n) <+ laplace_nd(V(p,n), '{1}, '{1,1}, Precise);
+  end
+endmodule"#;
+        let model = crate::VerilogACompiler::default().compile(source).unwrap();
+        let mut scales: Vec<_> = model
+            .laplace_filters
+            .iter()
+            .map(|filter| filter.output_abstol().unwrap())
+            .collect();
+        scales.sort_by(f64::total_cmp);
+        assert_eq!(scales, [3e-9, 1e-6]);
+    }
+
+    #[test]
+    fn invalid_laplace_tolerance_points_at_the_operand_even_for_static_gain() {
+        for operand in [
+            "0",
+            "-1p",
+            "1e300 * 1e300",
+            "V(p,n)",
+            "$abstime",
+            "NoNature",
+            r#""V""#,
+            "'{1}",
+        ] {
+            let source = format!(
+                "module lp(p,n); inout p,n; electrical p,n; analog I(p,n) <+ laplace_nd(V(p,n), '{{1}}, '{{1}}, {operand}); endmodule"
+            );
+            let Err(crate::CompileError::Semantic(error)) =
+                crate::VerilogACompiler::default().compile(&source)
+            else {
+                panic!("expected a semantic refusal for {operand}");
+            };
+            assert!(
+                error.to_string().contains("laplace_nd tolerance"),
+                "{error}"
+            );
+            assert_eq!(error.span.start as usize, source.rfind(operand).unwrap());
+        }
+        for expression in [
+            "laplace_nd(V(p,n), '{1})",
+            "laplace_zp(V(p,n),, '{-1,0}, 1u, 1u)",
+        ] {
+            let error = compile_filter(expression).unwrap_err();
+            assert!(error.to_string().contains("expects 3..4"), "{error}");
+        }
+    }
+
+    #[test]
+    fn laplace_error_scale_uses_dynamic_output_and_only_accepted_history() {
+        // 3 + 2/(1+s) at a unit BE step: x=1/2, Cx=1, y=4. The
+        // projected Euler defect is 1/2 and the effective scale is .03.
+        let mut model = compile_filter("laplace_nd(V(p,n), '{5,3}, '{1,1}, 0.01)").unwrap();
+        let filter = &mut model.laplace_filters[0];
+        let be = IntegrationCoefficients::backward_euler(1.0).unwrap();
+        for input in [10.0, 1.0] {
+            filter.step_with_integration(input, be).unwrap();
+            let limit = filter.truncation_limit(be, 1.0, 0.0, 0.02).unwrap();
+            let expected = 0.9 * ((0.01 + 0.02 * input) / (0.5 * input)).sqrt();
+            assert!((limit - expected).abs() < 1e-14);
+        }
+        filter.commit();
+        assert!(filter.truncation_limit(be, 1.0, 1.0, 0.02).is_none());
+        for (rule, error) in [
+            (trapezoidal(2.0), 1.0 / 18.0),
+            (gear2(1.5, 2.0, -0.5), 2.0 / 15.0),
+        ] {
+            filter.step_with_integration(1.0, rule).unwrap();
+            let limit = filter.truncation_limit(rule, 1.0, 1.0, 0.0).unwrap();
+            let expected = 0.9 * (0.01_f64 / error).cbrt();
+            assert!((limit - expected).abs() < 1e-14);
+        }
+    }
+
+    #[test]
     fn tiny_well_scaled_coefficients_and_pivots_are_supported() {
         let filter = StateSpaceFilter::from_transfer_function(&[1.0e-300], &[1.0e-300, 1.0e-300])
             .expect("common coefficient scaling is valid");
@@ -2342,6 +2532,7 @@ endmodule
         let expr = arena.push(Node::Voltage(0, u32::MAX));
         let expression = arena.push_heavy(Heavy::LaplaceND {
             site,
+            abstol: Some(1e-8),
             expr,
             numerator: vec![1.0e-310],
             denominator: vec![1.0e-310, 1.0],
@@ -2354,6 +2545,7 @@ endmodule
         };
         let Heavy::LaplaceNDDerivative {
             site: derivative_site,
+            abstol,
             expr,
             numerator,
             denominator,
@@ -2361,6 +2553,7 @@ endmodule
         else {
             panic!("Laplace ND derivative must retain an explicit state-site action");
         };
+        assert_eq!(*abstol, Some(1e-8));
         assert_eq!(
             *derivative_site,
             LaplaceSiteId::from_span(crate::source::Span::dummy())
@@ -2383,6 +2576,7 @@ endmodule
         let expr = arena.push(Node::Voltage(0, u32::MAX));
         let expression = arena.push_heavy(Heavy::LaplaceZP {
             site,
+            abstol: Some(1e-8),
             expr,
             zeros: zeros.clone(),
             poles: poles.clone(),
@@ -2396,6 +2590,7 @@ endmodule
         };
         let Heavy::LaplaceZPDerivative {
             site: derivative_site,
+            abstol,
             expr,
             zeros: derivative_zeros,
             poles: derivative_poles,
@@ -2404,6 +2599,7 @@ endmodule
         else {
             panic!("Laplace ZP derivative must retain an explicit state-site action");
         };
+        assert_eq!(*abstol, Some(1e-8));
         assert_eq!(
             *derivative_site,
             LaplaceSiteId::from_span(crate::source::Span::dummy())

@@ -3924,7 +3924,9 @@ impl<'a> CfgLowerer<'a> {
             // The route the compiler's own parser takes: these are calls in the
             // AST, and the four spellings of each family differ only in which
             // half of the transfer function is named by roots.
-            ("laplace_zp" | "laplace_zd" | "laplace_np" | "laplace_nd", 3) => {
+            // The fourth operand is folded into the site's StateSpaceFilter.
+            // Neither the transfer nor the Jacobian reads it as a signal.
+            ("laplace_zp" | "laplace_zd" | "laplace_np" | "laplace_nd", 3..=4) => {
                 let Some(form) = FilterForm::from_operator(lowered.as_str()) else {
                     self.unsupported(span, format!("function '{name}'"));
                     return self.real_constant(0.0);

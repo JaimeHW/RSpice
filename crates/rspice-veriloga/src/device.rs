@@ -5443,6 +5443,32 @@ impl VerilogADevice {
         self.context.laplace_filters.get(filter)
     }
 
+    /// Enumerate only dynamic filters with explicit error control. The
+    /// transient solver records these slots once, outside the Newton loop.
+    pub fn laplace_error_control_slots(&self) -> impl Iterator<Item = usize> + '_ {
+        self.context
+            .laplace_filters
+            .iter()
+            .enumerate()
+            .filter_map(|(i, filter)| filter.output_abstol().map(|_| i))
+    }
+
+    /// Step bound from the same companion rule that produced the candidate.
+    pub fn laplace_truncation_limit(
+        &self,
+        slot: usize,
+        dt: f64,
+        previous_dt: f64,
+        reltol: f64,
+    ) -> Option<f64> {
+        self.laplace_filter(slot)?.truncation_limit(
+            self.context.state_integration_coefficients(),
+            dt,
+            previous_dt,
+            reltol,
+        )
+    }
+
     /// Which of `operators` the analog body's bytecode uses.
     fn analog_operators_present<const N: usize>(
         &self,

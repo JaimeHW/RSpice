@@ -140,8 +140,20 @@ corners are scheduled exactly. If a discrete change reveals a corner inside
 the first trial after its tick, an explicit tolerance requests a retry when
 that trial overshoots by more than the tolerance. Zero requests exact
 placement. Omitting it keeps the default step controls. Digital ticks keep
-their original times. This compiler rejects an explicit fourth `laplace_*`
-operand.
+their original times.
+
+The fourth argument to `laplace_nd`, `laplace_np`, `laplace_zd` or `laplace_zp`
+sets an absolute tolerance in filter output units. For example,
+`laplace_nd(V(in), '{1}, '{1, 1u}, Voltage)` uses the `Voltage` nature's
+`abstol` in volts. A finite positive constant, including a parameter expression,
+also works. Values that change during simulation are rejected.
+
+Adaptive transient steps compare the estimated local error in the dynamic
+output `Cx` with `abstol + reltol * max(|Cx_new|, |Cx_previous|)`. A tighter
+tolerance can shorten the step. Direct feedthrough contributes no integration
+error, so a pure gain validates the argument and adds no step limit. Omitting
+it preserves the default controls. The [low-pass test](../rspice-core/tests/veriloga/language_forms.rs)
+compares loose and tight step responses and checks that AC gain is unchanged.
 
 ### SDF annotation
 

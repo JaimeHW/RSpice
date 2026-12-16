@@ -1175,23 +1175,21 @@ fn two_input_table_interpolates_both_independent_drive_voltages() {
 }
 
 #[test]
-fn laplace_refusal_identifies_the_unsupported_operand() {
+fn laplace_accepts_the_fourth_operand_in_a_usage_deck() {
     let dir = common::test_dir("laplace_tolerance");
-    let source = "module dut(a,y); inout a,y; electrical a,y; analog V(y)<+laplace_nd(V(a),'{1},'{1,1},1n); endmodule\n";
-    std::fs::write(dir.join("device.va"), source).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
-        .current_dir(&dir)
-        .args(["compile-va", "device.va"])
-        .output()
-        .unwrap();
-    let error = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        !output.status.success()
-            && error.contains("VA-SEM-ARGUMENT-COUNT")
-            && error.contains("'laplace_nd' expects 1..3 argument(s), got 4"),
-        "{error}"
+    let text = compile_usage(
+        &dir,
+        "module dut(a,y); inout a,y; electrical a,y; analog V(y)<+laplace_nd(V(a),'{1},'{1,1},1n); endmodule",
+        &[],
+    );
+    run_usage(
+        &dir,
+        usage_cards(&text),
+        "Va a 0 1.25\nRy y 0 1k\n.op",
+        &[("y", 1.25)],
     );
 }
+
 #[test]
 fn usage_keeps_case_distinct_pins_on_separate_spice_nodes() {
     let dir = common::test_dir("usage_case");

@@ -658,22 +658,13 @@ impl FunctionRegistry {
             "last_crossing".into(),
             FunctionSignature::analog_operator("last_crossing", 2),
         );
-        functions.insert(
-            "laplace_zp".into(),
-            FunctionSignature::analog_operator("laplace_zp", 3),
-        );
-        functions.insert(
-            "laplace_zd".into(),
-            FunctionSignature::analog_operator("laplace_zd", 3),
-        );
-        functions.insert(
-            "laplace_np".into(),
-            FunctionSignature::analog_operator("laplace_np", 3),
-        );
-        functions.insert(
-            "laplace_nd".into(),
-            FunctionSignature::analog_operator("laplace_nd", 3),
-        );
+        for name in ["laplace_zp", "laplace_zd", "laplace_np", "laplace_nd"] {
+            let mut signature = FunctionSignature::analog_operator(name, 4);
+            // Both vectors are required. Only the zeros vector may be null.
+            signature.params[1].is_optional = false;
+            signature.params[2].is_optional = false;
+            functions.insert(name.into(), signature);
+        }
 
         // Noise functions
         functions.insert(

@@ -6347,6 +6347,8 @@ impl Engine {
             FloorLandingGrid::default,
             TransientCheckpoint::floor_landing_grid,
         );
+        #[cfg(feature = "veriloga")]
+        let laplace_controls = truncation::LaplaceControl::collect(&circuit);
         let transient_lte_reltol = self.transient_lte_reltol();
         let transient_lte_abstol = self.transient_lte_abstol();
         // The explicit RBI current is an algebraic conditioning variable;
@@ -12034,6 +12036,25 @@ impl Engine {
                 Self::min_truncation_limit(ltra_truncation_limit, cpl_interpolation_limit),
                 activity_limit,
             );
+            // Filter output error is independent of charge LTE coverage.
+            // Retain its limit for both retries and post-promotion growth.
+            #[cfg(feature = "veriloga")]
+            let non_charge_truncation_limit = if laplace_controls.is_empty() {
+                non_charge_truncation_limit
+            } else {
+                let limit = laplace_controls
+                    .iter()
+                    .filter_map(|site| {
+                        site.limit(
+                            &circuit,
+                            dt,
+                            mosfet_history.accepted_dt_prev,
+                            transient_lte_reltol,
+                        )
+                    })
+                    .reduce(Value::min);
+                Self::min_truncation_limit(non_charge_truncation_limit, limit)
+            };
             let candidate_truncation_limit =
                 Self::min_truncation_limit(device_truncation_limit, non_charge_truncation_limit);
             total_trunc_nanos += truncation_phase_start.elapsed().as_nanos();

@@ -196,6 +196,70 @@ endmodule
     }
 }
 
+/// A 1 us low-pass driven by a unit step. Give voltage LTE a loose floor
+/// so the filter's own output error determines the accepted grid.
+#[test]
+fn laplace_tolerance_controls_transient_accuracy_and_preserves_ac_gain() {
+    use rspice_core::engine::SimulationConfig;
+    use rspice_core::numerics::integration::IntegrationMethod;
+
+    let run = |operand: &str, settings: &str| {
+        let model = Model::new(&format!(
+            r#"nature FineOutput; units="V"; access=VF; abstol=1e-5; endnature
+module lp(a,y); inout a,y; electrical a,y;
+    parameter real eps = 1e-2;
+    analog V(y) <+ laplace_nd(V(a), '{{1}}, '{{1,1u}}{operand});
+endmodule"#
+        ));
+        let deck = netlist(
+            &model,
+            &format!(
+                "V1 a 0 dc 0 ac 1 pulse(0 1 100n 1p 1p 10u 20u)\nX1 a y lp {settings}\nRy y 0 1k\n"
+            ),
+        );
+        let frequencies = [1e3, 1e6 / (2.0 * PI), 1e7];
+        let gain = ac(&deck, &frequencies, "y");
+        for (frequency, value) in frequencies.into_iter().zip(&gain) {
+            let expected = Complex64::new(1.0, 2.0 * PI * frequency * 1e-6).inv();
+            assert!((*value - expected).norm() < 1e-9, "{frequency}: {value}");
+        }
+        let result = Engine::new(SimulationConfig {
+            integration_method: IntegrationMethod::BackwardEuler,
+            transient_lte_abstol: Some(1.0),
+            transient_lte_reltol: Some(1e-8),
+            ..Default::default()
+        })
+        .run_tran(&deck, 4.1e-6, 0.2e-6)
+        .expect("step response");
+        let y = result
+            .node_names
+            .iter()
+            .position(|n| n.eq_ignore_ascii_case("y"))
+            .unwrap();
+        let mut max_error = 0.0_f64;
+        for (&t, &actual) in result.time.iter().zip(&result.voltages[y]) {
+            // The finite rise adds at most 1 ps / 1 us to the step error.
+            let expected = 1.0 - (-(t - 100e-9).max(0.0) / 1e-6).exp();
+            max_error = max_error.max((actual - expected).abs());
+        }
+        (result.time, max_error, gain)
+    };
+    let (default_times, _, reference) = run("", "");
+    let (loose, loose_error, loose_gain) = run(", eps", "");
+    let (tight, tight_error, tight_gain) = run(", eps", "eps=1e-5");
+    let (nature, nature_error, nature_gain) = run(", FineOutput", "");
+    assert_eq!(nature, tight);
+    assert_eq!(nature_error, tight_error);
+    for gains in [loose_gain, tight_gain, nature_gain] {
+        assert_eq!(gains, reference);
+    }
+    assert!(tight.len() > loose.len() && tight.len() > default_times.len());
+    assert!(
+        tight_error < 0.003 && tight_error < loose_error * 0.5,
+        "loose {loose_error:e}, tight {tight_error:e}"
+    );
+}
+
 /// Filter coefficients written the way pre-2.3 libraries write them: brace
 /// lists, with the pole worked out of the parameters in a variable first. A
 /// first-order low-pass is down 3 dB at its pole; a second-order one has

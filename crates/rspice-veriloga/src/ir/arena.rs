@@ -658,6 +658,8 @@ pub enum Heavy {
     LaplaceZP {
         /// Site identity shared with the derivative.
         site: LaplaceSiteId,
+        /// Absolute error scale of the dynamic filter output.
+        abstol: Option<f64>,
         /// Filtered expression.
         expr: NodeId,
         /// `(real, imaginary)` zeros.
@@ -671,6 +673,8 @@ pub enum Heavy {
     LaplaceND {
         /// Site identity shared with the derivative.
         site: LaplaceSiteId,
+        /// Absolute error scale of the dynamic filter output.
+        abstol: Option<f64>,
         /// Filtered expression.
         expr: NodeId,
         /// Numerator, ascending powers of `s`.
@@ -682,6 +686,8 @@ pub enum Heavy {
     LaplaceZPDerivative {
         /// Site identity shared with the primal.
         site: LaplaceSiteId,
+        /// Absolute error scale of the dynamic filter output.
+        abstol: Option<f64>,
         /// Filtered expression.
         expr: NodeId,
         /// `(real, imaginary)` zeros.
@@ -695,6 +701,8 @@ pub enum Heavy {
     LaplaceNDDerivative {
         /// Site identity shared with the primal.
         site: LaplaceSiteId,
+        /// Absolute error scale of the dynamic filter output.
+        abstol: Option<f64>,
         /// Filtered expression.
         expr: NodeId,
         /// Numerator, ascending powers of `s`.
@@ -1880,12 +1888,14 @@ fn rebuild_heavy(
         },
         Heavy::LaplaceZP {
             site,
+            abstol,
             expr,
             zeros,
             poles,
             gain,
         } => Heavy::LaplaceZP {
             site: *site,
+            abstol: *abstol,
             expr: descend(arena, *expr),
             zeros: zeros.clone(),
             poles: poles.clone(),
@@ -1893,23 +1903,27 @@ fn rebuild_heavy(
         },
         Heavy::LaplaceND {
             site,
+            abstol,
             expr,
             numerator,
             denominator,
         } => Heavy::LaplaceND {
             site: *site,
+            abstol: *abstol,
             expr: descend(arena, *expr),
             numerator: numerator.clone(),
             denominator: denominator.clone(),
         },
         Heavy::LaplaceZPDerivative {
             site,
+            abstol,
             expr,
             zeros,
             poles,
             gain,
         } => Heavy::LaplaceZPDerivative {
             site: *site,
+            abstol: *abstol,
             expr: descend(arena, *expr),
             zeros: zeros.clone(),
             poles: poles.clone(),
@@ -1917,11 +1931,13 @@ fn rebuild_heavy(
         },
         Heavy::LaplaceNDDerivative {
             site,
+            abstol,
             expr,
             numerator,
             denominator,
         } => Heavy::LaplaceNDDerivative {
             site: *site,
+            abstol: *abstol,
             expr: descend(arena, *expr),
             numerator: numerator.clone(),
             denominator: denominator.clone(),

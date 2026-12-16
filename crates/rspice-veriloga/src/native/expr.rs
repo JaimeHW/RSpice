@@ -2706,7 +2706,9 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                 "slew" => self.lower_slew_call(expression.id, args.as_slice()),
                 "absdelay" => self.lower_absdelay_call(expression.id, args.as_slice()),
                 "laplace_zp" | "laplace_zd" | "laplace_np" | "laplace_nd" => {
-                    self.lower_laplace_call(expression.id, args.as_slice())
+                    let slot = self.laplace_slot(expression.id, name.as_str(), args)?;
+                    self.lower(args[0])?;
+                    self.append_unary(NativeOp::LaplaceState(slot))
                 }
                 "zi_zp" | "zi_zd" | "zi_np" | "zi_nd" => {
                     self.lower_zi_call(expression.id, args.as_slice())
@@ -5876,13 +5878,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         args: &[ExprId],
         wrt: CanonicalDerivativeAxis,
     ) -> JitResult<()> {
-        if args.len() != 3 {
-            return Err(self.unsupported(format!(
-                "analog operator {name} expects three operands, found {}",
-                args.len()
-            )));
-        }
-        let slot = self.laplace_slot(expr_id)?;
+        let slot = self.laplace_slot(expr_id, name, args)?;
         self.lower_derivative(args[0], wrt)?;
         self.append_unary(NativeOp::LaplaceStateDerivative(slot))
     }
@@ -5895,13 +5891,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         first: CanonicalDerivativeAxis,
         second: CanonicalDerivativeAxis,
     ) -> JitResult<()> {
-        if args.len() != 3 {
-            return Err(self.unsupported(format!(
-                "analog operator {name} expects three operands, found {}",
-                args.len()
-            )));
-        }
-        let slot = self.laplace_slot(expr_id)?;
+        let slot = self.laplace_slot(expr_id, name, args)?;
         self.lower_second_derivative(args[0], first, second)?;
         self.append_unary(NativeOp::LaplaceStateDerivative(slot))
     }
@@ -6408,17 +6398,11 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         Ok(())
     }
 
-    fn lower_laplace_call(&mut self, expr_id: ExprId, args: &[ExprId]) -> JitResult<()> {
-        let [expr, _, _] = args else {
-            return Err(self.unsupported(format!(
-                "analog operator laplace expects three operands, found {}",
-                args.len()
-            )));
-        };
-        self.lower_laplace_operator(expr_id, *expr)
-    }
-
-    fn laplace_slot(&self, expr_id: ExprId) -> JitResult<usize> {
+    /// All derivative orders use the primal's compiled realization. Both
+    /// coefficient vectors and optional epsilon are already in that slot.
+    /// Only the first operand is evaluated or differentiated at runtime.
+    fn laplace_slot(&self, expr_id: ExprId, name: &str, args: &[ExprId]) -> JitResult<usize> {
+        self.require_intrinsic_arity_range(name, args, 3, 4)?;
         let Some(slot) = self.limits.canonical_laplace_slot(expr_id) else {
             return Err(self.unsupported(format!(
                 "analog operator laplace expression {expr_id} filter slot"
@@ -6431,12 +6415,6 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
             self.limits.laplace_filter_count,
         )?;
         Ok(slot)
-    }
-
-    fn lower_laplace_operator(&mut self, expr_id: ExprId, expr: ExprId) -> JitResult<()> {
-        let slot = self.laplace_slot(expr_id)?;
-        self.lower(expr)?;
-        self.append_unary(NativeOp::LaplaceState(slot))
     }
 
     fn lower_zi_call(&mut self, expr_id: ExprId, args: &[ExprId]) -> JitResult<()> {

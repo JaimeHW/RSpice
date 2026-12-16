@@ -1048,13 +1048,15 @@ impl CodeGenerator {
     fn laplace_site_slot(
         &self,
         site: crate::ir::LaplaceSiteId,
+        abstol: Option<f64>,
         construct: impl FnOnce() -> CompileResult<StateSpaceFilter>,
     ) -> CompileResult<usize> {
         if let Some(slot) = self.laplace_sites.borrow().get(&site).copied() {
             return Ok(slot);
         }
 
-        let filter = construct()?;
+        let mut filter = construct()?;
+        filter.set_output_abstol(abstol);
         let slot = self.laplace_filters.borrow().len();
         self.laplace_filters.borrow_mut().push(filter);
         self.laplace_sites.borrow_mut().insert(site, slot);
@@ -2083,6 +2085,7 @@ impl CodeGenerator {
             }
             Heavy::LaplaceZP {
                 site,
+                abstol,
                 expr,
                 zeros,
                 poles,
@@ -2099,7 +2102,7 @@ impl CodeGenerator {
                     .map(|(re, im)| Complex64::new(*re, *im))
                     .collect();
 
-                let filter_id = self.laplace_site_slot(*site, || {
+                let filter_id = self.laplace_site_slot(*site, *abstol, || {
                     StateSpaceFilter::from_poles_zeros(&p_complex, &z_complex, *gain).map_err(
                         |error| {
                             CodeGenError::new(CodeGenErrorKind::InvalidExpression(format!(
@@ -2116,13 +2119,14 @@ impl CodeGenerator {
             }
             Heavy::LaplaceND {
                 site,
+                abstol,
                 expr,
                 numerator,
                 denominator,
             } => {
                 self.emit_expr(arena, *expr, emit_ctx, program)?;
 
-                let filter_id = self.laplace_site_slot(*site, || {
+                let filter_id = self.laplace_site_slot(*site, *abstol, || {
                     // IR has ascending powers: n0 + n1*s + ...
                     // StateSpaceFilter expects descending: n_k*s^k + ... + n0
                     let mut num_desc = numerator.clone();
@@ -2145,6 +2149,7 @@ impl CodeGenerator {
             }
             Heavy::LaplaceZPDerivative {
                 site,
+                abstol,
                 expr,
                 zeros,
                 poles,
@@ -2160,7 +2165,7 @@ impl CodeGenerator {
                     .iter()
                     .map(|(re, im)| Complex64::new(*re, *im))
                     .collect::<Vec<_>>();
-                let filter_id = self.laplace_site_slot(*site, || {
+                let filter_id = self.laplace_site_slot(*site, *abstol, || {
                     StateSpaceFilter::from_poles_zeros(&p_complex, &z_complex, *gain).map_err(
                         |error| {
                             CodeGenError::new(CodeGenErrorKind::InvalidExpression(format!(
@@ -2176,13 +2181,14 @@ impl CodeGenerator {
             }
             Heavy::LaplaceNDDerivative {
                 site,
+                abstol,
                 expr,
                 numerator,
                 denominator,
             } => {
                 self.emit_expr(arena, *expr, emit_ctx, program)?;
 
-                let filter_id = self.laplace_site_slot(*site, || {
+                let filter_id = self.laplace_site_slot(*site, *abstol, || {
                     let mut num_desc = numerator.clone();
                     num_desc.reverse();
                     let mut den_desc = denominator.clone();
@@ -2367,6 +2373,7 @@ mod laplace_derivative_tests {
         arena.push_heavy(if derivative {
             Heavy::LaplaceNDDerivative {
                 site,
+                abstol: Some(1e-8),
                 expr,
                 numerator,
                 denominator,
@@ -2374,6 +2381,7 @@ mod laplace_derivative_tests {
         } else {
             Heavy::LaplaceND {
                 site,
+                abstol: Some(1e-8),
                 expr,
                 numerator,
                 denominator,
@@ -2406,6 +2414,10 @@ mod laplace_derivative_tests {
             Some(Instruction::LaplaceState(0))
         ));
         assert_eq!(generator.laplace_filters.borrow().len(), 1);
+        assert_eq!(
+            generator.laplace_filters.borrow()[0].output_abstol(),
+            Some(1e-8)
+        );
         assert_eq!(generator.laplace_sites.borrow().get(&site), Some(&0));
     }
 

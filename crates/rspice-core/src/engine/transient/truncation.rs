@@ -7,6 +7,46 @@ use super::*;
 use crate::device::veriloga::RuntimeDynamicCharge;
 use crate::numerics::integration::{LtePrefixWindow, integrated_charge_current};
 
+/// Only explicitly controlled Laplace sites enter the transient walk.
+/// The topology is fixed and candidate storage stays on each instance.
+#[cfg(feature = "veriloga")]
+pub(super) enum LaplaceControl {
+    Analog { device: usize, slot: usize },
+    Mixed { host: usize, slot: usize },
+}
+
+#[cfg(feature = "veriloga")]
+impl LaplaceControl {
+    pub(super) fn collect(circuit: &crate::circuit::CircuitData) -> Vec<Self> {
+        let mut sites = Vec::new();
+        for (device, instance) in circuit.veriloga_devices().iter().enumerate() {
+            for slot in instance.laplace_error_control_slots() {
+                sites.push(Self::Analog { device, slot });
+            }
+        }
+        for (host, instance) in circuit.mixed_signal_hosts.iter().enumerate() {
+            for slot in instance.analog_device().laplace_error_control_slots() {
+                sites.push(Self::Mixed { host, slot });
+            }
+        }
+        sites
+    }
+
+    pub(super) fn limit(
+        &self,
+        circuit: &crate::circuit::CircuitData,
+        dt: Value,
+        previous_dt: Value,
+        reltol: Value,
+    ) -> Option<Value> {
+        let (instance, slot) = match *self {
+            Self::Analog { device, slot } => (circuit.veriloga_devices().get(device)?, slot),
+            Self::Mixed { host, slot } => (circuit.mixed_signal_hosts[host].analog_device(), slot),
+        };
+        instance.laplace_truncation_limit(slot, dt, previous_dt, reltol)
+    }
+}
+
 /// The three Meyer capacitances of one MOSFET on a candidate step:
 /// gate-source, gate-drain, gate-bulk.
 type MeyerCapacitanceTriple = (Value, Value, Value);

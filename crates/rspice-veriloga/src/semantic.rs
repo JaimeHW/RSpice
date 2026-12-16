@@ -10000,7 +10000,54 @@ impl SemanticAnalyzer {
             };
             self.freeze_parameter_vector(argument, &call.name, MAX_ANALOG_FILTER_VECTOR_ELEMENTS)?;
         }
+        self.freeze_laplace_tolerance(&mut call)?;
         Ok(call)
+    }
+
+    /// Resolve the optional fourth operand before ordinary identifier lookup.
+    /// A local binding takes precedence over a nature or its access function.
+    fn freeze_laplace_tolerance(&self, call: &mut CallExpr) -> CompileResult<()> {
+        let Some(argument) = call.args.get_mut(3) else {
+            return Ok(());
+        };
+        let span = argument.span();
+        let value = if let Expression::Identifier(id) = &*argument
+            && self.symbols.lookup(&id.name).is_none()
+            && let Some(nature) = self.disciplines.get_nature(&id.name).or_else(|| {
+                // A derived nature can override abstol while inheriting
+                // its access name. An unqualified access denotes its
+                // unique root, independent of hash table iteration order.
+                let mut roots =
+                    self.disciplines.natures.values().filter(|nature| {
+                        nature.base.is_none() && nature.access == id.name.as_str()
+                    });
+                let root = roots.next()?;
+                roots.next().is_none().then_some(root)
+            }) {
+            Some(nature.abstol)
+        } else if matches!(argument, Expression::ArrayLiteral(_))
+            || matches!(self.infer_type(argument), Ok(ValueType::String))
+        {
+            // Integral constant folding can otherwise pack strings as bits.
+            None
+        } else {
+            self.parameter_only_value(argument).map(|(bound, value)| {
+                // Specialize the control with the instance's coefficients.
+                self.physical_selectors.borrow_mut().push(bound);
+                value
+            })
+        };
+        let Some(value) = value.filter(|v| v.is_finite() && *v > 0.0) else {
+            return Err(CompileError::Semantic(SemanticError::new(
+                SemanticErrorKind::InvalidAnalogOperator(format!(
+                    "{} tolerance must be a finite positive constant or a nature with positive abstol",
+                    call.name
+                )),
+                span,
+            )));
+        };
+        *argument = Self::number_expr(value, span);
+        Ok(())
     }
 
     /// Laplace coefficients and noise spectra both close over parameter values.

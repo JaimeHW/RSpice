@@ -172,6 +172,21 @@ fn validate_laplace_coefficients(
         .map_err(|error| laplace_error(operator, error))
 }
 
+fn laplace_tolerance(call: &CallExpr) -> CompileResult<Option<f64>> {
+    validate_arg_range(&call.name, call.args.len(), 3, Some(4))?;
+    match call.args.get(3) {
+        None => Ok(None),
+        Some(Expression::Number(n)) if n.value.is_finite() && n.value > 0.0 => Ok(Some(n.value)),
+        Some(_) => Err(
+            CodeGenError::new(CodeGenErrorKind::InvalidExpression(format!(
+                "unresolved {} tolerance",
+                call.name
+            )))
+            .into(),
+        ),
+    }
+}
+
 fn transition_tolerance(args: &[Expression]) -> CompileResult<Option<f64>> {
     match args.get(4) {
         None => Ok(None),
@@ -1596,7 +1611,7 @@ impl<'a> ExprConverter<'a> {
                 }))
             }
             "laplace_nd" => {
-                validate_arg_range(&call.name, call.args.len(), 3, Some(3))?;
+                let abstol = laplace_tolerance(call)?;
                 let expr = self.convert(arena, require_arg(0)?)?;
                 let numerator = self.const_filter_real_array(
                     arena,
@@ -1615,13 +1630,14 @@ impl<'a> ExprConverter<'a> {
                 validate_laplace_coefficients("laplace_nd", &numerator, &denominator)?;
                 Ok(arena.push_heavy(Heavy::LaplaceND {
                     site: crate::ir::LaplaceSiteId::from_span(call.span),
+                    abstol,
                     expr,
                     numerator,
                     denominator,
                 }))
             }
             "laplace_zp" => {
-                validate_arg_range(&call.name, call.args.len(), 3, Some(3))?;
+                let abstol = laplace_tolerance(call)?;
                 let expr = self.convert(arena, require_arg(0)?)?;
                 let zeros =
                     self.const_complex_pairs(arena, require_arg(1)?, "laplace_zp", "zeros", true)?;
@@ -1634,13 +1650,14 @@ impl<'a> ExprConverter<'a> {
                 validate_laplace_coefficients("laplace_zp", &numerator, &denominator)?;
                 Ok(arena.push_heavy(Heavy::LaplaceND {
                     site: crate::ir::LaplaceSiteId::from_span(call.span),
+                    abstol,
                     expr,
                     numerator,
                     denominator,
                 }))
             }
             "laplace_zd" => {
-                validate_arg_range(&call.name, call.args.len(), 3, Some(3))?;
+                let abstol = laplace_tolerance(call)?;
                 // zeros (pairs) + denominator coefficients: expand the
                 // zeros into a numerator polynomial
                 let expr = self.convert(arena, require_arg(0)?)?;
@@ -1663,13 +1680,14 @@ impl<'a> ExprConverter<'a> {
                 validate_laplace_coefficients("laplace_zd", &numerator, &denominator)?;
                 Ok(arena.push_heavy(Heavy::LaplaceND {
                     site: crate::ir::LaplaceSiteId::from_span(call.span),
+                    abstol,
                     expr,
                     numerator,
                     denominator,
                 }))
             }
             "laplace_np" => {
-                validate_arg_range(&call.name, call.args.len(), 3, Some(3))?;
+                let abstol = laplace_tolerance(call)?;
                 // numerator coefficients + poles (pairs)
                 let expr = self.convert(arena, require_arg(0)?)?;
                 let numerator = self.const_filter_real_array(
@@ -1691,6 +1709,7 @@ impl<'a> ExprConverter<'a> {
                 validate_laplace_coefficients("laplace_np", &numerator, &denominator)?;
                 Ok(arena.push_heavy(Heavy::LaplaceND {
                     site: crate::ir::LaplaceSiteId::from_span(call.span),
+                    abstol,
                     expr,
                     numerator,
                     denominator,

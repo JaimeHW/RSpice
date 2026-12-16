@@ -79,7 +79,8 @@ use crate::{CompilerOptions, VerilogACompiler};
 /// Bump by hand whenever [`CachedEntry`] changes shape.
 /// Version 3 carries multiaxis lookup tables in CompiledModel.
 /// Version 4 adds per-site transition tolerances to CompiledModel.
-const CACHE_SCHEMA_VERSION: u32 = 4;
+/// Version 5 retains the Laplace filter output tolerance in CompiledModel.
+const CACHE_SCHEMA_VERSION: u32 = 5;
 
 const CACHE_DIR_NAME: &str = "veriloga-census-cache";
 

@@ -1137,10 +1137,13 @@ fn nested_ddx_laplace_model_solves_through_the_engine() {
         ("laplace_zd", "'{-2.0,0.0}", "'{1.0,0.25}"),
         ("laplace_np", "'{1.0,0.5}", "'{-4.0,0.0}"),
     ] {
-        for (case, input) in [
-            "V(p,n)*V(p,n)*V(p,n)",
-            "($abstime+1.0)*V(p,n)*V(p,n)*V(p,n)",
-            "inv_k*$vt(V(p,n))*V(p,n)*V(p,n)",
+        // The Jacobian of a nested ddx reaches the third derivative.
+        // An explicit output tolerance must share the original filter slot.
+        for (case, (input, tolerance)) in [
+            ("V(p,n)*V(p,n)*V(p,n)", ""),
+            ("($abstime+1.0)*V(p,n)*V(p,n)*V(p,n)", ""),
+            ("inv_k*$vt(V(p,n))*V(p,n)*V(p,n)", ""),
+            ("V(p,n)*V(p,n)*V(p,n)", ", Voltage"),
         ]
         .into_iter()
         .enumerate()
@@ -1150,7 +1153,7 @@ fn nested_ddx_laplace_model_solves_through_the_engine() {
             &format!(
                 "module curvature(p,n); inout p,n; electrical p,n; real y; parameter real inv_k=1.0/8.617333262145177e-5;
                 analog begin
-                    y=ddx(ddx({operator}({input},{numerator},{denominator}),V(p)),V(p));
+                    y=ddx(ddx({operator}({input},{numerator},{denominator}{tolerance}),V(p)),V(p));
                     I(p,n)<+y;
                 end endmodule"
             ),
