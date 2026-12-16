@@ -198,19 +198,6 @@ impl HbVerilogADevice {
         let mut rows = Vec::new();
         let mut rhs_rows = Vec::new();
         let reference = vec![0.0; unknowns];
-        // Split F(x, u) into F(0, u) and F(x, u) - F(0, u). The former
-        // is a pure piecewise constant excitation. The latter, its Jacobian
-        // and Q stay in the ordinary nonlinear HB sampler.
-        for step in &mut forcing {
-            Self::set_controls(&mut static_probe, step)?;
-            let (offset, _) = Self::probe(&mut static_probe, &reference)?;
-            step.rhs.extend(
-                offset
-                    .into_iter()
-                    .enumerate()
-                    .filter_map(|(row, current)| (current != 0.0).then_some((row, -current))),
-            );
-        }
         if let Some(first) = forcing.first() {
             Self::set_controls(&mut static_probe, first)?;
             Self::set_controls(&mut charge_probe, first)?;
@@ -224,6 +211,22 @@ impl HbVerilogADevice {
             )
             .and_then(|()| charge_probe.try_advance_state())
             .map_err(|error| failure("reference charge", &error))?;
+        // Separate the independent parts F(0, u) and Q(0, u) for exact
+        // Fourier integration. All charge samples use the same accepted
+        // reference above. Its constant offset vanishes under d/dt.
+        // Finish on the phase-zero controls for operator setup.
+        for step in forcing.iter_mut().rev() {
+            Self::set_controls(&mut static_probe, step)?;
+            Self::set_controls(&mut charge_probe, step)?;
+            let (offset, _) = Self::probe(&mut static_probe, &reference)?;
+            let (companion, _) = Self::probe(&mut charge_probe, &reference)?;
+            for (row, (current, combined)) in offset.into_iter().zip(companion).enumerate() {
+                let charge = interval * (combined - current);
+                if current != 0.0 || charge != 0.0 {
+                    step.rhs.push((row, -current, -charge));
+                }
+            }
+        }
         rows.extend(rhs_rows);
         rows.extend(
             charge_probe
@@ -563,11 +566,14 @@ impl HbVerilogADevice {
             // Apply the independent correction to this same physical
             // term. Adding a separate term only when its value is nonzero
             // would change the sampler's term layout across digital edges.
-            let source = correction
-                .binary_search_by_key(&row, |&(node, _)| node)
-                .map_or(0.0, |index| correction[index].1);
+            let (source, held_charge) = correction
+                .binary_search_by_key(&row, |&(node, ..)| node)
+                .map_or((0.0, 0.0), |index| {
+                    let (_, current, charge) = correction[index];
+                    (current, charge)
+                });
             f.stamp_rhs(row + 1, -static_residual[row] - source);
-            q.stamp_rhs(row + 1, -charge);
+            q.stamp_rhs(row + 1, -charge - held_charge);
         }
         for &(row, col, value) in &static_jacobian {
             f.stamp(row + 1, col + 1, value);

@@ -123,19 +123,29 @@ impl HbSolver {
         for (index, step) in steps.iter().enumerate() {
             let end = steps.get(index + 1).map_or(1.0, |next| next.phase);
             let duty = end - step.phase;
-            for &(row, current) in &step.rhs {
+            for &(row, current, charge) in &step.rhs {
                 self.add_dc_source(row, current * duty);
-                if duty == 1.0 || current == 0.0 {
+                if duty == 1.0 || (current == 0.0 && charge == 0.0) {
                     continue;
                 }
                 for harmonic in 1..=self.config.num_harmonics {
                     let k = harmonic as f64 * std::f64::consts::PI;
-                    self.add_harmonic_source(
-                        row,
-                        harmonic,
-                        2.0 * current * (k * duty).sin() / k,
-                        -k * (step.phase + end),
-                    );
+                    let amplitude = 2.0 * (k * duty).sin() / k;
+                    let phase = -k * (step.phase + end);
+                    if current != 0.0 {
+                        self.add_harmonic_source(row, harmonic, current * amplitude, phase);
+                    }
+                    if charge != 0.0 {
+                        // The derivative contributes jωQ, including the seam
+                        // impulse, and no DC term.
+                        let omega = 2.0 * k * self.config.fundamental_freq;
+                        self.add_harmonic_source(
+                            row,
+                            harmonic,
+                            charge * omega * amplitude,
+                            phase + std::f64::consts::FRAC_PI_2,
+                        );
+                    }
                 }
             }
         }

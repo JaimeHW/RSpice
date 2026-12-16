@@ -27,13 +27,14 @@ mod solver;
 mod switching;
 
 /// One interval of a periodic digital waveform. `phase` is the inclusive
-/// start, expressed in cycles. `rhs` is held until the next change.
+/// start, expressed in cycles. Each `rhs` holds (row, current, charge)
+/// until the next change. Charge is differentiated in the frequency domain.
 #[cfg(feature = "veriloga")]
 #[derive(Clone, Debug)]
 pub(crate) struct HbForcingStep {
     pub phase: f64,
     pub controls: Vec<(usize, f64)>,
-    pub rhs: Vec<(usize, f64)>,
+    pub rhs: Vec<(usize, f64, f64)>,
 }
 
 pub use config::{HbConfig, HbConfigError, HbTone};

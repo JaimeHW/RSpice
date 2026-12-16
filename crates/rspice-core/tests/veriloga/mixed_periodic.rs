@@ -267,6 +267,49 @@ fn harmonic_balance_integrates_the_actual_edges_before_the_rc() {
     }
 }
 
+/// A held charge creates impulses at both edges, including the period seam.
+/// Check their phase and magnitude independently of the collocation grid.
+#[test]
+fn harmonic_balance_integrates_held_charge() {
+    use rspice_core::Complex64;
+    use rspice_core::analysis::HbConfig;
+    let wave = driver(
+        "reg q; initial q = 1;
+         always begin #3 q = 0; #7 q = 1; end
+         analog I(y) <+ V(y)/1000 - ddt(q * 2e-12);",
+        false,
+    );
+    for factor in [2, 8] {
+        let hb = Engine::default()
+            .run_hb(
+                &wave.deck,
+                HbConfig::new(100e6)
+                    .with_harmonics(7)
+                    .with_oversample(factor),
+            )
+            .expect("charge drive");
+        assert!(hb.converged);
+        let output = hb
+            .result
+            .spectral_voltages
+            .iter()
+            .find(|v| v.node_name.eq_ignore_ascii_case("y"))
+            .expect("RC output");
+        assert!(output.dc().abs() < 2e-6, "dc {}", output.dc());
+        for harmonic in 1..=7 {
+            let k = std::f64::consts::PI * harmonic as f64;
+            let pulse = Complex64::from_polar(2.0 * (0.3 * k).sin() / k, -0.3 * k);
+            let jw = Complex64::new(0.0, 2.0 * k * 100e6);
+            let expected = pulse * (jw * 2e-12) / (0.001 + jw * 5e-12);
+            let actual = output.coefficients[harmonic];
+            assert!(
+                (actual - expected).norm() < 2e-6,
+                "oversample {factor} H{harmonic}, exact {expected}, HB {actual}"
+            );
+        }
+    }
+}
+
 #[test]
 fn harmonic_balance_refuses_a_non_repeating_pending_process() {
     let wave = divider("initial #100000 q = 0;");

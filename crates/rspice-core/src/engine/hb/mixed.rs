@@ -35,7 +35,7 @@ impl Forcing {
         let mut g = Vec::new();
         let mut rhs = Vec::new();
         host.stamp_dac_bridges(&mut |i, j, value| g.push((i, j, value)), &mut |i, value| {
-            rhs.push((i, value))
+            rhs.push((i, value, 0.0))
         })
         .map_err(|error| refuse(host, &error.to_string()))?;
         // Auto-inserted converters belong to the circuit. Sample them
@@ -70,7 +70,7 @@ impl Forcing {
                             let (conductance, current) =
                                 held.analog_vector_contribution_at(port, lane);
                             g.push((row, row, conductance));
-                            rhs.push((row, -current));
+                            rhs.push((row, -current, 0.0));
                         }
                     }
                 }

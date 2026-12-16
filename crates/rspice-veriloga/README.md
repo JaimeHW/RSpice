@@ -172,8 +172,9 @@ Ordinary small-signal analyses still hold the digital equilibrium.
 Single-tone harmonic balance can use an independent digital drive.
 RSpice compares the complete linked digital state at the first two
 period boundaries and records the changes between them. It integrates
-each held D/A current and the independent part of each analog stimulus
-at the actual edge times. The HB solver evaluates voltage-dependent
+held D/A currents and independent current and charge stimuli at the
+actual edge times. Differentiating held charge in the frequency domain
+captures impulses at the period seam. The HB solver evaluates voltage-dependent
 currents and charges at its collocation points. Feedback from the analog
 circuit into the digital schedule, changes in D/A conductance and
 analog histories outside this formulation require coupled simulation.
