@@ -5992,3 +5992,27 @@ fn non_ansi_empty_slots_do_not_mask_a_port_used_as_a_scope() {
         .compile_canonical_ir_module(&source.replace("a.q", "a"), None)
         .unwrap();
 }
+
+#[test]
+fn two_packed_ranges_check_part_select_direction_before_flattening() {
+    let compiler = VerilogACompiler::default();
+    let plain = |source: &str| compiler.prepare_verilog_testbench(source)?.compile(None);
+    for (statement, valid, invalid) in [
+        ("wire [3:0][1:0] a; assign a[2:1]=4'h7;", "[2:1]", "[1:2]"),
+        ("reg [0:3][1:0] a; initial a[1:2]=4'h7;", "[1:2]", "[2:1]"),
+        ("reg [3:0][1:0] a; wire [3:0] w=a[2:1];", "[2:1]", "[1:2]"),
+        ("reg [3:0][0:2] a; initial a[1][0:1]=0;", "[0:1]", "[1:0]"),
+    ] {
+        let source = format!("module m; {statement} endmodule");
+        plain(&source).unwrap();
+        let error = plain(&source.replace(valid, invalid))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("direction")
+                && error.contains(invalid)
+                && !error.contains("Unsupported"),
+            "{error}"
+        );
+    }
+}

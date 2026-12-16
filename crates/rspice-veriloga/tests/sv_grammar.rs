@@ -530,3 +530,31 @@ fn real_data_on_a_builtin_systemverilog_wire_requires_a_nettype() {
     let refusal = files.refusal(&["m.sv"], "m");
     assert!(refusal.message.contains("nettype"), "{refusal:?}");
 }
+
+#[test]
+fn plain_verilog_requires_an_input_port_even_in_a_parameterized_function() {
+    let files = Sources::new();
+    let compiler = compiler();
+    let plain = |source: &str| compiler.prepare_verilog_testbench(source)?.compile(None);
+    for declaration in ["", "parameter n=7;"] {
+        let source = format!(
+            "module m; function integer value; {declaration} value=1; endfunction initial $display(value()); endmodule"
+        );
+        for path in ["m.sv", "m.vams"] {
+            files.write(path, &source);
+            files.compiles(&[path], "m");
+        }
+        plain(
+            &source
+                .replace("value;", "value; input x;")
+                .replace("value()", "value(1)"),
+        )
+        .unwrap();
+        let error = plain(&source).unwrap_err().to_string();
+        assert!(
+            error.contains("input port") && error.contains("value"),
+            "{error}"
+        );
+    }
+    plain("module m; task t; begin end endtask initial t; endmodule").unwrap();
+}
