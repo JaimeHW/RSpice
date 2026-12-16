@@ -1246,6 +1246,10 @@ impl DeviceIR {
             ir.noise_assignments.len()
         ));
 
+        // Assignment expressions can read any earlier definition. The
+        // contribution pass, including its explicit ddx readbacks, sees
+        // only the last definitions and the snapshots spliced above.
+        shadows.use_final_reads();
         for expr in &mut converted_contribs {
             *expr = autodiff::resolve_ddx(&mut ir.exprs, *expr, &shadows);
         }
@@ -2393,6 +2397,9 @@ pub mod autodiff {
         /// array name and every element name share one mask: a runtime
         /// index may select any slot.
         shadowed: HashMap<SmolStr, AxisMask>,
+        /// Reaching scalar dependencies after the assignment pass. Array
+        /// aliases and possible zero-trip loops keep their full mask.
+        final_reads: Option<HashMap<SmolStr, AxisMask>>,
         /// First slot of the contiguous shadow run per shadow-array name
         /// (`shadow_name(array, wrt)` -> variable index of element `lower`)
         array_shadow_base: HashMap<SmolStr, usize>,
@@ -2405,6 +2412,12 @@ pub mod autodiff {
     impl ShadowContext {
         pub fn empty() -> Self {
             Self::default()
+        }
+
+        pub(super) fn use_final_reads(&mut self) {
+            if let Some(reads) = self.final_reads.take() {
+                self.shadowed = reads;
+            }
         }
 
         /// Name of the shadow variable holding the derivative of `name`
@@ -3620,6 +3633,7 @@ pub mod autodiff {
             assignments.len(),
             exprs.len()
         ));
+        ctx.final_reads = Some(reads.shadowed);
         Ok(ctx)
     }
 
@@ -6042,6 +6056,15 @@ pub mod autodiff {
                         } else {
                             simplified_else
                         }
+                    } else if primal_len.is_some_and(|len| {
+                        // A generated choice between two structural zeros
+                        // must be a structural zero itself. Preserve all
+                        // authored conditional operands and checked values.
+                        [simplified_then, simplified_else].iter().all(|&v| {
+                            v.index() >= len && matches!(arena.node(v), Node::Const(x) if *x==0.0)
+                        })
+                    }) {
+                        simplified_then
                     } else if [simplified_condition, simplified_then, simplified_else] == original {
                         arm
                     } else {

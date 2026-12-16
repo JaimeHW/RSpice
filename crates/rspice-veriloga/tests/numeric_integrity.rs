@@ -926,4 +926,26 @@ mod derivative_domains {
             );
         }
     }
+
+    #[test]
+    fn obsolete_writes_and_parameter_arms_are_constant_for_the_current_axis() {
+        for expr in ["sqrt(max(p-2.0,0.0))", "sqrt(p>2.0?p-2.0:0.0)", "sqrt(0.0)"] {
+            check(&mut model(&format!("V(a)+{expr}")), 0.0, 0.0, 1.0, expr);
+        }
+        for expr in ["sqrt(t)", "hypot(t,t)", "acosh(1.0+t)", "acos(1.0-t)"] {
+            let source = format!(
+                "module dut(a,y); inout a,y; electrical a,y;real t;
+                analog begin t=V(a); t=0.0; I(y)<+{expr}; end endmodule"
+            );
+            let mut dev = DeviceFixture::compile_per_statement(&source).device("X", &[1, 2]);
+            check(&mut dev, 1.25, 0.0, 0.0, expr);
+        }
+        // The earlier read in the first contribution needs its own snapshot.
+        let mut dev = DeviceFixture::compile(
+            "module dut(a,y); inout a,y; electrical a,y; real t;
+            analog begin t=V(a); I(y)<+t; t=0.0; I(y)<+sqrt(t); end endmodule",
+        )
+        .device("X", &[1, 2]);
+        check(&mut dev, -1.25, -1.25, 1.0, "earlier contribution");
+    }
 }
