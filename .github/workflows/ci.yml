@@ -478,7 +478,7 @@ jobs:
           add-rust-environment-hash-key: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Verify portable Verilog math bit patterns
-        run: cargo test --locked -p rspice-veriloga-runtime --lib math::tests::
+        run: 'cargo test --locked -p rspice-veriloga-runtime --lib math::tests::'
       - name: Test Verilog-A native JIT units (Linux x64)
         run: |
           cargo test --locked -p rspice-veriloga --features native --test branch_matrix --test expression_semantics -- --test-threads=1
@@ -579,7 +579,7 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo check --locked --workspace
       - name: Verify portable Verilog math bit patterns
-        run: cargo test --locked -p rspice-veriloga-runtime --lib math::tests::
+        run: 'cargo test --locked -p rspice-veriloga-runtime --lib math::tests::'
       - name: Test Verilog-A native branch stamps and derivatives (Windows x64)
         run: cargo test --locked -p rspice-veriloga --features native --test branch_matrix --test expression_semantics -- --test-threads=1
       - name: Qualify portable generated Verilog-A shard
@@ -647,7 +647,7 @@ jobs:
           add-rust-environment-hash-key: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Verify portable Verilog math bit patterns
-        run: cargo test --locked -p rspice-veriloga-runtime --lib math::tests::
+        run: 'cargo test --locked -p rspice-veriloga-runtime --lib math::tests::'
       - name: Test Verilog-A native JIT units
         run: |
           cargo test --locked -p rspice-veriloga --features native --test branch_matrix --test expression_semantics -- --test-threads=1
@@ -732,7 +732,7 @@ jobs:
       - name: Verify portable Verilog math bit patterns
         env:
           RUSTFLAGS: -D warnings
-        run: cargo test --locked -p rspice-veriloga-runtime --lib math::tests::
+        run: 'cargo test --locked -p rspice-veriloga-runtime --lib math::tests::'
       - name: Test AArch64 encoder, runtime, unwind, and model JIT
         env:
           RUSTFLAGS: -D warnings
