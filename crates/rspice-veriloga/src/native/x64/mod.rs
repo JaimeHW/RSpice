@@ -5553,11 +5553,21 @@ endmodule
         } = runtime;
         let model = std::sync::Arc::new(model);
         let nodes = (1..=model.num_terminals).collect::<Vec<_>>();
-        let mut device = VerilogADevice::try_new_with_canonical_ir(
+        // Both models default to zero charge. Exercise a 1 fF parasitic
+        // between nc and i1 (one square micrometre) or base and emitter.
+        const CAP: f64 = 1e-15;
+        let parameters: &[(&str, f64)] = match name {
+            "r3_cmc" => &[("a1", 1e-12), ("ca", CAP)],
+            "vbic13_4t" => &[("cbeo", CAP)],
+            _ => &[],
+        };
+        let mut device = VerilogADevice::try_new_with_parameters_and_control(
             format!("{name}_device"),
             std::sync::Arc::clone(&model),
-            &canonical_ir,
+            Some(&canonical_ir),
             &nodes,
+            parameters,
+            &crate::NoPipelineControl,
         )
         .unwrap_or_else(|error| {
             panic!("{name}: shipped device native construction failed: {error}")
@@ -5702,6 +5712,13 @@ endmodule
             reactive_entries > 0,
             "{name}: shipped device native reactive stamp must produce entries"
         );
+        if !parameters.is_empty() {
+            // A two-node capacitor contributes two +C and two -C entries.
+            assert!(
+                (reactive_l1 - 4.0 * CAP).abs() <= 4.0 * CAP * 1e-12,
+                "{name}: unexpected 1 fF reactive stamp norm {reactive_l1:e}"
+            );
+        }
 
         eprintln!(
             "native-x64-shipped-device model={name} frontend_ms={:.3} native_ms={:.3} code_bytes={} native_chunks={} finite_currents={} matrix_entries={} rhs_entries={} reactive_entries={} matrix_l1={matrix_l1:.17e} rhs_l1={rhs_l1:.17e} reactive_l1={reactive_l1:.17e}",
