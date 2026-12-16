@@ -837,6 +837,59 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "verilog-digital")]
+    fn initialized_data_and_settled_outputs_are_independent_of_active_order() {
+        // The corpus includes startup and read/write races. Give the
+        // subscriber time to arm, keep data stable over the capture edge
+        // and sample after the delayed NBA and wire resolution have run.
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        fs::create_dir(root.join("ivltests")).unwrap();
+        fs::write(root.join("word.bin"), "00001101\n").unwrap();
+        fs::write(root.join("ivltests/t.v"), r#"
+            module stable;
+                reg clk, reset;
+                reg [7:0] data, sampled, word [0:0];
+                reg [63:0] bits;
+                wire [1:0] pick = data[3:2];
+                wire strong_bit;
+                assign (weak0, weak1) strong_bit = 1'b0;
+                assign strong_bit = 1'b1;
+                real decoded;
+                always @(posedge clk) begin
+                    if (reset) sampled <= 0;
+                    else sampled <= #1 data * 2;
+                end
+                initial begin
+                    clk = 0;
+                    reset = 1;
+                    data = 0;
+                    bits = 64'h3ff8000000000000;
+                    $readmemb("word.bin", word);
+                    #1 clk = 1;
+                    #1 clk = 0;
+                    if (sampled !== 0) $display("bad reset");
+                    reset = 0;
+                    data = word[0];
+                    #1 clk = 1;
+                    #2 decoded = $bitstoreal(bits);
+                    if (sampled !== 8'd26 || pick !== 2'b11 || strong_bit !== 1'b1 || decoded != 1.5)
+                        $display("bad data");
+                    else $display("PASSED");
+                end
+            endmodule
+        "#).unwrap();
+        let case = candidate("normal", &[], Check::PassedLine { strict: false });
+        for schedule in [Schedule::Source, Schedule::Reverse] {
+            let outcome = execute_end(&CaseSpec::for_candidate(root, &case, schedule));
+            assert!(
+                matches!(&outcome, RunEnd::Completed { stdout, .. } if stdout.trim() == "PASSED"),
+                "{schedule:?}: {outcome:?}"
+            );
+        }
+    }
+
+    #[test]
     fn result_lines_round_trip_and_other_lines_are_not_results() {
         let result = CaseResult {
             schema: RESULT_SCHEMA.to_owned(),
