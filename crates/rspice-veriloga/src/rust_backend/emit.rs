@@ -57,6 +57,32 @@ use crate::canonical_ir::cfg::{
 use crate::canonical_ir::schedule::immediate_post_dominators;
 use crate::canonical_ir::{BlockId, ValueId};
 
+/// Pack only adjacent, independent Rust statements from the same block.
+/// An intervening capture, effect, or branch changes the output position
+/// and forces a new line. No statement is moved, buffered, or rewritten.
+#[derive(Default)]
+struct BindingLine {
+    start: usize,
+    end: usize,
+    count: usize,
+}
+
+impl BindingLine {
+    fn write(&mut self, source: &mut String, text: &str) {
+        let adjacent = self.count > 0 && self.end == source.len();
+        if adjacent && self.count < 8 && source.len() - self.start - 1 + text.len() <= 96 {
+            source.pop(); // the preceding binding's newline
+        } else {
+            self.start = source.len();
+            self.count = 0;
+        }
+        source.push_str(text);
+        source.push('\n');
+        self.end = source.len();
+        self.count += 1;
+    }
+}
+
 /// Compact lexical indentation in generated code whose string literals escape
 /// embedded newlines. These bodies are outside ordinary `rustfmt` traversal.
 pub(super) fn compact_generated_indentation(source: &str) -> String {
@@ -979,6 +1005,7 @@ impl<'a> Emitter<'a> {
             defined.extend(block.params.iter().copied());
             defined.extend(block.instructions.iter().map(|entry| entry.result));
         }
+        let mut bindings = BindingLine::default();
         for value in &self.function.values {
             if !self.emitted[usize::from(value.id)] {
                 continue;
@@ -996,10 +1023,8 @@ impl<'a> Emitter<'a> {
                 };
                 continue;
             }
-            self.line(
-                1,
-                &format!("let {}={expression};", self.value_name(value.id)),
-            );
+            let binding = format!("let {}={expression};", self.value_name(value.id));
+            bindings.write(&mut self.source, &binding);
         }
         Ok(())
     }
@@ -1655,6 +1680,7 @@ impl<'a> Emitter<'a> {
             }
             self.capture(*param, depth);
         }
+        let mut bindings = BindingLine::default();
         for instruction in &self.function.block(block).instructions.clone() {
             if !self.emitted[usize::from(instruction.result)] {
                 continue;
@@ -1677,18 +1703,13 @@ impl<'a> Emitter<'a> {
                 };
                 continue;
             }
-            self.line(
-                depth,
-                &format!(
-                    "{}{}={expression};",
-                    if self.declared.contains(&instruction.result) {
-                        ""
-                    } else {
-                        "let "
-                    },
-                    self.value_name(instruction.result)
-                ),
-            );
+            let name = self.value_name(instruction.result);
+            if self.declared.contains(&instruction.result) {
+                self.line(depth, &format!("{name}={expression};"));
+            } else {
+                let binding = format!("let {name}={expression};");
+                bindings.write(&mut self.source, &binding);
+            }
             self.capture(instruction.result, depth);
         }
         Ok(())
@@ -3101,6 +3122,23 @@ mod tests {
         MAX_FIXED_LANE_WIDTH, RUNTIME_PRELUDE, compact_local_name, constant_inlining_saves_source,
         lane_type_name, real_literal,
     };
+
+    #[test]
+    fn adjacent_bindings_share_space_without_crossing_effects_or_line_limits() {
+        let mut source = String::new();
+        let mut bindings = super::BindingLine::default();
+        for _ in 0..9 {
+            bindings.write(&mut source, "let A=1;");
+        }
+        source.push_str("save(A);\n");
+        bindings.write(&mut source, "let B=2;");
+        bindings.write(&mut source, &format!("let C={}1;", "0".repeat(82)));
+        let lines = source.lines().collect::<Vec<_>>();
+        assert_eq!(lines.len(), 5);
+        assert_eq!(lines[0], "let A=1;".repeat(8));
+        assert_eq!(lines[1..4], ["let A=1;", "save(A);", "let B=2;"]);
+        assert!(lines.iter().all(|line| line.len() <= 96));
+    }
 
     #[test]
     fn compact_infix_preserves_signed_operand_token_boundaries() {
