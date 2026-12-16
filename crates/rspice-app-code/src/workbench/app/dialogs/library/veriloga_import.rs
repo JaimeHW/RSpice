@@ -132,8 +132,10 @@ pub(crate) fn systemverilog_parse_error(form: &VerilogAImportFormState) -> Optio
 /// include folders and the built-in headers stay where they are.
 #[derive(Debug, Clone)]
 pub(in crate::workbench) struct CopyPlan {
-    /// The project folder's name.
+    /// The destination as the copy hint names it, relative to the project's parent.
     pub project: String,
+    destination: PathBuf,
+    isolated: bool,
     /// Each file by the path the import names it by, with where it is read
     /// from and where it is written.
     pub files: Vec<(String, std::path::PathBuf, std::path::PathBuf)>,
@@ -142,6 +144,9 @@ pub(in crate::workbench) struct CopyPlan {
 impl CopyPlan {
     /// The first file the project folder already has, by its name there.
     fn clash(&self) -> Option<&str> {
+        if self.isolated && self.destination.symlink_metadata().is_ok() {
+            return Some(&self.project);
+        }
         self.files
             .iter()
             .find(|(_, _, to)| to.exists())
@@ -175,25 +180,79 @@ pub(in crate::workbench) fn copy_plan(
             })
             .map(|file| file.path.clone()),
     );
+    // A vendor's own discipline.h must not become the standard header of
+    // other models in the project. Also preserve a built-in selected by the
+    // survey when an older project already has a header of that name.
+    let isolated = form.closure.files.iter().any(|file| match file.include {
+        ImportedInclude::Found => {
+            !form.from_folders.contains(&file.path)
+                && rspice_veriloga::stdlib::builtin_include_document(&file.path).is_some()
+        }
+        ImportedInclude::BuiltIn => project.join(&file.path).is_file(),
+        ImportedInclude::Missing { .. } => false,
+    });
+    let destination = if isolated {
+        let name = Path::new(&form.file_name).file_name()?.to_string_lossy();
+        project.join(format!("{name}.sources"))
+    } else {
+        project.to_path_buf()
+    };
+    let label = project
+        .parent()
+        .and_then(|parent| destination.strip_prefix(parent).ok())
+        .unwrap_or(&destination);
     Some(CopyPlan {
-        project: project.file_name().map_or_else(
-            || project.display().to_string(),
-            |name| name.to_string_lossy().into_owned(),
-        ),
+        project: label.display().to_string(),
         files: names
             .map(|name| {
-                let (from, to) = (folder.join(&name), project.join(&name));
+                let (from, to) = (folder.join(&name), destination.join(&name));
                 (name, from, to)
             })
             .collect(),
+        destination,
+        isolated,
     })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct WrittenCopy {
+    files: Vec<PathBuf>,
+    private_folder: Option<PathBuf>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl WrittenCopy {
+    fn rollback(&self) {
+        for path in &self.files {
+            let _ = std::fs::remove_file(path);
+        }
+        if let Some(folder) = &self.private_folder {
+            // Only empty directories created below the private folder may go.
+            for path in &self.files {
+                for parent in path
+                    .ancestors()
+                    .skip(1)
+                    .take_while(|p| p.starts_with(folder) && *p != folder)
+                {
+                    let _ = std::fs::remove_dir(parent);
+                }
+            }
+            let _ = std::fs::remove_dir(folder);
+        }
+    }
 }
 
 /// Copy each file of `copy`, never over a file already there. A copy that
 /// fails part way takes back what it wrote. Returns the files written.
 #[cfg(not(target_arch = "wasm32"))]
-fn copy_into_project(copy: &CopyPlan) -> Result<Vec<std::path::PathBuf>, String> {
-    let mut written = Vec::new();
+fn copy_into_project(copy: &CopyPlan) -> Result<WrittenCopy, String> {
+    let mut written = WrittenCopy::default();
+    if copy.isolated {
+        std::fs::create_dir(&copy.destination)
+            .map_err(|error| format!("{} could not be created: {error}", copy.project))?;
+        written.private_folder = Some(copy.destination.clone());
+    }
     for (name, from, to) in &copy.files {
         let copied = (|| -> std::io::Result<()> {
             if let Some(folder) = to.parent() {
@@ -204,21 +263,16 @@ fn copy_into_project(copy: &CopyPlan) -> Result<Vec<std::path::PathBuf>, String>
                 .write(true)
                 .create_new(true)
                 .open(to)?;
+            written.files.push(to.clone());
             std::io::copy(&mut source, &mut target).map(|_| ())
         })();
         if let Err(error) = copied {
-            if error.kind() != std::io::ErrorKind::AlreadyExists {
-                let _ = std::fs::remove_file(to);
-            }
-            for path in &written {
-                let _ = std::fs::remove_file(path);
-            }
+            written.rollback();
             return Err(format!(
                 "{name} could not be copied into {}: {error}",
                 copy.project
             ));
         }
-        written.push(to.clone());
     }
     Ok(written)
 }
@@ -232,31 +286,20 @@ fn keep_in_file(
     model: &Model,
     form: &VerilogAImportFormState,
     bundle: &mut ProjectSourceBundle,
-) -> Result<Vec<std::path::PathBuf>, String> {
+    copy: Option<&CopyPlan>,
+) -> Result<WrittenCopy, String> {
     let Some(folder) = form.folder.as_deref() else {
-        return Ok(Vec::new());
+        return Ok(WrittenCopy::default());
     };
     let project_folder = model.workspace.content.project.data_root();
-    let (target, written) = match copy_plan(form, project_folder).filter(|_| form.copy) {
-        Some(copy) => (
-            project_folder.map_or_else(
-                || folder.join(&form.file_name),
-                |project| project.join(&form.file_name),
-            ),
-            copy_into_project(&copy)?,
-        ),
-        None => (folder.join(&form.file_name), Vec::new()),
-    };
+    let base = copy.map_or(folder, |plan| plan.destination.as_path());
+    let target = base.join(&form.file_name);
+    let written = copy.map(copy_into_project).transpose()?.unwrap_or_default();
     let result =
         crate::state::workspace::keep_bundle_in_file(bundle, Some(&target), project_folder)
             .and_then(|_| {
                 // A file may have changed while the form was open. A copy can
                 // also encounter a different, higher-priority header.
-                let base = if written.is_empty() {
-                    folder
-                } else {
-                    project_folder.unwrap_or(folder)
-                };
                 let mut current = bundle
                     .files()
                     .iter()
@@ -295,9 +338,7 @@ fn keep_in_file(
                 Ok(())
             });
     if let Err(error) = result {
-        for path in &written {
-            let _ = std::fs::remove_file(path);
-        }
+        written.rollback();
         return Err(error);
     }
     Ok(written)
@@ -418,6 +459,7 @@ pub struct ImportDestinations {
     project_folder: Option<PathBuf>,
     path: String,
     copy_hint: Option<String>,
+    copy_destination: Option<PathBuf>,
     clash: Option<String>,
     changes: Vec<(String, String, bool)>,
 }
@@ -436,6 +478,7 @@ impl ImportDestinations {
             project_folder: project.map(Path::to_path_buf),
             path: shown_path(form, project),
             copy_hint: copy.as_ref().map(|plan| copy_hint(messages, form, plan)),
+            copy_destination: copy.as_ref().map(|plan| plan.destination.clone()),
             clash: copy.as_ref().and_then(CopyPlan::clash).map(str::to_owned),
             changes,
         }
@@ -945,11 +988,19 @@ pub fn publish_veriloga_import(
         return Err(format!("{} cannot be read: {reason}", form.file_name));
     }
     let project_folder = model.workspace.content.project.data_root();
+    let copy = copy_plan(&form, project_folder).filter(|_| form.copy);
+    // A project header can appear or disappear while the dialog is open.
+    // Imports without a preview use the live plan directly.
     if form.copy
-        && let Some(file) = copy_plan(&form, project_folder)
-            .as_ref()
-            .and_then(CopyPlan::clash)
+        && let Some(preview) = &form.destination_preview
+        && preview.copy_destination.as_ref() != copy.as_ref().map(|plan| &plan.destination)
     {
+        return Err(format!(
+            "The files for {} changed. Read the modules again before creating cells.",
+            form.file_name
+        ));
+    }
+    if let Some(file) = copy.as_ref().and_then(CopyPlan::clash) {
         return Err(format!(
             "The project folder already has {file}, and nothing is written over it."
         ));
@@ -1001,13 +1052,11 @@ pub fn publish_veriloga_import(
     // A file read from this computer stays a file: the source is read from
     // it, and saved to it.
     #[cfg(not(target_arch = "wasm32"))]
-    let written = keep_in_file(model, &form, &mut bundle)?;
+    let written = keep_in_file(model, &form, &mut bundle, copy.as_ref())?;
     let bundle_id = bundle.id();
     if let Err(error) = model.publish_veriloga_cells(&plan, first_is_new, bundle, None) {
         #[cfg(not(target_arch = "wasm32"))]
-        for path in &written {
-            let _ = std::fs::remove_file(path);
-        }
+        written.rollback();
         return Err(error);
     }
     // Every module the import made a cell for is compiled, so each has the
@@ -1337,6 +1386,80 @@ mod tests {
         import_dropped_veriloga_sources(&h.model, editor, distinct).unwrap();
         assert_eq!(editor.import_form.as_ref().unwrap().chosen, ["amp"]);
         assert_eq!(editor.import_queue[0].chosen, ["other"]);
+    }
+
+    /// The original project might already contain a different model's
+    /// discipline.h. The destination in the hint must keep the preview's
+    /// built-in header and leave the existing file alone.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_import_keeps_its_builtin_header_beside_an_older_project_copy() {
+        let mut h = harness();
+        let tree = std::env::temp_dir().join(format!(
+            "rspice-hdl-{}",
+            h.model.workspace.content.project.id()
+        ));
+        let project = tree.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        h.model
+            .workspace
+            .content
+            .project
+            .set_path(project.join("test.rspiceproj"));
+        let header = project.join("discipline.h");
+        std::fs::write(&header, "vendor header\n").unwrap();
+        let source = tree.join("amp.va");
+        std::fs::write(
+            &source,
+            "`include \"discipline.h\"\nmodule amp; endmodule\n",
+        )
+        .unwrap();
+        let editor = &mut h.state.source_editing.veriloga;
+        import_dropped_veriloga_sources(&h.model, editor, vec![read_source(&source).unwrap()])
+            .unwrap();
+        let form = editor.import_form.as_ref().unwrap();
+        let messages = MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates);
+        let preview = ImportDestinations::read(&h.model, form, &messages);
+        assert!(
+            preview
+                .copy_hint
+                .as_deref()
+                .unwrap()
+                .contains("amp.va.sources")
+        );
+        let target = project.join("amp.va.sources");
+        editor.import_form.as_mut().unwrap().destination_preview = Some(preview);
+        let parked = tree.join("parked.h");
+        std::fs::rename(&header, &parked).unwrap();
+        assert!(publish_veriloga_import(&mut h.model, editor).is_err());
+        assert!(!project.join("amp.va").exists() && !target.exists());
+        std::fs::rename(&parked, &header).unwrap();
+        // Add model files can also publish without ever showing a dialog.
+        editor.import_form.as_mut().unwrap().destination_preview = None;
+        // A source change after preview still refuses the copy and leaves no
+        // new directory to block a second attempt.
+        std::fs::write(&source, "module changed; endmodule\n").unwrap();
+        assert!(publish_veriloga_import(&mut h.model, editor).is_err());
+        assert!(!target.exists());
+        let form = editor.import_form.as_mut().unwrap();
+        std::fs::write(&source, &form.files["amp.va"]).unwrap();
+        let first = publish_veriloga_import(&mut h.model, editor).unwrap().first;
+        let bundle = h
+            .model
+            .workspace
+            .content
+            .project_sources
+            .bundle_for_owner(&ProjectSourceOwner::cell_view(first))
+            .unwrap();
+        assert_eq!(bundle.file(), Some(Path::new("amp.va.sources/amp.va")));
+        assert!(bundle.files().is_empty());
+        assert_eq!(std::fs::read_to_string(&header).unwrap(), "vendor header\n");
+        std::fs::remove_file(target.join("amp.va")).unwrap();
+        std::fs::remove_dir(target).unwrap();
+        std::fs::remove_file(header).unwrap();
+        std::fs::remove_dir(project).unwrap();
+        std::fs::remove_file(source).unwrap();
+        std::fs::remove_dir(tree).unwrap();
     }
 
     #[cfg(not(target_arch = "wasm32"))]

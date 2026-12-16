@@ -657,11 +657,21 @@ fn compact_models_import_from_their_source_folders_compile_and_place() {
             .filter(|file| file.include == ImportedInclude::Found)
             .count();
         assert!(found >= 4, "{root} brings its includes: {found}");
+        assert_eq!(form.chosen, [module], "{root}: {:?}", form.closure.modules);
         user.click("Create cells");
-        let view = user.app.state.model.workspace.content.active_view.clone();
+        let state = &user.app.state;
+        let view = state.model.workspace.content.active_view.clone();
+        let refusal = state
+            .code
+            .source_editing
+            .veriloga
+            .import_form
+            .as_ref()
+            .and_then(|form| form.error.as_deref());
         assert_eq!(
             (view.cell.as_str(), view.view.as_str()),
-            (module, "veriloga")
+            (module, "veriloga"),
+            "{root} import failed: {refusal:?}"
         );
 
         // The import compiles each module it made a cell for.
