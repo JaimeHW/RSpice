@@ -6287,13 +6287,23 @@ impl ProcessLowerer<'_> {
                     // in the other value domain.
                     None => match self.constants.real(&identifier.name) {
                         Some(value) => self.real_constant(value),
-                        // A `parameter real` whose default folds to an
-                        // infinity or a NaN is a legal declaration that the
-                        // continuous domain accepts, and it is only here that
-                        // it has nowhere to go. Saying it is not a signal
-                        // would point at the declaration, which is fine; the
-                        // refusal names the value instead.
                         None => match self.constants.non_finite_real(&identifier.name) {
+                            Some(value) if self.constants.standalone_verilog => {
+                                // Keep the bit pattern lossless through JSON and checkpoint
+                                // round trips, with no non-finite floating constant in IR.
+                                let input = self.builder.push_leaf(
+                                    CfgValueType::FourState { width: 64 },
+                                    CfgValueKind::FourStateConstant(FourStateValue::from_u64(
+                                        64,
+                                        value.to_bits(),
+                                    )),
+                                );
+                                self.builder.push(
+                                    block,
+                                    CfgValueType::Real,
+                                    CfgValueKind::DigitalBitsToReal { input },
+                                )
+                            }
                             Some(value) => {
                                 self.error(
                                     format!(

@@ -245,12 +245,10 @@ pub struct DigitalConstants {
     /// The same declarations whose default folds to an infinity or a NaN, as
     /// that value.
     ///
-    /// Kept apart from [`Self::reals`] rather than dropped, and never handed
-    /// to a lowering: the declaration is legal Verilog-AMS and the continuous
-    /// domain accepts it, so a process that names one has to be refused for
-    /// what is actually wrong with it — a real with no discrete-domain form —
-    /// and not told the name was never declared.
+    /// Mixed parameters need finite elaboration slots. Standalone Verilog
+    /// can represent the exact payload using the digital $bitstoreal path.
     pub non_finite_reals: HashMap<SmolStr, f64>,
+    pub(crate) standalone_verilog: bool,
     /// The module's functions, which a constant expression may call (IEEE
     /// 1364-2005 section 10.4.5).
     pub(crate) functions: ConstantFunctions,
@@ -2204,6 +2202,7 @@ impl SemanticAnalyzer {
     /// parameter would fold a name this module never wrote.
     fn digital_constants(&self, module: &Module) -> DigitalConstants {
         let mut constants = DigitalConstants {
+            standalone_verilog: module.language == SourceLanguage::Verilog2005,
             given: super::parameter_given::GivenParameters::new(module),
             functions: DigitalConstants::functions_of(module),
             ..Default::default()
@@ -2232,11 +2231,7 @@ impl SemanticAnalyzer {
             }
             let is_real = parameter.type_is_explicit && parameter.param_type == ParamType::Real;
             if !value.is_finite() {
-                // Neither table takes it: the discrete domain has no spelling
-                // for an infinity or a NaN, and folding one into a process
-                // would put a value there that no discrete operation defines.
-                // It is remembered under its own name so a process that reads
-                // it is refused for the value rather than for the name.
+                // Keep the bit payload separate from finite numeric slots.
                 if is_real {
                     constants
                         .non_finite_reals

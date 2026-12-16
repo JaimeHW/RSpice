@@ -2185,8 +2185,19 @@ impl<'a> Parser<'a> {
         let start = self.current_span();
         self.advance(); // consume 'parameter' or 'localparam'
 
-        // Optional type
-        let (param_type, type_is_explicit) = if self.match_token(TokenKind::Real) {
+        // IEEE 1364 time and realtime have the same representations as
+        // unsigned [63:0] and real, including assignment conversion.
+        let time_range = if self.digital_keyword_is("time") {
+            let span = self.current_span();
+            self.advance();
+            Some(digital_routines::time_range(span))
+        } else {
+            None
+        };
+        let (param_type, type_is_explicit) = if time_range.is_some() {
+            (ParamType::Real, false)
+        } else if self.check(TokenKind::Real) || self.digital_keyword_is("realtime") {
+            self.advance();
             (ParamType::Real, true)
         } else if self.match_token(TokenKind::Integer) {
             (ParamType::Integer, true)
@@ -2198,15 +2209,17 @@ impl<'a> Parser<'a> {
             (ParamType::Real, false)
         };
 
-        let signedness = if !type_is_explicit && self.check(TokenKind::Signed) {
+        let signedness = if time_range.is_some() {
+            Some(Signedness::Unsigned)
+        } else if !type_is_explicit && self.check(TokenKind::Signed) {
             let before = self.pos;
             let signing = self.parse_signedness();
             (self.pos != before).then_some(signing)
         } else {
             None
         };
-        let packed_range = if type_is_explicit {
-            None
+        let packed_range = if type_is_explicit || time_range.is_some() {
+            time_range
         } else {
             self.parse_optional_vector_range()?
         };

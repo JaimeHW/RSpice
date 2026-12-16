@@ -14,6 +14,7 @@ pub(super) struct ResolvedConstants {
     integers: HashMap<SmolStr, i64>,
     reals: HashMap<SmolStr, f64>,
     non_finite_reals: HashMap<SmolStr, f64>,
+    pub(super) standalone_verilog: bool,
     /// The functions a constant expression may call (section 10.4.5).
     pub functions: crate::semantic::ConstantFunctions,
 }
@@ -282,14 +283,20 @@ fn dependencies(
         .map_err(|errors| errors[0].diagnostic.message.clone())?;
     let values = identifiers
         .iter()
-        .map(|expression| {
+        .filter_map(|expression| {
             let Expression::Identifier(identifier) = expression else {
                 unreachable!()
             };
+            // Only a standalone IEEE unit can keep the complete payload
+            // exclusively in the immutable digital plan. A mixed parameter
+            // must still be expressible in an analog elaboration slot.
+            if resolved.standalone_verilog && resolved.non_finite_real(&identifier.name).is_some() {
+                return None;
+            }
             let value = scalar(expression, &resolved, time_scale)
                 .and_then(|value| value.as_exact_f64("elaboration dependency").ok())
                 .filter(|value| value.is_finite());
-            (identifier.name.clone(), value)
+            Some((identifier.name.clone(), value))
         })
         .collect();
     Ok(ElaborationDependencies { values, given })
@@ -371,6 +378,7 @@ fn seeded(source: &DigitalConstants) -> ResolvedConstants {
         integers: source.integers.clone(),
         reals: source.reals.clone(),
         non_finite_reals: source.non_finite_reals.clone(),
+        standalone_verilog: source.standalone_verilog,
         functions: source.functions.clone(),
     }
 }
