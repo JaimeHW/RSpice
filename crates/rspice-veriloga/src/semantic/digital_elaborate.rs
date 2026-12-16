@@ -1935,55 +1935,76 @@ fn validate_parameter_ranges(source: &Module, path: &str) -> CompileResult<()> {
         else {
             continue;
         };
-        let mut conditions = Vec::new();
-        for bound in &range.bounds {
-            if let Some(lower) = &bound.lower {
-                conditions.push((
-                    if bound.lower_inclusive {
-                        BinaryOp::Ge
-                    } else {
-                        BinaryOp::Gt
-                    },
-                    lower,
-                ));
-            }
-            if let Some(upper) = &bound.upper {
-                conditions.push((
-                    if bound.upper_inclusive {
-                        BinaryOp::Le
-                    } else {
-                        BinaryOp::Lt
-                    },
-                    upper,
-                ));
-            }
-        }
-        conditions.extend(range.exclude.iter().map(|value| (BinaryOp::Ne, value)));
-        for (op, right) in conditions {
+        let violation = || {
+            semantic_error(
+                SemanticErrorKind::InvalidExpression(format!(
+                    "parameter `{}` of instance `{path}` violates its declared range or has an indeterminate range value",
+                    parameter.name
+                )),
+                parameter.span,
+            )
+        };
+        // Use the digital evaluator for the comparisons, so wide integer
+        // overrides and dependent endpoints keep their width and signedness.
+        let compare = |left: &Expression, op, right: &Expression| {
             let comparison = Expression::Binary(BinaryExpr {
                 op,
-                left: Box::new(Expression::Identifier(Identifier {
-                    name: parameter.name.clone(),
-                    span: parameter.span,
-                })),
+                left: Box::new(left.clone()),
                 right: Box::new(right.clone()),
                 span: parameter.span,
             });
-            if !matches!(
-                crate::canonical_ir::digital_lower::selector_constant(
-                    &comparison,
-                    &constants,
-                    source.time_scale
-                ),
-                Some(crate::numeric_literal::NumericLiteralValue::Integer(1))
+            match crate::canonical_ir::digital_lower::selector_constant(
+                &comparison,
+                &constants,
+                source.time_scale,
             ) {
-                return Err(semantic_error(
-                    SemanticErrorKind::InvalidExpression(format!(
-                        "parameter `{}` of instance `{path}` violates its declared range or has an indeterminate range value",
-                        parameter.name
-                    )),
-                    parameter.span,
-                ));
+                Some(crate::numeric_literal::NumericLiteralValue::Integer(bit @ (0 | 1))) => {
+                    Ok(bit != 0)
+                }
+                _ => Err(violation()),
+            }
+        };
+        let value = Expression::Identifier(Identifier {
+            name: parameter.name.clone(),
+            span: parameter.span,
+        });
+        // `from` clauses form a union. With no `from`, all values are
+        // eligible until a scalar or interval exclusion removes them.
+        let mut included = !range.bounds.iter().any(|bound| !bound.excluded);
+        for bound in &range.bounds {
+            if let (Some(lower), Some(upper)) = (&bound.lower, &bound.upper)
+                && !compare(lower, BinaryOp::Lt, upper)?
+            {
+                return Err(violation());
+            }
+            let mut inside = true;
+            if let Some(lower) = &bound.lower {
+                let op = if bound.lower_inclusive {
+                    BinaryOp::Ge
+                } else {
+                    BinaryOp::Gt
+                };
+                inside &= compare(&value, op, lower)?;
+            }
+            if let Some(upper) = &bound.upper {
+                let op = if bound.upper_inclusive {
+                    BinaryOp::Le
+                } else {
+                    BinaryOp::Lt
+                };
+                inside &= compare(&value, op, upper)?;
+            }
+            if inside && bound.excluded {
+                return Err(violation());
+            }
+            included |= inside;
+        }
+        if !included {
+            return Err(violation());
+        }
+        for excluded in &range.exclude {
+            if compare(&value, BinaryOp::Eq, excluded)? {
+                return Err(violation());
             }
         }
     }
