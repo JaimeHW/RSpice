@@ -638,3 +638,41 @@ endmodule
         assert!(voltages.iter().all(|voltage| *voltage == 0.0));
     }
 }
+
+#[test]
+fn a_noise_label_never_adds_a_phasor_to_an_external_ac_drive() {
+    let frequencies = [1., 10.];
+    for label in [
+        "thermal",
+        "$rspice$ac_stim$re$abc",
+        "$rspice$ac_stim$im$abc",
+    ] {
+        let model = Model::new(&format!(
+            r#"module dut(a,y); inout a,y; electrical a,y;
+            analog V(y)<+V(a)+white_noise(1,"{label}"); endmodule"#
+        ));
+        let deck = netlist(&model, "Va a 0 DC 2 AC 1\nX1 a y dut\nRy y 0 1k\n");
+        for gain in ac(&deck, &frequencies, "y") {
+            assert!(
+                (gain - Complex64::new(1., 0.)).norm() < 1e-12,
+                "{label}: {gain}"
+            );
+        }
+        let engine = Engine::default();
+        let output = engine
+            .build_circuit(&deck)
+            .unwrap()
+            .get_node_by_name("y")
+            .unwrap();
+        let noise = engine
+            .run_noise(&deck, output, &frequencies, 300.15)
+            .unwrap();
+        assert_eq!(noise.len(), frequencies.len());
+        for point in noise {
+            assert!(
+                (point.output_noise_density.sqrt() - 1.).abs() < 1e-12,
+                "{label}"
+            );
+        }
+    }
+}
