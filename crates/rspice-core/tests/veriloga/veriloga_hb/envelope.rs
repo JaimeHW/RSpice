@@ -128,3 +128,75 @@ fn runtime_envelope_refuses_unrepresented_history_by_name() {
         let _ = std::fs::remove_file(path);
     }
 }
+
+#[test]
+fn runtime_continuation_seeds_phase_zero_charge_and_integral_output() {
+    use super::{CAPACITOR, HbConfig, two_terminal};
+    use rspice_core::engine::HbEnvelopeStateGuarantee;
+    let (cap_path, card) = two_terminal("env_restart", CAPACITOR);
+    let rc = format!(
+        "* capacitor starts with a nonzero voltage\nV1 in 0 SIN(0 1 1meg)\nR1 in out 1k\nXC out 0 va_hb_capacitor c=1n\n{card}\n.end\n"
+    );
+    let (path, mixed) = operator_deck(
+        "env_restart_ops",
+        "SIN(0 1 1meg)",
+        "(1e6*idt(V(in),2.5e-7) + V(in)*ddt(1e-7*V(in)))",
+    );
+    let engine = Engine::new(SimulationConfig::default());
+    for (deck, passive) in [(rc, true), (mixed, false)] {
+        let netlist = Netlist::parse(&deck).unwrap();
+        let result = engine
+            .run_envelope_with_abort(
+                &netlist,
+                HbConfig::new(F0).with_harmonics(4),
+                &[],
+                1.0 / F0,
+                1.0 / (F0 * 500.),
+                &NoAbort,
+            )
+            .unwrap();
+        assert_eq!(
+            result.guarantee(),
+            HbEnvelopeStateGuarantee::ExpressionChargeRestartV1
+        );
+        let transient = result.continued_transient();
+        let output = transient.try_voltage_waveform_named("out").unwrap();
+        assert!(output.len() >= 500);
+        for (&time, &actual) in transient.time.iter().zip(output) {
+            let omega = std::f64::consts::TAU * F0;
+            let (sin, cos) = (omega * time).sin_cos();
+            let expected = if passive {
+                let wrc = omega * 1e-6;
+                (sin - wrc * cos) / (1. + wrc * wrc)
+            } else {
+                0.25 - 1e6 * cos / omega + 1e-7 * omega * sin * cos
+            };
+            assert!(
+                (actual - expected).abs() < 0.01,
+                "passive={passive}, time={time}, {actual} vs {expected}"
+            );
+        }
+    }
+    let _ = std::fs::remove_file(cap_path);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn runtime_continuation_names_missing_histories() {
+    use super::HbConfig;
+    let (path, netlist) = slow_ramp("env_restart_delay", "absdelay(V(in),1e-7)");
+    let error = Engine::new(SimulationConfig::default())
+        .run_hb_envelope_continuation_state_with_abort(
+            &netlist,
+            HbConfig::new(F0).with_harmonics(4),
+            &["VM".into()],
+            &NoAbort,
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("absdelay") && error.to_lowercase().contains("xva"),
+        "{error}"
+    );
+    let _ = std::fs::remove_file(path);
+}
