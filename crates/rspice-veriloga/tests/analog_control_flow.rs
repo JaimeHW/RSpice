@@ -547,3 +547,21 @@ fn analog_case_uses_global_signedness_and_extends_both_bit_planes() {
         }
     }
 }
+
+#[test]
+fn analog_case_sizes_expressions_before_the_ordered_search() {
+    for (selector, labels, expected) in [
+        ("4'shf", "8'shff: hit=1; 8'sh0f: hit=2; 8'h80: hit=3;", 2.),
+        ("2'b11 + 2'b01", "2'd0: hit=1; 8'd4: hit=2;", 2.),
+        ("2'b11 + 2'b01", "2'd0: hit=1;", 1.),
+        ("2'd0", "2'b11 + 2'b01: hit=1;", 1.),
+        ("2'd0", "2'b11 + 2'b01: hit=1; 8'd0: hit=2;", 2.),
+        ("2'b11 + 2'b01", "0.0: hit=1; 4.0: hit=2;", 1.),
+    ] {
+        let f = model(
+            "integer hit;",
+            &format!("case ({selector}) {labels} default: hit=0; endcase I(p)<+hit;"),
+        );
+        check(&mut f.device("X", &[1, 2]), 0., expected, 0.);
+    }
+}
