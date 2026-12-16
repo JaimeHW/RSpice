@@ -321,6 +321,103 @@ fn refresh_rollback() {
     assert_eq!(i.capture_rollback_state(), reuse);
 }
 
+fn transition_queue() {
+    let be = |dt| GeneratedDdtCoefficients::backward_euler(dt).unwrap();
+    let mut s = delayed_step::Instance::new(&[1, 2]);
+    check(sample!(s, 0., 0., 0., be(0.), false).0, 0.);
+    let (y, g, ..) = sample!(s, 1., 0.5, 0.5, be(0.5), false);
+    check(y, 0.);
+    check(g, 0.);
+    let trial = s.capture_rollback_state();
+    sample!(s, -3., 0.5, 0.5, be(0.5), false);
+    s.restore_rollback_state(&trial);
+    s.validate_advance_state().unwrap();
+    s.apply_validated_advance_state();
+    assert_eq!(s.next_filter_event_time(0.5).unwrap(), Some(0.75));
+
+    // Capture a ramp in flight plus a distinct second queued target.
+    for t in [0.625, 0.75] {
+        let (y, g, ..) = sample!(s, 2., t, 0.125, be(0.125), false);
+        check(y, 0.);
+        check(g, 0.);
+        s.validate_advance_state().unwrap();
+        s.apply_validated_advance_state();
+    }
+    let cp = s.capture_persistent_state();
+    let mut r = delayed_step::Instance::new(&[1, 2]);
+    r.restore_persistent_state(&cp).unwrap();
+    for i in [&mut s, &mut r] {
+        assert_eq!(i.next_filter_event_time(0.75).unwrap(), Some(0.875));
+        let (_, _, re, im) = sample!(i, 2., 0.75, 0., be(0.), true);
+        check(re, 1.);
+        check(im, 0.);
+        for (t, expected) in [(0.8125, 0.0625), (0.875, 0.125), (0.9375, 0.25)] {
+            let (y, g, ..) = sample!(i, 2., t, 0.0625, be(0.0625), false);
+            check(y, expected);
+            check(g, 0.);
+            i.validate_advance_state().unwrap();
+            i.apply_validated_advance_state();
+        }
+    }
+
+    let mut dated = delayed_step::Instance::new(&[1, 2]);
+    // Rebuilding the event policy requires source specialization.
+    assert!(dated.set_parameter("tt", 1.).is_err());
+    sample!(dated, 0., 0., 0., be(0.), false);
+    dated.set_transition_input_step_origin(Some(0.)).unwrap();
+    let (y, g, ..) = sample!(dated, 2., 0.5, 0.5, be(0.5), false);
+    check(y, 0.5);
+    check(g, 0.25);
+    assert_eq!(dated.transition_corner_refinement_time(), Some(0.25));
+    let (y, g, ..) = sample!(dated, 2., 0.25, 0.25, be(0.25), false);
+    check(y, 0.);
+    check(g, 0.);
+    assert_eq!(dated.transition_corner_refinement_time(), None);
+
+    // Explicit zero uses the effective default, including for the omitted fall.
+    let mut defaulted = default_step::Instance::new(&[1, 2]);
+    sample!(defaulted, 0., 0., 0., be(0.), false);
+    let (y, g, ..) = sample!(defaulted, -2., 1., 1., be(1.), false);
+    check(y, 0.);
+    check(g, 0.);
+    defaulted.validate_advance_state().unwrap();
+    defaulted.apply_validated_advance_state();
+    assert_eq!(
+        defaulted.next_filter_event_time(1.).unwrap(),
+        Some(1. + 1e-9)
+    );
+
+    let mut direct = instant_step::Instance::new(&[1, 2]);
+    sample!(direct, 0., 0., 0., be(0.), false);
+    let (y, g, ..) = sample!(direct, -2., 1., 1., be(1.), false);
+    check(y, -2.);
+    check(g, 1.);
+    let mut reactive = dynamic_step::Instance::new(&[1, 2]);
+    let (_, _, re, im) = sample!(reactive, 1., 0., 0., be(0.), true);
+    check(re, 0.);
+    check(im, 1.);
+    let mut gradient = gradient_step::Instance::new(&[1, 2]);
+    sample!(gradient, 0., 0., 0., be(0.), false);
+    gradient.set_transition_input_step_origin(Some(0.)).unwrap();
+    let (y, g, ..) = sample!(gradient, 2., 0.5, 0.5, be(0.5), false);
+    check(y, 0.5 + 0.25);
+    check(g, 0.25);
+    let mut bad = live_step::Instance::new(&[1, 2]);
+    bad.set_timepoint(0., 0., be(0.));
+    bad.begin_stateful_evaluation();
+    point(-1., false, |ctx, stamper, _| {
+        bad.stamp(ctx, stamper);
+        assert!(matches!(
+            ctx.take_evaluation_error(),
+            Some(GeneratedEvaluationError::Operator {
+                operator: "transition",
+                slot: 0,
+                ..
+            })
+        ));
+    });
+}
+
 fn slew_limit() {
     let be = |dt| GeneratedDdtCoefficients::backward_euler(dt).unwrap();
     let mut s = limited::Instance::new(&[1, 2]);
@@ -380,6 +477,7 @@ fn slew_limit() {
 }
 
 fn main() {
+    transition_queue();
     slew_limit();
     refresh_rollback();
     transport();

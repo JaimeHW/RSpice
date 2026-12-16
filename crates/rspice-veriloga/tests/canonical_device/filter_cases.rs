@@ -3,12 +3,19 @@ use std::fmt::Write;
 fn add_device(code: &mut String, name: &str, body: &str) {
     let parameters = if name == "znd" {
         "parameter real beta=1;"
+    } else if name == "delayed_step" {
+        "parameter real tt=0.02;"
     } else {
         ""
     };
     let src = format!(
         "module dut(x,y); inout x,y; electrical x,y; {parameters} real aux; analog begin {body} end endmodule"
     );
+    let src = if name == "instant_step" {
+        format!("`default_transition 0\n{src}")
+    } else {
+        src
+    };
     let (state, stamp, noise) = generated_parts(&src, name);
     writeln!(code,"mod {name} {{ pub mod state {{\n{}\n}} pub mod stamp {{\n{}\n}} pub mod noise {{\n{}\n}} pub use state::Instance; }}",indent(&state),indent(&stamp),indent(&noise)).unwrap();
 }
@@ -17,6 +24,15 @@ fn add_device(code: &mut String, name: &str, body: &str) {
 fn generated_filters_stamp_retry_and_resume_with_the_real_runtime() {
     let mut code = "extern crate rspice_veriloga_runtime as runtime;\n".to_string();
     for (name, body) in [
+        ("delayed_step", "I(y)<+transition(V(x),0.25,1,0.5,tt/2);"),
+        ("instant_step", "I(y)<+transition(V(x),0,0);"),
+        ("default_step", "I(y)<+transition(V(x),0,0);"),
+        ("live_step", "I(y)<+transition(1.0,V(x),0.25);"),
+        ("dynamic_step", "I(y)<+ddt(transition(V(x),0.25,1));"),
+        (
+            "gradient_step",
+            "aux=transition(V(x),0.25,1); I(y)<+aux+ddx(aux,V(x));",
+        ),
         ("limited", "I(y)<+slew(V(x),2,-1);"),
         ("rate", "I(y)<+slew(V(x),1+0.25*V(x));"),
         (
