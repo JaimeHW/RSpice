@@ -237,7 +237,8 @@ pub fn builtins() -> impl Iterator<Item = (&'static str, BuiltinKind)> {
                 .iter()
                 .map(|function| function.name())
                 // `$bitstoreal` reads back what `$realtobits` wrote.
-                .chain(["$bitstoreal"])
+                // The remaining conversions are resolved during semantic analysis.
+                .chain(["$bitstoreal", "$itor", "$rtoi", "$clog2"])
                 .map(|name| (name, BuiltinKind::SystemFunction)),
         )
         .chain(
@@ -441,6 +442,13 @@ mod tests {
             builtin_kind("$temperature"),
             Some(BuiltinKind::SystemFunction)
         );
+        for name in ["$itor", "$rtoi", "$clog2"] {
+            assert_eq!(
+                builtin_kind(name),
+                Some(BuiltinKind::SystemFunction),
+                "{name}"
+            );
+        }
         assert_eq!(builtin_kind("$strobe"), Some(BuiltinKind::SystemTask));
         assert_eq!(
             builtin_kind("$rdist_normal"),
