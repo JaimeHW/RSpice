@@ -1287,6 +1287,18 @@ impl<'a> Lexer<'a> {
 
     /// Finish a based integer after its apostrophe has been consumed.
     fn scan_based_number(&mut self, start: usize) -> Result<Token, LexerError> {
+        // A SystemVerilog unbased fill has just the apostrophe and one bit.
+        // Stop before whitespace so the next identifier remains a token.
+        if self.pos == start + 1
+            && matches!(self.peek_char(), Some('0' | '1' | 'x' | 'X' | 'z' | 'Z'))
+        {
+            self.advance();
+            return Ok(Token::with_text(
+                TokenKind::FourStateLiteral,
+                Span::new(self.source_id, start as u32, self.pos as u32),
+                &self.source[start..self.pos],
+            ));
+        }
         if self
             .peek_char()
             .is_some_and(|character| matches!(character, 's' | 'S'))

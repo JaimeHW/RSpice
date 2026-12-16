@@ -50,11 +50,10 @@ impl SemanticAnalyzer {
                         Err(_) => None,
                     },
                 },
-                Expression::Digital(DigitalExpr::FourState(literal)) => literal
-                    .value
-                    .declared_width
-                    .is_none()
-                    .then_some(Refused::Unsized),
+                Expression::Digital(DigitalExpr::FourState(literal)) => {
+                    (literal.value.declared_width.is_none() && !literal.value.is_unbased_fill())
+                        .then_some(Refused::Unsized)
+                }
                 Expression::Identifier(identifier) if is_real(&identifier.name) => {
                     Some(Refused::Real)
                 }

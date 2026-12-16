@@ -1155,6 +1155,30 @@ impl<'a> Parser<'a> {
                 let alias = self.parse_aliasparam()?;
                 module.aliasparams.push(alias);
             }
+            TokenKind::Integer
+                if self.peek_is(TokenKind::Unsigned)
+                    && self.tokens.get(self.pos + 2).is_some_and(|next| {
+                        matches!(
+                            next.kind,
+                            TokenKind::Identifier | TokenKind::EscapedIdentifier
+                        )
+                    }) =>
+            {
+                // SystemVerilog's explicitly unsigned integer is a four-state
+                // 32-bit variable. Keep ordinary Verilog-A integer declarations
+                // (including a variable named `unsigned`) on their own path.
+                let start = self.current_span();
+                self.advance();
+                self.advance();
+                let items = self.parse_digital_decl_items()?;
+                module.digital_variables.push(DigitalVariableDecl {
+                    kind: DigitalVariableKind::Integer,
+                    signedness: Signedness::Unsigned,
+                    range: Some(digital_routines::fixed_range(31, start)),
+                    items,
+                    span: start.extend(self.previous_span()),
+                });
+            }
             TokenKind::Real | TokenKind::Integer | TokenKind::String => {
                 let mut var = self.parse_variable_decl()?;
                 var.attributes = attributes.clone();

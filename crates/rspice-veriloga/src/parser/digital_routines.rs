@@ -632,16 +632,20 @@ fn same_range(port: Option<&VectorRange>, redeclared: Option<&VectorRange>) -> b
 
 /// `[63:0]`, the range a `time` variable is declared over.
 pub(super) fn time_range(span: Span) -> VectorRange {
-    let number = |value: f64, raw: &str| {
+    fixed_range(63, span)
+}
+
+pub(super) fn fixed_range(msb: u32, span: Span) -> VectorRange {
+    let number = |value: u32| {
         Expression::Number(NumberLit {
-            value,
-            raw: raw.into(),
+            value: f64::from(value),
+            raw: value.to_string().into(),
             span,
         })
     };
     VectorRange {
-        msb: number(63.0, "63"),
-        lsb: number(0.0, "0"),
+        msb: number(msb),
+        lsb: number(0),
         span,
     }
 }

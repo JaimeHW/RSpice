@@ -2240,6 +2240,52 @@ endmodule
     assert_eq!(stdout(&report), "s=-1474936480 n=30000 t=0\n");
 }
 
+#[test]
+fn unbased_fills_take_the_expression_width_and_a_single_bit_in_concatenations() {
+    let output = both_orders(
+        "module dut;
+        reg [1:0] a=1;
+        integer unsigned offset = -'d1;
+        wire [1:0] c = a[-'d1 +: 2];
+        wire [1:0] d = a[offset +: 2];
+        reg [39:0] ones;
+        reg [3:0] digits;
+        reg [7:0] high, low, unknown, floating, bus;
+        initial begin
+            ones = '1;
+            digits = {'0, '1, 'X, 'z};
+            high = '1;
+            low = '0;
+            unknown = 'x;
+            floating = 'Z;
+            bus = 8'ha6;
+            #1;
+            $display(\"%b %b %b %b %b %b\", c === 'x, d === 'x, c, d, ones, digits);
+            $display(\"%b %b %b %b %b\", high, low, unknown, floating, bus & '1);
+        end
+        endmodule",
+    );
+    assert_eq!(
+        output.trim(),
+        "1 1 xx xx 1111111111111111111111111111111111111111 01xz\n\
+        11111111 00000000 xxxxxxxx zzzzzzzz 10100110"
+    );
+    let compiler = VerilogACompiler::new(CompilerOptions::default());
+    assert!(
+        compiler
+            .compile_canonical_ir("module m; reg [3:0] a; initial a=4'x; endmodule")
+            .is_err()
+    );
+    let error = compiler
+        .compile_canonical_ir("module m(p); inout p; electrical p; analog V(p)<+'x; endmodule")
+        .expect_err("unknown bits have no analog value")
+        .to_string();
+    assert!(
+        error.contains("four-state") || error.contains("discrete"),
+        "{error}"
+    );
+}
+
 /// A unit that declares no module still goes through the front end: a
 /// directive, a missing include or a primitive in it can be in error, and only
 /// a unit with nothing wrong in it has nothing to run.

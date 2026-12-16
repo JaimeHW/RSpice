@@ -100,12 +100,19 @@ pub struct FourStateLiteral {
     pub base: LiteralBase,
     /// Whether the author wrote the `s`/`S` signed marker.
     pub signed: bool,
-    /// Bit values, most significant first. Unsized literals retain all their
-    /// digits and have at least `UNSIZED_FOUR_STATE_WIDTH` bits.
+    /// Bit values, most significant first. Unsized based literals retain all
+    /// digits and have at least `UNSIZED_FOUR_STATE_WIDTH` bits. An unbased
+    /// fill literal has one bit until a context gives it a width.
     pub bits: Vec<FourStateBit>,
 }
 
 impl FourStateLiteral {
+    /// A SystemVerilog unbased unsized literal has self-determined width one.
+    /// Every other unsized integer has a minimum width of 32.
+    pub(crate) fn is_unbased_fill(&self) -> bool {
+        self.declared_width.is_none() && self.bits.len() == 1
+    }
+
     pub fn width(&self) -> u32 {
         self.bits.len() as u32
     }
@@ -139,6 +146,9 @@ impl FourStateLiteral {
     /// eight-bit context is `8'b0000xxxx`, and the two rules disagree by
     /// design.
     pub fn bits_at(&self, width: u32) -> Vec<FourStateBit> {
+        if self.is_unbased_fill() {
+            return vec![self.bits[0]; width as usize];
+        }
         let mut bits = self.bits.clone();
         resize(&mut bits, width);
         bits
@@ -208,6 +218,15 @@ pub fn has_signed_marker(raw: &str) -> bool {
 /// diagnostic so the message keeps the literal's source span.
 pub fn decode(raw: &str) -> Result<FourStateLiteral, String> {
     let trimmed = raw.trim();
+    if let Some(bit) = unbased_fill(trimmed) {
+        return Ok(FourStateLiteral {
+            raw: trimmed.into(),
+            declared_width: None,
+            base: LiteralBase::Binary,
+            signed: false,
+            bits: vec![bit],
+        });
+    }
     let (size, suffix) = trimmed
         .split_once('\'')
         .ok_or_else(|| format!("'{raw}' is not a based literal"))?;
@@ -245,6 +264,16 @@ pub fn decode(raw: &str) -> Result<FourStateLiteral, String> {
         base,
         signed,
         bits: decoded,
+    })
+}
+
+fn unbased_fill(raw: &str) -> Option<FourStateBit> {
+    Some(match raw {
+        "'0" => FourStateBit::Zero,
+        "'1" => FourStateBit::One,
+        "'x" | "'X" => FourStateBit::Unknown,
+        "'z" | "'Z" => FourStateBit::HighImpedance,
+        _ => return None,
     })
 }
 
