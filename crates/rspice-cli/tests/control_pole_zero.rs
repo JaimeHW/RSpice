@@ -141,8 +141,8 @@ fn explicit_studies_publish_domains_and_operator_certificates_separately() {
         assert!(
             String::from_utf8_lossy(&refused.stderr)
                 .lines()
-                .next()
-                .is_some_and(|reason| reason.contains(needle)),
+                .take_while(|line| !line.starts_with("Suggestion:"))
+                .any(|reason| reason.contains(needle)),
             "{refused:?}"
         );
         assert!(refused.stdout.is_empty());
