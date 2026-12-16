@@ -70,6 +70,47 @@ fn the_emitted_code_reports_what_it_costs() {
     report(QUICK_MODELS);
 }
 
+#[test]
+fn static_ddt_keeps_positive_zero_for_negative_scalar_and_packed_slopes() {
+    let artifact = support::artifact(
+        "module zero(p,q); inout p,q; electrical p,q;
+         analog begin I(p)<+ddt(-V(p)); I(q)<+ddt(-V(p)-V(q)); end endmodule",
+    );
+    let cfg = CfgModel::from_hir(&artifact.hir, &artifact.mir).unwrap();
+    let seeds = [
+        AdSeed::NodePotential(0usize.into()),
+        AdSeed::NodePotential(1usize.into()),
+    ];
+    let mut ad = differentiate(&cfg.function, &seeds).unwrap();
+    let outputs = cfg
+        .residuals
+        .iter()
+        .flat_map(|&row| ad.derivative_row(row).into_iter().flatten())
+        .collect::<Vec<_>>();
+    let (function, outputs) = optimize_cfg(&ad.function, &outputs);
+    let bias = Bias::of(&artifact);
+    let slopes = |scale| {
+        let mut inputs = bias.inputs(&[]);
+        inputs.ddt_scale = scale;
+        let result = evaluate_cfg(&function, &inputs).unwrap();
+        outputs
+            .iter()
+            .map(|&id| result.value(id).unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(slopes(1.), [-1.; 3]);
+    let expected = slopes(0.);
+    assert!(expected.iter().all(|value| value.to_bits() == 0));
+    let (body, names) = emit_body(&function, &outputs, &EmitBindings::default()).unwrap();
+    let (_, _, actual) = compile_and_time(
+        &scratch("static_ddt"),
+        "sign",
+        &program(&body, &names, &bias, &[]),
+        "zero",
+    );
+    agree("zero", "sign", &actual, &expected);
+}
+
 fn report(models: &[Model]) {
     let root = model_root();
     let filter = std::env::var("RSPICE_VERILOGA_BENCH_FILTER").ok();
@@ -316,9 +357,11 @@ fn program(body: &str, names: &[String], bias: &Bias, staged: &[f64]) -> String 
 fn analysis(_name: &str) -> bool {{ false }}
 fn simparam_required(name: &str) -> f64 {{ match name {{ "gmin" => 1e-12, "tnom" => 27.0, "simulatorVersion" => 1.0, "simulatorSubversion" => 0.0, _ => panic!("missing query") }} }}
 fn has_simparam(name: &str) -> bool {{ matches!(name,"gmin"|"tnom"|"simulatorVersion"|"simulatorSubversion") }}
-// The interpreter's `ddt` and `ddt_scale` inputs, both zero.
+// This fixture has no active integration rule. Both the static interpreter
+// and generated device return +0.0 here. A multiply by zero would preserve
+// the sign of a negative slope or turn a singular slope into NaN.
 fn ddt(_operator: usize, _input: f64) -> f64 {{ 0.0 }}
-fn ddt_derivative(_operator: usize, _primal: f64, input: f64) -> f64 {{ input * 0.0 }}
+fn ddt_derivative(_operator: usize, _primal: f64, _input: f64) -> f64 {{ 0.0 }}
 fn limit(_operator: usize, _proposed: f64, candidate: f64) -> f64 {{ candidate }}
 fn limit_previous(_operator: usize, proposed: f64) -> f64 {{ proposed }}
 
