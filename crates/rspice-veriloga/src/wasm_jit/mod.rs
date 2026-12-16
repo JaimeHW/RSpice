@@ -3936,6 +3936,34 @@ endmodule
     }
 
     #[test]
+    fn wasm_runtime_repeat_preserves_count_and_conductance() {
+        use super::abi::FRAME_RESULT_OFFSET;
+        let source = "module repeated(u,p); inout u,p; electrical u,p;
+            parameter integer N=3; integer i;
+            analog begin i=0; repeat(N) i=i+1; I(p)<+i*V(u); end endmodule";
+        for postfix in [false, true] {
+            let mut harness = FusedKernelHarness::for_source_with_plan(source, "repeated", postfix);
+            harness.reset();
+            let value = harness.stamp_value_export(0);
+            let jacobian = harness.jacobian_export(0, 0);
+            for n in [3.0, 0.0, 2.0, 1.0] {
+                harness.write_f64(FusedKernelHarness::PARAMETERS as usize, n);
+                harness.write_f64(FusedKernelHarness::VOLTAGES as usize, 1.0);
+                harness.call_assignments();
+                harness.call_prelude();
+                for entry in [&value, &jacobian] {
+                    assert_eq!(harness.call(entry), 0);
+                    assert_eq!(
+                        harness.read_f64(FRAME_RESULT_OFFSET as usize),
+                        n,
+                        "{entry}, postfix={postfix}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn wasm_bounded_ddx_preserves_parameter_overrides() {
         use super::abi::FRAME_RESULT_OFFSET;
         let source = include_str!("../../tests/fixtures/bounded_derivative_loop.va");

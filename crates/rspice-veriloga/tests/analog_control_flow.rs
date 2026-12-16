@@ -1,0 +1,112 @@
+use rspice_veriloga::device::VerilogADevice;
+
+mod support;
+
+use support::DeviceFixture;
+
+fn check(device: &mut VerilogADevice, input: f64, value: f64, gain: f64) {
+    device.update_voltages(&[input, 0.0]);
+    let [output] = *device.try_evaluate().unwrap().as_slice() else {
+        panic!("expected one current contribution");
+    };
+    let mut slope = 0.0;
+    device
+        .try_stamp(
+            &[input, 0.0],
+            |row, column, g| {
+                if (row, column) == (1, 0) {
+                    slope += g;
+                }
+            },
+            |_, _| {},
+        )
+        .unwrap();
+    for (actual, expected) in [(output, value), (slope, gain)] {
+        assert!(
+            actual.is_finite() && (actual - expected).abs() <= expected.abs() * 1e-12,
+            "at {input}, expected {expected}, got {actual}"
+        );
+    }
+}
+
+fn model(declarations: &str, body: &str) -> DeviceFixture {
+    DeviceFixture::compile_per_statement(&format!(
+        "module dut(u,p); inout u,p; electrical u,p;
+         {declarations}
+         analog begin {body} end endmodule"
+    ))
+}
+
+#[test]
+fn runtime_repeat_counts_each_entry_and_stamps_the_accumulated_gain() {
+    for (body, factor) in [
+        ("repeat(N) i=i+1;", 1),
+        ("j=N; repeat(j) begin i=i+1; j=0; end", 1),
+        ("repeat(N) repeat(M) i=i+1;", 2),
+        ("for(j=0;j<M;j=j+1) repeat(N) i=i+1;", 2),
+        ("repeat(N) x=x+1.0; i=x;", 1),
+        ("for(j=0;j<N;j=j+1) i=i+1;", 1),
+    ] {
+        let f = model(
+            "parameter integer N=3,M=2; integer i,j; real x;",
+            &format!("i=0; x=0; {body} I(p)<+i*V(u);"),
+        );
+        let mut device = f.device("X", &[1, 2]);
+        check(&mut device, 1.0, 3.0 * factor as f64, 3.0 * factor as f64);
+        for n in [0, 1, 4, 0, 3] {
+            device.try_set_parameter("N", n as f64).unwrap();
+            device.try_resolve_parameter_defaults().unwrap();
+            let gain = (n * factor) as f64;
+            check(&mut device, -2.0, -2.0 * gain, gain);
+        }
+    }
+}
+
+#[test]
+fn a_diode_function_retains_its_zero_bias_current_regardless_of_name() {
+    for name in ["bounded_exp", "lexp"] {
+        let f = model(
+            &format!(
+                "analog function real {name};
+             input v; real v;
+             begin
+                if (v>80.0) {name}=5.540622384e34*(1.0+v-80.0)-1.0;
+                else if (v< -80.0) {name}=1.804851387e-35-1.0;
+                else {name}=exp(v)-1.0;
+             end
+             endfunction"
+            ),
+            &format!("I(p)<+{name}(V(u));"),
+        );
+        check(&mut f.device("X", &[1, 2]), 0.0, 0.0, 1.0);
+    }
+}
+
+#[test]
+fn repeat_snapshot_requires_its_enclosing_guard_and_follows_bias() {
+    let f = model(
+        "integer i; parameter integer N=2;",
+        "i=0; if(N>0) repeat(6/N) i=i+1; I(p)<+i*V(u);",
+    );
+    let mut device = f.device("X", &[1, 2]);
+    for n in [2, 0, 1, 3, 0] {
+        device.try_set_parameter("N", n as f64).unwrap();
+        device.try_resolve_parameter_defaults().unwrap();
+        let gain = if n == 0 { 0.0 } else { 6.0 / n as f64 };
+        check(&mut device, 1.0, gain, gain);
+    }
+    let f = model(
+        "integer i,j;",
+        "i=0; j=V(u); repeat(j) i=i+1; I(p)<+i*V(u);",
+    );
+    let mut device = f.device("X", &[1, 2]);
+    for n in [3.0, 0.0, 1.0, 4.0] {
+        check(&mut device, n, n * n, n);
+    }
+}
+
+#[test]
+fn runtime_repeat_accumulates_fixed_branch_contributions_as_an_extension() {
+    let f = model("parameter integer N=3;", "repeat(N) I(p)<+V(u);");
+    check(&mut f.device("X", &[1, 2]), 1.0, 3.0, 3.0);
+}

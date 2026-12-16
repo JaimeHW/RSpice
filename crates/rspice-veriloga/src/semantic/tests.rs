@@ -3869,3 +3869,45 @@ fn an_idt_assert_that_changes_is_lowered_to_a_restarting_integral() {
         "{retained:?}"
     );
 }
+
+#[test]
+fn repeat_initializers_and_increments_share_sites_in_both_forms() {
+    let m = analyze_one(&module_src(
+        "parameter integer nrep=3; integer i;
+         analog begin repeat(nrep) i=i+1; I(p,n)<+i; end",
+    ));
+    let [
+        AnalyzedStatement::Assignment(count),
+        AnalyzedStatement::Assignment(index),
+        AnalyzedStatement::Loop(flat),
+    ] = m.statements.as_slice()
+    else {
+        panic!("missing flat repeat initialization")
+    };
+    let [
+        AnalyzedRegion::Assignment(count_region),
+        AnalyzedRegion::Assignment(index_region),
+        AnalyzedRegion::Loop { body, .. },
+        AnalyzedRegion::Contribution(_),
+    ] = m.body.as_slice()
+    else {
+        panic!("missing structured repeat initialization")
+    };
+    let Some(AnalyzedStatement::Assignment(inc)) = flat.body.last() else {
+        panic!("flat increment")
+    };
+    let Some(AnalyzedRegion::Assignment(inc_region)) = body.last() else {
+        panic!("structured increment")
+    };
+    for (a, b) in [
+        (count, count_region),
+        (index, index_region),
+        (inc, inc_region),
+    ] {
+        assert_eq!(a.site, b.site);
+        assert_eq!(a.target, b.target);
+    }
+    assert_ne!(count.site, index.site);
+    assert_eq!(index.target, inc.target);
+    assert_eq!(constant_value(&index.expression), 0.0);
+}
