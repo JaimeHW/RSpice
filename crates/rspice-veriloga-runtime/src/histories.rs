@@ -9,13 +9,17 @@ use crate::transport_delay::{DelayTrial, GeneratedDelay};
 use crate::zfilter::{GeneratedZi, ZiRuntimeLayout, ZiTrial};
 
 mod slew;
+mod transition;
 pub use slew::GeneratedSlew;
+pub use transition::GeneratedTransition;
 const VERSION: f64 = 1.;
+const VERSION_WITH_TRANSITIONS: f64 = 2.;
 
 #[derive(Clone, Debug)]
 pub struct GeneratedHistories {
     identity: [u32; 8],
     pub zi: Box<[GeneratedZi]>,
+    pub transition: Box<[GeneratedTransition]>,
     pub slew: Box<[GeneratedSlew]>,
     pub delay: Box<[GeneratedDelay]>,
 }
@@ -23,6 +27,7 @@ pub struct GeneratedHistories {
 #[derive(Clone, Debug, PartialEq)]
 pub struct GeneratedHistoryTrial {
     zi: Box<[ZiTrial]>,
+    transition: Box<[GeneratedTransition]>,
     slew: Box<[GeneratedSlew]>,
     delay: Box<[DelayTrial]>,
 }
@@ -37,6 +42,7 @@ impl GeneratedHistories {
         Ok(Self {
             identity,
             zi,
+            transition: Box::default(),
             slew: Box::default(),
             delay: Box::default(),
         })
@@ -57,7 +63,27 @@ impl GeneratedHistories {
         self
     }
 
+    pub fn with_transition(mut self, tolerances: &[Option<f64>]) -> Result<Self, String> {
+        if tolerances
+            .iter()
+            .flatten()
+            .any(|x| !x.is_finite() || *x < 0.)
+        {
+            return Err("transition time tolerance must be finite and nonnegative".into());
+        }
+        self.transition = tolerances
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(i, t)| GeneratedTransition::new(i, t))
+            .collect();
+        Ok(self)
+    }
+
     pub fn reset(&mut self) {
+        for f in &mut self.transition {
+            f.reset();
+        }
         for f in &mut self.slew {
             f.reset();
         }
@@ -70,6 +96,9 @@ impl GeneratedHistories {
     }
 
     pub fn begin_evaluation(&mut self) {
+        for f in &mut self.transition {
+            f.begin_evaluation();
+        }
         for f in &mut self.slew {
             f.begin_evaluation();
         }
@@ -83,6 +112,7 @@ impl GeneratedHistories {
 
     pub fn capture_trial(&self) -> Box<GeneratedHistoryTrial> {
         Box::new(GeneratedHistoryTrial {
+            transition: self.transition.clone(),
             slew: self.slew.iter().map(GeneratedSlew::capture_trial).collect(),
             delay: self
                 .delay
@@ -101,6 +131,7 @@ impl GeneratedHistories {
             s.zi.len() == self.zi.len()
                 && s.delay.len() == self.delay.len()
                 && s.slew.len() == self.slew.len()
+                && s.transition.len() == self.transition.len()
         }) else {
             *dst = Some(self.capture_trial());
             return;
@@ -108,6 +139,7 @@ impl GeneratedHistories {
         for (t, f) in trial.zi.iter_mut().zip(&self.zi) {
             *t = f.capture_trial();
         }
+        trial.transition.clone_from_slice(&self.transition);
         for (t, f) in trial.slew.iter_mut().zip(&self.slew) {
             *t = f.capture_trial();
         }
@@ -117,6 +149,7 @@ impl GeneratedHistories {
     }
 
     pub fn restore_trial(&mut self, trial: &GeneratedHistoryTrial) {
+        self.transition.clone_from_slice(&trial.transition);
         assert_eq!(self.slew.len(), trial.slew.len());
         for (f, t) in self.slew.iter_mut().zip(&trial.slew) {
             f.restore_trial(t);
@@ -131,13 +164,38 @@ impl GeneratedHistories {
         }
     }
 
+    /// Date the discrete change the host observed at the accepted edge.
+    pub fn set_transition_input_step_origin(&mut self, origin: Option<f64>) -> Result<(), String> {
+        if origin.is_some_and(|x| !x.is_finite() || x < 0.) {
+            return Err("transition input step needs a finite nonnegative time".into());
+        }
+        for f in &mut self.transition {
+            f.set_input_step_origin(origin);
+        }
+        Ok(())
+    }
+
+    /// Earliest newly discovered corner that exceeded its timing tolerance.
+    pub fn transition_corner_refinement_time(&self) -> Option<f64> {
+        self.transition
+            .iter()
+            .filter_map(GeneratedTransition::candidate_refinement_time)
+            .reduce(f64::min)
+    }
+
     pub fn promote_operating_point(&mut self) {
+        for f in &mut self.transition {
+            f.promote();
+        }
         for f in &mut self.slew {
             f.promote();
         }
     }
 
     pub fn validate_commit(&self, time: f64) -> Result<(), String> {
+        for f in &self.transition {
+            f.validate_commit(time)?;
+        }
         for f in &self.slew {
             f.validate_commit(time)?;
         }
@@ -151,6 +209,9 @@ impl GeneratedHistories {
     }
 
     pub fn commit(&mut self, time: f64) {
+        for f in &mut self.transition {
+            f.commit();
+        }
         for f in &mut self.slew {
             f.commit();
         }
@@ -165,6 +226,11 @@ impl GeneratedHistories {
     /// The host lands on sample edges and visible transition corners.
     pub fn next_event_time(&self, time: f64) -> Result<Option<f64>, String> {
         let mut bound = f64::INFINITY;
+        for f in &self.transition {
+            if let Some(edge) = f.next_event_time(time) {
+                bound = bound.min(edge);
+            }
+        }
         for f in &self.slew {
             if let Some(edge) = f.next_event_time(time) {
                 bound = bound.min(edge);
@@ -184,6 +250,9 @@ impl GeneratedHistories {
     }
 
     pub fn validate_checkpoint_ready(&self) -> Result<(), String> {
+        for f in &self.transition {
+            f.validate_checkpoint_ready()?;
+        }
         for f in &self.slew {
             f.validate_checkpoint_ready()?;
         }
@@ -196,9 +265,17 @@ impl GeneratedHistories {
         Ok(())
     }
 
+    fn version(&self) -> f64 {
+        if self.transition.is_empty() {
+            VERSION
+        } else {
+            VERSION_WITH_TRANSITIONS
+        }
+    }
+
     pub fn write_accepted(&self, out: &mut Vec<f64>, params: &[f64], given: &[bool]) {
         let start = out.len();
-        out.push(VERSION);
+        out.push(self.version());
         out.extend(self.identity.map(f64::from));
         out.push(params.len() as f64);
         for (&param, &explicit) in params.iter().zip(given) {
@@ -217,6 +294,12 @@ impl GeneratedHistories {
         for f in &self.slew {
             f.write_accepted(out);
         }
+        if !self.transition.is_empty() {
+            out.push(self.transition.len() as f64);
+            for f in &self.transition {
+                f.write_accepted(out);
+            }
+        }
         write_u64(out, checksum(&out[start..]));
     }
 
@@ -229,7 +312,7 @@ impl GeneratedHistories {
         given: &[bool],
     ) -> Result<Self, String> {
         let mut r = Lanes(lanes);
-        r.expect(VERSION, "version")?;
+        r.expect(self.version(), "version")?;
         for word in self.identity {
             r.expect(f64::from(word), "definition")?;
         }
@@ -257,6 +340,14 @@ impl GeneratedHistories {
             .iter()
             .map(|f| f.read_accepted(&mut r))
             .collect::<Result<_, _>>()?;
+        if !self.transition.is_empty() {
+            r.expect(self.transition.len() as f64, "transition site count")?;
+        }
+        let transition = self
+            .transition
+            .iter()
+            .map(|f| f.read_accepted(&mut r))
+            .collect::<Result<_, _>>()?;
         let used = lanes.len() - r.0.len();
         if r.u64()? != checksum(&lanes[..used]) {
             return Err("corrupt generated filter history checksum".into());
@@ -267,6 +358,7 @@ impl GeneratedHistories {
         Ok(Self {
             identity: self.identity,
             zi,
+            transition,
             slew,
             delay,
         })
@@ -345,11 +437,19 @@ mod tests {
     fn repeated_trial_refresh_retains_typed_storage() {
         let store = GeneratedHistories::new([0; 8], &[ZiRuntimeLayout::unit_coefficients(0)])
             .unwrap()
-            .with_delay(&[false, true]);
+            .with_delay(&[false, true])
+            .with_transition(&[Some(0.0), None])
+            .unwrap();
         let mut image = None;
         store.capture_trial_into(&mut image);
-        let addresses =
-            |s: &GeneratedHistoryTrial| (std::ptr::from_ref(s), s.zi.as_ptr(), s.delay.as_ptr());
+        let addresses = |s: &GeneratedHistoryTrial| {
+            (
+                std::ptr::from_ref(s),
+                s.zi.as_ptr(),
+                s.delay.as_ptr(),
+                s.transition.as_ptr(),
+            )
+        };
         let before = addresses(image.as_deref().unwrap());
         store.capture_trial_into(&mut image);
         assert_eq!(addresses(image.as_deref().unwrap()), before);
