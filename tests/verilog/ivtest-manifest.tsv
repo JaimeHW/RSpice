@@ -4,14 +4,14 @@
 # test	list	class	lane	outcome	detail
 addsr	vlg	passed	L1	pass	PASSED
 addwide	vlg	passed	L1	pass	PASSED
-always3.1.10A	vlg	ce	L3	refused:always	Semantic error: Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such ...
+always3.1.10A	vlg	ce	L3	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
 always3.1.11A	vlg	passed	L1	pass	PASSED
 always3.1.11B	vlg	passed	L1	pass	PASSED
 always3.1.12A	vlg	passed	L3	pass	PASSED
 always3.1.12B	vlg	passed	L3	pass	PASSED
 always3.1.12C	vlg	passed	L3	pass	PASSED
-always3.1.1A	vlg	ce	L1	refused:always	Semantic error: Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such ...
-always3.1.1B	vlg	ce	L1	refused:always	Semantic error: Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such ...
+always3.1.1A	vlg	ce	L1	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
+always3.1.1B	vlg	ce	L1	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
 always3.1.1C	vlg	passed	L1	pass	PASSED
 always3.1.1D	vlg	passed	L1	pass	PASSED
 always3.1.1E	vlg	passed	L6	pass	PASSED
@@ -21,28 +21,28 @@ always3.1.1H	vlg	passed	L3	pass	PASSED
 always3.1.1I	vlg	passed	L1	pass	PASSED
 always3.1.1J	vlg	passed	L1	pass	PASSED
 always3.1.1K	vlg	passed	L3	pass	PASSED
-always3.1.2A	vlg	ce	L1	refused:always	Semantic error: Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such ...
-always3.1.2B	vlg	ce	L1	refused:always	Semantic error: Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such ...
-always3.1.2C	vlg	ce	L1	refused:always	Semantic error: Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such ...
-always3.1.2D	vlg	ce	L1	refused:always	Semantic error: Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such ...
-always3.1.2E	vlg	ce	L6	refused:always	Semantic error: Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such ...
-always3.1.2F	vlg	ce	L6	refused:always	Semantic error: Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such ...
-always3.1.2G	vlg	ce	L3	refused:always	Semantic error: Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such ...
-always3.1.2H	vlg	ce	L3	refused:always	Semantic error: Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such ...
-always3.1.2I	vlg	ce	L1	refused:always	Semantic error: Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such ...
-always3.1.3A	vlg	ce	L1	refused:always	Semantic error: Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such ...
-always3.1.3B	vlg	ce	L1	refused:always	Semantic error: Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such ...
+always3.1.2A	vlg	ce	L1	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
+always3.1.2B	vlg	ce	L1	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
+always3.1.2C	vlg	ce	L1	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
+always3.1.2D	vlg	ce	L1	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
+always3.1.2E	vlg	ce	L6	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
+always3.1.2F	vlg	ce	L6	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
+always3.1.2G	vlg	ce	L3	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
+always3.1.2H	vlg	ce	L3	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
+always3.1.2I	vlg	ce	L1	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
+always3.1.3A	vlg	ce	L1	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
+always3.1.3B	vlg	ce	L1	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
 always3.1.3B2	vlg	passed	L1	pass	PASSED
-always3.1.3C	vlg	ce	L1	refused:always	Semantic error: Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such ...
-always3.1.3D	vlg	ce	L4	refused:always	Semantic error: Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such ...
+always3.1.3C	vlg	ce	L1	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
+always3.1.3D	vlg	ce	L4	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
 always3.1.3D2	vlg	passed	L4	pass	PASSED
-always3.1.3E	vlg	ce	L4	refused:always	Semantic error: Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such ...
+always3.1.3E	vlg	ce	L4	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
 always3.1.3E2	vlg	passed	L4	pass	PASSED
-always3.1.3F	vlg	ce	L4	refused:always	Semantic error: Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such ...
+always3.1.3F	vlg	ce	L4	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
 always3.1.3F2	vlg	passed	L4	pass	PASSED
-always3.1.3G	vlg	ce	L4	refused:always	Semantic error: Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such ...
-always3.1.3H	vlg	ce	L4	refused:always	Semantic error: Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such ...
-always3.1.3J	vlg	ce	L4	refused:always	Semantic error: Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such ...
+always3.1.3G	vlg	ce	L4	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
+always3.1.3H	vlg	ce	L4	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
+always3.1.3J	vlg	ce	L4	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
 always3.1.4A	vlg	passed	L1	pass	PASSED
 always3.1.4B	vlg	passed	L1	pass	PASSED
 always3.1.4C	vlg	passed	L1	pass	PASSED
@@ -67,38 +67,38 @@ always3.1.7B	vlg	passed	L1	pass	PASSED
 always3.1.7C	vlg	passed	L1	pass	PASSED
 always3.1.7D	vlg	passed	L1	pass	PASSED
 always3.1.8A	vlg	passed	L3	pass	PASSED
-always3.1.9A	vlg	ce	L3	refused:always	Semantic error: Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such ...
-always3.1.9B	vlg	ce	L3	refused:always	Semantic error: Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such ...
+always3.1.9A	vlg	ce	L3	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
+always3.1.9B	vlg	ce	L3	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
 always3.1.9C	vlg	passed	L3	pass	PASSED
 always3.1.9D	vlg	passed	L3	pass	PASSED
 always_star_array_lval	vlg	gold	L1	pass	matches the gold file
 andnot1	vlg	passed	-	excluded:systemverilog:ref	
 arith-unknown	vlg	passed	L1	pass	PASSED
 array4	vlg	passed	L1	pass	PASSED
-array5	vlg	ce	L1	pass	language error: Semantic error: Invalid expression: a part select of `a` must have constant bounds; IEEE 1364-2005 section 5.2.1 makes both bounds of a part select constant exp...
+array5	vlg	ce	L1	pass	language error: Invalid expression: a part select of `a` must have constant bounds; IEEE 1364-2005 section 5.2.1 makes both bounds of a part select constant expressions, becaus...
 array6	vlg	passed	L1	pass	PASSED
 array7	vlg	passed	L1	pass	PASSED
 array_lval_select1	vlg	passed	L1	pass	testbench gap: no defines (__ICARUS__); PASSED
 array_lval_select2	vlg	passed	L1	pass	testbench gap: no defines (__ICARUS__); PASSED
-array_lval_select3b	vlg	ce	L4	refused:assign	Semantic error: Unsupported feature: a `assign` names `array1`, a memory or one of its words; IEEE 1364-2005 section 9.3 does not allow either as its target
+array_lval_select3b	vlg	ce	L4	refused:assign	Unsupported feature: a `assign` names `array1`, a memory or one of its words; IEEE 1364-2005 section 9.3 does not allow either as its target
 array_lval_select3c	vlg	passed	L4	pass	testbench gap: no defines (__ICARUS__); PASSED
-array_lval_select4a	vlg	passed	L4	refused:force	testbench gap: no defines (__ICARUS__); Semantic error: Unsupported feature: a `force` names `array1`, a memory or one of its words; IEEE 1364-2005 section 9.3 does not allow either as its target
-array_lval_select4b	vlg	ce	L4	refused:force	Semantic error: Unsupported feature: a `force` names `array1`, a memory or one of its words; IEEE 1364-2005 section 9.3 does not allow either as its target
+array_lval_select4a	vlg	passed	L4	refused:force	testbench gap: no defines (__ICARUS__); Unsupported feature: a `force` names `array1`, a memory or one of its words; IEEE 1364-2005 section 9.3 does not allow either as its target
+array_lval_select4b	vlg	ce	L4	refused:force	Unsupported feature: a `force` names `array1`, a memory or one of its words; IEEE 1364-2005 section 9.3 does not allow either as its target
 array_lval_select5	vlg	passed	L1	pass	testbench gap: no defines (__ICARUS__); PASSED
-array_lval_select6	vlg	passed	L1	refused:for	Parse error: Unsupported module item: for
-array_packed_2d	vlg	gold	L1	fail	compile error: Parse error: Expected declared name, found '['
+array_lval_select6	vlg	passed	L1	refused:for	Unsupported module item: for
+array_packed_2d	vlg	gold	L1	refused:multiple-packed-dimensions-on	Unsupported multiple packed dimensions on a digital declaration. Flatten the packed ranges into one vector or use unpacked dimensions after the identifier: '['
 array_select	vlg	passed	L1	pass	PASSED
 array_select_a	vlg	passed	L5	pass	PASSED
-array_word_check	vlg	gold	L5	fail	compile error: Semantic error: Invalid expression: argument 2 of `$dumpvars` names a module instance, block or signal, not an expression
+array_word_check	vlg	gold	L5	pass	matches the gold file
 array_word_width	vlg	gold	L1	pass	matches the gold file
 array_word_width2	vlg	passed	L1	pass	PASSED
 assign3.2A	vlg	passed	L1	pass	PASSED
 assign3.2B	vlg	passed	L1	pass	PASSED
 assign3.2C	vlg	passed	L4	pass	PASSED
 assign3.2D	vlg	passed	L4	pass	PASSED
-assign3.2E	vlg	passed	L4	refused:assign	Semantic error: Unsupported feature: a `assign` names a bit- or part-select of the variable `value`; IEEE 1364-2005 section 9.3 allows a select of a net only
+assign3.2E	vlg	passed	L4	refused:assign	Unsupported feature: a `assign` names a bit- or part-select of the variable `value`; IEEE 1364-2005 section 9.3 allows a select of a net only
 assign_add	vlg	passed	L1	pass	PASSED
-assign_deassign_pv	vlg	passed	L4	refused:assign	Semantic error: Unsupported feature: a `assign` names a bit- or part-select of the variable `bus`; IEEE 1364-2005 section 9.3 allows a select of a net only
+assign_deassign_pv	vlg	passed	L4	refused:assign	Unsupported feature: a `assign` names a bit- or part-select of the variable `bus`; IEEE 1364-2005 section 9.3 allows a select of a net only
 assign_delay	vlg	passed	L6	pass	PASSED
 assign_deq	vlg	passed	L1	pass	PASSED
 assign_ge	vlg	passed	L1	pass	PASSED
@@ -113,30 +113,30 @@ attrib01_module	vlg	passed	L1	pass	PASSED
 attrib02_port_decl	vlg	passed	L1	pass	PASSED
 attrib03_parameter	vlg	passed	L4	pass	PASSED
 attrib04_net_var	vlg	passed	L1	pass	PASSED
-attrib05_port_conn	vlg	passed	L1	fail	compile error: Parse error: Invalid expression
-attrib06_operator_suffix	vlg	passed	L1	fail	compile error: Parse error: Invalid expression
+attrib05_port_conn	vlg	passed	L1	pass	PASSED
+attrib06_operator_suffix	vlg	passed	L1	pass	PASSED
 attrib07_func_call	vlg	passed	L3	pass	PASSED
 attrib08_mod_inst	vlg	passed	L1	pass	PASSED
 attrib09_case	vlg	passed	L1	pass	PASSED
-attrib_expr	vlg	passed	L4	fail	compile error: Parse error: Expected '*', found '+'
-automatic_error1	vlg	ce	L4	pass	language error: Semantic error: Invalid expression: hierarchical reference: `auto_task.local` names an item of automatic task `auto_task`; IEEE 1364-2005 sections 10.2.3 and 10...
-automatic_error10	vlg	ce	L4	pass	language error: Semantic error: Invalid expression: a `force` or `release` cannot use `local`, a variable of the automatic task `auto_task` (IEEE 1364-2005 section 10.2.1)
-automatic_error2	vlg	ce	L3	pass	language error: Semantic error: Invalid expression: a nonblocking assignment cannot write `local`, a variable of the automatic task `auto_task` (IEEE 1364-2005 section 10.2.1)
-automatic_error3	vlg	ce	L4	refused:feature	Semantic error: Unsupported feature: event expressions reading process-local storage require shared local event bindings
-automatic_error5	vlg	ce	L3	pass	language error: Semantic error: Invalid expression: a procedural `assign` or `deassign` cannot use `local`, a variable of the automatic task `auto_task` (IEEE 1364-2005 section...
-automatic_error6	vlg	ce	L4	pass	language error: Semantic error: Invalid expression: a procedural `assign` or `deassign` cannot use `local`, a variable of the automatic task `auto_task` (IEEE 1364-2005 section...
-automatic_error7	vlg	ce	L3	pass	language error: Semantic error: Invalid expression: a procedural `assign` or `deassign` cannot use `local`, a variable of the automatic task `auto_task` (IEEE 1364-2005 section...
-automatic_error8	vlg	ce	L4	pass	language error: Semantic error: Invalid expression: a `force` or `release` cannot use `local`, a variable of the automatic task `auto_task` (IEEE 1364-2005 section 10.2.1)
-automatic_error9	vlg	ce	L4	pass	language error: Semantic error: Invalid expression: a `force` or `release` cannot use `local`, a variable of the automatic task `auto_task` (IEEE 1364-2005 section 10.2.1)
-automatic_events	vlg	gold	L3	refused:fork	Semantic error: Unsupported feature: `fork` inside an automatic task has no executable form yet: its branches would share the activation's frame
-automatic_events2	vlg	gold	L3	refused:fork	Semantic error: Unsupported feature: `fork` inside an automatic task has no executable form yet: its branches would share the activation's frame
+attrib_expr	vlg	passed	L4	pass	PASSED
+automatic_error1	vlg	ce	L4	pass	language error: Invalid expression: hierarchical reference: `auto_task.local` names an item of automatic task `auto_task`; IEEE 1364-2005 sections 10.2.3 and 10.4.1 forbid a hi...
+automatic_error10	vlg	ce	L4	pass	language error: Invalid expression: a `force` or `release` cannot use `local`, a variable of the automatic task `auto_task` (IEEE 1364-2005 section 10.2.1)
+automatic_error2	vlg	ce	L3	pass	language error: Invalid expression: a nonblocking assignment cannot write `local`, a variable of the automatic task `auto_task` (IEEE 1364-2005 section 10.2.1)
+automatic_error3	vlg	ce	L4	refused:feature	Unsupported feature: event expressions reading process-local storage require shared local event bindings
+automatic_error5	vlg	ce	L3	pass	language error: Invalid expression: a procedural `assign` or `deassign` cannot use `local`, a variable of the automatic task `auto_task` (IEEE 1364-2005 section 10.2.1)
+automatic_error6	vlg	ce	L4	pass	language error: Invalid expression: a procedural `assign` or `deassign` cannot use `local`, a variable of the automatic task `auto_task` (IEEE 1364-2005 section 10.2.1)
+automatic_error7	vlg	ce	L3	pass	language error: Invalid expression: a procedural `assign` or `deassign` cannot use `local`, a variable of the automatic task `auto_task` (IEEE 1364-2005 section 10.2.1)
+automatic_error8	vlg	ce	L4	pass	language error: Invalid expression: a `force` or `release` cannot use `local`, a variable of the automatic task `auto_task` (IEEE 1364-2005 section 10.2.1)
+automatic_error9	vlg	ce	L4	pass	language error: Invalid expression: a `force` or `release` cannot use `local`, a variable of the automatic task `auto_task` (IEEE 1364-2005 section 10.2.1)
+automatic_events	vlg	gold	L3	refused:fork	Unsupported feature: `fork` inside an automatic task has no executable form yet: its branches would share the activation's frame
+automatic_events2	vlg	gold	L3	refused:fork	Unsupported feature: `fork` inside an automatic task has no executable form yet: its branches would share the activation's frame
 automatic_events3	vlg	gold	L3	pass	matches the gold file
-automatic_task	vlg	gold	L3	refused:event	Parse error: Unsupported event: a named event declared inside a task, function or block; declare it in the module
-automatic_task2	vlg	gold	L3	refused:feature	Semantic error: Unsupported feature: an array declared inside a task or function has no executable form yet
-automatic_task3	vlg	gold	L3	refused:fork	Semantic error: Unsupported feature: `fork` inside an automatic task has no executable form yet: its branches would share the activation's frame
+automatic_task	vlg	gold	L3	refused:event	Unsupported event: a named event declared inside a task, function or block; declare it in the module
+automatic_task2	vlg	gold	L3	refused:feature	Unsupported feature: an array declared inside a task or function has no executable form yet
+automatic_task3	vlg	gold	L3	refused:fork	Unsupported feature: `fork` inside an automatic task has no executable form yet: its branches would share the activation's frame
 bitwidth	vlg	passed	L1	pass	PASSED
 bitwidth2	vlg	passed	L1	pass	PASSED
-blankport	vlg	passed	L1	pass	testbench gap: no root selection (-s main); PASSED
+blankport	vlg	passed	L1	pass	PASSED
 block_only_with_var_def	vlg	passed	L4	pass	PASSED
 bnot	vlg	passed	L1	pass	PASSED
 br1000	vlg	passed	L1	pass	PASSED
@@ -147,12 +147,12 @@ br1008	vlg	gold	L1	pass	matches the gold file
 br1015a	vlg	ce	-	excluded:systemverilog:^=	
 br1019	vlg	passed	L4	pass	PASSED
 br1027	vlg	passed	L3	pass	PASSED
-br1027a	vlg	ce	L3	pass	language error: Parse error: Expected `input`, `output` or `inout` before a routine argument declaration (IEEE 1364-2005 section 10.2.1), found 'a'
-br1027c	vlg	ce	L3	pass	language error: Parse error: Expected `input`, `output` or `inout` before a routine argument declaration (IEEE 1364-2005 section 10.2.1), found 'integer'
-br1027e	vlg	ce	L3	pass	language error: Parse error: Expected `input`, `output` or `inout` before a routine argument declaration (IEEE 1364-2005 section 10.2.1), found 'integer'
+br1027a	vlg	ce	L3	pass	language error: Expected `input`, `output` or `inout` before a routine argument declaration (IEEE 1364-2005 section 10.2.1), found 'a'
+br1027c	vlg	ce	L3	pass	language error: Expected `input`, `output` or `inout` before a routine argument declaration (IEEE 1364-2005 section 10.2.1), found 'integer'
+br1027e	vlg	ce	L3	pass	language error: Expected `input`, `output` or `inout` before a routine argument declaration (IEEE 1364-2005 section 10.2.1), found 'integer'
 br1029a	vlg	gold	L1	deviation	IEEE 1364-2005 §4.8.2: a real converts to an integer by rounding, so %0d of -0.4 prints 0; Icarus prints -0 (line 7, the only difference)
 br1029b	vlg	gold	L3	deviation	IEEE 1364-2005 §4.8.2: a real converts to an integer by rounding, so %0d of -0.4 prints 0; Icarus prints -0 (line 7, the only difference)
-br1029c	vlg	ce	L1	refused:$signed	Semantic error: Unsupported feature: `$signed` takes one integral argument
+br1029c	vlg	ce	L1	refused:$signed	Unsupported feature: `$signed` takes one integral argument
 br605a	vlg	passed	-	excluded:icarus-override	
 br605b	vlg	passed	-	excluded:icarus-override	
 br916a	vlg	gold	L1	deviation	IEEE 1364-2005 §17.1.2: `$strobe` takes any expression, so `value + 1` prints 2 3 at the end of the step; the gold is Icarus's refusal of the expression as unsupported (SORRY)
@@ -162,7 +162,7 @@ br918b	vlg	passed	L7	pass	PASSED
 br918c	vlg	passed	L7	pass	PASSED
 br918d	vlg	passed	L7	pass	PASSED
 br919	vlg	passed	L1	pass	PASSED
-br924	vlg	ce	L3	refused:feature	Semantic error: Unsupported feature: call to `func1` inside a discrete-domain expression is not supported yet
+br924	vlg	ce	L3	refused:feature	Unsupported feature: call to `func1` inside a discrete-domain expression is not supported yet
 br930	vlg	co	-	excluded:systemverilog:type	
 br931	vlg	passed	L3	pass	PASSED
 br935	vlg	passed	L3	pass	PASSED
@@ -176,40 +176,40 @@ br960b	vlg	gold	-	excluded:sdf-annotate
 br960c	vlg	gold	-	excluded:sdf-annotate	
 br960d	vlg	gold	-	excluded:sdf-annotate	
 br961	vlg	passed	L3	pass	PASSED
-br961a	vlg	ce	L3	refused:reg	Semantic error: Unsupported feature: `reg` vector bounds must be compile-time constants within the supported signed 64-bit index range
+br961a	vlg	ce	L3	refused:reg	Unsupported feature: `reg` vector bounds must be compile-time constants within the supported signed 64-bit index range
 br965	vlg	passed	L1	pass	PASSED
 br967	vlg	passed	L1	pass	PASSED
 br968	vlg	passed	L1	pass	PASSED
 br971	vlg	passed	-	excluded:icarus-override	
 br972	vlg	passed	L1	pass	PASSED
 br977	vlg	passed	L1	pass	PASSED
-br982	vlg	ce	L3	pass	language error: Semantic error: Invalid expression: `simple_task` takes 2 arguments and is given 1
-br982a	vlg	ce	L3	pass	language error: Semantic error: Invalid expression: `simple_func` takes 1 argument and is given 2
-br982b	vlg	ce	L3	pass	language error: Semantic error: Invalid expression: `simple_task` takes 2 arguments and is given 3
-br988	vlg	passed	L4	refused:begin	Parse error: Unsupported module item: begin
-br990	vlg	passed	L4	fail	compile error: Parse error: Invalid expression
+br982	vlg	ce	L3	pass	language error: Invalid expression: `simple_task` takes 2 arguments and is given 1
+br982a	vlg	ce	L3	pass	language error: Invalid expression: `simple_func` takes 1 argument and is given 2
+br982b	vlg	ce	L3	pass	language error: Invalid expression: `simple_task` takes 2 arguments and is given 3
+br988	vlg	passed	L4	refused:begin	Unsupported module item: begin
+br990	vlg	passed	L4	pass	PASSED
 br991a	vlg	passed	L1	racy	passes in source order only; no PASSED line (1 output lines)
 br999	vlg	passed	L1	pass	PASSED
 br_gh103	vlg	passed	L1	pass	PASSED
-br_gh11	vlg	co	L1	fail	compile error: Parse error: Invalid expression
-br_gh1117	vlg	ce	L1	refused:generate-region	Parse error: Unsupported generate region: IEEE 1364-2005 section 12.4 nests generate constructs directly, without reopening a region
-br_gh1173	vlg	ce	L4	pass	language error: Parse error: Expected port name, found ')'
-br_gh1174a	vlg	ce	L1	refused:case	Parse error: Unsupported module item: case
-br_gh1174b	vlg	ce	L1	pass	language error: Semantic error: Invalid contribution: cannot contribute to `id_8`, which is a Parameter of the continuous-domain module and is not a discrete-domain assignment ...
-br_gh1175a	vlg	ce	L7	pass	language error: Parse error: Expected a table row of primitive `id_0` in the form IEEE 1364-2005 section 8.1.4 gives one, found a row with 6 input symbols for 1 inputs
-br_gh1175b	vlg	ce	L7	pass	language error: Parse error: Expected a table row of primitive `id_0` in the form IEEE 1364-2005 section 8.1.4 gives one, found a row with 6 input symbols for 1 inputs
-br_gh1175c	vlg	ce	L7	pass	language error: Parse error: Expected a table row of primitive `id_0` in the form IEEE 1364-2005 section 8.1.4 gives one, found a row with an output that is not one symbol
-br_gh1175d	vlg	ce	L7	pass	language error: Parse error: Expected a table row of primitive `id_0` in the form IEEE 1364-2005 section 8.1.4 gives one, found a row with a state that is not one symbol
-br_gh1175e	vlg	ce	L7	pass	language error: Parse error: Expected a table row of primitive `id_0` in the form IEEE 1364-2005 section 8.1.4 gives one, found a row with an output that is not one symbol
-br_gh1175f	vlg	ce	L7	pass	language error: Parse error: Duplicate primitive declaration: 'id_0'
+br_gh11	vlg	co	L1	pass	compiled
+br_gh1117	vlg	ce	L1	refused:generate-region	Unsupported generate region: IEEE 1364-2005 section 12.4 nests generate constructs directly, without reopening a region
+br_gh1173	vlg	ce	L4	refused:non-ansi-module-port-mapping	Unsupported non-ANSI module port mapping: explicit port expressions and empty slots in a module header require separate external and internal bindings. Declare ...
+br_gh1174a	vlg	ce	L1	refused:case	Unsupported module item: case
+br_gh1174b	vlg	ce	L1	pass	language error: cannot contribute to `id_8`, which is a Parameter of the continuous-domain module and is not a discrete-domain assignment target
+br_gh1175a	vlg	ce	L7	pass	language error: Expected a table row of primitive `id_0` in the form IEEE 1364-2005 section 8.1.4 gives one, found a row with 6 input symbols for 1 inputs
+br_gh1175b	vlg	ce	L7	pass	language error: Expected a table row of primitive `id_0` in the form IEEE 1364-2005 section 8.1.4 gives one, found a row with 6 input symbols for 1 inputs
+br_gh1175c	vlg	ce	L7	pass	language error: Expected a table row of primitive `id_0` in the form IEEE 1364-2005 section 8.1.4 gives one, found a row with an output that is not one symbol
+br_gh1175d	vlg	ce	L7	pass	language error: Expected a table row of primitive `id_0` in the form IEEE 1364-2005 section 8.1.4 gives one, found a row with a state that is not one symbol
+br_gh1175e	vlg	ce	L7	pass	language error: Expected a table row of primitive `id_0` in the form IEEE 1364-2005 section 8.1.4 gives one, found a row with an output that is not one symbol
+br_gh1175f	vlg	ce	L7	pass	language error: Duplicate primitive declaration: 'id_0'
 br_gh1178a	vlg	ce	-	excluded:systemverilog:logic	
 br_gh1178b	vlg	passed	-	excluded:systemverilog:logic	
 br_gh1178c	vlg	passed	-	excluded:systemverilog:logic	
 br_gh1182	vlg	ce	-	excluded:systemverilog:logic	
 br_gh12	vlg	passed	L1	pass	PASSED
-br_gh1225a	vlg	ce	L1	refused:for	Parse error: Unsupported module item: for
-br_gh1225b	vlg	ce	L1	refused:for	Parse error: Unsupported module item: for
-br_gh1225c	vlg	ce	L1	refused:for	Parse error: Unsupported module item: for
+br_gh1225a	vlg	ce	L1	refused:for	Unsupported module item: for
+br_gh1225b	vlg	ce	L1	refused:for	Unsupported module item: for
+br_gh1225c	vlg	ce	L1	refused:for	Unsupported module item: for
 br_gh1237	vlg	passed	L1	pass	PASSED
 br_gh127a	vlg	gold	L1	pass	matches the gold file
 br_gh127b	vlg	gold	L1	pass	matches the gold file
@@ -219,13 +219,13 @@ br_gh127e	vlg	gold	L1	pass	matches the gold file
 br_gh127f	vlg	gold	L1	pass	matches the gold file
 br_gh13	vlg	passed	L1	pass	PASSED
 br_gh14	vlg	passed	L1	pass	PASSED
-br_gh142	vlg	ce	L1	pass	language error: Semantic error: Undeclared symbol: 'b'
+br_gh142	vlg	ce	L1	pass	language error: Undeclared symbol: 'b'
 br_gh15	vlg	passed	L1	pass	PASSED
-br_gh152	vlg	ce	L1	pass	language error: Parse error: Expected ')', found 'n1'
-br_gh156	vlg	gold	L5	refused:wire-real	Parse error: Unsupported net data type: `wire real`; declare a real-valued net as `wreal` (Verilog-AMS LRM 2.4 Syntax 3-8)
-br_gh157	vlg	ce	L4	pass	language error: Semantic error: Invalid expression: `defparam dut.x` assigns `x`, a `localparam` of module `dut`; IEEE 1364-2005 section 12.2 lets no override reach a local par...
+br_gh152	vlg	ce	L1	pass	language error: Expected ')', found 'n1'
+br_gh156	vlg	gold	L5	refused:wire-real	Unsupported net data type: `wire real`; declare a real-valued net as `wreal` (Verilog-AMS LRM 2.4 Syntax 3-8)
+br_gh157	vlg	ce	L4	pass	language error: Invalid expression: `defparam dut.x` assigns `x`, a `localparam` of module `dut`; IEEE 1364-2005 section 12.2 lets no override reach a local parameter
 br_gh162	vlg	passed	L1	pass	PASSED
-br_gh163	vlg	ce	L3	pass	language error: Parse error: Expected ';', found 'i'
+br_gh163	vlg	ce	L3	pass	language error: Expected ';', found 'i'
 br_gh18	vlg	passed	L1	pass	PASSED
 br_gh19	vlg	passed	L1	pass	PASSED
 br_gh198	vlg	gold	L1	pass	matches the gold file
@@ -237,9 +237,9 @@ br_gh209	vlg	gold	L5	pass	work/br_gh209.dat matches the gold file
 br_gh22	vlg	passed	L1	pass	PASSED
 br_gh244a	vlg	passed	L1	pass	PASSED
 br_gh244b	vlg	passed	L1	pass	PASSED
-br_gh25a	vlg	ce	L3	pass	language error: Parse error: Unexpected token: 'function'
-br_gh25b	vlg	ce	L3	refused:task	Parse error: Verilog-AMS digital construct not yet supported: `task`
-br_gh26	vlg	ce	L1	pass	language error: Semantic error: Port 'b' has no direction declaration; IEEE 1364-2005 section 12.3.3 declares each port as input, output or inout
+br_gh25a	vlg	ce	L3	pass	language error: Unexpected token: 'function'
+br_gh25b	vlg	ce	L3	refused:task	Verilog-AMS digital construct not yet supported: `task`
+br_gh26	vlg	ce	L1	pass	language error: Port 'b' has no direction declaration; IEEE 1364-2005 section 12.3.3 declares each port as input, output or inout
 br_gh277a	vlg	passed	L4	pass	PASSED
 br_gh28	vlg	passed	L1	pass	PASSED
 br_gh283a	vlg	passed	L1	pass	PASSED
@@ -257,39 +257,39 @@ br_gh345	vlg	passed	L3	pass	PASSED
 br_gh356a	vlg	passed	L6	pass	PASSED
 br_gh356b	vlg	passed	L6	pass	PASSED
 br_gh37	vlg	passed	L1	pass	PASSED
-br_gh435	vlg	passed	L1	fail	compile error: Parse error: Unexpected token: '$display'
-br_gh484	vlg	passed	L4	fail	compile error: line 6: Invalid include syntax: `MY_FILE(ivltests, br_gh484.vh)
-br_gh497a	vlg	passed	L4	fail	compile error: Parse error: Expected declared name, found '['
-br_gh497c	vlg	passed	L4	fail	compile error: Parse error: Expected declared name, found '['
-br_gh497e	vlg	passed	L4	fail	compile error: Parse error: Expected declared name, found '['
+br_gh435	vlg	passed	L1	pass	PASSED
+br_gh484	vlg	passed	L4	pass	PASSED
+br_gh497a	vlg	passed	L4	refused:multiple-packed-dimensions-on	Unsupported multiple packed dimensions on a digital declaration. Flatten the packed ranges into one vector or use unpacked dimensions after the identifier: '['
+br_gh497c	vlg	passed	L4	refused:multiple-packed-dimensions-on	Unsupported multiple packed dimensions on a digital declaration. Flatten the packed ranges into one vector or use unpacked dimensions after the identifier: '['
+br_gh497e	vlg	passed	L4	refused:multiple-packed-dimensions-on	Unsupported multiple packed dimensions on a digital declaration. Flatten the packed ranges into one vector or use unpacked dimensions after the identifier: '['
 br_gh508b	vlg	passed	L3	pass	PASSED
 br_gh515	vlg	passed	L1	pass	PASSED
 br_gh531	vlg	gold	-	excluded:systemverilog:|=	
 br_gh533	vlg	ce	-	excluded:systemverilog-systf:$bits	
 br_gh567	vlg	gold	-	excluded:flag-g2001	
 br_gh6	vlg	passed	L1	pass	PASSED
-br_gh60a	vlg	ce	L1	pass	language error: Lexer error: Invalid number literal: 0'b0: '0'b0' has a zero width
-br_gh62	vlg	ce	L4	pass	language error: Semantic error: Invalid expression: array `memory` requires 1 unpacked indices before an optional packed selection
-br_gh621	vlg	passed	L4	refused:for	Parse error: Unsupported module item: for
+br_gh60a	vlg	ce	L1	pass	language error: Invalid number literal: 0'b0: '0'b0' has a zero width
+br_gh62	vlg	ce	L4	pass	language error: Invalid expression: array `memory` requires 1 unpacked indices before an optional packed selection
+br_gh621	vlg	passed	L4	refused:for	Unsupported module item: for
 br_gh632	vlg	passed	L1	pass	PASSED
 br_gh632b	vlg	passed	-	excluded:flag-S	
 br_gh632c	vlg	passed	L1	pass	PASSED
-br_gh674	vlg	passed	L3	refused:feature	Semantic error: Unsupported feature: parameter `av0`: an array declared inside a task or function has no executable form yet
+br_gh674	vlg	passed	L3	refused:feature	Unsupported feature: parameter `av0`: an array declared inside a task or function has no executable form yet
 br_gh7	vlg	passed	L1	pass	PASSED
 br_gh732	vlg	gold	L6	pass	matches the gold file
 br_gh782c	vlg	passed	L4	pass	PASSED
 br_gh782d	vlg	passed	L4	pass	PASSED
 br_gh782e	vlg	passed	L4	pass	PASSED
-br_gh782f	vlg	passed	L7	fail	compile error: line 3: unsupported `default_nettype `; supported net defaults are wire, tri and none
+br_gh782f	vlg	passed	L7	pass	PASSED
 br_gh788	vlg	gold	-	excluded:flag-gno-io-range-error	
-br_gh79	vlg	ce	L1	pass	language error: Lexer error: Invalid number literal: 4'b_: '4'b_' is missing digits after its base
+br_gh79	vlg	ce	L1	pass	language error: Invalid number literal: 4'b_: '4'b_' is missing digits after its base
 br_gh793	vlg	passed	L6	pass	PASSED
 br_gh8	vlg	passed	L1	pass	PASSED
 br_gh827	vlg	gold	L1	pass	matches the gold file
 br_gh889	vlg	gold	-	excluded:sdf-annotate	
 br_gh9	vlg	passed	L1	pass	PASSED
-br_gh956a	vlg	ce	L1	pass	language error: Semantic error: Invalid contribution: the output port `o` of instance `top.i1.i` is continuous and drives `x`, a variable; IEEE 1364-2005 section 12.3.9.2 conne...
-br_gh956b	vlg	ce	L7	pass	language error: Semantic error: Invalid contribution: cannot contribute to `y`, which is a `reg`; a continuous `assign` drives a net, so declare it `wire` or write it from an `...
+br_gh956a	vlg	ce	L1	pass	language error: the output port `o` of instance `top.i1.i` is continuous and drives `x`, a variable; IEEE 1364-2005 section 12.3.9.2 connects an output or inout port to a net, ...
+br_gh956b	vlg	ce	L7	pass	language error: cannot contribute to `y`, which is a `reg`; a continuous `assign` drives a net, so declare it `wire` or write it from an `always` process
 br_gh99a	vlg	passed	L1	pass	PASSED
 br_gh99b	vlg	passed	L1	pass	PASSED
 br_gh99d	vlg	passed	L1	pass	PASSED
@@ -309,7 +309,7 @@ br_gh99s	vlg	passed	L7	pass	PASSED
 br_gh99t	vlg	passed	L7	pass	PASSED
 br_gh99u	vlg	passed	L7	pass	PASSED
 br_ml20150315	vlg	gold	L1	pass	matches the gold file
-br_ml20150321	vlg	ce	L1	pass	language error: Semantic error: Undeclared symbol: 'undeclared'
+br_ml20150321	vlg	ce	L1	pass	language error: Undeclared symbol: 'undeclared'
 br_ml20190806a	vlg	passed	L7	pass	PASSED
 br_ml20190806b	vlg	passed	L7	pass	PASSED
 br_ml20190814	vlg	gold	-	excluded:sdf-annotate	
@@ -321,7 +321,7 @@ ca_func	vlg	passed	-	excluded:flag-gstrict-ca-eval
 ca_mult	vlg	gold	L1	pass	matches the gold file
 ca_pow_synth	vlg	passed	L1	pass	PASSED
 ca_pow_unsigned	vlg	passed	L6	pass	PASSED
-ca_real_logical	vlg	passed	L1	refused:feature	Semantic error: Unsupported feature: parameter 'pargi' requires an exact finite numeric elaboration value
+ca_real_logical	vlg	passed	L1	refused:feature	Unsupported feature: parameter 'pargi' requires an exact finite numeric elaboration value
 ca_time	vlg	gold	L1	pass	matches the gold file
 case3.8A	vlg	passed	L1	pass	PASSED
 case3.8B	vlg	passed	L1	pass	PASSED
@@ -338,26 +338,26 @@ casez3.10C	vlg	passed	L1	pass	PASSED
 casez3.10D	vlg	passed	L1	pass	PASSED
 casez3.10E	vlg	passed	L1	pass	PASSED
 cast_int	vlg	passed	L1	pass	PASSED
-check_constant_1	vlg	ce	L1	pass	language error: Semantic error: Undeclared symbol: 'Value1'
-check_constant_10	vlg	ce	L1	refused:feature	Semantic error: Unsupported feature: `unpacked array Array` vector bounds must be compile-time constants within the supported signed 64-bit index range
-check_constant_11	vlg	ce	L1	refused:feature	Semantic error: Unsupported feature: a bit or part select must have constant bounds representable as signed 64-bit integers
-check_constant_12	vlg	ce	L1	pass	language error: Semantic error: Invalid expression: a part select of `In` must have constant bounds; IEEE 1364-2005 section 5.2.1 makes both bounds of a part select constant ex...
-check_constant_13	vlg	ce	L1	pass	language error: Semantic error: Invalid expression: a part select of `In` must have constant bounds; IEEE 1364-2005 section 5.2.1 makes both bounds of a part select constant ex...
-check_constant_14	vlg	ce	L1	pass	language error: Semantic error: Invalid expression: packed array part-select bounds must be constant signed 64-bit integers
-check_constant_15	vlg	ce	L1	pass	language error: Semantic error: Invalid expression: packed array part-select bounds must be constant signed 64-bit integers
-check_constant_16	vlg	ce	L1	refused:feature	Semantic error: Unsupported feature: a bit or part select must have constant bounds representable as signed 64-bit integers
-check_constant_17	vlg	ce	L1	pass	language error: Semantic error: Invalid expression: packed array part-select bounds must be constant signed 64-bit integers
-check_constant_18	vlg	ce	L1	pass	language error: Semantic error: Invalid expression: packed array part-select bounds must be constant signed 64-bit integers
-check_constant_19	vlg	ce	L1	pass	language error: Semantic error: Invalid expression: a part select of `Out` must have constant bounds; IEEE 1364-2005 section 5.2.1 makes both bounds of a part select constant e...
-check_constant_2	vlg	ce	L4	pass	language error: Semantic error: Invalid expression: `Value2` is not a constant; IEEE 1364-2005 section 12.2 makes a parameter value a constant expression, which a net or variab...
-check_constant_20	vlg	ce	L1	pass	language error: Semantic error: Invalid expression: a part select of `Out` must have constant bounds; IEEE 1364-2005 section 5.2.1 makes both bounds of a part select constant e...
+check_constant_1	vlg	ce	L1	pass	language error: Undeclared symbol: 'Value1'
+check_constant_10	vlg	ce	L1	refused:feature	Unsupported feature: `unpacked array Array` vector bounds must be compile-time constants within the supported signed 64-bit index range
+check_constant_11	vlg	ce	L1	refused:feature	Unsupported feature: a bit or part select must have constant bounds representable as signed 64-bit integers
+check_constant_12	vlg	ce	L1	pass	language error: Invalid expression: a part select of `In` must have constant bounds; IEEE 1364-2005 section 5.2.1 makes both bounds of a part select constant expressions, becau...
+check_constant_13	vlg	ce	L1	pass	language error: Invalid expression: a part select of `In` must have constant bounds; IEEE 1364-2005 section 5.2.1 makes both bounds of a part select constant expressions, becau...
+check_constant_14	vlg	ce	L1	pass	language error: Invalid expression: packed array part-select bounds must be constant signed 64-bit integers
+check_constant_15	vlg	ce	L1	pass	language error: Invalid expression: packed array part-select bounds must be constant signed 64-bit integers
+check_constant_16	vlg	ce	L1	refused:feature	Unsupported feature: a bit or part select must have constant bounds representable as signed 64-bit integers
+check_constant_17	vlg	ce	L1	pass	language error: Invalid expression: packed array part-select bounds must be constant signed 64-bit integers
+check_constant_18	vlg	ce	L1	pass	language error: Invalid expression: packed array part-select bounds must be constant signed 64-bit integers
+check_constant_19	vlg	ce	L1	pass	language error: Invalid expression: a part select of `Out` must have constant bounds; IEEE 1364-2005 section 5.2.1 makes both bounds of a part select constant expressions, beca...
+check_constant_2	vlg	ce	L4	pass	language error: Invalid expression: `Value2` is not a constant; IEEE 1364-2005 section 12.2 makes a parameter value a constant expression, which a net or variable is not
+check_constant_20	vlg	ce	L1	pass	language error: Invalid expression: a part select of `Out` must have constant bounds; IEEE 1364-2005 section 5.2.1 makes both bounds of a part select constant expressions, beca...
 check_constant_3	vlg	ce	-	excluded:flag-g1995	
-check_constant_4	vlg	ce	L1	pass	language error: Parse error: Expected a constant expression as the value of attribute `attr` (IEEE 1364-2005 section 3.8), found `N`, a variable or net of the module
-check_constant_5	vlg	ce	L1	refused:wire	Semantic error: Unsupported feature: `wire` vector bounds must be compile-time constants within the supported signed 64-bit index range
-check_constant_6	vlg	ce	L1	refused:wire	Semantic error: Unsupported feature: `wire` vector bounds must be compile-time constants within the supported signed 64-bit index range
-check_constant_7	vlg	ce	L1	refused:wire	Semantic error: Unsupported feature: `wire` vector bounds must be compile-time constants within the supported signed 64-bit index range
-check_constant_8	vlg	ce	L1	refused:wire	Semantic error: Unsupported feature: `wire` vector bounds must be compile-time constants within the supported signed 64-bit index range
-check_constant_9	vlg	ce	L1	refused:feature	Semantic error: Unsupported feature: `unpacked array Array` vector bounds must be compile-time constants within the supported signed 64-bit index range
+check_constant_4	vlg	ce	L1	pass	language error: Expected a constant expression as the value of attribute `attr` (IEEE 1364-2005 section 3.8), found `N`, a variable or net of the module
+check_constant_5	vlg	ce	L1	refused:wire	Unsupported feature: `wire` vector bounds must be compile-time constants within the supported signed 64-bit index range
+check_constant_6	vlg	ce	L1	refused:wire	Unsupported feature: `wire` vector bounds must be compile-time constants within the supported signed 64-bit index range
+check_constant_7	vlg	ce	L1	refused:wire	Unsupported feature: `wire` vector bounds must be compile-time constants within the supported signed 64-bit index range
+check_constant_8	vlg	ce	L1	refused:wire	Unsupported feature: `wire` vector bounds must be compile-time constants within the supported signed 64-bit index range
+check_constant_9	vlg	ce	L1	refused:feature	Unsupported feature: `unpacked array Array` vector bounds must be compile-time constants within the supported signed 64-bit index range
 cmos	vlg	gold	L7	pass	matches the gold file
 cmpi	vlg	passed	L1	pass	PASSED
 comp1000	vlg	gold	L1	pass	matches the gold file
@@ -369,25 +369,25 @@ complex_lidx	vlg	passed	L4	pass	PASSED
 con_tri	vlg	passed	L1	pass	PASSED
 concat3	vlg	passed	L3	pass	PASSED
 concat4	vlg	passed	L3	pass	PASSED
-concat_zero_wid_fail	vlg	ce	L1	refused:feature	Semantic error: Unsupported feature: a concatenation requires a positive bounded width and non-negative constant replication counts
+concat_zero_wid_fail	vlg	ce	L1	refused:feature	Unsupported feature: a concatenation requires a positive bounded width and non-negative constant replication counts
 concat_zero_wid_fail2	vlg	passed	L1	pass	PASSED
 cond_band	vlg	passed	L1	pass	PASSED
 cond_wide	vlg	passed	L1	pass	PASSED
 cond_wide2	vlg	passed	L1	pass	PASSED
-const	vlg	passed	L1	fail	compile error: Parse error: Invalid expression
+const	vlg	passed	L1	pass	PASSED
 const2	vlg	passed	L1	pass	PASSED
 const3	vlg	passed	L1	pass	PASSED
-const4	vlg	passed	L1	fail	compile error: Parse error: Invalid expression
+const4	vlg	passed	L1	pass	PASSED
 constadd	vlg	passed	L1	pass	PASSED
 constadd2	vlg	passed	L1	pass	PASSED
 constadd3	vlg	passed	L1	pass	PASSED
 constfunc1	vlg	passed	L3	pass	PASSED
 constfunc10	vlg	passed	L3	pass	PASSED
 constfunc11	vlg	passed	L3	pass	PASSED
-constfunc12	vlg	passed	L3	refused:feature	Semantic error: Unsupported feature: a four-state literal has no continuous-domain type
-constfunc13	vlg	passed	L3	refused:$realtobits	Semantic error: Unsupported feature: parameter `res31`: a real value has no four-state form here: Verilog-AMS LRM 2.4 section 3.7 converts one to bits with the ...
+constfunc12	vlg	passed	L3	refused:feature	Unsupported feature: a four-state literal has no continuous-domain type
+constfunc13	vlg	passed	L3	refused:$realtobits	Unsupported feature: parameter `res31`: a real value has no four-state form here: Verilog-AMS LRM 2.4 section 3.7 converts one to bits with the explicit `$realt...
 constfunc14	vlg	passed	L3	pass	PASSED
-constfunc15	vlg	passed	L3	refused:feature	testbench gap: no defines (__ICARUS__); Semantic error: Unsupported feature: parameter `res1`: an array declared inside a task or function has no executable form yet
+constfunc15	vlg	passed	L3	refused:feature	testbench gap: no defines (__ICARUS__); Unsupported feature: parameter `res1`: an array declared inside a task or function has no executable form yet
 constfunc2	vlg	passed	L3	pass	PASSED
 constfunc3	vlg	passed	L3	pass	PASSED
 constfunc4	vlg	passed	L3	pass	PASSED
@@ -398,8 +398,8 @@ constfunc9	vlg	passed	L3	pass	PASSED
 constmult	vlg	passed	L1	pass	PASSED
 consttern	vlg	passed	L1	pass	PASSED
 contrib8.1	vlg	passed	L3	pass	PASSED
-contrib8.2	vlg	passed	L4	fail	testbench gap: no root selection (-s test); compile error: Parse error: Expected port name, found '.'
-contrib8.3	vlg	ce	L1	pass	language error: Semantic error: Undefined module: 'MUX_REG_8x8'
+contrib8.2	vlg	passed	L4	refused:non-ansi-module-port-mapping	Unsupported non-ANSI module port mapping: explicit port expressions and empty slots in a module header require separate external and internal bindings. Declare ...
+contrib8.3	vlg	ce	L1	pass	language error: Undefined module: 'MUX_REG_8x8'
 contrib8.4	vlg	passed	L1	pass	PASSED
 contrib8.5	vlg	passed	L1	pass	PASSED
 countdrivers1	vlg	passed	-	excluded:nonstandard-systf:$countdrivers	
@@ -413,19 +413,19 @@ dangling_port	vlg	passed	L3	pass	PASSED
 dcomp1	vlg	gold	L3	pass	matches the gold file
 deassign3.4A	vlg	passed	L4	pass	PASSED
 decl_assign1	vlg	passed	L3	pass	PASSED
-def_nettype	vlg	passed	L7	fail	compile error: line 118: unsupported `default_nettype tri0`; supported net defaults are wire, tri and none
-def_nettype_none	vlg	ce	L1	refused:implicit-net-declaration	Parse error: Unsupported implicit net declaration: `b` requires a net declaration under `default_nettype none`
+def_nettype	vlg	passed	L7	pass	PASSED
+def_nettype_none	vlg	ce	L1	refused:implicit-net-declaration	Unsupported implicit net declaration: `b` requires a net declaration under `default_nettype none`
 define1	vlg	passed	L1	pass	PASSED
-defparam	vlg	passed	L4	pass	testbench gap: no root selection (-s main); PASSED
-defparam2	vlg	gold	L4	refused:defparam	Parse error: Unsupported defparam target: an indexed scope; a `defparam` reaching into an instance array or a generate block (IEEE 1364-2005 section 12.2.1) is ...
-defparam3	vlg	gold	L4	refused:defparam	Parse error: Unsupported defparam target: an indexed scope; a `defparam` reaching into an instance array or a generate block (IEEE 1364-2005 section 12.2.1) is ...
+defparam	vlg	passed	L4	pass	PASSED
+defparam2	vlg	gold	L4	refused:defparam	Unsupported defparam target: an indexed scope; a `defparam` reaching into an instance array or a generate block (IEEE 1364-2005 section 12.2.1) is not resolved ...
+defparam3	vlg	gold	L4	refused:defparam	Unsupported defparam target: an indexed scope; a `defparam` reaching into an instance array or a generate block (IEEE 1364-2005 section 12.2.1) is not resolved ...
 defparam3.5	vlg	passed	L4	pass	PASSED
-defparam4	vlg	gold	L4	refused:if	Parse error: Unsupported module item: if
+defparam4	vlg	gold	L4	refused:if	Unsupported module item: if
 delay	vlg	gold	L1	pass	matches the gold file
 delay2	vlg	passed	L6	pass	PASSED
-delay3	vlg	passed	L6	refused:feature	Semantic error: Unsupported feature: a delay that is not a constant expression; a driver's, a net's or a module path's delay is fixed at elaboration (IEEE 1364-...
-delay4	vlg	passed	L6	refused:feature	Semantic error: Unsupported feature: a delay that is not a constant expression; a driver's, a net's or a module path's delay is fixed at elaboration (IEEE 1364-...
-delay5	vlg	passed	L6	refused:feature	Semantic error: Unsupported feature: a delay that is not a constant expression; a driver's, a net's or a module path's delay is fixed at elaboration (IEEE 1364-...
+delay3	vlg	passed	L6	refused:feature	Unsupported feature: a delay that is not a constant expression; a driver's, a net's or a module path's delay is fixed at elaboration (IEEE 1364-2005 section 6.1...
+delay4	vlg	passed	L6	refused:feature	Unsupported feature: a delay that is not a constant expression; a driver's, a net's or a module path's delay is fixed at elaboration (IEEE 1364-2005 section 6.1...
+delay5	vlg	passed	L6	refused:feature	Unsupported feature: a delay that is not a constant expression; a driver's, a net's or a module path's delay is fixed at elaboration (IEEE 1364-2005 section 6.1...
 delay_assign_nb	vlg	passed	L1	pass	PASSED
 delay_assign_nb2	vlg	passed	L1	pass	PASSED
 delay_var	vlg	gold	-	excluded:systemverilog:int	
@@ -442,14 +442,14 @@ disp_dec2	vlg	gold	L1	pass	matches the gold file
 disp_leading_z	vlg	gold	L1	pass	matches the gold file
 disp_parm	vlg	gold	L1	pass	matches the gold file
 disp_part	vlg	gold	L1	pass	matches the gold file
-div16	vlg	passed	L3	pass	testbench gap: no root selection (-s test_div16); PASSED
-dotinid	vlg	passed	L4	refused:module-item	Parse error: Unsupported module item: m
+div16	vlg	passed	L3	pass	PASSED
+dotinid	vlg	passed	L4	pass	PASSED
 drive_strength	vlg	passed	L7	pass	PASSED
 drive_strength1	vlg	passed	L7	pass	PASSED
 drive_strength2	vlg	gold	L1	pass	matches the gold file
 drive_strength3	vlg	passed	-	excluded:systemverilog:bit	
 dummy7	vlg	gold	L1	pass	matches the gold file
-dump_memword	vlg	gold	L5	fail	compile error: Semantic error: Invalid expression: argument 2 of `$dumpvars` names a module instance, block or signal, not an expression
+dump_memword	vlg	gold	L5	pass	work/test.vcd matches the gold file
 dumpvars	vlg	passed	L5	pass	PASSED
 eeq	vlg	passed	L1	pass	PASSED
 else1	vlg	passed	L1	pass	PASSED
@@ -467,7 +467,7 @@ escape4b	vlg	passed	L4	pass	PASSED
 event2	vlg	passed	L3	pass	PASSED
 event3	vlg	gold	L4	pass	matches the gold file
 event3.15	vlg	passed	L3	pass	PASSED
-event_array	vlg	ce	L3	pass	language error: Semantic error: Invalid expression: `->` triggers a named event; write `-> name`
+event_array	vlg	ce	L3	pass	language error: Invalid expression: `->` triggers a named event; write `-> name`
 event_list	vlg	passed	L3	pass	PASSED
 event_list2	vlg	passed	L1	pass	PASSED
 event_list3	vlg	gold	L1	pass	matches the gold file
@@ -485,8 +485,8 @@ force2	vlg	passed	L4	pass	PASSED
 force3.17A	vlg	passed	L4	pass	PASSED
 force3.17B	vlg	passed	L4	pass	PASSED
 force3.17C	vlg	passed	L4	pass	PASSED
-force_lval_part	vlg	passed	L4	refused:force	Semantic error: Unsupported feature: a `force` names a bit- or part-select of the variable `value`; IEEE 1364-2005 section 9.3 allows a select of a net only
-force_release_reg_pv	vlg	passed	L4	refused:force	Semantic error: Unsupported feature: a `force` names a bit- or part-select of the variable `bus`; IEEE 1364-2005 section 9.3 allows a select of a net only
+force_lval_part	vlg	passed	L4	refused:force	Unsupported feature: a `force` names a bit- or part-select of the variable `value`; IEEE 1364-2005 section 9.3 allows a select of a net only
+force_release_reg_pv	vlg	passed	L4	refused:force	Unsupported feature: a `force` names a bit- or part-select of the variable `bus`; IEEE 1364-2005 section 9.3 allows a select of a net only
 force_release_wire8_pv	vlg	passed	L7	pass	PASSED
 force_release_wire_pv	vlg	passed	L4	pass	PASSED
 fork1	vlg	passed	L3	pass	PASSED
@@ -506,7 +506,7 @@ function3.11B	vlg	passed	L3	pass	PASSED
 function3.11C	vlg	passed	L3	pass	PASSED
 function3.11D	vlg	passed	L3	pass	PASSED
 function3.11F	vlg	passed	L3	pass	PASSED
-function4	vlg	ce	L3	refused:function	Parse error: Unsupported function: a parameter declared inside a task or function; declare it in the module
+function4	vlg	ce	L3	refused:function	Unsupported function: a parameter declared inside a task or function; declare it in the module
 function5	vlg	co	L3	pass	compiled
 function6	vlg	passed	L3	pass	PASSED
 function7	vlg	passed	L3	pass	PASSED
@@ -514,9 +514,9 @@ function8	vlg	passed	L4	pass	PASSED
 function9	vlg	passed	L4	pass	PASSED
 function_exp	vlg	passed	L3	pass	PASSED
 ga_and	vlg	passed	L4	pass	PASSED
-ga_mod	vlg	passed	L4	pass	testbench gap: no root selection (-s main); PASSED
-ga_mod1	vlg	passed	L4	pass	testbench gap: no root selection (-s main); PASSED
-ga_mod2	vlg	passed	L4	pass	testbench gap: no root selection (-s main); PASSED
+ga_mod	vlg	passed	L4	pass	PASSED
+ga_mod1	vlg	passed	L4	pass	PASSED
+ga_mod2	vlg	passed	L4	pass	PASSED
 ga_nand	vlg	passed	L4	pass	PASSED
 ga_nor	vlg	passed	L4	pass	PASSED
 ga_or	vlg	passed	L4	pass	PASSED
@@ -524,21 +524,21 @@ ga_xnor	vlg	passed	L4	pass	PASSED
 ga_xor	vlg	passed	L4	pass	PASSED
 galan	vlg	passed	L1	pass	PASSED
 gate_connect1	vlg	passed	L1	pass	PASSED
-gate_connect2	vlg	ce	L4	refused:buf	Parse error: Unsupported `buf` gate array: a 32-bit terminal on an array of 1 instances; IEEE 1364-2005 section 7.1.6 requires one bit or one bit per instance
-gen_case_opt1	vlg	passed	L1	refused:module-item	Parse error: Unsupported module item: ';'
-gen_case_opt2	vlg	passed	L1	refused:module-item	Parse error: Unsupported module item: ';'
-gen_case_opt3	vlg	passed	L1	refused:module-item	Parse error: Unsupported module item: ';'
+gate_connect2	vlg	ce	L4	refused:buf	Unsupported `buf` gate array: a 32-bit terminal on an array of 1 instances; IEEE 1364-2005 section 7.1.6 requires one bit or one bit per instance
+gen_case_opt1	vlg	passed	L1	refused:module-item	Unsupported module item: ';'
+gen_case_opt2	vlg	passed	L1	refused:module-item	Unsupported module item: ';'
+gen_case_opt3	vlg	passed	L1	refused:module-item	Unsupported module item: ';'
 gencrc	vlg	passed	-	excluded:systemverilog:byte	
-generate_case	vlg	passed	L4	refused:case	Parse error: Unsupported module item: case
-generate_case2	vlg	passed	L4	refused:case	Parse error: Unsupported module item: case
-generate_case3	vlg	passed	L1	refused:if	Parse error: Unsupported module item: if
+generate_case	vlg	passed	L4	refused:case	Unsupported module item: case
+generate_case2	vlg	passed	L4	refused:case	Unsupported module item: case
+generate_case3	vlg	passed	L1	refused:if	Unsupported module item: if
 generate_multi_loop	vlg	gold	-	excluded:systemverilog:byte	
 generate_specify	vlg	ce	-	excluded:flag-g2005-sv	
 generate_specparam	vlg	ce	-	excluded:flag-g2005-sv	
-genloop	vlg	passed	L1	refused:for	Parse error: Unsupported module item: for
-genvar_scopes	vlg	passed	L1	refused:for	Parse error: Unsupported module item: for
+genloop	vlg	passed	L1	refused:for	Unsupported module item: for
+genvar_scopes	vlg	passed	L1	refused:for	Unsupported module item: for
 hello1	vlg	passed	L1	pass	PASSED
-hier_ref_error	vlg	ce	L4	pass	language error: Semantic error: Invalid expression: hierarchical reference: `missing` is not declared in task `my_task`
+hier_ref_error	vlg	ce	L4	pass	language error: Invalid expression: hierarchical reference: `missing` is not declared in task `my_task`
 hierspace	vlg	passed	L4	pass	PASSED
 idiv1	vlg	passed	L1	pass	PASSED
 idiv2	vlg	passed	L3	pass	PASSED
@@ -548,15 +548,15 @@ ifdef2	vlg	passed	L1	pass	PASSED
 ifdef3	vlg	passed	L1	pass	PASSED
 ifdef4	vlg	passed	L1	pass	PASSED
 ifdef_fail	vlg	ce	L1	pass	language error: line 0: Unclosed conditional (1 `endif missing)
-include1	vlg	passed	L1	fail	nothing to run: module `ivltests/include1.v` declares no digital nets, processes or drivers
-include2	vlg	passed	L1	fail	nothing to run: module `ivltests/include2.v` declares no digital nets, processes or drivers
-include3	vlg	passed	L1	fail	nothing to run: module `ivltests/include3.v` declares no digital nets, processes or drivers
-indef_width_concat	vlg	ce	L1	pass	language error: Semantic error: Invalid expression: the unsized constant `2` is an operand of a concatenation; IEEE 1364-2005 section 5.1.14 allows no unsized constant number i...
+include1	vlg	passed	L1	pass	PASSED
+include2	vlg	passed	L1	pass	PASSED
+include3	vlg	passed	L1	pass	PASSED
+indef_width_concat	vlg	ce	L1	pass	language error: Invalid expression: the unsized constant `2` is an operand of a concatenation; IEEE 1364-2005 section 5.1.14 allows no unsized constant number in one
 initmod	vlg	gold	L4	pass	matches the gold file
 initmod2	vlg	gold	L1	pass	matches the gold file
-inout	vlg	passed	L1	fail	compile error: Semantic error: Duplicate symbol: 'a' already defined
+inout	vlg	passed	L1	refused:non-ansi-module-port-mapping	Unsupported non-ANSI module port mapping: repeated terminal `a` needs a distinct external name for each port
 inout2	vlg	passed	L1	pass	PASSED
-inout3	vlg	passed	L1	refused:feature	Semantic error: Unsupported feature: port `T` of instance `a` is connected to an expression; IEEE 1364-2005 section 12.3.9 permits one, and this compiler connec...
+inout3	vlg	passed	L1	refused:feature	Unsupported feature: port `T` of instance `a` is connected to an expression; IEEE 1364-2005 section 12.3.9 permits one, and this compiler connects a port to a d...
 inout4	vlg	passed	L1	pass	PASSED
 int_not_signext	vlg	gold	L1	pass	matches the gold file
 integer1lt	vlg	passed	L1	pass	PASSED
@@ -588,12 +588,12 @@ macro_args	vlg	co	-	excluded:flag-yivltests
 macro_comment1	vlg	passed	L1	pass	PASSED
 macro_comment2	vlg	passed	L1	pass	PASSED
 macro_comment3	vlg	passed	L1	pass	PASSED
-macro_comment_multiline	vlg	passed	L1	fail	compile error: Parse error: Unexpected token: 'b'
+macro_comment_multiline	vlg	passed	L1	pass	PASSED
 macro_redefinition	vlg	gold	-	excluded:flag-Wmacro-redefinition	
 macro_replacement	vlg	gold	-	excluded:flag-Wmacro-replacement	
 macsub	vlg	passed	L1	pass	PASSED
-mangle	vlg	passed	L1	refused:escaped-ground-or-comma-bearing	Parse error: Unsupported escaped ground or comma-bearing identifier requires structured branch labels: \`~!-_=+\|[]{};:'"",./<>?
-mangle_1	vlg	passed	L4	refused:module-item	Parse error: Unsupported module item: m
+mangle	vlg	passed	L1	refused:escaped-ground-or-comma-bearing	Unsupported escaped ground or comma-bearing identifier requires structured branch labels: \`~!-_=+\|[]{};:'"",./<>?
+mangle_1	vlg	passed	L4	pass	PASSED
 many_drivers	vlg	passed	L1	pass	PASSED
 mcl2	vlg	gold	L1	pass	matches the gold file
 mem1	vlg	gold	L5	pass	matches the gold file
@@ -607,73 +607,73 @@ memport_bs	vlg	passed	L1	pass	testbench gap: no defines (__ICARUS__); PASSED
 memref	vlg	passed	L3	pass	PASSED
 mhead_task	vlg	passed	L4	pass	PASSED
 mixed_type_div_mod	vlg	passed	L1	pass	testbench gap: no defines (__ICARUS__); PASSED
-mixed_width_case	vlg	passed	L3	refused:$realtobits	Semantic error: Unsupported feature: a real value has no four-state form here: Verilog-AMS LRM 2.4 section 3.7 converts one to bits with the explicit `$realtobi...
-modparam	vlg	passed	L1	pass	testbench gap: no root selection (-s top); PASSED
-module3.12A	vlg	passed	L1	pass	testbench gap: no root selection (-s main); PASSED
+mixed_width_case	vlg	passed	L3	refused:$realtobits	Unsupported feature: a real value has no four-state form here: Verilog-AMS LRM 2.4 section 3.7 converts one to bits with the explicit `$realtobits`, and this po...
+modparam	vlg	passed	L1	pass	PASSED
+module3.12A	vlg	passed	L1	pass	PASSED
 module3.12B	vlg	passed	L1	pass	PASSED
-module_inout_port_list_def	vlg	ce	L1	pass	language error: Parse error: Invalid port declaration
-module_inout_port_type	vlg	ce	L3	pass	language error: Parse error: Invalid port declaration
-module_input_port_list_def	vlg	ce	L4	pass	language error: Parse error: Invalid port declaration
-module_input_port_type	vlg	ce	L3	pass	language error: Parse error: Invalid port declaration
-module_nonansi_fail1	vlg	ce	L1	pass	language error: Semantic error: Duplicate symbol: 'x' already defined
-module_nonansi_fail10	vlg	ce	L1	pass	language error: Semantic error: Duplicate symbol: 'x' already defined
-module_nonansi_fail11	vlg	ce	L1	pass	language error: Semantic error: Duplicate symbol: 'x' already defined
-module_nonansi_fail12	vlg	ce	L1	pass	language error: Parse error: Expected ';', found 'x'
-module_nonansi_fail13	vlg	ce	L1	pass	language error: Semantic error: Duplicate symbol: 'x' already defined
-module_nonansi_fail2	vlg	ce	L1	pass	language error: Semantic error: Duplicate symbol: 'x' already defined
-module_nonansi_fail3	vlg	ce	L1	pass	language error: Semantic error: Duplicate symbol: 'x' already defined
-module_nonansi_fail4	vlg	ce	L1	pass	language error: Semantic error: Duplicate symbol: 'x' already defined
-module_nonansi_fail5	vlg	ce	L1	pass	language error: Parse error: Expected ';', found 'x'
-module_nonansi_fail6	vlg	ce	L1	pass	language error: Parse error: Invalid port declaration
-module_nonansi_fail7	vlg	ce	L1	pass	language error: Semantic error: Duplicate symbol: 'x' already defined
-module_nonansi_fail8	vlg	ce	L1	pass	language error: Semantic error: Duplicate symbol: 'x' already defined
-module_nonansi_fail9	vlg	ce	L1	pass	language error: Semantic error: Duplicate symbol: 'x' already defined
+module_inout_port_list_def	vlg	ce	L1	pass	language error: Invalid port declaration
+module_inout_port_type	vlg	ce	L3	pass	language error: Invalid port declaration
+module_input_port_list_def	vlg	ce	L4	pass	language error: Invalid port declaration
+module_input_port_type	vlg	ce	L3	pass	language error: Invalid port declaration
+module_nonansi_fail1	vlg	ce	L1	pass	language error: Duplicate symbol: 'x' already defined
+module_nonansi_fail10	vlg	ce	L1	pass	language error: Duplicate symbol: 'x' already defined
+module_nonansi_fail11	vlg	ce	L1	pass	language error: Duplicate symbol: 'x' already defined
+module_nonansi_fail12	vlg	ce	L1	pass	language error: Expected ';', found 'x'
+module_nonansi_fail13	vlg	ce	L1	pass	language error: Duplicate symbol: 'x' already defined
+module_nonansi_fail2	vlg	ce	L1	pass	language error: Duplicate symbol: 'x' already defined
+module_nonansi_fail3	vlg	ce	L1	pass	language error: Duplicate symbol: 'x' already defined
+module_nonansi_fail4	vlg	ce	L1	pass	language error: Duplicate symbol: 'x' already defined
+module_nonansi_fail5	vlg	ce	L1	pass	language error: Expected ';', found 'x'
+module_nonansi_fail6	vlg	ce	L1	pass	language error: Invalid port declaration
+module_nonansi_fail7	vlg	ce	L1	pass	language error: Duplicate symbol: 'x' already defined
+module_nonansi_fail8	vlg	ce	L1	pass	language error: Duplicate symbol: 'x' already defined
+module_nonansi_fail9	vlg	ce	L1	pass	language error: Duplicate symbol: 'x' already defined
 module_nonansi_integer1	vlg	passed	-	excluded:systemverilog-systf:$bits	
 module_nonansi_integer2	vlg	passed	-	excluded:systemverilog-systf:$bits	
-module_nonansi_integer_fail	vlg	ce	L1	pass	language error: Semantic error: Port 'x' is declared with range [31:0] and redeclared as an `integer`, which has no range; IEEE 1364-2005 section 12.3.3 makes the ranges of a p...
+module_nonansi_integer_fail	vlg	ce	L1	pass	language error: Port 'x' is declared with range [31:0] and redeclared as an `integer`, which has no range; IEEE 1364-2005 section 12.3.3 makes the ranges of a port's two declar...
 module_nonansi_time1	vlg	passed	-	excluded:systemverilog-systf:$bits	
 module_nonansi_time2	vlg	passed	-	excluded:systemverilog-systf:$bits	
-module_nonansi_time_fail	vlg	ce	L3	pass	language error: Parse error: Expected a port `x` declared without a range, as a `time` declaration of it requires (IEEE 1364-2005 section 12.3.3), found a ranged port declarati...
+module_nonansi_time_fail	vlg	ce	L3	pass	language error: Expected a port `x` declared without a range, as a `time` declaration of it requires (IEEE 1364-2005 section 12.3.3), found a ranged port declaration
 module_nonansi_vec1	vlg	passed	-	excluded:systemverilog-systf:$bits	
 module_nonansi_vec2	vlg	passed	-	excluded:systemverilog-systf:$bits	
-module_nonansi_vec_fail1	vlg	ce	L1	pass	language error: Semantic error: Port 'x' is declared with range [3:0] and redeclared with range [7:0]; IEEE 1364-2005 section 12.3.3 makes the ranges of a port's two declaratio...
-module_nonansi_vec_fail2	vlg	ce	L1	pass	language error: Semantic error: Port 'x' is declared without a range and redeclared with range [7:0]; IEEE 1364-2005 section 12.3.3 makes the ranges of a port's two declaration...
-module_nonansi_vec_fail3	vlg	ce	L1	pass	language error: Semantic error: Port 'x' is declared with range [7:0] and redeclared without a range; IEEE 1364-2005 section 12.3.3 makes the ranges of a port's two declaration...
+module_nonansi_vec_fail1	vlg	ce	L1	pass	language error: Port 'x' is declared with range [3:0] and redeclared with range [7:0]; IEEE 1364-2005 section 12.3.3 makes the ranges of a port's two declarations identical
+module_nonansi_vec_fail2	vlg	ce	L1	pass	language error: Port 'x' is declared without a range and redeclared with range [7:0]; IEEE 1364-2005 section 12.3.3 makes the ranges of a port's two declarations identical
+module_nonansi_vec_fail3	vlg	ce	L1	pass	language error: Port 'x' is declared with range [7:0] and redeclared without a range; IEEE 1364-2005 section 12.3.3 makes the ranges of a port's two declarations identical
 module_output_port_list_def	vlg	passed	L4	pass	PASSED
 module_output_port_var1	vlg	passed	L3	pass	PASSED
 module_output_port_var2	vlg	passed	L3	pass	PASSED
-module_port_range_mismatch	vlg	ce	L1	pass	language error: Semantic error: Port 'x' is declared with range [1:0] and redeclared with range [3:0]; IEEE 1364-2005 section 12.3.3 makes the ranges of a port's two declaratio...
+module_port_range_mismatch	vlg	ce	L1	pass	language error: Port 'x' is declared with range [1:0] and redeclared with range [3:0]; IEEE 1364-2005 section 12.3.3 makes the ranges of a port's two declarations identical
 modulus	vlg	passed	L1	pass	PASSED
 modulus2	vlg	passed	L1	pass	PASSED
 monitor	vlg	gold	L1	pass	matches the gold file
 monitor2	vlg	gold	L1	pass	matches the gold file
 monitor3	vlg	gold	L1	pass	matches the gold file
 mult1	vlg	passed	L1	pass	PASSED
-mult16	vlg	passed	L3	pass	testbench gap: no root selection (-s mul16); PASSED
+mult16	vlg	passed	L3	pass	PASSED
 mult2	vlg	passed	L1	pass	PASSED
 multi_bit_strength	vlg	gold	L7	pass	matches the gold file
 multi_driver_delay	vlg	passed	L6	pass	PASSED
 multiply_large	vlg	passed	L1	pass	PASSED
 muxtest	vlg	passed	L1	pass	PASSED
-named_event_no_edges	vlg	ce	L3	pass	language error: Semantic error: Invalid expression: `my_event` is a named event, which has no edges; write `@my_event`
+named_event_no_edges	vlg	ce	L3	pass	language error: Invalid expression: `my_event` is a named event, which has no edges; write `@my_event`
 nb_assign	vlg	passed	-	excluded:systemverilog:var	
 nb_delay	vlg	passed	L1	pass	PASSED
 nb_ec_concat	vlg	passed	L4	deviation	IEEE 1364-2005 §11.6.4: an event-controlled nonblocking update goes to the nonblocking region; Icarus applies it when `-> e` fires, and each check after a trigger expects that
 nb_ec_multi_ev	vlg	passed	L3	deviation	IEEE 1364-2005 §11.6.4: an event-controlled nonblocking update goes to the nonblocking region; Icarus applies it when `-> e` fires, and each check after a trigger expects that
 nblkorder	vlg	passed	L1	pass	PASSED
-negative_genvar	vlg	passed	L1	refused:for	Parse error: Unsupported module item: for
+negative_genvar	vlg	passed	L1	refused:for	Unsupported module item: for
 negvalue	vlg	gold	L1	pass	matches the gold file
 neq1	vlg	gold	L1	pass	matches the gold file
 nested_func	vlg	gold	L3	pass	matches the gold file
 nested_impl_event1	vlg	gold	L1	pass	matches the gold file
-nested_impl_event2	vlg	gold	L1	refused:feature	Semantic error: Unsupported feature: `@*` names no signal: the statement it guards reads none, so the process could never resume
+nested_impl_event2	vlg	gold	L1	refused:feature	Unsupported feature: `@*` names no signal: the statement it guards reads none, so the process could never resume
 no_if_statement	vlg	ce	-	excluded:systemverilog:var	
-no_timescale_in_module	vlg	ce	L1	refused:module-item	Parse error: Unsupported module item: __rspice_timescale
+no_timescale_in_module	vlg	ce	L1	refused:module-item	Unsupported module item: __rspice_timescale
 npmos	vlg	passed	L7	pass	PASSED
 npmos2	vlg	passed	L7	pass	PASSED
 onehot	vlg	passed	L5	pass	PASSED
 p_monta	vlg	passed	L3	pass	PASSED
-par_mismatch	vlg	ce	L6	pass	language error: Semantic error: Invalid expression: module path source `in` has 1 bit(s) and destination `out` 8; IEEE 1364-2005 section 14.2.5 joins a parallel connection (`=>...
+par_mismatch	vlg	ce	L6	pass	language error: Invalid expression: module path source `in` has 1 bit(s) and destination `out` 8; IEEE 1364-2005 section 14.2.5 joins a parallel connection (`=>`) only between ...
 param-extend	vlg	passed	L1	pass	PASSED
 param_add	vlg	passed	L1	pass	PASSED
 param_and	vlg	passed	L1	pass	PASSED
@@ -686,7 +686,7 @@ param_eq3	vlg	passed	L1	pass	PASSED
 param_expr	vlg	passed	L1	pass	PASSED
 param_mod	vlg	passed	L1	pass	PASSED
 param_select	vlg	passed	L1	pass	PASSED
-param_select2	vlg	passed	L1	fail	internal error: Code generation error: canonical IR validation failed: Error HirValidation at 0:125-133: HIR scalar symbol 'value' must not be indexed; Error HirValidation at 0...
+param_select2	vlg	passed	L1	pass	PASSED
 param_select3	vlg	passed	L4	pass	PASSED
 param_string	vlg	passed	L1	deviation	IEEE 1364-2005 §17.1.1 and §3.6: an argument with no format prints in decimal, and a string is an unsigned integer constant, so the parameter "PASSED" prints as 88241501062468; Icarus prints it as text
 param_tern	vlg	passed	L1	pass	PASSED
@@ -696,27 +696,27 @@ param_test2	vlg	gold	L1	pass	matches the gold file
 param_test4	vlg	passed	L1	pass	PASSED
 param_times	vlg	passed	L1	pass	PASSED
 parameter_1bit	vlg	passed	-	excluded:systemverilog-systf:$bits	
-parameter_in_generate1	vlg	ce	L1	refused:parameter	Parse error: Unsupported generate block: parameter declaration (use localparam); VAMS-2023 6.6 excludes module-interface declarations from a generate block
-parameter_no_default	vlg	ce	L4	pass	language error: Parse error: Expected a value for parameter `A`; IEEE 1364-2005 A.2.4 gives every parameter assignment one, found none
-parameter_omit1	vlg	ce	L4	pass	language error: Parse error: Expected `parameter`, which opens each declaration of a module parameter port list (IEEE 1364-2005 A.1.3), found 'A'
-parameter_omit2	vlg	ce	L4	pass	language error: Parse error: Expected `parameter`, which opens each declaration of a module parameter port list (IEEE 1364-2005 A.1.3), found 'integer'
-parameter_omit3	vlg	ce	L4	pass	language error: Parse error: Expected a value for parameter `integer`; IEEE 1364-2005 A.2.4 gives every parameter assignment one, found none
-parameter_omit_invalid1	vlg	ce	L1	pass	language error: Parse error: Expected `parameter`, which opens each declaration of a module parameter port list (IEEE 1364-2005 A.1.3), found '['
-parameter_omit_invalid2	vlg	ce	L1	pass	language error: Parse error: Expected `parameter`, which opens each declaration of a module parameter port list (IEEE 1364-2005 A.1.3), found 'signed'
-parameter_omit_invalid3	vlg	ce	L1	pass	language error: Parse error: Expected a value for parameter `signed`; IEEE 1364-2005 A.2.4 gives every parameter assignment one, found none
-parameter_override_invalid1	vlg	ce	L4	pass	language error: Semantic error: Undeclared symbol: 'Z'
-parameter_override_invalid2	vlg	ce	L4	pass	language error: Semantic error: Invalid expression: `defparam i_a.Z`: module `a` declares no parameter `Z`
-parameter_override_invalid3	vlg	ce	L4	pass	language error: Semantic error: Undeclared symbol: 'A'
-parameter_override_invalid4	vlg	ce	L4	pass	language error: Semantic error: Invalid expression: `defparam i_a.A` assigns `A`, a `localparam` of module `a`; IEEE 1364-2005 section 12.2 lets no override reach a local param...
-parameter_override_invalid5	vlg	ce	L4	pass	language error: Semantic error: Undeclared symbol: 'B'
-parameter_override_invalid6	vlg	ce	L4	pass	language error: Semantic error: Invalid expression: `defparam i_a.B` assigns `B`, a `localparam` of module `a`; IEEE 1364-2005 section 12.2 lets no override reach a local param...
+parameter_in_generate1	vlg	ce	L1	refused:parameter	Unsupported generate block: parameter declaration (use localparam); VAMS-2023 6.6 excludes module-interface declarations from a generate block
+parameter_no_default	vlg	ce	L4	pass	language error: Expected a value for parameter `A`; IEEE 1364-2005 A.2.4 gives every parameter assignment one, found none
+parameter_omit1	vlg	ce	L4	pass	language error: Expected `parameter`, which opens each declaration of a module parameter port list (IEEE 1364-2005 A.1.3), found 'A'
+parameter_omit2	vlg	ce	L4	pass	language error: Expected `parameter`, which opens each declaration of a module parameter port list (IEEE 1364-2005 A.1.3), found 'integer'
+parameter_omit3	vlg	ce	L4	pass	language error: Expected a value for parameter `integer`; IEEE 1364-2005 A.2.4 gives every parameter assignment one, found none
+parameter_omit_invalid1	vlg	ce	L1	pass	language error: Expected `parameter`, which opens each declaration of a module parameter port list (IEEE 1364-2005 A.1.3), found '['
+parameter_omit_invalid2	vlg	ce	L1	pass	language error: Expected `parameter`, which opens each declaration of a module parameter port list (IEEE 1364-2005 A.1.3), found 'signed'
+parameter_omit_invalid3	vlg	ce	L1	pass	language error: Expected a value for parameter `signed`; IEEE 1364-2005 A.2.4 gives every parameter assignment one, found none
+parameter_override_invalid1	vlg	ce	L4	pass	language error: Undeclared symbol: 'Z'
+parameter_override_invalid2	vlg	ce	L4	pass	language error: Invalid expression: `defparam i_a.Z`: module `a` declares no parameter `Z`
+parameter_override_invalid3	vlg	ce	L4	pass	language error: Undeclared symbol: 'A'
+parameter_override_invalid4	vlg	ce	L4	pass	language error: Invalid expression: `defparam i_a.A` assigns `A`, a `localparam` of module `a`; IEEE 1364-2005 section 12.2 lets no override reach a local parameter
+parameter_override_invalid5	vlg	ce	L4	pass	language error: Undeclared symbol: 'B'
+parameter_override_invalid6	vlg	ce	L4	pass	language error: Invalid expression: `defparam i_a.B` assigns `B`, a `localparam` of module `a`; IEEE 1364-2005 section 12.2 lets no override reach a local parameter
 patch1268	vlg	passed	L1	pass	PASSED
 pca1	vlg	passed	L1	pass	PASSED
 pic	vlg	gold	L5	racy	IEEE 1364-2005 §11.4.2: at the reset edge two `always @(posedge clk)` processes write `portb` and `portc`, and active events run in any order, so `portc` and `portb` change, and print, in either order at time 50; Icarus wakes the last waiter first and prints `portc` first; the rest of the output matches the gold
-port-test2	vlg	passed	L1	fail	compile error: Parse error: Expected port name, found ','
-port-test3	vlg	ce	L1	pass	language error: Semantic error: Port 'data' is declared both `inout` and `reg`; IEEE 1364-2005 section 12.3.3 lets only an output port be a variable
-port-test4a	vlg	ce	L1	pass	language error: Parse error: Expected port name, found ')'
-port-test4b	vlg	ce	L1	pass	language error: Parse error: Expected port name, found ')'
+port-test2	vlg	passed	L1	refused:non-ansi-module-port-mapping	Unsupported non-ANSI module port mapping: explicit port expressions and empty slots in a module header require separate external and internal bindings. Declare ...
+port-test3	vlg	ce	L1	pass	language error: Port 'data' is declared both `inout` and `reg`; IEEE 1364-2005 section 12.3.3 lets only an output port be a variable
+port-test4a	vlg	ce	L1	refused:non-ansi-module-port-mapping	Unsupported non-ANSI module port mapping: explicit port expressions and empty slots in a module header require separate external and internal bindings. Declare ...
+port-test4b	vlg	ce	L1	refused:non-ansi-module-port-mapping	Unsupported non-ANSI module port mapping: explicit port expressions and empty slots in a module header require separate external and internal bindings. Declare ...
 port-test5	vlg	passed	L1	pass	PASSED
 port-test6	vlg	passed	L1	pass	PASSED
 port-test7	vlg	passed	L1	pass	PASSED
@@ -779,7 +779,7 @@ pr1520314	vlg	co	L6	pass	compiled
 pr1522570	vlg	passed	L1	pass	PASSED
 pr1530426	vlg	passed	L1	pass	PASSED
 pr1561597	vlg	passed	L1	pass	PASSED
-pr1565544	vlg	passed	L1	refused:for	Parse error: Unsupported module item: for
+pr1565544	vlg	passed	L1	refused:for	Unsupported module item: for
 pr1565699b	vlg	passed	L4	pass	PASSED
 pr1570451	vlg	passed	L1	pass	PASSED
 pr1570451b	vlg	passed	L1	racy	passes in source order only; no PASSED line (1 output lines)
@@ -854,32 +854,32 @@ pr1702593	vlg	gold	L1	pass	matches the gold file
 pr1703120	vlg	gold	L1	pass	matches the gold file
 pr1703346	vlg	passed	L7	pass	PASSED
 pr1703959	vlg	passed	L7	pass	PASSED
-pr1704013	vlg	ce	L1	pass	language error: Semantic error: Port 'a' is declared without a range and redeclared with range [1:0]; IEEE 1364-2005 section 12.3.3 makes the ranges of a port's two declaration...
-pr1704726a	vlg	ce	L6	refused:generate-scope	Parse error: Unsupported generate scope: block name 'task_blk' conflicts with another declaration in this scope (VAMS-2023 6.6.2, 6.8)
+pr1704013	vlg	ce	L1	pass	language error: Port 'a' is declared without a range and redeclared with range [1:0]; IEEE 1364-2005 section 12.3.3 makes the ranges of a port's two declarations identical
+pr1704726a	vlg	ce	L6	refused:generate-scope	Unsupported generate scope: block name 'task_blk' conflicts with another declaration in this scope (VAMS-2023 6.6.2, 6.8)
 pr1704726b	vlg	passed	L4	pass	PASSED
-pr1704726c	vlg	ce	L3	refused:generate-scope	Parse error: Unsupported generate scope: block name 'name_gl' conflicts with another declaration in this scope (VAMS-2023 6.6.2, 6.8)
-pr1704726d	vlg	ce	L3	refused:generate-scope	Parse error: Unsupported generate scope: block name 'name6_sgl' conflicts with another declaration in this scope (VAMS-2023 6.6.2, 6.8)
-pr1705027	vlg	co	L4	refused:feature	Semantic error: Unsupported feature: analog port 'r' of instance 'test.ua' must connect to a net identifier or ground
-pr1716276	vlg	passed	L4	fail	compile error: Parse error: Invalid expression
+pr1704726c	vlg	ce	L3	refused:generate-scope	Unsupported generate scope: block name 'name_gl' conflicts with another declaration in this scope (VAMS-2023 6.6.2, 6.8)
+pr1704726d	vlg	ce	L3	refused:generate-scope	Unsupported generate scope: block name 'name6_sgl' conflicts with another declaration in this scope (VAMS-2023 6.6.2, 6.8)
+pr1705027	vlg	co	L4	pass	compiled
+pr1716276	vlg	passed	L4	pass	PASSED
 pr1717361	vlg	passed	L1	pass	PASSED
 pr1719055	vlg	gold	L1	pass	matches the gold file
 pr1723367	vlg	gold	-	excluded:flag-gno-io-range-error	
-pr1735724	vlg	ce	L1	refused:feature	Semantic error: Unsupported feature: slice of unpacked array `out` requires whole-array value lowering
+pr1735724	vlg	ce	L1	refused:feature	Unsupported feature: slice of unpacked array `out` requires whole-array value lowering
 pr1735822	vlg	passed	L4	pass	PASSED
 pr1735836	vlg	gold	L4	pass	matches the gold file
-pr1740476b	vlg	passed	L1	refused:for	Parse error: Unsupported module item: for
+pr1740476b	vlg	passed	L1	refused:for	Unsupported module item: for
 pr1742910	vlg	passed	L1	pass	testbench gap: no defines (__ICARUS_UNSIZED__); PASSED
 pr1745005	vlg	passed	-	excluded:systemverilog:ref	
 pr1746401	vlg	passed	L1	pass	PASSED
 pr1746848	vlg	gold	L1	pass	matches the gold file
 pr1752353	vlg	passed	L1	pass	PASSED
 pr1752823a	vlg	gold	L1	pass	matches the gold file
-pr1752823b	vlg	gold	L1	refused:statement	Parse error: Verilog-AMS digital construct not yet supported: `inf`
+pr1752823b	vlg	gold	L1	refused:statement	Verilog-AMS digital construct not yet supported: `inf`
 pr1755593	vlg	passed	L7	pass	PASSED
 pr1755629	vlg	passed	L1	pass	PASSED
 pr1758122	vlg	gold	-	excluded:flag-g2001-noconfig	
 pr1758135	vlg	gold	L1	pass	matches the gold file
-pr1763333	vlg	ce	L1	pass	language error: Parse error: Invalid expression
+pr1763333	vlg	ce	L1	pass	language error: Invalid expression
 pr1770199	vlg	gold	L7	pass	matches the gold file
 pr1776485	vlg	passed	L1	pass	PASSED
 pr1777103	vlg	passed	L1	pass	PASSED
@@ -910,9 +910,9 @@ pr183	vlg	co	-	excluded:flag-gno-specify
 pr1830834	vlg	gold	L4	deviation	IEEE 1364-2005 §17.1.2: `$strobe` takes any expression, so `in[j]` and `out[j*1-1 +: 4]` print at the end of the step; the gold is Icarus's refusal of them as unsupported (SORRY)
 pr1831724	vlg	gold	L1	pass	matches the gold file
 pr1832097a	vlg	passed	L4	pass	PASSED
-pr1832097b	vlg	passed	L4	refused:force	Semantic error: Unsupported feature: a `force` names a bit- or part-select of the variable `bus`; IEEE 1364-2005 section 9.3 allows a select of a net only
-pr1833024	vlg	ce	L7	refused:tran	Parse error: Unsupported `tran` gate output: an expression; a gate drives a net, so its output terminal must be a name or a bit select of one
-pr1833754	vlg	ce	L1	pass	language error: Parse error: Expected a block name the module's scope does not already declare (IEEE 1364-2005 section 12.7), found `block1`, the name of a generate block of th...
+pr1832097b	vlg	passed	L4	refused:force	Unsupported feature: a `force` names a bit- or part-select of the variable `bus`; IEEE 1364-2005 section 9.3 allows a select of a net only
+pr1833024	vlg	ce	L7	refused:tran	Unsupported `tran` gate output: an expression; a gate drives a net, so its output terminal must be a name or a bit select of one
+pr1833754	vlg	ce	L1	pass	language error: Expected a block name the module's scope does not already declare (IEEE 1364-2005 section 12.7), found `block1`, the name of a generate block of the module
 pr1841300	vlg	gold	-	excluded:flag-gno-io-range-error	
 pr1845683	vlg	gold	L1	pass	matches the gold file
 pr1851310	vlg	gold	L1	pass	matches the gold file
@@ -937,7 +937,7 @@ pr1875866b	vlg	passed	L1	pass	PASSED
 pr1876798	vlg	gold	L5	pass	matches the gold file
 pr1877740	vlg	passed	L1	pass	PASSED
 pr1877743	vlg	passed	L6	pass	PASSED
-pr1878909	vlg	passed	L4	refused:instance-array-connection	Semantic error: Unsupported feature: instance array connection: port 'in_0' of an array of instances is connected to an expression; IEEE 1364-2005 section 12.1....
+pr1878909	vlg	passed	L4	refused:instance-array-connection	Unsupported feature: instance array connection: port 'in_0' of an array of instances is connected to an expression; IEEE 1364-2005 section 12.1.3 shares it out ...
 pr1879226	vlg	passed	L1	pass	PASSED
 pr1883052	vlg	passed	L6	pass	PASSED
 pr1883052b	vlg	passed	L6	pass	PASSED
@@ -952,8 +952,8 @@ pr1903324	vlg	passed	L4	pass	PASSED
 pr1903343	vlg	gold	L3	pass	matches the gold file
 pr1903520	vlg	passed	L1	pass	PASSED
 pr1907192	vlg	passed	L4	pass	PASSED
-pr1909940	vlg	ce	L1	pass	language error: Semantic error: Invalid expression: `in` is used before its declaration; IEEE 1364-2005 section 4.5 declares a name implicitly only as a net, and only where no ...
-pr1909940b	vlg	ce	L1	pass	language error: Semantic error: Invalid expression: `in` is used before its declaration; IEEE 1364-2005 section 4.5 declares a name implicitly only as a net, and only where no ...
+pr1909940	vlg	ce	L1	pass	language error: Invalid expression: `in` is used before its declaration; IEEE 1364-2005 section 4.5 declares a name implicitly only as a net, and only where no declaration of i...
+pr1909940b	vlg	ce	L1	pass	language error: Invalid expression: `in` is used before its declaration; IEEE 1364-2005 section 4.5 declares a name implicitly only as a net, and only where no declaration of i...
 pr1912843	vlg	passed	L1	pass	PASSED
 pr1913918a	vlg	passed	L1	pass	PASSED
 pr1913918b	vlg	passed	L1	pass	PASSED
@@ -963,12 +963,12 @@ pr1916261	vlg	passed	L1	pass	PASSED
 pr1921332	vlg	co	L7	pass	compiled
 pr1924845	vlg	passed	L1	pass	PASSED
 pr1925356	vlg	passed	L1	pass	PASSED
-pr1925363a	vlg	ce	L1	refused:feature	Semantic error: Unsupported feature: a concatenation requires a positive bounded width and non-negative constant replication counts
-pr1925363b	vlg	ce	L1	refused:feature	Semantic error: Unsupported feature: a concatenation requires a positive bounded width and non-negative constant replication counts
+pr1925363a	vlg	ce	L1	refused:feature	Unsupported feature: a concatenation requires a positive bounded width and non-negative constant replication counts
+pr1925363b	vlg	ce	L1	refused:feature	Unsupported feature: a concatenation requires a positive bounded width and non-negative constant replication counts
 pr1932444	vlg	passed	L1	pass	PASSED
-pr1934744	vlg	passed	L4	refused:module-item	Parse error: Unsupported module item: test_lut
+pr1934744	vlg	passed	L4	pass	PASSED
 pr1936363	vlg	gold	L1	pass	matches the gold file
-pr1938138	vlg	ce	L1	pass	language error: Semantic error: Duplicate symbol: 'a' already defined
+pr1938138	vlg	ce	L1	pass	language error: Duplicate symbol: 'a' already defined
 pr1939165	vlg	passed	L1	pass	PASSED
 pr1946411	vlg	passed	L1	pass	PASSED
 pr1948110	vlg	passed	L1	pass	PASSED
@@ -988,8 +988,8 @@ pr1960633	vlg	passed	L1	pass	testbench gap: no defines (__ICARUS__); PASSED
 pr1963240	vlg	gold	L1	pass	matches the gold file
 pr1963960	vlg	passed	L5	pass	PASSED
 pr1963962	vlg	gold	L5	pass	matches the gold file
-pr1971662a	vlg	ce	L1	refused:feature	Semantic error: Unsupported feature: a concatenation requires a positive bounded width and non-negative constant replication counts
-pr1971662b	vlg	ce	L1	refused:feature	Semantic error: Unsupported feature: a concatenation requires a positive bounded width and non-negative constant replication counts
+pr1971662a	vlg	ce	L1	refused:feature	Unsupported feature: a concatenation requires a positive bounded width and non-negative constant replication counts
+pr1971662b	vlg	ce	L1	refused:feature	Unsupported feature: a concatenation requires a positive bounded width and non-negative constant replication counts
 pr1978358	vlg	passed	-	excluded:systemverilog:var	
 pr1978358b	vlg	passed	-	excluded:systemverilog:var	
 pr1978358c	vlg	passed	-	excluded:systemverilog:var	
@@ -997,7 +997,7 @@ pr1978358d	vlg	passed	-	excluded:systemverilog:var
 pr1983762	vlg	passed	L1	pass	PASSED
 pr1985582	vlg	gold	L3	pass	matches the gold file
 pr1988302	vlg	passed	L1	pass	PASSED
-pr1988302b	vlg	ce	L1	pass	language error: Semantic error: Invalid expression: hierarchical reference: `a` is not declared in named block `V` of generate block `U[0]` (IEEE 1364-2005 section 12.5)
+pr1988302b	vlg	ce	L1	pass	language error: Invalid expression: hierarchical reference: `a` is not declared in named block `V` of generate block `U[0]` (IEEE 1364-2005 section 12.5)
 pr1988310	vlg	passed	L4	pass	PASSED
 pr1990029	vlg	passed	L5	pass	testbench gap: no defines (__ICARUS__); PASSED
 pr1990164	vlg	passed	L1	pass	PASSED
@@ -1018,12 +1018,12 @@ pr2029336	vlg	gold	L5	pass	work/pr2029336.out matches the gold file
 pr2030767	vlg	passed	L1	pass	PASSED
 pr2036953	vlg	passed	L1	pass	PASSED
 pr2038048	vlg	passed	L1	pass	PASSED
-pr2039632	vlg	ce	L1	refused:generate-if-condition	Parse error: Unsupported generate if condition: an expression this compiler cannot fold to a constant; IEEE 1364-2005 section 12.4 elaborates a generate region ...
+pr2039632	vlg	ce	L1	refused:generate-if-condition	Unsupported generate if condition: an expression this compiler cannot fold to a constant; IEEE 1364-2005 section 12.4 elaborates a generate region from constant...
 pr2039694	vlg	gold	L4	racy	passes in source order only; differs from the gold file at line 1 (6 lines against 6)
 pr2043324	vlg	passed	L3	pass	PASSED
 pr2043585	vlg	gold	-	excluded:flag-Wsensitivity-entire-array	
-pr2051694	vlg	ce	L1	pass	language error: Semantic error: Undeclared symbol: 'unknown'
-pr2051975	vlg	ce	L1	refused:mixed-named-and-ordered	Parse error: Unsupported mixed named and ordered module port connections: reset
+pr2051694	vlg	ce	L1	pass	language error: Undeclared symbol: 'unknown'
+pr2051975	vlg	ce	L1	refused:mixed-named-and-ordered	Unsupported mixed named and ordered module port connections: reset
 pr2053944	vlg	gold	L3	pass	matches the gold file
 pr2076363	vlg	passed	L4	pass	PASSED
 pr2076391	vlg	gold	L1	pass	matches the gold file
@@ -1037,7 +1037,7 @@ pr2119622	vlg	gold	L1	pass	matches the gold file
 pr2121536	vlg	passed	L4	pass	PASSED
 pr2121536b	vlg	passed	L4	pass	PASSED
 pr2123190	vlg	passed	L1	pass	testbench gap: no defines (__ICARUS__); PASSED
-pr2132552	vlg	gold	L3	refused:task	Parse error: Unsupported task: a parameter declared inside a task or function; declare it in the module
+pr2132552	vlg	gold	L3	refused:task	Unsupported task: a parameter declared inside a task or function; declare it in the module
 pr2136787	vlg	gold	L1	pass	matches the gold file
 pr2138682	vlg	gold	L1	pass	matches the gold file
 pr2138979	vlg	passed	L1	pass	PASSED
@@ -1081,9 +1081,9 @@ pr2233192b	vlg	passed	L1	pass	PASSED
 pr2233192c	vlg	passed	L1	pass	PASSED
 pr224	vlg	passed	L3	pass	PASSED
 pr2248925	vlg	gold	L3	pass	matches the gold file
-pr224a	vlg	passed	L1	fail	nothing to run: module `ivltests/pr224a.v` declares no digital nets, processes or drivers
+pr224a	vlg	passed	L1	pass	PASSED
 pr2251119	vlg	gold	L1	pass	matches the gold file
-pr2257003	vlg	passed	L4	refused:feature	Semantic error: Unsupported feature: a hierarchical task name reaches only a task of an instance below this scope or of another top-level module (IEEE 1364-2005...
+pr2257003	vlg	passed	L4	refused:feature	Unsupported feature: a hierarchical task name reaches only a task of an instance below this scope or of another top-level module (IEEE 1364-2005 section 12.5); ...
 pr2257003b	vlg	passed	L4	pass	PASSED
 pr2270035	vlg	passed	L1	pass	PASSED
 pr2276163	vlg	passed	L3	pass	PASSED
@@ -1100,9 +1100,9 @@ pr2355304	vlg	passed	L1	pass	PASSED
 pr2355304b	vlg	passed	L1	pass	PASSED
 pr2358264	vlg	passed	L1	pass	PASSED
 pr2358848	vlg	passed	L4	pass	testbench gap: no defines (__ICARUS__); PASSED
-pr2395378a	vlg	ce	L6	refused:buf	Parse error: Unsupported `buf` gate: 1 terminal(s); IEEE 1364-2005 section 7 requires at least 2
-pr2395378b	vlg	ce	L1	pass	language error: Parse error: Invalid expression
-pr2395378c	vlg	ce	L6	refused:not	Parse error: Unsupported `not` gate: 1 terminal(s); IEEE 1364-2005 section 7 requires at least 2
+pr2395378a	vlg	ce	L6	refused:buf	Unsupported `buf` gate: 1 terminal(s); IEEE 1364-2005 section 7 requires at least 2
+pr2395378b	vlg	ce	L1	pass	language error: Invalid expression
+pr2395378c	vlg	ce	L6	refused:not	Unsupported `not` gate: 1 terminal(s); IEEE 1364-2005 section 7 requires at least 2
 pr2395835	vlg	passed	L3	pass	PASSED
 pr2425055a	vlg	passed	L1	pass	PASSED
 pr2425055b	vlg	passed	L1	pass	PASSED
@@ -1120,13 +1120,13 @@ pr245_std	vlg	gold	L4	pass	matches the gold file
 pr2470181a	vlg	passed	L1	pass	PASSED
 pr2470181b	vlg	passed	-	excluded:systemverilog:bit	
 pr2503208	vlg	passed	L1	pass	PASSED
-pr2528915	vlg	ce	L5	pass	language error: Semantic error: Undeclared symbol: 'out_usb_stream'
-pr2533175	vlg	passed	L3	refused:feature	Semantic error: Unsupported feature: an array declared inside a task or function has no executable form yet
+pr2528915	vlg	ce	L5	pass	language error: Undeclared symbol: 'out_usb_stream'
+pr2533175	vlg	passed	L3	refused:feature	Unsupported feature: an array declared inside a task or function has no executable form yet
 pr2579479	vlg	passed	L7	pass	PASSED
 pr2580730	vlg	gold	L1	pass	matches the gold file
 pr2593733	vlg	passed	L1	pass	PASSED
 pr2597278	vlg	passed	L1	pass	PASSED
-pr2597278b	vlg	ce	L1	pass	language error: Semantic error: Invalid contribution: cannot contribute to `icim`, which is a `wire`; IEEE 1364-2005 section 6.2 lets a procedural assignment write only a varia...
+pr2597278b	vlg	ce	L1	pass	language error: cannot contribute to `icim`, which is a `wire`; IEEE 1364-2005 section 6.2 lets a procedural assignment write only a variable, so declare it `reg` or drive it w...
 pr2605006	vlg	passed	L1	pass	PASSED
 pr2673846	vlg	passed	L1	pass	PASSED
 pr2688910	vlg	passed	L4	pass	PASSED
@@ -1143,29 +1143,29 @@ pr2723712	vlg	passed	L1	pass	PASSED
 pr2725700a	vlg	passed	L7	pass	PASSED
 pr2725700b	vlg	passed	L7	pass	PASSED
 pr2725700c	vlg	passed	L7	pass	PASSED
-pr2728032	vlg	passed	L6	refused:feature	Semantic error: Unsupported feature: a delay that is not a constant expression; a driver's, a net's or a module path's delay is fixed at elaboration (IEEE 1364-...
+pr2728032	vlg	passed	L6	refused:feature	Unsupported feature: a delay that is not a constant expression; a driver's, a net's or a module path's delay is fixed at elaboration (IEEE 1364-2005 section 6.1...
 pr2728547	vlg	passed	L5	pass	PASSED
 pr2728812a	vlg	passed	L1	pass	PASSED
-pr2728812b	vlg	ce	L1	pass	language error: Semantic error: Circular dependency in digital module hierarchy at instance 'sum.genblk1.s0.genblk1.s0.genblk1.s1': specialization repeats ancestor 'sum.genblk1...
-pr2728812c	vlg	ce	L1	pass	language error: Semantic error: Circular dependency in digital module hierarchy at instance 'sum.s0.s0.s1': specialization repeats ancestor 'sum.s0.s0'
+pr2728812b	vlg	ce	L1	pass	language error: Circular dependency in digital module hierarchy at instance 'sum.genblk1.s0.genblk1.s0.genblk1.s1': specialization repeats ancestor 'sum.genblk1.s0.genblk1.s0'
+pr2728812c	vlg	ce	L1	pass	language error: Circular dependency in digital module hierarchy at instance 'sum.s0.s0.s1': specialization repeats ancestor 'sum.s0.s0'
 pr273	vlg	passed	L1	pass	PASSED
 pr2745281	vlg	passed	L1	pass	PASSED
 pr2781595	vlg	passed	L6	pass	PASSED
 pr2785294	vlg	gold	L1	pass	matches the gold file
 pr2788686	vlg	passed	L3	pass	PASSED
 pr2790236	vlg	passed	L1	pass	PASSED
-pr2792883	vlg	ce	L4	pass	language error: Semantic error: Invalid expression: hierarchical reference: a parameter declaration cannot reference outside its module (IEEE 1364-2005 section 5.2, VAMS-2023 6...
+pr2792883	vlg	ce	L4	pass	language error: Invalid expression: hierarchical reference: a parameter declaration cannot reference outside its module (IEEE 1364-2005 section 5.2, VAMS-2023 6.7.1)
 pr2792897	vlg	passed	L5	pass	PASSED
-pr2794144	vlg	ce	L1	pass	language error: Parse error: Expected a primary as the operand of a unary operator (IEEE 1364-2005 A.8.3); parenthesize the reduction, found '|'
+pr2794144	vlg	ce	L1	pass	language error: Expected a primary as the operand of a unary operator (IEEE 1364-2005 A.8.3); parenthesize the reduction, found '|'
 pr2800985a	vlg	passed	-	excluded:nonstandard-systf:$fputc	
 pr2801134	vlg	passed	L1	pass	PASSED
 pr2801662	vlg	passed	L6	pass	PASSED
-pr2809288	vlg	ce	L1	refused:genvar	Parse error: Unsupported generate for: a loop over `i`, which is not declared `genvar`; IEEE 1364-2005 section 12.1.3.2 makes the index of a generate loop a gen...
+pr2809288	vlg	ce	L1	refused:genvar	Unsupported generate for: a loop over `i`, which is not declared `genvar`; IEEE 1364-2005 section 12.1.3.2 makes the index of a generate loop a genvar
 pr2815398a	vlg	gold	L3	deviation	IEEE 1364-2005 §19.4: nothing predefines `__ICARUS__`, so the test takes its m<=6 branch and leaves res[7] unwritten; Icarus run without the macro prints the same 16 lines
 pr2815398a_std	vlg	passed	L3	deviation	IEEE 1364-2005 §19.4: nothing predefines `__ICARUS__`, so the test takes its m<=6 branch and leaves res[7] unwritten; Icarus run without the macro prints the same 16 lines
 pr2815398b	vlg	gold	L1	pass	testbench gap: no defines (__ICARUS__); matches the gold file
 pr2818823	vlg	passed	L1	pass	PASSED
-pr2823414	vlg	ce	L1	pass	language error: Semantic error: Undeclared symbol: 'fail_at_line_10'
+pr2823414	vlg	ce	L1	pass	language error: Undeclared symbol: 'fail_at_line_10'
 pr2823711	vlg	passed	L1	pass	PASSED
 pr2824189	vlg	passed	-	excluded:systemverilog:var	
 pr2829776	vlg	passed	L6	pass	PASSED
@@ -1179,10 +1179,10 @@ pr2837451	vlg	passed	L1	pass	PASSED
 pr2842185	vlg	passed	L3	pass	PASSED
 pr2842621	vlg	gold	L5	pass	matches the gold file
 pr2842621_std	vlg	passed	L5	pass	PASSED
-pr2848986	vlg	ce	L3	pass	language error: Semantic error: Invalid expression: `evt` is a named event, which has no value to read; wait for it with `@evt` (IEEE 1364-2005 section 9.7.3)
+pr2848986	vlg	ce	L3	pass	language error: Invalid expression: `evt` is a named event, which has no value to read; wait for it with `@evt` (IEEE 1364-2005 section 9.7.3)
 pr2849783	vlg	passed	L4	pass	PASSED
 pr2865563	vlg	passed	L1	pass	PASSED
-pr2877564	vlg	ce	L1	pass	language error: Semantic error: Undeclared symbol: 'ASDF'
+pr2877564	vlg	ce	L1	pass	language error: Undeclared symbol: 'ASDF'
 pr2883958	vlg	passed	L6	pass	PASSED
 pr2885048	vlg	passed	L3	pass	PASSED
 pr2890322	vlg	passed	L3	pass	PASSED
@@ -1200,14 +1200,14 @@ pr2918095	vlg	passed	L1	pass	PASSED
 pr2922063	vlg	passed	L1	pass	PASSED
 pr2922063a	vlg	passed	L3	pass	PASSED
 pr2922063b	vlg	passed	L3	pass	PASSED
-pr2924354	vlg	gold	L1	refused:for	Parse error: Unsupported module item: for
+pr2924354	vlg	gold	L1	refused:for	Unsupported module item: for
 pr2929913	vlg	passed	L3	pass	PASSED
 pr2930506	vlg	passed	-	excluded:systemverilog:string	
 pr2937417	vlg	passed	L7	pass	PASSED
 pr2937417b	vlg	passed	L7	pass	PASSED
 pr2937417c	vlg	passed	L7	pass	PASSED
 pr2941939	vlg	passed	L6	pass	PASSED
-pr2943394	vlg	passed	L4	refused:release	Semantic error: Unsupported feature: a `release` names a bit- or part-select of the variable `pv_val`; IEEE 1364-2005 section 9.3 allows a select of a net only
+pr2943394	vlg	passed	L4	refused:release	Unsupported feature: a `release` names a bit- or part-select of the variable `pv_val`; IEEE 1364-2005 section 9.3 allows a select of a net only
 pr2951657	vlg	passed	L1	pass	PASSED
 pr2969724	vlg	passed	L1	pass	PASSED
 pr2971207	vlg	passed	L5	pass	PASSED
@@ -1226,7 +1226,7 @@ pr2991457b	vlg	passed	L1	pass	PASSED
 pr2994193	vlg	passed	L5	pass	PASSED
 pr2998515	vlg	passed	L1	pass	PASSED
 pr3011327	vlg	passed	L1	pass	PASSED
-pr3012758	vlg	passed	L1	fail	compile error: line 3: Invalid include syntax: `TESTFILE
+pr3012758	vlg	passed	L1	pass	PASSED
 pr3015421	vlg	ce	-	excluded:systemverilog:int	
 pr3022502	vlg	passed	L1	pass	PASSED
 pr3024131	vlg	passed	L1	pass	PASSED
@@ -1241,9 +1241,9 @@ pr3054101e	vlg	gold	L4	pass	matches the gold file
 pr3054101f	vlg	gold	L4	pass	matches the gold file
 pr3054101g	vlg	gold	L1	pass	matches the gold file
 pr3054101h	vlg	gold	L1	pass	matches the gold file
-pr3061015a	vlg	ce	L1	pass	language error: Semantic error: Circular dependency in default of parameter 'PARAMB' references itself
-pr3061015b	vlg	ce	L1	refused:feature	Semantic error: Unsupported feature: default of parameter 'PARAMB' references later parameter 'PARAMA'; Verilog-AMS parameter defaults may reference only previo...
-pr3061015c	vlg	ce	L1	pass	language error: Semantic error: Circular dependency in default of parameter 'PARAMB' references itself
+pr3061015a	vlg	ce	L1	pass	language error: Circular dependency in default of parameter 'PARAMB' references itself
+pr3061015b	vlg	ce	L1	refused:feature	Unsupported feature: default of parameter 'PARAMB' references later parameter 'PARAMA'; Verilog-AMS parameter defaults may reference only previously declared pa...
+pr3061015c	vlg	ce	L1	pass	language error: Circular dependency in default of parameter 'PARAMB' references itself
 pr3064375	vlg	gold	L1	racy	passes in source order only; differs from the gold file at line 1 (25 lines against 25)
 pr3064511	vlg	passed	L1	pass	PASSED
 pr307	vlg	passed	L1	pass	PASSED
@@ -1255,32 +1255,32 @@ pr3098439a	vlg	passed	L5	pass	PASSED
 pr3098439b	vlg	passed	L5	pass	PASSED
 pr3103880	vlg	passed	L5	pass	PASSED
 pr3104254	vlg	passed	L1	pass	PASSED
-pr3112073a	vlg	ce	L1	pass	language error: Parse error: Expected ';', found 'a'
+pr3112073a	vlg	ce	L1	pass	language error: Expected ';', found 'a'
 pr312	vlg	passed	L1	pass	PASSED
 pr3149494	vlg	gold	L1	pass	matches the gold file
-pr3190941	vlg	ce	L1	refused:feature	Semantic error: Unsupported feature: port `x` of instance `foo` is connected to an expression; IEEE 1364-2005 section 12.3.9 permits one, and this compiler conn...
+pr3190941	vlg	ce	L1	refused:feature	Unsupported feature: port `x` of instance `foo` is connected to an expression; IEEE 1364-2005 section 12.3.9 permits one, and this compiler connects a port to a...
 pr3190948	vlg	passed	L1	pass	PASSED
-pr3194155	vlg	gold	L7	refused:feature	Semantic error: Unsupported feature: port `x` of instance `bar5` is connected to an expression; IEEE 1364-2005 section 12.3.9 permits one, and this compiler con...
+pr3194155	vlg	gold	L7	refused:feature	Unsupported feature: port `x` of instance `bar5` is connected to an expression; IEEE 1364-2005 section 12.3.9 permits one, and this compiler connects a port to ...
 pr3197861	vlg	passed	-	excluded:systemverilog:var	
-pr3197917	vlg	passed	L4	fail	compile error: Parse error: Expected ')', found '['
-pr3270320	vlg	ce	L3	pass	language error: Semantic error: Undeclared symbol: 'missing'
+pr3197917	vlg	passed	L4	refused:non-ansi-module-port-mapping	Unsupported non-ANSI module port mapping: explicit port expressions and empty slots in a module header require separate external and internal bindings. Declare ...
+pr3270320	vlg	ce	L3	pass	language error: Undeclared symbol: 'missing'
 pr3284821	vlg	passed	L5	pass	PASSED
 pr3292735	vlg	passed	L1	pass	PASSED
 pr3296466a	vlg	passed	L7	pass	PASSED
-pr3296466b	vlg	passed	L7	refused:module-item	Parse error: Unsupported module item: connect
+pr3296466b	vlg	passed	L7	refused:module-item	Unsupported module item: connect
 pr3296466c	vlg	passed	L7	pass	PASSED
 pr3296466d	vlg	passed	L7	pass	PASSED
 pr3306516	vlg	passed	L6	pass	PASSED
 pr3309391	vlg	passed	L6	pass	PASSED
 pr3368642	vlg	passed	L4	pass	PASSED
 pr338	vlg	co	L1	pass	compiled
-pr3409749	vlg	passed	L4	refused:for	Parse error: Unsupported module item: for
+pr3409749	vlg	passed	L4	refused:for	Unsupported module item: for
 pr3437290a	vlg	passed	L7	pass	PASSED
-pr3437290b	vlg	passed	L7	refused:for	Parse error: Unsupported module item: for
+pr3437290b	vlg	passed	L7	refused:for	Unsupported module item: for
 pr3437290c	vlg	passed	L7	pass	PASSED
-pr3441576	vlg	gold	L1	refused:feature	Semantic error: Unsupported feature: `@*` names no signal: the statement it guards reads none, so the process could never resume
+pr3441576	vlg	gold	L1	refused:feature	Unsupported feature: `@*` names no signal: the statement it guards reads none, so the process could never resume
 pr3445452	vlg	passed	L3	pass	PASSED
-pr3452808	vlg	passed	L6	refused:structural-vector-port	Semantic error: Unsupported feature: structural vector port: port 'u_d1.pp' is declared with no net or variable of its own, in a module that declares no discret...
+pr3452808	vlg	passed	L6	refused:structural-vector-port	Unsupported feature: structural vector port: port 'u_d1.pp' is declared with no net or variable of its own, in a module that declares no discrete-domain signal ...
 pr3465541	vlg	passed	L6	pass	PASSED
 pr3477107	vlg	passed	L5	pass	PASSED
 pr3499807	vlg	gold	L6	pass	matches the gold file
@@ -1289,22 +1289,22 @@ pr3527022	vlg	passed	L1	pass	PASSED
 pr3527694	vlg	gold	L5	racy	passes in source order only; differs from the gold file at line 1 (9 lines against 9)
 pr3534422	vlg	passed	L1	pass	PASSED
 pr3539372	vlg	passed	L1	pass	testbench gap: no defines (__ICARUS__); PASSED
-pr3549328	vlg	ce	L4	pass	language error: Semantic error: Invalid expression: the width of an indexed part-select of `vector` must be a positive constant expression; IEEE 1364-2005 section 5.2.1
+pr3549328	vlg	ce	L4	pass	language error: Invalid expression: the width of an indexed part-select of `vector` must be a positive constant expression; IEEE 1364-2005 section 5.2.1
 pr355	vlg	passed	L3	pass	PASSED
-pr3557493	vlg	passed	L4	refused:defparam	Parse error: Unsupported generate block: `defparam`; IEEE 1364-2005 section 12.2.1 confines one inside a generate block to that block's own hierarchy, which thi...
+pr3557493	vlg	passed	L4	refused:defparam	Unsupported generate block: `defparam`; IEEE 1364-2005 section 12.2.1 confines one inside a generate block to that block's own hierarchy, which this compiler do...
 pr3561350	vlg	passed	L1	pass	PASSED
 pr3563412	vlg	passed	L1	pass	PASSED
 pr3571573	vlg	gold	L1	pass	matches the gold file
 pr3582052	vlg	passed	L1	pass	PASSED
 pr3587570	vlg	passed	L7	pass	PASSED
 pr3592746	vlg	passed	L3	pass	PASSED
-pr377	vlg	gold	L1	fail	compile error: Parse error: Expected port name, found '.'
+pr377	vlg	gold	L1	refused:non-ansi-module-port-mapping	Unsupported non-ANSI module port mapping: explicit port expressions and empty slots in a module header require separate external and internal bindings. Declare ...
 pr434	vlg	gold	L1	pass	matches the gold file
 pr445	vlg	passed	L1	pass	PASSED
-pr478	vlg	passed	L1	fail	compile error: line 5:13: undefined macro `protect
+pr478	vlg	passed	L1	fail	compile error: line 5:13: legacy `protect directives are unsupported. Provide plain-text source without protection markers.
 pr487	vlg	gold	L1	pass	matches the gold file
 pr492	vlg	gold	L1	pass	matches the gold file
-pr498b	vlg	ce	L4	pass	language error: Semantic error: Invalid expression: `defparam foo`: module `main` declares no parameter `foo`
+pr498b	vlg	ce	L4	pass	language error: Invalid expression: `defparam foo`: module `main` declares no parameter `foo`
 pr508	vlg	passed	L3	pass	PASSED
 pr509	vlg	passed	L1	pass	PASSED
 pr509b	vlg	passed	L7	pass	PASSED
@@ -1356,12 +1356,12 @@ pr699	vlg	passed	L4	pass	PASSED
 pr699b	vlg	passed	L4	pass	PASSED
 pr704	vlg	passed	L5	racy	passes in source order only; no PASSED line (2 output lines)
 pr707	vlg	passed	L7	pass	PASSED
-pr708	vlg	passed	L1	refused:$realtobits	Semantic error: Unsupported feature: a real value has no four-state form here: Verilog-AMS LRM 2.4 section 3.7 converts one to bits with the explicit `$realtobi...
+pr708	vlg	passed	L1	refused:$realtobits	Unsupported feature: a real value has no four-state form here: Verilog-AMS LRM 2.4 section 3.7 converts one to bits with the explicit `$realtobits`, and this po...
 pr710	vlg	passed	L3	pass	PASSED
 pr718	vlg	passed	L3	pass	PASSED
-pr722	vlg	passed	L1	refused:reg	Semantic error: Unsupported feature: `reg` vector [65536:0] is 65537 bits; this compiler supports at most 65536 bits per signal
+pr722	vlg	passed	L1	refused:reg	Unsupported feature: `reg` vector [65536:0] is 65537 bits; this compiler supports at most 65536 bits per signal
 pr729	vlg	gold	L1	pass	matches the gold file
-pr734	vlg	passed	L1	refused:reg	Semantic error: Unsupported feature: `reg` vector [69119:0] is 69120 bits; this compiler supports at most 65536 bits per signal
+pr734	vlg	passed	L1	refused:reg	Unsupported feature: `reg` vector [69119:0] is 69120 bits; this compiler supports at most 65536 bits per signal
 pr735	vlg	passed	L1	pass	PASSED
 pr748	vlg	passed	L3	pass	PASSED
 pr751	vlg	gold	-	excluded:flag-Wsensitivity-entire-vector	
@@ -1435,10 +1435,10 @@ readmemh1a	vlg	passed	L5	pass	PASSED
 readmemh2	vlg	passed	L5	pass	PASSED
 readmemh3	vlg	passed	L5	pass	PASSED
 readmemh4	vlg	passed	L5	pass	PASSED
-readmemh5	vlg	ce	L5	refused:feature	Semantic error: Unsupported feature: slice of unpacked array `array` requires whole-array value lowering
+readmemh5	vlg	ce	L5	refused:feature	Unsupported feature: slice of unpacked array `array` requires whole-array value lowering
 real	vlg	passed	L3	pass	PASSED
 real10	vlg	passed	L1	pass	PASSED
-real11	vlg	passed	L6	refused:feature	Semantic error: Unsupported feature: a delay that is not a constant expression; a driver's, a net's or a module path's delay is fixed at elaboration (IEEE 1364-...
+real11	vlg	passed	L6	refused:feature	Unsupported feature: a delay that is not a constant expression; a driver's, a net's or a module path's delay is fixed at elaboration (IEEE 1364-2005 section 6.1...
 real2	vlg	passed	L3	pass	PASSED
 real3	vlg	passed	L1	pass	PASSED
 real5	vlg	gold	L3	pass	matches the gold file
@@ -1448,30 +1448,30 @@ real9	vlg	passed	L1	pass	PASSED
 real_array_multi_dim	vlg	passed	L1	pass	PASSED
 real_array_store_after_cmp	vlg	passed	L1	pass	PASSED
 real_assign_deassign	vlg	passed	L4	pass	PASSED
-real_concat_invalid2	vlg	ce	L1	pass	language error: Semantic error: Invalid expression: the real value `rpar2` is an operand of a concatenation; IEEE 1364-2005 section 5.1.1 gives no real operand to a concatenati...
+real_concat_invalid2	vlg	ce	L1	pass	language error: Invalid expression: the real value `rpar2` is an operand of a concatenation; IEEE 1364-2005 section 5.1.1 gives no real operand to a concatenation or a replicat...
 real_delay	vlg	gold	-	excluded:sdf-annotate	
-real_events	vlg	gold	L3	refused:fork	Semantic error: Unsupported feature: `fork` inside an automatic task has no executable form yet: its branches would share the activation's frame
+real_events	vlg	gold	L3	refused:fork	Unsupported feature: `fork` inside an automatic task has no executable form yet: its branches would share the activation's frame
 real_force_rel	vlg	passed	L4	pass	PASSED
-real_invalid_ops	vlg	ce	L1	pass	language error: Parse error: Expected ';', found '~'
-real_logical	vlg	passed	L1	refused:feature	Semantic error: Unsupported feature: parameter 'pargi' requires an exact finite numeric elaboration value
+real_invalid_ops	vlg	ce	L1	pass	language error: Expected ';', found '~'
+real_logical	vlg	passed	L1	refused:feature	Unsupported feature: parameter 'pargi' requires an exact finite numeric elaboration value
 real_reg_force_rel	vlg	passed	L4	pass	PASSED
 recursive_func1	vlg	gold	L3	pass	matches the gold file
 recursive_func_const1	vlg	gold	L3	pass	matches the gold file
-recursive_task	vlg	gold	L3	refused:fork	Semantic error: Unsupported feature: `fork` inside an automatic task has no executable form yet: its branches would share the activation's frame
-redef_net_error	vlg	ce	L1	pass	language error: Semantic error: Duplicate symbol: 'value' already defined
-redef_reg_error	vlg	ce	L1	pass	language error: Semantic error: Duplicate symbol: 'value' already defined
+recursive_task	vlg	gold	L3	refused:fork	Unsupported feature: `fork` inside an automatic task has no executable form yet: its branches would share the activation's frame
+redef_net_error	vlg	ce	L1	pass	language error: Duplicate symbol: 'value' already defined
+redef_reg_error	vlg	ce	L1	pass	language error: Duplicate symbol: 'value' already defined
 repeat2	vlg	passed	L1	pass	PASSED
 repeat_expr_probe	vlg	passed	L1	pass	PASSED
-repl_zero_wid_fail	vlg	ce	L1	refused:feature	Semantic error: Unsupported feature: a concatenation requires a positive bounded width and non-negative constant replication counts
+repl_zero_wid_fail	vlg	ce	L1	refused:feature	Unsupported feature: a concatenation requires a positive bounded width and non-negative constant replication counts
 repl_zero_wid_pass	vlg	passed	L1	pass	PASSED
 resetall	vlg	gold	-	excluded:flag-Wtimescale	
 resetall2	vlg	gold	-	excluded:flag-Wtimescale	
 resolv1	vlg	passed	L7	pass	PASSED
-rise_fall_decay1	vlg	passed	L6	refused:feature	Semantic error: Unsupported feature: a delay that is not a constant expression; a driver's, a net's or a module path's delay is fixed at elaboration (IEEE 1364-...
-rise_fall_decay2	vlg	passed	L6	refused:feature	Semantic error: Unsupported feature: a delay that is not a constant expression; a driver's, a net's or a module path's delay is fixed at elaboration (IEEE 1364-...
-rise_fall_delay1	vlg	passed	L6	refused:feature	Semantic error: Unsupported feature: a delay that is not a constant expression; a driver's, a net's or a module path's delay is fixed at elaboration (IEEE 1364-...
-rise_fall_delay2	vlg	passed	L6	refused:feature	Semantic error: Unsupported feature: a delay that is not a constant expression; a driver's, a net's or a module path's delay is fixed at elaboration (IEEE 1364-...
-rise_fall_delay3	vlg	passed	L6	refused:feature	Semantic error: Unsupported feature: a delay that is not a constant expression; a driver's, a net's or a module path's delay is fixed at elaboration (IEEE 1364-...
+rise_fall_decay1	vlg	passed	L6	refused:feature	Unsupported feature: a delay that is not a constant expression; a driver's, a net's or a module path's delay is fixed at elaboration (IEEE 1364-2005 section 6.1...
+rise_fall_decay2	vlg	passed	L6	refused:feature	Unsupported feature: a delay that is not a constant expression; a driver's, a net's or a module path's delay is fixed at elaboration (IEEE 1364-2005 section 6.1...
+rise_fall_delay1	vlg	passed	L6	refused:feature	Unsupported feature: a delay that is not a constant expression; a driver's, a net's or a module path's delay is fixed at elaboration (IEEE 1364-2005 section 6.1...
+rise_fall_delay2	vlg	passed	L6	refused:feature	Unsupported feature: a delay that is not a constant expression; a driver's, a net's or a module path's delay is fixed at elaboration (IEEE 1364-2005 section 6.1...
+rise_fall_delay3	vlg	passed	L6	refused:feature	Unsupported feature: a delay that is not a constant expression; a driver's, a net's or a module path's delay is fixed at elaboration (IEEE 1364-2005 section 6.1...
 rl_pow	vlg	passed	L1	pass	PASSED
 rnpmos	vlg	passed	L7	pass	PASSED
 rnpmos2	vlg	passed	L7	pass	PASSED
@@ -1492,7 +1492,7 @@ scope2	vlg	passed	L1	pass	PASSED
 scope2b	vlg	ce	-	excluded:flag-g1	
 scope4	vlg	passed	L5	pass	PASSED
 scope5	vlg	passed	-	excluded:systemverilog:bit	
-scoped_events	vlg	gold	L4	refused:parameter	Parse error: Verilog-AMS digital construct not yet supported: `parameter`
+scoped_events	vlg	gold	L4	refused:parameter	Verilog-AMS digital construct not yet supported: `parameter`
 sdf1	vlg	gold	-	excluded:sdf-annotate	
 sdf2	vlg	gold	-	excluded:sdf-annotate	
 sdf3	vlg	gold	-	excluded:sdf-annotate	
@@ -1511,7 +1511,7 @@ sdw_always3	vlg	passed	L1	pass	PASSED
 sdw_array	vlg	passed	L1	pass	PASSED
 sdw_assign	vlg	passed	L1	pass	PASSED
 sdw_dsbl	vlg	passed	L3	pass	PASSED
-sdw_force	vlg	passed	L4	refused:statement	Parse error: Verilog-AMS digital construct not yet supported: `timer`
+sdw_force	vlg	passed	L4	refused:statement	Verilog-AMS digital construct not yet supported: `timer`
 sdw_function1	vlg	passed	L3	pass	PASSED
 sdw_function2	vlg	passed	L3	pass	PASSED
 sdw_function3	vlg	passed	L3	pass	PASSED
@@ -1560,7 +1560,7 @@ signed8	vlg	passed	L1	pass	PASSED
 signed9	vlg	passed	L1	pass	PASSED
 signed_a	vlg	passed	L5	deviation	IEEE 1364-2005 §5.2.2: an address outside the memory's bounds reads x, so array[b] with b = 2**120 + 7 is 4'bxxxx; Icarus truncates the address to 32 bits and reads array[7]
 signed_equality	vlg	passed	L1	pass	PASSED
-signed_net_display	vlg	passed	L5	refused:for	Parse error: Unsupported module item: for
+signed_net_display	vlg	passed	L5	refused:for	Unsupported module item: for
 signed_part	vlg	passed	L4	pass	PASSED
 signed_pv	vlg	passed	L5	pass	testbench gap: no defines (__ICARUS__); PASSED
 sp2	vlg	gold	-	excluded:systemverilog-systf:$bits	
@@ -1569,7 +1569,7 @@ specify2	vlg	passed	L6	pass	PASSED
 specify3	vlg	gold	L6	pass	matches the gold file
 specify4	vlg	gold	L6	pass	matches the gold file
 specify5	vlg	gold	L6	pass	matches the gold file
-specify_01	vlg	passed	L6	pass	testbench gap: no root selection (-s test); PASSED
+specify_01	vlg	passed	L6	pass	PASSED
 sqrt32	vlg	passed	-	excluded:systemverilog:bit	
 sscanf_u	vlg	passed	L5	pass	PASSED
 sscanf_z	vlg	passed	L5	pass	PASSED
@@ -1601,42 +1601,42 @@ task3.14C	vlg	passed	L3	pass	PASSED
 task3.14D	vlg	passed	L3	pass	PASSED
 task3.14E	vlg	passed	L3	pass	PASSED
 task3.14F	vlg	passed	L3	pass	PASSED
-task_bypath	vlg	passed	L4	refused:feature	Semantic error: Unsupported feature: a hierarchical task name reaches only a task of an instance below this scope or of another top-level module (IEEE 1364-2005...
+task_bypath	vlg	passed	L4	refused:feature	Unsupported feature: a hierarchical task name reaches only a task of an instance below this scope or of another top-level module (IEEE 1364-2005 section 12.5); ...
 task_in_expr_fail	vlg	ce	-	excluded:systemverilog:int	
 task_inpad	vlg	passed	L3	pass	PASSED
 task_iotypes	vlg	passed	L3	pass	PASSED
 task_iotypes2	vlg	passed	L3	pass	PASSED
-task_mem	vlg	passed	L3	refused:feature	Semantic error: Unsupported feature: an array declared inside a task or function has no executable form yet
-task_nonansi_fail1	vlg	ce	L3	pass	language error: Semantic error: Duplicate symbol: 'x' already defined
-task_nonansi_fail10	vlg	ce	L3	pass	language error: Semantic error: Duplicate symbol: 'x' already defined
-task_nonansi_fail11	vlg	ce	L3	pass	language error: Semantic error: Duplicate symbol: 'x' already defined
-task_nonansi_fail2	vlg	ce	L3	pass	language error: Semantic error: Duplicate symbol: 'x' already defined
-task_nonansi_fail3	vlg	ce	L3	pass	language error: Semantic error: Duplicate symbol: 'x' already defined
-task_nonansi_fail4	vlg	ce	L3	pass	language error: Semantic error: Duplicate symbol: 'x' already defined
-task_nonansi_fail5	vlg	ce	L3	pass	language error: Semantic error: Invalid expression: `t` takes 1 argument and is given 0
-task_nonansi_fail6	vlg	ce	L3	pass	language error: Semantic error: Duplicate symbol: 'x' already defined
-task_nonansi_fail7	vlg	ce	L3	pass	language error: Semantic error: Duplicate symbol: 'x' already defined
-task_nonansi_fail8	vlg	ce	L3	pass	language error: Semantic error: Invalid expression: `t` takes 1 argument and is given 0
-task_nonansi_fail9	vlg	ce	L3	pass	language error: Semantic error: Duplicate symbol: 'x' already defined
+task_mem	vlg	passed	L3	refused:feature	Unsupported feature: an array declared inside a task or function has no executable form yet
+task_nonansi_fail1	vlg	ce	L3	pass	language error: Duplicate symbol: 'x' already defined
+task_nonansi_fail10	vlg	ce	L3	pass	language error: Duplicate symbol: 'x' already defined
+task_nonansi_fail11	vlg	ce	L3	pass	language error: Duplicate symbol: 'x' already defined
+task_nonansi_fail2	vlg	ce	L3	pass	language error: Duplicate symbol: 'x' already defined
+task_nonansi_fail3	vlg	ce	L3	pass	language error: Duplicate symbol: 'x' already defined
+task_nonansi_fail4	vlg	ce	L3	pass	language error: Duplicate symbol: 'x' already defined
+task_nonansi_fail5	vlg	ce	L3	pass	language error: Invalid expression: `t` takes 1 argument and is given 0
+task_nonansi_fail6	vlg	ce	L3	pass	language error: Duplicate symbol: 'x' already defined
+task_nonansi_fail7	vlg	ce	L3	pass	language error: Duplicate symbol: 'x' already defined
+task_nonansi_fail8	vlg	ce	L3	pass	language error: Invalid expression: `t` takes 1 argument and is given 0
+task_nonansi_fail9	vlg	ce	L3	pass	language error: Duplicate symbol: 'x' already defined
 task_nonansi_integer1	vlg	passed	-	excluded:systemverilog-systf:$bits	
 task_nonansi_integer2	vlg	passed	-	excluded:systemverilog-systf:$bits	
-task_nonansi_integer_fail	vlg	ce	L3	pass	language error: Semantic error: Duplicate symbol: 'x' already defined
+task_nonansi_integer_fail	vlg	ce	L3	pass	language error: Duplicate symbol: 'x' already defined
 task_nonansi_real1	vlg	passed	L3	pass	PASSED
 task_nonansi_real2	vlg	passed	L3	pass	PASSED
-task_nonansi_real_fail	vlg	ce	L3	pass	language error: Semantic error: Duplicate symbol: 'x' already defined
+task_nonansi_real_fail	vlg	ce	L3	pass	language error: Duplicate symbol: 'x' already defined
 task_nonansi_time1	vlg	passed	-	excluded:systemverilog-systf:$bits	
 task_nonansi_time2	vlg	passed	-	excluded:systemverilog-systf:$bits	
-task_nonansi_time_fail	vlg	ce	L3	pass	language error: Semantic error: Duplicate symbol: 'x' already defined
+task_nonansi_time_fail	vlg	ce	L3	pass	language error: Duplicate symbol: 'x' already defined
 task_nonansi_vec1	vlg	passed	-	excluded:systemverilog-systf:$bits	
 task_nonansi_vec2	vlg	passed	-	excluded:systemverilog-systf:$bits	
-task_nonansi_vec_fail1	vlg	ce	L3	pass	language error: Semantic error: Duplicate symbol: 'x' already defined
-task_nonansi_vec_fail2	vlg	ce	L3	pass	language error: Semantic error: Duplicate symbol: 'x' already defined
-task_nonansi_vec_fail3	vlg	ce	L3	pass	language error: Semantic error: Duplicate symbol: 'x' already defined
+task_nonansi_vec_fail1	vlg	ce	L3	pass	language error: Duplicate symbol: 'x' already defined
+task_nonansi_vec_fail2	vlg	ce	L3	pass	language error: Duplicate symbol: 'x' already defined
+task_nonansi_vec_fail3	vlg	ce	L3	pass	language error: Duplicate symbol: 'x' already defined
 task_noop	vlg	passed	L3	pass	PASSED
 task_noop2	vlg	co	L3	pass	compiled
 task_omemw2	vlg	passed	L3	pass	PASSED
 task_omemw3	vlg	co	L3	pass	compiled
-task_port_range_mismatch	vlg	ce	L3	pass	language error: Parse error: Expected 'endtask', found '$display'
+task_port_range_mismatch	vlg	ce	L3	pass	language error: Expected 'endtask', found '$display'
 task_port_size	vlg	passed	L3	pass	PASSED
 task_scope	vlg	passed	L4	pass	PASSED
 tern1	vlg	passed	L1	pass	PASSED
@@ -1687,7 +1687,7 @@ types1	vlg	passed	L1	pass	PASSED
 udp_bufg	vlg	passed	L7	pass	PASSED
 udp_bufg2	vlg	passed	L7	pass	PASSED
 udp_bx	vlg	gold	L7	pass	matches the gold file
-udp_delay_fail	vlg	ce	L7	refused:instance-of-primitive	Parse error: Unsupported instance `q1` of primitive `mux2`: a named delay, or more than a rise and a fall delay, on a primitive instance (IEEE 1364-2005 section...
+udp_delay_fail	vlg	ce	L7	refused:instance-of-primitive	Unsupported instance `q1` of primitive `mux2`: a named delay, or more than a rise and a fall delay, on a primitive instance (IEEE 1364-2005 section 8.6)
 udp_dff	vlg	passed	L7	pass	PASSED
 udp_dff_std	vlg	passed	L7	pass	PASSED
 udp_eval_arg	vlg	passed	L7	pass	PASSED
@@ -1719,21 +1719,21 @@ undef	vlg	gold	L1	fail	compile error: line 23:8: undefined macro `a (did you mea
 undef_lval_select	vlg	passed	L4	pass	testbench gap: no defines (__ICARUS__); PASSED
 undef_lval_select2	vlg	passed	L4	pass	testbench gap: no defines (__ICARUS__); PASSED
 undef_lval_select3a	vlg	passed	L4	pass	testbench gap: no defines (__ICARUS__); PASSED
-undef_lval_select3b	vlg	ce	L4	refused:assign	Semantic error: Unsupported feature: a `assign` names a bit- or part-select of the variable `vec`; IEEE 1364-2005 section 9.3 allows a select of a net only
-undef_lval_select3c	vlg	ce	L4	refused:assign	Semantic error: Unsupported feature: a `assign` names a bit- or part-select of the variable `vec`; IEEE 1364-2005 section 9.3 allows a select of a net only
+undef_lval_select3b	vlg	ce	L4	refused:assign	Unsupported feature: a `assign` names a bit- or part-select of the variable `vec`; IEEE 1364-2005 section 9.3 allows a select of a net only
+undef_lval_select3c	vlg	ce	L4	refused:assign	Unsupported feature: a `assign` names a bit- or part-select of the variable `vec`; IEEE 1364-2005 section 9.3 allows a select of a net only
 undef_lval_select4a	vlg	passed	L4	pass	testbench gap: no defines (__ICARUS__); PASSED
-undef_lval_select4b	vlg	ce	L4	refused:feature	Semantic error: Unsupported feature: a bit or part select must have constant bounds representable as signed 64-bit integers
-undef_lval_select4c	vlg	ce	L4	refused:feature	Semantic error: Unsupported feature: a bit or part select must have constant bounds representable as signed 64-bit integers
+undef_lval_select4b	vlg	ce	L4	refused:feature	Unsupported feature: a bit or part select must have constant bounds representable as signed 64-bit integers
+undef_lval_select4c	vlg	ce	L4	refused:feature	Unsupported feature: a bit or part select must have constant bounds representable as signed 64-bit integers
 undef_lval_select5	vlg	passed	L4	pass	testbench gap: no defines (__ICARUS__); PASSED
 undefined_shift	vlg	passed	L1	pass	PASSED
-unnamed_block_var_decl	vlg	ce	L1	pass	language error: Parse error: Expected a statement: an unnamed `begin` block declares nothing (IEEE 1364-2005 section 9.8.1), found 'integer'
-unnamed_fork_var_decl	vlg	ce	L3	pass	language error: Parse error: Expected a statement: an unnamed `fork` block declares nothing (IEEE 1364-2005 section 9.8.2), found 'integer'
+unnamed_block_var_decl	vlg	ce	L1	pass	language error: Expected a statement: an unnamed `begin` block declares nothing (IEEE 1364-2005 section 9.8.1), found 'integer'
+unnamed_fork_var_decl	vlg	ce	L3	pass	language error: Expected a statement: an unnamed `fork` block declares nothing (IEEE 1364-2005 section 9.8.2), found 'integer'
 urand_r	vlg	gold	-	excluded:systemverilog:var	
 urand_r2	vlg	gold	-	excluded:systemverilog:var	
 urand_r3	vlg	gold	-	excluded:systemverilog:var	
 uwire	vlg	passed	L1	pass	PASSED
 uwire2	vlg	passed	L1	pass	PASSED
-uwire_fail	vlg	ce	L1	pass	language error: Semantic error: Invalid contribution: `two` is a `uwire` with more than one driver; IEEE 1364-2005 section 4.6.2 permits a `uwire` one driver of each bit, so de...
+uwire_fail	vlg	ce	L1	pass	language error: `two` is a `uwire` with more than one driver; IEEE 1364-2005 section 4.6.2 permits a `uwire` one driver of each bit, so declare it `wire` to resolve several
 vardly	vlg	passed	L1	pass	PASSED
 varlsfht	vlg	passed	L1	pass	PASSED
 varlsfht1	vlg	passed	L1	pass	PASSED
@@ -1743,7 +1743,7 @@ varrshft1	vlg	passed	L1	pass	PASSED
 varrshft2	vlg	passed	L3	pass	PASSED
 vcd-dup	vlg	gold	L5	deviation	IEEE 1364-2005 §18.2: the dump has the gold's scopes, variables, shared identifier codes and every value change, laid out where the clause leaves the order to the tool: Icarus lists `c2` before `c1` in each scope in its link order, so the codes after them and the lines of each value block, written by code, follow; it orders a time step by its callbacks; and the design, with no `timescale`, has Icarus's 1 s unit where RSpice's is 1 ns
 vector	vlg	gold	L1	pass	matches the gold file
-verify_two_var_delays	vlg	passed	L6	refused:feature	Semantic error: Unsupported feature: a delay that is not a constant expression; a driver's, a net's or a module path's delay is fixed at elaboration (IEEE 1364-...
+verify_two_var_delays	vlg	passed	L6	refused:feature	Unsupported feature: a delay that is not a constant expression; a driver's, a net's or a module path's delay is fixed at elaboration (IEEE 1364-2005 section 6.1...
 vvp_scalar_value	vlg	passed	L7	pass	PASSED
 wait1	vlg	passed	L3	pass	PASSED
 wait2	vlg	passed	L3	pass	PASSED
@@ -1767,10 +1767,10 @@ writememb2	vlg	passed	-	excluded:nonstandard-systf:$writememb
 writememh1	vlg	passed	-	excluded:nonstandard-systf:$writememh	
 writememh2	vlg	passed	-	excluded:nonstandard-systf:$writememh	
 xnor_test	vlg	passed	L1	pass	PASSED
-z1	vlg	passed	L1	pass	testbench gap: no root selection (-s foo); PASSED
-z2	vlg	passed	L1	pass	testbench gap: no root selection (-s foo); PASSED
+z1	vlg	passed	L1	pass	PASSED
+z2	vlg	passed	L1	pass	PASSED
 zero_repl	vlg	passed	L1	pass	PASSED
-zero_repl_fail	vlg	ce	L1	refused:feature	Semantic error: Unsupported feature: a concatenation requires a positive bounded width and non-negative constant replication counts
+zero_repl_fail	vlg	ce	L1	refused:feature	Unsupported feature: a concatenation requires a positive bounded width and non-negative constant replication counts
 basicexpr	synth	passed	L1	pass	PASSED
 basicexpr2	synth	passed	L1	pass	PASSED
 basicexpr3	synth	passed	L1	pass	PASSED
@@ -1894,7 +1894,7 @@ br_gh383d	vvp	gold	-	excluded:flag-g2012
 br_gh440	vvp	ce	-	excluded:flag-g2009	
 br_gh483a	vvp	passed	-	excluded:systemverilog-systf:$bits	
 br_gh483b	vvp	passed	-	excluded:systemverilog-systf:$bits	
-br_gh552	vvp	ce	L1	pass	language error: Parse error: Expected ';', found '~'
+br_gh552	vvp	ce	L1	pass	language error: Expected ';', found '~'
 br_gh687	vvp	gold	-	excluded:flag-g2009	
 br_gh703	vvp	passed	-	excluded:flag-g2009	
 br_gh710a	vvp	gold	-	excluded:flag-g2009	
@@ -1902,7 +1902,7 @@ br_gh710b	vvp	gold	-	excluded:flag-g2009
 br_gh710c	vvp	gold	-	excluded:flag-g2009	
 br_gh939	vvp	ce	-	excluded:flag-g2005-sv	
 br_gh99c	vvp	passed	-	excluded:flag-gverilog-ams	
-ca_time_real	vvp	gold	L1	refused:wire-real	Parse error: Unsupported net data type: `wire real`; declare a real-valued net as `wreal` (Verilog-AMS LRM 2.4 Syntax 3-8)
+ca_time_real	vvp	gold	L1	refused:wire-real	Unsupported net data type: `wire real`; declare a real-valued net as `wreal` (Verilog-AMS LRM 2.4 Syntax 3-8)
 case1	vvp	passed	L1	pass	PASSED
 case2	vvp	passed	L1	pass	PASSED
 case2-S	vvp	passed	-	excluded:flag-S	
@@ -1923,14 +1923,14 @@ constfunc4_ams	vvp	passed	-	excluded:flag-gverilog-ams
 constfunc6_ams	vvp	passed	-	excluded:nonstandard-systf:$abs	
 constfunccall1	vvp	passed	L3	pass	PASSED
 constfunccall2	vvp	passed	-	excluded:flag-g2009	
-constfunccall3	vvp	ce	L4	pass	language error: Semantic error: Invalid expression: hierarchical reference: constant function `f2` contains a hierarchical reference (IEEE 1364-2005 section 10.4.5)
-decl_before_use1	vvp	ce	L1	pass	language error: Semantic error: Invalid expression: `v` is used before its declaration; IEEE 1364-2005 section 4.5 declares a name implicitly only as a net, and only where no d...
-decl_before_use2	vvp	ce	L1	pass	language error: Semantic error: Invalid expression: `w` is used before its declaration; IEEE 1364-2005 section 4.5 declares a name implicitly only as a net, and only where no d...
-decl_before_use3	vvp	ce	L3	pass	language error: Semantic error: Invalid expression: the named event `e` is used before its declaration (IEEE 1364-2005 section 4.5 declares only nets implicitly)
-decl_before_use4	vvp	ce	L3	pass	language error: Semantic error: Invalid expression: the named event `e` is used before its declaration (IEEE 1364-2005 section 4.5 declares only nets implicitly)
-decl_before_use5	vvp	ce	L1	pass	language error: Semantic error: Invalid expression: `w` is used before its declaration; IEEE 1364-2005 section 4.5 declares a name implicitly only as a net, and only where no d...
-decl_before_use6	vvp	passed	L3	refused:task	Parse error: Unsupported task: a parameter declared inside a task or function; declare it in the module
-delayed_sfunc	vvp	gold	L6	refused:wire-real	Parse error: Unsupported net data type: `wire real`; declare a real-valued net as `wreal` (Verilog-AMS LRM 2.4 Syntax 3-8)
+constfunccall3	vvp	ce	L4	pass	language error: Invalid expression: hierarchical reference: constant function `f2` contains a hierarchical reference (IEEE 1364-2005 section 10.4.5)
+decl_before_use1	vvp	ce	L1	pass	language error: Invalid expression: `v` is used before its declaration; IEEE 1364-2005 section 4.5 declares a name implicitly only as a net, and only where no declaration of it...
+decl_before_use2	vvp	ce	L1	pass	language error: Invalid expression: `w` is used before its declaration; IEEE 1364-2005 section 4.5 declares a name implicitly only as a net, and only where no declaration of it...
+decl_before_use3	vvp	ce	L3	pass	language error: Invalid expression: the named event `e` is used before its declaration (IEEE 1364-2005 section 4.5 declares only nets implicitly)
+decl_before_use4	vvp	ce	L3	pass	language error: Invalid expression: the named event `e` is used before its declaration (IEEE 1364-2005 section 4.5 declares only nets implicitly)
+decl_before_use5	vvp	ce	L1	pass	language error: Invalid expression: `w` is used before its declaration; IEEE 1364-2005 section 4.5 declares a name implicitly only as a net, and only where no declaration of it...
+decl_before_use6	vvp	passed	L3	refused:task	Unsupported task: a parameter declared inside a task or function; declare it in the module
+delayed_sfunc	vvp	gold	L6	refused:wire-real	Unsupported net data type: `wire real`; declare a real-valued net as `wreal` (Verilog-AMS LRM 2.4 Syntax 3-8)
 dffsynth	vvp	passed	L1	pass	PASSED
 dffsynth-S	vvp	-	-	excluded:type-NI	
 dffsynth10	vvp	passed	-	excluded:flag-S	
@@ -1954,8 +1954,8 @@ fmonitor1	vvp	gold	L5	pass	matches the gold file
 fmonitor2	vvp	gold	L5	pass	matches the gold file
 fread-error	vvp	-	-	excluded:type-EF	
 line_directive	vvp	gold	-	excluded:flag-g2009	
-localparam_type	vvp	gold	L3	refused:realtime	Parse error: Verilog-AMS digital construct not yet supported: `realtime`
-macro_str_esc	vvp	gold	L4	fail	compile error: line 8:47: compiler directive `celldefine must begin its line; this compiler reads directives only at the start of a line
+localparam_type	vvp	gold	L3	refused:realtime	Verilog-AMS digital construct not yet supported: `realtime`
+macro_str_esc	vvp	gold	L4	fail	compile error: line 8:46: double-backtick stringification outside a macro definition is unsupported. Use a quoted string or macro quotes in a `define body.
 memsynth1	vvp	-	-	excluded:type-NI	
 memsynth2	vvp	passed	L1	pass	PASSED
 memsynth2-synth	vvp	-	-	excluded:type-NI	
@@ -1974,34 +1974,34 @@ memsynth9-synth	vvp	-	-	excluded:type-NI
 mix_reset	vvp	passed	L1	pass	PASSED
 mix_reset-synth	vvp	-	-	excluded:type-NI	
 module_ordered_list1	vvp	passed	-	excluded:flag-g2005-sv	
-module_ordered_list2	vvp	ce	L1	pass	language error: Semantic error: Function 'i_M' expects at most 2 port connections argument(s), got 3
+module_ordered_list2	vvp	ce	L1	pass	language error: Function 'i_M' expects at most 2 port connections argument(s), got 3
 module_port_array1	vvp	passed	-	excluded:flag-g2009	
 module_port_array_init1	vvp	passed	-	excluded:flag-g2005-sv	
 monitor4	vvp	gold	L1	pass	matches the gold file
 non-polymorphic-abs	vvp	passed	-	excluded:nonstandard-systf:$abs	
 param-width	vvp	gold	L4	deviation	IEEE 1364-2005 §5.4.1 and §12.2: a parameter with no type or range takes the width of its final value, so `a + b` of 3-bit values is 3 bits and `c + d` after `defparam c = 2'd2; defparam d = 2'd3;` is 2 bits; Icarus's default gold widens without loss, its strict gold (param-width_std) is this output
-param_test3	vvp	gold	L1	fail	compile error: Semantic error: Function 'am' expects at most 0 parameter overrides argument(s), got 3
-parameter_type	vvp	gold	L3	refused:realtime	Parse error: Verilog-AMS digital construct not yet supported: `realtime`
-partsel_invalid_idx1	vvp	ce	L1	pass	language error: Semantic error: Undeclared symbol: 'does_not_exist'
-partsel_invalid_idx2	vvp	ce	L4	pass	language error: Semantic error: Undeclared symbol: 'does_not_exist'
-partsel_invalid_idx3	vvp	ce	L4	pass	language error: Semantic error: Undeclared symbol: 'does_not_exist'
-partsel_invalid_idx4	vvp	ce	L1	pass	language error: Semantic error: Undeclared symbol: 'does_not_exist'
-partsel_invalid_idx5	vvp	ce	L4	pass	language error: Semantic error: Undeclared symbol: 'does_not_exist'
-partsel_invalid_idx6	vvp	ce	L4	pass	language error: Semantic error: Undeclared symbol: 'does_not_exist'
-partsel_outside_const	vvp	passed	L4	fail	compile error: Lexer error: Invalid number literal: 'x: ''x' has invalid base 'x'
-partsel_outside_expr	vvp	passed	L4	fail	compile error: Lexer error: Invalid number literal: 'x: ''x' has invalid base 'x'
-partsel_reversed_idx1	vvp	ce	L1	pass	language error: Semantic error: Invalid contribution: cannot contribute to `x`, which is a `reg`; a continuous `assign` drives a net, so declare it `wire` or write it from an `...
-partsel_reversed_idx2	vvp	ce	L1	pass	language error: Parse error: Expected declared name, found '['
-partsel_reversed_idx3	vvp	ce	L1	pass	language error: Semantic error: Invalid expression: part select `x[0:1]` runs against the direction `x` was declared in, `[1:0]`; IEEE 1364-2005 section 5.2.1 makes the left in...
-partsel_reversed_idx4	vvp	ce	L1	pass	language error: Parse error: Expected declared name, found '['
-partsel_reversed_idx5	vvp	ce	L1	pass	language error: Semantic error: Invalid expression: part select `x[0:1]` runs against the direction `x` was declared in, `[1:0]`; IEEE 1364-2005 section 5.2.1 makes the left in...
-partsel_reversed_idx6	vvp	ce	L1	pass	language error: Parse error: Expected declared name, found '['
+param_test3	vvp	gold	L1	fail	compile error: Invalid expression: instance 'am' of 'm' accepts at most 0 parameter overrides, got 3
+parameter_type	vvp	gold	L3	refused:realtime	Verilog-AMS digital construct not yet supported: `realtime`
+partsel_invalid_idx1	vvp	ce	L1	pass	language error: Undeclared symbol: 'does_not_exist'
+partsel_invalid_idx2	vvp	ce	L4	pass	language error: Undeclared symbol: 'does_not_exist'
+partsel_invalid_idx3	vvp	ce	L4	pass	language error: Undeclared symbol: 'does_not_exist'
+partsel_invalid_idx4	vvp	ce	L1	pass	language error: Undeclared symbol: 'does_not_exist'
+partsel_invalid_idx5	vvp	ce	L4	pass	language error: Undeclared symbol: 'does_not_exist'
+partsel_invalid_idx6	vvp	ce	L4	pass	language error: Undeclared symbol: 'does_not_exist'
+partsel_outside_const	vvp	passed	L4	pass	PASSED
+partsel_outside_expr	vvp	passed	L4	pass	PASSED
+partsel_reversed_idx1	vvp	ce	L1	pass	language error: cannot contribute to `x`, which is a `reg`; a continuous `assign` drives a net, so declare it `wire` or write it from an `always` process
+partsel_reversed_idx2	vvp	ce	L1	refused:multiple-packed-dimensions-on	Unsupported multiple packed dimensions on a digital declaration. Flatten the packed ranges into one vector or use unpacked dimensions after the identifier: '['
+partsel_reversed_idx3	vvp	ce	L1	pass	language error: Invalid expression: part select `x[0:1]` runs against the direction `x` was declared in, `[1:0]`; IEEE 1364-2005 section 5.2.1 makes the left index of a part se...
+partsel_reversed_idx4	vvp	ce	L1	refused:multiple-packed-dimensions-on	Unsupported multiple packed dimensions on a digital declaration. Flatten the packed ranges into one vector or use unpacked dimensions after the identifier: '['
+partsel_reversed_idx5	vvp	ce	L1	pass	language error: Invalid expression: part select `x[0:1]` runs against the direction `x` was declared in, `[1:0]`; IEEE 1364-2005 section 5.2.1 makes the left index of a part se...
+partsel_reversed_idx6	vvp	ce	L1	refused:multiple-packed-dimensions-on	Unsupported multiple packed dimensions on a digital declaration. Flatten the packed ranges into one vector or use unpacked dimensions after the identifier: '['
 pr1388974	vvp	passed	L1	pass	PASSED
 pr1701890	vvp	gold	L3	pass	matches the gold file
-pr1864110a	vvp	gold	L1	refused:wire-real	Parse error: Unsupported net data type: `wire real`; declare a real-valued net as `wreal` (Verilog-AMS LRM 2.4 Syntax 3-8)
-pr1864110b	vvp	gold	L1	refused:wire-real	Parse error: Unsupported net data type: `wire real`; declare a real-valued net as `wreal` (Verilog-AMS LRM 2.4 Syntax 3-8)
-pr1864115	vvp	gold	L1	refused:wire-real	Parse error: Unsupported net data type: `wire real`; declare a real-valued net as `wreal` (Verilog-AMS LRM 2.4 Syntax 3-8)
-pr1916261a	vvp	ce	L1	refused:feature	Semantic error: Unsupported feature: a concatenation requires a positive bounded width and non-negative constant replication counts
+pr1864110a	vvp	gold	L1	refused:wire-real	Unsupported net data type: `wire real`; declare a real-valued net as `wreal` (Verilog-AMS LRM 2.4 Syntax 3-8)
+pr1864110b	vvp	gold	L1	refused:wire-real	Unsupported net data type: `wire real`; declare a real-valued net as `wreal` (Verilog-AMS LRM 2.4 Syntax 3-8)
+pr1864115	vvp	gold	L1	refused:wire-real	Unsupported net data type: `wire real`; declare a real-valued net as `wreal` (Verilog-AMS LRM 2.4 Syntax 3-8)
+pr1916261a	vvp	ce	L1	refused:feature	Unsupported feature: a concatenation requires a positive bounded width and non-negative constant replication counts
 pr2509349a	vvp	gold	-	excluded:nonstandard-systf:$readmempath	
 pr2509349b	vvp	gold	-	excluded:nonstandard-systf:$readmempath	
 pr2800985b	vvp	-	-	excluded:type-EF	
@@ -2103,10 +2103,10 @@ task_return_fail1	vvp	ce	-	excluded:flag-g2005-sv
 task_return_fail2	vvp	ce	-	excluded:flag-g2005-sv	
 test_va_math	vvp	gold	-	excluded:flag-mva_math	
 test_vams_math	vvp	gold	-	excluded:flag-gverilog-ams	
-timing_check_delayed_signals	vvp	passed	L6	fail	compile error: Semantic error: Invalid expression: `$setuphold` notifier `notifier` is not a variable of module `test`; IEEE 1364-2005 A.7.5.2 makes a notifier a variable (`no...
-timing_check_syntax	vvp	passed	L6	fail	compile error: Semantic error: Invalid expression: `$setup` notifier `notifier` is not a variable of module `test`; IEEE 1364-2005 A.7.5.2 makes a notifier a variable (`notifi...
-uwire_fail2	vvp	ce	L1	pass	language error: Semantic error: Invalid contribution: `w` is a `uwire` with more than one driver; IEEE 1364-2005 section 4.6.2 permits a `uwire` one driver of each bit, so decl...
-uwire_fail3	vvp	ce	L1	pass	language error: Semantic error: Invalid contribution: `w` is a `uwire` with more than one driver; IEEE 1364-2005 section 4.6.2 permits a `uwire` one driver of each bit, so decl...
+timing_check_delayed_signals	vvp	passed	L6	fail	compile error: Invalid expression: `$setuphold` notifier `notifier` is not a variable of module `test`; IEEE 1364-2005 A.7.5.2 makes a notifier a variable (`notifier ::= varia...
+timing_check_syntax	vvp	passed	L6	fail	compile error: Invalid expression: `$setup` notifier `notifier` is not a variable of module `test`; IEEE 1364-2005 A.7.5.2 makes a notifier a variable (`notifier ::= variable_...
+uwire_fail2	vvp	ce	L1	pass	language error: `w` is a `uwire` with more than one driver; IEEE 1364-2005 section 4.6.2 permits a `uwire` one driver of each bit, so declare it `wire` to resolve several
+uwire_fail3	vvp	ce	L1	pass	language error: `w` is a `uwire` with more than one driver; IEEE 1364-2005 section 4.6.2 permits a `uwire` one driver of each bit, so declare it `wire` to resolve several
 va_math	vvp	passed	-	excluded:nonstandard-systf:$abs	
 value_range1	vvp	passed	-	excluded:flag-gverilog-ams	
 value_range2	vvp	passed	-	excluded:flag-gverilog-ams	
