@@ -305,6 +305,29 @@ class CiConfigurationTests(unittest.TestCase):
             step = release.split(command)[0].rsplit("- name:", 1)[1]
             self.assertNotIn("if:", step)
 
+    def test_veriloga_release_capture_requires_all_raw_files_in_ordinal_order(self):
+        import hashlib
+        release = workflow_job_body(read_text(".github/workflows/nightly.yml"), "release-build")
+        self.assertIn("--bin rspice-app --bin rspice --bin rspice-veriloga-golden", release)
+        self.assertIn("rspice-conformance/veriloga-builtins", release)
+        self.assertIn('capture --out "${{ runner.temp }}/veriloga-golden"', release)
+        self.assertRegex(release, r"veriloga_capture\.py [^\n]+\s+[a-f0-9]{64}\b")
+        gate = runpy.run_path(str(ROOT / "tools/ci/veriloga_capture.py"))
+        names = sorted(path.name for path in gate["FIXTURES"].glob("*.txt"))
+        self.assertEqual(len(names), 60)
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            for name in reversed(names):
+                (folder / name).write_bytes(name.encode() + b"\r\n")
+            data = b"".join(name.encode() + b"\r\n" for name in names)
+            self.assertEqual(gate["capture_sha256"](folder), hashlib.sha256(data).hexdigest())
+            (folder / names[0]).rename(folder / "unknown.txt")
+            with self.assertRaises(ValueError):
+                gate["capture_sha256"](folder)
+            (folder / "unknown.txt").unlink()
+            with self.assertRaises(ValueError):
+                gate["capture_sha256"](folder)
+
     def test_veriloga_audit_names_and_live_evidence(self):
         gate = runpy.run_path(str(ROOT / "tools/ci/veriloga_audit.py"))
         gate["check_inventory"]()

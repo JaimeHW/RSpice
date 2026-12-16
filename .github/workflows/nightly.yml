@@ -811,8 +811,17 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.14"
-      - name: Build shipped binaries
-        run: cargo build --locked --release -p rspice-app -p rspice-cli --features rspice-app/generated-veriloga-catalog
+      - name: Build shipped binaries and the capture tool with one model catalog
+        run: >-
+          cargo build --locked --release -p rspice-app -p rspice-cli -p rspice-conformance
+          --bin rspice-app --bin rspice --bin rspice-veriloga-golden
+          --features rspice-app/generated-veriloga-catalog,rspice-conformance/veriloga-builtins
+      - name: Capture the complete portable model catalog
+        run: target/release/rspice-veriloga-golden${{ runner.os == 'Windows' && '.exe' || '' }} capture --out "${{ runner.temp }}/veriloga-golden"
+      - name: Verify the raw cross-platform model capture
+        run: >-
+          python tools/ci/veriloga_capture.py "${{ runner.temp }}/veriloga-golden"
+          7a209cb554e9e5e4b7258451b4ddd3e094459cd680fcfbcedf6bc2669ebcaaf1
       - name: Verify the full SAR sequence and VCD timing with the shipped CLI
         run: python tools/ci/veriloga_audit.py --sar target/release/rspice${{ runner.os == 'Windows' && '.exe' || '' }}
       - name: Verify the 43 principal cases with the shipped release CLI
