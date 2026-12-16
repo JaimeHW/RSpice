@@ -5538,15 +5538,27 @@ fn specify_pulse_limits_and_styles_lower_onto_each_path() {
     );
 }
 
-/// A SystemVerilog real-valued net (`wire real`, IEEE 1800-2017 section
-/// 6.7.1) is refused by name, pointing at the Verilog-AMS `wreal`.
+/// Icarus uses these scalar spellings in its Verilog-AMS and 2005 tests.
+/// Require discrete real storage and ordinary single-driver resolution.
 #[test]
-fn a_wire_real_net_is_refused_by_name() {
-    let error = parse_error("module m;\n  wire real r;\nendmodule\n");
-    assert!(
-        error.contains("Unsupported net data type: `wire real`") && error.contains("`wreal`"),
-        "{error}"
-    );
+fn icarus_real_declarations_reuse_discrete_real_storage() {
+    let source = "module m; reg real a; wire real y=a+1.25; initial a=2.5; endmodule";
+    let plan = plan(source, "m");
+    assert_eq!(plan.signals.len(), 2);
+    assert!(plan.signals.iter().all(|signal| signal.width == 0));
+    for decl in [
+        "wire real [7:0] y",
+        "reg real signed x",
+        "wire (strong1, strong0) real y=1.0",
+    ] {
+        let error = parse_error(&format!("module m; {decl}; endmodule"));
+        assert!(error.contains("real"), "{decl}: {error}");
+    }
+    let error = VerilogACompiler::default()
+        .compile_canonical_ir("module m; wire real y=1.5; assign y=4.0; endmodule")
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("section 6.5.3"), "{error}");
 }
 
 // ===========================================================================

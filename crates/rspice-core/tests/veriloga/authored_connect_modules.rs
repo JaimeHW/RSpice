@@ -2160,6 +2160,32 @@ connectrules selected; connect bidirectional; endconnectrules
 }
 
 #[test]
+fn wired_real_math_tracks_discrete_changes_in_continuous_code() {
+    let source = Source::new(
+        r#"
+`timescale 1ns/1ps
+module sampler(output electrical p);
+ reg real code;
+ wire real level=abs(code)+1.25;
+ initial begin code=-3.0; #1 code=7.5; end
+ analog V(p)<+level;
+endmodule
+"#,
+    );
+    let deck=Netlist::parse(&format!(
+        "* sampled real-valued wire\nX1 p sampler\nRp p 0 1k\n.va \"{}\" sampler module=sampler\n.end\n",source.path()
+    )).unwrap();
+    let result = Engine::default().run_tran(&deck, 1.8e-9, 50e-12).unwrap();
+    for (time, expected) in [(0.5e-9, 4.25), (1.5e-9, 8.75)] {
+        let actual = voltage(&result, "p", time);
+        assert!(
+            (actual - expected).abs() < 1e-7,
+            "p at {time}: {actual} != {expected}"
+        );
+    }
+}
+
+#[test]
 fn computed_inputs_keep_parent_types_arrays_parameters_and_time_scope() {
     let source = Source::new(
         r#"

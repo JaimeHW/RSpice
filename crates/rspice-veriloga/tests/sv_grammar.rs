@@ -522,3 +522,11 @@ fn traditional_ams_math_does_not_claim_systemverilog_routine_names() {
     files.write("m.sv", "module m; function integer abs(input integer i); abs=i; endfunction integer y; initial y=abs(-1); endmodule");
     files.compiles(&["m.sv"], "m");
 }
+
+#[test]
+fn real_data_on_a_builtin_systemverilog_wire_requires_a_nettype() {
+    let files = Sources::new();
+    files.write("m.sv", "module m; wire real r; endmodule");
+    let refusal = files.refusal(&["m.sv"], "m");
+    assert!(refusal.message.contains("nettype"), "{refusal:?}");
+}
