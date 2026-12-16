@@ -645,7 +645,15 @@ impl StateSpaceFilter {
         input: f64,
         coefficients: impl Into<IntegrationCoefficients>,
     ) -> Result<f64, LaplaceError> {
-        let coefficients = coefficients.into();
+        self.step_using(input, coefficients.into(), &mut RealSolve::default())
+    }
+
+    fn step_using(
+        &mut self,
+        input: f64,
+        coefficients: IntegrationCoefficients,
+        work: &mut RealSolve,
+    ) -> Result<f64, LaplaceError> {
         self.candidate_valid = false;
         self.candidate_seeds_history = false;
         self.validate_structure()?;
@@ -659,7 +667,7 @@ impl StateSpaceFilter {
             return checked_product(self.d, input, "static output");
         }
 
-        let output = self.step_checked(input, coefficients)?;
+        let output = self.step_checked(input, coefficients, work)?;
         self.candidate_valid = true;
         Ok(output)
     }
@@ -704,27 +712,32 @@ impl StateSpaceFilter {
         &self,
         coefficients: impl Into<IntegrationCoefficients>,
     ) -> Result<f64, LaplaceError> {
-        let coefficients = coefficients.into();
+        self.gain_using(coefficients.into(), &mut RealSolve::default())
+    }
+
+    fn gain_using(
+        &self,
+        coefficients: IntegrationCoefficients,
+        work: &mut RealSolve,
+    ) -> Result<f64, LaplaceError> {
         self.validate_structure()?;
         validate_integration_coefficients(coefficients)?;
         if self.order == 0 {
             return checked_product(self.d, 1.0, "static transient input gain");
         }
 
-        let (matrix, scale) = self.integration_matrix(coefficients)?;
-        let rhs = self
-            .b
-            .iter()
-            .map(|coefficient| coefficient / scale)
-            .collect::<Vec<_>>();
+        let scale = self.integration_matrix(coefficients, work)?;
+        let rhs = &mut work.rhs;
+        rhs.clear();
+        rhs.extend(self.b.iter().map(|coefficient| coefficient / scale));
         if rhs.iter().any(|value| !value.is_finite()) {
             return Err(LaplaceError::InvalidEvaluation(
                 "transient input-gain right-hand side overflowed".into(),
             ));
         }
 
-        let state_gain = solve_real_system(matrix, rhs, "transient")?;
-        checked_state_output(&self.c, &state_gain, self.d, 1.0)
+        solve_real_system(&mut work.matrix, rhs, "transient")?;
+        checked_state_output(&self.c, rhs, self.d, 1.0)
     }
 
     /// Evaluate and publish a DC-equilibrium candidate for transient startup.
@@ -735,11 +748,19 @@ impl StateSpaceFilter {
     /// candidate, while a failed or skipped final pass cannot commit stale
     /// state. Order-zero filters remain stateless.
     pub fn dc_candidate(&mut self, input: f64) -> Result<f64, LaplaceError> {
+        self.dc_candidate_using(input, &mut RealSolve::default())
+    }
+
+    fn dc_candidate_using(
+        &mut self,
+        input: f64,
+        work: &mut RealSolve,
+    ) -> Result<f64, LaplaceError> {
         self.candidate_valid = false;
         self.candidate_seeds_history = false;
-        let (equilibrium, output) = self.dc_equilibrium(input)?;
-        if let Some(equilibrium) = equilibrium {
-            self.state.copy_from_slice(&equilibrium);
+        let output = self.dc_equilibrium(input, work)?;
+        if self.order != 0 {
+            self.state.copy_from_slice(&work.rhs);
             self.state_derivative.fill(0.0);
             self.candidate_valid = true;
             self.candidate_seeds_history = true;
@@ -999,12 +1020,13 @@ impl StateSpaceFilter {
         &mut self,
         input: f64,
         coefficients: IntegrationCoefficients,
+        work: &mut RealSolve,
     ) -> Result<f64, LaplaceError> {
-        let candidate = self.solve_candidate(input, coefficients)?;
-        let output = checked_state_output(&self.c, &candidate, self.d, input)?;
-        let derivative = self.physical_derivative(&candidate, input)?;
-        self.state.copy_from_slice(&candidate);
-        self.state_derivative.copy_from_slice(&derivative);
+        self.solve_candidate(input, coefficients, work)?;
+        let output = checked_state_output(&self.c, &work.rhs, self.d, input)?;
+        self.physical_derivative(&work.rhs, input, &mut work.slope)?;
+        self.state.copy_from_slice(&work.rhs);
+        self.state_derivative.copy_from_slice(&work.slope);
         Ok(output)
     }
 
@@ -1016,10 +1038,11 @@ impl StateSpaceFilter {
         }
         let coefficients = IntegrationCoefficients::backward_euler(dt)
             .map_err(|error| LaplaceError::InvalidEvaluation(error.to_string()))?;
-        let candidate = self.solve_candidate(input, coefficients)?;
+        let mut work = RealSolve::default();
+        self.solve_candidate(input, coefficients, &mut work)?;
         Ok((
             self.d,
-            checked_state_output(&self.c, &candidate, self.d, input)?,
+            checked_state_output(&self.c, &work.rhs, self.d, input)?,
         ))
     }
 
@@ -1027,35 +1050,37 @@ impl StateSpaceFilter {
         &self,
         input: f64,
         coefficients: IntegrationCoefficients,
-    ) -> Result<Vec<f64>, LaplaceError> {
-        let (matrix, scale) = self.integration_matrix(coefficients)?;
+        work: &mut RealSolve,
+    ) -> Result<(), LaplaceError> {
+        let scale = self.integration_matrix(coefficients, work)?;
         let previous_scale = coefficients.previous_value_scale / scale;
         let older_scale = coefficients.older_value_scale / scale;
         let derivative_scale = coefficients.previous_derivative_scale / scale;
 
-        let rhs = (0..self.order)
-            .map(|index| {
-                let history = older_scale.mul_add(
-                    self.state_older[index],
-                    previous_scale * self.state_prev[index],
-                );
-                let history = derivative_scale.mul_add(self.derivative_prev[index], history);
-                (self.b[index] / scale).mul_add(input, history)
-            })
-            .collect::<Vec<_>>();
+        let rhs = &mut work.rhs;
+        rhs.clear();
+        rhs.extend((0..self.order).map(|index| {
+            let history = older_scale.mul_add(
+                self.state_older[index],
+                previous_scale * self.state_prev[index],
+            );
+            let history = derivative_scale.mul_add(self.derivative_prev[index], history);
+            (self.b[index] / scale).mul_add(input, history)
+        }));
         if rhs.iter().any(|value| !value.is_finite()) {
             return Err(LaplaceError::InvalidEvaluation(
                 "transient right-hand side overflowed".into(),
             ));
         }
 
-        solve_real_system(matrix, rhs, "transient")
+        solve_real_system(&mut work.matrix, rhs, "transient")
     }
 
     fn integration_matrix(
         &self,
         coefficients: IntegrationCoefficients,
-    ) -> Result<(Vec<Vec<f64>>, f64), LaplaceError> {
+        work: &mut RealSolve,
+    ) -> Result<f64, LaplaceError> {
         let scale = self
             .a
             .iter()
@@ -1074,8 +1099,8 @@ impl StateSpaceFilter {
                 "transient state equation has an invalid scaling factor".into(),
             ));
         }
-        let mut matrix = vec![vec![0.0; self.order]; self.order];
-        for (i, row) in matrix.iter_mut().enumerate() {
+        work.prepare(self.order);
+        for (i, row) in work.matrix.iter_mut().enumerate() {
             for (j, cell) in row.iter_mut().enumerate() {
                 *cell = if i == j {
                     coefficients.derivative_scale / scale
@@ -1090,11 +1115,16 @@ impl StateSpaceFilter {
                 }
             }
         }
-        Ok((matrix, scale))
+        Ok(scale)
     }
 
-    fn physical_derivative(&self, state: &[f64], input: f64) -> Result<Vec<f64>, LaplaceError> {
-        let mut derivative = Vec::with_capacity(self.order);
+    fn physical_derivative(
+        &self,
+        state: &[f64],
+        input: f64,
+        derivative: &mut Vec<f64>,
+    ) -> Result<(), LaplaceError> {
+        derivative.clear();
         for (row_index, row) in self.a.iter().enumerate() {
             let scale = row
                 .iter()
@@ -1125,7 +1155,7 @@ impl StateSpaceFilter {
             }
             derivative.push(value);
         }
-        Ok(derivative)
+        Ok(())
     }
 
     /// Get DC output (s=0) for a given input
@@ -1139,10 +1169,10 @@ impl StateSpaceFilter {
         if let Some(gain) = self.transfer_function_dc_gain {
             return checked_product(gain, input, "DC output");
         }
-        self.dc_equilibrium(input).map(|(_, output)| output)
+        self.dc_equilibrium(input, &mut RealSolve::default())
     }
 
-    fn dc_equilibrium(&self, input: f64) -> Result<(Option<Vec<f64>>, f64), LaplaceError> {
+    fn dc_equilibrium(&self, input: f64, work: &mut RealSolve) -> Result<f64, LaplaceError> {
         self.validate_structure()?;
         if !input.is_finite() {
             return Err(LaplaceError::InvalidEvaluation(
@@ -1150,22 +1180,24 @@ impl StateSpaceFilter {
             ));
         }
         if self.order == 0 {
-            return checked_product(self.d, input, "DC output").map(|output| (None, output));
+            return checked_product(self.d, input, "DC output");
         }
 
-        let matrix = self
-            .a
-            .iter()
-            .map(|row| row.iter().map(|value| -*value).collect())
-            .collect();
-        let rhs = self.b.iter().map(|value| *value * input).collect();
-        let equilibrium = solve_real_system(matrix, rhs, "DC equilibrium")?;
+        work.prepare(self.order);
+        for (row, a) in work.matrix.iter_mut().zip(&self.a) {
+            for (x, y) in row.iter_mut().zip(a) {
+                *x = -*y;
+            }
+        }
+        work.rhs.clear();
+        work.rhs.extend(self.b.iter().map(|value| *value * input));
+        solve_real_system(&mut work.matrix, &mut work.rhs, "DC equilibrium")?;
         let output = if let Some(gain) = self.transfer_function_dc_gain {
             checked_product(gain, input, "DC output")?
         } else {
-            checked_state_output(&self.c, &equilibrium, self.d, input)?
+            checked_state_output(&self.c, &work.rhs, self.d, input)?
         };
-        Ok((Some(equilibrium), output))
+        Ok(output)
     }
 
     /// Reset all accepted and speculative state to zero for a new analysis.
@@ -1632,11 +1664,42 @@ fn validate_conjugate_roots(roots: &[Complex64]) -> Result<(), LaplaceError> {
     Ok(())
 }
 
+/// Dense elimination workspace. Generated instances keep a single scratch
+/// matrix across all trial solves. The RHS becomes the solution in place.
+#[derive(Debug, Default)]
+struct RealSolve {
+    matrix: Vec<Vec<f64>>,
+    rhs: Vec<f64>,
+    slope: Vec<f64>,
+}
+
+impl Clone for RealSolve {
+    fn clone(&self) -> Self {
+        // Never copy a stale factorization into another instance.
+        Self::new(self.matrix.len())
+    }
+}
+
+impl RealSolve {
+    fn prepare(&mut self, n: usize) {
+        if self.matrix.len() != n {
+            self.matrix = (0..n).map(|_| vec![0.; n]).collect();
+            self.rhs = Vec::with_capacity(n);
+        }
+    }
+    fn new(n: usize) -> Self {
+        let mut work = Self::default();
+        work.prepare(n);
+        work.slope = Vec::with_capacity(n);
+        work
+    }
+}
+
 fn solve_real_system(
-    mut matrix: Vec<Vec<f64>>,
-    mut rhs: Vec<f64>,
+    matrix: &mut [Vec<f64>],
+    rhs: &mut [f64],
     context: &'static str,
-) -> Result<Vec<f64>, LaplaceError> {
+) -> Result<(), LaplaceError> {
     let n = rhs.len();
     if matrix.len() != n || matrix.iter().any(|row| row.len() != n) {
         return Err(LaplaceError::InvalidEvaluation(format!(
@@ -1682,18 +1745,17 @@ fn solve_real_system(
         }
 
         let pivot = matrix[k][k];
-        let pivot_values = matrix[k].clone();
+        let (solved, rows) = matrix.split_at_mut(k + 1);
+        let pivot_values = &solved[k];
         let pivot_rhs = rhs[k];
-        for row_index in (k + 1)..n {
-            let factor = matrix[row_index][k] / pivot;
-            matrix[row_index][k] = 0.0;
-            for column_index in (k + 1)..n {
-                matrix[row_index][column_index] -= factor * pivot_values[column_index];
+        for (row, value) in rows.iter_mut().zip(&mut rhs[k + 1..]) {
+            let factor = row[k] / pivot;
+            row[k] = 0.0;
+            for (cell, &entry) in row[k + 1..].iter_mut().zip(&pivot_values[k + 1..]) {
+                *cell -= factor * entry;
             }
-            rhs[row_index] -= factor * pivot_rhs;
-            if !rhs[row_index].is_finite()
-                || matrix[row_index].iter().any(|value| !value.is_finite())
-            {
+            *value -= factor * pivot_rhs;
+            if !value.is_finite() || row.iter().any(|cell| !cell.is_finite()) {
                 return Err(LaplaceError::InvalidEvaluation(format!(
                     "{context} solve overflowed"
                 )));
@@ -1701,7 +1763,7 @@ fn solve_real_system(
         }
     }
 
-    let mut solution = vec![0.0; n];
+    let solution = rhs;
     for row_index in (0..n).rev() {
         let row_scale = matrix[row_index]
             .iter()
@@ -1714,7 +1776,7 @@ fn solve_real_system(
         {
             return Err(LaplaceError::SingularSystem(context));
         }
-        let mut sum = rhs[row_index];
+        let mut sum = solution[row_index];
         for (coefficient, solved) in matrix[row_index]
             .iter()
             .zip(solution.iter())
@@ -1729,7 +1791,7 @@ fn solve_real_system(
             )));
         }
     }
-    Ok(solution)
+    Ok(())
 }
 
 fn checked_state_output(

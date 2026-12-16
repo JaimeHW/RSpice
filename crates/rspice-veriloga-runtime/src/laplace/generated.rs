@@ -11,9 +11,12 @@ const LAPLACE_TAG: f64 = 1.0;
 #[derive(Debug, Clone)]
 pub struct GeneratedLaplace {
     filter: StateSpaceFilter,
+    work: super::RealSolve,
     slot: usize,
     dc_gain: f64,
-    trial_gain: Option<(GeneratedDdtCoefficients, f64)>,
+    // A fixed transfer depends only on the companion rule, not the input
+    // or accepted history. Keep the action across Newton passes.
+    rule_gain: Option<(GeneratedDdtCoefficients, f64)>,
     // The generated code owns these static arrays. Retain their exact
     // unnormalized values for direct checkpoint validation.
     numerator: &'static [f64],
@@ -31,10 +34,11 @@ impl GeneratedLaplace {
             let filter = StateSpaceFilter::from_transfer_function(numerator, denominator)?;
             let dc_gain = filter.dc_output(1.0)?;
             Ok(Self {
+                work: super::RealSolve::new(filter.order),
                 filter,
                 slot,
                 dc_gain,
-                trial_gain: None,
+                rule_gain: None,
                 numerator,
                 denominator,
             })
@@ -61,12 +65,10 @@ impl GeneratedLaplace {
 
     pub fn begin_evaluation(&mut self) {
         self.filter.begin_evaluation();
-        self.trial_gain = None;
     }
 
     pub fn reset(&mut self) {
         self.filter.reset();
-        self.trial_gain = None;
     }
 
     pub fn validate_commit(&self) -> Result<(), String> {
@@ -77,12 +79,10 @@ impl GeneratedLaplace {
 
     pub fn commit(&mut self) {
         self.filter.commit();
-        self.trial_gain = None;
     }
 
     pub fn promote_operating_point_candidate(&mut self) {
         self.filter.promote_operating_point_candidate();
-        self.trial_gain = None;
     }
 
     fn refuse(&self, ctx: &GeneratedEvalContext<'_>, e: LaplaceError) -> f64 {
@@ -107,9 +107,9 @@ impl GeneratedLaplace {
         } else if !ctx.analysis_tran() {
             self.filter.dc_output(input)
         } else if rule.active {
-            self.filter.step_with_integration(input, rule)
+            self.filter.step_using(input, rule, &mut self.work)
         } else {
-            self.filter.dc_candidate(input)
+            self.filter.dc_candidate_using(input, &mut self.work)
         };
         result.unwrap_or_else(|e| self.refuse(ctx, e))
     }
@@ -130,14 +130,14 @@ impl GeneratedLaplace {
         if !rule.active || !ctx.analysis_tran() {
             return self.dc_gain;
         }
-        if let Some((cached, gain)) = self.trial_gain
+        if let Some((cached, gain)) = self.rule_gain
             && cached == rule
         {
             return gain;
         }
-        match self.filter.transient_input_gain(rule) {
+        match self.filter.gain_using(rule, &mut self.work) {
             Ok(gain) => {
-                self.trial_gain = Some((rule, gain));
+                self.rule_gain = Some((rule, gain));
                 gain
             }
             Err(e) => self.refuse(ctx, e),
@@ -181,7 +181,6 @@ impl GeneratedLaplace {
         f.candidate_valid = flags[0];
         f.candidate_seeds_history = flags[1];
         *flags = &flags[2..];
-        self.trial_gain = None;
     }
 
     pub fn validate_checkpoint_ready(&self) -> Result<(), String> {
