@@ -76,6 +76,25 @@ impl GeneratedHistories {
         })
     }
 
+    /// Refresh the same typed buffers after the first trial. A host can reuse
+    /// this destination across models, in which case a shape change replaces
+    /// the old storage before writing any new records.
+    pub fn capture_trial_into(&self, dst: &mut Option<Box<GeneratedHistoryTrial>>) {
+        let Some(trial) = dst
+            .as_deref_mut()
+            .filter(|s| s.zi.len() == self.zi.len() && s.delay.len() == self.delay.len())
+        else {
+            *dst = Some(self.capture_trial());
+            return;
+        };
+        for (t, f) in trial.zi.iter_mut().zip(&self.zi) {
+            *t = f.capture_trial();
+        }
+        for (t, f) in trial.delay.iter_mut().zip(&self.delay) {
+            *t = f.capture_trial();
+        }
+    }
+
     pub fn restore_trial(&mut self, trial: &GeneratedHistoryTrial) {
         assert_eq!(self.delay.len(), trial.delay.len());
         for (f, t) in self.delay.iter_mut().zip(&trial.delay) {
@@ -266,6 +285,21 @@ impl Lanes<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn repeated_trial_refresh_retains_typed_storage() {
+        let store = GeneratedHistories::new([0; 8], &[ZiRuntimeLayout::unit_coefficients(0)])
+            .unwrap()
+            .with_delay(&[false, true]);
+        let mut image = None;
+        store.capture_trial_into(&mut image);
+        let addresses =
+            |s: &GeneratedHistoryTrial| (std::ptr::from_ref(s), s.zi.as_ptr(), s.delay.as_ptr());
+        let before = addresses(image.as_deref().unwrap());
+        store.capture_trial_into(&mut image);
+        assert_eq!(addresses(image.as_deref().unwrap()), before);
+        assert_eq!(image.as_deref().unwrap(), &*store.capture_trial());
+    }
+
     #[test]
     fn wide_integers_never_round_or_saturate() {
         for value in [0, 1, (1u64 << 53) + 1, u64::MAX] {

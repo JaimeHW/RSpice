@@ -35,6 +35,7 @@ fn point(
             GeneratedAnalysisKind::Tran
         },
     );
+    let ctx = ctx.with_analog_task_recording(true);
     let mut q = ComplexMatrix::from_real_structure(&a);
     {
         let mut s = GeneratedStamper::new_with_static_cache(&mut a, &mut rhs, &v, &cache);
@@ -282,7 +283,46 @@ fn transport() {
     check(im, 0.25_f64.cos());
 }
 
+fn refresh_rollback() {
+    let mut i = combined::Instance::new(&[1, 2]);
+    let be = |dt| GeneratedDdtCoefficients::backward_euler(dt).unwrap();
+    sample!(i, 0., 0., 0., be(0.), false);
+    i.validate_advance_state().unwrap();
+    i.apply_validated_advance_state();
+    let mut reuse = i.capture_rollback_state();
+    let storage = |r: &GeneratedVerilogARollbackState| {
+        (
+            r.values.as_ptr(),
+            r.flags.as_ptr(),
+            r.idtmod.as_ptr(),
+            std::ptr::from_ref(r.histories.as_deref().unwrap()),
+        )
+    };
+    let initial = storage(&reuse);
+    sample!(i, 1., 0.25, 0.25, be(0.25), false);
+    i.capture_rollback_state_into(&mut reuse);
+    assert_eq!(storage(&reuse), initial);
+    assert_eq!(reuse, i.capture_rollback_state());
+    assert_eq!(reuse.idtmod.len(), 1);
+    assert_eq!(i.candidate_analog_tasks().unwrap().len(), 1);
+    sample!(i, -3., 0.25, 0.25, be(0.25), false);
+    assert!(i.candidate_analog_tasks().unwrap().is_empty());
+    assert_ne!(i.capture_rollback_state().idtmod, reuse.idtmod);
+    i.restore_rollback_state(&reuse);
+    assert_eq!(i.capture_rollback_state(), reuse);
+    i.validate_advance_state().unwrap();
+    i.apply_validated_advance_state();
+    assert!(i.validate_checkpoint_ready().is_err());
+    assert_eq!(i.drain_analog_tasks().count(), 1);
+    assert_eq!(i.drain_analog_tasks().count(), 0);
+    i.validate_checkpoint_ready().unwrap();
+    i.capture_rollback_state_into(&mut reuse);
+    assert_eq!(initial, storage(&reuse));
+    assert_eq!(i.capture_rollback_state(), reuse);
+}
+
 fn main() {
+    refresh_rollback();
     transport();
     sampled_filters();
     let be = |dt| GeneratedDdtCoefficients::backward_euler(dt).unwrap();

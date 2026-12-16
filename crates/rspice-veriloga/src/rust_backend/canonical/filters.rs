@@ -299,6 +299,7 @@ impl FilterPlan {
         runtime: &str,
         ext: &mut StateFileExtensions,
     ) {
+        ext.reusable_rollback = self.active();
         self.extend_histories(artifact, runtime, ext);
         self.emit_tolerances(runtime, &mut ext.impl_methods);
         if self.laplace.is_empty() {

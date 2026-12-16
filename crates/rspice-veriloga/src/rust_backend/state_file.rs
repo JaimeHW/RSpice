@@ -61,6 +61,7 @@ pub(super) struct StateFileExtensions {
     pub uses_analog_tasks: bool,
     pub uses_point_analog_tasks: bool,
     pub uses_histories: bool,
+    pub reusable_rollback: bool,
     pub uses_initialization: bool,
     pub params_visibility: &'static str,
     pub support_types: String,
@@ -109,6 +110,7 @@ impl Default for StateFileExtensions {
             uses_analog_tasks: false,
             uses_point_analog_tasks: false,
             uses_histories: false,
+            reusable_rollback:false,
             uses_initialization: false,
             params_visibility: "pub",
             support_types: String::new(),
@@ -639,9 +641,25 @@ pub(super) fn generate_state_file_with_extensions(
     out.push_str(
         "    #[doc(hidden)]\n    pub fn capture_rollback_state(&self) -> GeneratedVerilogARollbackState {\n",
     );
-    out.push_str(&format!(
-        "        let mut values = Vec::with_capacity({rollback_value_count});\n"
-    ));
+    if extensions.reusable_rollback {
+        out.push_str(
+            r#"        let mut state=GeneratedVerilogARollbackState::default();
+        self.capture_rollback_state_into(&mut state);
+        state
+    }
+
+    /// Reuse one snapshot per live solver trial after the first capture.
+    pub fn capture_rollback_state_into(&self,state:&mut GeneratedVerilogARollbackState){
+        let mut values=std::mem::take(&mut state.values);
+        values.clear();
+"#,
+        );
+        writeln!(out, "        values.reserve({rollback_value_count});").unwrap();
+    } else {
+        out.push_str(&format!(
+            "        let mut values = Vec::with_capacity({rollback_value_count});\n"
+        ));
+    }
     out.push_str("        values.extend_from_slice(&self.stamp_state.ddt_current);\n");
     out.push_str("        values.extend_from_slice(&self.stamp_state.ddt_previous);\n");
     out.push_str("        values.extend_from_slice(&self.stamp_state.ddt_older);\n");
@@ -658,23 +676,33 @@ pub(super) fn generate_state_file_with_extensions(
         out.push_str("        values.extend_from_slice(&*self.event_state_candidate);\n");
     }
     out.push_str(&extensions.rollback_capture_values);
-    out.push_str(&format!(
-        "        let mut flags = Vec::with_capacity({rollback_flag_count});\n"
-    ));
+    if extensions.reusable_rollback {
+        writeln!(out,"        let mut flags=std::mem::take(&mut state.flags);\n        flags.clear();\n        flags.reserve({rollback_flag_count});").unwrap();
+    } else {
+        out.push_str(&format!(
+            "        let mut flags = Vec::with_capacity({rollback_flag_count});\n"
+        ));
+    }
     out.push_str("        flags.extend_from_slice(&self.stamp_state.ddt_initialized);\n");
     out.push_str("        flags.extend_from_slice(&self.stamp_state.idt_initialized);\n");
     out.push_str("        flags.extend_from_slice(&self.stamp_state.ddt_candidate_valid);\n");
     out.push_str("        flags.extend_from_slice(&self.stamp_state.idt_candidate_valid);\n");
     out.push_str(&extensions.rollback_capture_flags);
-    if extensions.uses_histories {
-        out.push_str("        GeneratedVerilogARollbackState { values, flags, histories: Some(self.histories.capture_trial()), ");
+    if extensions.reusable_rollback {
+        out.push_str("        state.values=values;\n        state.flags=flags;\n        state.idtmod.clear();\n");
         if idtmod_state_count > 0 {
-            out.push_str("idtmod: self.idtmod_state.to_vec(), ");
+            out.push_str("        state.idtmod.extend_from_slice(self.idtmod_state.as_ref());\n");
+        }
+        if extensions.uses_histories {
+            out.push_str("        self.histories.capture_trial_into(&mut state.histories);\n");
+        } else {
+            out.push_str("        state.histories=None;\n");
         }
         if extensions.uses_analog_tasks {
-            out.push_str("analog_effects: self.analog_effects.clone(), ");
+            out.push_str("        state.analog_effects.clone_from(&self.analog_effects);\n");
+        } else {
+            out.push_str("        state.analog_effects=None;\n");
         }
-        out.push_str("..Default::default() }\n");
     } else if idtmod_state_count > 0 {
         let effects = if extensions.uses_analog_tasks {
             "self.analog_effects.clone()"
