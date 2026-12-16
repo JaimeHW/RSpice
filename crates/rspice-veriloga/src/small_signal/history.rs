@@ -710,6 +710,38 @@ mod tests {
     }
 
     #[test]
+    fn bias_refresh_cannot_retime_a_live_filter_or_change_a_wrap_branch() {
+        let filter = crate::zfilter::ZiFilter::new(vec![1.0], vec![1.0], 1.0).unwrap();
+        let mut original = path(&[Transfer::Zi(0, Box::new(filter)), Transfer::Integral]);
+        original.stages[1].circular = Some(CircularCut {
+            slot: 3,
+            phase: 0.25,
+            modulus: 1.0,
+            offset: -0.5,
+            stationary: true,
+        });
+        original.start_at(0.0).unwrap();
+        original.commit(0.75, 1.0).unwrap();
+        let mut changed = original.clone();
+        changed.outputs[0].prior[0].1 = 2.0;
+        assert!(original.same_dynamics(&changed, 1e-3));
+        changed.stages[0].zi_timing.0 = 0.25;
+        assert!(!original.same_dynamics(&changed, 1e-3));
+        changed = original.clone();
+        changed.stages[0].transfer = Transfer::Zi(
+            0,
+            Box::new(crate::zfilter::ZiFilter::new(vec![1.0], vec![1.0], 2.0).unwrap()),
+        );
+        assert!(!original.same_dynamics(&changed, 1e-3));
+        for (phase, modulus, offset) in [(0.25, 1.0, -0.25), (0.25, 1.5, -0.5), (0.0, 1.0, -0.5)] {
+            changed = original.clone();
+            let branch = changed.stages[1].circular.as_mut().unwrap();
+            (branch.phase, branch.modulus, branch.offset) = (phase, modulus, offset);
+            assert!(!original.same_dynamics(&changed, 1e-3));
+        }
+    }
+
+    #[test]
     fn delayed_phase_interpolates_before_wrapping_inside_a_step() {
         let mut path = path(&[Transfer::Integral, Transfer::Delay(1.25)]);
         path.stages[0].circular = Some(CircularCut {
