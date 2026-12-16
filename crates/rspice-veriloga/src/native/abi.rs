@@ -2693,7 +2693,14 @@ unsafe fn rspice_integral_state_native(
         ) {
             Ok(candidate) => {
                 if let Some(tape) = unsafe { small_signal_tape(ctx.small_signal_tape) } {
-                    tape.record_origin(state_id, &candidate.origin);
+                    tape.record_origin(
+                        state_id,
+                        &candidate.origin,
+                        input,
+                        candidate.value,
+                        operands[2],
+                        operands[3],
+                    );
                 }
                 if let Some(state) = state.take() {
                     state.candidate = Some(candidate.origin);

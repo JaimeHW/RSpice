@@ -51,10 +51,8 @@ pub enum VmError {
         upper: i64,
     },
     /// A small-signal descriptor met an analog operator that has no finite
-    /// rational realization: `absdelay`, `zi_*` or `idtmod`. The payload is
-    /// the operator's name as
-    /// [`crate::device::VerilogADevice::small_signal_descriptor_blockers`]
-    /// lists it.
+    /// rational realization at this point. The payload names the operator
+    /// and, for conditional support, the reason local linearization failed.
     NonRationalOperator(&'static str),
     /// Two evaluations of one small-signal descriptor coefficient disagreed,
     /// or the linearization is not affine in `s`, so the module has no single

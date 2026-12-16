@@ -5241,10 +5241,10 @@ impl VerilogADevice {
     /// finite state of a rational `G + sC` pencil.
     /// [`Self::try_small_signal_descriptor`] does that for `laplace_*` and
     /// `idt`; [`Self::small_signal_descriptor_blockers`] filters this list to
-    /// the three it cannot realize. `absdelay` is a transport delay, whose
+    /// the three requiring additional checks. `absdelay` is a transport delay, whose
     /// `exp(-s*td)` has no rational form at all; `zi_*` is a sampled-data
-    /// filter, rational in `z = exp(s*T)` and not in `s`; `idtmod` wraps its
-    /// integral at a modulus the small-signal response cannot carry. `ddt` is
+    /// filter, rational in `z = exp(s*T)` and not in `s`. An `idtmod` permits
+    /// a local descriptor on a stationary open branch only. `ddt` is
     /// deliberately absent: its charge derivative *is* the descriptor's `C`
     /// contribution.
     ///
@@ -5271,14 +5271,13 @@ impl VerilogADevice {
             .collect()
     }
 
-    /// The analog operators that keep this instance from an exact
+    /// The analog operators that can keep this instance from an exact
     /// small-signal descriptor: `"absdelay"`, `"zi_*"` and `"idtmod"`, each
     /// listed, in that order, when the analog body uses it.
     ///
-    /// [`Self::try_small_signal_descriptor`] refuses with
-    /// [`VmError::NonRationalOperator`] naming the first of them. Like
-    /// [`Self::non_rational_analog_operators`], the answer is structural and
-    /// identical on every route.
+    /// This structural list includes `idtmod` even when the operating point
+    /// later proves stationary and strictly inside the wrap interval. Like
+    /// [`Self::non_rational_analog_operators`], it is identical on every route.
     pub fn small_signal_descriptor_blockers(&self) -> Vec<&'static str> {
         use crate::canonical_ir::state::CanonicalStateOperator as Operator;
 
@@ -7668,7 +7667,8 @@ impl VerilogADevice {
     ///
     /// Requires an AC or noise analysis type, as the complex stamp does.
     /// Refuses with [`VmError::NonRationalOperator`] when
-    /// [`Self::small_signal_descriptor_blockers`] is non-empty, and with
+    /// a delay, a sampled filter or a nonstationary or discontinuous
+    /// `idtmod` prevents an exact local realization, and with
     /// [`VmError::InconsistentDescriptor`] when the linearization has no
     /// single realization.
     pub fn try_small_signal_descriptor(
@@ -7684,10 +7684,14 @@ impl VerilogADevice {
                 self.context.analysis_type
             )));
         }
-        if let Some(&blocker) = self.small_signal_descriptor_blockers().first() {
+        let blockers = self.small_signal_descriptor_blockers();
+        if let Some(&blocker) = blockers.iter().find(|&&op| op != crate::vm::IDTMOD) {
             return Err(VmError::NonRationalOperator(blocker));
         }
         self.measure_small_signal(circuit_voltages, |layout, base, run, transfer| {
+            if blockers.contains(&crate::vm::IDTMOD) {
+                base.tape.check_circular_linearization()?;
+            }
             let place = |entry: usize| {
                 let (row, col) = layout.positions[entry];
                 Some(Place {

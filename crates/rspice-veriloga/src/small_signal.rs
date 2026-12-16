@@ -67,7 +67,7 @@ pub enum DescriptorStateKind {
         /// The instance's Laplace filter, in compiled filter order.
         filter: usize,
     },
-    /// The integral of one `idt` site.
+    /// The integral of one `idt` site or a stationary interior `idtmod` branch.
     Idt {
         /// The site's integration slot.
         slot: usize,
@@ -197,6 +197,10 @@ pub struct SmallSignalTape {
     /// small-signal evaluation freezes the integral at its initial condition
     /// and keeps no candidate, and its modulus tangent needs the wrap count.
     origins: Vec<(usize, IdtModOrigin)>,
+    /// A circular integral is locally linear only on a stationary, open
+    /// branch. Keep the witness on this run, separate from the accepted
+    /// history and from AC/noise, which have their own evaluation policy.
+    circular_blocker: Option<&'static str>,
 }
 
 impl SmallSignalTape {
@@ -206,15 +210,46 @@ impl SmallSignalTape {
             cuts: Vec::with_capacity(capacity),
             error: None,
             origins: Vec::new(),
+            circular_blocker: None,
         }
     }
 
     /// Keep the branch origin the `idtmod` in `slot` evaluated.
-    pub(crate) fn record_origin(&mut self, slot: usize, origin: &IdtModOrigin) {
+    pub(crate) fn record_origin(
+        &mut self,
+        slot: usize,
+        origin: &IdtModOrigin,
+        input: f64,
+        phase: f64,
+        modulus: f64,
+        offset: f64,
+    ) {
+        // Repeated evaluations of one site must all admit the same
+        // linearization. A rounded endpoint is insufficient evidence.
+        let local = phase - offset;
+        if !(local > 0.0 && local < modulus) {
+            self.circular_blocker
+                .get_or_insert("idtmod at a wrap discontinuity");
+        } else if input != 0.0 {
+            self.circular_blocker
+                .get_or_insert("idtmod with a nonzero integrand at the operating point");
+        }
         match self.origins.iter_mut().find(|(kept, _)| *kept == slot) {
             Some((_, kept)) => kept.clone_from(origin),
             None => self.origins.push((slot, origin.clone())),
         }
+    }
+
+    pub(crate) fn check_circular_linearization(&self) -> Result<(), VmError> {
+        if let Some(reason) = self.circular_blocker {
+            return Err(VmError::NonRationalOperator(reason));
+        }
+        if self.origins.is_empty() {
+            return Err(VmError::NonRationalOperator(
+                "idtmod without an observed operating-point branch",
+            ));
+        }
+        Ok(())
     }
 
     /// The branch origin the `idtmod` in `slot` evaluated this run.

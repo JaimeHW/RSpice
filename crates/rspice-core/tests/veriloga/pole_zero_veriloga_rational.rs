@@ -128,6 +128,7 @@ fn an_integrator_in_resistive_feedback_has_its_analytic_pole() {
     for (form, integral) in [
         ("implicit", "idt(V(x))"),
         ("initial condition", "idt(V(x), 0.0)"),
+        ("interior circular integral", "idtmod(V(x), 0.0, 1.0, -0.5)"),
     ] {
         let module = SourceFile::new(&format!(
             "`include \"disciplines.vams\"\n\

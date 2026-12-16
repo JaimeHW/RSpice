@@ -463,7 +463,6 @@ fn non_rational_operators_are_named_blockers_and_refused() {
             "zi_*",
             "I(a,b) <+ V(a,b) + zi_zp(V(a,b), '{0.0, 0.0}, '{0.5, 0.0}, 1.0e-6);",
         ),
-        ("idtmod", "I(a,b) <+ V(a,b) + idtmod(V(a,b), 0.0, 1.0);"),
     ] {
         let fixture = Fixture::two_terminal(body);
         let mut device = fixture.device(1);
@@ -483,6 +482,40 @@ fn non_rational_operators_are_named_blockers_and_refused() {
     let device = rational.device(1);
     assert!(device.small_signal_descriptor_blockers().is_empty());
     assert_eq!(device.non_rational_analog_operators(), ["laplace", "idt"]);
+}
+
+#[test]
+fn circular_integrals_need_a_stationary_open_branch() {
+    for body in [
+        "I(a,b) <+ idtmod(V(a,b)-0.75, 0.25, 1.0);",
+        "x = idtmod(V(a,b)-0.75, 2.25, V(a,b)+0.25); I(a,b) <+ x;",
+        "I(a,b) <+ idtmod(V(a,b)-0.75, -2.25, 1.0, -0.5);",
+    ] {
+        self_check(body, &Fixture::two_terminal(body), 1);
+    }
+    for (body, reason) in [
+        (
+            "I(a,b) <+ idtmod(V(a,b)-0.75, 0.0, 1.0);",
+            "wrap discontinuity",
+        ),
+        (
+            "I(a,b) <+ idtmod(V(a,b)-0.75, 4.25, 1.0, 0.25);",
+            "wrap discontinuity",
+        ),
+        ("I(a,b) <+ idtmod(V(a,b), 0.5, 1.0);", "nonzero integrand"),
+    ] {
+        let fixture = Fixture::two_terminal(body);
+        let mut device = fixture.device(1);
+        assert_eq!(device.small_signal_descriptor_blockers(), ["idtmod"]);
+        let error = device
+            .try_small_signal_descriptor(fixture.bias)
+            .unwrap_err();
+        assert!(
+            matches!(error, VmError::NonRationalOperator(name) if name.contains(reason)),
+            "{body}: {error}"
+        );
+        complex_admittance(&mut device, fixture.bias, 1.0);
+    }
 }
 
 #[test]

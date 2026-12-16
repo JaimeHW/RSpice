@@ -873,7 +873,14 @@ impl<'a> Vm<'a> {
                         VmError::InvalidNumericResult(format!("idtmod state {idx}: {error}"))
                     })?;
                     if let Some(tape) = self.context.small_signal_tape.as_deref_mut() {
-                        tape.record_origin(*idx, &candidate.origin);
+                        tape.record_origin(
+                            *idx,
+                            &candidate.origin,
+                            input,
+                            candidate.value,
+                            modulus,
+                            offset,
+                        );
                     }
                     if !frozen {
                         self.context.idtmod_origins.get_mut(idx).unwrap().candidate =
