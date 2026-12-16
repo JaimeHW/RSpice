@@ -317,6 +317,30 @@ class CiConfigurationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 gate["check_test"](source, "example")
 
+    def test_dec16_requires_all_three_numerical_reports(self):
+        gate = runpy.run_path(str(ROOT / "tools/ci/veriloga_audit.py"))
+        cli = [dict(case=name, status="PASS", observed=", ".join(map(str, values)))
+               for name, values in gate["DEC16_CLI"].items()]
+        matrix = [dict(case=name, gate=value, status="pass", measured_V=str(voltage))
+                  for key, (voltage,) in gate["DEC16_MATRIX"].items()
+                  for name, value in [key.split("/gate=")]]
+        check = gate["check_dec16"]
+        check(cli, matrix, matrix)
+        for rows in (cli[1:], cli + cli[:1], [dict(cli[0], case="other")] + cli[1:],
+                     [dict(cli[0], status="SKIP")] + cli[1:],
+                     [dict(cli[0], observed="0, 0")] + cli[1:],
+                     [dict(cli[0], observed="5")] + cli[1:],
+                     [dict(cli[0], observed="NaN, 0")] + cli[1:]):
+            with self.assertRaises(ValueError):
+                check(rows, matrix, matrix)
+        for rows in (matrix[:-1], matrix + matrix[:1],
+                     [dict(matrix[0], gate="2")] + matrix[1:],
+                     [dict(matrix[0], measured_V="0")] + matrix[1:]):
+            with self.assertRaises(ValueError):
+                check(cli, rows, matrix)
+            with self.assertRaises(ValueError):
+                check(cli, matrix, rows)
+
     def test_veriloga_release_sar_requires_all_wires_and_exact_ticks(self):
         command = "python3 tools/ci/veriloga_audit.py --sar target/release/rspice"
         release = read_text(".github/workflows/nightly.yml").split("\n  release-build:", 1)[1]

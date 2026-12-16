@@ -3,6 +3,7 @@
 import argparse
 import csv
 from collections import Counter
+import math
 from pathlib import Path
 import re
 import subprocess
@@ -50,6 +51,48 @@ TESTS = (
     ("sdf", SDF, "absolute_and_incremental_paths_retain_already_scheduled_edges_in_vcd"),
     ("wreal4state", "core/src/xspice/verilog/tests/wreal4state", "equal_and_conflicting_drivers_warn_and_only_state_changes_wake"),
 )
+
+
+# 16 December 2026 has a separate denominator. The CLI had 18 controls,
+# ten mismatches, one compiler error and one refusal. Each backend had
+# six controls and three mismatches. Require numerical evidence for all.
+DEC16_CLI = {
+    **{f"relay_{analysis}_{kind}": values
+       for kind in ("implicit", "explicit")
+       for analysis, values in (("dc", (5, 0)), ("ac", (1, 1)),
+                                ("tran", (5, 0, 5)), ("ams", (5, 0, 5)))},
+    **{f"{case}_{kind}": values
+       for kind in ("plain", "literal", "parameter")
+       for case, values in (("parallel_dc", (1.2, 2.4)), ("parallel_ac", (1.2, 1.2)),
+                            ("same_branch", (5, 10)), ("probe", (1, 1)))},
+    "zero_trip_literal": (1, 1), "zero_trip_parameter": (1, 1),
+    "asinh_10": (1 / math.sqrt(1.25**2 + .01),) * 2,
+    "acosh_10": (1 / math.sqrt(1.25**2 - .01),) * 2,
+    "asinh_1e+200": (.8, .8), "acosh_1e+200": (.8, .8),
+    "stim_table_inline": (2, 2), "stim_table_temp": (2, 2),
+    "clock_bit": (0, 1, 1, 2, 2, 3), "clock_alias": (0, 1, 1, 2, 2, 3),
+}
+DEC16_MATRIX = {
+    **{f"{case}/gate={gate}": (5 * (1 - gate),)
+       for case in ("relay", "explicit", "runtime") for gate in (0, 1)},
+    **{f"{case}/gate=0": (1.2,) for case in ("direct", "one", "parameter")},
+}
+DEC16_TESTS = (
+    ("""relay_dc_implicit relay_ac_implicit relay_tran_implicit relay_ams_implicit
+        relay_dc_explicit relay_ac_explicit relay_tran_explicit relay_ams_explicit""",
+     CORE + "branch_sources", "relay_implicit_off_matches_explicit_off"),
+    ("""parallel_dc_plain parallel_ac_plain same_branch_plain probe_plain
+        parallel_dc_literal parallel_ac_literal same_branch_literal probe_literal
+        parallel_dc_parameter parallel_ac_parameter same_branch_parameter probe_parameter""",
+     CORE + "branch_sources", "loop_preserves_branch_identity_and_currents"),
+    ("zero_trip_literal zero_trip_parameter", CORE + "branch_sources", "empty_loop_keeps_branch_open"),
+    ("asinh_10 acosh_10 asinh_1e+200 acosh_1e+200", CORE + "language_forms",
+     "inverse_hyperbolic_gain_matches_dc_slope"),
+    ("stim_table_inline stim_table_temp", CORE + "language_forms", "inline_ac_table_matches_temporary"),
+    ("clock_bit", CORE + "analog_event_subscriptions", "audit_clock_bit"),
+    ("clock_alias", CORE + "analog_event_subscriptions", "audit_clock_alias"),
+)
+DEC16_MATRIX_TEST = (FRONT + "branch_matrix", "branch_matrix_matches_external_load")
 
 
 # Keep each original case unique above. The same input family can also
@@ -105,12 +148,12 @@ REVIEW = {
 }
 
 
-def exact_cases(names):
+def exact_cases(names, expected=NAMES):
     counts = Counter(names)
     duplicate = sorted(name for name, count in counts.items() if count > 1)
-    if duplicate or set(counts) != NAMES:
-        raise ValueError(f"duplicate {duplicate}, missing {sorted(NAMES - counts.keys())}, "
-                         f"unexpected {sorted(counts.keys() - NAMES)}")
+    if duplicate or set(counts) != expected:
+        raise ValueError(f"duplicate {duplicate}, missing {sorted(expected - counts.keys())}, "
+                         f"unexpected {sorted(counts.keys() - expected)}")
 
 
 def check_test(source, name):
@@ -123,7 +166,12 @@ def check_inventory():
     if len(NAMES) != 36 or [len(group.split()) for group in BASELINE.values()] != [11, 16, 9]:
         raise ValueError("expected 11 controls, 16 original failures and 9 original gaps")
     exact_cases(["sar", *(case for group, _, _ in TESTS for case in group.split())])
+    if (len(DEC16_CLI), len(DEC16_MATRIX)) != (30, 9):
+        raise ValueError("expected 30 CLI cases and 9 matrix cases per backend")
+    exact_cases((case for group, _, _ in DEC16_TESTS for case in group.split()), set(DEC16_CLI))
     checks = [(file, test) for _, file, test in TESTS]
+    checks.extend((file, test) for _, file, test in DEC16_TESTS)
+    checks.append(DEC16_MATRIX_TEST)
     checks.extend(CONTROLS)
     for group in REVIEW.values():
         checks.extend(group)
@@ -143,6 +191,24 @@ def check_replay(rows):
         if (row["status"] != "PASS" or not observation
                 or re.search(r"\b(?:nan|inf(?:inity)?)j?\b", observation, re.I)):
             raise ValueError(f"{row['case']}: expected PASS with finite evidence, got {row}")
+
+
+def check_dec16(cli, vm, native):
+    """Check observed values against independent oracles, ignoring the input's expected column."""
+    for suite, rows, targets in (("cli", cli, DEC16_CLI), ("matrix-VM", vm, DEC16_MATRIX),
+                                 ("matrix-native", native, DEC16_MATRIX)):
+        matrix = suite != "cli"
+        cases = [(f"{row['case']}/gate={row['gate']}" if matrix else row["case"], row)
+                 for row in rows]
+        exact_cases((case for case, _ in cases), set(targets))
+        for case, row in cases:
+            evidence = row["measured_V" if matrix else "observed"] or ""
+            actual = tuple(map(float, evidence.split(",")))
+            expected = targets[case]
+            if ((row["status"] or "").upper() != "PASS" or len(actual) != len(expected)
+                    or not all(math.isclose(a, b, rel_tol=1e-7, abs_tol=1e-8)
+                               for a, b in zip(actual, expected))):
+                raise ValueError(f"{suite}/{case}: expected PASS at {expected}, got {row}")
 
 
 SAR = ROOT / "tests/mixed-corpus/c04-sar8"
@@ -200,12 +266,22 @@ def run_sar(executable):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--replay", type=Path, help="complete replay TSV, including SAR")
+    parser.add_argument("--dec16", type=Path, nargs=3, metavar=("CLI", "VM", "NATIVE"),
+                        help="December 16 CLI and branch-matrix replay TSVs")
     parser.add_argument("--sar", type=Path, help="run the full 32-code fixture with this rspice binary")
     args = parser.parse_args()
     check_inventory()
     print("Inventoried 36 baseline cases, six independent review areas and reviewer cross-checks.")
+    print("Inventoried December 16 separately: 30 CLI cases and 9 matrix cases per backend.")
     if args.replay:
         with args.replay.open(encoding="utf-8-sig") as source:
             check_replay(list(csv.DictReader(source, delimiter="\t")))
+    if args.dec16:
+        reports = []
+        for path in args.dec16:
+            with path.open(encoding="utf-8-sig") as source:
+                reports.append(list(csv.DictReader(source, delimiter="\t")))
+        check_dec16(*reports)
+        print("December 16 replay passed: 30 CLI, 9 VM, 9 native.")
     if args.sar:
         run_sar(args.sar)
