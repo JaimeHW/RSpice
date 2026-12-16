@@ -22,11 +22,13 @@
 //! 12.2.1), with a warning naming both.
 
 use super::SemanticWarning;
+mod generated;
 use crate::ast::{
     DefparamAssignment, DigitalExpr, Expression, Item, Module, ParameterOverride, SourceFile,
 };
 use crate::error::{CompileError, CompileResult, SemanticError, SemanticErrorKind};
 use crate::source::Span;
+pub(crate) use generated::{GeneratedOverride, apply_generated};
 use smol_str::SmolStr;
 use std::collections::{BTreeMap, HashMap};
 
@@ -46,6 +48,7 @@ pub(crate) struct RootDefparam {
 /// receives `parameter`.
 struct Resolved {
     holder: SmolStr,
+    child: SmolStr,
     instance: SmolStr,
     /// The target module's declared name for the parameter.
     parameter: SmolStr,
@@ -77,6 +80,29 @@ pub(crate) fn apply(
     {
         return Ok(Vec::new());
     }
+    // Scope sizes may depend on another defparam in the same source
+    // unit, independently of the textual order of those assignments.
+    let indexed=file.items.iter().any(|item|matches!(item,Item::Module(module) if module.defparams.iter().any(|assignment|!assignment.indices.is_empty())));
+    let roots = apply_group(file, warnings, false)?;
+    if indexed {
+        apply_group(file, warnings, true)?;
+    }
+    for item in &mut file.items {
+        if let Item::Module(module) = item {
+            module.defparams.clear();
+            if let Some(template) = module.generate_template.as_deref_mut() {
+                template.module.defparams.clear();
+            }
+        }
+    }
+    Ok(roots)
+}
+
+fn apply_group(
+    file: &mut SourceFile,
+    warnings: &mut Vec<SemanticWarning>,
+    indexed: bool,
+) -> CompileResult<Vec<RootDefparam>> {
     let modules: HashMap<SmolStr, &Module> = file
         .items
         .iter()
@@ -96,10 +122,16 @@ pub(crate) fn apply(
     let mut assignments: BTreeMap<(SmolStr, SmolStr, SmolStr), Resolved> = BTreeMap::new();
     let mut order: Vec<(SmolStr, SmolStr, SmolStr)> = Vec::new();
     let mut roots: Vec<RootDefparam> = Vec::new();
+    let mut specialized = HashMap::new();
     for item in &file.items {
         let Item::Module(writer) = item else { continue };
         for defparam in &writer.defparams {
-            let resolved = resolve(writer, defparam, &modules, &count)?;
+            if indexed == defparam.indices.is_empty() {
+                continue;
+            }
+            let assignment =
+                generated::normalize(writer, defparam, &modules, &count, &mut specialized)?;
+            let resolved = resolve(writer, &assignment, &modules, &specialized, &count)?;
             let resolved = match resolved {
                 Target::Root(root) => {
                     if let Some(earlier) = roots.iter().position(|earlier| {
@@ -178,46 +210,25 @@ pub(crate) fn apply(
             if module.name != resolved.holder {
                 continue;
             }
-            let template = module
-                .generate_template
-                .as_deref_mut()
-                .map(|template| &mut template.module);
-            for instances in std::iter::once(&mut module.instances)
-                .chain(template.map(|module| &mut module.instances))
+            let entry = GeneratedOverride {
+                instance: resolved.instance,
+                module: resolved.child.clone(),
+                declared: parameter_order
+                    .get(&resolved.child)
+                    .cloned()
+                    .unwrap_or_default(),
+                aliases: aliases.get(&resolved.child).cloned().unwrap_or_default(),
+                parameter: resolved.parameter,
+                value: resolved.value,
+                span: resolved.span,
+            };
+            entry.install(module)?;
+            if let Some(template) = module.generate_template.as_deref_mut()
+                && !entry.install(&mut template.module)?
             {
-                for instance in instances
-                    .iter_mut()
-                    .filter(|instance| instance.name == resolved.instance)
-                {
-                    let declared = parameter_order
-                        .get(&instance.module)
-                        .map(Vec::as_slice)
-                        .unwrap_or_default();
-                    let aliases = aliases
-                        .get(&instance.module)
-                        .map(Vec::as_slice)
-                        .unwrap_or_default();
-                    name_ordered_overrides(&mut instance.parameters, declared, instance.span)?;
-                    instance.parameters.retain(|existing| {
-                        existing.name.as_ref().is_none_or(|name| {
-                            canonical(name, aliases) != resolved.parameter.as_str()
-                        })
-                    });
-                    instance.parameters.push(ParameterOverride {
-                        name: Some(resolved.parameter.clone()),
-                        value: resolved.value.clone(),
-                        span: resolved.span,
-                    });
-                }
+                template.defparams.push(entry);
             }
-        }
-    }
-    for item in &mut file.items {
-        if let Item::Module(module) = item {
-            module.defparams.clear();
-            if let Some(template) = module.generate_template.as_deref_mut() {
-                template.module.defparams.clear();
-            }
+            break;
         }
     }
     Ok(roots)
@@ -274,6 +285,7 @@ fn resolve(
     writer: &Module,
     defparam: &DefparamAssignment,
     modules: &HashMap<SmolStr, &Module>,
+    specialized: &HashMap<SmolStr, Module>,
     count: &impl Fn(&str) -> usize,
 ) -> CompileResult<Target> {
     let target = defparam.target();
@@ -375,7 +387,10 @@ fn resolve(
                 *span,
             ));
         };
-        let Some(child) = modules.get(&instance.module) else {
+        let Some(child) = specialized
+            .get(&instance.module)
+            .or_else(|| modules.get(&instance.module).copied())
+        else {
             return Err(invalid(
                 format!(
                     "`defparam {target}` reaches instance `{name}` of module `{}`, which is not \
@@ -410,6 +425,7 @@ fn resolve(
     let canonical = declared_parameter(current, &parameter, &target, parameter_span)?;
     Ok(Target::Instance(Resolved {
         holder: holder.name.clone(),
+        child: current.name.clone(),
         instance: instance_name,
         parameter: canonical,
         writer: writer.name.clone(),

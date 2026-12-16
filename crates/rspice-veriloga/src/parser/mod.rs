@@ -888,6 +888,7 @@ impl<'a> Parser<'a> {
             || generate::declares_instance_arrays(&module))
         .then(|| {
             Box::new(GenerateTemplate {
+                defparams: Vec::new(),
                 module: module.clone(),
                 next_process_id: self.next_process_id,
             })
@@ -1553,44 +1554,21 @@ impl<'a> Parser<'a> {
     /// `defparam hierarchical_parameter_identifier = constant_expression
     /// {, ...};` (IEEE 1364-2005 section 12.2.1).
     ///
-    /// A generate block parses its items into a module with no name; a
-    /// `defparam` there may change only parameters inside that block's
-    /// hierarchy, a restriction the instance-level folding cannot honour yet,
-    /// so it is refused by name.
+    /// Resolve generate scopes and indices after parameters and genvars
+    /// have values, checking an assignment's enclosing block there too.
     fn parse_defparam(&mut self, module: &mut Module) -> Result<(), ParseError> {
-        let keyword = self.current_span();
-        if module.name.is_empty() {
-            return Err(ParseError::new(
-                ParseErrorKind::UnsupportedConstruct {
-                    context: "generate block".to_string(),
-                    found: "`defparam`; IEEE 1364-2005 section 12.2.1 confines one inside a \
-                            generate block to that block's own hierarchy, which this compiler \
-                            does not resolve yet; write the value as a `#(...)` override on the \
-                            instance"
-                        .to_string(),
-                },
-                keyword,
-            ));
-        }
         self.advance();
         loop {
             let start = self.current_span();
             let mut path = Vec::new();
+            let mut indices = Vec::new();
             loop {
                 let span = self.current_span();
                 let name = self.expect_identifier("defparam target")?;
                 path.push((SmolStr::from(name), span));
-                if self.check(TokenKind::LBracket) {
-                    return Err(ParseError::new(
-                        ParseErrorKind::UnsupportedConstruct {
-                            context: "defparam target".to_string(),
-                            found: "an indexed scope; a `defparam` reaching into an instance \
-                                    array or a generate block (IEEE 1364-2005 section 12.2.1) is \
-                                    not resolved yet"
-                                .to_string(),
-                        },
-                        self.current_span(),
-                    ));
+                if self.match_token(TokenKind::LBracket) {
+                    indices.push((path.len() - 1, self.parse_expression()?));
+                    self.expect(TokenKind::RBracket)?;
                 }
                 if !self.match_token(TokenKind::Dot) {
                     break;
@@ -1600,6 +1578,8 @@ impl<'a> Parser<'a> {
             let value = self.parse_expression()?;
             module.defparams.push(DefparamAssignment {
                 path,
+                indices,
+                origin: None,
                 value,
                 span: start.extend(self.previous_span()),
             });
@@ -6032,6 +6012,7 @@ pub(crate) fn expand_specialized_generates(module: &mut Module) -> crate::error:
     expanded.unspecialized_parameters = module.unspecialized_parameters.clone();
     let mut next_process_id = template.next_process_id;
     generate::expand(&mut expanded, &mut next_process_id)?;
+    crate::semantic::defparam::apply_generated(&mut expanded, &template.defparams)?;
     expanded.generate_template = Some(template.clone());
     *module = expanded;
     crate::semantic::source_references::bind(module)?;

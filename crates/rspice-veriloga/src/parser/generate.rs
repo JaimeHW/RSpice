@@ -505,6 +505,7 @@ fn absorb(module: &mut Module, expanded: Module) {
     module.functions.extend(expanded.functions);
     module.nets.extend(expanded.nets);
     module.instances.extend(expanded.instances);
+    module.defparams.extend(expanded.defparams);
     module
         .continuous_assigns
         .extend(expanded.continuous_assigns);
@@ -845,6 +846,16 @@ impl Unroller<'_> {
                 }
             }
             out.nets.push(copy);
+        }
+
+        for assignment in &items.defparams {
+            let mut copy = assignment.clone();
+            for (_, index) in &mut copy.indices {
+                self.substitute(index);
+            }
+            self.substitute(&mut copy.value);
+            copy.origin = Some(self.scope_path.clone());
+            out.defparams.push(copy);
         }
 
         for instance in &items.instances {

@@ -839,6 +839,9 @@ pub struct HierarchicalSegment {
 /// Source module before its generate regions were expanded.
 #[derive(Debug, Clone)]
 pub struct GenerateTemplate {
+    /// Instance overrides targeting individual expanded elements. Reapply
+    /// after specialization, when those elements exist again.
+    pub(crate) defparams: Vec<crate::semantic::defparam::GeneratedOverride>,
     pub module: Module,
     pub next_process_id: u32,
 }
@@ -2531,6 +2534,9 @@ pub(crate) enum InstanceArray {
 /// parameter's name; every name before it is an instance.
 #[derive(Debug, Clone)]
 pub(crate) struct DefparamAssignment {
+    /// Indices remain expressions until generate expansion binds genvars.
+    pub indices: Vec<(usize, Expression)>,
+    pub origin: Option<Vec<HierarchicalScopeKey>>,
     pub path: Vec<(SmolStr, Span)>,
     pub value: Expression,
     pub span: Span,
