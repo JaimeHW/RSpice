@@ -2955,6 +2955,22 @@ impl BuiltinVerilogAInstance {
         })
     }
 
+    /// Model diagnostics carry more detail than a non-finite matrix entry.
+    /// Both passes must check the actual stamp even if no operator failed.
+    #[inline]
+    fn small_signal_stamp_result(
+        ctx: &GeneratedEvalContext<'_>,
+        non_finite: bool,
+    ) -> Result<(), GeneratedEvaluationError> {
+        match ctx.take_evaluation_error() {
+            Some(error) => Err(error),
+            None if non_finite => Err(GeneratedEvaluationError::NonFiniteContribution {
+                target: "small-signal Jacobian entry",
+            }),
+            None => Ok(()),
+        }
+    }
+
     #[inline]
     pub(crate) fn stamp_small_signal_real(
         &mut self,
@@ -2994,10 +3010,7 @@ impl BuiltinVerilogAInstance {
         // while any transient integration candidate must remain untouched.
         self.kind.begin_event_state_evaluation();
         self.kind.stamp(&ctx, &mut stamper);
-        match ctx.take_evaluation_error() {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
+        Self::small_signal_stamp_result(&ctx, stamper.has_non_finite_matrix_entry())
     }
 
     #[inline]
@@ -3059,10 +3072,7 @@ impl BuiltinVerilogAInstance {
             self.static_stamp_cache.as_ref(),
         );
         self.kind.stamp_reactive(&ctx, &mut stamper);
-        match ctx.take_evaluation_error() {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
+        Self::small_signal_stamp_result(&ctx, stamper.has_non_finite_matrix_entry())
     }
 }
 
@@ -3584,6 +3594,7 @@ mod tests {
     use super::GeneratedEvaluationRequest;
     #[cfg(any(
         feature = "veriloga-model-diode-cmc",
+        feature = "veriloga-model-epfl-hemt-10a",
         feature = "veriloga-model-ekv-va",
         feature = "veriloga-model-r2-cmc",
         feature = "veriloga-model-vbic13",
@@ -3597,6 +3608,7 @@ mod tests {
     /// is the circuit's bookkeeping, and nothing here reads it.
     #[cfg(any(
         feature = "veriloga-model-diode-cmc",
+        feature = "veriloga-model-epfl-hemt-10a",
         feature = "veriloga-model-ekv-va",
         feature = "veriloga-model-r2-cmc",
         feature = "veriloga-model-vbic13",
@@ -3610,6 +3622,7 @@ mod tests {
 
     #[cfg(any(
         feature = "veriloga-model-diode-cmc",
+        feature = "veriloga-model-epfl-hemt-10a",
         feature = "veriloga-model-vbic13"
     ))]
     impl TestTopology {
@@ -3627,6 +3640,7 @@ mod tests {
 
     #[cfg(any(
         feature = "veriloga-model-diode-cmc",
+        feature = "veriloga-model-epfl-hemt-10a",
         feature = "veriloga-model-ekv-va",
         feature = "veriloga-model-r2-cmc",
         feature = "veriloga-model-vbic13",
@@ -4841,6 +4855,60 @@ mod tests {
                 .expect_err("current source branch must fail"),
             GeneratedNoiseTopologyError::CurrentSourceHasBranch { branch_ordinal: 0 }
         );
+    }
+
+    #[cfg(feature = "veriloga-model-epfl-hemt-10a")]
+    #[test]
+    fn generated_small_signal_rejects_a_nonfinite_jacobian_without_poisoning_the_next_trial() {
+        let mut circuit = TestTopology::default();
+        let mut instance = instantiate_builtin(
+            "EPFL_HEMT_10a",
+            "m1",
+            &["d", "g", "s", "b", "t"].map(String::from),
+            &[],
+            &crate::netlist::ParamContext::new(),
+            &mut circuit,
+        )
+        .unwrap()
+        .unwrap();
+        let size = circuit.matrix_size();
+        let triplets = (0..size)
+            .flat_map(|row| (0..size).map(move |column| (row, column, 0.0)))
+            .collect::<Vec<_>>();
+        let structure = super::StaticMatrix::from_triplets(size, size, &triplets).unwrap();
+        // Driving the internal drain below the source makes ids/Iaccsat
+        // negative. Its 1.2 power has no real value on this model card.
+        let drain = instance.nodes[5] - 1;
+        let mut bias = vec![0.; size];
+        for v in [0.0, -0.01, 0.01] {
+            bias[drain] = v;
+            let mut matrix = super::ComplexMatrix::from_real_structure(&structure);
+            let result = instance.stamp_small_signal_real(
+                &mut matrix,
+                &bias,
+                circuit.num_nodes(),
+                GeneratedAnalysisKind::Ac,
+                GeneratedSimulationParameters::default(),
+            );
+            if v < 0.0 {
+                assert!(
+                    matches!(
+                        result,
+                        Err(GeneratedEvaluationError::NonFiniteContribution { .. })
+                    ),
+                    "{result:?}"
+                );
+            } else {
+                result.unwrap();
+                assert!(
+                    matrix
+                        .to_dense_real()
+                        .iter()
+                        .flatten()
+                        .all(|x| x.is_finite())
+                );
+            }
+        }
     }
 
     /// The arm guard of a fixed switch reads the arms through the model's

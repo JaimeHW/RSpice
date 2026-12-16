@@ -2141,6 +2141,13 @@ impl<'a> GeneratedStamper<'a> {
         }
     }
 
+    /// AC uses the Jacobian alone. A discarded equivalent source does not
+    /// participate in the linearized matrix.
+    #[inline]
+    pub fn has_non_finite_matrix_entry(&self) -> bool {
+        self.saw_non_finite_matrix
+    }
+
     #[inline]
     fn observe_matrix_value(&mut self, value: Value) {
         self.saw_non_finite_matrix |= !value.is_finite();
@@ -2680,9 +2687,16 @@ pub struct GeneratedReactiveStamper<'a> {
     branches: &'a [usize],
     num_nodes: usize,
     omega: Value,
+    saw_non_finite_matrix: bool,
 }
 
 impl<'a> GeneratedReactiveStamper<'a> {
+    /// Whether this stamp supplied a non-finite real or imaginary component.
+    #[inline]
+    pub fn has_non_finite_matrix_entry(&self) -> bool {
+        self.saw_non_finite_matrix
+    }
+
     /// A term with a filter can contribute to both matrix components.
     /// The DC contribution is already absent from the frozen real stamp, so
     /// the complete transfer can be used without subtracting its DC gain.
@@ -2876,6 +2890,7 @@ impl<'a> GeneratedReactiveStamper<'a> {
 
     #[inline]
     fn add_frequency<const REAL: bool>(&mut self, row: usize, col: usize, value: Value) {
+        self.saw_non_finite_matrix |= !value.is_finite();
         if let Some(index) = self.cache.slot_for_matrix_indices(row, col) {
             if REAL {
                 self.matrix.stamp_direct_real(index, value);
@@ -2905,6 +2920,7 @@ impl<'a> GeneratedReactiveStamper<'a> {
             branches,
             num_nodes,
             omega,
+            saw_non_finite_matrix: false,
         }
     }
 
@@ -3015,6 +3031,7 @@ impl<'a> GeneratedReactiveStamper<'a> {
             None
         };
         if let Some(index) = slot {
+            self.saw_non_finite_matrix |= !value.is_finite();
             self.matrix.stamp_direct_imag(index, value);
             return;
         }
@@ -3025,6 +3042,7 @@ impl<'a> GeneratedReactiveStamper<'a> {
         let Some(col) = cache.axis_matrix_index(col_axis) else {
             return;
         };
+        self.saw_non_finite_matrix |= !value.is_finite();
         self.matrix.add_imag(row, col, value);
     }
 
@@ -3261,6 +3279,52 @@ mod fixed_lane_tests {
                 ctx.take_evaluation_error(),
                 Some(GeneratedEvaluationError::SmallSignal { .. })
             ));
+        }
+    }
+
+    #[test]
+    fn reactive_stamps_report_nonfinite_matrix_components_with_or_without_a_slot() {
+        let structure = StaticMatrix::from_triplets(1, 1, &[(0, 0, 0.)]).unwrap();
+        let mut cache = GeneratedStaticStampCache::default();
+        cache.link(&structure, &[1], &[], 1);
+        for linked in [true, false] {
+            if !linked {
+                cache.clear_linked_slots();
+            }
+            for dense in [true, false] {
+                let mut matrix = ComplexMatrix::from_real_structure(&structure);
+                let mut stamper = GeneratedReactiveStamper::new_with_local_maps_and_static_cache(
+                    &mut matrix,
+                    &[1],
+                    &[],
+                    1,
+                    2.,
+                    &cache,
+                );
+                for derivative in [0.25, f64::MAX] {
+                    if dense {
+                        stamper.stamp_current_reactive_indexed_dense_local(
+                            Some(0),
+                            None,
+                            &[0],
+                            &[derivative],
+                            &[],
+                            &[],
+                            1.,
+                        );
+                    } else {
+                        stamper.stamp_current_frequency_local::<true>(
+                            Some(0),
+                            None,
+                            GeneratedDerivative::node(0, 2. * derivative),
+                        );
+                    }
+                    assert_eq!(
+                        stamper.has_non_finite_matrix_entry(),
+                        derivative == f64::MAX
+                    );
+                }
+            }
         }
     }
 
