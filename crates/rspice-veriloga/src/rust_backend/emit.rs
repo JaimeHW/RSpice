@@ -2600,6 +2600,40 @@ impl<'a> Emitter<'a> {
                 };
                 self.history_action(value,direction,|d|format!("self.histories.delay[{slot}].{action}::<{mixed}>(ctx,self.time,{point},{max},{d})"))
             }
+            CfgValueKind::Transition {
+                operator,
+                input,
+                timing,
+            }
+            | CfgValueKind::TransitionDerivative {
+                operator,
+                input,
+                timing,
+                ..
+            } => {
+                let slot = bindings.filter_slots.get(operator).ok_or(
+                    EmitError::UnsupportedStatefulOperator {
+                        value,
+                        operator: "transition",
+                    },
+                )?;
+                let action = if bindings.frozen_filters {
+                    "observe"
+                } else {
+                    "evaluate"
+                };
+                let [td, tr, tf] = timing.map(|id| self.numeric_operand(id));
+                let direction = match &self.function.values[usize::from(value)].kind {
+                    CfgValueKind::TransitionDerivative {
+                        input_derivative, ..
+                    } => Some([*input_derivative]),
+                    _ => None,
+                };
+                let point = format!("[{},{td},{tr},{tf}]", self.numeric_operand(*input));
+                self.history_action(value, direction, |d| {
+                    format!("self.histories.transition[{slot}].{action}(ctx,self.time,{point},{d})")
+                })
+            }
             CfgValueKind::Slew {
                 operator,
                 input,

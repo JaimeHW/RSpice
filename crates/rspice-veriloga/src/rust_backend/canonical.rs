@@ -449,6 +449,12 @@ fn kernel_region_metrics(
                 "absdelay-derivative:{}:{order}",
                 operator_indices[operator]
             ),
+            CfgValueKind::Transition { operator, .. } => {
+                write!(out, "transition:{}", operator_indices[operator])
+            }
+            CfgValueKind::TransitionDerivative { operator, .. } => {
+                write!(out, "transition-derivative:{}", operator_indices[operator])
+            }
             CfgValueKind::Slew { operator, .. } => {
                 write!(out, "slew:{}", operator_indices[operator])
             }

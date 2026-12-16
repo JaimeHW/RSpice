@@ -431,11 +431,14 @@ pub enum CfgEvalError {
     /// point is refused: a filter whose denominator vanishes at zero frequency
     /// is an integrator, and an integrator has no equilibrium to report.
     SingularFilterGain(ValueId),
+    /// A steady transition still requires valid operands.
+    InvalidTransition(String),
 }
 
 impl std::fmt::Display for CfgEvalError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::InvalidTransition(reason) => f.write_str(reason),
             Self::CircularIntegration(source) => write!(f, "{source}"),
             Self::SimulationParameter(parameter) => write!(
                 f,
@@ -636,6 +639,23 @@ impl<S: CfgScalar> Evaluator<'_, S> {
         // Leaves live in no block, so this is where they are realised.
         let value = self.compute(id)?;
         self.values[usize::from(id)] = Some(value);
+        Ok(value)
+    }
+
+    fn transition_input(
+        &mut self,
+        input: ValueId,
+        [delay, rise, fall]: [ValueId; 3],
+    ) -> Result<S, CfgEvalError> {
+        let value = self.read(input)?;
+        rspice_veriloga_runtime::timing_filters::TransitionFilter::validate_operands(
+            value.real(),
+            0.0,
+            self.read(delay)?.real(),
+            self.read(rise)?.real(),
+            self.read(fall)?.real(),
+        )
+        .map_err(CfgEvalError::InvalidTransition)?;
         Ok(value)
     }
 
@@ -876,6 +896,16 @@ impl<S: CfgScalar> Evaluator<'_, S> {
                     result.fill(S::from_f64(0.0));
                 }
                 result
+            }
+            // A settled transition has unity gain.
+            CfgValueKind::TransitionDerivative {
+                input,
+                timing,
+                input_derivative,
+                ..
+            } => {
+                self.transition_input(input, timing)?;
+                self.read_lanes(input_derivative)?
             }
             // A rate limiter that has nothing to limit is the identity, so its
             // direct coefficient is one and the rate derivatives multiply a
@@ -1197,6 +1227,19 @@ impl<S: CfgScalar> Evaluator<'_, S> {
                 }
                 let result = self.read(input_derivative)?;
                 if order == 2 { S::from_f64(0.0) } else { result }
+            }
+            // A settled transition has unity gain.
+            CfgValueKind::Transition { input, timing, .. } => {
+                self.transition_input(input, timing)?
+            }
+            CfgValueKind::TransitionDerivative {
+                input,
+                timing,
+                input_derivative,
+                ..
+            } => {
+                self.transition_input(input, timing)?;
+                self.read(input_derivative)?
             }
             // Nothing to rate-limit in steady state, so the limiter is the
             // identity and its exact local coefficient is one.

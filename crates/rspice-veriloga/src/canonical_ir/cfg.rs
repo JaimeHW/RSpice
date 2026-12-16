@@ -1448,6 +1448,21 @@ pub enum CfgValueKind {
     AnalogTasksEnabled,
     /// Validate the original task guard before evaluating its arguments.
     AnalogTaskGuard(ValueId),
+    /// Generated model transition queue. Timing values are delay, rise, fall.
+    /// The optional time tolerance belongs to the static site definition.
+    Transition {
+        operator: ExprId,
+        input: ValueId,
+        timing: [ValueId; 3],
+    },
+    /// Local action holds the accepted ramp and queue fixed. Only the input
+    /// is differentiated, matching the executable helper.
+    TransitionDerivative {
+        operator: ExprId,
+        input: ValueId,
+        timing: [ValueId; 3],
+        input_derivative: ValueId,
+    },
 }
 
 impl CfgValueKind {
@@ -1500,6 +1515,8 @@ impl CfgValueKind {
             | Self::IdtModBranchDerivative { .. }
             | Self::AbsDelay { .. }
             | Self::AbsDelayDerivative { .. }
+            | Self::Transition { .. }
+            | Self::TransitionDerivative { .. }
             | Self::Slew { .. }
             | Self::SlewDerivative { .. }
             | Self::LastCrossing { .. }
@@ -1624,6 +1641,9 @@ impl CfgValueKind {
             ),
             Self::AbsDelay { operator, .. } | Self::AbsDelayDerivative { operator, .. } => {
                 CfgStateSite(*operator, CanonicalStateOperator::Absdelay)
+            }
+            Self::Transition { operator, .. } | Self::TransitionDerivative { operator, .. } => {
+                CfgStateSite(*operator, CanonicalStateOperator::Transition)
             }
             Self::Slew { operator, .. } | Self::SlewDerivative { operator, .. } => {
                 CfgStateSite(*operator, CanonicalStateOperator::Slew)
@@ -1802,6 +1822,17 @@ impl CfgValueKind {
             // constants, so there is nothing else in the node for a pass to
             // rename, and nothing for the scheduler to depend on.
             Self::Laplace { input, .. } => vec![*input],
+            Self::Transition {
+                input,
+                timing: [td, tr, tf],
+                ..
+            } => vec![*input, *td, *tr, *tf],
+            Self::TransitionDerivative {
+                input,
+                timing: [td, tr, tf],
+                input_derivative,
+                ..
+            } => vec![*input, *td, *tr, *tf, *input_derivative],
             Self::LaplaceDerivative {
                 input_derivative, ..
             } => vec![*input_derivative],
@@ -2157,6 +2188,20 @@ impl CfgValueKind {
                 *max_fall_derivative = map(*max_fall_derivative);
             }
             Self::Laplace { input, .. } => *input = map(*input),
+            Self::Transition { input, timing, .. } => {
+                *input = map(*input);
+                *timing = timing.map(&mut map);
+            }
+            Self::TransitionDerivative {
+                input,
+                timing,
+                input_derivative,
+                ..
+            } => {
+                *input = map(*input);
+                *timing = timing.map(&mut map);
+                *input_derivative = map(*input_derivative);
+            }
             Self::LaplaceDerivative {
                 input_derivative, ..
             } => *input_derivative = map(*input_derivative),
@@ -3011,6 +3056,19 @@ impl CfgFunction {
                             *max_rise_derivative,
                             *max_fall_derivative,
                         ],
+                    )?;
+                }
+                CfgValueKind::TransitionDerivative {
+                    input,
+                    timing: [td, tr, tf],
+                    input_derivative,
+                    ..
+                } => {
+                    self.validate_stateful_derivative(
+                        value.id,
+                        lanes,
+                        &[*input, *td, *tr, *tf],
+                        &[*input_derivative],
                     )?;
                 }
                 // The filters' actions have only the one derivative operand,

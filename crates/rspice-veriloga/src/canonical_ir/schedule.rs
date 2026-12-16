@@ -1985,6 +1985,8 @@ fn leaf_class(kind: &CfgValueKind, parameter_scopes: &[ParameterScope]) -> Inval
         // card, freezing a waveform that is supposed to be ramping.
         | CfgValueKind::AbsDelay { .. }
         | CfgValueKind::AbsDelayDerivative { .. }
+        | CfgValueKind::Transition { .. }
+        | CfgValueKind::TransitionDerivative { .. }
         | CfgValueKind::Slew { .. }
         | CfgValueKind::SlewDerivative { .. }
         | CfgValueKind::LastCrossing { .. }
@@ -2734,6 +2736,17 @@ mod digital_leaf_class {
                 delay_derivative: value,
                 max_delay: None,
                 order: 1,
+            },
+            CfgValueKind::Transition {
+                operator,
+                input: value,
+                timing: [value; 3],
+            },
+            CfgValueKind::TransitionDerivative {
+                operator,
+                input: value,
+                timing: [value; 3],
+                input_derivative: value,
             },
             CfgValueKind::Slew {
                 operator,

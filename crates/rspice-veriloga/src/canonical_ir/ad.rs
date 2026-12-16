@@ -447,13 +447,17 @@ fn lane_liveness_with_control(
                         changed |= live.union_from(value.id, *max_rise_derivative);
                         changed |= live.union_from(value.id, *max_fall_derivative);
                     }
-                    // Only the input. The coefficients are constants of the
-                    // solve, so a lane through one would be a lane through a
-                    // number.
-                    CfgValueKind::Laplace { input, .. } | CfgValueKind::Zi { input, .. } => {
+                    // Only the input. Filter coefficients are fixed, and the
+                    // transition action samples timing rather than deriving it.
+                    CfgValueKind::Transition { input, .. }
+                    | CfgValueKind::Laplace { input, .. }
+                    | CfgValueKind::Zi { input, .. } => {
                         changed |= live.union_from(value.id, *input);
                     }
-                    CfgValueKind::LaplaceDerivative {
+                    CfgValueKind::TransitionDerivative {
+                        input_derivative, ..
+                    }
+                    | CfgValueKind::LaplaceDerivative {
                         input_derivative, ..
                     }
                     | CfgValueKind::ZiDerivative {
@@ -500,6 +504,8 @@ fn differentiable(kind: &CfgValueKind) -> bool {
         | CfgValueKind::IntegralDerivative { .. }
         | CfgValueKind::AbsDelay { .. }
         | CfgValueKind::AbsDelayDerivative { .. }
+        | CfgValueKind::Transition { .. }
+        | CfgValueKind::TransitionDerivative { .. }
         | CfgValueKind::Slew { .. }
         | CfgValueKind::SlewDerivative { .. }
         // A filter is linear in its input, so its action is the same filter
@@ -857,10 +863,15 @@ fn ddx_direction_liveness(
                     changed |= needed.union_from(*max_rise_derivative, value.id);
                     changed |= needed.union_from(*max_fall_derivative, value.id);
                 }
-                CfgValueKind::Laplace { input, .. } | CfgValueKind::Zi { input, .. } => {
+                CfgValueKind::Transition { input, .. }
+                | CfgValueKind::Laplace { input, .. }
+                | CfgValueKind::Zi { input, .. } => {
                     changed |= needed.union_from(*input, value.id);
                 }
-                CfgValueKind::LaplaceDerivative {
+                CfgValueKind::TransitionDerivative {
+                    input_derivative, ..
+                }
+                | CfgValueKind::LaplaceDerivative {
                     input_derivative, ..
                 }
                 | CfgValueKind::ZiDerivative {
@@ -1591,11 +1602,37 @@ impl<'a> ScalarDdxBuilder<'a> {
                     },
                 ))
             }
-            // A filter is linear, so differentiating it twice is the same node
-            // again with the next derivative in it. There is no order to track
-            // the way `absdelay` tracks one: the second derivative of a linear
-            // map is not a Hessian term the runtime has to refuse, it is the
-            // filter applied to a second derivative that is usually zero.
+            // With its active segment and schedule fixed, the transition
+            // action and the linear filters below have no local curvature.
+            // Reapply the same gain to the next derivative of the input.
+            CfgValueKind::Transition {
+                operator,
+                input,
+                timing,
+            }
+            | CfgValueKind::TransitionDerivative {
+                operator,
+                input,
+                timing,
+                ..
+            } => {
+                let operand = match kind {
+                    CfgValueKind::TransitionDerivative {
+                        input_derivative, ..
+                    } => *input_derivative,
+                    _ => *input,
+                };
+                let input_derivative = self.derivative(operand, lane)?;
+                Some(self.push(
+                    CfgValueType::Real,
+                    CfgValueKind::TransitionDerivative {
+                        operator: *operator,
+                        input: *input,
+                        timing: *timing,
+                        input_derivative,
+                    },
+                ))
+            }
             CfgValueKind::Laplace {
                 operator,
                 input,
@@ -3008,6 +3045,34 @@ impl<'a> AdBuilder<'a> {
                         max_rise_derivative,
                         max_fall: *max_fall,
                         max_fall_derivative,
+                    },
+                ))
+            }
+            CfgValueKind::Transition {
+                operator,
+                input,
+                timing,
+            }
+            | CfgValueKind::TransitionDerivative {
+                operator,
+                input,
+                timing,
+                ..
+            } => {
+                let operand = match kind {
+                    CfgValueKind::TransitionDerivative {
+                        input_derivative, ..
+                    } => *input_derivative,
+                    _ => *input,
+                };
+                let input_derivative = self.derivatives[usize::from(operand)]?;
+                Some(self.push(
+                    CfgValueType::Lanes(target),
+                    CfgValueKind::TransitionDerivative {
+                        operator: *operator,
+                        input: *input,
+                        timing: *timing,
+                        input_derivative,
                     },
                 ))
             }

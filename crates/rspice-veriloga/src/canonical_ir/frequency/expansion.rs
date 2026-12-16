@@ -417,6 +417,7 @@ fn append_activity(
                     | CfgValueKind::DdtDerivative { .. }
                     | CfgValueKind::LaplaceDerivative { .. }
                     | CfgValueKind::SlewDerivative { .. }
+                    | CfgValueKind::TransitionDerivative { .. }
                     | CfgValueKind::ZiDerivative { .. }
                     | CfgValueKind::AbsDelayDerivative { order: 1, .. }
                     | CfgValueKind::IntegralDerivative { .. }
@@ -527,6 +528,11 @@ fn append_activity(
                         ..
                     }
                     | CfgValueKind::SlewDerivative {
+                        operator,
+                        input_derivative,
+                        ..
+                    }
+                    | CfgValueKind::TransitionDerivative {
                         operator,
                         input_derivative,
                         ..
@@ -725,6 +731,11 @@ fn value_powers(
             ..
         }
         | CfgValueKind::SlewDerivative {
+            operator,
+            input_derivative,
+            ..
+        }
+        | CfgValueKind::TransitionDerivative {
             operator,
             input_derivative,
             ..
@@ -980,6 +991,9 @@ impl Expansion<'_> {
             | CfgValueKind::SlewDerivative {
                 input_derivative, ..
             }
+            | CfgValueKind::TransitionDerivative {
+                input_derivative, ..
+            }
             | CfgValueKind::ZiDerivative {
                 input_derivative, ..
             } => {
@@ -989,6 +1003,7 @@ impl Expansion<'_> {
                         operator, order: 1, ..
                     }
                     | CfgValueKind::SlewDerivative { operator, .. }
+                    | CfgValueKind::TransitionDerivative { operator, .. }
                     | CfgValueKind::ZiDerivative { operator, .. } => {
                         self.products.without_site(power, operator)
                     }

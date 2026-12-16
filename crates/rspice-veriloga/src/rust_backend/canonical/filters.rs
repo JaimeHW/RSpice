@@ -26,6 +26,7 @@ pub(super) struct FilterPlan {
     pub(super) zi: Vec<(ExprId, ZiRuntimeLayout)>,
     pub(super) delay: Vec<(ExprId, bool)>,
     pub(super) slew: Vec<ExprId>,
+    transition: Vec<Option<f64>>,
     history_fields: HashMap<ExprId, &'static str>,
     pub(super) coupled_tolerances: Vec<(usize, f64)>,
     pub(super) slots: HashMap<ExprId, usize>,
@@ -38,6 +39,33 @@ impl FilterPlan {
     ) -> Result<Self, RustBackendError> {
         let mut plan = Self::default();
         for value in &function.values {
+            if let CfgValueKind::Transition { operator, .. } = &value.kind
+                && !plan.slots.contains_key(operator)
+            {
+                let tolerance = match &artifact.hir.expressions[usize::from(*operator)].kind {
+                    HirExprKind::Call { args, .. } if args.len() > 4 => {
+                        match artifact.hir.expressions[usize::from(args[4])].kind {
+                            HirExprKind::Number { value, .. }
+                                if value.is_finite() && value >= 0. =>
+                            {
+                                Some(value)
+                            }
+                            _ => {
+                                return Err(unsupported(
+                                    artifact,
+                                    format!(
+                                        "transition site {operator} needs a resolved nonnegative time tolerance"
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                    _ => None,
+                };
+                plan.slots.insert(*operator, plan.transition.len());
+                plan.history_fields.insert(*operator, "transition");
+                plan.transition.push(tolerance);
+            }
             if let CfgValueKind::Slew { operator, .. } = &value.kind
                 && !plan.slots.contains_key(operator)
             {
@@ -288,6 +316,21 @@ impl FilterPlan {
         }
         if !self.slew.is_empty() {
             write!(ext.new_initializers, ".with_slew({})", self.slew.len()).unwrap();
+        }
+        if !self.transition.is_empty() {
+            write!(
+                ext.new_initializers,
+                ".with_transition(&{:?})?",
+                self.transition
+            )
+            .unwrap();
+            ext.impl_methods.push_str(r#"    /// Date a discrete input change at its accepted step, or clear its origin.
+    pub fn set_transition_input_step_origin(&mut self,origin:Option<f64>)->Result<(),String>{self.histories.set_transition_input_step_origin(origin)}
+    /// If a trial crossed this corner too far, retry at the returned time.
+    pub fn transition_corner_refinement_time(&self)->Option<f64>{self.histories.transition_corner_refinement_time()}
+"#);
+        }
+        if !self.slew.is_empty() || !self.transition.is_empty() {
             ext.promote_operating_point
                 .push_str("        self.histories.promote_operating_point();\n");
         }

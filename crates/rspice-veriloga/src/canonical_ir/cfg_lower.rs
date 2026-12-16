@@ -540,6 +540,7 @@ struct CfgLowerer<'a> {
     /// Gate task-only work by the executable dispatch journal permission.
     runtime_task_gate: bool,
     record_observations: bool,
+    lower_transitions: bool,
     /// Whether each noise process publishes its site magnitudes as well as its
     /// exit-merged ones. See [`CfgNoiseProcess::site`].
     noise_site_values: bool,
@@ -1069,6 +1070,7 @@ struct CfgLowerMode {
     /// Gate task-only work by the executable dispatch journal permission.
     runtime_task_gate: bool,
     record_observations: bool,
+    lower_transitions: bool,
     /// Lower only what raw grouped-noise metadata needs.
     noise_metadata_only: bool,
     /// Publish each noise process's magnitudes as its own *site* computed them,
@@ -1144,6 +1146,7 @@ impl CfgLowerMode {
         record_tasks: true,
         runtime_task_gate: false,
         record_observations: false,
+        lower_transitions: true,
         noise_metadata_only: false,
         noise_site_values: false,
         lower_prologue: true,
@@ -1156,6 +1159,7 @@ impl CfgLowerMode {
         record_tasks: false,
         runtime_task_gate: false,
         record_observations: false,
+        lower_transitions: false,
         noise_metadata_only: false,
         noise_site_values: true,
         lower_prologue: true,
@@ -1168,6 +1172,7 @@ impl CfgLowerMode {
         record_tasks: false,
         runtime_task_gate: false,
         record_observations: false,
+        lower_transitions: false,
         noise_metadata_only: true,
         noise_site_values: false,
         lower_prologue: true,
@@ -1218,6 +1223,7 @@ impl<'a> CfgLowerer<'a> {
             record_tasks: mode.record_tasks,
             runtime_task_gate: mode.runtime_task_gate,
             record_observations: mode.record_observations,
+            lower_transitions: mode.lower_transitions,
             noise_site_values: mode.noise_site_values,
             lower_prologue: mode.lower_prologue,
             frozen_event_state: mode.frozen_event_state,
@@ -3903,6 +3909,33 @@ impl<'a> CfgLowerer<'a> {
             return self.real_constant(0.0);
         }
         match (lowered.as_str(), args.len()) {
+            ("transition", 1..=5) if self.lower_transitions => {
+                let input = self.expr(args[0]);
+                let timing = |this: &mut Self, n: usize| {
+                    args.get(n)
+                        .copied()
+                        .filter(|id| {
+                            !matches!(
+                                this.hir.expressions[usize::from(*id)].kind,
+                                HirExprKind::NullArgument
+                            )
+                        })
+                        .map(|id| this.expr(id))
+                };
+                let delay = timing(self, 1).unwrap_or_else(|| self.real_constant(0.));
+                let rise = timing(self, 2)
+                    .unwrap_or_else(|| self.real_constant(self.hir.default_transition));
+                let fall = timing(self, 3).unwrap_or(rise);
+                self.builder.push(
+                    self.block,
+                    CfgValueType::Real,
+                    CfgValueKind::Transition {
+                        operator: expression,
+                        input,
+                        timing: [delay, rise, fall],
+                    },
+                )
+            }
             // With both optional rates omitted the LRM defines `slew` as an
             // exact stateless passthrough, so the CFG can lower it directly.
             ("slew", 1) => self.expr(args[0]),
