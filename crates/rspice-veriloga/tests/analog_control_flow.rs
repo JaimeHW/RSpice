@@ -218,3 +218,28 @@ fn long_logical_chains_skip_the_last_failing_operand() {
         check(&mut f.device("X", &[1, 2]), 0., expected, 0.);
     }
 }
+
+#[test]
+fn case_search_stops_at_the_first_matching_label() {
+    for (selection, want) in [
+        ("case(1) 1:j=2; bump(i):j=3; endcase", 2.),
+        ("case(1) bump(i):j=3; 1:j=2; endcase", 13.),
+        ("case(1) default:j=7; 1,bump(i):j=2; endcase", 2.),
+        (
+            "case(2) bump(i),bump(i),bump(i):j=2; default:j=7; endcase",
+            22.,
+        ),
+        (
+            "case(3) bump(i):j=2; default:j=7; bump(i):j=5; endcase",
+            27.,
+        ),
+        ("case(3) bump(i):j=2; bump(i):j=5; endcase", 20.),
+        ("case(bump(i)) 0:j=2; 1:j=3; 1:j=5; endcase", 13.),
+        ("case(i) bump(i):j=3; 0:j=2; endcase", 12.),
+        ("case(1) 1:j=2; 7/i:j=3; endcase", 2.),
+        ("case(1) 1,7/i:j=2; default:j=5; endcase", 2.),
+    ] {
+        let f = model(BUMP, &format!("i=0; j=0; {selection} I(p)<+10*i+j;"));
+        check(&mut f.device("X", &[1, 2]), 0., want, 0.);
+    }
+}

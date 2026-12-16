@@ -3910,15 +3910,10 @@ impl SemanticAnalyzer {
                 // so an `x` or `z` selector takes its own arm or the default
                 // rather than refusing the read.
                 let compares_bits = self.analog_case_compares_bits(case_stmt);
-                // The selector and ALL match comparisons are evaluated
-                // before any arm executes (LRM case semantics); snapshot
-                // them so arm bodies cannot perturb later guards. Analog
-                // code cannot write discrete storage, so a bit comparison
-                // reads its selector where it compares.
                 let compares_strings = !compares_bits && self.is_string_operand(&case_stmt.expr);
-                let (selector, unsnapshotted_selector, mut dynamic_case) = if compares_bits {
-                    let none = Self::number_expr(0.0, case_stmt.span);
-                    (none.clone(), none, true)
+                let (selector, mut dynamic_case) = if compares_bits {
+                    // Analog code cannot write discrete storage.
+                    (None, true)
                 } else {
                     let selector = if compares_strings {
                         self.string_comparison_operand(&case_stmt.expr)?
@@ -3926,104 +3921,99 @@ impl SemanticAnalyzer {
                         self.lower_expression_with_side_effects(&case_stmt.expr, module, sink)?
                     };
                     let dynamic = !self.expression_is_simulation_invariant(&selector);
-                    // The structured form keeps the comparisons as written; a
-                    // case arm's condition is evaluated once at its branch, so
-                    // the snapshot the flat form needs would only be a
-                    // variable the region body never assigns.
-                    let unsnapshotted = selector.clone();
-                    let selector = self.snapshot_guard(selector, case_stmt.span, module, sink)?;
-                    (selector, unsnapshotted, dynamic)
+                    let selector = if !dynamic
+                        && matches!(selector, Expression::Number(_) | Expression::Identifier(_))
+                    {
+                        selector
+                    } else {
+                        // A later label may change the variable being tested.
+                        // Both execution forms need the same captured selector.
+                        self.capture_case_selector(selector, case_stmt.span, module, sink)?
+                    };
+                    (Some(selector), dynamic)
                 };
 
-                let mut item_guards: Vec<Option<Expression>> = Vec::new();
-                let mut unsnapshotted_guards: Vec<Option<Expression>> = Vec::new();
+                // VAMS 2.4 section 5.8.3 specifies a linear search. The flat
+                // stream gates each label's effects and comparison with all
+                // earlier misses. The region tree puts that same prelude on
+                // the preceding arm's else edge.
+                let mut prior_match: Option<Expression> = None;
+                let mut labels = Vec::new();
                 for item in &case_stmt.items {
-                    let mut item_match: Option<Expression> = None;
-                    let mut unsnapshotted_match: Option<Expression> = None;
-                    for m in &item.matches {
-                        let (eq, raw_eq) = if compares_bits {
-                            let matched =
-                                self.lower_case_match(&case_stmt.expr, m, "case", m.span())?;
-                            (matched.clone(), matched)
-                        } else {
-                            let m_lowered = if compares_strings {
-                                if !self.is_string_operand(m) {
+                    if let Some(prior) = &prior_match {
+                        self.guard_stack.push(Self::not_expr(prior.clone()));
+                    }
+                    self.open_region();
+                    let mut matches = None;
+                    for label in &item.matches {
+                        let eq = if let Some(selector) = &selector {
+                            let operand = if compares_strings {
+                                if !self.is_string_operand(label) {
                                     return Err(CompileError::Semantic(SemanticError::new(
                                         SemanticErrorKind::TypeMismatch {
                                             expected: "a string, as the case selector is".into(),
                                             found: "a value that is not a string".into(),
                                             context: "a case item".into(),
                                         },
-                                        m.span(),
+                                        label.span(),
                                     )));
                                 }
-                                self.string_comparison_operand(m)?
+                                self.string_comparison_operand(label)?
                             } else {
-                                self.lower_expression_with_side_effects(m, module, sink)?
+                                label.clone()
                             };
-                            dynamic_case |= !self.expression_is_simulation_invariant(&m_lowered);
-                            (
-                                Self::binary_expr(
-                                    BinaryOp::Eq,
-                                    selector.clone(),
-                                    m_lowered.clone(),
-                                ),
-                                Self::binary_expr(
-                                    BinaryOp::Eq,
-                                    unsnapshotted_selector.clone(),
-                                    m_lowered,
-                                ),
-                            )
+                            Self::binary_expr(BinaryOp::Eq, selector.clone(), operand)
+                        } else {
+                            self.lower_case_match(&case_stmt.expr, label, "case", label.span())?
                         };
-                        item_match = Some(match item_match {
-                            Some(acc) => Self::binary_expr(BinaryOp::Or, acc, eq),
+                        matches = Some(match matches {
+                            Some(previous) => Self::binary_expr(BinaryOp::Or, previous, eq),
                             None => eq,
                         });
-                        unsnapshotted_match = Some(match unsnapshotted_match {
-                            Some(acc) => Self::binary_expr(BinaryOp::Or, acc, raw_eq),
-                            None => raw_eq,
-                        });
                     }
-                    let snapshotted = match item_match {
-                        Some(expr) => {
-                            Some(self.snapshot_guard(expr, case_stmt.span, module, sink)?)
+                    let condition = matches.expect("a non-default arm has at least one label");
+                    // Comma-separated labels use the same short circuit as
+                    // logical OR. Bit and string projections are already lowered.
+                    let condition = if compares_bits || compares_strings {
+                        condition
+                    } else {
+                        self.lower_expression_with_side_effects(&condition, module, sink)?
+                    };
+                    dynamic_case |= !self.expression_is_simulation_invariant(&condition);
+                    let prelude = self.close_region();
+                    let (matched, site) = self.snapshot_guard_with_site(
+                        condition.clone(),
+                        case_stmt.span,
+                        module,
+                        sink,
+                    )?;
+                    if prior_match.is_some() {
+                        self.guard_stack.pop();
+                    }
+                    // A skipped snapshot is false. Accumulating misses in a
+                    // separate flat temporary keeps large case statements linear.
+                    let guard = match prior_match {
+                        Some(prior) => {
+                            let guard = Self::binary_expr(
+                                BinaryOp::And,
+                                matched.clone(),
+                                Self::not_expr(prior.clone()),
+                            );
+                            let either = Self::binary_expr(BinaryOp::Or, prior, matched);
+                            prior_match =
+                                Some(self.snapshot_guard(either, case_stmt.span, module, sink)?);
+                            guard
                         }
-                        None => None,
+                        None => {
+                            prior_match = Some(matched.clone());
+                            matched
+                        }
                     };
-                    item_guards.push(snapshotted);
-                    unsnapshotted_guards.push(unsnapshotted_match);
+                    labels.push((guard, condition, site, prelude));
                 }
-
-                // OR of all guards matched so far (case items are priority
-                // ordered: the first matching item wins)
-                let mut prior_match: Option<Expression> = None;
-                // Structured arms, each holding the item's own match condition
-                // rather than the flat form's `match AND NOT prior`. Priority
-                // becomes the nesting below, which is what lets the CFG emit
-                // one branch per arm instead of an accumulating conjunction.
-                let mut arms: Vec<(Expression, Vec<AnalyzedRegion>)> = Vec::new();
-
-                for ((item, item_match), unsnapshotted_match) in case_stmt
-                    .items
-                    .iter()
-                    .zip(item_guards)
-                    .zip(unsnapshotted_guards)
+                let mut arms = Vec::new();
+                for (item, (guard, condition, site, prelude)) in case_stmt.items.iter().zip(labels)
                 {
-                    let (Some(item_match), Some(unsnapshotted_match)) =
-                        (item_match, unsnapshotted_match)
-                    else {
-                        continue;
-                    };
-
-                    let guard = match &prior_match {
-                        Some(prior) => Self::binary_expr(
-                            BinaryOp::And,
-                            item_match.clone(),
-                            Self::not_expr(prior.clone()),
-                        ),
-                        None => item_match.clone(),
-                    };
-
                     self.guard_stack.push(guard);
                     self.open_region();
                     if dynamic_case {
@@ -4036,12 +4026,7 @@ impl SemanticAnalyzer {
                     arm_result?;
                     let body = self.close_region();
                     self.guard_stack.pop();
-                    arms.push((unsnapshotted_match, body));
-
-                    prior_match = Some(match prior_match {
-                        Some(prior) => Self::binary_expr(BinaryOp::Or, prior, item_match),
-                        None => item_match,
-                    });
+                    arms.push((condition, site, prelude, body));
                 }
 
                 let mut chain: Vec<AnalyzedRegion> = Vec::new();
@@ -4076,23 +4061,15 @@ impl SemanticAnalyzer {
                     }
                 }
 
-                // Fold innermost-first so arm order becomes else-nesting depth.
-                // A case arm's structured condition is `raw_selector == match`
-                // while its executed counterpart is `__guardN == match`: the two
-                // are different expressions, not two copies of one, so no site
-                // pairs them. Every state operator reachable from either lives
-                // in the selector or a match expression, each of which is
-                // snapshotted into its own paired statement — and
-                // `HirExecutedCorrespondence` refuses by name if one ever ends
-                // up outside a paired subtree.
-                for (condition, then_body) in arms.into_iter().rev() {
-                    chain = vec![AnalyzedRegion::Conditional {
+                for (condition, condition_site, mut prelude, then_body) in arms.into_iter().rev() {
+                    prelude.push(AnalyzedRegion::Conditional {
                         condition,
-                        condition_site: None,
+                        condition_site,
                         then_body,
                         else_body: chain,
                         span: case_stmt.span,
-                    }];
+                    });
+                    chain = prelude;
                 }
                 for region in chain {
                     self.record_region(region);
@@ -4735,6 +4712,16 @@ impl SemanticAnalyzer {
         Ok(())
     }
 
+    fn capture_case_selector(
+        &mut self,
+        selector: Expression,
+        span: Span,
+        module: &mut AnalyzedModule,
+        sink: &mut Vec<AnalyzedStatement>,
+    ) -> CompileResult<Expression> {
+        Ok(self.capture_guard(selector, span, module, sink, true)?.0)
+    }
+
     /// Materialize a guard expression into a synthesized variable assigned
     /// once at this point in the statement stream.
     ///
@@ -4742,7 +4729,7 @@ impl SemanticAnalyzer {
     /// assign variables their own guard reads, and re-evaluating the raw
     /// expression inside each guarded assignment would observe the
     /// mutation (e.g. `if (x == UNSET) x = a; else x = x + b;` must never
-    /// run both arms). Trivial guards (literals, identifiers) pass through.
+    /// run both arms). Only numeric literals pass through.
     fn snapshot_guard(
         &mut self,
         condition: Expression,
@@ -4759,7 +4746,7 @@ impl SemanticAnalyzer {
     /// was stamped with.
     ///
     /// `None` means the condition passed through unsnapshotted, which happens
-    /// for exactly an identifier or a numeric literal — neither of which owns a
+    /// for a numeric literal, which cannot own a
     /// state record, so an unpaired condition is a leaf rather than a hole.
     fn snapshot_guard_with_site(
         &mut self,
@@ -4767,6 +4754,17 @@ impl SemanticAnalyzer {
         span: Span,
         module: &mut AnalyzedModule,
         sink: &mut Vec<AnalyzedStatement>,
+    ) -> CompileResult<(Expression, Option<AnalogSiteId>)> {
+        self.capture_guard(condition, span, module, sink, false)
+    }
+
+    fn capture_guard(
+        &mut self,
+        condition: Expression,
+        span: Span,
+        module: &mut AnalyzedModule,
+        sink: &mut Vec<AnalyzedStatement>,
+        record_region: bool,
     ) -> CompileResult<(Expression, Option<AnalogSiteId>)> {
         // A variable can be changed by the selected arm. Only literals are
         // intrinsically stable across execution of both flattened guards.
@@ -4806,21 +4804,25 @@ impl SemanticAnalyzer {
         // that zero: real arithmetic makes the quotient an infinity the
         // comparison discards, and the small-signal replay's complex
         // arithmetic makes it NaN and refuses the device.
-        let expression_guard = self.active_site_guard();
-        let expression = self.apply_guard(condition, Self::number_expr(0.0, span));
         let site = self.next_analog_site();
-        sink.push(AnalyzedStatement::Assignment(AnalyzedAssignment {
+        let mut assignment = AnalyzedAssignment {
             occurrence_source: None,
             target: name.clone(),
             var_index,
             index: None,
-            expression,
+            expression: condition,
             site,
-            expression_guard,
+            expression_guard: self.active_site_guard(),
             expr_type: ValueType::Real,
             span,
             unfiltered_initial_step_guard: None,
-        }));
+        };
+        if record_region {
+            self.record_region(AnalyzedRegion::Assignment(assignment.clone()));
+        }
+        assignment.expression =
+            self.apply_guard(assignment.expression, Self::number_expr(0.0, span));
+        sink.push(AnalyzedStatement::Assignment(assignment));
 
         Ok((
             Expression::Identifier(Identifier { name, span }),
