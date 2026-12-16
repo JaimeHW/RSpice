@@ -1820,10 +1820,8 @@ fn probe_charge_pairs(
 #[derive(Default)]
 struct ReactiveTally {
     models: usize,
-    /// Pairs the CFG route stamps, the shipped route does not, and whose
-    /// complex-step derivative is nonzero — a capacitance missing from the
-    /// shipped AC matrix. Reported, not asserted: it is a defect in the route
-    /// this lane is replacing, not in the one it is building.
+    /// Nonzero CFG charge derivatives absent from the direct reactive
+    /// entry list. Ordered Jacobian replay can still supply those entries.
     cfg_only_nonzero: usize,
     /// Models whose CFG carries no stored charge at all, so there is no
     /// reactive matrix to lower.
@@ -1847,14 +1845,12 @@ struct ReactiveTally {
 ///
 /// # What a reactive Jacobian is, and why it is a second program set
 ///
-/// The shipped route keeps `dQ/dx` apart from `dI/dx` because the two are
-/// stamped by different callers at different times: the conduction matrix goes
-/// into every Newton iteration, while `StampProgram::reactive_jacobians` is
-/// read only by `VerilogADevice::stamp_reactive`, whose caller multiplies each
-/// entry by `jω`. Transient does not use it at all — there the `ddt` operator
-/// carries its own companion coefficient inside the residual, and its
-/// derivative is `ddt_companion`, which is already in the conduction matrix. So
-/// this is the small-signal capacitance matrix and nothing else.
+/// This census compares the direct `StampProgram::reactive_jacobians`
+/// list with CFG charge derivatives. For an assigned `ddt`, reactive
+/// stamping instead replays the compiled Jacobians with derivative seeds.
+/// Complex AC and pole-zero analysis also use compiled Jacobians, so a
+/// difference in these lists alone cannot establish a missing AC entry.
+/// In transient analysis each `ddt` carries its own companion coefficient.
 ///
 /// # Where the charge comes from on this route
 ///
@@ -2019,16 +2015,9 @@ fn the_cfg_reactive_jacobian_route_agrees_with_the_interpreter_and_the_oracles()
         tally.sparsity.cfg_only += cfg_only;
         tally.sparsity.shipped_only += shipped_only;
 
-        // Both directions get asked the same question, because for the
-        // reactive matrix both are findings and they are different ones.
-        //
-        // * A **shipped-only** pair with a nonzero `d(charge)/d(unknown)`
-        //   is a capacitance *this* route drops.
-        // * A **cfg-only** pair with a nonzero one is a capacitance the
-        //   *shipped* route drops — `DeviceIR::extract_charge` refuses a
-        //   `ddt` in a shape it does not know and logs a warning rather
-        //   than failing, so a whole reactive row can be missing from the
-        //   AC matrix with nothing but a log line to say so.
+        // Probe both directions. A nonzero shipped-only pair is a
+        // capacitance the CFG route drops. A nonzero CFG-only pair can
+        // come from an alias the direct charge extractor cannot follow.
         let probe = |pairs: Vec<(usize, usize)>, sink: &mut ChargeProbe| {
             probe_charge_pairs(
                 pairs,
@@ -2217,7 +2206,7 @@ fn the_cfg_reactive_jacobian_route_agrees_with_the_interpreter_and_the_oracles()
                 .unwrap_or_default(),
             cfg_only_probe
                 .case
-                .map(|case| format!(" SHIPPED_DROPS_CAPACITANCE[{case}]"))
+                .map(|case| format!(" NO_DIRECT_REACTIVE_ENTRY[{case}]"))
                 .unwrap_or_default(),
             worst_case
                 .map(|case| format!(" worst_case[{case}]"))
