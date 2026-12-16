@@ -379,3 +379,148 @@ fn held_converters_take_part_as_their_held_stamps() {
         1.0e-9,
     );
 }
+
+/// A unity current summing node followed by a voltage-output stage.
+fn sampled_deck(body: &str, extra: &str, card: &str) -> (SourceFile, Netlist) {
+    let source = SourceFile::new(&format!(
+        "module dut(i,o); inout i,o; electrical i,o; analog I(o) <+ V(o) - ({body}); endmodule"
+    ));
+    let deck = parse(&format!(
+        "* study\ni1 0 i dc 0 ac 1\nri i 0 1\nx1 i o dut\n.va \"{}\" dut\n{extra}\n.pz i 0 o 0 cur pz {card}\n.end\n",
+        source.path()
+    ));
+    (source, deck)
+}
+
+#[test]
+fn sampled_study_returns_z_roots_and_keeps_exact_pz_independent() {
+    use rspice_core::analysis::pole_zero::{PzMethod, PzOperator};
+    let (_source, deck) = sampled_deck("zi_nd(V(i), '{1.0, -0.25}, '{1.0, -0.5}, 1e-3)", "", "");
+    let engine = Engine::default();
+    let result = engine
+        .run_pz_study(
+            &deck,
+            &deck.analyses[0],
+            PzMethod::Sampled {
+                max_frequency_hz: 499.0,
+            },
+        )
+        .unwrap();
+    assert_roots("z poles", &result.poles, &real(&[0.5]), 1e-10);
+    assert_roots("z zeros", &result.zeros, &real(&[0.25]), 1e-10);
+    assert!((result.dc_gain.unwrap() - 1.5).abs() < 1e-10);
+    assert_eq!(result.sites.len(), 1);
+    assert_eq!(result.sites[0].instance, "x1");
+    assert!(matches!(
+        result.sites[0].operator,
+        PzOperator::Sampled {
+            filter: 0,
+            period_s: 0.001,
+            first_sample_s: 0.0,
+            transition_s: 1e-9
+        }
+    ));
+    for hz in [0.0, 80.0, 333.0, 499.0] {
+        let z = Complex64::from_polar(1.0, std::f64::consts::TAU * hz * 0.001);
+        let response = result.leading_gain.unwrap() * (z - result.zeros[0]) / (z - result.poles[0]);
+        assert!((response - (z - 0.25) / (z - 0.5)).norm() < 1e-10);
+    }
+    let error = engine
+        .run_pz(&deck, node(&deck, "i"), node(&deck, "o"))
+        .unwrap_err();
+    assert!(error.to_string().contains("zi_*"), "{error}");
+}
+
+#[test]
+fn pade_study_returns_approximation_roots_and_operator_bound() {
+    use rspice_core::analysis::pole_zero::{PzMethod, PzOperator};
+    let (_source, deck) = sampled_deck("absdelay(V(i), 1e-3)", "", "");
+    let engine = Engine::default();
+    let method = PzMethod::DelayPade {
+        max_frequency_hz: 50.0,
+        max_operator_error: 0.003,
+    };
+    let result = engine
+        .run_pz_study(&deck, &deck.analyses[0], method)
+        .unwrap();
+    assert_roots("Padé poles", &result.poles, &real(&[-2000.0]), 1e-10);
+    assert_roots("Padé zeros", &result.zeros, &real(&[2000.0]), 1e-10);
+    assert!((result.dc_gain.unwrap() - 1.0).abs() < 1e-10);
+    assert_eq!(result.sites.len(), 1);
+    let PzOperator::DelayPade {
+        operator_error_bound: bound,
+        ..
+    } = result.sites[0].operator
+    else {
+        panic!()
+    };
+    for hz in [0.0, 1.0, 10.0, 50.0] {
+        let s = Complex64::new(0.0, std::f64::consts::TAU * hz);
+        let response = result.leading_gain.unwrap() * (s - result.zeros[0]) / (s - result.poles[0]);
+        assert!((response - (-s * 0.001).exp()).norm() <= bound);
+    }
+    assert!(
+        engine
+            .run_pole_spectrum(&deck)
+            .unwrap_err()
+            .to_string()
+            .contains("absdelay")
+    );
+}
+
+#[test]
+fn specialized_studies_fail_outside_their_domain() {
+    use rspice_core::analysis::pole_zero::PzMethod;
+    let sampled = PzMethod::Sampled {
+        max_frequency_hz: 100.0,
+    };
+    let pade = PzMethod::DelayPade {
+        max_frequency_hz: 100.0,
+        max_operator_error: 1e-4,
+    };
+    let engine = Engine::default();
+    for (body, extra, method, expected) in [
+        (
+            "zi_nd(V(i), '{1.0}, '{1.0, -0.5}, 1e-3)",
+            "c1 i 0 1p",
+            sampled,
+            "continuous states",
+        ),
+        (
+            "zi_nd(V(i), '{1.0}, '{1.0, -0.5}, 5e-3)",
+            "",
+            sampled,
+            "Nyquist",
+        ),
+        (
+            "zi_nd(V(i), '{1.0}, '{1.0, -0.5}, 1e-3)+zi_nd(V(i), '{1.0}, '{1.0, -0.25}, 2e-3)",
+            "",
+            sampled,
+            "common period",
+        ),
+        (
+            "zi_nd(V(i), '{1.0}, '{1.0,-0.25}, 1e-3, 2e-3)",
+            "",
+            sampled,
+            "transition width",
+        ),
+        ("absdelay(V(i), 1e-3)", "", pade, "operator bound"),
+        ("absdelay(V(i), 1e-3)", "", sampled, "absdelay"),
+        ("V(i)", "", sampled, "no participating"),
+        ("idtmod(V(i), 0.0, 1.0)", "", pade, "wrap discontinuity"),
+    ] {
+        let (_source, deck) = sampled_deck(body, extra, "");
+        let error = engine
+            .run_pz_study(&deck, &deck.analyses[0], method)
+            .unwrap_err();
+        assert!(
+            error.to_string().contains(expected),
+            "{body} {extra}: {error}"
+        );
+    }
+    let (_source, deck) = sampled_deck("absdelay(V(i), 1e-3)", ".tran 1u 5u", "actimes=1u");
+    let error = engine
+        .run_pz_study(&deck, deck.analyses.last().unwrap(), pade)
+        .unwrap_err();
+    assert!(error.to_string().contains("ACTIMES"), "{error}");
+}

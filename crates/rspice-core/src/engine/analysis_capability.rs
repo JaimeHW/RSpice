@@ -240,7 +240,7 @@ pub enum InstanceGate {
     /// keep their own tokens (`analysis.hb.device`, `analysis.pz.device`, …).
     PeriodicContracts,
     /// A rational `G + sC` descriptor: every Verilog-A device and host
-    /// analog half is free of `absdelay`, `zi_*` and `idtmod`.
+    /// analog half is compatible with the selected pole-zero method.
     RationalDescriptor,
     /// The transient-noise render plan, which refuses its first process it
     /// cannot render.
@@ -374,7 +374,7 @@ const fn rational_descriptor(evidence: &'static [&'static str]) -> CellSupport {
     CellSupport::Restricted {
         gate: InstanceGate::RationalDescriptor,
         token: "analysis.pz.non_rational_operator",
-        condition: "every Verilog-A analog body without absdelay, zi_* or idtmod, whose ddt, idt and laplace_* operators become explicit G + sC descriptor states",
+        condition: "an exact continuous descriptor for ddt, idt, laplace_* and stationary interior idtmod. Separate studies support sampled zi_* and explicitly bounded absdelay approximations",
         evidence,
     }
 }
@@ -907,6 +907,7 @@ fn xspice_is_analog_only(instance: &crate::xspice::XspiceInstance) -> bool {
 fn rational_descriptor_refusal(
     circuit: &CircuitData,
     analysis: CapabilityAnalysis,
+    permits: impl Fn(&str) -> bool,
 ) -> Option<UnsupportedCapabilityError> {
     #[cfg(feature = "veriloga")]
     {
@@ -923,7 +924,7 @@ fn rational_descriptor_refusal(
             // branch. The measured descriptor checks that after the bias
             // solve, when the integrand and phase are both available.
             let blockers = device.small_signal_descriptor_blockers();
-            if let Some(&operator) = blockers.iter().find(|&&op| op != "idtmod") {
+            if let Some(&operator) = blockers.iter().find(|&&op| !permits(op)) {
                 let module = device.model_name().to_owned();
                 return Some(
                     UnsupportedCapabilityError::new(
@@ -935,6 +936,11 @@ fn rational_descriptor_refusal(
                             analysis.label()
                         ),
                     )
+                    .with_suggestion(match operator {
+                        "absdelay" => "For a bounded approximation use pz-study --method delay-pade with --max-hz and --max-operator-error, or use AC for the exact frequency response.",
+                        "zi_*" => "For a common sample clock use pz-study --method sampled with --max-hz below Nyquist, or run AC.",
+                        _ => "Use a fresh operating point with zero integrand and an interior phase, or run a transient analysis.",
+                    })
                     .for_analysis_kind(analysis.kind())
                     .for_instance(instance)
                     .for_module(module),
@@ -942,7 +948,7 @@ fn rational_descriptor_refusal(
             }
         }
     }
-    let _ = (circuit, analysis);
+    let _ = (circuit, analysis, permits);
     None
 }
 
@@ -1575,7 +1581,30 @@ impl Engine {
         circuit: &CircuitData,
         analysis: CapabilityAnalysis,
     ) -> Result<(), SimulationError> {
-        Self::ensure_capability_on_carrier(circuit, analysis, None)
+        Self::ensure_capability_on_carrier(circuit, analysis, None, None)
+    }
+
+    /// A study authorizes just its named Verilog-A transfer. All unrelated
+    /// device, source and mixed-host restrictions remain in force.
+    #[cfg(feature = "veriloga")]
+    pub(in crate::engine) fn ensure_pz_study_capability(
+        circuit: &CircuitData,
+        operator: &'static str,
+    ) -> Result<(), SimulationError> {
+        Self::ensure_capability_on_carrier(circuit, CapabilityAnalysis::Pz, None, Some(operator))
+    }
+
+    /// A held-state linearization cannot prove stationarity from an initial
+    /// condition. Exact resumed PZ therefore retains its structural exclusions.
+    pub(in crate::engine) fn ensure_resumed_pz_capability(
+        circuit: &CircuitData,
+    ) -> Result<(), SimulationError> {
+        if let Some(refusal) =
+            rational_descriptor_refusal(circuit, CapabilityAnalysis::Pz, |_| false)
+        {
+            return Err(refusal.into());
+        }
+        Ok(())
     }
 
     /// [`Self::ensure_analysis_capability`] for a periodic small-signal
@@ -1585,7 +1614,7 @@ impl Engine {
         analysis: CapabilityAnalysis,
         carrier: PeriodicCarrier,
     ) -> Result<(), SimulationError> {
-        Self::ensure_capability_on_carrier(circuit, analysis, Some(carrier))
+        Self::ensure_capability_on_carrier(circuit, analysis, Some(carrier), None)
     }
 
     /// The gate itself. Without a carrier, a cell that depends on one admits
@@ -1596,6 +1625,7 @@ impl Engine {
         circuit: &CircuitData,
         analysis: CapabilityAnalysis,
         carrier: Option<PeriodicCarrier>,
+        study_operator: Option<&'static str>,
     ) -> Result<(), SimulationError> {
         if let Some(refusal) = retained_state_refusal(circuit, analysis)
             .or_else(|| non_rational_transfer_refusal(circuit, analysis))
@@ -1614,7 +1644,12 @@ impl Engine {
                     | InstanceGate::NativeDeviceChecks
                     | InstanceGate::TransientNoiseRenderable => {}
                     InstanceGate::RationalDescriptor => {
-                        if let Some(refusal) = rational_descriptor_refusal(circuit, analysis) {
+                        if let Some(refusal) =
+                            rational_descriptor_refusal(circuit, analysis, |operator| {
+                                analysis == CapabilityAnalysis::Pz
+                                    && (operator == "idtmod" || Some(operator) == study_operator)
+                            })
+                        {
                             return Err(refusal.into());
                         }
                     }
@@ -1766,7 +1801,9 @@ pub(in crate::engine) fn event_shooting_capability_refusal(
         let refusal = match capability_cell(family, analysis) {
             CellSupport::Supported { .. } => None,
             CellSupport::Restricted { gate, .. } => match gate {
-                InstanceGate::RationalDescriptor => rational_descriptor_refusal(circuit, analysis),
+                InstanceGate::RationalDescriptor => {
+                    rational_descriptor_refusal(circuit, analysis, |_| false)
+                }
                 InstanceGate::HbAdmissibleVerilogA | InstanceGate::CarrierAdmitsVerilogA => {
                     hb_admission_refusal(circuit, family, analysis)
                 }

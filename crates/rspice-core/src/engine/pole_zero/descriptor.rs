@@ -98,10 +98,13 @@ pub(super) fn extraction_error(error: PoleZeroAnalysisError) -> SimulationError 
 }
 
 impl Engine {
-    pub(super) fn ensure_pz_circuit(circuit: &CircuitData) -> Result<(), SimulationError> {
-        Self::ensure_analysis_capability(circuit, crate::engine::CapabilityAnalysis::Pz)?;
+    pub(super) fn ensure_pz_circuit(
+        circuit: &CircuitData,
+        source: crate::engine::small_signal_bias::BiasSource,
+    ) -> Result<(), SimulationError> {
+        source.check_capability(circuit, crate::engine::CapabilityAnalysis::Pz)?;
         Self::ensure_supported_dynamic_charges(circuit, "Pole-zero")?;
-        Self::ensure_supported_pz_dynamic_state_descriptors(circuit)
+        Self::ensure_supported_pz_dynamic_state_descriptors(circuit, source)
     }
 
     /// The caller has prepared device caches at this accepted operating point.
@@ -111,8 +114,11 @@ impl Engine {
         matrix: &StaticMatrix,
         operating_point: &'a [Value],
         limits: ResourceLimits,
+        study: &mut StudyContext,
         abort: &dyn AbortSignal,
     ) -> Result<LinearizedDescriptor<'a>, SimulationError> {
+        #[cfg(not(feature = "veriloga"))]
+        let _ = study;
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
@@ -120,7 +126,7 @@ impl Engine {
         // Runtime devices and host analog halves are not in the base fill in
         // pole-zero mode; every one of them arrives through its descriptor.
         #[cfg(feature = "veriloga")]
-        let veriloga = VerilogADescriptor::collect(circuit, operating_point)?;
+        let veriloga = VerilogADescriptor::collect(circuit, operating_point, study)?;
         #[cfg(feature = "veriloga")]
         let veriloga_states = veriloga_state_count(&veriloga);
         #[cfg(not(feature = "veriloga"))]
@@ -142,6 +148,8 @@ impl Engine {
         )?;
         let g = Self::try_build_small_signal_pz_matrix(circuit, matrix, operating_point, 0.0)?;
         let c = Self::try_build_small_signal_pz_matrix(circuit, matrix, operating_point, 1.0)?;
+        #[cfg(feature = "veriloga")]
+        study.check_clock_domain(circuit, &c, !xspice.is_empty())?;
         #[cfg(feature = "veriloga")]
         let (mut g, mut c) = (g, c);
         #[cfg(feature = "veriloga")]
@@ -173,14 +181,23 @@ impl Engine {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
-        Self::ensure_pz_circuit(circuit)?;
+        Self::ensure_pz_circuit(
+            circuit,
+            crate::engine::small_signal_bias::BiasSource::OperatingPoint,
+        )?;
         circuit.refresh_jiles_atherton_inductances(operating_point);
         Self::prepare_small_signal_state(circuit, operating_point)?;
-        let spectrum =
-            Self::linearized_pz_descriptor(circuit, matrix, operating_point, limits, abort)?
-                .into_analyzer(limits)?
-                .pole_spectrum_with_abort(abort)
-                .map_err(extraction_error)?;
+        let spectrum = Self::linearized_pz_descriptor(
+            circuit,
+            matrix,
+            operating_point,
+            limits,
+            &mut StudyContext::default(),
+            abort,
+        )?
+        .into_analyzer(limits)?
+        .pole_spectrum_with_abort(abort)
+        .map_err(extraction_error)?;
         ResourceLimitError::ensure(
             ResourceKind::ResultValues,
             spectrum.poles.len().saturating_mul(2).saturating_add(5),
@@ -206,7 +223,10 @@ impl Engine {
         let setup = progress.stage(0.0, 0.2);
         let engine = self.resolved_for_netlist(netlist);
         let circuit = engine.build_circuit_with_abort(netlist, &setup)?;
-        Self::ensure_pz_circuit(&circuit)?;
+        Self::ensure_pz_circuit(
+            &circuit,
+            crate::engine::small_signal_bias::BiasSource::OperatingPoint,
+        )?;
         progress.report(0.2)?;
         let bias = progress.stage(0.2, 0.6);
         let crate::engine::small_signal_bias::SmallSignalBias {

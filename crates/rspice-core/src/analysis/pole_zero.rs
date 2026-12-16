@@ -32,6 +32,50 @@ use faer::Mat;
 use std::f64::consts::PI;
 use thiserror::Error;
 
+/// The requested domain or approximation for a Verilog-A pole-zero study.
+#[cfg(feature = "veriloga")]
+pub use rspice_veriloga::device::{PzMethod, PzOperator};
+
+/// A participating operator, identified by elaborated instance and compiled slot.
+#[cfg(feature = "veriloga")]
+#[derive(Clone, Debug, PartialEq)]
+pub struct PzSite {
+    /// Elaborated instance name.
+    pub instance: String,
+    /// Sample clock or approximation certificate for one site.
+    pub operator: PzOperator,
+}
+
+/// Result of an explicit sampled or approximate study.
+///
+/// Sampled roots are dimensionless z values. Their stability region is the
+/// open unit disk. Padé roots are in rad/s and belong to the approximating
+/// circuit. The per-delay error bound does not qualify circuit-level gains
+/// or root errors, especially in feedback. No continuous-time stability
+/// certificate or exact-result serialization is inherited by this type.
+#[cfg(feature = "veriloga")]
+#[derive(Clone, Debug)]
+pub struct PzStudyResult {
+    /// Domain, validity band and optional delay error tolerance.
+    pub method: PzMethod,
+    /// One entry per participating operator, in elaborated order.
+    pub sites: Vec<PzSite>,
+    /// Physical excitation quantity and port.
+    pub input: String,
+    /// Physical response port.
+    pub output: String,
+    /// Finite poles in the selected domain, if requested.
+    pub poles: Vec<Complex64>,
+    /// Finite zeros in the selected domain, if requested.
+    pub zeros: Vec<Complex64>,
+    /// H(1) for sampled transfers or H(0) for Padé transfers, if finite.
+    pub dc_gain: Option<Value>,
+    /// H(∞) in the selected variable, useful for reconstructing the transfer.
+    pub leading_gain: Option<Value>,
+    /// Ohms or dimensionless.
+    pub gain_unit: SignalUnit,
+}
+
 /// A pole-zero extraction failure that must not be represented as an empty
 /// or estimated root set.
 #[derive(Debug, Error)]

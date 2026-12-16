@@ -14,7 +14,7 @@ use crate::Complex64;
 use crate::device::veriloga::VerilogADevice;
 use crate::engine::UnsupportedCapabilityError;
 use crate::solver::ComplexMatrix;
-use rspice_veriloga::vm::{DescriptorIndex, SmallSignalDescriptor};
+use rspice_veriloga::vm::{DescriptorEntry, DescriptorIndex};
 
 /// The analysis type the descriptor is evaluated under: pole-zero is an AC
 /// linearization, so `analysis("ac")` reads true as it does for `.ac`.
@@ -22,7 +22,8 @@ const AC_ANALYSIS: u8 = 1;
 
 pub(super) struct VerilogADescriptor {
     instance: String,
-    descriptor: SmallSignalDescriptor,
+    entries: Vec<DescriptorEntry>,
+    state_count: usize,
 }
 
 fn invalid(instance: &str, detail: impl std::fmt::Display) -> SimulationError {
@@ -38,6 +39,7 @@ impl VerilogADescriptor {
     pub(super) fn collect(
         circuit: &CircuitData,
         op: &[Value],
+        study: &mut StudyContext,
     ) -> Result<Vec<Self>, SimulationError> {
         let devices = circuit
             .veriloga_devices()
@@ -52,7 +54,7 @@ impl VerilogADescriptor {
         });
         devices
             .chain(hosts)
-            .map(|(instance, device, time)| Self::linearize(instance, device, time, op))
+            .map(|(instance, device, time)| Self::linearize(instance, device, time, op, study))
             .collect()
     }
 
@@ -61,6 +63,7 @@ impl VerilogADescriptor {
         device: &VerilogADevice,
         time: Option<Value>,
         op: &[Value],
+        study: &mut StudyContext,
     ) -> Result<Self, SimulationError> {
         let mut cloned = device.clone();
         cloned
@@ -72,31 +75,52 @@ impl VerilogADescriptor {
                 .map_err(|error| invalid(&instance, error))?;
         }
         crate::device::veriloga::record_small_signal();
-        let descriptor = cloned.try_small_signal_descriptor(op).map_err(|error| {
-            if let rspice_veriloga::vm::VmError::NonRationalOperator(operator) = error {
-                SimulationError::from(
-                    UnsupportedCapabilityError::new(
-                        "analysis.pz.non_rational_operator",
-                        format!(
-                            "pole-zero analysis does not support Verilog-A instance \
-                             '{instance}' (module '{}'): it uses {operator}, which has no \
-                             finite rational G + sC descriptor",
-                            device.model_name()
-                        ),
-                    )
-                    .for_analysis_kind(crate::identity::AnalysisKind::PoleZero)
-                    .for_instance(instance.clone())
-                    .for_module(device.model_name().to_owned()),
-                )
-            } else {
-                invalid(&instance, error)
-            }
+        let (entries, state_count, operators) = match study.method {
+            Some(method) => cloned
+                .try_pz_study_descriptor(op, method)
+                .map(|d| (d.entries, d.state_count, d.operators)),
+            None => cloned
+                .try_small_signal_descriptor(op)
+                .map(|d| (d.entries, d.states.len(), Vec::new())),
+        }
+        .map_err(|error| {
+            use crate::analysis::pole_zero::PzMethod;
+            use rspice_veriloga::vm::VmError;
+            let (token, reason, hint) = match (&error, study.method) {
+                (VmError::NonRationalOperator(op), _) if op.starts_with("idtmod") => (
+                    "analysis.pz.non_rational_operator", (*op).to_owned(),
+                    "Use a stationary operating point strictly inside the wrap interval, or run a transient analysis."
+                ),
+                (VmError::NonRationalOperator(_) | VmError::InvalidRuntimeConfiguration(_), Some(method)) => (
+                    "analysis.pz.study_domain", error.to_string(),
+                    match method {
+                        PzMethod::Sampled {..} => "Lower --max-hz below Nyquist and use a single sample clock with ramps shorter than the period. Use AC for mixed continuous dynamics.",
+                        PzMethod::DelayPade {..} => "Lower --max-hz until every delay meets --max-operator-error, or use AC for the exact frequency response.",
+                    },
+                ),
+                (VmError::NonRationalOperator(op), None) => (
+                    "analysis.pz.non_rational_operator", (*op).to_owned(),
+                    "Select the matching pz-study method or run AC for the frequency response.",
+                ),
+                _ => return invalid(&instance,error),
+            };
+            UnsupportedCapabilityError::new(
+                token,
+                format!("pole-zero analysis refused Verilog-A instance '{instance}' (module '{}') because of {reason}", device.model_name()),
+            )
+            .with_suggestion(hint)
+            .for_analysis_kind(crate::identity::AnalysisKind::PoleZero)
+            .for_instance(instance.clone())
+            .for_module(device.model_name().to_owned())
+            .into()
         })?;
+        study.record(&instance, operators)?;
         let this = Self {
             instance,
-            descriptor,
+            entries,
+            state_count,
         };
-        for entry in &this.descriptor.entries {
+        for entry in &this.entries {
             if matches!(entry.row, DescriptorIndex::NoiseInput)
                 || matches!(entry.col, DescriptorIndex::NoiseInput)
             {
@@ -113,7 +137,7 @@ impl VerilogADescriptor {
     }
 
     pub(super) fn state_count(&self) -> usize {
-        self.descriptor.states.len()
+        self.state_count
     }
 
     /// Add the entries on circuit unknowns to the base pencil. `g` and `c`
@@ -126,7 +150,7 @@ impl VerilogADescriptor {
         c: &mut ComplexMatrix,
     ) {
         for descriptor in descriptors {
-            for entry in &descriptor.descriptor.entries {
+            for entry in &descriptor.entries {
                 if let (DescriptorIndex::Circuit(row), DescriptorIndex::Circuit(col)) =
                     (entry.row, entry.col)
                 {
@@ -154,7 +178,7 @@ impl VerilogADescriptor {
                 DescriptorIndex::State(state) => first + state,
                 DescriptorIndex::NoiseInput => unreachable!("rejected at collection"),
             };
-            for entry in &descriptor.descriptor.entries {
+            for entry in &descriptor.entries {
                 if matches!(
                     (entry.row, entry.col),
                     (DescriptorIndex::Circuit(_), DescriptorIndex::Circuit(_))

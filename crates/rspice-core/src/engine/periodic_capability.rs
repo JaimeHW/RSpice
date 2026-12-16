@@ -339,14 +339,9 @@ const CYCLOSTATIONARY_FLICKER: &str = "stationary thermal/shot noise is exact; a
      colored-noise folding rather than a DC-bias substitution";
 const RESISTOR_CYCLOSTATIONARY_FLICKER: &str = "thermal noise and AF=2 signed-current flicker modulation are exact; other AF values \
      need qualified cyclostationary amplitude spectra";
-/// The condition behind a runtime Verilog-A module's dynamic-state
-/// declaration, and a mixed module's analog half's. Written like the
-/// transmission line's, because it is the same answer: a delay has no
-/// rational descriptor. `ddt`, `idt` and `laplace_*` each export explicit
-/// descriptor states; the operators named here have none.
-const RUNTIME_VERILOGA_RATIONAL_DESCRIPTOR: &str = "an analog body without `absdelay`, `zi_*` or `idtmod`: `absdelay` is a transport delay \
-     with no rational transfer function, and a `zi_*` filter or an `idtmod` modulus is \
-     discrete or wrapping state with no finite `G + sC` realization";
+/// A circular integral is checked after bias preparation. A sampled
+/// filter or delay requires a separate, explicitly selected study.
+const RUNTIME_VERILOGA_RATIONAL_DESCRIPTOR: &str = "ordinary pole-zero analysis requires an exact G + sC model. `idtmod` needs a stationary interior phase. Use the sampled study for `zi_*` or the Padé study for `absdelay`";
 /// The condition behind a runtime Verilog-A module's harmonic-balance
 /// residual: the static and companion stamps sample `F` and `Q` exactly once
 /// every `ddt` that is not the derivative of a contributed charge, and every
@@ -1617,7 +1612,10 @@ pub(in crate::engine) fn envelope_gaps(circuit: &CircuitData) -> Vec<CapabilityG
 /// contract's consumer.
 pub(in crate::engine) fn dynamic_state_descriptor_gaps(
     circuit: &CircuitData,
+    source: crate::engine::small_signal_bias::BiasSource,
 ) -> Vec<CapabilityGap> {
+    #[cfg(not(feature = "veriloga"))]
+    let _ = source;
     use PeriodicCapability::DynamicStateDescriptor as Cap;
     use PeriodicDeviceFamily as F;
     let mut gaps = Vec::new();
@@ -1632,31 +1630,31 @@ pub(in crate::engine) fn dynamic_state_descriptor_gaps(
                 family,
                 format!("{}: {missing}", family.label()),
             )),
-            Restricted(condition) => match family {
-                F::XspiceInstance => {
-                    for instance in &circuit.xspice_instances {
-                        let reason = match instance.small_signal_descriptor() {
-                            Ok(crate::xspice::XspiceSmallSignalDescriptor::Unsupported(reason)) => {
-                                Some(reason.to_string())
+            Restricted(condition) => {
+                match family {
+                    F::XspiceInstance => {
+                        for instance in &circuit.xspice_instances {
+                            let reason = match instance.small_signal_descriptor() {
+                                Ok(crate::xspice::XspiceSmallSignalDescriptor::Unsupported(
+                                    reason,
+                                )) => Some(reason.to_string()),
+                                Err(error) => Some(error.to_string()),
+                                _ => None,
+                            };
+                            if let Some(reason) = reason {
+                                gaps.push(CapabilityGap::new(
+                                    family,
+                                    format!(
+                                        "XSPICE instance '{}' ({}): {reason}",
+                                        instance.name,
+                                        instance.model_name()
+                                    ),
+                                ));
                             }
-                            Err(error) => Some(error.to_string()),
-                            _ => None,
-                        };
-                        if let Some(reason) = reason {
-                            gaps.push(CapabilityGap::new(
-                                family,
-                                format!(
-                                    "XSPICE instance '{}' ({}): {reason}",
-                                    instance.name,
-                                    instance.model_name()
-                                ),
-                            ));
                         }
                     }
-                }
-                F::BehavioralSource => {
-                    for (name, gap) in
-                        circuit
+                    F::BehavioralSource => {
+                        for (name, gap) in circuit
                             .behavioral_sources
                             .voltage_sources
                             .iter()
@@ -1664,74 +1662,75 @@ pub(in crate::engine) fn dynamic_state_descriptor_gaps(
                             .chain(circuit.behavioral_sources.current_sources.iter().map(
                                 |source| (&source.name, source.dynamic_state_descriptor_gap()),
                             ))
-                    {
-                        if let Some(reason) = gap {
-                            gaps.push(CapabilityGap::new(
-                                family,
-                                format!("behavioral source '{name}': {reason}"),
-                            ));
-                        }
-                    }
-                }
-                F::Capacitor => {
-                    for expression in circuit.capacitors.value_expressions.iter().flatten() {
-                        if let Some(reason) = expression.dynamic_state_descriptor_gap() {
-                            gaps.push(CapabilityGap::new(
-                                family,
-                                format!("capacitor '{}': {reason}", expression.name),
-                            ));
-                        }
-                    }
-                }
-                F::Bjt => {
-                    for bjt in &circuit.bjts.devices {
-                        if bjt.legacy_excess_phase_delay() != 0.0 {
-                            gaps.push(CapabilityGap::new(
-                                family,
-                                format!("BJT '{}': {condition}", bjt.name),
-                            ));
-                        }
-                    }
-                }
-                F::TransmissionLine => {
-                    for line in &circuit.tlines {
-                        // A sampled periodic history can represent a delay for
-                        // shooting, but cannot make exp(-s*TD) rational for PZ.
-                        if !line.is_memoryless_two_port() {
-                            gaps.push(CapabilityGap::new(
-                                family,
-                                format!("transmission line '{}': {condition}", line.name),
-                            ));
-                        }
-                    }
-                }
-                // Read off the compiled program's own operator vocabulary
-                // rather than a list kept here: the runtime decides which
-                // operators its descriptor evaluator realizes as explicit
-                // states (`ddt`, `idt`, `laplace_*`) and which have none.
-                F::RuntimeVerilogA | F::MixedSignalHost => {
-                    #[cfg(feature = "veriloga")]
-                    {
-                        let devices: Vec<(&str, &crate::device::veriloga::VerilogADevice)> =
-                            if family == F::RuntimeVerilogA {
-                                circuit
-                                    .veriloga_devices()
-                                    .iter()
-                                    .map(|device| (device.name.as_str(), device))
-                                    .collect()
-                            } else {
-                                circuit
-                                    .mixed_signal_hosts
-                                    .iter()
-                                    .map(|host| (host.instance_name(), host.analog_device()))
-                                    .collect()
-                            };
-                        for (instance, device) in devices {
-                            let operators = device.small_signal_descriptor_blockers();
-                            if operators.is_empty() {
-                                continue;
+                        {
+                            if let Some(reason) = gap {
+                                gaps.push(CapabilityGap::new(
+                                    family,
+                                    format!("behavioral source '{name}': {reason}"),
+                                ));
                             }
-                            gaps.push(CapabilityGap::new(
+                        }
+                    }
+                    F::Capacitor => {
+                        for expression in circuit.capacitors.value_expressions.iter().flatten() {
+                            if let Some(reason) = expression.dynamic_state_descriptor_gap() {
+                                gaps.push(CapabilityGap::new(
+                                    family,
+                                    format!("capacitor '{}': {reason}", expression.name),
+                                ));
+                            }
+                        }
+                    }
+                    F::Bjt => {
+                        for bjt in &circuit.bjts.devices {
+                            if bjt.legacy_excess_phase_delay() != 0.0 {
+                                gaps.push(CapabilityGap::new(
+                                    family,
+                                    format!("BJT '{}': {condition}", bjt.name),
+                                ));
+                            }
+                        }
+                    }
+                    F::TransmissionLine => {
+                        for line in &circuit.tlines {
+                            // A sampled periodic history can represent a delay for
+                            // shooting, but cannot make exp(-s*TD) rational for PZ.
+                            if !line.is_memoryless_two_port() {
+                                gaps.push(CapabilityGap::new(
+                                    family,
+                                    format!("transmission line '{}': {condition}", line.name),
+                                ));
+                            }
+                        }
+                    }
+                    // Read off the compiled program's own operator vocabulary
+                    // rather than a list kept here: the runtime decides which
+                    // operators its descriptor evaluator realizes as explicit
+                    // states (`ddt`, `idt`, `laplace_*`) and which have none.
+                    F::RuntimeVerilogA | F::MixedSignalHost => {
+                        #[cfg(feature = "veriloga")]
+                        {
+                            let devices: Vec<(&str, &crate::device::veriloga::VerilogADevice)> =
+                                if family == F::RuntimeVerilogA {
+                                    circuit
+                                        .veriloga_devices()
+                                        .iter()
+                                        .map(|device| (device.name.as_str(), device))
+                                        .collect()
+                                } else {
+                                    circuit
+                                        .mixed_signal_hosts
+                                        .iter()
+                                        .map(|host| (host.instance_name(), host.analog_device()))
+                                        .collect()
+                                };
+                            for (instance, device) in devices {
+                                let mut operators = device.small_signal_descriptor_blockers();
+                                operators.retain(|&op| op != "idtmod" && source != crate::engine::small_signal_bias::BiasSource::PzStudy(op));
+                                if operators.is_empty() {
+                                    continue;
+                                }
+                                gaps.push(CapabilityGap::new(
                                 family,
                                 format!(
                                     "Verilog-A instance '{instance}' (module '{}') uses {}: {condition}",
@@ -1739,11 +1738,12 @@ pub(in crate::engine) fn dynamic_state_descriptor_gaps(
                                     operators.join(", "),
                                 ),
                             ));
+                            }
                         }
                     }
+                    _ => {}
                 }
-                _ => {}
-            },
+            }
         }
     }
 
@@ -2067,7 +2067,13 @@ mod tests {
                 .build_circuit(&deck)
                 .unwrap();
             for (name, gaps) in [
-                ("PZ", dynamic_state_descriptor_gaps(&circuit)),
+                (
+                    "PZ",
+                    dynamic_state_descriptor_gaps(
+                        &circuit,
+                        crate::engine::small_signal_bias::BiasSource::OperatingPoint,
+                    ),
+                ),
                 ("PSS", pss_state_gaps(&circuit)),
             ] {
                 assert_eq!(gaps.is_empty(), supported, "{name}: {parameters}");
@@ -2090,7 +2096,10 @@ mod tests {
             .unwrap();
         assert!(periodic_descriptor_gaps(&circuit).is_empty());
         assert!(pss_state_gaps(&circuit).is_empty());
-        let gaps = dynamic_state_descriptor_gaps(&circuit);
+        let gaps = dynamic_state_descriptor_gaps(
+            &circuit,
+            crate::engine::small_signal_bias::BiasSource::OperatingPoint,
+        );
         assert_eq!(gaps.len(), 1);
         assert_eq!(gaps[0].family, PeriodicDeviceFamily::TransmissionLine);
     }
@@ -2185,7 +2194,13 @@ mod tests {
         assert!(periodic_descriptor_gaps(&circuit).is_empty());
         assert!(pss_state_gaps(&circuit).is_empty());
         assert!(envelope_gaps(&circuit).is_empty());
-        assert!(dynamic_state_descriptor_gaps(&circuit).is_empty());
+        assert!(
+            dynamic_state_descriptor_gaps(
+                &circuit,
+                crate::engine::small_signal_bias::BiasSource::OperatingPoint
+            )
+            .is_empty()
+        );
         assert!(cyclostationary_noise_gaps(&circuit).is_empty());
         assert!(!has_exact_periodic_nonlinear_devices(&circuit));
     }
@@ -2306,7 +2321,11 @@ endmodule
             );
         }
         assert!(
-            dynamic_state_descriptor_gaps(&circuit).is_empty(),
+            dynamic_state_descriptor_gaps(
+                &circuit,
+                crate::engine::small_signal_bias::BiasSource::OperatingPoint
+            )
+            .is_empty(),
             "a held host with a rational analog half is no pole-zero gap"
         );
         assert!(

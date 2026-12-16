@@ -34,6 +34,25 @@ pub(in crate::engine) enum BiasSource {
     /// The coupled time-zero operating point, committed as the held
     /// equilibrium (design S1).
     OperatingPoint,
+    /// A fresh operating point with an explicit Verilog-A PZ method.
+    #[cfg(feature = "veriloga")]
+    PzStudy(&'static str),
+}
+
+impl BiasSource {
+    pub(in crate::engine) fn check_capability(
+        self,
+        circuit: &CircuitData,
+        analysis: CapabilityAnalysis,
+    ) -> Result<(), SimulationError> {
+        #[cfg(feature = "veriloga")]
+        if let Self::PzStudy(operator) = self
+            && analysis == CapabilityAnalysis::Pz
+        {
+            return Engine::ensure_pz_study_capability(circuit, operator);
+        }
+        Engine::ensure_analysis_capability(circuit, analysis)
+    }
 }
 
 /// A circuit prepared for linearization, with its matrix structure and the
@@ -98,18 +117,22 @@ impl Engine {
         abort: &dyn AbortSignal,
     ) -> Result<SmallSignalBias, SimulationError> {
         if let Some(state) = self.small_signal_state.clone() {
+            if source != BiasSource::OperatingPoint {
+                return Err(SimulationError::Circuit(
+                    "sampled and Padé pole-zero studies require a fresh operating point; transient-state reuse is unsupported".into()
+                ));
+            }
             return self.prepare_small_signal_bias_at_state(
                 netlist, circuit, analysis, physical, &state, abort,
             );
         }
-        let BiasSource::OperatingPoint = source;
         let run_scope = ModelRunSignal::if_needed(abort);
         let abort: &dyn AbortSignal = run_scope.as_ref().map_or(abort, |scope| scope);
         let mut circuit = match circuit {
             Some(circuit) => circuit,
             None => self.build_circuit_with_abort(netlist, abort)?,
         };
-        Self::ensure_analysis_capability(&circuit, analysis)?;
+        source.check_capability(&circuit, analysis)?;
         if matches!(analysis, CapabilityAnalysis::Ac | CapabilityAnalysis::Noise) {
             circuit.behavioral_sources.enter_small_signal_analysis();
         }

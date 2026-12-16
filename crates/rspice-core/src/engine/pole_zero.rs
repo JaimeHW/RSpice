@@ -13,6 +13,8 @@ mod descriptor;
 mod islands;
 mod reduction;
 #[cfg(feature = "veriloga")]
+mod study;
+#[cfg(feature = "veriloga")]
 mod veriloga;
 mod xspice;
 
@@ -456,8 +458,10 @@ impl Engine {
     /// those answers rather than a separate list maintained here.
     fn ensure_supported_pz_dynamic_state_descriptors(
         circuit: &CircuitData,
+        source: super::small_signal_bias::BiasSource,
     ) -> Result<(), SimulationError> {
-        let gaps = crate::engine::periodic_capability::dynamic_state_descriptor_gaps(circuit);
+        let gaps =
+            crate::engine::periodic_capability::dynamic_state_descriptor_gaps(circuit, source);
         match crate::engine::periodic_capability::summarize(&gaps) {
             None => Ok(()),
             Some(summary) => Err(SimulationError::unsupported_capability(
@@ -734,6 +738,38 @@ impl Engine {
         compute_zeros: bool,
         abort: &dyn AbortSignal,
     ) -> Result<PoleZeroResult, SimulationError> {
+        self.extract_pz_ports(
+            netlist,
+            PzPorts {
+                input_pos,
+                input_neg,
+                output_pos,
+                output_neg,
+                input_is_current,
+                compute_poles,
+                compute_zeros,
+            },
+            &mut StudyContext::default(),
+            abort,
+        )
+    }
+
+    fn extract_pz_ports(
+        &self,
+        netlist: &Netlist,
+        ports: PzPorts,
+        study: &mut StudyContext,
+        abort: &dyn AbortSignal,
+    ) -> Result<PoleZeroResult, SimulationError> {
+        let PzPorts {
+            input_pos,
+            input_neg,
+            output_pos,
+            output_neg,
+            input_is_current,
+            compute_poles,
+            compute_zeros,
+        } = ports;
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
@@ -743,7 +779,8 @@ impl Engine {
             "Pole-zero",
             "using model-declared descriptor equations; ngspice MIF code models do not provide DEVpzLoad hooks",
         );
-        Self::ensure_pz_circuit(&circuit)?;
+        let source = study.bias_source();
+        Self::ensure_pz_circuit(&circuit, source)?;
         let num_nodes = circuit.num_nodes();
 
         let validate_node = |node: usize, label: &str| -> Result<(), SimulationError> {
@@ -797,7 +834,7 @@ impl Engine {
             Some(circuit),
             super::CapabilityAnalysis::Pz,
             1,
-            super::small_signal_bias::BiasSource::OperatingPoint,
+            source,
             abort,
         )?;
         abort.observe_progress(0.25);
@@ -806,6 +843,7 @@ impl Engine {
             &matrix,
             &dc_solution,
             self.config.resource_limits,
+            study,
             abort,
         )?;
         abort.observe_progress(0.5);
@@ -920,6 +958,51 @@ impl Engine {
         card: &crate::netlist::AnalysisCommand,
         abort: &dyn AbortSignal,
     ) -> Result<PoleZeroResult, SimulationError> {
+        let ports = PzPorts::resolve(self, netlist, card, abort)?;
+        self.extract_pz_ports(netlist, ports, &mut StudyContext::default(), abort)
+    }
+}
+
+#[derive(Default)]
+struct StudyContext {
+    #[cfg(feature = "veriloga")]
+    method: Option<crate::analysis::pole_zero::PzMethod>,
+    #[cfg(feature = "veriloga")]
+    sites: Vec<crate::analysis::pole_zero::PzSite>,
+}
+
+impl StudyContext {
+    fn bias_source(&self) -> super::small_signal_bias::BiasSource {
+        use super::small_signal_bias::BiasSource;
+        #[cfg(feature = "veriloga")]
+        if let Some(method) = self.method {
+            use crate::analysis::pole_zero::PzMethod;
+            return BiasSource::PzStudy(match method {
+                PzMethod::Sampled { .. } => "zi_*",
+                PzMethod::DelayPade { .. } => "absdelay",
+            });
+        }
+        BiasSource::OperatingPoint
+    }
+}
+
+struct PzPorts {
+    input_pos: usize,
+    input_neg: Option<usize>,
+    output_pos: usize,
+    output_neg: Option<usize>,
+    input_is_current: bool,
+    compute_poles: bool,
+    compute_zeros: bool,
+}
+
+impl PzPorts {
+    fn resolve(
+        engine: &Engine,
+        netlist: &Netlist,
+        card: &crate::netlist::AnalysisCommand,
+        abort: &dyn AbortSignal,
+    ) -> Result<Self, SimulationError> {
         use crate::netlist::{AnalysisCommand, PoleZeroAnalysisType, PoleZeroTransferType};
 
         let AnalysisCommand::PoleZero {
@@ -935,23 +1018,21 @@ impl Engine {
                 "run_pz_from_card_with_abort was given a card that is not .PZ".to_owned(),
             ));
         };
-        let resolver = super::NodeResolver::build_with_abort(self, netlist, abort)?;
+        let resolver = super::NodeResolver::build_with_abort(engine, netlist, abort)?;
         let (compute_poles, compute_zeros) = match analysis_type {
             PoleZeroAnalysisType::PoleZero => (true, true),
             PoleZeroAnalysisType::PolesOnly => (true, false),
             PoleZeroAnalysisType::ZerosOnly => (false, true),
         };
-        self.run_pz_ports_with_abort(
-            netlist,
-            resolver.resolve(input_pos, ".PZ input")?,
-            Some(resolver.resolve(input_neg, ".PZ input reference")?),
-            resolver.resolve(output_pos, ".PZ output")?,
-            Some(resolver.resolve(output_neg, ".PZ output reference")?),
-            matches!(transfer_type, PoleZeroTransferType::Current),
+        Ok(Self {
+            input_pos: resolver.resolve(input_pos, ".PZ input")?,
+            input_neg: Some(resolver.resolve(input_neg, ".PZ input reference")?),
+            output_pos: resolver.resolve(output_pos, ".PZ output")?,
+            output_neg: Some(resolver.resolve(output_neg, ".PZ output reference")?),
+            input_is_current: matches!(transfer_type, PoleZeroTransferType::Current),
             compute_poles,
             compute_zeros,
-            abort,
-        )
+        })
     }
 }
 

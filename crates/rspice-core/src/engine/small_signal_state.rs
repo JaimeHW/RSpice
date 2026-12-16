@@ -305,6 +305,9 @@ impl Engine {
             solver: _,
         } = captured;
         Self::ensure_analysis_capability(&adopted, analysis)?;
+        if analysis == CapabilityAnalysis::Pz {
+            Self::ensure_resumed_pz_capability(&adopted)?;
+        }
         Self::ensure_small_signal_devices(&adopted, analysis, physical)?;
         let matrix = if adopted.matrix_size() == 0 {
             Self::model_observation_matrix()?
