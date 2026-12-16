@@ -1326,3 +1326,25 @@ fn analog_conversions_reflect_parameter_changes_without_recompiling() {
         assert_eq!(device.try_evaluate().unwrap()[0], expected, "N={n} R={r}");
     }
 }
+
+#[test]
+fn analog_conversion_defaults_refuse_invalid_operations_before_digital_folding() {
+    for (expression, hint) in [
+        ("$rtoi(2147483648.1)", "$rtoi"),
+        ("$rtoi(-2147483649.0)", "$rtoi"),
+        ("$itor(2147483648.0)", "$itor"),
+        ("(1.0 === 1.0)", "== or !="),
+        ("(1.0 !== 1.0)", "== or !="),
+    ] {
+        let source = format!(
+            "module m(p); inout p; electrical p;
+            parameter real q={expression}; analog I(p)<+q; endmodule"
+        );
+        let error = rspice_veriloga::VerilogACompiler::default()
+            .compile(&source)
+            .map(|_| ())
+            .expect_err(expression)
+            .to_string();
+        assert!(error.contains(hint), "{expression}: {error}");
+    }
+}

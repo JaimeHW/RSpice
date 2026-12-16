@@ -8264,11 +8264,11 @@ impl SemanticAnalyzer {
             || module.analog_final.is_some();
         if analog
             && parameter.param_type != ParamType::String
-            && let Some(span) = self.integer_division_by_zero(expression)
+            && let Some((span, detail)) = self.integer_default_error(expression)
         {
             return Err(CompileError::Semantic(SemanticError::new(
                 SemanticErrorKind::InvalidExpression(format!(
-                    "the default of parameter '{}' divides an integer by zero, which has no value",
+                    "the default of parameter '{}' {detail}",
                     parameter.name
                 )),
                 span,
@@ -8315,9 +8315,9 @@ impl SemanticAnalyzer {
         }
     }
 
-    /// The first integer division or remainder by a constant zero in
-    /// `expression`.
-    fn integer_division_by_zero(&self, expression: &Expression) -> Option<Span> {
+    /// Catch invalid analog integer operations before the digital constant
+    /// evaluator assigns their result into a wrapping 32-bit slot.
+    fn integer_default_error(&self, expression: &Expression) -> Option<(Span, String)> {
         let mut found = None;
         crate::ast::visit_expression(expression, &mut |expression| {
             if found.is_none()
@@ -8329,7 +8329,29 @@ impl SemanticAnalyzer {
                 )
                 && matches!(self.infer_type(&binary.left), Ok(ValueType::Integer))
             {
-                found = Some(binary.span);
+                found = Some((
+                    binary.span,
+                    "divides an integer by zero, which has no value".into(),
+                ));
+            } else if found.is_none()
+                && let Expression::SystemFunction(function) = expression
+                && matches!(function.name.as_str(), "$rtoi" | "$itor")
+                && let [operand] = function.args.as_slice()
+                && let Some(value) = self.eval_const_invariant_value(operand)
+                && (function.name == "$rtoi" || matches!(value, ConstantValue::Real(_)))
+            {
+                let numeric = value.as_f64();
+                let converted = if function.name == "$rtoi" {
+                    numeric.trunc()
+                } else {
+                    numeric
+                };
+                if let Err(error) = real_to_integer(converted) {
+                    found = Some((
+                        function.span,
+                        format!("calls {} outside its integer range: {error}", function.name),
+                    ));
+                }
             }
         });
         found
@@ -10998,6 +11020,13 @@ impl SemanticAnalyzer {
 
     fn infer_non_operator_type(&self, expr: &Expression) -> CompileResult<ValueType> {
         match expr {
+            Expression::Digital(DigitalExpr::CaseEquality(equality)) => Err(CompileError::Semantic(SemanticError::new(
+                SemanticErrorKind::UnsupportedFeature(format!(
+                    "{} has no continuous-domain type. Use == or != to compare real operands",
+                    if equality.negate { "!==" } else { "===" }
+                )),
+                equality.span,
+            ))),
             Expression::Digital(digital) => Err(CompileError::Semantic(SemanticError::new(
                 SemanticErrorKind::UnsupportedFeature(format!(
                     "{} has no continuous-domain type",
