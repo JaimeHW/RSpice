@@ -1,6 +1,6 @@
 //! One front-end compile of the shipped model set, shared by every census.
 //!
-//! Five release-qualification censuses walk the same 43 shipped modules:
+//! Several release-qualification tests walk the same shipped modules, including
 //! [`code_identity`](super::code_identity),
 //! [`branch_agreement`](super::branch_agreement), and the residual, Jacobian
 //! and state-slot censuses in [`cfg_census`](super::cfg_census). Each one used
@@ -14,7 +14,7 @@
 //! an on-disk cache under the cargo target directory.
 //!
 //! On disk rather than in memory, for two reasons. The identity census is
-//! known to peak near 19 GB of working set on one module, so holding all 43
+//! known to peak near 19 GB of working set on one module, so holding all
 //! front-end artifacts live at once would be an out-of-memory risk on a 32 GB
 //! host; the iterator keeps exactly one alive. And the gate runs the three
 //! censuses as three separate cargo processes, which no in-process map can
@@ -73,7 +73,9 @@ use std::time::Instant;
 pub(crate) use super::census_filter::{shipped_model_filter, shipped_model_filter_allows};
 use crate::canonical_ir::CanonicalIrArtifact;
 use crate::codegen::CompiledModel;
-use crate::rust_backend::{discover_veriloga_sources, parse_generated_builtin_manifest};
+use crate::rust_backend::{
+    GeneratedBuiltinManifest, discover_veriloga_sources, parse_generated_builtin_manifest,
+};
 use crate::{CompilerOptions, VerilogACompiler};
 
 /// Bump by hand whenever [`CachedEntry`] changes shape.
@@ -84,6 +86,21 @@ use crate::{CompilerOptions, VerilogACompiler};
 const CACHE_SCHEMA_VERSION: u32 = 6;
 
 const CACHE_DIR_NAME: &str = "veriloga-census-cache";
+
+/// Count source/module pairs, including multiple releases with the same module name.
+/// Pin the count independently so a truncated tree and catalog cannot agree silently.
+pub(super) const SHIPPED_CENSUS_MODELS: usize = 60;
+
+fn shipped_manifest() -> Result<GeneratedBuiltinManifest, String> {
+    let manifest_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("rspice-veriloga-models")
+        .join("manifest.txt");
+    let manifest_text = std::fs::read_to_string(&manifest_path)
+        .map_err(|error| format!("read {}: {error}", manifest_path.display()))?;
+    parse_generated_builtin_manifest(&manifest_text)
+        .ok_or_else(|| format!("parse {}", manifest_path.display()))
+}
 
 /// The model tree the censuses compile.
 pub(crate) fn shipped_model_root() -> PathBuf {
@@ -119,7 +136,7 @@ pub(crate) fn shipped_census_models() -> impl Iterator<Item = CensusModel> {
 /// The same sequence, narrowed to modules whose name contains `substring`.
 ///
 /// The filter is applied before compiling rather than after, so a run
-/// investigating one model does not pay for the other forty-two.
+/// investigating one model does not pay for the rest of the corpus.
 pub(crate) fn shipped_census_models_matching(
     substring: Option<&str>,
 ) -> impl Iterator<Item = CensusModel> {
@@ -321,14 +338,7 @@ impl CacheDir {
         // The shipped model manifest's own digests, read rather than
         // recomputed: they cover the model sources and the generator that
         // turned them into crates.
-        let manifest_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("rspice-veriloga-models")
-            .join("manifest.txt");
-        let manifest_text = std::fs::read_to_string(&manifest_path)
-            .map_err(|error| format!("read {}: {error}", manifest_path.display()))?;
-        let manifest = parse_generated_builtin_manifest(&manifest_text)
-            .ok_or_else(|| format!("parse {}", manifest_path.display()))?;
+        let manifest = shipped_manifest()?;
         hasher.update(manifest.source_tree_digest.as_bytes());
         hasher.update(manifest.generator_digest.as_bytes());
 
@@ -585,6 +595,46 @@ fn hex(bytes: &[u8], count: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::{
+        SHIPPED_CENSUS_MODELS, discover_veriloga_sources, shipped_manifest, shipped_model_root,
+    };
+    use crate::rust_backend::RustDeviceNames;
+
+    #[test]
+    fn shipped_census_matches_the_generated_catalog() {
+        // Names alone conflate different releases. Use the published namespace
+        // for each source/module pair, just as the built-in generator does.
+        let sources = discover_veriloga_sources(shipped_model_root()).unwrap();
+        let mut discovered = Vec::new();
+        for source in sources {
+            for module in source.modules {
+                let namespace = source
+                    .compile_profile
+                    .namespaces
+                    .get(&module)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "missing published namespace for {}::{module}",
+                            source.path.display()
+                        )
+                    });
+                let names =
+                    RustDeviceNames::new(&source.path.to_string_lossy(), &module, namespace);
+                discovered.push((module, names.folder));
+            }
+        }
+        let manifest = shipped_manifest().unwrap();
+        let mut catalog: Vec<_> = manifest
+            .devices
+            .into_iter()
+            .map(|device| (device.module_name, device.folder_name))
+            .collect();
+        discovered.sort_unstable();
+        catalog.sort_unstable();
+        assert_eq!(discovered.len(), SHIPPED_CENSUS_MODELS);
+        assert_eq!(discovered, catalog);
+    }
+
     // The scan itself, and the two shapes JSON loses, are pinned where they
     // live now: `crate::json_float`.
 

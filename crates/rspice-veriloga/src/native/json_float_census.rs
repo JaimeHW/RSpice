@@ -48,7 +48,9 @@
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use super::census_models::{shipped_census_models_for_env_filter, shipped_model_filter};
+use super::census_models::{
+    SHIPPED_CENSUS_MODELS, shipped_census_models_for_env_filter, shipped_model_filter,
+};
 use crate::json_float::non_finite_floats;
 
 /// How many field paths one model prints before the row is truncated.
@@ -166,7 +168,7 @@ fn window(text: &str, at: usize) -> String {
 /// statement about the estate. Cover the corpus by walking the names, one
 /// process each.
 ///
-/// Unfiltered, this compiles all 43 shipped modules in a single process, and
+/// Unfiltered, this compiles all shipped modules in a single process, and
 /// the front end is where the memory goes. The shipped-model oracle in
 /// [`crate::native::x64`] measured its peak working sets on this same corpus:
 /// 7.2 GB for bsimcmg, 8.8 GB for bsimbulk, and four more modules still
@@ -251,7 +253,7 @@ fn every_shipped_model_survives_the_json_the_browser_worker_is_handed() {
     match filter.as_deref() {
         // Only an unfiltered run is a statement about the whole estate.
         None => {
-            assert_eq!(models, 43, "the shipped census is 43 modules");
+            assert_eq!(models, SHIPPED_CENSUS_MODELS);
             assert!(
                 sealed_bytes > 1_000_000_000,
                 "the corpus sealed only {sealed_bytes} bytes, so the payloads being compared \

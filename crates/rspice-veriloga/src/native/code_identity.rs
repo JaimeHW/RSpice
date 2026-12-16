@@ -12,14 +12,7 @@
 
 use std::path::PathBuf;
 
-use super::census_models::shipped_census_models;
-
-/// How many modules the shipped model tree declares.
-///
-/// Pinned beside the digest because the digest alone cannot tell "no module
-/// moved" from "the corpus shrank": a census that discovered forty-two modules
-/// would produce a different digest and say nothing about which one it lost.
-const SHIPPED_CENSUS_MODELS: usize = 60;
+use super::census_models::{SHIPPED_CENSUS_MODELS, shipped_census_models};
 
 /// The combined machine-code digest of the shipped corpus.
 ///

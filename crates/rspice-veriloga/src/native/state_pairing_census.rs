@@ -55,7 +55,7 @@
 //! corpus. Run it with
 //! `--release --features native --lib state_pairing -- --ignored --nocapture --test-threads=1`.
 
-use super::census_models::shipped_census_models_matching;
+use super::census_models::{SHIPPED_CENSUS_MODELS, shipped_census_models_matching};
 use super::cfg_census::{PrefixShape, integration_emission_contexts, prefix_shape};
 use crate::canonical_ir::{CanonicalStateFamily, CanonicalStateLayout};
 use crate::codegen::state_renumbering::{
@@ -210,6 +210,6 @@ fn the_canonical_bytecode_state_pairing_is_censused_over_the_shipped_corpus() {
          compiler's renumbering did not reach it"
     );
     if filter.is_none() {
-        assert_eq!(models, 43, "the shipped census is 43 modules");
+        assert_eq!(models, SHIPPED_CENSUS_MODELS);
     }
 }

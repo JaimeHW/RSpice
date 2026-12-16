@@ -23,7 +23,7 @@
 
 use std::collections::HashSet;
 
-use super::census_models::shipped_census_models_matching;
+use super::census_models::{SHIPPED_CENSUS_MODELS, shipped_census_models_matching};
 use super::mir_postfix::MirPoint;
 use crate::canonical_ir::cfg_lower::{CfgModel, CfgNoiseProcess};
 use crate::canonical_ir::charge::stored_charges;
@@ -768,7 +768,7 @@ fn the_cfg_block_lowering_agrees_with_the_reference_interpreter() {
         tally.oracle_refusals,
     );
     if filter.is_none() {
-        assert_eq!(tally.models, 43, "the shipped census is 43 modules");
+        assert_eq!(tally.models, SHIPPED_CENSUS_MODELS);
         assert!(
             tally.comparisons > 0,
             "the census must actually execute the lowered programs"
@@ -777,7 +777,7 @@ fn the_cfg_block_lowering_agrees_with_the_reference_interpreter() {
         // A slice narrowed to one module that refuses every output has nothing
         // to compare, and that is a reported outcome rather than a failed run:
         // the refusals are on the module's own line above. Only the unfiltered
-        // run, which reaches all forty-three, can read a zero here as the
+        // run, which reaches all modules, can read a zero here as the
         // census having stopped executing anything.
         println!("cfg-census filtered_slice_executed_nothing=1 filter={filter:?}");
     }
@@ -1285,7 +1285,7 @@ fn the_cfg_jacobian_route_agrees_with_the_interpreter_and_the_oracles() {
          complex-step derivative says is nonzero"
     );
     if filter.is_none() {
-        assert_eq!(tally.models, 43, "the shipped census is 43 modules");
+        assert_eq!(tally.models, SHIPPED_CENSUS_MODELS);
     }
     assert!(
         tally.comparisons > 0,
@@ -1678,7 +1678,7 @@ fn the_two_state_slot_numberings_are_censused_over_the_shipped_corpus() {
     // absorbed.
     //
     // Corpus-wide, and therefore only over the corpus. "No shipped module has
-    // two differing numberings" is a claim about all forty-three; a run
+    // two differing numberings" is a claim about all modules; a run
     // narrowed by `RSPICE_CFG_CENSUS_FILTER` cannot make it or refute it, and
     // asserting it there fails on any slice whose modules happen to agree —
     // `l_utsoi` is two such modules. A filtered run measures and reports.
@@ -1688,7 +1688,7 @@ fn the_two_state_slot_numberings_are_censused_over_the_shipped_corpus() {
             "the two state-slot numberings now agree on every shipped module; that is a change to \
              the ruling recorded on CfgStateAllocation and wants reading"
         );
-        assert_eq!(models, 43, "the shipped census is 43 modules");
+        assert_eq!(models, SHIPPED_CENSUS_MODELS);
     } else {
         println!(
             "state-slots filtered={models} differing_counts={differing_counts}; the corpus-wide \
@@ -2208,7 +2208,7 @@ fn the_cfg_reactive_jacobian_route_agrees_with_the_interpreter_and_the_oracles()
          charge's own complex-step derivative says is nonzero"
     );
     if filter.is_none() {
-        assert_eq!(tally.models, 43, "the shipped census is 43 modules");
+        assert_eq!(tally.models, SHIPPED_CENSUS_MODELS);
     }
     assert!(
         tally.comparisons > 0,
@@ -2633,7 +2633,7 @@ fn the_cfg_noise_route_agrees_with_the_interpreter_and_the_shipped_plan() {
         "the block route refuses a noise magnitude the shipped route compiles"
     );
     if filter.is_none() {
-        assert_eq!(tally.models, 43, "the shipped census is 43 modules");
+        assert_eq!(tally.models, SHIPPED_CENSUS_MODELS);
         // The flat fallback's whole remaining reach, pinned. Both models are
         // silent — `EPFL_HEMT_10a` and `vbic_4T_et_cf` declare no noise source
         // at all — so `plan_noise` declines on `NoPlannedSources` and there is
