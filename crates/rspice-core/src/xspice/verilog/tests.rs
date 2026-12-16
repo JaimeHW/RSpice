@@ -2539,3 +2539,29 @@ endmodule
     );
     assert_eq!(polls.load(std::sync::atomic::Ordering::Relaxed), 4);
 }
+
+#[test]
+fn plain_real_parameters_retain_ieee_payloads_and_time_width() {
+    let source = r#"module top;
+        parameter time t=-1.0;
+        localparam realtime r=0.25;
+        parameter pinf=1.0/0.0;
+        localparam pnan=$sqrt(-1.0);
+        wire flag=(!pinf)||(!pnan);
+        initial #1 $display("%h %0.2f %b %b%b",t,r,flag,!pinf,!pnan);
+    endmodule"#;
+    let options = HdlTestbenchOptions {
+        verilog_mode: true,
+        ..Default::default()
+    };
+    let report = testbench(&[("real.v", source)], &options);
+    assert_eq!(stdout(&report), "ffffffffffffffff 0.25 0 00\n");
+    let invalid = "module bad; parameter real n=1.0/0.0; reg [n:0] q; endmodule";
+    assert!(matches!(
+        run_digital_testbench(
+            &[(std::path::PathBuf::from("bad.v"), invalid.to_owned())],
+            &options
+        ),
+        Err(DigitalRunError::Compile { .. })
+    ));
+}
