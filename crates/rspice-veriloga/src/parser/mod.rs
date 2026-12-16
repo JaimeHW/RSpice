@@ -1635,9 +1635,17 @@ impl<'a> Parser<'a> {
                     self.expect(TokenKind::Dot)?;
                     let name: SmolStr = self.expect_identifier("parameter override name")?.into();
                     self.expect(TokenKind::LParen)?;
-                    let value = self.parse_mintypmax_expression()?;
+                    let value = if self.check(TokenKind::RParen) {
+                        Expression::NullArgument(self.current_span())
+                    } else {
+                        self.parse_mintypmax_expression()?
+                    };
                     self.expect(TokenKind::RParen)?;
                     (Some(name), value)
+                } else if self.check(TokenKind::Comma) || self.check(TokenKind::RParen) {
+                    // Keep the slot until binding so following ordered values
+                    // retain their positions. The omitted value keeps its default.
+                    (None, Expression::NullArgument(start))
                 } else {
                     // An ordered value is an expression (IEEE 1364-2005
                     // A.4.1.1), but a primitive instance's delays are read

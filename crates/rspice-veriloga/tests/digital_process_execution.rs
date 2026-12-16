@@ -9211,3 +9211,23 @@ fn linking_copies_an_output_variable_onto_its_net_and_refuses_an_input_one() {
         );
     }
 }
+
+#[test]
+fn omitted_parameter_overrides_keep_defaults_and_ordered_positions() {
+    let mut h = Harness::from_module(
+        r#"
+module child #(parameter a=1,b=2,c=3) ();
+ reg [11:0] result;
+ initial result=a*256+b*16+c;
+endmodule
+module top;
+ child #(.a(4),.b(),.c(5)) named();
+ child #(,6,) ordered();
+endmodule"#,
+        Some("top"),
+    );
+    expect_finished(h.start(0));
+    expect_finished(h.start(1));
+    assert_eq!(h.get("named.result"), "010000100101");
+    assert_eq!(h.get("ordered.result"), "000101100011");
+}

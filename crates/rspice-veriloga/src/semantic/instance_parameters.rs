@@ -322,5 +322,7 @@ pub(super) fn bind_overrides(
             .into());
         }
     }
+    // Resolve names and detect duplicates even on omitted arguments.
+    overrides.retain(|_, value| !matches!(value, Expression::NullArgument(_)));
     Ok(overrides)
 }
