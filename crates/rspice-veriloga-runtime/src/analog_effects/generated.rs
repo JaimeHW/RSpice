@@ -34,6 +34,8 @@ impl GeneratedTaskStatus {
 use crate::{AnalogFileOpen, AnalogFileTable};
 use std::sync::Arc;
 
+const FILE_IMAGE_VERSION: f64 = 1.;
+
 /// Journal clones share an exact opaque host snapshot until the next write.
 /// Identity means the same snapshot, independent of host serialization.
 #[derive(Debug, Clone)]
@@ -113,6 +115,90 @@ impl AnalogEffectJournal {
     pub fn has_generated_files(&self) -> bool {
         self.generated_files.is_some()
     }
+    /// Ask the host for a precise accepted snapshot. A descriptor that the
+    /// host cannot reopen safely must fail before the checkpoint is written.
+    pub fn generated_file_image(&self) -> Result<String, String> {
+        if self.has_candidate() || !self.accepted.is_empty() {
+            return Err("deliver all accepted tasks before saving the file table".into());
+        }
+        let files = self
+            .generated_files
+            .as_ref()
+            .ok_or_else(|| AnalogEffectError::MissingFileHost.to_string())?;
+        files.table.checkpoint()
+    }
+
+    /// File models only. The trailing count lets histories precede this
+    /// versioned record. Four little-endian bytes per exact, finite lane.
+    pub fn append_generated_file_image(out: &mut Vec<f64>, image: &str) {
+        for chunk in image.as_bytes().chunks(4) {
+            let mut bytes = [0; 4];
+            bytes[..chunk.len()].copy_from_slice(chunk);
+            out.push(f64::from(u32::from_le_bytes(bytes)));
+        }
+        out.push(image.len() as f64);
+        out.push(FILE_IMAGE_VERSION);
+    }
+
+    /// The infallible catalog ABI can be called without preflight. Retain
+    /// the refusal itself so no such capture can restore as a valid model.
+    pub fn append_rejected_file_image(out: &mut Vec<f64>, reason: &str) {
+        Self::append_generated_file_image(out, reason);
+        *out.last_mut().expect("file image version") = -FILE_IMAGE_VERSION;
+    }
+
+    pub fn split_generated_file_image(lanes: &[f64]) -> Result<(&[f64], String), String> {
+        let malformed = "invalid generated file table checkpoint";
+        let [payload @ .., count, version] = lanes else {
+            return Err(malformed.into());
+        };
+        if version.abs() != FILE_IMAGE_VERSION {
+            return Err("unsupported generated file table checkpoint version".into());
+        }
+        let bytes = *count as usize;
+        if *count != bytes as f64 {
+            return Err(malformed.into());
+        }
+        let start = payload
+            .len()
+            .checked_sub(bytes.div_ceil(4))
+            .ok_or(malformed)?;
+        let (numeric, packed) = payload.split_at(start);
+        let mut image = Vec::with_capacity(bytes);
+        for &word in packed {
+            if word != f64::from(word as u32) {
+                return Err(malformed.into());
+            }
+            let raw = (word as u32).to_le_bytes();
+            let used = (bytes - image.len()).min(4);
+            if raw[used..].iter().any(|&b| b != 0) {
+                return Err(malformed.into());
+            }
+            image.extend_from_slice(&raw[..used]);
+        }
+        let decoded = String::from_utf8(image).map_err(|_| malformed)?;
+        if *version < 0. {
+            return Err(format!("generated file checkpoint refused: {decoded}"));
+        }
+        Ok((numeric, decoded))
+    }
+
+    /// Restore a private copy, publishing the result only on success. This
+    /// runs after validating numerical state, never from a shape probe.
+    pub fn restore_generated_files(&mut self, image: &str) -> Result<(), String> {
+        if self.has_candidate() || !self.accepted.is_empty() {
+            return Err("cannot replace pending generated file activity".into());
+        }
+        let files = self
+            .generated_files
+            .as_mut()
+            .ok_or_else(|| AnalogEffectError::MissingFileHost.to_string())?;
+        let mut copy = files.table.clone_table();
+        copy.restore(image)?;
+        files.table = Arc::new(copy);
+        Ok(())
+    }
+
     /// Validate before consuming anything. Missing host support leaves the
     /// entire accepted sequence available for a later dispatch.
     pub fn dispatch_accepted(
