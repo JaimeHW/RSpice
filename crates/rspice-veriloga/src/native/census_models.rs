@@ -70,13 +70,15 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-pub(crate) use super::census_filter::{shipped_model_filter, shipped_model_filter_allows};
+#[path = "shipped_catalog.rs"]
+pub(super) mod shipped_catalog;
+
+use crate as va;
 use crate::canonical_ir::CanonicalIrArtifact;
 use crate::codegen::CompiledModel;
-use crate::rust_backend::{
-    GeneratedBuiltinManifest, discover_veriloga_sources, parse_generated_builtin_manifest,
-};
 use crate::{CompilerOptions, VerilogACompiler};
+pub(super) use shipped_catalog::{SHIPPED_CENSUS_MODELS, shipped_model_filter};
+use shipped_catalog::{ShippedModel, shipped_catalog, shipped_manifest, shipped_model_root};
 
 /// Bump by hand whenever [`CachedEntry`] changes shape.
 /// Version 3 carries multiaxis lookup tables in CompiledModel.
@@ -87,30 +89,6 @@ use crate::{CompilerOptions, VerilogACompiler};
 const CACHE_SCHEMA_VERSION: u32 = 7;
 
 const CACHE_DIR_NAME: &str = "veriloga-census-cache";
-
-/// Count source/module pairs, including multiple releases with the same module name.
-/// Pin the count independently so a truncated tree and catalog cannot agree silently.
-pub(super) const SHIPPED_CENSUS_MODELS: usize = 60;
-
-fn shipped_manifest() -> Result<GeneratedBuiltinManifest, String> {
-    let manifest_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("rspice-veriloga-models")
-        .join("manifest.txt");
-    let manifest_text = std::fs::read_to_string(&manifest_path)
-        .map_err(|error| format!("read {}: {error}", manifest_path.display()))?;
-    parse_generated_builtin_manifest(&manifest_text)
-        .ok_or_else(|| format!("parse {}", manifest_path.display()))
-}
-
-/// The model tree the censuses compile.
-pub(crate) fn shipped_model_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("models")
-        .join("veriloga")
-}
 
 /// One shipped module, front-end compiled, with the seconds that cost.
 pub(crate) struct CensusModel {
@@ -210,7 +188,14 @@ pub(crate) fn shipped_census_models_matching(
 ///
 /// [`RSPICE_NATIVE_SHIPPED_MODEL_FILTER`]: shipped_model_filter
 pub(crate) fn shipped_census_models_for_env_filter() -> impl Iterator<Item = CensusModel> {
-    shipped_census_models_admitting(shipped_model_filter_allows)
+    let filter = shipped_model_filter();
+    shipped_census_models_admitting(move |module| {
+        filter.as_deref().is_none_or(|names| {
+            names
+                .split(',')
+                .any(|name| module.eq_ignore_ascii_case(name.trim()))
+        })
+    })
 }
 
 /// The shared provider, narrowed by whatever its caller admits.
@@ -221,21 +206,10 @@ fn shipped_census_models_admitting(
     admits: impl Fn(&str) -> bool,
 ) -> impl Iterator<Item = CensusModel> {
     let root = shipped_model_root();
-    let candidates = discover_veriloga_sources(&root).expect("discover shipped Verilog-A sources");
-    let mut pending = Vec::new();
-    for candidate in candidates {
-        for module in &candidate.modules {
-            if !admits(module) {
-                continue;
-            }
-            pending.push(PendingModel {
-                path: candidate.path.clone(),
-                module: module.clone(),
-                defines: candidate.compile_profile.defines.clone(),
-                undefines: candidate.compile_profile.undefines.clone(),
-            });
-        }
-    }
+    let pending = shipped_catalog()
+        .into_iter()
+        .filter(|case| admits(&case.module))
+        .collect::<Vec<_>>();
     let cache = CacheDir::open(&root);
     ShippedCensusModels {
         root,
@@ -244,18 +218,10 @@ fn shipped_census_models_admitting(
     }
 }
 
-/// One discovered module, before anything has been compiled for it.
-struct PendingModel {
-    path: PathBuf,
-    module: String,
-    defines: Vec<(String, Option<String>)>,
-    undefines: Vec<String>,
-}
-
 struct ShippedCensusModels {
     root: PathBuf,
     cache: Option<CacheDir>,
-    pending: std::vec::IntoIter<PendingModel>,
+    pending: std::vec::IntoIter<ShippedModel>,
 }
 
 impl Iterator for ShippedCensusModels {
@@ -424,7 +390,7 @@ impl CacheDir {
     }
 
     /// Where one module's entry lives, and what it has to claim to be it.
-    fn entry_file(&self, root: &Path, pending: &PendingModel) -> EntryFile {
+    fn entry_file(&self, root: &Path, pending: &ShippedModel) -> EntryFile {
         let relative = pending.path.strip_prefix(root).unwrap_or(&pending.path);
         let descriptor = serde_json::to_string(&(
             relative.to_string_lossy(),
@@ -651,46 +617,6 @@ fn hex(bytes: &[u8], count: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        SHIPPED_CENSUS_MODELS, discover_veriloga_sources, shipped_manifest, shipped_model_root,
-    };
-    use crate::rust_backend::RustDeviceNames;
-
-    #[test]
-    fn shipped_census_matches_the_generated_catalog() {
-        // Names alone conflate different releases. Use the published namespace
-        // for each source/module pair, just as the built-in generator does.
-        let sources = discover_veriloga_sources(shipped_model_root()).unwrap();
-        let mut discovered = Vec::new();
-        for source in sources {
-            for module in source.modules {
-                let namespace = source
-                    .compile_profile
-                    .namespaces
-                    .get(&module)
-                    .unwrap_or_else(|| {
-                        panic!(
-                            "missing published namespace for {}::{module}",
-                            source.path.display()
-                        )
-                    });
-                let names =
-                    RustDeviceNames::new(&source.path.to_string_lossy(), &module, namespace);
-                discovered.push((module, names.folder));
-            }
-        }
-        let manifest = shipped_manifest().unwrap();
-        let mut catalog: Vec<_> = manifest
-            .devices
-            .into_iter()
-            .map(|device| (device.module_name, device.folder_name))
-            .collect();
-        discovered.sort_unstable();
-        catalog.sort_unstable();
-        assert_eq!(discovered.len(), SHIPPED_CENSUS_MODELS);
-        assert_eq!(discovered, catalog);
-    }
-
     // The scan itself, and the two shapes JSON loses, are pinned where they
     // live now: `crate::json_float`.
 

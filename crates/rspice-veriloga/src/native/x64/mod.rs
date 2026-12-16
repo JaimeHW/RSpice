@@ -1425,6 +1425,7 @@ mod tests {
         AssignmentStep, BytecodeProgram, ColumnAxis, CompiledModel, Instruction, JacobianEntry,
         StampIndex, StampProgram,
     };
+    #[cfg(feature = "rust-codegen")]
     use crate::device::VerilogADevice;
     use crate::jit::cfg_plan_builder::build_default_model_plan_reported;
     use crate::jit::plan_builder::{
@@ -1433,7 +1434,8 @@ mod tests {
     use crate::jit::plan_program::{BlockProgram, PlanProgram};
     use crate::native::EvalContext;
     use crate::native::bench::count_assignment_steps;
-    use crate::native::census_filter::shipped_model_filter_allows;
+    #[cfg(feature = "rust-codegen")]
+    use crate::native::census_models::shipped_catalog::{self, ShippedModel};
     use crate::native::expr::{
         CanonicalDerivativeAxis, EntryKind, NativeLoweringLimits, NativeOp, NativeProgram,
         PriorCurrentProbe,
@@ -1447,7 +1449,6 @@ mod tests {
     use crate::vm::{Vm, VmContext};
     use crate::{CompilerOptions, VerilogACompiler};
     use smol_str::SmolStr;
-    use std::path::{Path, PathBuf};
 
     /// The image a readback runs: the assignment pass, rooted on the observable
     /// set and on nothing else.
@@ -3926,29 +3927,11 @@ endmodule
         );
     }
 
-    /// Every shipped compact model through the finite oracle.
-    ///
-    /// Run this one model at a time on a workstation:
-    /// `RSPICE_NATIVE_SHIPPED_MODEL_FILTER` takes a comma-separated list of
-    /// the names below. Nothing accumulates across the loop — each iteration
-    /// owns its frontend output, canonical artifact, x64 image and contexts,
-    /// and drops them before the next; four models whose largest is 3.05 GB
-    /// run together in one process at 3.10 GB. What does not fit is a single
-    /// model. Peak working sets measured on this corpus (Windows, release):
-    /// bsimcmg 7.2 GB, bsimbulk 8.8 GB, and psp104_nqs, bsimsoi100, hisimhv
-    /// and asmhemt each still climbing when a 12 GB watchdog killed them —
-    /// an uncapped run reached 22.1 GB on bsimsoi100 before it was stopped.
-    /// Unfiltered, the loop is killed by that watchdog on the ninth of
-    /// eighteen models in 44 s.
-    ///
-    /// The compile is where it goes, not the comparison:
-    /// [`native_x64_shipped_model_devices_run_without_interpreter_fallback`]
-    /// compiles bsimsoi100 once, builds no reference and compares nothing,
-    /// and peaks at 13.3 GB on its own. So the unfiltered command in the
-    /// `#[ignore]` note needs a runner with at least 24 GB of memory free for
-    /// this process alone; on a 32 GB box with anything else resident it
-    /// exhausts the commit charge, which presents as an access violation here
-    /// or a bugcheck on the box rather than as an allocation failure.
+    /// Each iteration drops its frontend output, image and contexts before
+    /// compiling the next model. The largest releases still require several
+    /// GiB for one compilation. Locally, RSPICE_NATIVE_SHIPPED_MODEL_FILTER
+    /// takes a comma-separated list of fixture aliases.
+    #[cfg(feature = "rust-codegen")]
     #[test]
     #[ignore = "release-only shipped-model native x64 finite oracle; run with --release --features native -- --ignored --nocapture"]
     fn native_x64_shipped_model_finite_entries_match_bytecode_reference() {
@@ -3956,137 +3939,13 @@ endmodule
             !cfg!(debug_assertions),
             "native x64 shipped-model finite oracle is release-only; rerun with --release"
         );
-
-        let cases = [
-            (
-                "juncap200",
-                shipped_cmc_model_path(&["PSP104.1.0_vacode", "vacode", "juncap200.va"]),
-                None,
-            ),
-            (
-                "ekv26",
-                shipped_veriloga_model_path(&["ekv26_2.6", "ekv26_SDext_Verilog-A.va"]),
-                Some("ekv_va"),
-            ),
-            (
-                "bsimcmg",
-                shipped_cmc_model_path(&["BSIM-CMG_112.1.0_04282026", "code", "bsimcmg.va"]),
-                Some("bsimcmg_va"),
-            ),
-            (
-                "r3_cmc",
-                shipped_cmc_model_path(&["r3_cmc_release1.1.2_2023Jun16", "r3_cmc.va"]),
-                None,
-            ),
-            (
-                "diode_cmc",
-                shipped_cmc_model_path(&["diode_cmc_3.0_20250714", "vacode", "diode_cmc.va"]),
-                Some("DIODE_CMC"),
-            ),
-            (
-                "vbic13_4t",
-                shipped_veriloga_model_path(&["vbic_1.3", "vacode", "vbic_1p3.va"]),
-                Some("vbic13_4t"),
-            ),
-            (
-                "bsimbulk",
-                shipped_cmc_model_path(&["BSIM-BULK107.2.1_02112025", "code", "bsimbulk.va"]),
-                Some("bsimbulk"),
-            ),
-            (
-                "psp104",
-                shipped_cmc_model_path(&["PSP104.1.0_vacode", "vacode", "psp104.va"]),
-                Some("PSP104VA"),
-            ),
-            (
-                "bsimimg",
-                shipped_cmc_model_path(&["BSIM-IMG_103.0.0_20200102", "code", "bsimimg.va"]),
-                Some("bsimimg"),
-            ),
-            (
-                "psp104_nqs",
-                shipped_cmc_model_path(&["PSP104.1.0_vacode", "vacode", "psp104_nqs.va"]),
-                Some("PSPNQS104VA"),
-            ),
-            (
-                "hicuml0",
-                shipped_cmc_model_path(&["hicumL0_v2p1p0_files", "hicumL0_v2p1p0.va"]),
-                Some("hicumL0va"),
-            ),
-            (
-                "hicuml2",
-                shipped_cmc_model_path(&["hicumL2_v320_files", "hicumL2_v320.va"]),
-                Some("hicumL2va"),
-            ),
-            (
-                "bsimsoi47",
-                shipped_cmc_model_path(&["BSIM-SOI_4.7.0_05192025", "code", "bsimsoi.va"]),
-                Some("bsimsoi"),
-            ),
-            (
-                "bsimsoi461",
-                shipped_veriloga_model_path(&["bsimsoi_4.6.1", "vacode", "bsimsoi.va"]),
-                Some("bsimsoi_va"),
-            ),
-            (
-                "bsimsoi100",
-                shipped_cmc_model_path(&["BSIM_SOI_100.1.1_09152025", "code", "bsimsoi.va"]),
-                Some("bsimsoi"),
-            ),
-            (
-                "l_utsoi102",
-                shipped_cmc_model_path(&[
-                    "L_UTSOI_102.9.0_code_package",
-                    "vacode",
-                    "L_UTSOI_102.va",
-                ]),
-                Some("l_utsoi"),
-            ),
-            (
-                "hisimhv",
-                shipped_cmc_model_path(&[
-                    "HiSIM_HV_2.5.1_Release_20230209",
-                    "HiSIM_HV_2.5.1_VA-Code",
-                    "hisimhv_va",
-                    "hisimhv.va",
-                ]),
-                Some("hisimhv_va"),
-            ),
-            (
-                "hisimsoi",
-                shipped_cmc_model_path(&[
-                    "HiSIM_SOI_1.5.0_Release_20211008",
-                    "HiSIM_SOI_1.5.0_VA-Code",
-                    "hisimsoi_va",
-                    "hisimsoi.va",
-                ]),
-                Some("hisimsoi_va"),
-            ),
-            (
-                "asmhemt",
-                shipped_cmc_model_path(&["ASM-HEMT101.6.0_05132026", "vacode", "asmhemt.va"]),
-                Some("asmhemt"),
-            ),
-        ];
-
-        // Every model is compared before anything is asserted, so one red
-        // model does not hide the next: the vbic13_4t red hid the bsimimg red
-        // behind it for as long as this loop stopped at the first failure.
-        let failures: Vec<String> = cases
-            .iter()
-            .filter(|(name, _, _)| shipped_model_filter_allows(name))
-            .filter_map(|(name, path, module)| {
-                assert_shipped_model_finite_entries_match_bytecode(name, path, *module).err()
-            })
-            .collect();
-        assert!(
-            failures.is_empty(),
-            "{} shipped model(s) failed the finite native oracle:\n{}",
-            failures.len(),
-            failures.join("\n")
+        shipped_catalog::run(
+            "native_x64_shipped_model_finite_entries_match_bytecode_reference",
+            assert_shipped_model_finite_entries_match_bytecode,
         );
     }
 
+    #[cfg(feature = "rust-codegen")]
     #[test]
     #[ignore = "release-only shipped-model VerilogADevice native x64 probe; run with --release --features native -- --ignored --nocapture"]
     fn native_x64_shipped_model_devices_run_without_interpreter_fallback() {
@@ -4094,120 +3953,10 @@ endmodule
             !cfg!(debug_assertions),
             "native x64 shipped-model device probe is release-only; rerun with --release"
         );
-
-        let cases = [
-            (
-                "juncap200",
-                shipped_cmc_model_path(&["PSP104.1.0_vacode", "vacode", "juncap200.va"]),
-                None,
-            ),
-            (
-                "bsimcmg",
-                shipped_cmc_model_path(&["BSIM-CMG_112.1.0_04282026", "code", "bsimcmg.va"]),
-                Some("bsimcmg_va"),
-            ),
-            (
-                "r3_cmc",
-                shipped_cmc_model_path(&["r3_cmc_release1.1.2_2023Jun16", "r3_cmc.va"]),
-                None,
-            ),
-            (
-                "diode_cmc",
-                shipped_cmc_model_path(&["diode_cmc_3.0_20250714", "vacode", "diode_cmc.va"]),
-                Some("DIODE_CMC"),
-            ),
-            (
-                "vbic13_4t",
-                shipped_veriloga_model_path(&["vbic_1.3", "vacode", "vbic_1p3.va"]),
-                Some("vbic13_4t"),
-            ),
-            (
-                "bsimbulk",
-                shipped_cmc_model_path(&["BSIM-BULK107.2.1_02112025", "code", "bsimbulk.va"]),
-                Some("bsimbulk"),
-            ),
-            (
-                "psp104",
-                shipped_cmc_model_path(&["PSP104.1.0_vacode", "vacode", "psp104.va"]),
-                Some("PSP104VA"),
-            ),
-            (
-                "bsimimg",
-                shipped_cmc_model_path(&["BSIM-IMG_103.0.0_20200102", "code", "bsimimg.va"]),
-                Some("bsimimg"),
-            ),
-            (
-                "psp104_nqs",
-                shipped_cmc_model_path(&["PSP104.1.0_vacode", "vacode", "psp104_nqs.va"]),
-                Some("PSPNQS104VA"),
-            ),
-            (
-                "hicuml0",
-                shipped_cmc_model_path(&["hicumL0_v2p1p0_files", "hicumL0_v2p1p0.va"]),
-                Some("hicumL0va"),
-            ),
-            (
-                "hicuml2",
-                shipped_cmc_model_path(&["hicumL2_v320_files", "hicumL2_v320.va"]),
-                Some("hicumL2va"),
-            ),
-            (
-                "bsimsoi47",
-                shipped_cmc_model_path(&["BSIM-SOI_4.7.0_05192025", "code", "bsimsoi.va"]),
-                Some("bsimsoi"),
-            ),
-            (
-                "bsimsoi461",
-                shipped_veriloga_model_path(&["bsimsoi_4.6.1", "vacode", "bsimsoi.va"]),
-                Some("bsimsoi_va"),
-            ),
-            (
-                "bsimsoi100",
-                shipped_cmc_model_path(&["BSIM_SOI_100.1.1_09152025", "code", "bsimsoi.va"]),
-                Some("bsimsoi"),
-            ),
-            (
-                "l_utsoi102",
-                shipped_cmc_model_path(&[
-                    "L_UTSOI_102.9.0_code_package",
-                    "vacode",
-                    "L_UTSOI_102.va",
-                ]),
-                Some("l_utsoi"),
-            ),
-            (
-                "hisimhv",
-                shipped_cmc_model_path(&[
-                    "HiSIM_HV_2.5.1_Release_20230209",
-                    "HiSIM_HV_2.5.1_VA-Code",
-                    "hisimhv_va",
-                    "hisimhv.va",
-                ]),
-                Some("hisimhv_va"),
-            ),
-            (
-                "hisimsoi",
-                shipped_cmc_model_path(&[
-                    "HiSIM_SOI_1.5.0_Release_20211008",
-                    "HiSIM_SOI_1.5.0_VA-Code",
-                    "hisimsoi_va",
-                    "hisimsoi.va",
-                ]),
-                Some("hisimsoi_va"),
-            ),
-            (
-                "asmhemt",
-                shipped_cmc_model_path(&["ASM-HEMT101.6.0_05132026", "vacode", "asmhemt.va"]),
-                Some("asmhemt"),
-            ),
-        ];
-
-        for (name, path, module) in cases {
-            if !shipped_model_filter_allows(name) {
-                continue;
-            }
-            run_shipped_model_device_probe(name, &path, module);
-        }
+        shipped_catalog::run(
+            "native_x64_shipped_model_devices_run_without_interpreter_fallback",
+            run_shipped_model_device_probe,
+        );
     }
 
     #[test]
@@ -4879,28 +4628,17 @@ endmodule
         assert_eq!(stats.skipped_nonfinite, 0);
     }
 
-    /// One shipped model through the finite oracle. A compile failure is a
-    /// panic — the corpus is not in question — but an oracle failure is
-    /// returned, so the caller can run every model and report them all.
+    #[cfg(feature = "rust-codegen")]
     fn assert_shipped_model_finite_entries_match_bytecode(
-        name: &str,
-        path: &Path,
-        module: Option<&str>,
-    ) -> Result<(), String> {
-        let compiler = VerilogACompiler::new(CompilerOptions::default());
-        let runtime = compiler
-            .compile_file_runtime_with_metadata_and_control(path, module, &crate::NoPipelineControl)
-            .unwrap_or_else(|error| {
-                panic!(
-                    "compile shipped Verilog-A oracle model {name} at {}: {error}",
-                    path.display()
-                )
-            });
+        case: &ShippedModel,
+    ) -> serde_json::Value {
+        let name = case.name;
+        let runtime = case.compile();
         // Capture the route while lowering. Rebuilding the plan just to find
         // out which variables it published costs a second full lowering.
         let (plan, refused) =
             build_default_model_plan_reported(&runtime.model, &runtime.canonical_ir)
-                .map_err(|error| format!("{name}: native plan: {error}"))?;
+                .unwrap_or_else(|error| panic!("{name}: native plan: {error}"));
         let native = super::compile_model_plan(&runtime.model, &plan)
             .unwrap_or_else(|error| panic!("native x64 compile oracle model {name}: {error}"));
         drop(plan);
@@ -4908,31 +4646,38 @@ endmodule
             &runtime.model,
             &runtime.canonical_ir,
             refused.is_some(),
-        )?;
-        let mut context = native_model_benchmark_context(&runtime.model, name);
-        resolve_native_parameter_defaults(&runtime.model, &native, &mut context);
-
-        let stats = compare_finite_entries(
-            &runtime.model,
-            &runtime.canonical_ir,
-            &native,
-            context,
-            name,
-            &coverage,
         )
-        .map_err(|error| format!("{name}: finite native oracle failed: {error}"))?;
-        eprintln!(
-            "native-x64-shipped-oracle model={name} variables={} higher_order_shadows={} stamps={} jacobians={} reactive_jacobians={} skipped_nonfinite={} skipped_snapshots={} unpublished_observation_scratch={}",
-            stats.variables,
-            stats.higher_order_shadows,
-            stats.stamps,
-            stats.jacobians,
-            stats.reactive_jacobians,
-            stats.skipped_nonfinite,
-            stats.skipped_snapshots,
-            stats.unpublished_observation_scratch,
-        );
-        Ok(())
+        .unwrap_or_else(|error| panic!("{name}: variable coverage: {error}"));
+
+        // Preserve the original benchmark point (in particular, the zero
+        // bias power-rule checks) and compare the device fixture on the same
+        // image. A fresh context keeps accepted state local to each point.
+        let compare = |point: &str, biased: bool| {
+            let mut context = native_model_benchmark_context(&runtime.model, name);
+            if biased {
+                case.apply_bias(
+                    &runtime.canonical_ir,
+                    &mut context.voltages,
+                    &mut context.internal_voltages,
+                );
+            }
+            resolve_native_parameter_defaults(&runtime.model, &native, &mut context);
+            let stats = compare_finite_entries(
+                &runtime.model,
+                &runtime.canonical_ir,
+                &native,
+                context,
+                name,
+                &coverage,
+            )
+            .unwrap_or_else(|error| panic!("{name}: {point} finite native oracle failed: {error}"));
+            assert!(stats.stamps > 0, "{name}: {point} compared no finite stamp");
+            stats
+        };
+        serde_json::json!({
+            "benchmark": compare("benchmark", false),
+            "biased": compare("biased", true),
+        })
     }
 
     /// The exponent term of the power rule at a zero base, in the shape of the
@@ -5530,18 +5275,12 @@ endmodule
         assert_eq!(value.to_bits(), 0.0_f64.to_bits(), "exact zero curvature");
     }
 
-    fn run_shipped_model_device_probe(name: &str, path: &Path, module: Option<&str>) {
+    #[cfg(feature = "rust-codegen")]
+    fn run_shipped_model_device_probe(case: &ShippedModel) -> serde_json::Value {
+        let name = case.name;
         shipped_probe_trace(name, "compile-runtime:start");
         let frontend_start = web_time::Instant::now();
-        let compiler = VerilogACompiler::new(CompilerOptions::default());
-        let runtime = compiler
-            .compile_file_runtime_with_metadata_and_control(path, module, &crate::NoPipelineControl)
-            .unwrap_or_else(|error| {
-                panic!(
-                    "compile shipped Verilog-A device probe model {name} at {}: {error}",
-                    path.display()
-                )
-            });
+        let runtime = case.compile();
         let frontend_elapsed = frontend_start.elapsed();
         shipped_probe_trace(name, "native-device:start");
         let native_start = web_time::Instant::now();
@@ -5556,14 +5295,10 @@ endmodule
         } = runtime;
         let model = std::sync::Arc::new(model);
         let nodes = (1..=model.num_terminals).collect::<Vec<_>>();
-        // Both models default to zero charge. Exercise a 1 fF parasitic
-        // between nc and i1 (one square micrometre) or base and emitter.
-        const CAP: f64 = 1e-15;
-        let parameters: &[(&str, f64)] = match name {
-            "r3_cmc" => &[("a1", 1e-12), ("ca", CAP)],
-            "vbic13_4t" => &[("cbeo", CAP)],
-            _ => &[],
-        };
+        let charge = case.charge_control(&canonical_ir);
+        let parameters = charge
+            .as_ref()
+            .map_or(&[][..], |control| control.parameters);
         let mut device = VerilogADevice::try_new_with_parameters_and_control(
             format!("{name}_device"),
             std::sync::Arc::clone(&model),
@@ -5601,25 +5336,12 @@ endmodule
         let solution_len =
             terminal_count + device.num_internal_nodes() + device.num_branch_unknowns();
         let mut solution = vec![0.0; solution_len.max(1)];
-        for (terminal, node) in nodes.iter().copied().enumerate() {
-            solution[node - 1] = shipped_device_terminal_bias(name, terminal);
-        }
-        let canonical_internal_nodes = canonical_ir
-            .mir
-            .nodes
-            .iter()
-            .filter(|node| !node.is_external)
-            .collect::<Vec<_>>();
-        assert_eq!(
-            canonical_internal_nodes.len(),
-            device.num_internal_nodes(),
-            "{name}: canonical and runtime internal-node counts must match"
+        let (terminals, other) = solution.split_at_mut(terminal_count);
+        case.apply_bias(
+            &canonical_ir,
+            terminals,
+            &mut other[..device.num_internal_nodes()],
         );
-        for (ordinal, node) in canonical_internal_nodes.into_iter().enumerate() {
-            if let Some(value) = shipped_device_internal_bias(name, node.name.as_str()) {
-                solution[terminal_count + ordinal] = value;
-            }
-        }
 
         device
             .try_update_all_voltages(&solution)
@@ -5711,100 +5433,39 @@ endmodule
                 panic!("{name}: shipped device native reactive stamp failed: {error}")
             });
         shipped_probe_trace(name, "reactive:done");
-        assert!(
-            reactive_entries > 0,
-            "{name}: shipped device native reactive stamp must produce entries"
-        );
-        if !parameters.is_empty() {
-            // A two-node capacitor contributes two +C and two -C entries.
+        case.check_reactive_count(reactive_entries);
+        if let Some(control) = charge {
+            let expected_l1 = control
+                .expected
+                .iter()
+                .map(|(_, _, cap)| cap.abs())
+                .sum::<f64>();
+            assert_eq!(
+                reactive_entries,
+                control.expected.len(),
+                "{name}: reactive entry count"
+            );
             assert!(
-                (reactive_l1 - 4.0 * CAP).abs() <= 4.0 * CAP * 1e-12,
+                (reactive_l1 - expected_l1).abs() <= expected_l1 * 1e-12,
                 "{name}: unexpected 1 fF reactive stamp norm {reactive_l1:e}"
             );
         }
-
-        eprintln!(
-            "native-x64-shipped-device model={name} frontend_ms={:.3} native_ms={:.3} code_bytes={} native_chunks={} finite_currents={} matrix_entries={} rhs_entries={} reactive_entries={} matrix_l1={matrix_l1:.17e} rhs_l1={rhs_l1:.17e} reactive_l1={reactive_l1:.17e}",
-            frontend_elapsed.as_secs_f64() * 1000.0,
-            native_elapsed.as_secs_f64() * 1000.0,
-            device.native_code_size_bytes(),
-            device.native_chunk_count(),
-            finite_currents,
-            matrix_entries,
-            rhs_entries,
-            reactive_entries,
-        );
+        serde_json::json!({
+            "frontend_ms": frontend_elapsed.as_secs_f64() * 1000.0,
+            "native_ms": native_elapsed.as_secs_f64() * 1000.0,
+            "code_bytes": device.native_code_size_bytes(),
+            "native_chunks": device.native_chunk_count(),
+            "finite_currents": finite_currents,
+            "matrix_entries": matrix_entries, "rhs_entries": rhs_entries,
+            "reactive_entries": reactive_entries, "matrix_l1": matrix_l1,
+            "rhs_l1": rhs_l1, "reactive_l1": reactive_l1,
+        })
     }
 
+    #[cfg(feature = "rust-codegen")]
     fn shipped_probe_trace(name: &str, stage: &str) {
         if std::env::var_os("RSPICE_NATIVE_SHIPPED_PROBE_TRACE").is_some() {
             eprintln!("native-x64-shipped-probe model={name} stage={stage}");
-        }
-    }
-
-    fn shipped_device_terminal_bias(name: &str, terminal: usize) -> f64 {
-        match name {
-            "juncap200" => [0.2, 0.0].get(terminal).copied().unwrap_or(0.0),
-            "bsimcmg" => [0.05, 0.7, 0.0, 0.0, 0.0]
-                .get(terminal)
-                .copied()
-                .unwrap_or(0.0),
-            "bsimbulk" => [0.05, 0.7, 0.0, 0.0, 0.0]
-                .get(terminal)
-                .copied()
-                .unwrap_or(0.0),
-            "psp104" => [0.05, 0.7, 0.0, 0.0].get(terminal).copied().unwrap_or(0.0),
-            "r3_cmc" => [0.1, 0.0, 0.0, 0.0].get(terminal).copied().unwrap_or(0.0),
-            "diode_cmc" => [0.7, 0.0, 0.0, 0.0].get(terminal).copied().unwrap_or(0.0),
-            "vbic13_4t" => [0.2, 0.75, 0.0, 0.0].get(terminal).copied().unwrap_or(0.0),
-            "bsimimg" => [0.15, 0.7, 0.05, -0.05, 0.01]
-                .get(terminal)
-                .copied()
-                .unwrap_or(0.0),
-            "hisimsoi" => [0.05, 0.7, 0.0, 0.0, 0.0, 0.0]
-                .get(terminal)
-                .copied()
-                .unwrap_or(0.0),
-            "bsimsoi47" => [0.05, 0.7, 0.0, 0.0, 0.0, 0.0, 0.0]
-                .get(terminal)
-                .copied()
-                .unwrap_or(0.0),
-            "bsimsoi100" => [0.05, 0.7, 0.0, 0.0, 0.0, 0.0]
-                .get(terminal)
-                .copied()
-                .unwrap_or(0.0),
-            "psp104_nqs" => [0.05, 0.7, 0.0, 0.0, 0.0]
-                .get(terminal)
-                .copied()
-                .unwrap_or(0.0),
-            "hicuml0" => [0.2, 0.8, 0.0, 0.0].get(terminal).copied().unwrap_or(0.0),
-            "hicuml2" => [0.2, 0.8, 0.0, 0.0, 0.0]
-                .get(terminal)
-                .copied()
-                .unwrap_or(0.0),
-            "asmhemt" => [0.1, 0.3, 0.0, 0.0, 0.0]
-                .get(terminal)
-                .copied()
-                .unwrap_or(0.0),
-            _ => 0.0,
-        }
-    }
-
-    fn shipped_device_internal_bias(name: &str, node: &str) -> Option<f64> {
-        match (name, node.to_ascii_lowercase().as_str()) {
-            ("bsimcmg", "di" | "di1" | "di2") => Some(shipped_device_terminal_bias(name, 0)),
-            ("bsimcmg", "si" | "si1") => Some(shipped_device_terminal_bias(name, 2)),
-            ("bsimcmg", "ge" | "gi" | "gint" | "gints" | "gintd") => {
-                Some(shipped_device_terminal_bias(name, 1))
-            }
-            ("bsimimg", "di") => Some(shipped_device_terminal_bias(name, 0)),
-            ("bsimimg", "si") => Some(shipped_device_terminal_bias(name, 2)),
-            ("bsimimg", "ge" | "gi") => Some(shipped_device_terminal_bias(name, 1)),
-            ("vbic13_4t", "cx" | "ci") => Some(shipped_device_terminal_bias(name, 0)),
-            ("vbic13_4t", "bx" | "bi" | "bp") => Some(shipped_device_terminal_bias(name, 1)),
-            ("vbic13_4t", "ei") => Some(shipped_device_terminal_bias(name, 2)),
-            ("vbic13_4t", "si") => Some(shipped_device_terminal_bias(name, 3)),
-            _ => None,
         }
     }
 
@@ -5829,7 +5490,7 @@ endmodule
         name.starts_with("__guard")
     }
 
-    #[derive(Default)]
+    #[derive(Default, serde::Serialize)]
     struct FiniteOracleStats {
         variables: usize,
         higher_order_shadows: usize,
@@ -6614,36 +6275,6 @@ endmodule
 
     fn update_max_slot(max_slot: &mut Option<usize>, idx: usize) {
         *max_slot = Some(max_slot.map_or(idx, |prev| prev.max(idx)));
-    }
-
-    fn shipped_cmc_model_path(parts: &[&str]) -> PathBuf {
-        let mut path = shipped_veriloga_model_path(&["cmc"]);
-        for part in parts {
-            path = path.join(part);
-        }
-        assert!(
-            path.exists(),
-            "required shipped CMC model fixture missing: {}",
-            path.display()
-        );
-        path
-    }
-
-    fn shipped_veriloga_model_path(parts: &[&str]) -> PathBuf {
-        let mut path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("models")
-            .join("veriloga");
-        for part in parts {
-            path = path.join(part);
-        }
-        assert!(
-            path.exists(),
-            "required shipped Verilog-A model fixture missing: {}",
-            path.display()
-        );
-        path
     }
 
     fn poison_jacobian_bytecode(model: &mut CompiledModel, value: f64) {

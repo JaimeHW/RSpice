@@ -14,8 +14,6 @@ pub mod bench;
 ))]
 mod branch_agreement;
 pub(crate) mod cache;
-#[cfg(all(test, feature = "native", target_arch = "x86_64"))]
-mod census_filter;
 #[cfg(all(
     test,
     feature = "native",
