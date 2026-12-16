@@ -5228,6 +5228,15 @@ pub mod autodiff {
                         // the same expression and the finite oracle compares
                         // them instead of skipping a non-finite reference.
                         match *arena.node(right) {
+                            Node::Const(0.5) => {
+                                // Differentiating a negative power again can
+                                // underflow before either tangent is applied.
+                                let base = power_rule_base_term_base(arena, left, right);
+                                let root = arena.push_call(IrFunction::Sqrt, &[base]);
+                                let two = constant!(2.0);
+                                let scaled = binary!(BinaryOp::Mul, two, root);
+                                binary!(BinaryOp::Div, dl, scaled)
+                            }
                             Node::Const(c) => {
                                 let base = power_rule_base_term_base(arena, left, right);
                                 let reduced_exponent = constant!(c - 1.0);
@@ -5354,20 +5363,19 @@ pub mod autodiff {
                     }
                     IrFunction::Exp => arena.push_call(IrFunction::Exp, &[inner]),
                     IrFunction::LimitedExp => limited_exp_derivative_scale(arena, inner),
-                    IrFunction::Log => {
-                        let one = constant!(1.0);
-                        binary!(BinaryOp::Div, one, inner)
-                    }
+                    // No reciprocal: even a subnormal x can have a finite dx/x.
+                    IrFunction::Log => return binary!(BinaryOp::Div, di, inner),
                     IrFunction::Log10 => {
-                        let one = constant!(1.0);
-                        let ln10 = constant!(std::f64::consts::LN_10);
-                        let scaled = binary!(BinaryOp::Mul, inner, ln10);
-                        binary!(BinaryOp::Div, one, scaled)
+                        // x*ln(10) and dx/x can each overflow for different
+                        // valid inputs. The scaled product retains subnormals.
+                        let scale = constant!(std::f64::consts::LOG10_E);
+                        return arena.push_call(IrFunction::SumProductsDiv, &[di, scale, inner]);
                     }
                     IrFunction::Sqrt => {
-                        let half = constant!(0.5);
+                        let two = constant!(2.0);
                         let root = arena.push_call(IrFunction::Sqrt, &[inner]);
-                        binary!(BinaryOp::Div, half, root)
+                        let scaled = binary!(BinaryOp::Mul, two, root);
+                        return binary!(BinaryOp::Div, di, scaled);
                     }
                     IrFunction::Sin => arena.push_call(IrFunction::Cos, &[inner]),
                     IrFunction::Cos => {

@@ -4148,6 +4148,46 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         Ok(())
     }
 
+    /// Keep the distinct zero-domain rules for pow and sqrt. Apply the
+    /// same scaled ratios on both paths. The second derivative is
+    /// x12/(2 sqrt(x)) - (x1/(2 sqrt(x)))*(x2/(2 x)), avoiding x^(-3/2)
+    /// and a product of two possibly enormous tangents.
+    fn lower_root_derivative(
+        &mut self,
+        x: ExprId,
+        exponent: Option<ExprId>,
+        first: CanonicalDerivativeAxis,
+        second: Option<CanonicalDerivativeAxis>,
+    ) -> JitResult<()> {
+        let base = |this: &mut Self| match exponent {
+            Some(half) => this.lower_power_rule_base(x, half, 1.0),
+            None => this.lower_factor_input(x),
+        };
+        let root_ratio = |this: &mut Self| {
+            base(this)?;
+            this.append_unary(NativeOp::Sqrt)?;
+            this.push(NativeOp::Const(2.0))?;
+            this.append_arithmetic("Mul")?;
+            this.append_arithmetic("Div")
+        };
+        if let Some(axis) = second {
+            self.lower_second_derivative(x, first, axis)?;
+            root_ratio(self)?;
+        }
+        self.lower_derivative(x, first)?;
+        root_ratio(self)?;
+        if let Some(axis) = second {
+            self.lower_derivative(x, axis)?;
+            base(self)?;
+            self.append_arithmetic("Div")?;
+            self.push(NativeOp::Const(0.5))?;
+            self.append_arithmetic("Mul")?;
+            self.append_arithmetic("Mul")?;
+            self.append_arithmetic("Sub")?;
+        }
+        Ok(())
+    }
+
     fn lower_pow_derivative(
         &mut self,
         left: ExprId,
@@ -4155,6 +4195,9 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         wrt: CanonicalDerivativeAxis,
     ) -> JitResult<()> {
         if let Some(exponent) = self.constant_number(right) {
+            if exponent == 0.5 {
+                return self.lower_root_derivative(left, Some(right), wrt, None);
+            }
             self.push(NativeOp::Const(exponent))?;
             self.lower_power_rule_base(left, right, 1.0)?;
             self.push(NativeOp::Const(exponent - 1.0))?;
@@ -4262,6 +4305,9 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         let Some(exponent) = self.constant_number(right) else {
             return self.lower_variable_pow_second_derivative(left, right, first, second);
         };
+        if exponent == 0.5 {
+            return self.lower_root_derivative(left, Some(right), first, Some(second));
+        }
         if exponent.to_bits() == 0.0_f64.to_bits() {
             return self.push(NativeOp::Const(0.0));
         }
@@ -4783,12 +4829,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
             }
             "sqrt" => {
                 self.require_intrinsic_arity(name, args, 1)?;
-                self.push(NativeOp::Const(0.5))?;
-                self.lower_factor_input(args[0])?;
-                self.append_unary(NativeOp::Sqrt)?;
-                self.append_arithmetic("Div")?;
-                self.lower_derivative(args[0], wrt)?;
-                self.append_arithmetic("Mul")
+                self.lower_root_derivative(args[0], None, wrt, None)
             }
             "exp" => self.lower_unary_chain_derivative(name, args, wrt, UnaryMathOp::Exp),
             // LRM 2.4 section 4.3.2: `ln` is natural, `log` decimal.
@@ -5001,25 +5042,10 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                 self.lower_second_derivative(args[0], first, second)?;
                 self.append_arithmetic("Mul")
             }
-            "sqrt" => self.lower_unary_function_second_derivative(
-                name,
-                args,
-                first,
-                second,
-                |lowerer, arg| {
-                    lowerer.push(NativeOp::Const(0.5))?;
-                    lowerer.lower_factor_input(arg)?;
-                    lowerer.append_unary(NativeOp::Sqrt)?;
-                    lowerer.append_arithmetic("Div")
-                },
-                |lowerer, arg| {
-                    lowerer.push(NativeOp::Const(-0.25))?;
-                    lowerer.lower_factor_input(arg)?;
-                    lowerer.push(NativeOp::Const(-1.5))?;
-                    lowerer.append_binary_math("Pow")?;
-                    lowerer.append_arithmetic("Mul")
-                },
-            ),
+            "sqrt" => {
+                self.require_intrinsic_arity(name, args, 1)?;
+                self.lower_root_derivative(args[0], None, first, Some(second))
+            }
             "exp" => self.lower_unary_function_second_derivative(
                 name,
                 args,
@@ -5059,42 +5085,27 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                     )
                 },
             ),
-            "ln" => self.lower_unary_function_second_derivative(
-                name,
-                args,
-                first,
-                second,
-                |lowerer, arg| {
-                    lowerer.push(NativeOp::Const(1.0))?;
-                    lowerer.lower(arg)?;
-                    lowerer.append_arithmetic("Div")
-                },
-                |lowerer, arg| {
-                    lowerer.push(NativeOp::Const(-1.0))?;
-                    lowerer.lower_arg_square(arg)?;
-                    lowerer.append_arithmetic("Div")
-                },
-            ),
-            "log" | "log10" => self.lower_unary_function_second_derivative(
-                name,
-                args,
-                first,
-                second,
-                |lowerer, arg| {
-                    lowerer.push(NativeOp::Const(1.0))?;
-                    lowerer.push(NativeOp::Const(std::f64::consts::LN_10))?;
-                    lowerer.lower(arg)?;
-                    lowerer.append_arithmetic("Mul")?;
-                    lowerer.append_arithmetic("Div")
-                },
-                |lowerer, arg| {
-                    lowerer.push(NativeOp::Const(-1.0))?;
-                    lowerer.push(NativeOp::Const(std::f64::consts::LN_10))?;
-                    lowerer.lower_arg_square(arg)?;
-                    lowerer.append_arithmetic("Mul")?;
-                    lowerer.append_arithmetic("Div")
-                },
-            ),
+            "ln" | "log" | "log10" => {
+                self.require_intrinsic_arity(name, args, 1)?;
+                let x = args[0];
+                // (x12*c - f1*x2)/x with f1 = x1*c/x. Preserve products
+                // across the full range, just as in the scalar CFG rule.
+                let scale = if normalized == "ln" {
+                    1.0
+                } else {
+                    std::f64::consts::LOG10_E
+                };
+                self.lower_second_derivative(x, first, second)?;
+                self.push(NativeOp::Const(scale))?;
+                self.lower_derivative(x, first)?;
+                self.push(NativeOp::Const(scale))?;
+                self.lower(x)?;
+                self.append_sum_products_div(1)?;
+                self.append_unary(NativeOp::Neg)?;
+                self.lower_derivative(x, second)?;
+                self.lower(x)?;
+                self.append_sum_products_div(2)
+            }
             "sin" => self.lower_unary_function_second_derivative(
                 name,
                 args,
@@ -5434,10 +5445,9 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
     ) -> JitResult<()> {
         self.require_intrinsic_arity(name, args, 1)?;
         self.lower_derivative(args[0], wrt)?;
-        self.push(NativeOp::Const(std::f64::consts::LN_10))?;
+        self.push(NativeOp::Const(std::f64::consts::LOG10_E))?;
         self.lower(args[0])?;
-        self.append_arithmetic("Mul")?;
-        self.append_arithmetic("Div")
+        self.append_sum_products_div(1)
     }
 
     fn lower_tan_derivative(

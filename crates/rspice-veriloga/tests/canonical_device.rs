@@ -1772,6 +1772,27 @@ fn generated_derivative_domains() {
             0.0,
             0.0,
         ),
+        (
+            "large log",
+            "ddx(log((1.25+V(p,n))*1e308),V(p,n))",
+            0.0,
+            0.34743558552260145,
+            -0.27794846841808113,
+        ),
+        (
+            "tiny ln",
+            "ddx(ln((1.25+V(p,n))*1e-309),V(p,n))",
+            0.0,
+            0.8,
+            -0.64,
+        ),
+        (
+            "large root",
+            "ddx(pow((1.25+V(p,n))*1e307,0.5)/sqrt(1e307),V(p,n))",
+            0.0,
+            0.4472135954999579,
+            -0.17888543819998318,
+        ),
     ] {
         let source = format!(
             "module gain(p,n); inout p,n; electrical p,n; parameter real exponent=1.001; analog I(p,n)<+{expression}; endmodule"

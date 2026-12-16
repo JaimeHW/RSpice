@@ -6632,6 +6632,42 @@ endmodule
     }
 
     #[test]
+    fn wasm_scaled_logarithms_and_half_powers() {
+        for scale in [1e-309_f64, 1e307, 1e308] {
+            for (op, change) in [("ln", 1.0), ("log", std::f64::consts::LN_10)] {
+                let expr = format!("{op}((1.25+V(a))*{scale:e})");
+                check_derivative_domain(
+                    &expr,
+                    0.0,
+                    1.001,
+                    (1.25_f64.ln() + scale.ln()) / change,
+                    0.8 / change,
+                );
+                check_derivative_domain(
+                    &format!("ddx({expr},V(a))"),
+                    0.0,
+                    1.001,
+                    0.8 / change,
+                    -0.64 / change,
+                );
+            }
+            for root in [
+                format!("pow((1.25+V(a))*{scale:e},0.5)"),
+                format!("sqrt((1.25+V(a))*{scale:e})"),
+            ] {
+                let value = 1.25_f64.sqrt();
+                check_derivative_domain(
+                    &format!("ddx({root}/sqrt({scale:e}),V(a))"),
+                    0.0,
+                    1.001,
+                    0.5 / value,
+                    -0.25 / value.powi(3),
+                );
+            }
+        }
+    }
+
+    #[test]
     fn wasm_power_preserves_exact_zero_for_runtime_exponents() {
         for exponent in ["1.001", "p", "1.001+V(a)"] {
             check_derivative_domain(&format!("pow(abs(V(a)),{exponent})"), 0.0, 1.001, 0.0, 0.0);

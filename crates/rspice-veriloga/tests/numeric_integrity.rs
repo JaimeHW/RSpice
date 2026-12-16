@@ -1079,6 +1079,56 @@ mod derivative_domains {
     }
 
     #[test]
+    fn logarithms_and_roots_preserve_finite_scaled_ratios() {
+        // Here dx/x or dx/sqrt(x) would overflow before division
+        // by the change-of-base constant or by two.
+        for (expr, gain) in [
+            (
+                "1e-308*log(0.5+1e308*V(a))",
+                2.0 * std::f64::consts::LOG10_E,
+            ),
+            ("1e-308*pow(0.25+1e308*V(a),0.5)", 1.0),
+        ] {
+            check(&mut model(expr), 0.0, 0.0, gain, expr);
+        }
+        for scale in [
+            1e-311_f64, 1e-309, 1e-308, 1e-307, 1e-100, 1.0, 1e100, 1e307, 1e308,
+        ] {
+            for (op, change) in [("ln", 1.0), ("log", std::f64::consts::LN_10)] {
+                let value = (1.25_f64.ln() + scale.ln()) / change;
+                for expr in [
+                    format!("{op}((1.25+V(a))*{scale:e})"),
+                    format!("{op}(1.25+V(a))+{op}({scale:e})"),
+                ] {
+                    check(&mut model(&expr), 0.0, value, 0.8 / change, &expr);
+                    check(
+                        &mut model(&format!("ddx({expr},V(a))")),
+                        0.0,
+                        0.8 / change,
+                        -0.64 / change,
+                        &expr,
+                    );
+                }
+            }
+            for root in [
+                format!("pow((1.25+V(a))*{scale:e},0.5)"),
+                format!("sqrt((1.25+V(a))*{scale:e})"),
+            ] {
+                let expr = format!("{root}/sqrt({scale:e})");
+                let value = 1.25_f64.sqrt();
+                check(&mut model(&expr), 0.0, value, 0.5 / value, &expr);
+                check(
+                    &mut model(&format!("ddx({expr},V(a))")),
+                    0.0,
+                    0.5 / value,
+                    -0.25 / value.powi(3),
+                    &expr,
+                );
+            }
+        }
+    }
+
+    #[test]
     fn zero_tangents_and_ties_alone_never_hide_a_singular_slope() {
         for expr in [
             "sqrt(V(a))",

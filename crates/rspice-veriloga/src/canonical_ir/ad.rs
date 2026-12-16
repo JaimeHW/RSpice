@@ -1352,6 +1352,18 @@ impl<'a> ScalarDdxBuilder<'a> {
                     *input
                 };
                 let (action, factor) = self.unary_factor(*op, argument);
+                if *op == CfgUnaryOp::Log10 {
+                    // Keep dx * log10(e) / x finite when either x*ln(10)
+                    // or dx/x would overflow. Recover subnormal products.
+                    let scale = self.constant(std::f64::consts::LOG10_E);
+                    return Some(self.push(
+                        CfgValueType::Real,
+                        CfgValueKind::SumProductsDiv {
+                            terms: vec![(derivative, scale)],
+                            divisor: factor,
+                        },
+                    ));
+                }
                 Some(self.push_binary(action, derivative, factor))
             }
             CfgValueKind::Binary { op, left, right } => self.binary_rule(*op, *left, *right, lane),
@@ -1717,8 +1729,19 @@ impl<'a> ScalarDdxBuilder<'a> {
             }
             CfgBinaryOp::Pow => {
                 let from_base = d_left.map(|derivative| {
-                    let exponent = self.push_binary(CfgBinaryOp::Sub, right, self.one);
                     let base = self.power_rule_base_term_base(left, right);
+                    // Express the half-power via a ratio. Its next derivative
+                    // stays in range even when base^(-3/2) would not.
+                    if matches!(
+                        self.values[usize::from(right)].kind,
+                        CfgValueKind::RealConstant(0.5)
+                    ) {
+                        let root = self.push_unary(CfgUnaryOp::Sqrt, base);
+                        let two = self.constant(2.0);
+                        let scaled = self.push_binary(CfgBinaryOp::Mul, two, root);
+                        return self.push_binary(CfgBinaryOp::Div, derivative, scaled);
+                    }
+                    let exponent = self.push_binary(CfgBinaryOp::Sub, right, self.one);
                     let reduced = self.push_binary(CfgBinaryOp::Pow, base, exponent);
                     let factor = self.push_binary(CfgBinaryOp::Mul, right, reduced);
                     self.push_binary(CfgBinaryOp::Mul, derivative, factor)
@@ -1882,17 +1905,14 @@ impl<'a> ScalarDdxBuilder<'a> {
             CfgUnaryOp::LimExp => self.limexp_slope(input),
             CfgUnaryOp::LimitedExp => self.push_unary(CfgUnaryOp::LimitedExpDerivative, input),
             CfgUnaryOp::LimitedExpDerivative => self.constant(0.0),
-            CfgUnaryOp::Ln => self.push_binary(CfgBinaryOp::Div, self.one, input),
-            CfgUnaryOp::Log10 => {
-                let ln_ten = self.constant(std::f64::consts::LN_10);
-                let denominator = self.push_binary(CfgBinaryOp::Mul, input, ln_ten);
-                self.push_binary(CfgBinaryOp::Div, self.one, denominator)
-            }
+            // Divide the tangent first. Both 1/x and x*ln(10)
+            // can overflow despite the final ratio being finite.
+            CfgUnaryOp::Ln | CfgUnaryOp::Log10 => return (CfgBinaryOp::Div, input),
             CfgUnaryOp::Sqrt => {
                 let root = self.push_unary(CfgUnaryOp::Sqrt, input);
                 let two = self.constant(2.0);
                 let denominator = self.push_binary(CfgBinaryOp::Mul, two, root);
-                self.push_binary(CfgBinaryOp::Div, self.one, denominator)
+                return (CfgBinaryOp::Div, denominator);
             }
             CfgUnaryOp::Abs => {
                 let zero = self.constant(0.0);
@@ -2696,6 +2716,12 @@ impl<'a> AdBuilder<'a> {
                     *input
                 };
                 let (action, factor) = self.unary_factor(*op, argument);
+                if *op == CfgUnaryOp::Log10 {
+                    // Keep dx * log10(e) / x finite when either x*ln(10)
+                    // or dx/x would overflow. Recover subnormal products.
+                    let scale = self.constant(std::f64::consts::LOG10_E);
+                    return self.sum_products_div(vec![(derivative, scale)], factor, target);
+                }
                 Some(self.lane_scalar(action, derivative, factor))
             }
             CfgValueKind::Binary { op, left, right } => {
@@ -3108,9 +3134,17 @@ impl<'a> AdBuilder<'a> {
             // and no logarithm.
             CfgBinaryOp::Pow => {
                 let from_base = d_left.map(|d_left| {
-                    let one = self.one;
-                    let exponent = self.push_binary(CfgBinaryOp::Sub, right, one);
                     let base = self.power_rule_base_term_base(left, right);
+                    if matches!(
+                        self.values[usize::from(right)].kind,
+                        CfgValueKind::RealConstant(0.5)
+                    ) {
+                        let root = self.push_unary(CfgUnaryOp::Sqrt, base);
+                        let two = self.constant(2.0);
+                        let scaled = self.push_binary(CfgBinaryOp::Mul, two, root);
+                        return self.lane_scalar(CfgBinaryOp::Div, d_left, scaled);
+                    }
+                    let exponent = self.push_binary(CfgBinaryOp::Sub, right, self.one);
                     let reduced = self.push_binary(CfgBinaryOp::Pow, base, exponent);
                     let scaled = self.push_binary(CfgBinaryOp::Mul, right, reduced);
                     self.scale(d_left, scaled)
@@ -3273,25 +3307,14 @@ impl<'a> AdBuilder<'a> {
             CfgUnaryOp::LimitedExp => self.push_unary(CfgUnaryOp::LimitedExpDerivative, input),
             // Its own derivative is a step, so second derivatives are zero.
             CfgUnaryOp::LimitedExpDerivative => self.constant(0.0),
-            CfgUnaryOp::Ln => {
-                let one = self.one;
-                self.push_binary(CfgBinaryOp::Div, one, input)
-            }
-            // `1 / (x ln 10)`, with the constant folded once rather than
-            // written as `log10(e) / x`: both are one division, and this one
-            // needs no second transcendental constant to be named.
-            CfgUnaryOp::Log10 => {
-                let ln_ten = self.constant(std::f64::consts::LN_10);
-                let denominator = self.push_binary(CfgBinaryOp::Mul, input, ln_ten);
-                let one = self.one;
-                self.push_binary(CfgBinaryOp::Div, one, denominator)
-            }
+            // Divide the tangent first. Both 1/x and x*ln(10)
+            // can overflow despite the final ratio being finite.
+            CfgUnaryOp::Ln | CfgUnaryOp::Log10 => return (CfgBinaryOp::Div, input),
             CfgUnaryOp::Sqrt => {
                 let root = self.push_unary(CfgUnaryOp::Sqrt, input);
                 let two = self.constant(2.0);
                 let denominator = self.push_binary(CfgBinaryOp::Mul, two, root);
-                let one = self.one;
-                self.push_binary(CfgBinaryOp::Div, one, denominator)
+                return (CfgBinaryOp::Div, denominator);
             }
             // sign(x), written so the derivative is +1 or -1 rather than a
             // branch: 2*(x >= 0) - 1.

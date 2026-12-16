@@ -1271,6 +1271,19 @@ fn derivative_domains_share_scalar_and_packed_cfg_rules() {
         ("sqrt(V(p,n)>1.0?V(p,n)-1.0:0.0)", 0.0, 0.0, 0.0),
         ("ddx(sqrt(max(V(p,n)-1.0,0.0)),V(p,n))", 0.0, 0.0, 0.0),
         ("ddx(sqrt(max(V(p,n)-1.0,0.0)),V(p,n))", 1.25, 1.0, -2.0),
+        (
+            "ddx(log((1.25+V(p,n))*1e308),V(p,n))",
+            0.0,
+            0.34743558552260145,
+            -0.27794846841808113,
+        ),
+        ("ddx(ln((1.25+V(p,n))*1e-309),V(p,n))", 0.0, 0.8, -0.64),
+        (
+            "ddx(pow((1.25+V(p,n))*1e307,0.5)/sqrt(1e307),V(p,n))",
+            0.0,
+            0.4472135954999579,
+            -0.17888543819998318,
+        ),
     ] {
         let artifact = artifact(&format!(
             "module domains(p,n); inout p,n; electrical p,n; parameter real exponent=1.001; analog I(p,n)<+{expr}; endmodule"
