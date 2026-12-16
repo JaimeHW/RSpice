@@ -5381,11 +5381,14 @@ pub mod autodiff {
                     IrFunction::Sinh => arena.push_call(IrFunction::Cosh, &[inner]),
                     IrFunction::Cosh => arena.push_call(IrFunction::Sinh, &[inner]),
                     IrFunction::Tanh => {
+                        let magnitude = arena.push_call(IrFunction::Abs, &[inner]);
+                        let bound = constant!(crate::derivative_rules::TANH_SLOPE_LIMIT);
+                        let x = arena.push_call(IrFunction::Min, &[magnitude, bound]);
+                        let cosh = arena.push_call(IrFunction::Cosh, &[x]);
                         let one = constant!(1.0);
-                        let cosh = arena.push_call(IrFunction::Cosh, &[inner]);
+                        let sech = binary!(BinaryOp::Div, one, cosh);
                         let two = constant!(2.0);
-                        let squared = binary!(BinaryOp::Pow, cosh, two);
-                        binary!(BinaryOp::Div, one, squared)
+                        binary!(BinaryOp::Pow, sech, two)
                     }
                     IrFunction::Asin => {
                         let one = constant!(1.0);

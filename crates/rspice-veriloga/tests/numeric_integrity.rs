@@ -1044,6 +1044,41 @@ mod derivative_domains {
     }
 
     #[test]
+    fn tanh_slopes_and_curvatures_survive_saturation() {
+        let mut direct = model("tanh(V(a))");
+        let mut first = model("ddx(tanh(V(a)),V(a))");
+        let mut second = model("ddx(ddx(tanh(V(a)),V(a)),V(a))");
+        for x in [-1000.0_f64, -20.0, -1.0, 0.0, 1.0, 20.0, 1000.0] {
+            // Independent reference via exp, including tanh'''(0) = -2.
+            let z = (-2.0 * x.abs()).exp();
+            let slope = 4.0 * z / (1.0 + z).powi(2);
+            let curvature = -2.0 * x.tanh() * slope;
+            check(&mut direct, x, x.tanh(), slope, "tanh");
+            check(&mut first, x, slope, curvature, "tanh slope");
+            check(
+                &mut second,
+                x,
+                curvature,
+                4.0 * slope - 6.0 * slope * slope,
+                "tanh curvature",
+            );
+        }
+        for (scale, x) in [
+            (1e16_f64, 18.0_f64),
+            (1e16, 20.0),
+            (1e42, 50.0),
+            (1e308, 357.0),
+        ] {
+            for x in [x, -x] {
+                let z = (-2.0 * x.abs()).exp();
+                let slope = scale * (4.0 * z / (1.0 + z).powi(2));
+                let expr = format!("{scale:e}*ddx(tanh(V(a)),V(a))");
+                check(&mut model(&expr), x, slope, -2.0 * x.tanh() * slope, &expr);
+            }
+        }
+    }
+
+    #[test]
     fn zero_tangents_and_ties_alone_never_hide_a_singular_slope() {
         for expr in [
             "sqrt(V(a))",

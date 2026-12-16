@@ -6615,6 +6615,22 @@ endmodule
     }
 
     #[test]
+    fn wasm_tanh_slope_and_curvature_survive_saturation() {
+        for x in [20.0_f64, -20.0] {
+            let slope = 0.16993417021166356;
+            check_derivative_domain(
+                "1e16*ddx(tanh(V(a)),V(a))",
+                x,
+                1.001,
+                slope,
+                -2.0 * x.signum() * slope,
+            );
+        }
+        check_derivative_domain("ddx(tanh(V(a)),V(a))", 1000.0, 1.001, 0.0, 0.0);
+        check_derivative_domain("ddx(tanh(V(a)),V(a))", 0.0, 1.001, 1.0, 0.0);
+    }
+
+    #[test]
     fn wasm_power_preserves_exact_zero_for_runtime_exponents() {
         for exponent in ["1.001", "p", "1.001+V(a)"] {
             check_derivative_domain(&format!("pow(abs(V(a)),{exponent})"), 0.0, 1.001, 0.0, 0.0);

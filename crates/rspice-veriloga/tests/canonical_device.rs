@@ -1756,6 +1756,13 @@ for v in [-3.0_f64,-0.75,0.5,1.25] {{
 #[test]
 fn generated_derivative_domains() {
     for (label, expression, x, current, gain) in [
+        (
+            "tanh gain",
+            "1e16*ddx(tanh(V(p,n)),V(p,n))",
+            20.0,
+            0.16993417021166356,
+            -0.3398683404233271,
+        ),
         ("zero power", "pow(abs(V(p,n)),exponent)", 0.0, 0.0, 0.0),
         ("flat sqrt", "sqrt(max(V(p,n)-1.0,0.0))", 0.0, 0.0, 0.0),
         (

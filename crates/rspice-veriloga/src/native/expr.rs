@@ -5265,13 +5265,13 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
             args,
             first,
             second,
-            |lowerer, arg| lowerer.lower_one_minus_tanh_square(arg),
+            |lowerer, arg| lowerer.lower_sech_square(arg),
             |lowerer, arg| {
                 lowerer.push(NativeOp::Const(-2.0))?;
                 lowerer.lower(arg)?;
                 lowerer.append_unary(NativeOp::UnaryMath(UnaryMathOp::Tanh))?;
                 lowerer.append_arithmetic("Mul")?;
-                lowerer.lower_one_minus_tanh_square(arg)?;
+                lowerer.lower_sech_square(arg)?;
                 lowerer.append_arithmetic("Mul")
             },
         )
@@ -5459,7 +5459,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         wrt: CanonicalDerivativeAxis,
     ) -> JitResult<()> {
         self.require_intrinsic_arity(name, args, 1)?;
-        self.lower_one_minus_tanh_square(args[0])?;
+        self.lower_sech_square(args[0])?;
         self.lower_derivative(args[0], wrt)?;
         self.append_arithmetic("Mul")
     }
@@ -5736,12 +5736,15 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         self.append_unary(NativeOp::Square)
     }
 
-    fn lower_one_minus_tanh_square(&mut self, arg: ExprId) -> JitResult<()> {
+    fn lower_sech_square(&mut self, arg: ExprId) -> JitResult<()> {
         self.push(NativeOp::Const(1.0))?;
         self.lower(arg)?;
-        self.append_unary(NativeOp::UnaryMath(UnaryMathOp::Tanh))?;
-        self.append_unary(NativeOp::Square)?;
-        self.append_arithmetic("Sub")
+        self.append_unary(NativeOp::Abs)?;
+        self.push(NativeOp::Const(crate::derivative_rules::TANH_SLOPE_LIMIT))?;
+        self.append_extremum(ExtremumOp::Min)?;
+        self.append_unary(NativeOp::UnaryMath(UnaryMathOp::Cosh))?;
+        self.append_arithmetic("Div")?;
+        self.append_unary(NativeOp::Square)
     }
 
     fn lower_limited_exp_derivative(
@@ -10593,7 +10596,7 @@ endmodule
     fn lowers_canonical_tan_tanh_derivatives_without_duplicate_helper_calls() {
         let cases = [
             ("tan", UnaryMathOp::Cos, 1usize),
-            ("tanh", UnaryMathOp::Tanh, 1usize),
+            ("tanh", UnaryMathOp::Cosh, 1usize),
         ];
 
         for (name, helper, helper_count) in cases {
@@ -10673,7 +10676,7 @@ endmodule
     fn lowers_canonical_tan_tanh_second_derivatives_without_duplicate_helper_calls() {
         let cases = [
             ("tan", UnaryMathOp::Cos, 2usize, UnaryMathOp::Tan, 1usize),
-            ("tanh", UnaryMathOp::Tanh, 3usize, UnaryMathOp::Tanh, 3usize),
+            ("tanh", UnaryMathOp::Cosh, 2usize, UnaryMathOp::Tanh, 1usize),
         ];
 
         for (name, primary_helper, primary_count, secondary_helper, secondary_count) in cases {

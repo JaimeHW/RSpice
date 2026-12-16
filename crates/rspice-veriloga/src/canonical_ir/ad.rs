@@ -1915,9 +1915,12 @@ impl<'a> ScalarDdxBuilder<'a> {
             CfgUnaryOp::Sinh => self.push_unary(CfgUnaryOp::Cosh, input),
             CfgUnaryOp::Cosh => self.push_unary(CfgUnaryOp::Sinh, input),
             CfgUnaryOp::Tanh => {
-                let tangent = self.push_unary(CfgUnaryOp::Tanh, input);
-                let squared = self.push_binary(CfgBinaryOp::Mul, tangent, tangent);
-                self.push_binary(CfgBinaryOp::Sub, self.one, squared)
+                let magnitude = self.push_unary(CfgUnaryOp::Abs, input);
+                let bound = self.constant(crate::derivative_rules::TANH_SLOPE_LIMIT);
+                let x = self.push_binary(CfgBinaryOp::Min, magnitude, bound);
+                let cosh = self.push_unary(CfgUnaryOp::Cosh, x);
+                let sech = self.push_binary(CfgBinaryOp::Div, self.one, cosh);
+                self.push_binary(CfgBinaryOp::Mul, sech, sech)
             }
             CfgUnaryOp::Asin | CfgUnaryOp::Acos => {
                 let squared = self.push_binary(CfgBinaryOp::Mul, input, input);
@@ -3315,10 +3318,12 @@ impl<'a> AdBuilder<'a> {
             CfgUnaryOp::Sinh => self.push_unary(CfgUnaryOp::Cosh, input),
             CfgUnaryOp::Cosh => self.push_unary(CfgUnaryOp::Sinh, input),
             CfgUnaryOp::Tanh => {
-                let tangent = self.push_unary(CfgUnaryOp::Tanh, input);
-                let squared = self.push_binary(CfgBinaryOp::Mul, tangent, tangent);
-                let one = self.one;
-                self.push_binary(CfgBinaryOp::Sub, one, squared)
+                let magnitude = self.push_unary(CfgUnaryOp::Abs, input);
+                let bound = self.constant(crate::derivative_rules::TANH_SLOPE_LIMIT);
+                let x = self.push_binary(CfgBinaryOp::Min, magnitude, bound);
+                let cosh = self.push_unary(CfgUnaryOp::Cosh, x);
+                let sech = self.push_binary(CfgBinaryOp::Div, self.one, cosh);
+                self.push_binary(CfgBinaryOp::Mul, sech, sech)
             }
             // `1 / sqrt(1 - x²)`, shared with `acos` up to the sign.
             CfgUnaryOp::Asin | CfgUnaryOp::Acos => {

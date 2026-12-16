@@ -1261,6 +1261,12 @@ endmodule
 #[test]
 fn derivative_domains_share_scalar_and_packed_cfg_rules() {
     for (expr, x, current, gain) in [
+        (
+            "1e16*ddx(tanh(V(p,n)),V(p,n))",
+            20.0,
+            0.16993417021166356,
+            -0.3398683404233271,
+        ),
         ("pow(abs(V(p,n)),exponent)", 0.0, 0.0, 0.0),
         ("sqrt(V(p,n)>1.0?V(p,n)-1.0:0.0)", 0.0, 0.0, 0.0),
         ("ddx(sqrt(max(V(p,n)-1.0,0.0)),V(p,n))", 0.0, 0.0, 0.0),
