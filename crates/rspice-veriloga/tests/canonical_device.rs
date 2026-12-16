@@ -2356,6 +2356,53 @@ fn nodeset_capability_tracks_simulation_code_across_runtime_and_generated_models
 }
 
 #[test]
+fn generated_branch_copies_share_bounded_lines_and_keep_their_order() {
+    let (state, stamp, noise) = generated_parts(
+        r#"module branch_outputs(p,n);
+inout p,n; electrical p,n; real a,b,c,d,e,f,g,h,i,j;
+analog begin
+    if (V(p,n)>0) begin
+        a=1;b=2;c=3;d=4;e=5;f=6;g=7;h=8;i=9;j=10;
+    end else begin
+        a=10;b=9;c=8;d=7;e=6;f=5;g=4;h=3;i=2;j=1;
+    end
+    I(p,n)<+a+2*b+3*c+4*d+5*e+6*f+7*g+8*h+9*i+10*j;
+end
+endmodule"#,
+        "branch copies",
+    );
+    let mut grouped = false;
+    for line in stamp.lines().map(str::trim) {
+        if line
+            .split_once('=')
+            .is_some_and(|(key, _)| !key.is_empty() && key.bytes().all(|b| b.is_ascii_uppercase()))
+            && line.matches(';').count() > 1
+        {
+            assert!(line.matches(';').count() <= 8 && line.len() <= 96, "{line}");
+            grouped = true;
+        }
+    }
+    assert!(grouped, "{stamp}");
+    run_generated_main(
+        "branch copies",
+        &state,
+        &stamp,
+        &noise,
+        r#"
+let mut instance = device::state::Instance::new(&[0,1]);
+for (voltage, expected) in [(1.0,385.0),(-1.0,220.0)] {
+    let ctx = runtime::GeneratedEvalContext { voltages: &[voltage,0.0], temperature: 300.0 };
+    let mut sink = [0.0];
+    instance.stamp(&ctx, &mut runtime::GeneratedStamper { sink: Some(&mut sink) });
+    assert_eq!(sink[0],expected);
+    assert!(!ctx.evaluation_failed());
+}
+"#,
+    )
+    .expect("all successor copies compile and execute");
+}
+
+#[test]
 fn generated_loop_tests_recompute_guarded_operands_and_ternaries() {
     let (state, stamp, noise) = generated_parts(
         r#"module conditional_loop(p,n);
