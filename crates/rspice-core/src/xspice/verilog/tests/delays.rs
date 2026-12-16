@@ -270,10 +270,10 @@ module top;
   reg a = 0;
   wire y;
   assign #(d) y = a;
-  initial begin #1 d = 1; #4 a = 1; end
+  initial begin #1 d = 1; #4 a = 1; #4 d = 0; a = 0; end
   always @(y) $display("%0t %b", $time, y);
 endmodule"#;
-    assert_eq!(stdout(&bench(source, &[])), "3 0\n6 1\n");
+    assert_eq!(stdout(&bench(source, &[])), "3 0\n6 1\n9 0\n");
     let error = run_digital_testbench(
         &[("tb.v".into(), source.replace("#(d)", "#(undefined_delay)"))],
         &HdlTestbenchOptions::default(),
