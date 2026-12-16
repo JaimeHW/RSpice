@@ -14,6 +14,9 @@ It is separate from `rspice-core` because it is a compiler, not an engine: four
 independent backends consume one canonical artifact, and one of them runs
 offline, ahead of the build, with this crate absent from the shipped link.
 
+See the [0.1 release notes](RELEASE_NOTES.md) for examples, language modes,
+backend checks and analysis limits.
+
 ## What's in here
 
 ```
@@ -134,7 +137,7 @@ target, build features and [reported backend](../rspice-core/tests/veriloga/exec
 | Project or browser source | A virtual bundle supplies the source, dependencies and build profile. Built-in headers remain available. | [Saved profiles, relocation and export](../rspice-cli/tests/compile_va.rs). A virtual compile cannot read arbitrary files from the host. |
 | Bytecode VM and native JIT | The interpreter runs bytecode. `compile-va --backend native` requires native construction with module defaults. | [Target checks](tests/runtime_compile_report.rs). The [comparison of both compiler paths](tests/route_parity.rs) requires x86-64 and `native-bytecode-contract-tests`. AArch64 needs its own run. |
 | Browser JIT | The worker instantiates a WebAssembly module per model. | [Browser check](../../tools/ci/check_wasm_jit_browser.py) requires the packaged worker and Chrome or Chromium. Compiling a bundle alone leaves worker execution unverified. |
-| Generated Rust | Offline generation builds selected analog models. The [emitter](src/rust_backend/canonical.rs) excludes `$stop`, `$fatal` and file output. | [Backend checks](tests/runtime_compile_report.rs) reject `laplace_*`, `zi_*`, `absdelay`, `transition` and rate-limited `slew`. [Catalog comparisons](../../tools/rspice-conformance/src/bin/rspice_veriloga_golden.rs) distinguish stored values from numerical derivative checks. |
+| Generated Rust | Offline generation builds selected analog models. The [emitter](src/rust_backend/canonical.rs) supports static Laplace filters, sampled filters, bounded delays, transitions and slew limits. | Check [backend qualification](tests/runtime_compile_report.rs) and [filter histories](tests/canonical_device/filter_cases.rs) separately from [catalog comparisons](../../tools/rspice-conformance/src/bin/rspice_veriloga_golden.rs). |
 
 | Feature or analysis | Behavior and limits | Checks |
 | :--- | :--- | :--- |
@@ -145,11 +148,44 @@ target, build features and [reported backend](../rspice-core/tests/veriloga/exec
 | Real nets | Plain `wreal` permits one driver by default. `wrealsum`, `wrealavg`, `wrealmin` and `wrealmax` combine numeric drivers. [Four-state real nets](#four-state-real-nets) can carry X and Z. | [Numeric](tests/digital_process_execution.rs), [four-state](../rspice-core/src/xspice/verilog/tests/wreal4state.rs) |
 | Electrical boundaries | Basic and [detail discipline resolution](#discipline-resolution) support merged and split boundaries. | [Resolution](src/connect/tests.rs), [supplies](../rspice-core/tests/veriloga/boundary_supply_derivation.rs) |
 | Bias and transient | `.op` settles the coupled circuit at time zero. `.dc` carries discrete state between points unless `RESTART=YES`. `.tran` advances events. | [DC latch](../rspice-core/tests/veriloga/mixed_dc_sweep_state.rs), [bus run](../rspice-cli/tests/veriloga_diagnostics.rs) |
-| Small signal | AC, noise, transfer function and sensitivity use the held discrete equilibrium. Pole-zero analysis rejects runtime analog bodies with `absdelay`, `zi_*` or `idtmod`. | [Held state](../rspice-core/tests/veriloga/mixed_small_signal_held.rs), [poles and zeros](../rspice-core/tests/veriloga/pole_zero_veriloga_rational.rs) |
+| Small signal | AC, noise, transfer function and sensitivity hold the discrete equilibrium. Exact pole-zero analysis includes stationary `idtmod` away from wraps. Sampled filters and true delays require [separate studies](#pole-zero-studies). | [Held state](../rspice-core/tests/veriloga/mixed_small_signal_held.rs), [poles and zeros](../rspice-core/tests/veriloga/pole_zero_veriloga_rational.rs) |
 | AC excitation | `ac_stim` can occur inside an expression such as a table lookup or nonlinear function. The bias sets the slope. The stimulus contributes zero in DC and transient. | [Complex transfers, inline and temporary forms](../rspice-core/tests/veriloga/language_forms.rs), [large-argument derivatives](tests/expression_semantics.rs) |
 | Transient noise | White, flicker and tabulated processes support `ddt`, `idt`, bias-independent Laplace dynamics, fixed `absdelay` and sampled `zi_*` filters. Delay and sample histories start from zero. Delays preserve held edges and interpolate continuous signals between accepted points. Sampled filters follow the authored clock and ramp width. Noise can drive `idtmod` across wrap boundaries when its deterministic phase is stationary. Multiple processes sharing one circular slot require direct input gains. | [Noise waveforms](../rspice-core/tests/transient_noise_veriloga.rs) |
 | Driven periodic analyses | [Mixed event shooting](#mixed-periodic-solves) checks the analog orbit and linked HDL state together. Harmonic balance accepts independent periodic digital forcing. | [Divider, real-net and spectrum tests](../rspice-core/tests/veriloga/mixed_periodic.rs), [analysis refusals](../rspice-core/tests/veriloga/capability_refusals.rs) |
-| Envelope and quasi-periodic analyses | These analyses exclude runtime Verilog-A. | [Engine rules](../rspice-core/src/engine/analysis_capability.rs) |
+| Envelope and quasi-periodic analyses | [Runtime analog modules](#runtime-harmonics-and-envelopes) can contribute charges and operator state. Both analyses refuse live digital state and explicit `$abstime` reads. | [Slow-time response and continuation](../rspice-core/tests/veriloga/veriloga_hb/envelope.rs), [two-tone spectra](../rspice-core/tests/veriloga/veriloga_hb/quasi_periodic.rs) |
+
+### Pole-zero studies
+
+Use ordinary `.pz` for continuous rational dynamics. A locally stationary
+`idtmod` can contribute an integrator only away from a wrap discontinuity.
+For other dynamics, [`Engine::run_pz_study`](../rspice-core/tests/veriloga/pole_zero_veriloga_rational.rs)
+provides two explicit choices.
+
+* `PzMethod::Sampled` reports **z-plane** roots for `zi_*` filters on a
+  common clock. Keep the requested band below Nyquist. This study refuses
+  networks with continuous state.
+* `PzMethod::DelayPade` approximates transport delay. Specify the maximum
+  frequency and permitted operator error. A bound violation stops the
+  study. The bound applies to the delay operator, so check the complete
+  circuit's transfer with AC analysis.
+
+### Runtime harmonics and envelopes
+
+Harmonic balance accepts memoryless equations, charges, `ddt`, `idt` with
+an initial condition, fixed `absdelay` and rational Laplace filters with
+no pole at the origin. Quasi-periodic analysis evaluates the operators
+at the signed combinations of the tones. An integral input must have zero
+mean on the orbit. Only single-period harmonic balance can sample a
+periodic `$abstime` expression.
+
+Envelope analysis advances charge, derivative and integral history on the
+slow grid. It can also carry a Laplace filter with at most one observable
+state. Higher-order filters and delayed waveform history need another
+analysis. These spectral methods reject variables carried implicitly
+between evaluations, sampled filters, wrapped integration, ramps and
+event detection. Use transient analysis to follow those histories.
+The [engine checks each instance](../rspice-core/src/engine/analysis_capability.rs)
+against the requested analysis.
 
 ### Mixed periodic solves
 
@@ -203,10 +239,9 @@ can show a single bus pin for several conductors. Check bit order and use
 **Update symbol** if a hand-edited symbol has drifted. The schematic editor
 [reserves `m` for multiplicity](../rspice-design/src/library/metadata.rs),
 including aliases. Choose a different name for a model parameter.
-Expose each module port once, with its own name. Use a bus for related
-bits and select them inside the module. Blank slots, repeated names,
-explicit aliases such as `.port(internal)` and expressions such as
-`module m(bus[1],bus[0]);` in a non-ANSI header are unsupported.
+For schematic pins, expose each port once with its own name. Use a bus
+for related bits and select them inside the module. Structural digital
+instances can also use [non-ANSI mappings](#digital-declarations-and-timing).
 
 Converter levels depend on the circuit. An explicit connect rule can set
 `vsup`. To use 1.8 V for the deck's default converters, set `.param vcc=1.8`
@@ -583,7 +618,10 @@ its arguments and result, no hierarchical access to that storage, and it
 assigns its entire result on every path before reading it or returning.
 Recursion, host effects and writes to shared signals are refused. For
 stateful code, compute the value in a digital process and observe its
-output signal.
+output signal. `@($time ^ data)` has no subscription for clock changes.
+Use `@(data)` to observe signal changes or `@(timer(1p,1p))` to schedule
+periodic sampling. [CLI checks](../rspice-cli/tests/compile_va.rs) exercise
+this distinction at executable construction.
 
 ### Analog functions and conversions
 
@@ -611,6 +649,33 @@ ports are rejected. Pre-simulation initializers reject `$stop` and `$error`,
 including in called functions and constant-folded branches.
 
 ### Digital declarations and timing
+
+Set `verilog_mode` in [`HdlTestbenchOptions`](../rspice-core/src/xspice/verilog.rs)
+for IEEE 1364-2005 keywords in standalone testbenches. This permits
+`timer` and `connect` as ordinary identifiers. A function in this mode
+requires at least one input port, even when it has parameters. The separate
+`icarus_extensions` switch permits constant selected targets for procedural
+variable overrides and, in plain Verilog, redundant routine terminators.
+The [Icarus selection](../../tests/verilog/ivtest-review.md) specifies the
+mode used for each group.
+
+* [Structural digital ports](../rspice-core/src/xspice/verilog/tests.rs)
+  accept non-ANSI header aliases, repeated names, constant selections and
+  same-direction concatenations. Leave empty slots unconnected. Use ordinary
+  named ports for real nets and discipline boundaries.
+* A `defparam` can select indexed instances, generated scopes and parameters
+  in named blocks and routines. For [deep targets](src/semantic/defparam.rs)
+  through multiply instantiated parents, pass the parameter down explicitly.
+* Plain Verilog mode accepts the Icarus extension of two packed dimensions
+  on module-level nets and regs, up to 131,072 bits total. The rightmost
+  dimension varies fastest. A row index may be dynamic. Use constant
+  columns within a row. Flatten higher ranks, ports and declarations that
+  combine this form with unpacked dimensions.
+* [Driver delays](../rspice-core/src/xspice/verilog/tests/delays.rs)
+  can sample a changing delay when the input changes, including on a
+  real net. [Automatic tasks](tests/digital_process_execution.rs) keep
+  their own arrays across suspended processes. A nonblocking assignment
+  cannot defer an event control that references an automatic variable.
 
 In discrete expressions `'0`, `'1`, `'x` and `'z` fill the context width.
 For example, `reg [7:0] mask;` followed by `mask='1;` sets eight bits.
