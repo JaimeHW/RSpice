@@ -2987,9 +2987,8 @@ impl Context {
     /// `signed: true` is the absence of an imposition rather than a claim:
     /// nothing outside is forcing unsignedness, so the expression's own
     /// classification stands. Every self-determined position of table 5-22
-    /// uses this — a `case` selector, a branch condition, a `repeat` count, an
-    /// event term, a concatenation operand, a shift count, a comparison
-    /// operand, a reduction operand.
+    /// uses this, including branch conditions, `repeat` counts, event terms,
+    /// concatenation operands, shift counts and reduction operands.
     const SELF_DETERMINED: Self = Self {
         width: 0,
         signed: true,
@@ -4013,36 +4012,23 @@ impl ProcessLowerer<'_> {
             crate::ast::CaseKind::WildcardZ => DigitalCaseMatch::WildcardZ,
             crate::ast::CaseKind::WildcardXZ => DigitalCaseMatch::WildcardXZ,
         };
-        // An unbased fill is one bit only in a self-determined position.
-        // Give it the common case width before it becomes a constant leaf.
-        // This pass reads shapes only, so the selector still executes once.
-        let operands = || {
+        // IEEE 1364-2005 §§5.4.2 and 9.5. Resolve one comparison
+        // context before lowering any expression. A late unsigned or
+        // wider label can change an earlier label or the selector itself.
+        let mut context = Context::SELF_DETERMINED;
+        let mut real = false;
+        for operand in
             std::iter::once(&case.selector).chain(case.items.iter().flat_map(|item| &item.labels))
-        };
-        let fill = |value: &Expression| {
-            matches!(value,
-            Expression::Digital(crate::ast::DigitalExpr::FourState(literal))
-                if literal.value.is_unbased_fill())
-        };
-        // If any case expression is real every operand is compared in
-        // the real domain, including integral selectors and earlier labels.
-        let real = operands().any(|value| self.is_real_expression(value));
-        let width = if !real && operands().any(fill) {
-            operands()
-                .map(|value| self.self_width(value))
-                .max()
-                .unwrap_or(1)
-        } else {
-            0
-        };
-        let context = |value: &Expression| Context {
-            width: if fill(value) { width } else { 0 },
-            ..Context::SELF_DETERMINED
-        };
+        {
+            let shape = expressions::shape(self, operand);
+            context.width = context.width.max(shape.width);
+            context.signed &= shape.signed;
+            real |= shape.real;
+        }
         let selector = if real {
             self.real_expression(block, &case.selector)
         } else {
-            self.sized(block, &case.selector, context(&case.selector))
+            self.sized(block, &case.selector, context)
         };
         let join = self.builder.create_block();
         let mut current = block;
@@ -4063,13 +4049,11 @@ impl ProcessLowerer<'_> {
                         right,
                     }
                 } else {
-                    let signed = self.comparison_is_signed(&case.selector, label);
-                    let label = self.sized(current, label, context(label));
                     CfgValueKind::DigitalCaseMatch {
                         selector,
-                        label,
+                        label: self.sized(current, label, context),
                         kind: match_kind,
-                        signed,
+                        signed: context.signed,
                     }
                 };
                 let test =
@@ -6944,23 +6928,6 @@ impl ProcessLowerer<'_> {
             CfgValueType::FourState { width: 1 },
             CfgValueKind::DigitalBitwiseNot { input: folded },
         )
-    }
-
-    /// Whether a comparison is made on signed numbers, IEEE 1364-2005 sections
-    /// 5.1.6 and 5.4.2.
-    ///
-    /// The operands are context-determined *with respect to each other* and to
-    /// nothing outside, so the comparison forms its own context — and rule (j)
-    /// applies inside it: signed only when both operands are. A single
-    /// unsigned operand makes the comparison unsigned, which is why `-1 < 0`
-    /// stops holding the moment one side is a plain `reg`.
-    ///
-    /// The enclosing expression takes no part in either direction. Rule (g)
-    /// makes the result an unsigned bit however the comparison was made, so a
-    /// signed context outside cannot reach in, and an unsigned one cannot
-    /// suppress a signed comparison within.
-    fn comparison_is_signed(&self, left: &Expression, right: &Expression) -> bool {
-        self.self_signed(left) && self.self_signed(right)
     }
 
     fn named_value(&mut self, block: BlockId, name: &str, span: Span) -> ValueId {

@@ -753,7 +753,8 @@ impl SemanticAnalyzer {
         let left = self.case_operand(&equality.left, operator)?;
         let right = self.case_operand(&equality.right, operator)?;
         let width = left.width().max(right.width());
-        let matched = self.lower_case_match(left, right, width, operator, equality.span)?;
+        let signed = left.signed() && right.signed();
+        let matched = self.lower_case_match(left, right, width, signed, operator, equality.span)?;
         Ok(if equality.negate {
             Self::not_expr(matched)
         } else {
@@ -830,16 +831,18 @@ impl SemanticAnalyzer {
         }
         let selector = self.case_operand(&case.expr, "case")?;
         let mut width = selector.width();
+        let mut signed = selector.signed();
         let mut labels = Vec::new();
         for label in case.items.iter().flat_map(|item| &item.matches) {
             let operand = self.case_operand(label, "case")?;
             width = width.max(operand.width());
+            signed &= operand.signed();
             labels.push((operand, label.span()));
         }
         let matches = labels
             .into_iter()
             .map(|(label, span)| {
-                self.lower_case_match(selector.clone(), label, width, "case", span)
+                self.lower_case_match(selector.clone(), label, width, signed, "case", span)
             })
             .collect::<CompileResult<Vec<_>>>()?;
         Ok(Some(matches.into_iter()))
@@ -850,12 +853,12 @@ impl SemanticAnalyzer {
         mut left: CaseOperand,
         mut right: CaseOperand,
         width: u32,
+        signed: bool,
         construct: &str,
         span: Span,
     ) -> CompileResult<Expression> {
         left.resolve_fill(width);
         right.resolve_fill(width);
-        let signed = left.signed() && right.signed();
         let conjunction = |terms: Vec<Expression>| {
             terms
                 .into_iter()
@@ -909,25 +912,33 @@ impl SemanticAnalyzer {
                     ..
                 },
             ) => {
-                if signed && left_width != right_width {
-                    return Err(CompileError::Semantic(SemanticError::new(
-                        SemanticErrorKind::UnsupportedFeature(format!(
-                            "`{construct}` in analog code between two signed discrete operands \
-                             of different widths ({left_width} and {right_width} bits) would \
-                             sign-extend the narrower one by its own `x` or `z` bit; compare \
-                             operands of one width"
-                        )),
-                        span,
-                    )));
-                }
                 let ((narrow, narrow_width), (wide, wide_width)) = if left_width <= right_width {
                     ((left, left_width), (right, right_width))
                 } else {
                     ((right, right_width), (left, left_width))
                 };
-                // The narrower selection zero-extends: its last chunk gains
-                // known zeros up to the wider one's width, and every chunk it
-                // does not reach is all known zeros.
+                // Each chunk stores the value and knownness planes side
+                // by side. Shift the sign bit of each plane into bit zero,
+                // then replicate that pair over exactly the missing bits.
+                // Both masks fit the analog integer lane (15 bits per plane).
+                let extension = |from: u32, to: u32| {
+                    if !signed {
+                        return integer(known_zeros(from, to), span);
+                    }
+                    let sign = narrow_width - 1;
+                    let chunk = self.encoded_chunk_read(narrow, sign / PACKED_CHUNK_BITS, span);
+                    let shifted = Self::binary_expr(
+                        BinaryOp::Shr,
+                        chunk,
+                        integer(i64::from(sign % PACKED_CHUNK_BITS), span),
+                    );
+                    let pair = Self::binary_expr(
+                        BinaryOp::BitAnd,
+                        shifted,
+                        integer((1 << PACKED_CHUNK_BITS) | 1, span),
+                    );
+                    Self::binary_expr(BinaryOp::Mul, pair, integer((1 << to) - (1 << from), span))
+                };
                 conjunction(
                     (0..wide_width.div_ceil(PACKED_CHUNK_BITS))
                         .map(|chunk| {
@@ -937,16 +948,12 @@ impl SemanticAnalyzer {
                                 let own = chunk_bits(narrow_width, chunk);
                                 let read = self.encoded_chunk_read(narrow, chunk, span);
                                 if own < held {
-                                    Self::binary_expr(
-                                        BinaryOp::Add,
-                                        read,
-                                        integer(known_zeros(own, held), span),
-                                    )
+                                    Self::binary_expr(BinaryOp::Add, read, extension(own, held))
                                 } else {
                                     read
                                 }
                             } else {
-                                integer(known_zeros(0, held), span)
+                                extension(0, held)
                             };
                             Self::binary_expr(BinaryOp::Eq, narrow_read, wide_read)
                         })
