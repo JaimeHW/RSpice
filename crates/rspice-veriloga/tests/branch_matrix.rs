@@ -21,8 +21,9 @@ fn solve(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Vec<f64> {
             if r != i {
                 let f = a[r][i];
                 b[r] -= f * b[i];
-                for c in 0..b.len() {
-                    a[r][c] -= f * a[i][c];
+                let [row, pivot] = a.get_disjoint_mut([r, i]).unwrap();
+                for (value, column) in row.iter_mut().zip(pivot.iter()) {
+                    *value -= f * column;
                 }
             }
         }
