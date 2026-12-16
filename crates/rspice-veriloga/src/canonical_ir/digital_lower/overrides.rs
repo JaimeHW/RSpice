@@ -162,6 +162,44 @@ impl ProcessLowerer<'_> {
         })
     }
 
+    /// A procedural override binds fixed storage for its lifetime. A
+    /// variable coordinate is an invalid target even if it happens to hold
+    /// a known value when the statement runs. Leave unresolved constant
+    /// expression features to the ordinary driver diagnostics.
+    fn override_write_target(
+        &mut self,
+        keyword: &str,
+        name: &str,
+        target: &DigitalLValue,
+    ) -> Option<DigitalWriteTarget> {
+        let mut reads = BTreeSet::new();
+        collect_lvalue_index_reads(target, &mut reads);
+        let runtime_index = reads.iter().any(|read| {
+            self.lookup_local(read).is_some()
+                || self.index.contains_key(read.as_str())
+                || self.analog_variables.contains_key(read.as_str())
+                    && !self.constants.contains(read)
+        });
+        if runtime_index {
+            let select = match target {
+                DigitalLValue::BitSelect { .. } if self.digital_array(name).is_some() => {
+                    "array index"
+                }
+                DigitalLValue::BitSelect { .. } => "bit select",
+                DigitalLValue::IndexedPartSelect(_) => "base index or width",
+                _ => "select",
+            };
+            self.invalid(
+                format!(
+                    "the {select} of `{name}` must be a constant in a procedural `{keyword}` target"
+                ),
+                target.span(),
+            );
+            return None;
+        }
+        self.write_target(target)
+    }
+
     /// Resolve the targets of one statement, most significant first. A
     /// refused target has been reported when this returns `false`.
     fn override_targets(
@@ -195,7 +233,7 @@ impl ProcessLowerer<'_> {
                 && !self.signals[usize::from(array.base)].procedurally_assignable
                 && !matches!(target, DigitalLValue::Identifier { .. })
             {
-                let Some(target) = self.write_target(target) else {
+                let Some(target) = self.override_write_target(keyword, name, target) else {
                     return false;
                 };
                 let declared = &self.signals[usize::from(target.signal)];
@@ -272,7 +310,7 @@ impl ProcessLowerer<'_> {
                 );
                 return false;
             }
-            match self.write_target(target) {
+            match self.override_write_target(keyword, name, target) {
                 Some(resolved) => resolved.select,
                 None => return false,
             }

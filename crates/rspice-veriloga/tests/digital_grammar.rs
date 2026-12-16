@@ -5051,6 +5051,34 @@ fn routines_and_events_are_checked_where_they_are_used() {
     }
 }
 
+#[test]
+fn procedural_overrides_require_constant_storage_even_in_extension_mode() {
+    let compiler = rspice_veriloga::VerilogACompiler::new(rspice_veriloga::CompilerOptions {
+        icarus_extensions: true,
+        ..Default::default()
+    });
+    for (statement, diagnostic) in [
+        ("assign data[index] = 1;", "bit select"),
+        ("deassign data[index+:1];", "base index"),
+        ("force mem[index] = 1;", "array index"),
+        ("release mem[index];", "array index"),
+    ] {
+        let source = format!(
+            "module top; integer index; reg [3:0] data; wire mem[0:3]; initial begin index = 'bx; {statement} end endmodule"
+        );
+        let error = compiler
+            .compile_canonical_ir(&source)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(diagnostic)
+                && error.contains("must be a constant")
+                && !error.contains("Unsupported feature"),
+            "{error}"
+        );
+    }
+}
+
 /// IEEE 1364-2005 forms Icarus `-g2005` also rejects: a routine port with no
 /// direction (section 10.2.1), a declaration in an unnamed `fork` (section
 /// 9.8.2) and a `time` redeclaration of a ranged port (section 12.3.3). A
