@@ -247,6 +247,19 @@ Explicit disciplines and digital behavior still define the boundary.
   The trace reports segment domains and disciplines, converter names, directions,
   insertion modes and the ports they connect.
 
+### Packed values at real conversions
+
+A packed integer constant expression keeps its width before conversion to
+real. For example, `2.5 + (8'd255 + 8'd2)` gives `3.5`. Assignment to an
+integer supplies a wider context, so `integer i; i=8'd255+8'd2;` stores 257.
+
+In a continuous expression a live packed signal of up to 31 bits reads as
+a zero-extended integer, even for signed declarations (Verilog-AMS 2.4
+Table 7-1). If an eight-bit signal `data` holds `8'hff`, then `data+8'd2`
+gives 257. For wider signals RSpice extends this rule by reading the signal
+as a real, honoring its declared signedness with binary64 rounding.
+See [packed arithmetic tests](tests/analog_control_flow.rs).
+
 ### Four-state case comparisons
 
 The shared Verilog-AMS frontend accepts SystemVerilog unbased fills

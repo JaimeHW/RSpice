@@ -185,19 +185,15 @@ impl SemanticAnalyzer {
                                     integral((32, true))
                                 };
                             }
-                            if let Some(bits) = self.discrete_projection.packed_shape(&id.name)
-                                && self.substitution(&id.name).is_none()
-                            {
-                                // A discrete read wider than 31 bits is
-                                // already a real in the analog scalar ABI.
-                                return if bits.0 < 32 { integral(bits) } else { REAL };
-                            }
                         }
                         Expression::Digital(DigitalExpr::FourState(lit)) => {
                             return integral((lit.value.width(), lit.value.signed));
                         }
                         _ => {}
                     }
+                    // Use the analog symbol type for live signals. Table 7-1
+                    // projects bit groupings to zero-extended integers, and
+                    // RSpice exposes wider groupings as real.
                     let value = if let Expression::Identifier(id) = value {
                         self.substitution(&id.name).unwrap_or(value)
                     } else {
@@ -317,7 +313,6 @@ impl SemanticAnalyzer {
         match value {
             Expression::Identifier(id) => {
                 self.exact_parameter_constants.given.contains_key(&id.name)
-                    || self.discrete_projection.packed_shape(&id.name).is_some()
             }
             Expression::Digital(_) => true,
             Expression::ArrayLiteral(array) => !array.assignment_pattern,
