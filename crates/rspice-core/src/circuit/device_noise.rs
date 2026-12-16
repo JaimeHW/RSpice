@@ -531,20 +531,29 @@ impl TransientDeviceNoise {
     }
 
     #[cfg(feature = "veriloga")]
-    pub(crate) fn delay_offsets(&self, limit: usize) -> Result<Vec<Value>, String> {
-        let mut offsets = Vec::new();
-        for source in &self.sources {
+    pub(crate) fn history_clocks(
+        &self,
+        from: usize,
+        limit: usize,
+    ) -> Result<Vec<(Value, Value)>, String> {
+        let mut clocks = std::collections::BTreeSet::new();
+        for source in &self.sources[from..] {
             if let Some(NoiseShaping::History(history)) = &source.shaping {
-                offsets.extend(
-                    history
-                        .delay_offsets(limit)
-                        .map_err(|error| error.to_string())?,
-                );
+                for (first, period) in history
+                    .clocks(self.nt, limit)
+                    .map_err(|error| error.to_string())?
+                {
+                    clocks.insert((first.to_bits(), period.to_bits()));
+                    if clocks.len() > limit {
+                        return Err("too many transient noise clocks".into());
+                    }
+                }
             }
         }
-        offsets.sort_unstable_by(Value::total_cmp);
-        offsets.dedup();
-        Ok(offsets)
+        Ok(clocks
+            .into_iter()
+            .map(|(first, period)| (Value::from_bits(first), Value::from_bits(period)))
+            .collect())
     }
 
     /// Every source's amplitude, in plan order, for the oracle tests.

@@ -851,6 +851,98 @@ endmodule
         }
     }
 
+    // A pure unity hold is frequency-flat. Every sample and both ends of
+    // every ramp must nevertheless follow the filter's clock, even after a
+    // second time shift. Compare against the same source's undelayed branch.
+    #[test]
+    fn sampled_noise_tracks_its_clock_and_shifted_ramp_corners() {
+        let file = ModelFile::new(
+            "samplehold",
+            r#"
+`include "disciplines.vams"
+module samplehold(raw, y, shifted, n);
+  inout raw, y, shifted, n; electrical raw, y, shifted, n;
+  real x, held;
+  analog begin
+    x = white_noise(1e-18, "a");
+    held = zi_nd(x, '{1.0}, '{1.0}, 2.5n, 0.25n, 0.375n);
+    I(raw, n) <+ V(raw, n) + x;
+    I(y, n) <+ V(y, n) + held;
+    I(shifted, n) <+ V(shifted, n) - 2.0*absdelay(held, 0.75n);
+  end
+endmodule
+"#,
+        );
+        let deck = format!(
+            "sampled noise\nx1 p q r 0 samplehold\n.va \"{}\" samplehold\n.tran 1n 20n NOISEFMAX=500meg NOISESEED=7\n.end\n",
+            file.deck_path()
+        );
+        for step in [0.4e-9, 1.0e-9] {
+            let result = run(&deck, 20e-9, step);
+            let raw = held_samples(&result, "p", NT);
+            let index = |edge: f64| {
+                result
+                    .time
+                    .iter()
+                    .position(|t| (t - edge * NT).abs() < 1e-7 * NT)
+                    .unwrap_or_else(|| panic!("missing edge {edge} ns"))
+            };
+            let q = result.try_voltage_waveform_named("q").unwrap();
+            let r = result.try_voltage_waveform_named("r").unwrap();
+            let mut previous = 0.0;
+            for k in 0..8 {
+                let edge = 0.375 + 2.5 * k as f64;
+                let sample = raw[&(edge.ceil() as usize)];
+                for (time, expected) in [(edge, previous), (edge + 0.25, sample)] {
+                    let direct = q[index(time)];
+                    let delayed = r[index(time + 0.75)];
+                    assert!(
+                        (direct - expected).abs() < 1e-12,
+                        "hold {time}: {direct} vs {expected}"
+                    );
+                    assert!(
+                        (delayed + 2.0 * expected).abs() < 1e-12,
+                        "delayed {time}: {delayed} vs {expected}"
+                    );
+                }
+                previous = sample;
+            }
+        }
+    }
+
+    #[test]
+    fn absdelay_tracks_bias_refresh_without_restarting_the_history() {
+        let file = ModelFile::new(
+            "delaygain",
+            r#"
+`include "disciplines.vams"
+module delaygain(raw, out, g, n);
+  inout raw, out, g, n; electrical raw, out, g, n;
+  real x;
+  analog begin
+    x = white_noise(1e-18, "a");
+    I(raw, n) <+ V(raw, n) + x;
+    I(out, n) <+ V(out, n) + V(g, n)*absdelay(x, 3n);
+  end
+endmodule
+"#,
+        );
+        let deck = format!(
+            "gain refresh\nx1 p q g 0 delaygain\nVg g 0 PWL(0 1 7n 1 8n -2 16n -2)\n.va \"{}\" delaygain\n.tran 1n 16n NOISEFMAX=500meg NOISESEED=7\n.end\n",
+            file.deck_path()
+        );
+        let result = run(&deck, 16e-9, NT);
+        let raw = held_samples(&result, "p", NT);
+        let delayed = held_samples(&result, "q", NT);
+        for k in (4..=7).chain(9..=16) {
+            let gain = if k < 8 { 1.0 } else { -2.0 };
+            assert!(
+                (delayed[&k] - gain * raw[&(k - 3)]).abs() < 1e-12,
+                "bias refresh at {k}"
+            );
+        }
+    }
+
     /// A filter whose input map moves with the bias cannot be continued from
     /// the state integrated under the old one, and is refused by name.
     #[test]

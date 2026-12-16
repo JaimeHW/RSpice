@@ -6171,6 +6171,10 @@ impl Engine {
             tstop,
             self.config.resource_limits.max_result_values,
         )?;
+        #[cfg(feature = "veriloga")]
+        if let Some(runtime) = transient_noise.as_mut() {
+            runtime.schedule_history_clocks(&mut breakpoints, &circuit, 0, 0.0, tstop)?;
+        }
         // A captured state is an accepted point at exactly the requested
         // time, so every requested time is a solver stop.
         if let Some(capture) = state_capture {
@@ -13177,7 +13181,9 @@ impl Engine {
                     // step's injected densities follow its bias exactly as
                     // they follow an ordinary acceptance's.
                     if let Some(runtime) = transient_noise.as_mut() {
-                        runtime.refresh(&mut circuit, &solution, t, abort)?;
+                        runtime.refresh_and_schedule(
+                            &mut circuit, &solution, t, abort, &mut breakpoints, tstop,
+                        )?;
                     }
                     if let Some(history) = xyce_static_history_candidate {
                         xyce_static_history = Some(history);
@@ -14005,7 +14011,9 @@ impl Engine {
             // so the next step's stamp carries this bias, and never from a
             // candidate the solver may still reject.
             if let Some(runtime) = transient_noise.as_mut() {
-                runtime.refresh(&mut circuit, &solution, t, abort)?;
+                runtime.refresh_and_schedule(
+                    &mut circuit, &solution, t, abort, &mut breakpoints, tstop,
+                )?;
             }
             if let Some(history) = xyce_static_history_candidate {
                 xyce_static_history = Some(history);

@@ -76,9 +76,10 @@
 //! module shapes itself through `ddt`, `idt` or `laplace_*`. Its scaled train
 //! is the input of the process's exact finite-state realization, discretized
 //! on the sample grid ([`shaped`]), and each injection carries one of the
-//! filter's outputs. Paths through a fixed `absdelay` keep physical-time
-//! histories instead. Each accepted interval has separate endpoint limits,
-//! so interpolation of continuous signals preserves held noise jumps.
+//! filter's outputs. Paths through a fixed `absdelay` or `zi_*` keep physical-time
+//! histories. Each accepted interval has separate endpoint limits, so
+//! interpolation of continuous signals preserves held noise jumps. Sampled
+//! filters use the authored period, first transition and ramp width.
 //!
 //! # What is refused
 //!
@@ -86,7 +87,7 @@
 //! refused by name rather than approximated, because guessing the missing
 //! degree of freedom would be inventing physics:
 //!
-//! * a shaped process whose shaping passes through `zi_*` or `idtmod`, as
+//! * a shaped process whose shaping passes through `idtmod`, as
 //!   `analysis.tran.noise.non_rational_shaping`; and one whose filter
 //!   dynamics move with the bias, as
 //!   `analysis.tran.noise.bias_dependent_shaping`;
@@ -398,9 +399,8 @@ impl NoiseGrid {
     /// The frequencies a process's injection gains are compared at to prove
     /// them frequency-flat: the band's two ends and their geometric mean.
     ///
-    /// Frequency enters a gain program only through `ddt`, `idt`, `laplace_*`,
-    /// `zi_*` and `absdelay`, so a gain that is identical and real at all
-    /// three carries none of them on its path.
+    /// Sampled and delayed paths also have their actual operator graph
+    /// inspected, since the clock itself can be invisible in these gains.
     fn classification_frequencies(&self) -> [Value; 3] {
         [self.fmin, (self.fmin * self.fmax).sqrt(), self.fmax]
     }
@@ -451,6 +451,10 @@ pub(super) struct TransientNoiseRuntime {
     reference: Vec<Value>,
     /// How many accepted points re-derived the densities, for the run log.
     refreshes: usize,
+    #[cfg(feature = "veriloga")]
+    clock_budget: usize,
+    #[cfg(feature = "veriloga")]
+    clock_limit: usize,
 }
 
 impl TransientNoiseRuntime {
@@ -467,6 +471,80 @@ impl TransientNoiseRuntime {
     /// How many accepted points re-derived the injected densities.
     pub(super) fn refresh_count(&self) -> usize {
         self.refreshes
+    }
+
+    /// A late-enabled process starts at this acceptance. Only its future
+    /// clocks can be new, so ordinary refreshes never rebuild the schedule.
+    pub(super) fn refresh_and_schedule(
+        &mut self,
+        circuit: &mut CircuitData,
+        solution: &[Value],
+        time: Value,
+        abort: &dyn AbortSignal,
+        _breakpoints: &mut crate::numerics::integration::BreakpointManager,
+        _tstop: Value,
+    ) -> Result<(), SimulationError> {
+        #[cfg(feature = "veriloga")]
+        let first_new = self.source_count();
+        self.refresh(circuit, solution, time, abort)?;
+        #[cfg(feature = "veriloga")]
+        if self.source_count() > first_new {
+            self.schedule_history_clocks(_breakpoints, circuit, first_new, time, _tstop)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "veriloga")]
+    pub(super) fn schedule_history_clocks(
+        &mut self,
+        breakpoints: &mut crate::numerics::integration::BreakpointManager,
+        circuit: &CircuitData,
+        from: usize,
+        start: Value,
+        tstop: Value,
+    ) -> Result<(), SimulationError> {
+        let Some(plan) = circuit.transient_device_noise() else {
+            return Ok(());
+        };
+        let limit = self.clock_limit;
+        let overflow = || {
+            SimulationError::Circuit(format!(
+                "transient noise operator clocks exceed the {limit}-point breakpoint budget"
+            ))
+        };
+        for (first, period) in plan
+            .history_clocks(from, limit)
+            .map_err(SimulationError::Circuit)?
+        {
+            let mut i = if period > 0.0 && first < start {
+                ((start - first) / period).floor() as usize
+            } else {
+                0
+            };
+            let mut edge = first + i as Value * period;
+            // Only clocks from *different* paths may coincide. An
+            // unrepresentably dense clock must fail before iterating it.
+            if period > 0.0 && (tstop - edge) / period > limit as Value + 1.0 {
+                return Err(overflow());
+            }
+            while edge <= tstop {
+                // Count the merged schedule, including clocks shared across
+                // devices, existing breakpoints and the NOISEFMAX grid.
+                if edge > start && breakpoints.add(edge) {
+                    self.clock_budget = self.clock_budget.checked_sub(1).ok_or_else(overflow)?;
+                }
+                if period == 0.0 {
+                    break;
+                }
+                i = i.checked_add(1).ok_or_else(overflow)?;
+                let next = first + i as Value * period;
+                if next <= edge {
+                    return Err(overflow());
+                }
+                edge = next;
+            }
+        }
+        Ok(())
     }
 
     /// Whether the bias has moved since the amplitudes were last derived.
@@ -767,7 +845,11 @@ impl TransientNoiseRuntime {
                     #[cfg(feature = "veriloga")]
                     ShapedRealization::History(template) => {
                         let mut history = template.clone();
-                        history.start_at(_start);
+                        history.start_at(_start).map_err(|error| {
+                            SimulationError::Circuit(format!(
+                                "initialize transient noise '{named}': {error}"
+                            ))
+                        })?;
                         NoiseShaping::History(history)
                     }
                 };
@@ -1064,6 +1146,20 @@ fn classify_processes(
     let (low_index, middle_index) = (index(&at_low), index(&at_middle));
     let mut shaped = Vec::new();
     let mut flat = Vec::with_capacity(candidates.len());
+    // A sampled unity hold is real and flat at *every* probe frequency.
+    // Inspect the live transfer paths for these devices even in that case.
+    #[cfg(feature = "veriloga")]
+    let clocked: std::collections::HashSet<_> = circuit
+        .veriloga_devices()
+        .iter()
+        .filter(|device| device.has_sampled_filters() || device.has_delays())
+        .map(|device| (NoiseProcessRoute::Runtime, device.name.as_str()))
+        .chain(circuit.mixed_signal_hosts.iter().filter_map(|host| {
+            let device = host.analog_device();
+            (device.has_sampled_filters() || device.has_delays())
+                .then_some((NoiseProcessRoute::MixedHost, host.instance_name()))
+        }))
+        .collect();
     for candidate in candidates {
         let key = candidate.key();
         let same_everywhere = [(&at_low, &low_index), (&at_middle, &middle_index)]
@@ -1086,6 +1182,8 @@ fn classify_processes(
             .iter()
             .all(|injection| injection.gain.im == 0.0);
         let is_flat = same_everywhere && real;
+        #[cfg(feature = "veriloga")]
+        let is_flat = is_flat && !clocked.contains(&(candidate.route, candidate.instance.as_str()));
         if !is_flat && candidate.route == NoiseProcessRoute::Generated {
             // A generated gain is `real + jω·reactive` by construction; the
             // other two evaluations prove the form before it is relied on.
@@ -1126,7 +1224,13 @@ fn classify_processes(
             ))
         });
         let realization = realization.map_err(|refusal| shaping_error(candidate, refusal, time))?;
-        shapes.push(ProcessShape::Shaped(realization));
+        if matches!(&realization, ShapedRealization::Rational(d)
+            if d.states == 0 && d.entries.iter().all(|entry| entry.c == 0.0))
+        {
+            shapes.push(ProcessShape::Static);
+        } else {
+            shapes.push(ProcessShape::Shaped(realization));
+        }
     }
     Ok(shapes)
 }
@@ -1415,6 +1519,14 @@ impl Engine {
             num_nodes: circuit.num_nodes(),
             reference: Vec::new(),
             refreshes: 1,
+            #[cfg(feature = "veriloga")]
+            clock_budget: self
+                .config
+                .resource_limits
+                .max_result_values
+                .saturating_sub(grid.sample_count),
+            #[cfg(feature = "veriloga")]
+            clock_limit: self.config.resource_limits.max_result_values,
         };
 
         let mut injected = Vec::new();
@@ -1519,31 +1631,6 @@ impl Engine {
         }
         for index in 1..=count {
             Self::add_breakpoint_if_in_range(breakpoints, index as Value * nt, tstop);
-        }
-        #[cfg(feature = "veriloga")]
-        {
-            let mut remaining = max_points - count;
-            for delay in plan
-                .delay_offsets(max_points)
-                .map_err(SimulationError::Circuit)?
-            {
-                let periods = delay / nt;
-                if delay > tstop
-                    || (periods - periods.round()).abs() <= 8.0 * Value::EPSILON * periods
-                {
-                    continue;
-                }
-                for index in 0..=count {
-                    let edge = delay + index as Value * nt;
-                    if edge > tstop {
-                        break;
-                    }
-                    remaining = remaining.checked_sub(1).ok_or_else(|| SimulationError::Circuit(
-                        format!("delayed transient noise exceeds the {max_points}-point breakpoint budget")
-                    ))?;
-                    Self::add_breakpoint_if_in_range(breakpoints, edge, tstop);
-                }
-            }
         }
         Ok(())
     }
