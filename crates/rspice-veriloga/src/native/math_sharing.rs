@@ -1,5 +1,9 @@
 //! Execute shared math across helper calls and ordered publication boundaries
 //! on the host's real native backend, including ARM64 CI runners.
+//!
+//! Transcendental references use MPFR at 256 bits on the exact binary64
+//! inputs, rounded once to binary64. Host libm differs by a last bit on
+//! some targets, including sin(1e16) and sin(1000) on Intel macOS.
 
 #[cfg(target_arch = "aarch64")]
 use super::aarch64::codegen::compile_assignment_pass_function;
@@ -71,19 +75,20 @@ fn dependent_publications_preserve_bits_and_each_reaching_write() {
         assignment(0, vec![NativeOp::Const(99.0)]),
         assignment(4, vec![NativeOp::LoadVariable(0)]),
     ];
-    for input in [
-        0.0,
-        -0.0,
-        0.75,
-        -0.75,
-        f64::from_bits(0x7ff8_0000_0000_0123),
+    let sine = f64::from_bits(0x3fe5_cffc_16bf_8f0d);
+    for (input, expected_sine) in [
+        (0.0, 0.0),
+        (-0.0, -0.0),
+        (0.75, sine),
+        (-0.75, -sine),
+        (f64::from_bits(0x7ff8_0000_0000_0123), f64::NAN),
     ] {
         let mut variables = [91.0; 8];
         variables[7] = input;
         let context = execute(&assignments, &mut variables);
         assert!(context.take_runtime_error().is_none());
         assert_eq!(variables[3].to_bits(), input.to_bits());
-        same_value(variables[1], input.sin());
+        same_value(variables[1], expected_sine);
         assert_eq!(variables[2].to_bits(), (-0.0_f64).to_bits());
         assert_eq!(variables[4], 99.0);
     }
@@ -112,7 +117,12 @@ fn dependent_publications_survive_register_spills_and_math_calls() {
     }
     assignments.push(assignment(66, sum));
     assignments.push(assignment(67, vec![NativeOp::LoadVariable(66)]));
-    for input in [-123.75, -0.0, 0.125, 1e16] {
+    for (input, expected_sine) in [
+        (-123.75, f64::from_bits(0x3fee_2310_6ade_6343)),
+        (-0.0, -0.0),
+        (0.125, f64::from_bits(0x3fbf_eaae_ee86_ee36)),
+        (1e16, f64::from_bits(0x3fe8_f334_432e_bba5)),
+    ] {
         let mut variables = [91.0; 68];
         variables[0] = input;
         let context = execute(&assignments, &mut variables);
@@ -124,7 +134,7 @@ fn dependent_publications_survive_register_spills_and_math_calls() {
                 expected += input + index as f64;
             }
         }
-        same_value(variables[65], input.sin());
+        same_value(variables[65], expected_sine);
         same_value(variables[66], expected);
         same_value(variables[67], expected);
     }
@@ -194,42 +204,54 @@ fn failed_check_of_published_value_keeps_prior_stores_and_stops_later_ones() {
 
 #[test]
 fn pure_math_results_survive_intervening_calls_and_assignment_publication() {
-    for (op, operands, expected) in [
+    for (op, operands, expected, expected_sine) in [
         (
             NativeOp::UnaryMath(UnaryMathOp::Exp),
             vec![0.75],
-            0.75_f64.exp(),
+            f64::from_bits(0x4000_ef9d_b467_dcf8),
+            f64::from_bits(0x3fe5_cffc_16bf_8f0d),
         ),
         (
             NativeOp::UnaryMath(UnaryMathOp::Exp),
             vec![1000.0],
             f64::INFINITY,
+            f64::from_bits(0x3fea_75cc_150a_206b),
         ),
-        (NativeOp::UnaryMath(UnaryMathOp::Log), vec![-1.0], f64::NAN),
+        (
+            NativeOp::UnaryMath(UnaryMathOp::Log),
+            vec![-1.0],
+            f64::NAN,
+            f64::from_bits(0xbfea_ed54_8f09_0cee),
+        ),
         (
             NativeOp::BinaryMath(BinaryMathOp::Pow),
             vec![3.0, 1.25],
-            3.0_f64.powf(1.25),
+            f64::from_bits(0x400f_95f5_6fb1_ea1a),
+            f64::from_bits(0x3fc2_1038_6db6_d55b),
         ),
         (
             NativeOp::BinaryMath(BinaryMathOp::Hypot),
             vec![3e200, 4e200],
-            3e200_f64.hypot(4e200),
+            f64::from_bits(0x699a_20df_0dcd_3af0),
+            f64::from_bits(0xbfeb_a372_27dd_c095),
         ),
         (
             NativeOp::BinaryMath(BinaryMathOp::Mod),
             vec![-0.0, 2.0],
+            -0.0,
             -0.0,
         ),
         (
             NativeOp::ProductRatio,
             vec![1e300, 1e300, 1e300, 1e300],
             1.0,
+            f64::from_bits(0xbfea_2c16_b010_e385),
         ),
         (
             NativeOp::SumProductsDiv(2),
             vec![1e300, 1e300, -1e300, 1e300, 1.0],
             0.0,
+            f64::from_bits(0xbfea_2c16_b010_e385),
         ),
     ] {
         let input_count = operands.len();
@@ -261,7 +283,7 @@ fn pure_math_results_survive_intervening_calls_and_assignment_publication() {
         let context = execute(&assignments, &mut variables);
         assert!(context.take_runtime_error().is_none(), "{op:?}");
         same_value(variables[input_count], expected);
-        same_value(variables[input_count + 1], variables[0].sin());
+        same_value(variables[input_count + 1], expected_sine);
         same_value(variables[input_count + 2], expected + 1.0);
         same_value(variables[input_count + 3], (expected + 1.0) + expected);
     }
@@ -291,10 +313,15 @@ fn shared_math_keeps_guarded_checks_and_source_order_on_failure() {
         assignment(3, guarded),
         assignment(4, exp),
     ];
-    for (bias, check) in [(0.5_f64, 1.0), (-0.5, 0.0), (-0.5, 1.0)] {
+    let exp_negative = f64::from_bits(0x3fe3_68b2_fc6f_960a);
+    for (bias, check, expected_exp) in [
+        (0.5_f64, 1.0, f64::from_bits(0x3ffa_6129_8e1e_069c)),
+        (-0.5, 0.0, exp_negative),
+        (-0.5, 1.0, exp_negative),
+    ] {
         let mut variables = [bias, check, 91.0, 92.0, 93.0];
         let context = execute(&assignments, &mut variables);
-        same_value(variables[2], bias.exp());
+        same_value(variables[2], expected_exp);
         if bias < 0.0 && check != 0.0 {
             assert!(
                 context
@@ -308,12 +335,12 @@ fn shared_math_keeps_guarded_checks_and_source_order_on_failure() {
             same_value(
                 variables[3],
                 if check == 0.0 {
-                    bias.exp() + bias.exp()
+                    expected_exp + expected_exp
                 } else {
                     1.0
                 },
             );
-            same_value(variables[4], bias.exp());
+            same_value(variables[4], expected_exp);
         }
     }
 }
