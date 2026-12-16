@@ -8,18 +8,22 @@
 use crate::transport_delay::{DelayTrial, GeneratedDelay};
 use crate::zfilter::{GeneratedZi, ZiRuntimeLayout, ZiTrial};
 
+mod slew;
+pub use slew::GeneratedSlew;
 const VERSION: f64 = 1.;
 
 #[derive(Clone, Debug)]
 pub struct GeneratedHistories {
     identity: [u32; 8],
     pub zi: Box<[GeneratedZi]>,
+    pub slew: Box<[GeneratedSlew]>,
     pub delay: Box<[GeneratedDelay]>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct GeneratedHistoryTrial {
     zi: Box<[ZiTrial]>,
+    slew: Box<[GeneratedSlew]>,
     delay: Box<[DelayTrial]>,
 }
 
@@ -33,6 +37,7 @@ impl GeneratedHistories {
         Ok(Self {
             identity,
             zi,
+            slew: Box::default(),
             delay: Box::default(),
         })
     }
@@ -47,7 +52,15 @@ impl GeneratedHistories {
         self
     }
 
+    pub fn with_slew(mut self, count: usize) -> Self {
+        self.slew = (0..count).map(GeneratedSlew::new).collect();
+        self
+    }
+
     pub fn reset(&mut self) {
+        for f in &mut self.slew {
+            f.reset();
+        }
         for f in &mut self.delay {
             f.reset();
         }
@@ -57,6 +70,9 @@ impl GeneratedHistories {
     }
 
     pub fn begin_evaluation(&mut self) {
+        for f in &mut self.slew {
+            f.begin_evaluation();
+        }
         for f in &mut self.delay {
             f.begin_evaluation();
         }
@@ -67,6 +83,7 @@ impl GeneratedHistories {
 
     pub fn capture_trial(&self) -> Box<GeneratedHistoryTrial> {
         Box::new(GeneratedHistoryTrial {
+            slew: self.slew.iter().map(GeneratedSlew::capture_trial).collect(),
             delay: self
                 .delay
                 .iter()
@@ -80,14 +97,18 @@ impl GeneratedHistories {
     /// this destination across models, in which case a shape change replaces
     /// the old storage before writing any new records.
     pub fn capture_trial_into(&self, dst: &mut Option<Box<GeneratedHistoryTrial>>) {
-        let Some(trial) = dst
-            .as_deref_mut()
-            .filter(|s| s.zi.len() == self.zi.len() && s.delay.len() == self.delay.len())
-        else {
+        let Some(trial) = dst.as_deref_mut().filter(|s| {
+            s.zi.len() == self.zi.len()
+                && s.delay.len() == self.delay.len()
+                && s.slew.len() == self.slew.len()
+        }) else {
             *dst = Some(self.capture_trial());
             return;
         };
         for (t, f) in trial.zi.iter_mut().zip(&self.zi) {
+            *t = f.capture_trial();
+        }
+        for (t, f) in trial.slew.iter_mut().zip(&self.slew) {
             *t = f.capture_trial();
         }
         for (t, f) in trial.delay.iter_mut().zip(&self.delay) {
@@ -96,6 +117,10 @@ impl GeneratedHistories {
     }
 
     pub fn restore_trial(&mut self, trial: &GeneratedHistoryTrial) {
+        assert_eq!(self.slew.len(), trial.slew.len());
+        for (f, t) in self.slew.iter_mut().zip(&trial.slew) {
+            f.restore_trial(t);
+        }
         assert_eq!(self.delay.len(), trial.delay.len());
         for (f, t) in self.delay.iter_mut().zip(&trial.delay) {
             f.restore_trial(t);
@@ -106,7 +131,16 @@ impl GeneratedHistories {
         }
     }
 
+    pub fn promote_operating_point(&mut self) {
+        for f in &mut self.slew {
+            f.promote();
+        }
+    }
+
     pub fn validate_commit(&self, time: f64) -> Result<(), String> {
+        for f in &self.slew {
+            f.validate_commit(time)?;
+        }
         for f in &self.delay {
             f.validate_commit(time)?;
         }
@@ -117,6 +151,9 @@ impl GeneratedHistories {
     }
 
     pub fn commit(&mut self, time: f64) {
+        for f in &mut self.slew {
+            f.commit();
+        }
         for f in &mut self.delay {
             f.commit();
         }
@@ -128,6 +165,11 @@ impl GeneratedHistories {
     /// The host lands on sample edges and visible transition corners.
     pub fn next_event_time(&self, time: f64) -> Result<Option<f64>, String> {
         let mut bound = f64::INFINITY;
+        for f in &self.slew {
+            if let Some(edge) = f.next_event_time(time) {
+                bound = bound.min(edge);
+            }
+        }
         for f in &self.delay {
             if let Some(edge) = f.next_event_time(time)? {
                 bound = bound.min(edge);
@@ -142,6 +184,9 @@ impl GeneratedHistories {
     }
 
     pub fn validate_checkpoint_ready(&self) -> Result<(), String> {
+        for f in &self.slew {
+            f.validate_checkpoint_ready()?;
+        }
         for f in &self.delay {
             f.validate_checkpoint_ready()?;
         }
@@ -166,6 +211,10 @@ impl GeneratedHistories {
         }
         out.push(self.delay.len() as f64);
         for f in &self.delay {
+            f.write_accepted(out);
+        }
+        out.push(self.slew.len() as f64);
+        for f in &self.slew {
             f.write_accepted(out);
         }
         write_u64(out, checksum(&out[start..]));
@@ -202,6 +251,12 @@ impl GeneratedHistories {
             .iter()
             .map(|f| f.read_accepted(&mut r))
             .collect::<Result<_, _>>()?;
+        r.expect(self.slew.len() as f64, "slew site count")?;
+        let slew = self
+            .slew
+            .iter()
+            .map(|f| f.read_accepted(&mut r))
+            .collect::<Result<_, _>>()?;
         let used = lanes.len() - r.0.len();
         if r.u64()? != checksum(&lanes[..used]) {
             return Err("corrupt generated filter history checksum".into());
@@ -212,6 +267,7 @@ impl GeneratedHistories {
         Ok(Self {
             identity: self.identity,
             zi,
+            slew,
             delay,
         })
     }

@@ -2600,11 +2600,56 @@ impl<'a> Emitter<'a> {
                 };
                 self.history_action(value,direction,|d|format!("self.histories.delay[{slot}].{action}::<{mixed}>(ctx,self.time,{point},{max},{d})"))
             }
-            CfgValueKind::Slew { .. } | CfgValueKind::SlewDerivative { .. } => {
-                return Err(EmitError::UnsupportedStatefulOperator {
-                    value,
-                    operator: "slew",
-                });
+            CfgValueKind::Slew {
+                operator,
+                input,
+                max_rise,
+                ..
+            }
+            | CfgValueKind::SlewDerivative {
+                operator,
+                input,
+                max_rise,
+                ..
+            } => {
+                let slot = bindings.filter_slots.get(operator).ok_or(
+                    EmitError::UnsupportedStatefulOperator {
+                        value,
+                        operator: "slew",
+                    },
+                )?;
+                let action = if bindings.frozen_filters {
+                    "observe"
+                } else {
+                    "evaluate"
+                };
+                let rise = self.numeric_operand(*max_rise);
+                let (fall, direction) = match &self.function.values[usize::from(value)].kind {
+                    CfgValueKind::SlewDerivative {
+                        input_derivative,
+                        max_rise_derivative,
+                        max_fall,
+                        max_fall_derivative,
+                        ..
+                    } => (
+                        self.numeric_operand(*max_fall),
+                        Some([
+                            *input_derivative,
+                            *max_rise_derivative,
+                            *max_fall_derivative,
+                        ]),
+                    ),
+                    CfgValueKind::Slew { max_fall, .. } => (
+                        max_fall
+                            .map_or_else(|| format!("-({rise})"), |id| self.numeric_operand(id)),
+                        None,
+                    ),
+                    _ => unreachable!(),
+                };
+                let point = format!("[{},{rise},{fall}]", self.numeric_operand(*input));
+                self.history_action(value, direction, |d| {
+                    format!("self.histories.slew[{slot}].{action}(ctx,self.time,{point},{d})")
+                })
             }
             CfgValueKind::LastCrossing {
                 operator,

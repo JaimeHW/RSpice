@@ -1733,36 +1733,14 @@ endmodule
     );
 }
 
-/// Representable at the canonical level, and refused only where the backend
-/// genuinely cannot run it.
-///
-/// The canonical level grows without moving any shipped compilation onto it,
-/// so this has two halves and both are load-bearing. The first names what the
-/// direct generated-Rust backend *has* learned: `idt` and `idtmod` each own
-/// accepted history, and that history is emitted now, so a refusal that
-/// outlived the limitation would send a model to a slower runtime for nothing.
-/// The second pins, by name, every operator the backend still refuses —
-/// `reject_unsupported_kinds` in `rust_backend/canonical.rs` — because each
-/// owns a transport queue, a rate-limiter state or a filter realization that
-/// this backend has no place for, and a model reaching one has to be sent to a
-/// runtime that implements it rather than emitted as something weaker.
-///
-/// Each case names the canonical kind it must reach as well as the outcome, so
-/// a lowering that stopped producing the kind cannot make the row pass for the
-/// wrong reason. A backend that learns one of the refused operators fails here
-/// loudly, which is the point: the list is shortened deliberately, in the same
-/// commit that shortens it, rather than drifting out of date silently.
+/// Each fixture must reach its stateful CFG kind and emit a complete
+/// generated device. The real-runtime host exercises the resulting stamps.
 #[test]
-fn generated_rust_refuses_operators_without_history_support() {
+fn generated_rust_emits_stateful_filters() {
     use rspice_veriloga::canonical_ir::CfgValueKind;
 
-    /// The canonical kind a row's operator must reach, so that a row cannot
-    /// pass because the lowering stopped producing what it is about.
     type Reaches = fn(&CfgValueKind) -> bool;
-    /// Spelling, contribution, kind.
     type EmittedCase = (&'static str, &'static str, Reaches);
-    /// Spelling, contribution, the text the refusal must name, kind.
-    type RefusedCase = (&'static str, &'static str, &'static str, Reaches);
 
     fn artifact_of(
         name: &str,
@@ -1803,7 +1781,10 @@ endmodule
     // `idt` is written with its initial condition: the one-argument form is
     // given a solver equation by semantic lowering rather than an integrator
     // node, so it never reaches the kind this row is about.
-    let emitted: [EmittedCase; 7] = [
+    let emitted: [EmittedCase; 8] = [
+        ("slew", "1.0e-3 * slew(V(p, n),1.0e6)", |kind| {
+            matches!(kind, CfgValueKind::Slew { .. })
+        }),
         ("idt", "1.0e-3 * idt(V(p, n), 0.0)", |kind| {
             matches!(kind, CfgValueKind::Idt { .. })
         }),
@@ -1844,32 +1825,6 @@ endmodule
             .unwrap_or_else(|error| {
                 panic!("{name} must be emitted by the direct Rust backend: {error}")
             });
-    }
-
-    // What is still refused, in the spelling the refusal reports. A filter is
-    // named by the spelling the source wrote rather than by the form it
-    // reduces to, so both spellings of each filter family are pinned.
-    let refused: [RefusedCase; 1] = [(
-        "slew",
-        "1.0e-3 * slew(V(p, n), 1.0e6)",
-        "rate-limited slew",
-        |kind| matches!(kind, CfgValueKind::Slew { .. }),
-    )];
-    for (name, expression, expected, kind) in refused {
-        let artifact = artifact_of(name, expression);
-        assert_reaches_kind(name, &artifact, kind);
-        let error = rspice_veriloga::rust_backend::RustTranspiler::default()
-            .transpile(&artifact)
-            .err()
-            .unwrap_or_else(|| panic!("{name} must not be emitted by the direct Rust backend"));
-        assert!(
-            error.kind == rspice_veriloga::rust_backend::RustBackendErrorKind::Unsupported,
-            "{name}: error={error:?}"
-        );
-        assert!(
-            error.message.contains(expected),
-            "{name}: error={error:?} does not name `{expected}`"
-        );
     }
 }
 

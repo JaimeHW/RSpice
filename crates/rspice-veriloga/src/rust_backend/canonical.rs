@@ -2218,6 +2218,23 @@ impl ModelPlan {
                 shape.u64(u64::from(bounded));
             }
         }
+        if !self.filters.slew.is_empty() {
+            shape.section("slew-v1", self.filters.slew.len());
+            for (slot, &operator) in self.filters.slew.iter().enumerate() {
+                shape.operator(
+                    "slew",
+                    slot,
+                    expression(operator)?.span,
+                    None,
+                    &[
+                        "initialized:bool",
+                        "previous_time:f64",
+                        "output:f64",
+                        "corner:optional",
+                    ],
+                );
+            }
+        }
         if !self.filters.zi.is_empty() {
             shape.section("zi-v1", self.filters.zi.len());
             for &(operator, layout) in &self.filters.zi {
@@ -6697,12 +6714,6 @@ fn reject_unsupported_kinds(
                         "the {} system task in the direct generated-Rust backend; use the VM, native JIT, or WebAssembly JIT runtime, which run it",
                         analog_task_spelling(task.kind)
                     ),
-                ));
-            }
-            CfgValueKind::Slew { .. } | CfgValueKind::SlewDerivative { .. } => {
-                return Err(unsupported(
-                    artifact,
-                    "rate-limited slew in the direct generated-Rust backend; use the VM, native JIT, or WebAssembly JIT runtime so the accepted filter state is preserved",
                 ));
             }
             // An analog event takes effect at its instant: the point that

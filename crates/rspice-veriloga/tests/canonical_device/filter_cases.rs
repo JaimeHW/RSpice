@@ -80,6 +80,8 @@ fn generated_filters_stamp_retry_and_resume_with_the_real_runtime() {
     std::fs::create_dir_all(&root).unwrap();
     let mut code = "extern crate rspice_veriloga_runtime as runtime;\n".to_string();
     for (name, body) in [
+        ("limited", "I(y)<+slew(V(x),2,-1);"),
+        ("rate", "I(y)<+slew(V(x),1+0.25*V(x));"),
         (
             "combined",
             "aux=zi_nd(V(x),'{1},'{1},0.25,0); I(y)<+aux+idtmod(V(x),0,10); if(V(x)>0) $finish(2);",

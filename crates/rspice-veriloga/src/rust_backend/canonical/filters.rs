@@ -25,6 +25,7 @@ pub(super) struct FilterPlan {
     pub(super) laplace: Vec<LaplaceSite>,
     pub(super) zi: Vec<(ExprId, ZiRuntimeLayout)>,
     pub(super) delay: Vec<(ExprId, bool)>,
+    pub(super) slew: Vec<ExprId>,
     history_fields: HashMap<ExprId, &'static str>,
     pub(super) coupled_tolerances: Vec<(usize, f64)>,
     pub(super) slots: HashMap<ExprId, usize>,
@@ -37,6 +38,13 @@ impl FilterPlan {
     ) -> Result<Self, RustBackendError> {
         let mut plan = Self::default();
         for value in &function.values {
+            if let CfgValueKind::Slew { operator, .. } = &value.kind
+                && !plan.slots.contains_key(operator)
+            {
+                plan.slots.insert(*operator, plan.slew.len());
+                plan.history_fields.insert(*operator, "slew");
+                plan.slew.push(*operator);
+            }
             if let CfgValueKind::AbsDelay {
                 operator,
                 max_delay,
@@ -277,6 +285,11 @@ impl FilterPlan {
             write!(ext.new_initializers, ".with_delay(&{bounded:?})").unwrap();
             writeln!(ext.impl_methods,r#"    /// Accepted-event hooks in canonical transport site order.
     pub fn delay_sites(&mut self)->&mut [{runtime}::transport_delay::GeneratedDelay] {{ &mut self.histories.delay }}"#).unwrap();
+        }
+        if !self.slew.is_empty() {
+            write!(ext.new_initializers, ".with_slew({})", self.slew.len()).unwrap();
+            ext.promote_operating_point
+                .push_str("        self.histories.promote_operating_point();\n");
         }
         ext.new_initializers.push_str(",\n");
         ext.set_parameter_hook.push_str("self.histories.reset();\n");

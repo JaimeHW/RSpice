@@ -321,7 +321,49 @@ fn refresh_rollback() {
     assert_eq!(i.capture_rollback_state(), reuse);
 }
 
+fn slew_limit() {
+    let be = |dt| GeneratedDdtCoefficients::backward_euler(dt).unwrap();
+    let mut s = limited::Instance::new(&[1, 2]);
+    check(sample!(s, 0., 0., 0., be(0.), false).0, 0.);
+    let (y, g, ..) = sample!(s, 4., 0.5, 0.5, be(0.5), false);
+    check(y, 1.);
+    check(g, 0.);
+    let trial = s.capture_rollback_state();
+    sample!(s, -8., 0.5, 0.5, be(0.5), false);
+    s.restore_rollback_state(&trial);
+    s.validate_advance_state().unwrap();
+    s.apply_validated_advance_state();
+    assert_eq!(s.next_filter_event_time(0.5).unwrap(), Some(2.));
+    let cp = s.capture_persistent_state();
+    let mut r = limited::Instance::new(&[1, 2]);
+    r.restore_persistent_state(&cp).unwrap();
+    for i in [&mut s, &mut r] {
+        let (_, _, re, im) = sample!(i, 4., 0.5, 0., be(0.), true);
+        check(re, 0.);
+        check(im, 0.);
+        let (y, g, ..) = sample!(i, -4., 1., 0.5, be(0.5), false);
+        check(y, 0.5);
+        check(g, 0.);
+        let (y, g, ..) = sample!(i, 1.25, 1., 0.5, be(0.5), false);
+        check(y, 1.25);
+        check(g, 1.);
+    }
+    let mut dynamic = rate::Instance::new(&[1, 2]);
+    sample!(dynamic, 0., 0., 0., be(0.), false);
+    let (y, g, ..) = sample!(dynamic, 4., 0.5, 0.5, be(0.5), false);
+    check(y, 1.);
+    check(g, 0.125);
+    let (y, g, ..) = sample!(dynamic, -2., 0.5, 0.5, be(0.5), false);
+    check(y, -0.25);
+    check(g, -0.125);
+    let mut fresh = limited::Instance::new(&[1, 2]);
+    let (_, _, re, im) = sample!(fresh, 4., 0., 0., be(0.), true);
+    check(re, 1.);
+    check(im, 0.);
+}
+
 fn main() {
+    slew_limit();
     refresh_rollback();
     transport();
     sampled_filters();

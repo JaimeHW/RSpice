@@ -416,6 +416,7 @@ fn append_activity(
                 CfgValueKind::BlockParameter
                     | CfgValueKind::DdtDerivative { .. }
                     | CfgValueKind::LaplaceDerivative { .. }
+                    | CfgValueKind::SlewDerivative { .. }
                     | CfgValueKind::ZiDerivative { .. }
                     | CfgValueKind::AbsDelayDerivative { order: 1, .. }
                     | CfgValueKind::IntegralDerivative { .. }
@@ -523,6 +524,11 @@ fn append_activity(
                         operator,
                         input_derivative,
                         order: 1,
+                        ..
+                    }
+                    | CfgValueKind::SlewDerivative {
+                        operator,
+                        input_derivative,
                         ..
                     }
                     | CfgValueKind::ZiDerivative {
@@ -714,6 +720,11 @@ fn value_powers(
             ..
         }
         | CfgValueKind::LaplaceDerivative {
+            operator,
+            input_derivative,
+            ..
+        }
+        | CfgValueKind::SlewDerivative {
             operator,
             input_derivative,
             ..
@@ -966,6 +977,9 @@ impl Expansion<'_> {
                 order: 1,
                 ..
             }
+            | CfgValueKind::SlewDerivative {
+                input_derivative, ..
+            }
             | CfgValueKind::ZiDerivative {
                 input_derivative, ..
             } => {
@@ -974,6 +988,7 @@ impl Expansion<'_> {
                     | CfgValueKind::AbsDelayDerivative {
                         operator, order: 1, ..
                     }
+                    | CfgValueKind::SlewDerivative { operator, .. }
                     | CfgValueKind::ZiDerivative { operator, .. } => {
                         self.products.without_site(power, operator)
                     }
