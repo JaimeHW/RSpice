@@ -1991,7 +1991,7 @@ fn user_function_is_inlined() {
 }
 
 #[test]
-fn recognized_limited_exp_function_assignment_keeps_real_type() {
+fn a_user_function_named_lexp_keeps_its_own_control_flow_and_type() {
     let m = analyze_one(&module_src(
         r#"
             real y;
@@ -2019,10 +2019,12 @@ fn recognized_limited_exp_function_assignment_keeps_real_type() {
         .find(|assignment| assignment.target == "y")
         .expect("limited-exp assignment");
     assert_eq!(y_assignment.expr_type, ValueType::Real);
-    assert!(matches!(
-        &y_assignment.expression,
-        Expression::Call(call) if call.name == RSPICE_LIMITED_EXP_INTRINSIC
-    ));
+    assert!(matches!(y_assignment.expression, Expression::Identifier(_)));
+    assert!(
+        m.body
+            .iter()
+            .any(|region| matches!(region, AnalyzedRegion::Conditional { .. }))
+    );
 }
 
 /// A function whose body branches is inlined as statements, not folded into a

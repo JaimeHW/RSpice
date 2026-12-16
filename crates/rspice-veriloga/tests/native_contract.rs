@@ -4519,7 +4519,7 @@ fn native_device_executes_exp_limexp_assignments() {
 
 #[cfg(target_arch = "x86_64")]
 #[test]
-fn native_device_executes_recognized_limited_exp_current_and_jacobian() {
+fn native_device_executes_authored_limited_exp_current_and_jacobian() {
     let model = limited_exp_current_model();
     let cases = [
         ("middle", 0.5),
@@ -4533,13 +4533,18 @@ fn native_device_executes_recognized_limited_exp_current_and_jacobian() {
         assert!(device.is_using_native());
         device.update_voltages(&[voltage]);
 
-        let expected_current = limited_exp(voltage);
+        let (expected_current, expected_scale) = if voltage > 80.0 {
+            (5.540622384e34 * (1.0 + voltage - 80.0), 5.540622384e34)
+        } else if voltage < -80.0 {
+            (1.804851387e-35, 0.0)
+        } else {
+            (voltage.exp(), voltage.exp())
+        };
         let currents = device
             .try_evaluate()
             .expect("native limited-exp current evaluation succeeds");
         assert_relative_close(currents[0], expected_current, name, "current");
 
-        let expected_scale = limited_exp_derivative_scale(voltage);
         let jacobians = device
             .try_compute_jacobian()
             .expect("native limited-exp jacobian evaluation succeeds");
@@ -6102,14 +6107,6 @@ fn thermal_voltage(temperature: f64) -> f64 {
 /// it exists, so these three now read the workspace's one definition.
 fn limexp(value: f64) -> f64 {
     rspice_veriloga_runtime::rspice_limexp(value)
-}
-
-fn limited_exp(value: f64) -> f64 {
-    rspice_veriloga_runtime::rspice_limited_exp(value)
-}
-
-fn limited_exp_derivative_scale(value: f64) -> f64 {
-    rspice_veriloga_runtime::rspice_limited_exp_derivative(value)
 }
 
 fn assert_relative_close(actual: f64, expected: f64, case: &str, value_name: &str) {

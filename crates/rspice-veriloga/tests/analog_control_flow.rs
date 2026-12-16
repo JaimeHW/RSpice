@@ -110,3 +110,39 @@ fn runtime_repeat_accumulates_fixed_branch_contributions_as_an_extension() {
     let f = model("parameter integer N=3;", "repeat(N) I(p)<+V(u);");
     check(&mut f.device("X", &[1, 2]), 1.0, 3.0, 3.0);
 }
+
+#[test]
+fn user_functions_keep_their_cutoffs_coefficients_and_derivatives() {
+    for name in ["lexp", "bounded_exp"] {
+        for floor in [0.0, 1.804851387e-35] {
+            let f = model(
+                &format!(
+                    "analog function real {name};
+                input v; real v;
+                begin
+                    if (v>1.0) {name}=5.540622384e34*v;
+                    else if (v< -1.0) {name}={floor:e};
+                    else {name}=exp(0.5*v);
+                end
+                endfunction
+                analog function real wrapper;
+                input t; real t;
+                wrapper={name}(t);
+                endfunction"
+                ),
+                "I(p)<+wrapper(V(u));",
+            );
+            let mut device = f.device("X", &[1, 2]);
+            for v in [-2.0_f64, -1.0, -0.9, 0.0, 0.9, 1.0, 2.0] {
+                let (value, gain) = if v > 1.0 {
+                    (5.540622384e34 * v, 5.540622384e34)
+                } else if v < -1.0 {
+                    (floor, 0.0)
+                } else {
+                    ((0.5 * v).exp(), 0.5 * (0.5 * v).exp())
+                };
+                check(&mut device, v, value, gain);
+            }
+        }
+    }
+}

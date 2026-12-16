@@ -11224,28 +11224,11 @@ endmodule
     }
 
     #[test]
-    fn lowers_recognized_limited_exp_call_to_native_program() {
-        let source = r#"
-module mir_limited_exp(p, n);
-  inout p, n;
-  electrical p, n;
-  analog function real lexp;
-    input x;
-    begin
-      if (x > 80.0) begin
-        lexp = 5.540622384e34 * (1.0 + x - 80.0);
-      end else if (x < -80.0) begin
-        lexp = 1.804851387e-35;
-      end else begin
-        lexp = exp(x);
-      end
-    end
-  endfunction
-  analog begin
-    I(p, n) <+ lexp(V(p, n));
-  end
-endmodule
-"#;
+    fn lowers_explicit_limited_exp_intrinsic_to_native_program() {
+        let source = "module mir_limited_exp(p,n);
+           inout p,n; electrical p,n;
+           analog I(p,n)<+__rspice_limited_exp(V(p,n));
+           endmodule";
         let artifact = VerilogACompiler::new(CompilerOptions::default())
             .compile_canonical_ir(source)
             .expect("compile canonical IR");
@@ -11257,7 +11240,7 @@ endmodule
             crate::canonical_ir::EquationId::new(0),
             NativeLoweringLimits::new(2, 0, 0, 0, 0),
         )
-        .expect("lower recognized limited exp to native program");
+        .expect("lower explicit limited exp to native program");
 
         assert_eq!(
             program.ops(),
