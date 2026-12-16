@@ -2768,3 +2768,40 @@ fn indexed_defparams_follow_parameter_sized_instance_arrays_and_generated_scopes
         );
     }
 }
+
+#[test]
+fn standalone_packed_rows_are_unsigned_slices_in_declaration_order() {
+    let source = r#"
+      module rows #(parameter n=4);
+        reg signed [1:n][3:0] data;
+        wire [n:1][3:0] output_rows;
+        assign output_rows[3-:2]=data[1+:2];
+        assign output_rows[1]=data[3];
+        integer i;
+        initial begin
+          data=0;
+          for(i=1;i<=n;i=i+1) data[i]=i+8;
+          data[2][1]=0;
+          #1 $display("%h %h %h %h %b",data,output_rows,data[1:2],data[3-:2],data[0]);
+        end
+      endmodule
+      module top; rows #(3) u(); endmodule
+    "#;
+    let options = HdlTestbenchOptions {
+        verilog_mode: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        stdout(&testbench(&[("unit.v", source)], &options)),
+        "98b 98b 98 8b xxxx\n"
+    );
+    for invalid in [
+        source.replace("[1:n][3:0]", "[1:n][3:0][1:0]"),
+        source.replace("[1:n][3:0]", "[1:n][99999:0]"),
+    ] {
+        assert!(
+            run_digital_testbench(&[(std::path::PathBuf::from("bad.v"), invalid)], &options)
+                .is_err()
+        );
+    }
+}
