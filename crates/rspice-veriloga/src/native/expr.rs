@@ -13830,16 +13830,39 @@ endmodule
 
     #[test]
     fn folds_constant_unary_math_to_exact_literals() {
+        // Finite transcendental references use MPFR at 256 bits on exact
+        // binary64 inputs, rounded to binary64 independently of host libm.
+        let rounded = f64::from_bits;
         let cases = [
-            ("exp", Instruction::Exp, 0.5, 0.5_f64.exp()),
-            ("log", Instruction::Log, 2.5, 2.5_f64.ln()),
-            ("log10", Instruction::Log10, 100.0, 100.0_f64.log10()),
-            ("sin", Instruction::Sin, 0.5, 0.5_f64.sin()),
-            ("cos", Instruction::Cos, 0.5, 0.5_f64.cos()),
-            ("tan", Instruction::Tan, 0.25, 0.25_f64.tan()),
-            ("sinh", Instruction::Sinh, 0.25, 0.25_f64.sinh()),
-            ("cosh", Instruction::Cosh, 0.25, 0.25_f64.cosh()),
-            ("tanh", Instruction::Tanh, 0.25, 0.25_f64.tanh()),
+            ("exp", Instruction::Exp, 0.5, rounded(0x3ffa_6129_8e1e_069c)),
+            ("log", Instruction::Log, 2.5, rounded(0x3fed_5240_f0e0_e078)),
+            ("log10", Instruction::Log10, 100.0, 2.0),
+            ("sin", Instruction::Sin, 0.5, rounded(0x3fde_aee8_744b_05f0)),
+            ("cos", Instruction::Cos, 0.5, rounded(0x3fec_1528_065b_7d50)),
+            (
+                "tan",
+                Instruction::Tan,
+                0.25,
+                rounded(0x3fd0_5785_a43c_4c56),
+            ),
+            (
+                "sinh",
+                Instruction::Sinh,
+                0.25,
+                rounded(0x3fd0_2acc_d9d0_8102),
+            ),
+            (
+                "cosh",
+                Instruction::Cosh,
+                0.25,
+                rounded(0x3ff0_80ab_05ca_6146),
+            ),
+            (
+                "tanh",
+                Instruction::Tanh,
+                0.25,
+                rounded(0x3fcf_597e_a69a_1c86),
+            ),
             (
                 "limexp-linear",
                 Instruction::Limexp,
@@ -13864,13 +13887,43 @@ endmodule
                 -85.0,
                 rspice_veriloga_runtime::rspice_limited_exp(-85.0),
             ),
-            ("asin", Instruction::Asin, 0.25, 0.25_f64.asin()),
-            ("asin-domain-nan", Instruction::Asin, 2.0, 2.0_f64.asin()),
-            ("acos", Instruction::Acos, 0.25, 0.25_f64.acos()),
-            ("atan", Instruction::Atan, 0.25, 0.25_f64.atan()),
-            ("asinh", Instruction::Asinh, 0.25, 0.25_f64.asinh()),
-            ("acosh", Instruction::Acosh, 1.25, 1.25_f64.acosh()),
-            ("atanh", Instruction::Atanh, 0.25, 0.25_f64.atanh()),
+            (
+                "asin",
+                Instruction::Asin,
+                0.25,
+                rounded(0x3fd0_2be9_ce0b_87cd),
+            ),
+            ("asin-domain-nan", Instruction::Asin, 2.0, f64::NAN),
+            (
+                "acos",
+                Instruction::Acos,
+                0.25,
+                rounded(0x3ff5_1700_e0c1_4b25),
+            ),
+            (
+                "atan",
+                Instruction::Atan,
+                0.25,
+                rounded(0x3fcf_5b75_f92c_80dd),
+            ),
+            (
+                "asinh",
+                Instruction::Asinh,
+                0.25,
+                rounded(0x3fcf_acfb_2399_e637),
+            ),
+            (
+                "acosh",
+                Instruction::Acosh,
+                1.25,
+                rounded(0x3fe6_2e42_fefa_39ef),
+            ),
+            (
+                "atanh",
+                Instruction::Atanh,
+                0.25,
+                rounded(0x3fd0_58ae_fa81_1452),
+            ),
             ("floor", Instruction::Floor, 3.75, 3.75_f64.floor()),
             (
                 "floor-negative",
@@ -13949,43 +14002,40 @@ endmodule
 
     #[test]
     fn folds_constant_binary_math_to_exact_literals() {
+        // Finite transcendental references use MPFR at 256 bits on exact
+        // binary64 inputs, rounded to binary64 independently of host libm.
+        let rounded = f64::from_bits;
         let cases = [
+            ("pow-operator", Instruction::Pow, 2.0, 3.0, 8.0),
+            ("fn-pow", Instruction::FnPow, 4.0, 0.5, 2.0),
+            ("pow-domain-nan", Instruction::Pow, -4.0, 0.5, f64::NAN),
             (
-                "pow-operator",
-                Instruction::Pow,
-                2.0,
-                3.0,
-                2.0_f64.powf(3.0),
-            ),
-            ("fn-pow", Instruction::FnPow, 4.0, 0.5, 4.0_f64.powf(0.5)),
-            (
-                "pow-domain-nan",
-                Instruction::Pow,
-                -4.0,
+                "atan2",
+                Instruction::Atan2,
                 0.5,
-                (-4.0_f64).powf(0.5),
+                0.25,
+                rounded(0x3ff1_b6e1_92eb_be44),
             ),
-            ("atan2", Instruction::Atan2, 0.5, 0.25, 0.5_f64.atan2(0.25)),
             (
                 "hypot-large",
                 Instruction::Hypot,
                 1e308,
                 1e308,
-                1e308_f64.hypot(1e308),
+                rounded(0x7fe9_2c80_954c_51f5),
             ),
             (
                 "hypot-small",
                 Instruction::Hypot,
                 1e-200,
                 -1e-200,
-                1e-200_f64.hypot(-1e-200),
+                rounded(0x1671_51f6_8876_f410),
             ),
             (
                 "atan2-signed-zero",
                 Instruction::Atan2,
                 -0.0,
                 -0.0,
-                (-0.0_f64).atan2(-0.0),
+                -std::f64::consts::PI,
             ),
             ("mod", Instruction::Mod, 5.25, 2.0, 5.25_f64 % 2.0),
             (

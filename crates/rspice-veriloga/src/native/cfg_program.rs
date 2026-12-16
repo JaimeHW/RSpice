@@ -2162,8 +2162,9 @@ pub(crate) mod tests {
     fn the_limexp_derivative_clamps_at_the_canonical_threshold() {
         for (input, expected) in [
             (0.0_f64, 1.0_f64),
-            (60.0, 60.0_f64.exp()),
-            (-60.0, (-60.0_f64).exp()),
+            // MPFR exp at 256 bits, rounded to binary64.
+            (60.0, f64::from_bits(0x4557_9dbc_9dc5_3c66)),
+            (-60.0, f64::from_bits(0x3a85_ae19_1a99_585a)),
             (100.0, super::LIMEXP_DERIVATIVE_MAX),
             (-100.0, 0.0),
         ] {
