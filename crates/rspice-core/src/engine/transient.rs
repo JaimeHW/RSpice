@@ -5147,17 +5147,8 @@ impl Engine {
         // one elaboration and one per collector.
         let _startup_directives = self.startup_directive_scope(netlist);
         fft::preflight(self, netlist, window.tstop, abort)?;
-        // A checkpoint does not carry the noise streams' position, and the
-        // default lowest flicker frequency is derived from this run's stop
-        // time, so a resumed segment would silently replay a different
-        // realization than the one it continues. Refuse before any solver
-        // work, the way every other checkpoint blocker does.
-        if netlist.options.transient_noise.is_some()
-            && (plan.resume.is_some()
-                || plan.final_checkpoint_retention.is_retained()
-                || !plan.scheduled_checkpoint_times.is_empty())
-        {
-            return Err(Self::transient_noise_checkpoint_refusal());
+        if let Some(checkpoint) = plan.resume {
+            Self::validate_checkpoint_noise(netlist, checkpoint)?;
         }
         let trapezoidal_xmu = if self.config.spice_dialect == SpiceDialect::Xyce {
             0.5
@@ -6080,14 +6071,34 @@ impl Engine {
         let mut transient_noise = match netlist.options.transient_noise {
             None => None,
             Some(config) => {
+                let bias = resume
+                    .map(|checkpoint| {
+                        crate::circuit::device_noise::TransientDeviceNoise::checkpoint_bias(
+                            &checkpoint.transient_noise_words,
+                            solution.len(),
+                        )
+                    })
+                    .transpose()
+                    .map_err(SimulationError::Circuit)?;
                 let runtime = self.install_transient_device_noise(
                     &mut circuit,
-                    &solution,
+                    bias.as_deref().unwrap_or(&solution),
                     config,
                     tstop,
                     netlist.options.seed,
                     abort,
                 )?;
+                if let Some(checkpoint) = resume {
+                    circuit
+                        .transient_device_noise_mut()
+                        .expect("noise plan installed")
+                        .restore_words(
+                            &checkpoint.transient_noise_words,
+                            checkpoint.time,
+                            self.config.convergence_config.voltage_reltol,
+                        )
+                        .map_err(Self::transient_noise_checkpoint_refusal)?;
+                }
                 log::info!(
                     "Transient noise: {} device noise source(s) injected from seed {} \
                      at NOISEFMAX={:e} Hz (NT={:e} s), NOISESCALE={}",
@@ -13182,7 +13193,12 @@ impl Engine {
                     // they follow an ordinary acceptance's.
                     if let Some(runtime) = transient_noise.as_mut() {
                         runtime.refresh_and_schedule(
-                            &mut circuit, &solution, t, abort, &mut breakpoints, tstop,
+                            &mut circuit,
+                            &solution,
+                            t,
+                            abort,
+                            &mut breakpoints,
+                            tstop,
                         )?;
                     }
                     if let Some(history) = xyce_static_history_candidate {
@@ -14012,7 +14028,12 @@ impl Engine {
             // candidate the solver may still reject.
             if let Some(runtime) = transient_noise.as_mut() {
                 runtime.refresh_and_schedule(
-                    &mut circuit, &solution, t, abort, &mut breakpoints, tstop,
+                    &mut circuit,
+                    &solution,
+                    t,
+                    abort,
+                    &mut breakpoints,
+                    tstop,
                 )?;
             }
             if let Some(history) = xyce_static_history_candidate {

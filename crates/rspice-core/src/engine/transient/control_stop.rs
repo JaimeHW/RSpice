@@ -114,10 +114,11 @@ impl Engine {
         stop: Value,
         abort: &dyn AbortSignal,
     ) -> Result<(TransientResult, Option<TransientStop>), SimulationError> {
-        // Neither a live image nor a checkpoint carries the noise streams'
-        // position, so a resumed run would replay a different realization.
+        // The live image for alter/resume has no noise realization.
         if netlist.options.transient_noise.is_some() {
-            return Err(Self::transient_noise_checkpoint_refusal());
+            return Err(Self::transient_noise_checkpoint_refusal(
+                "live control-stop images cannot resume device noise after alter".into(),
+            ));
         }
         let capability = self.preflight_transient_checkpoint_with_abort(netlist, abort)?;
         let refusal = capability.require_resumable().err().map(|detail| {

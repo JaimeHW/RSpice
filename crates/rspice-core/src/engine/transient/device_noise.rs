@@ -79,7 +79,8 @@
 //! filter's outputs. Paths through a fixed `absdelay` or `zi_*` keep physical-time
 //! histories. Each accepted interval has separate endpoint limits, so
 //! interpolation of continuous signals preserves held noise jumps. Sampled
-//! filters use the authored period, first transition and ramp width.
+//! filters use the authored period, first transition and ramp width. A
+//! stationary `idtmod` branch adds the wrapped displacement from its DC phase.
 //!
 //! # What is refused
 //!
@@ -87,7 +88,7 @@
 //! refused by name rather than approximated, because guessing the missing
 //! degree of freedom would be inventing physics:
 //!
-//! * a shaped process whose shaping passes through `idtmod`, as
+//! * moving phases and independent processes sharing an `idtmod` site, as
 //!   `analysis.tran.noise.non_rational_shaping`; and one whose filter
 //!   dynamics move with the bias, as
 //!   `analysis.tran.noise.bias_dependent_shaping`;
@@ -447,8 +448,6 @@ pub(super) struct TransientNoiseRuntime {
     branch_abstol: Value,
     /// Where the node block ends in the solution vector.
     num_nodes: usize,
-    /// The accepted solution the installed amplitudes were derived from.
-    reference: Vec<Value>,
     /// How many accepted points re-derived the densities, for the run log.
     refreshes: usize,
     #[cfg(feature = "veriloga")]
@@ -557,13 +556,13 @@ impl TransientNoiseRuntime {
     /// bias itself is resolved to. Using the deck's authored tolerances rather
     /// than a threshold of this module's own invention is what keeps that a
     /// statement about the deck instead of an approximation smuggled in here.
-    fn bias_moved(&self, solution: &[Value]) -> bool {
-        if self.reference.len() != solution.len() {
+    fn bias_moved(&self, solution: &[Value], reference: &[Value]) -> bool {
+        if reference.len() != solution.len() {
             return true;
         }
         solution
             .iter()
-            .zip(&self.reference)
+            .zip(reference)
             .enumerate()
             .any(|(row, (now, before))| {
                 let floor = if row < self.num_nodes {
@@ -599,11 +598,14 @@ impl TransientNoiseRuntime {
     ) -> Result<(), SimulationError> {
         // A shaped filter absorbs the samples this point has completed at
         // the amplitudes its stamps used, before the bias re-derives them.
-        if let Some(plan) = circuit.transient_device_noise_mut() {
-            plan.commit_accepted(time)
-                .map_err(SimulationError::Circuit)?;
-        }
-        if (self.entries.is_empty() && !self.tracks_processes) || !self.bias_moved(solution) {
+        let plan = circuit
+            .transient_device_noise_mut()
+            .expect("noise plan installed");
+        plan.commit_accepted(time)
+            .map_err(SimulationError::Circuit)?;
+        if (self.entries.is_empty() && !self.tracks_processes)
+            || !self.bias_moved(solution, &plan.reference)
+        {
             #[cfg(test)]
             tests::record_accepted_refresh(time, circuit);
             return Ok(());
@@ -621,8 +623,11 @@ impl TransientNoiseRuntime {
             let processes = collect_noise_processes(circuit, solution, self.grid.fmax)?;
             self.apply_processes(circuit, solution, processes, time, abort)?;
         }
-        self.reference.clear();
-        self.reference.extend_from_slice(solution);
+        let plan = circuit
+            .transient_device_noise_mut()
+            .expect("noise plan installed");
+        plan.reference.clear();
+        plan.reference.extend_from_slice(solution);
         self.refreshes = self.refreshes.saturating_add(1);
         #[cfg(test)]
         tests::record_accepted_refresh(time, circuit);
@@ -771,10 +776,14 @@ impl TransientNoiseRuntime {
         Ok(match (law, operands) {
             (AmplitudeLaw::Flat, _) => NoiseTrain::Flat { stream_seed: seed },
             (AmplitudeLaw::PowerLaw, FrozenOperands::Exponent(ef)) => NoiseTrain::Materialized {
+                stream_seed: seed,
+                fmin: grid.fmin,
                 samples: Arc::new(Engine::flicker_unit_train(*ef, grid, seed, named, abort)?),
             },
             (AmplitudeLaw::Tabulated, FrozenOperands::Table { points, log_interp }) => {
                 NoiseTrain::Materialized {
+                    stream_seed: seed,
+                    fmin: grid.fmin,
                     samples: Arc::new(tabulated_unit_train(
                         &TableShape::new(points, *log_interp),
                         grid.nt,
@@ -1273,8 +1282,8 @@ fn non_rational_shaping_refusal(
         "analysis.tran.noise.non_rational_shaping",
         format!(
             "transient noise cannot render noise process '{}' of instance '{}' (module \
-             '{}'){}: the module shapes it through {operator}, which no finite-state \
-             realization represents. Use .NOISE for this instance.",
+             '{}'){}: the module shapes it through {operator}. Use .NOISE for the \
+             corresponding small-signal response.",
             process.mechanism,
             process.instance,
             process.module,
@@ -1387,19 +1396,23 @@ fn process_stream_seed(run_seed: u64, process: &CollectedNoiseProcess) -> u64 {
 }
 
 impl Engine {
-    /// The refusal a checkpointed or resumed transient-noise run receives.
-    ///
-    /// A checkpoint does not yet carry the noise streams' position, and the
-    /// default lowest flicker frequency is derived from the run's own stop
-    /// time, so a resumed segment would replay a different realization than
-    /// the one it continues. That is a capability this build does not have,
-    /// not a defect in the deck, so it reports as one.
-    pub(super) fn transient_noise_checkpoint_refusal() -> SimulationError {
+    pub(super) fn validate_checkpoint_noise(
+        netlist: &crate::Netlist,
+        checkpoint: &super::TransientCheckpoint,
+    ) -> Result<(), SimulationError> {
+        if netlist.options.transient_noise.is_some() == checkpoint.transient_noise_words.is_empty()
+        {
+            return Err(Self::transient_noise_checkpoint_refusal(
+                "the checkpoint's noise state does not match this deck".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn transient_noise_checkpoint_refusal(detail: String) -> SimulationError {
         UnsupportedCapabilityError::new(
             "analysis.tran.checkpoint.transient_noise",
-            "a transient with NOISEFMAX= cannot be checkpointed or resumed: a checkpoint does \
-             not carry the noise streams' position, so a resumed segment would replay a \
-             different realization. Run the window as one transient.",
+            format!("cannot resume NOISEFMAX device noise: {detail}"),
         )
         .for_analysis_kind(AnalysisKind::Tran)
         .into()
@@ -1517,7 +1530,6 @@ impl Engine {
             node_abstol,
             branch_abstol: convergence.current_abstol,
             num_nodes: circuit.num_nodes(),
-            reference: Vec::new(),
             refreshes: 1,
             #[cfg(feature = "veriloga")]
             clock_budget: self
@@ -1597,7 +1609,11 @@ impl Engine {
         // The catalog in hand is the one the operating point produced, so the
         // first amplitudes come from it rather than from a second collection.
         runtime.apply_native(circuit, &plan.native.elementary, 0.0)?;
-        runtime.reference.extend_from_slice(solution);
+        circuit
+            .transient_device_noise_mut()
+            .expect("noise plan installed")
+            .reference
+            .extend_from_slice(solution);
         Ok(runtime)
     }
 

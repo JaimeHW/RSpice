@@ -44,15 +44,11 @@ impl Engine {
         Self::ensure_model_run_active(abort)?;
         validate_transient_window(tstop, max_step)?;
         let engine = self.resolved_for_netlist(netlist);
-        if netlist.options.transient_noise.is_some()
-            && (!matches!(start, TransientCheckpointStart::Fresh(_)) || !times.is_empty())
-        {
-            return Err(Self::transient_noise_checkpoint_refusal());
-        }
         let accepted_time = match start {
             TransientCheckpointStart::Fresh(_) => 0.0,
             TransientCheckpointStart::Resume(checkpoint)
             | TransientCheckpointStart::Restart(checkpoint) => {
+                Self::validate_checkpoint_noise(netlist, checkpoint)?;
                 if !checkpoint.time.is_finite() || checkpoint.time < 0.0 || tstop <= checkpoint.time
                 {
                     return Err(SimulationError::Circuit(

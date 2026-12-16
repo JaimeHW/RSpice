@@ -101,6 +101,22 @@ indexed by analysis and by instance family. Every analysis consults it before
 solver work, and a refused cell names the analysis, the instance, its module and
 the reason.
 
+### Transient noise checkpoints
+
+Checkpoint format 67 saves the last accepted noise bias, source identities,
+filter memories, delay intervals, sample clocks and circular phases. Both
+the text and packed encodings use this format. The reader still accepts
+version 66 for noiseless runs. Loading and saving one of those checkpoints
+writes version 67. Earlier versions require recreating the checkpoint.
+
+For `.TRAN NOISEFMAX`, schedule the checkpoint within the original run
+and resume with the same stop time. This reproduces the same seeded draws.
+Flicker and table noise depend on the generated train length and lowest
+frequency. Changing either, or the warm-up length of a rational filter,
+prevents exact continuation. Resume also checks that the active sources
+and their gains match at the saved bias. Live images used by `alter`
+and control stops cannot resume noise.
+
 ### Periodic analysis cards
 
 `.PSS`, `.PAC`, `.PXF`, `.PNOISE`, `.PSTB` and `.ENVELOPE` are validated whole

@@ -47,6 +47,8 @@ use crate::CircuitData;
 use crate::Value;
 use crate::numerics::split_mix64_at;
 
+mod checkpoint;
+
 /// How far, in sample intervals, a time is snapped onto a sample boundary
 /// before the hold interval is selected.
 ///
@@ -68,7 +70,11 @@ pub(crate) enum NoiseTrain {
     /// sequence, or a filtered train following a tabulated density. It cannot
     /// be addressed without the samples before it, so it is materialized
     /// once, and it is never changed afterwards.
-    Materialized { samples: Arc<Vec<Value>> },
+    Materialized {
+        stream_seed: u64,
+        fmin: Value,
+        samples: Arc<Vec<Value>>,
+    },
 }
 
 /// One place a source's current enters the circuit.
@@ -145,7 +151,11 @@ impl NoiseShaping {
                 // These signs cancel for linear operators. A wrap about a
                 // nonzero phase must see the same input as its raw branch.
                 if history
-                    .evaluate(time, -amplitude * train_sample(train, sample), |i, value| visit(i, -value))
+                    .evaluate(
+                        time,
+                        -amplitude * train_sample(train, sample),
+                        |i, value| visit(i, -value),
+                    )
                     .is_err()
                 {
                     // Mark the candidate invalid for the nonlinear solver.
@@ -335,7 +345,7 @@ impl ShapedNoise {
 fn train_sample(train: &NoiseTrain, index: usize) -> Value {
     match train {
         NoiseTrain::Flat { stream_seed } => standard_normal_at(*stream_seed, index as u64),
-        NoiseTrain::Materialized { samples } => samples.get(index).copied().unwrap_or(0.0),
+        NoiseTrain::Materialized { samples, .. } => samples.get(index).copied().unwrap_or(0.0),
     }
 }
 
@@ -352,6 +362,9 @@ pub(crate) struct TransientDeviceNoise {
     /// noise processes are all dormant at the operating point still needs
     /// its sample grid.
     dormant_sources: bool,
+    /// Last accepted bias that actually updated the gains. Retain it with
+    /// the filter state so a checkpoint can reconstruct exactly those gains.
+    pub(crate) reference: Vec<Value>,
 }
 
 impl std::fmt::Debug for TransientDeviceNoise {
@@ -384,6 +397,7 @@ impl TransientDeviceNoise {
             sample_count,
             sources,
             dormant_sources: false,
+            reference: Vec::new(),
         }
     }
 
@@ -807,6 +821,8 @@ mod tests {
             4,
             vec![InjectedNoiseSource {
                 train: NoiseTrain::Materialized {
+                    stream_seed: 0,
+                    fmin: 1.0,
                     samples: Arc::new(vec![2.0, 0.0, 0.0, 0.0]),
                 },
                 amplitude: 3.0,
@@ -828,6 +844,8 @@ mod tests {
             4,
             vec![InjectedNoiseSource {
                 train: NoiseTrain::Materialized {
+                    stream_seed: 0,
+                    fmin: 1.0,
                     samples: Arc::new(vec![0.5, 0.0, 0.0, 0.0]),
                 },
                 amplitude: 2.0,
@@ -874,6 +892,8 @@ mod tests {
     fn integrating_plan(train: Vec<Value>, warmup: usize) -> TransientDeviceNoise {
         let nt = 0.5;
         let train = NoiseTrain::Materialized {
+            stream_seed: 0,
+            fmin: 1.0,
             samples: Arc::new(train),
         };
         let shaping = ShapedNoise::warmed(

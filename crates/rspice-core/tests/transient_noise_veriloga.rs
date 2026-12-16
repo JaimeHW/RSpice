@@ -14,28 +14,35 @@
 //!   Dynamics that move with the bias are refused by name;
 //! * the run is a function of its seed alone, rejected steps included;
 //! * the run seed is one seed, whatever authored the noise;
-//! * a transient-noise run that would need its noise streams persisted is a
-//!   capability refusal, typed, at both places that can be asked for one.
+//! * checkpoints preserve accepted histories, sample positions and gains.
+//!   A changed colored-train horizon is refused explicitly.
 //!
 //! Every statistical assertion states its interval and where the interval
 //! comes from before it runs, and every run is seeded, so a failure is a
 //! defect rather than a draw.
 
+#[cfg(feature = "veriloga")]
+use rspice_core::SimulationError;
 use rspice_core::abort_signal::NoAbort;
-use rspice_core::engine::{TransientCheckpointStart, TransientStartupMode};
+use rspice_core::engine::{
+    TransientCheckpoint, TransientCheckpointEncoding, TransientCheckpointStart,
+    TransientStartupMode,
+};
+#[cfg(feature = "veriloga")]
 use rspice_core::identity::AnalysisKind;
-use rspice_core::{Engine, Netlist, SimulationConfig, SimulationError};
+use rspice_core::{Engine, Netlist, SimulationConfig};
 #[cfg(feature = "veriloga")]
 use std::collections::BTreeMap;
 
-/// The one token both checkpoint refusals carry.
+/// Capability token for incompatible checkpoint noise state.
+#[cfg(feature = "veriloga")]
 const CHECKPOINT_TOKEN: &str = "analysis.tran.checkpoint.transient_noise";
 
 fn engine() -> Engine {
     Engine::new(SimulationConfig::default())
 }
 
-/// Assert a refusal is the typed transient-noise checkpoint refusal.
+#[cfg(feature = "veriloga")]
 fn assert_checkpoint_refusal(error: &SimulationError, site: &str) {
     let SimulationError::UnsupportedCapability(refusal) = error else {
         panic!("{site}: expected a capability refusal, got {error}");
@@ -52,35 +59,89 @@ fn assert_checkpoint_refusal(error: &SimulationError, site: &str) {
     );
 }
 
-/// F8: a checkpoint or resume of a transient-noise run is refused as a
-/// capability, at the streamed-request validator and at the run itself.
-#[test]
-fn checkpointing_a_transient_noise_run_is_a_typed_capability_refusal() {
-    let netlist = Netlist::parse(
-        "checkpointed transient noise\n\
-         R1 out 0 1k\n\
-         C1 out 0 1p\n\
-         .TRAN 1n 100n NOISEFMAX=500meg NOISESEED=7\n\
-         .END\n",
-    )
-    .expect("the deck parses");
-
-    let validator = engine()
+/// A scheduled save never changes the solve. Compare every resumed sample
+/// and accepted timestamp with the exact suffix of that uninterrupted solve.
+fn assert_noise_checkpoint(netlist: &Netlist, nodes: &[&str]) -> TransientCheckpoint {
+    let engine = engine();
+    let stop = 32e-9;
+    let step = 0.25e-9;
+    let times = [10.5e-9];
+    engine
         .validate_transient_checkpoint_request(
-            &netlist,
-            100.0e-9,
-            1.0e-9,
+            netlist,
+            stop,
+            step,
             TransientCheckpointStart::Fresh(TransientStartupMode::OperatingPoint),
-            &[50.0e-9],
+            &times,
             &NoAbort,
         )
-        .expect_err("a scheduled checkpoint of a transient-noise run must be refused");
-    assert_checkpoint_refusal(&validator, "streamed checkpoint validator");
+        .unwrap();
+    let (full, scheduled) = engine
+        .run_tran_checkpoint_schedule_with_startup_mode_and_abort(
+            netlist,
+            stop,
+            step,
+            TransientStartupMode::OperatingPoint,
+            &times,
+            &NoAbort,
+        )
+        .unwrap();
+    let encoded = scheduled[0]
+        .checkpoint
+        .to_bytes_with_abort(TransientCheckpointEncoding::Packed, &NoAbort)
+        .unwrap();
+    let checkpoint = TransientCheckpoint::from_bytes(&encoded).unwrap();
+    let (resumed, _) = engine
+        .run_tran_resume_with_abort(netlist, &checkpoint, stop, step, &NoAbort)
+        .unwrap();
+    let offset = full
+        .time
+        .iter()
+        .position(|&t| t == checkpoint.time)
+        .unwrap();
+    assert_eq!(resumed.time.len(), full.time.len() - offset);
+    for (index, &time) in resumed.time.iter().enumerate() {
+        assert_eq!(
+            time.to_bits(),
+            full.time[index + offset].to_bits(),
+            "time {index}"
+        );
+    }
+    for &node in nodes {
+        let actual = resumed.try_voltage_waveform_named(node).unwrap();
+        let expected = full.try_voltage_waveform_named(node).unwrap();
+        for (index, &value) in actual.iter().enumerate() {
+            assert_eq!(
+                value.to_bits(),
+                expected[index + offset].to_bits(),
+                "{node} at {index}"
+            );
+        }
+    }
+    checkpoint
+}
 
-    let run = engine()
-        .run_tran_checkpointed_with_abort(&netlist, 100.0e-9, 1.0e-9, &rspice_core::NoAbort)
-        .expect_err("a retained final checkpoint of a transient-noise run must be refused");
-    assert_checkpoint_refusal(&run, "checkpointed transient run");
+#[test]
+fn checkpoint_preserves_native_transient_noise_and_the_old_noiseless_format() {
+    let deck = "checkpointed transient noise\nR1 out 0 1k\nC1 out 0 1p\n.TRAN 1n 32n NOISEFMAX=500meg NOISESEED=7\n.END\n";
+    assert_noise_checkpoint(&Netlist::parse(deck).unwrap(), &["out"]);
+
+    let quiet = Netlist::parse(&deck.replace(" NOISEFMAX=500meg NOISESEED=7", "")).unwrap();
+    let (_, saved) = engine()
+        .run_tran_checkpointed_with_abort(&quiet, 10e-9, 0.25e-9, &NoAbort)
+        .unwrap();
+    let text = saved.into_checkpoint().unwrap().to_text();
+    let legacy = text
+        .replace("RSPICE-CHECKPOINT 67", "RSPICE-CHECKPOINT 66")
+        .replace("transient_noise_words 0\n", "");
+    let restored = TransientCheckpoint::from_text(&legacy).unwrap();
+    assert_eq!(restored.to_text(), text);
+    let stale = legacy.replace("RSPICE-CHECKPOINT 66", "RSPICE-CHECKPOINT 65");
+    assert!(
+        TransientCheckpoint::from_text(&stale)
+            .unwrap_err()
+            .contains("version 65")
+    );
 }
 
 /// One run, one seed: an authored `TRNOISE` source draws from `NOISESEED=`
@@ -1030,34 +1091,61 @@ endmodule
         assert!(error.to_string().contains("t="), "{error}");
     }
 
-    /// F8 holds for shaped noise: its filter state is not in a checkpoint.
     #[test]
-    fn checkpointing_a_shaped_noise_run_is_a_typed_capability_refusal() {
-        let model = ModelFile::new("shaped", SHAPED);
-        let netlist = Netlist::parse(&format!(
-            "* checkpointed shaped noise\n\
-             x1 p 0 shaped\n\
-             .va \"{}\" shaped\n\
-             .tran 1n 100n NOISEFMAX=500meg NOISESEED=7\n\
-             .end\n",
-            model.deck_path()
-        ))
-        .expect("the deck parses");
-        let validator = engine()
-            .validate_transient_checkpoint_request(
-                &netlist,
-                100.0e-9,
-                1.0e-9,
-                TransientCheckpointStart::Fresh(TransientStartupMode::OperatingPoint),
-                &[50.0e-9],
-                &NoAbort,
-            )
-            .expect_err("a scheduled checkpoint of a shaped-noise run must be refused");
-        assert_checkpoint_refusal(&validator, "streamed checkpoint validator");
-        let run = engine()
-            .run_tran_checkpointed_with_abort(&netlist, 100.0e-9, 1.0e-9, &rspice_core::NoAbort)
-            .expect_err("a retained checkpoint of a shaped-noise run must be refused");
-        assert_checkpoint_refusal(&run, "checkpointed transient run");
+    fn checkpoint_preserves_rational_and_operator_histories() {
+        let shaped = ModelFile::new("shaped", SHAPED);
+        let file = ModelFile::new(
+            "histories",
+            r#"
+`include "disciplines.vams"
+module histories(raw, delayed, sampled, phase, n);
+  inout raw, delayed, sampled, phase, n; electrical raw, delayed, sampled, phase, n;
+  real x, y;
+  analog begin
+    x = white_noise(1e-18, "a");
+    y = zi_nd(x, '{1.0}, '{1.0, -0.5}, 2.5n, 0.25n, 0.375n);
+    I(raw, n) <+ V(raw, n) + x;
+    I(delayed, n) <+ V(delayed, n) + absdelay(y, 1.25n);
+    I(sampled, n) <+ V(sampled, n) + y;
+    I(phase, n) <+ V(phase, n) - idtmod(1e13*x, 0.25, 1.0, -0.5);
+  end
+endmodule
+"#,
+        );
+        let deck = format!(
+            "checkpoint noise\nx1 p q r phi 0 histories\nx2 lp 0 shaped\n.va \"{}\" histories\n.va \"{}\" shaped\n.tran 1n 32n NOISEFMAX=500meg NOISESEED=7\n.end\n",
+            file.deck_path(),
+            shaped.deck_path()
+        );
+        assert_noise_checkpoint(
+            &Netlist::parse(&deck).unwrap(),
+            &["p", "q", "r", "phi", "lp"],
+        );
+    }
+
+    #[test]
+    fn checkpoint_replays_flicker_and_rejects_a_changed_noise_horizon() {
+        let file = ModelFile::new(
+            "flick",
+            r#"
+`include "disciplines.vams"
+module flick(p,n);
+  inout p,n; electrical p,n;
+  analog I(p,n) <+ V(p,n) + flicker_noise(1e-18, 1.0, "f");
+endmodule
+"#,
+        );
+        let deck = format!(
+            "checkpoint flicker\nx1 p 0 flick\n.va \"{}\" flick\n.tran 1n 32n NOISEFMAX=500meg NOISESEED=7\n.end\n",
+            file.deck_path()
+        );
+        let netlist = Netlist::parse(&deck).unwrap();
+        let checkpoint = assert_noise_checkpoint(&netlist, &["p"]);
+        let error = engine()
+            .run_tran_resume_with_abort(&netlist, &checkpoint, 35e-9, 0.25e-9, &NoAbort)
+            .unwrap_err();
+        assert_checkpoint_refusal(&error, "stale horizon");
+        assert!(error.to_string().contains("horizon"), "{error}");
     }
 
     /// A flicker exponent is frozen at installation: the train realizes the

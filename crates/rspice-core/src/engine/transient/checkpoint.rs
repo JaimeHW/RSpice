@@ -143,7 +143,10 @@ fn checkpoint_operation_result<T>(
 }
 
 /// Format version written to and required from checkpoint files.
-const FORMAT_VERSION: u32 = 66;
+const FORMAT_VERSION: u32 = 67;
+/// The preceding format could not capture a NOISEFMAX run. Its other
+/// records are identical and have no noise section.
+const BEFORE_TRANSIENT_NOISE: u32 = 66;
 
 /// Canonical text header. One owner, so the writer, the parser, and the
 /// format-version gate below cannot drift apart.
@@ -581,6 +584,7 @@ pub struct TransientCheckpoint {
     generated_veriloga_instance_states: Vec<GeneratedVerilogAInstanceCheckpoint>,
     #[cfg(feature = "veriloga")]
     runtime_veriloga_instance_states: Vec<VerilogADeviceCheckpoint>,
+    pub(super) transient_noise_words: Vec<u64>,
 }
 
 /// FNV-1a fingerprint of the netlist source text (or of its element names and
@@ -6292,6 +6296,10 @@ impl TransientCheckpoint {
             xspice_instance_states,
             mixed_runtime_image,
             generated_veriloga_instance_states: circuit.generated_veriloga_checkpoint_states()?,
+            transient_noise_words: circuit
+                .transient_device_noise()
+                .map(|plan| plan.checkpoint_words())
+                .unwrap_or_default(),
             #[cfg(feature = "veriloga")]
             runtime_veriloga_instance_states,
         })
@@ -7428,7 +7436,7 @@ impl TransientCheckpoint {
         for instance in &self.runtime_veriloga_instance_states {
             count = count.saturating_add(instance.retained_value_count());
         }
-        count
+        count.saturating_add(self.transient_noise_words.len())
     }
 
     /// Startup contract captured for the selected transient analysis.
@@ -8124,6 +8132,14 @@ impl TransientCheckpoint {
         }
         #[cfg(not(feature = "veriloga"))]
         out.push_str("runtime_veriloga_states 0\n");
+        out.push_str(&format!(
+            "transient_noise_words {}\n",
+            self.transient_noise_words.len()
+        ));
+        for (index, word) in self.transient_noise_words.iter().enumerate() {
+            poll_checkpoint_abort(abort, index)?;
+            out.push_str(&format!("{word:016x}\n"));
+        }
         mixed::write(&mut out, self.mixed_runtime_image.as_ref(), abort)?;
         switch::write(&mut out, &self.switch_states, abort)?;
         edge::write(&mut out, &self.edge_completions, abort)?;
@@ -8208,9 +8224,9 @@ impl TransientCheckpoint {
             .strip_prefix(TEXT_HEADER_PREFIX)
             .and_then(|v| v.trim().parse().ok())
             .ok_or_else(|| format!("not a checkpoint file (header: '{header}')"))?;
-        if version != FORMAT_VERSION {
+        if !matches!(version, BEFORE_TRANSIENT_NOISE | FORMAT_VERSION) {
             return Err(format!(
-                "unsupported checkpoint version {version} (this build reads {FORMAT_VERSION})"
+                "unsupported checkpoint version {version} (this build reads {BEFORE_TRANSIENT_NOISE} and {FORMAT_VERSION})"
             ));
         }
 
@@ -8536,6 +8552,22 @@ impl TransientCheckpoint {
                 ));
             }
         }
+        let transient_noise_words = if version == BEFORE_TRANSIENT_NOISE {
+            Vec::new()
+        } else {
+            let header = lines.next().ok_or("missing transient noise section")?;
+            let count = parse_count_header(header, "transient_noise_words")?;
+            let mut words =
+                allocate_checkpoint_rows(lines, count, "transient_noise_words", budget)?;
+            for index in 0..count {
+                let line = lines.next().ok_or("truncated transient noise section")?;
+                words.push(
+                    u64::from_str_radix(line.trim(), 16)
+                        .map_err(|_| format!("invalid transient noise word {index}"))?,
+                );
+            }
+            words
+        };
         let mixed_runtime_image = mixed::read(lines, budget)?;
         let switch_states = switch::read(lines, budget)?;
         let edge_completions = edge::read(lines, budget)?;
@@ -8607,6 +8639,7 @@ impl TransientCheckpoint {
             xspice_instance_states,
             mixed_runtime_image,
             generated_veriloga_instance_states,
+            transient_noise_words,
             #[cfg(feature = "veriloga")]
             runtime_veriloga_instance_states,
         };
@@ -8842,11 +8875,11 @@ fn checkpoint_format_version_gate(bytes: &[u8]) -> Result<(), PersistenceIncompa
     else {
         return Ok(());
     };
-    if version != FORMAT_VERSION {
+    if !matches!(version, BEFORE_TRANSIENT_NOISE | FORMAT_VERSION) {
         return Err(PersistenceIncompatibleError::new(
             "transient checkpoint",
             Some(version),
-            FORMAT_VERSION.to_string(),
+            format!("{BEFORE_TRANSIENT_NOISE} or {FORMAT_VERSION}"),
         ));
     }
     Ok(())
@@ -10848,6 +10881,7 @@ mod tests {
             }],
             #[cfg(feature = "veriloga")]
             runtime_veriloga_instance_states: Vec::new(),
+            transient_noise_words: Vec::new(),
         }
     }
 
