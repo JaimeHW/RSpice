@@ -1338,6 +1338,10 @@ impl<'a> Parser<'a> {
             TokenKind::Generate => {
                 self.parse_generate_region(module)?;
             }
+            // IEEE 1364-2005 §12.4 makes the enclosing region optional.
+            TokenKind::For | TokenKind::If | TokenKind::Case => {
+                module.generates.push(self.parse_generate_construct()?);
+            }
             // IEEE 1364-2005 section 14.
             TokenKind::Specify => {
                 self.parse_specify_block(module)?;

@@ -9495,14 +9495,14 @@ fn implicit_generate_items_elaborate_their_own_scopes() {
         r#"
 module top;
  genvar k;
- wire [3:0] y;
  for(k=0;k<4;k=k+1) begin : lane
+   wire y;
    if(k<2) begin : low
      begin : inner wire value=k; end
-     assign y[k]=inner.value;
+     assign y=inner.value;
    end else case(k)
-     2: assign y[k]=1;
-     3: assign y[k]=0;
+     2: assign y=1;
+     3: assign y=0;
      default: ;
    endcase
  end
@@ -9512,7 +9512,9 @@ endmodule
     );
     design.start_all();
     design.settle();
-    assert_eq!(design.get("y"), "0110");
+    for (index, expected) in ["0", "1", "1", "0"].into_iter().enumerate() {
+        assert_eq!(design.get(&format!("lane[{index}].y")), expected);
+    }
     let error = VerilogACompiler::default()
         .compile_canonical_ir("module top(input a,output b); if (a) assign b=1'b1; endmodule")
         .unwrap_err()

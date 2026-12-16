@@ -106,7 +106,7 @@ impl Parser<'_> {
     /// `for`, `if`, and `case` open the three conditional-generate forms of
     /// sections 12.4.1 and 12.4.2. Nothing else can: no module item begins with
     /// one of those keywords, so the dispatch needs no lookahead.
-    fn parse_generate_construct(&mut self) -> Result<GenerateConstruct, ParseError> {
+    pub(super) fn parse_generate_construct(&mut self) -> Result<GenerateConstruct, ParseError> {
         self.parse_generate_construct_level()
     }
 
@@ -256,6 +256,11 @@ impl Parser<'_> {
             span: start,
         };
 
+        block.items.language = self.language;
+        // A null item is an empty branch. Retain it for block numbering.
+        if self.match_token(TokenKind::Semicolon) {
+            return Ok(block);
+        }
         if !self.match_token(TokenKind::Begin) {
             // A single unblocked item: `if (WIDTH > 1) buf u (y, a);`
             self.parse_generate_block_item(&mut block)?;
@@ -280,7 +285,7 @@ impl Parser<'_> {
     /// One item inside a generate block: a nested construct, or a module item.
     fn parse_generate_block_item(&mut self, block: &mut GenerateBlock) -> Result<(), ParseError> {
         match self.current().kind {
-            TokenKind::For | TokenKind::If | TokenKind::Case => {
+            TokenKind::For | TokenKind::If | TokenKind::Case | TokenKind::Begin => {
                 block.nested.push(self.parse_generate_construct()?);
             }
             // Generate regions do not nest; declarations and nested constructs do.
