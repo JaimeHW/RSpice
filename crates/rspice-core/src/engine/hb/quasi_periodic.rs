@@ -329,10 +329,20 @@ impl Engine {
         if circuit.num_nodes() == 0 {
             return Err(invalid("circuit has no nodes"));
         }
-        // This object is only a physical device/MNA registry here. Its HB
-        // basis and source arrays never enter the independent-phase solver.
-        let mut solver =
-            self.new_hb_solver(HbConfig::new(1.0).with_harmonics(1), circuit.num_nodes())?;
+        // The independent-phase solver uses no HB basis or source array,
+        // but F/Q device samplers use the HB frequency to scale the charge
+        // companion. A placeholder 1 Hz loses small RF charges when the
+        // static stamp is subtracted. Use the fastest validated input tone.
+        let carrier = grid
+            .config()
+            .frequencies_hz
+            .iter()
+            .copied()
+            .fold(0., Value::max);
+        let mut solver = self.new_hb_solver(
+            HbConfig::new(carrier).with_harmonics(1),
+            circuit.num_nodes(),
+        )?;
         self.hb_stamp_resistors(circuit, &mut solver);
         self.hb_stamp_capacitors(circuit, &mut solver);
         self.hb_stamp_periodic_mna_branches(circuit, &mut solver)?;
