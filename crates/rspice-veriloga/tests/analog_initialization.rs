@@ -198,9 +198,58 @@ analog begin
 end
 endmodule"#,
     );
+    assert!(fixture.switch_branch_variables.is_empty());
+    assert!(
+        fixture
+            .stamp_programs
+            .first()
+            .is_some_and(|stamp| stamp.static_condition.is_some())
+    );
     let mut device = fixture.device("X", &[1, 0]);
     assert_eq!(device.try_evaluate().unwrap(), vec![0.5]);
     assert_eq!(device.try_evaluate().unwrap(), vec![0.5]);
+}
+
+#[test]
+fn guard_snapshots_distinguish_initializers_from_runtime_writes() {
+    let options = rspice_veriloga::CompilerOptions {
+        enable_ams: true,
+        ..Default::default()
+    };
+    let compiler = rspice_veriloga::VerilogACompiler::new(options);
+    for (body, switches) in [
+        ("real x=2; analog begin y=x;", 0),
+        ("real x; analog initial x=2; analog begin y=x;", 0),
+        ("real x=2; analog begin x=0; y=x;", 1),
+        ("real x=0; analog begin x=x+1; y=x;", 1),
+        ("real x; analog begin @(initial_step) x=2; y=x;", 1),
+        ("reg x; initial x=1; analog begin y=x;", 1),
+        (
+            "integer x[0:1]; parameter integer k=0;
+          analog begin x[k]=x[k]+1; y=x[k];",
+            1,
+        ),
+    ] {
+        let source = format!(
+            "module m(p); inout p; electrical p; real y;
+             {body} if(y>0) V(p)<+1; end endmodule"
+        );
+        let report = compiler.compile_runtime(&source, None).unwrap();
+        assert_eq!(
+            report.model.switch_branch_variables.len(),
+            switches,
+            "{body}"
+        );
+        assert_eq!(
+            report
+                .model
+                .stamp_programs
+                .iter()
+                .any(|stamp| stamp.static_condition.is_some()),
+            switches == 0,
+            "{body}"
+        );
+    }
 }
 
 #[test]

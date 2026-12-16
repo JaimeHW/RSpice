@@ -381,6 +381,63 @@ fn validate_indirect_source_pairs(
     Ok(())
 }
 
+/// Match the IR's instance-static guard rules. Declaration and analog
+/// initial writes require storage, but cannot change the source kind during
+/// an analysis. Events and discrete inputs can change it without an ordinary
+/// analog write, and a retained procedural input can change on acceptance.
+fn mutable_guard_inputs(module: &AnalyzedModule) -> BTreeSet<SmolStr> {
+    fn mark_writes(
+        module: &AnalyzedModule,
+        body: &[AnalyzedStatement],
+        names: &mut BTreeSet<SmolStr>,
+    ) {
+        for statement in body {
+            match statement {
+                AnalyzedStatement::Assignment(assignment) => {
+                    let len = assignment
+                        .index
+                        .as_ref()
+                        .and_then(|_| module.arrays.get(&assignment.target))
+                        .map_or(1, |array| array.len);
+                    for variable in module.variables.iter().skip(assignment.var_index).take(len) {
+                        if variable.is_state {
+                            names.insert(variable.name.clone());
+                        }
+                    }
+                }
+                AnalyzedStatement::Loop(loop_) => mark_writes(module, &loop_.body, names),
+                AnalyzedStatement::Initialization { .. } | AnalyzedStatement::Task(_) => {}
+            }
+        }
+    }
+
+    let mut names = BTreeSet::new();
+    let mut initialized = false;
+    for variable in &module.variables {
+        if variable.is_event_controlled || variable.retains_input {
+            names.insert(variable.name.clone());
+        } else if variable.is_state {
+            initialized = true;
+        }
+    }
+    if initialized {
+        mark_writes(module, &module.statements, &mut names);
+    }
+    // A run-time index can select any mutable member.
+    for (name, array) in &module.arrays {
+        if module
+            .variables
+            .iter()
+            .skip(array.base)
+            .take(array.len)
+            .any(|v| names.contains(&v.name))
+        {
+            names.insert(name.clone());
+        }
+    }
+    names
+}
+
 pub(crate) fn lower<'a>(
     mut module: Cow<'a, AnalyzedModule>,
 ) -> CompileResult<Cow<'a, AnalyzedModule>> {
@@ -481,13 +538,10 @@ pub(crate) fn lower<'a>(
                 // site. Include held state and discrete inputs even though
                 // their values need not come from an analog assignment.
                 let dynamic = dynamic.get_or_insert_with(|| {
-                    let state = module
-                        .variables
-                        .iter()
-                        .filter(|v| v.is_state)
-                        .map(|v| v.name.clone())
-                        .collect();
-                    super::branch_equations::bias_dependent_variables(&module.statements, state)
+                    super::branch_equations::bias_dependent_variables(
+                        &module.statements,
+                        mutable_guard_inputs(&module),
+                    )
                 });
                 kinds.dynamic_guard |=
                     super::branch_equations::reads_bias(&guard.condition, dynamic);
