@@ -603,8 +603,11 @@ fn event_pnoise_samples_the_switched_capacitor_kt_over_c() {
             / (Complex64::new(1.0, 0.0) - Complex64::from_polar(0.9, -omega * period)).norm_sqr();
         let actual = noise.output_noise[index];
         eprintln!("C11 sampled at {frequency:e} Hz: {actual:e} against {expected:e}");
+        // The analytic form omits off-switch leakage (about one ppm). The
+        // noise response must keep its thermal variance through the drive
+        // corner 0.556 ns before each switch opens.
         assert!(
-            (actual / expected - 1.0).abs() <= 0.01,
+            (actual / expected - 1.0).abs() <= 1.0e-5,
             "{actual:e} against {expected:e}"
         );
     }

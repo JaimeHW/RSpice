@@ -77,6 +77,11 @@
 //! source-driven residual is the independent sources' and the companions are
 //! backward Euler's, the trapezoid's or Gear's; elsewhere it is the nearest
 //! the recurrence states, and the directions decide.
+//!
+//! The noise response alone can continue through a drive corner where
+//! the linearized operators stay constant (see [`continue_noise_trapezoids`]).
+//! Its forward and transpose solves share that choice and production
+//! still checks the response against the retained period map.
 
 use std::cell::RefCell;
 
@@ -111,7 +116,7 @@ enum SwitchControl {
 }
 
 /// What an accepted point holds of one switch.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct SwitchSample {
     state: u64,
     conductance: Value,
@@ -127,6 +132,51 @@ struct Point {
     switches: Vec<SwitchSample>,
     /// Every device noise source here, when the traversal collects them.
     noise: Vec<PointNoise>,
+}
+
+/// A corner of the independent drive restarts transient integration even
+/// when the linearized noise system is constant across it. For an RC at
+/// equilibrium, a backward Euler step of length h loses (h/(τ+h))² of kT/C
+/// with the white current integrated over h. A trapezoid preserves kT/C.
+///
+/// Continue the neighboring trapezoids only for that homogeneous response.
+/// Require fixed times and unchanged operators and noise. Bound the step
+/// by the larger neighboring trapezoid so a stiff mode sees no larger
+/// interval. Switch landings, the period boundary, changes in bias-dependent
+/// stamps and other methods keep their original integration. The accepted
+/// orbit itself is never modified.
+fn continue_noise_trapezoids(points: &mut [Point]) {
+    for index in 2..points.len().saturating_sub(1) {
+        let (before, after, next) = (&points[index - 1], &points[index], &points[index + 1]);
+        let Some(step) = after.step else { continue };
+        if step.coefficients.coeff_i_n != 0.0 || step.coefficients.coeff_v_n_minus_1 != 0.0 {
+            continue;
+        }
+        let (Some(left), Some(right)) = (before.step, next.step) else {
+            continue;
+        };
+        if left.coefficients.coeff_i_n != 1.0
+            || right.coefficients.coeff_i_n != 1.0
+            || step.step > left.step.max(right.step)
+            || [left, step, right]
+                .iter()
+                .any(|s| s.follows != 0.0 || s.dated_by.is_some())
+        {
+            continue;
+        }
+        let same = |other: &Point| {
+            other.switches == before.switches
+                && other.g == before.g
+                && other.c == before.c
+                && other.noise == before.noise
+        };
+        if same(&points[index - 2]) && same(after) && same(next) {
+            points[index].step = Some(AcceptedStep {
+                coefficients: CompanionCoefficients::trapezoidal(),
+                ..step
+            });
+        }
+    }
 }
 
 /// How many steps a landing's instant moves: the order-one step that leaves
@@ -323,6 +373,9 @@ impl Orbit<'_> {
         let Some(mut points) = self.linearized_points(&start, mesh, &structure, noise)? else {
             return Ok(None);
         };
+        if noise.is_some() {
+            continue_noise_trapezoids(&mut points);
+        }
         let sites = SwitchSite::sites(&start.circuit);
         let Some((steps, working)) =
             Self::recurrence_steps(&start.circuit, &mut points, &structure, &sites)?
@@ -1285,4 +1338,51 @@ fn multiply_transposed(
             y[col] += value * x[row];
         }
     }
+}
+
+#[test]
+fn noise_restarts_only_continue_across_a_constant_linear_system() {
+    let point = |index: usize| Point {
+        time: index as Value,
+        g: vec![1.0],
+        c: vec![0.25],
+        switches: vec![SwitchSample {
+            state: 1,
+            conductance: 1.0,
+        }],
+        noise: vec![PointNoise {
+            pos: 1,
+            neg: 0,
+            density: 0.01,
+        }],
+        solution: vec![index as Value],
+        step: Some(AcceptedStep {
+            step: 1.0,
+            coefficients: if index == 2 {
+                CompanionCoefficients::backward_euler()
+            } else {
+                CompanionCoefficients::trapezoidal()
+            },
+            follows: 0.0,
+            dated_by: None,
+        }),
+    };
+    let carries_history = |edit: fn(&mut [Point])| {
+        let mut points = (0..4).map(point).collect::<Vec<_>>();
+        edit(&mut points);
+        continue_noise_trapezoids(&mut points);
+        points[2].step.unwrap().coefficients.coeff_i_n != 0.0
+    };
+    assert!(carries_history(|_| {}));
+    assert!(!carries_history(
+        |p| p[2].step.as_mut().unwrap().dated_by = Some(0)
+    ));
+    assert!(!carries_history(|p| p[2].switches[0].state = 0));
+    assert!(!carries_history(|p| p[2].g[0] *= 2.0));
+    assert!(!carries_history(|p| p[2].c[0] *= 2.0));
+    assert!(!carries_history(|p| p[2].noise[0].density = 0.0));
+    assert!(!carries_history(|p| p[2].step.as_mut().unwrap().step = 2.0));
+    assert!(!carries_history(|p| {
+        p[1].step.as_mut().unwrap().coefficients = CompanionCoefficients::backward_euler();
+    }));
 }

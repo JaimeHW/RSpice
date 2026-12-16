@@ -143,7 +143,7 @@ fn singular_refusal(omega: Value) -> SimulationError {
 
 /// One device noise source at one accepted point: the one-based unknowns its
 /// current enters and leaves (zero is ground) and its one-sided density.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct PointNoise {
     pub(super) pos: usize,
     pub(super) neg: usize,
