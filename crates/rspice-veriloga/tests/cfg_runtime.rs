@@ -32,7 +32,9 @@ use rspice_veriloga::canonical_ir::{
 };
 use rspice_veriloga::rust_backend::discover_veriloga_sources;
 use rspice_veriloga::rust_backend::emit::{EmitBindings, RUNTIME_PRELUDE, emit_body};
-use rspice_veriloga::{CompilerOptions, VerilogACompiler};
+use rspice_veriloga::{
+    CompiledModel, CompilerOptions, NoPipelineControl, VerilogACompiler, device::VerilogADevice,
+};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -72,10 +74,11 @@ fn the_emitted_code_reports_what_it_costs() {
 
 #[test]
 fn static_ddt_keeps_positive_zero_for_negative_scalar_and_packed_slopes() {
-    let artifact = support::artifact(
+    let fixture = support::DeviceFixture::compile(
         "module zero(p,q); inout p,q; electrical p,q;
          analog begin I(p)<+ddt(-V(p)); I(q)<+ddt(-V(p)-V(q)); end endmodule",
     );
+    let artifact = fixture.canonical_ir;
     let cfg = CfgModel::from_hir(&artifact.hir, &artifact.mir).unwrap();
     let seeds = [
         AdSeed::NodePotential(0usize.into()),
@@ -88,7 +91,7 @@ fn static_ddt_keeps_positive_zero_for_negative_scalar_and_packed_slopes() {
         .flat_map(|&row| ad.derivative_row(row).into_iter().flatten())
         .collect::<Vec<_>>();
     let (function, outputs) = optimize_cfg(&ad.function, &outputs);
-    let bias = Bias::of(&artifact);
+    let bias = Bias::of(&artifact, fixture.model);
     let slopes = |scale| {
         let mut inputs = bias.inputs(&[]);
         inputs.ddt_scale = scale;
@@ -109,6 +112,29 @@ fn static_ddt_keeps_positive_zero_for_negative_scalar_and_packed_slopes() {
         "zero",
     );
     agree("zero", "sign", &actual, &expected);
+}
+
+#[test]
+fn r3_benchmark_resolves_geometry_and_threshold_defaults() {
+    let root = model_root();
+    let &(module, directory, file) = QUICK_MODELS.iter().find(|m| m.0 == "r3_cmc").unwrap();
+    let (artifact, bias) = compile(&root, &root.join(directory).join(file), module);
+    // The shipped defaults use $simparam fallbacks. In particular, scale=0
+    // would give this resistor zero width and make xlw/w_um undefined.
+    for (name, expected) in [
+        ("scale", 1.),
+        ("shrink", 0.),
+        ("rthresh", 1e-3),
+        ("imax", 1.),
+    ] {
+        let index = artifact
+            .mir
+            .parameters
+            .iter()
+            .position(|p| p.name == name)
+            .unwrap();
+        assert_eq!(bias.parameters[index], expected, "{name}");
+    }
 }
 
 fn report(models: &[Model]) {
@@ -159,11 +185,6 @@ struct Measurement {
     whole_bytes: usize,
     newton_bytes: usize,
     rustc_seconds: f64,
-    /// Cached values that came out non-finite at this synthetic bias, and how
-    /// many there were. A Newton figure taken against poisoned inputs is not
-    /// wrong so much as not about the model, and that has to be visible rather
-    /// than folded into a number that looks like every other number.
-    unusable_staged: (usize, usize),
     /// Variables the model read before assigning.
     warnings: usize,
     /// Share of values in the Newton class. What the split has to work against:
@@ -180,12 +201,6 @@ struct Measurement {
 impl Measurement {
     fn print(&self) {
         let mut notes = Vec::new();
-        if self.unusable_staged.0 > 0 {
-            notes.push(format!(
-                "{}/{} cached values non-finite",
-                self.unusable_staged.0, self.unusable_staged.1
-            ));
-        }
         if self.warnings > 0 {
             notes.push(format!("{} read before assignment", self.warnings));
         }
@@ -207,7 +222,7 @@ impl Measurement {
 }
 
 fn measure(root: &Path, path: &Path, module: &str) -> Measurement {
-    let artifact = compile(root, path, module);
+    let (artifact, bias) = compile(root, path, module);
     let cfg = CfgModel::from_hir(&artifact.hir, &artifact.mir)
         .unwrap_or_else(|diagnostics| panic!("{module}: lowering: {diagnostics:?}"));
 
@@ -234,7 +249,6 @@ fn measure(root: &Path, path: &Path, module: &str) -> Measurement {
     }
     let (optimized, wanted) = optimize_cfg(&differentiated.function, &wanted);
 
-    let bias = Bias::of(&artifact);
     let directory = scratch(module);
 
     // The whole body, as one function.
@@ -296,10 +310,6 @@ fn measure(root: &Path, path: &Path, module: &str) -> Measurement {
         whole_bytes: whole_body.len(),
         newton_bytes: newton_body.len(),
         rustc_seconds: whole_rustc + newton_rustc,
-        unusable_staged: (
-            staged.iter().filter(|value| !value.is_finite()).count(),
-            staged.len(),
-        ),
         warnings: cfg.warnings.len(),
         newton_share,
         value_ratio: optimized.values.len().max(1) as f64
@@ -327,6 +337,11 @@ fn staged_values(stages: &[Stage], bias: &Bias, module: &str) -> Vec<f64> {
             // A value defined only inside a conditional this bias did not take
             // has nothing to cache, and nothing reads it for the same reason.
             if let Some(held) = snapshot.value(*value) {
+                assert!(
+                    held.is_finite(),
+                    "{module}: {} stage exported {held} at slot {slot}",
+                    stage.class.name()
+                );
                 staged[*slot as usize] = held;
             }
         }
@@ -575,8 +590,7 @@ fn agree(module: &str, tag: &str, emitted: &[f64], interpreted: &[f64]) {
     );
     for (index, (emitted, interpreted)) in emitted.iter().zip(interpreted).enumerate() {
         assert!(
-            emitted.to_bits() == interpreted.to_bits()
-                || (emitted.is_nan() && interpreted.is_nan()),
+            emitted.is_finite() && emitted.to_bits() == interpreted.to_bits(),
             "{module}/{tag}: output {index} is {emitted} from the emitted code \
              and {interpreted} from the interpreter"
         );
@@ -595,14 +609,34 @@ struct Bias {
 }
 
 impl Bias {
-    fn of(artifact: &CanonicalIrArtifact) -> Self {
+    fn of(artifact: &CanonicalIrArtifact, model: CompiledModel) -> Self {
+        // MIR stores only literal defaults. Resolve dependent expressions once
+        // on the same model the simulator uses, outside the measured loop.
+        let nodes: Vec<_> = (1..=artifact.hir.ports.len()).collect();
+        let mut device =
+            VerilogADevice::try_new_with_canonical_ir("benchmark", model, artifact, &nodes)
+                .expect("instantiate benchmark model");
+        device
+            .try_resolve_parameter_defaults()
+            .expect("resolve benchmark defaults");
+        let parameters = artifact
+            .mir
+            .parameters
+            .iter()
+            .map(|p| {
+                let (value, given) = device
+                    .parameter_state(&p.name)
+                    .unwrap_or_else(|| panic!("missing scalar benchmark parameter {}", p.name));
+                assert!(
+                    !given && value.is_finite(),
+                    "expected finite default for {}",
+                    p.name
+                );
+                value
+            })
+            .collect();
         Self {
-            parameters: artifact
-                .mir
-                .parameters
-                .iter()
-                .map(|parameter| parameter.default.unwrap_or(0.0))
-                .collect(),
+            parameters,
             port_connected: vec![true; artifact.hir.ports.len()],
             node_potentials: (0..artifact.mir.nodes.len())
                 .map(|index| 0.41 - 0.13 * index as f64)
@@ -643,17 +677,19 @@ impl Bias {
     }
 }
 
-fn compile(root: &Path, path: &Path, module: &str) -> CanonicalIrArtifact {
+fn compile(root: &Path, path: &Path, module: &str) -> (CanonicalIrArtifact, Bias) {
     let mut options = CompilerOptions::default();
     options.include_paths.push(root.to_path_buf());
     if let Some(profile) = profile_for(path) {
         options.defines = profile.0;
         options.undefines = profile.1;
     }
-    VerilogACompiler::new(options)
-        .compile_file_canonical_ir_with_metadata(path, Some(module))
-        .unwrap_or_else(|error| panic!("{module}: front end: {error}"))
-        .artifact
+    let compiled = VerilogACompiler::new(options)
+        .compile_file_runtime_with_metadata_and_control(path, Some(module), &NoPipelineControl)
+        .unwrap_or_else(|error| panic!("{module}: front end: {error}"));
+    let artifact = compiled.canonical_ir;
+    let bias = Bias::of(&artifact, compiled.model);
+    (artifact, bias)
 }
 
 type CompileProfile = (Vec<(String, Option<String>)>, Vec<String>);
