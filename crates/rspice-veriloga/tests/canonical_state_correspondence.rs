@@ -276,14 +276,11 @@ endmodule
 /// misbehaves.
 #[test]
 fn every_state_bearing_cfg_kind_is_scheduled_at_newton_scope() {
-    // One module holding one of everything the CFG can name a record for, so
-    // the check is over real values rather than over constructed enum variants.
+    // Exercise the operators through a real module so the scheduler sees the
+    // same values as the generated backend.
     // `zi_*` is assigned to a variable rather than contributed: the front end
     // refuses a direct contribution whose transition time is not strictly
     // positive (VAMS-2023 4.5.12), and this fixture is about scheduling.
-    //
-    // `transition` is absent because the CFG level cannot lower it — see
-    // `the_cfg_level_refuses_transition_by_name`.
     let artifact = artifact(
         r#"
 module every_operator(p, n);
@@ -294,10 +291,13 @@ module every_operator(p, n);
     filtered = zi_nd(V(p, n), '{0.25}, '{1.0, -0.75}, 1e-6, 0.0);
     @(cross(V(p, n) - 1.0, 1)) hits = hits + 1.0;
     @(above(V(p, n), 1.0)) hits = hits + 1.0;
+    @(timer(1e-9)) hits = hits + 1.0;
     I(p, n) <+ ddt(V(p, n))
              + idt(V(p, n), 0.0)
              + idtmod(V(p, n), 0.0, 2.0, 0.0)
              + absdelay(V(p, n), 1e-9)
+             + transition(1.0, 0.0, 1e-9, 1e-9)
+             + $limit(V(p, n), "pnjlim", 0.025, 0.6)
              + slew(V(p, n), 1e6)
              + hits
              + last_crossing(V(p, n) - 2.0, 1)
@@ -326,14 +326,14 @@ endmodule
             value.kind
         );
     }
-    // Every operator the CFG level can lower a record for. `transition` and
-    // `$table_model` are the two `CanonicalStateOperator` variants absent, both
-    // because the level cannot lower them at all.
+    // Lookup tables have no operator-keyed CFG history.
     assert_eq!(
         kinds,
-        BTreeSet::from([
-            "ddt", "idt", "idtmod", "absdelay", "slew", "cross", "above", "laplace", "zi"
-        ]),
+        CanonicalStateOperator::ALL
+            .into_iter()
+            .filter(|kind| *kind != CanonicalStateOperator::TableLookup)
+            .map(CanonicalStateOperator::name)
+            .collect(),
         "the fixture must exercise every operator-keyed record the CFG can name"
     );
 
@@ -349,13 +349,10 @@ endmodule
     }
 }
 
-/// `transition` never reaches the CFG level, and the refusal names it.
-///
-/// The front end lowers `transition` to an ordinary `Call`, so `cfg_lower` meets
-/// it in the call arm and refuses it there rather than lowering a filter it has
-/// no state site for.
+/// The generated CFG identifies a transition by its body expression. Its
+/// accepted ramp and pending queue belong to the executed copy of that call.
 #[test]
-fn the_cfg_level_refuses_transition_by_name() {
+fn a_transition_owns_the_filter_record_of_its_executed_call() {
     let ramped = artifact(
         r#"
 module ramped(p, n);
@@ -366,14 +363,27 @@ module ramped(p, n);
 endmodule
 "#,
     );
-    let diagnostics = CfgModel::from_hir(&ramped.hir, &ramped.mir)
-        .expect_err("the CFG level cannot lower transition");
-    assert!(
-        diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.message.contains("transition")),
-        "the refusal must name the construct: {diagnostics:?}"
+    let cfg = lower(&ramped);
+    let allocation = CfgStateAllocation::build(&ramped.hir, &cfg.function)
+        .unwrap_or_else(|errors| panic!("{}", render_allocation_errors(&errors)));
+    let operators = cfg_state_operators(&cfg);
+    assert_eq!(operators.len(), 1);
+    let (operator, kind) = operators[0];
+    assert_eq!(kind, CanonicalStateOperator::Transition);
+    let executed = ramped
+        .hir
+        .executed_correspondence
+        .executed(operator)
+        .expect("the transition must map to its executed call");
+    assert_ne!(operator, executed);
+    assert_eq!(
+        allocation.family_len(CanonicalStateFamily::TransitionFilter),
+        1
     );
+    let site = allocation
+        .site(operator)
+        .expect("the transition owns a queue");
+    assert_eq!((site.operator, site.kind, site.slot), (executed, kind, 0));
 }
 
 // ---------------------------------------------------------------------------
