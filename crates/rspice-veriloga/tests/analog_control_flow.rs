@@ -491,3 +491,26 @@ fn unbased_case_operands_use_the_widest_label() {
     );
     assert_eq!(value, 32.);
 }
+
+#[test]
+fn logical_operators_honor_shadowing_and_bound_alternating_chains() {
+    let f = model(
+        &BUMP.replace("bump", "limexp"),
+        "i=V(u); j=0; k=i && limexp(j); I(p)<+10*j+k;",
+    );
+    let mut device = f.device("X", &[1, 2]);
+    check(&mut device, 0., 0., 0.);
+    check(&mut device, 1., 11., 0.);
+
+    let alternating = "0 && 1 || ".repeat(256);
+    let f = model(
+        "integer i;",
+        &format!("i=0; I(p)<+({alternating}1 || (7/i));"),
+    );
+    check(&mut f.device("X", &[1, 2]), 0., 1., 0.);
+    let f = model(
+        BUMP,
+        &format!("j=0; k=ddx(V(u),V(u)) || {alternating}bump(j); I(p)<+10*j+k;"),
+    );
+    check(&mut f.device("X", &[1, 2]), 0., 11., 0.);
+}

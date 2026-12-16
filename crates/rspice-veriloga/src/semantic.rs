@@ -123,11 +123,16 @@ fn short_circuit(binary: &BinaryExpr) -> Expression {
 
 /// Share the postorder traversal between function materialization and ordinary
 /// lowering. Both preserve association and visit the left operand first.
-fn rewrite_operator_tree(
+fn rewrite_operator_tree<S>(
     expr: &Expression,
-    logical: LogicalPass,
-    mut rewrite: impl FnMut(OperatorRewrite<'_>) -> CompileResult<Expression>,
+    mut state: S,
+    decide: impl Fn(&S) -> LogicalPass,
+    mut rewrite: impl FnMut(&mut S, OperatorRewrite<'_>) -> CompileResult<Expression>,
 ) -> CompileResult<Expression> {
+    // A tree without a logical operator needs no analog-operator scan.
+    // Defer the decision until the first logical node, then share it
+    // across this traversal, including long chains of operators.
+    let mut logical = None;
     let mut pending = vec![(expr, false)];
     let mut values = Vec::new();
     while let Some((expression, children_rewritten)) = pending.pop() {
@@ -135,12 +140,12 @@ fn rewrite_operator_tree(
             // Rewrite before either operand is materialized. The normal
             // conditional lowering gates both a call's prelude and its result.
             Expression::Binary(binary)
-                if logical != LogicalPass::Preserve
-                    && !children_rewritten
-                    && matches!(binary.op, BinaryOp::And | BinaryOp::Or) =>
+                if !children_rewritten
+                    && matches!(binary.op, BinaryOp::And | BinaryOp::Or)
+                    && *logical.get_or_insert_with(|| decide(&state)) != LogicalPass::Preserve =>
             {
-                let mut value = rewrite(OperatorRewrite::Leaf(&short_circuit(binary)))?;
-                if logical == LogicalPass::Lower
+                let mut value = rewrite(&mut state, OperatorRewrite::Leaf(&short_circuit(binary)))?;
+                if logical == Some(LogicalPass::Lower)
                     && let Expression::Number(left) = binary.left.as_ref()
                     && (left.value != 0.0) == (binary.op == BinaryOp::Or)
                 {
@@ -177,7 +182,7 @@ fn rewrite_operator_tree(
             }),
             expression => OperatorRewrite::Leaf(expression),
         };
-        values.push(rewrite(node)?);
+        values.push(rewrite(&mut state, node)?);
     }
     debug_assert_eq!(values.len(), 1);
     Ok(values.pop().expect("root expression was rewritten"))
@@ -188,17 +193,18 @@ fn rewrite_operator_tree(
 /// `authored` says the operands are as written, so a string compared with
 /// anything but a string by `==` or `!=` is refused; a lowered expression
 /// holds a string's index in the string table in its place.
-fn resolve_integer_operator_tree(
+fn resolve_integer_operator_tree<S>(
     expr: &Expression,
     authored: bool,
-    logical: LogicalPass,
-    mut leaf: impl FnMut(&Expression) -> CompileResult<(Expression, ValueType)>,
+    state: S,
+    decide: impl Fn(&S) -> LogicalPass,
+    mut leaf: impl FnMut(&mut S, &Expression) -> CompileResult<(Expression, ValueType)>,
 ) -> CompileResult<Expression> {
     let mut types: Vec<(ValueType, bool)> = Vec::new();
-    rewrite_operator_tree(expr, logical, |node| {
+    rewrite_operator_tree(expr, state, decide, |state, node| {
         let (expression, value_type, wide) = match node {
             OperatorRewrite::Leaf(expression) => {
-                let (expression, value_type) = leaf(expression)?;
+                let (expression, value_type) = leaf(state, expression)?;
                 let wide = wide_integer_value(&expression);
                 (expression, value_type, wide)
             }
@@ -7343,10 +7349,11 @@ impl SemanticAnalyzer {
         if matches!(expr, Expression::Binary(_) | Expression::Unary(_)) {
             rewrite_operator_tree(
                 expr,
-                self.logical_pass(expr, LogicalPass::Materialize),
-                |node| match node {
+                self,
+                |analyzer| analyzer.logical_pass(expr, LogicalPass::Materialize),
+                |analyzer, node| match node {
                     OperatorRewrite::Leaf(expression) => {
-                        self.materialize_non_operator_function_calls(expression, module, sink)
+                        analyzer.materialize_non_operator_function_calls(expression, module, sink)
                     }
                     OperatorRewrite::Binary(binary) => Ok(Expression::Binary(binary)),
                     OperatorRewrite::Unary(unary) => Ok(Expression::Unary(unary)),
@@ -8097,14 +8104,15 @@ impl SemanticAnalyzer {
         resolve_integer_operator_tree(
             expr,
             true,
-            self.logical_pass(expr, LogicalPass::Lower),
-            |expression| {
-                if self.is_string_operand(expression) {
-                    let index = self.string_comparison_operand(expression)?;
+            self,
+            |analyzer| analyzer.logical_pass(expr, LogicalPass::Lower),
+            |analyzer, expression| {
+                if analyzer.is_string_operand(expression) {
+                    let index = analyzer.string_comparison_operand(expression)?;
                     return Ok((index, ValueType::String));
                 }
-                let expression = self.lower_non_operator_expression(expression)?;
-                let value_type = self.infer_type(&expression)?;
+                let expression = analyzer.lower_non_operator_expression(expression)?;
+                let value_type = analyzer.infer_type(&expression)?;
                 Ok((expression, value_type))
             },
         )
@@ -8273,7 +8281,7 @@ impl SemanticAnalyzer {
             }
             return Ok(Expression::ArrayLiteral(array));
         }
-        resolve_integer_operator_tree(expr, false, LogicalPass::Preserve, |expression| {
+        let normalize = |_: &mut (), expression: &Expression| {
             if let Expression::SystemFunction(function) = expression
                 && let Some(resolved) = self.lower_module_query_function(function)?
             {
@@ -8318,7 +8326,8 @@ impl SemanticAnalyzer {
             let expression = replacement.unwrap_or(expression);
             let value_type = self.infer_type(&expression)?;
             Ok((expression, value_type))
-        })
+        };
+        resolve_integer_operator_tree(expr, false, (), |_| LogicalPass::Preserve, normalize)
     }
 
     /// Resolve declaration-owned queries before flattening and before any
