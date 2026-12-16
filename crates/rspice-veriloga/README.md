@@ -247,6 +247,20 @@ Explicit disciplines and digital behavior still define the boundary.
   The trace reports segment domains and disciplines, converter names, directions,
   insertion modes and the ports they connect.
 
+### Discrete mathematical expressions and real nets
+
+The shared Verilog-AMS frontend for `.v`, `.va` and `.vams` accepts the
+traditional mathematical names in Verilog-AMS 2.4 §4.3 in discrete code.
+`abs`, `min` and `max` keep integral operands in the four-state domain.
+An explicitly declared function wins over the corresponding built-in.
+In a SystemVerilog file, use system functions such as `$sqrt`.
+
+At module scope the Verilog-AMS frontend also accepts the Icarus extensions
+`reg real` for a discrete variable and `wire real` for a single-driver
+`wreal`. Use `real` and `wreal` for portable Verilog-AMS. Use a user-defined
+nettype of real data in the SystemVerilog subset. A real declaration cannot
+supply a packed range or a drive strength.
+
 ### Packed values at real conversions
 
 A packed integer constant expression keeps its width before conversion to

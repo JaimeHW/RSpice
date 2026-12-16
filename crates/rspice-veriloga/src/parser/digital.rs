@@ -422,6 +422,7 @@ impl Parser<'_> {
         // IEEE 1364-2005 section 4.6.3: `trireg` stays a reserved digital
         // keyword, so it is read here rather than as a `wire` spelling.
         let trireg = self.digital_keyword_is("trireg");
+        let plain_wire = self.current().text.as_deref() == Some("wire");
         let mut kind = self
             .current()
             .text
@@ -449,18 +450,28 @@ impl Parser<'_> {
         } else {
             None
         };
-        // `wire real r;` is a SystemVerilog real-valued net (IEEE 1800-2017
-        // section 6.7.1), which Verilog-AMS spells `wreal`.
-        if !trireg && self.check(TokenKind::Real) {
-            return Err(ParseError::new(
-                ParseErrorKind::UnsupportedConstruct {
-                    context: "net data type".to_string(),
-                    found: "`wire real`; declare a real-valued net as `wreal` (Verilog-AMS \
-                            LRM 2.4 Syntax 3-8)"
-                        .to_string(),
-                },
-                self.current_span(),
-            ));
+        // Icarus accepts `wire real` in Verilog-AMS mode. A single
+        // driver and the same resolution as plain wreal are required.
+        if self.check(TokenKind::Real) {
+            if module.language == SourceLanguage::SystemVerilog {
+                return Err(self.unsupported_current(
+                    "a built-in net with real data in SystemVerilog. Declare a nettype of real data (IEEE 1800-2017 §6.7.1)",
+                ));
+            }
+            if !plain_wire || strength.is_some() {
+                return Err(self.unsupported_current(
+                    "a real net with a drive strength or resolved wire type. Declare an unqualified wreal",
+                ));
+            }
+            self.advance();
+            return Ok(DigitalNetDecl {
+                nettype: None,
+                kind: DigitalNetKind::Wreal(WrealResolution::Single),
+                signedness: Signedness::Unsigned,
+                range: None,
+                items: self.parse_real_data_items()?,
+                span: start.extend(self.previous_span()),
+            });
         }
         let discipline = self.parse_discrete_discipline(true)?;
         // IEEE 1364-2005 section 4.3.2: `vectored` and `scalared` say whether
@@ -672,6 +683,19 @@ impl Parser<'_> {
         }
     }
 
+    fn parse_real_data_items(&mut self) -> Result<Vec<DigitalDeclItem>, ParseError> {
+        if matches!(
+            self.current().kind,
+            TokenKind::LBracket | TokenKind::Signed | TokenKind::Unsigned
+        ) {
+            return Err(self.error(ParseErrorKind::UnexpectedToken(
+                "a real declaration has neither a packed range nor a signedness qualifier"
+                    .to_owned(),
+            )));
+        }
+        self.parse_digital_decl_items()
+    }
+
     /// `reg [signed] [range] name [unpacked dims] [, ...] ;`
     pub(super) fn parse_digital_variable_decl(
         &mut self,
@@ -679,6 +703,21 @@ impl Parser<'_> {
     ) -> Result<DigitalVariableDecl, ParseError> {
         let start = self.current_span();
         self.expect(TokenKind::Reg)?;
+        // The corresponding Icarus variable spelling explicitly selects
+        // discrete ownership even when the module has an analog block.
+        if module
+            .as_deref()
+            .is_some_and(|m| m.language == SourceLanguage::VerilogAms)
+            && self.match_token(TokenKind::Real)
+        {
+            return Ok(DigitalVariableDecl {
+                kind: DigitalVariableKind::Real,
+                signedness: Signedness::Unsigned,
+                range: None,
+                items: self.parse_real_data_items()?,
+                span: start.extend(self.previous_span()),
+            });
+        }
         let discipline = if module.is_some() {
             self.parse_discrete_discipline(true)?
         } else {
