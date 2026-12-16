@@ -59,6 +59,77 @@ endmodule
 "#
 }
 
+/// Output amplitude densities at V(a)=2. Each inline occurrence is a
+/// separate unit process. Two uses of b are one coherent sample.
+#[test]
+fn inline_noise_transfers_match_their_zero_noise_derivatives() {
+    let frequencies = [1., 10.];
+    let omega = frequencies.map(|f| f * std::f64::consts::TAU);
+    let lp = omega.map(|w| 1. / (1. + (0.25 * w).powi(2)).sqrt());
+    let sample = r#"white_noise(1,"thermal")"#;
+    for (expression, density) in [
+        ("@", [1.; 2]),
+        ("(1+@)*V(a)", [2.; 2]),
+        ("(1+@)*(1+@)", [2.; 2]),
+        ("pow(2+@,2)", [4.; 2]),
+        ("sin(1+@)", [1.0f64.cos(); 2]),
+        ("exp(1+@)", [std::f64::consts::E; 2]),
+        (r#"$table_model(1+@,"0 0;2 8")"#, [4.; 2]),
+        ("2/(1+@)", [2.; 2]),
+        ("ddt(@)", omega),
+        ("absdelay(@,0.125)", [1.; 2]),
+        ("laplace_nd(@,{1},{1,0.25})", lp),
+        ("ddt(absdelay(@,0.125))", omega),
+        (
+            "laplace_nd(ddt(@),{1},{1,0.25})",
+            [omega[0] * lp[0], omega[1] * lp[1]],
+        ),
+        ("(V(a)>0 ? @ : 0)", [1.; 2]),
+        ("@-@", [0.; 2]),
+        ("@+@", [2.; 2]),
+    ] {
+        for inline in [true, false] {
+            let pre = if inline {
+                String::new()
+            } else {
+                format!("b={sample};")
+            };
+            let value = expression.replace('@', if inline { sample } else { "b" });
+            let model = write_model(&format!(
+                "module dut(a,y); inout a,y; electrical a,y; real b;
+                 analog begin {pre} V(y)<+V(a)+({value}); end endmodule"
+            ));
+            let deck = Netlist::parse(&format!(
+                "* nonlinear noise\nVa a 0 DC 2 AC 1\nX1 a y dut\nRy y 0 1k\n.va \"{}\" dut\n.end\n",
+                deck_path(&model)
+            )).unwrap();
+            let engine = Engine::default();
+            let output = engine
+                .build_circuit(&deck)
+                .unwrap()
+                .get_node_by_name("y")
+                .unwrap();
+            let points = engine
+                .run_noise(&deck, output, &frequencies, 300.15)
+                .unwrap();
+            let _ = std::fs::remove_file(model);
+            let expected = if inline && expression.matches('@').count() == 2 {
+                [std::f64::consts::SQRT_2; 2]
+            } else {
+                density
+            };
+            assert_eq!(points.len(), expected.len());
+            for (point, expected) in points.iter().zip(expected) {
+                let actual = point.output_noise_density.sqrt();
+                assert!(
+                    (actual - expected).abs() < 1e-9 + 1e-6 * expected,
+                    "{pre} {value}: {actual} vs {expected}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn ordinary_adjoint_sums_reused_process_injections_before_squaring() {
     let model = write_model(shared_twice_source());

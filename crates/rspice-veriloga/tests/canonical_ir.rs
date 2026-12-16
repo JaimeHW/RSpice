@@ -598,12 +598,22 @@ endmodule
 }
 
 #[test]
-fn canonical_noise_plan_rejects_products_divisors_and_noisy_conditions() {
+fn canonical_noise_plan_leaves_noise_products_to_grouped_linearization() {
+    let source = r#"module m(p,n); inout p,n; electrical p,n;
+        analog I(p,n)<+white_noise(1,"static") + white_noise(1,"left")*white_noise(2,"right");
+        endmodule"#;
+    let runtime = VerilogACompiler::default()
+        .compile_runtime(source, None)
+        .unwrap();
+    assert_eq!(runtime.model.noise_sources.len(), 3);
+    let projection = &runtime.canonical_ir.noise_sources.sources;
+    assert_eq!(projection.len(), 1);
+    assert_eq!(projection[0].label.as_deref(), Some("static"));
+}
+
+#[test]
+fn canonical_noise_plan_rejects_zero_bias_divisors_and_noisy_conditions() {
     let cases = [
-        (
-            "white_noise(1.0, \"left\") * white_noise(2.0, \"right\")",
-            "product of noise terms",
-        ),
         ("1.0 / white_noise(1.0, \"divisor\")", "divisor"),
         ("white_noise(1.0, \"condition\") ? 1.0 : 0.0", "condition"),
     ];
@@ -612,10 +622,18 @@ fn canonical_noise_plan_rejects_products_divisors_and_noisy_conditions() {
         let source = format!(
             "module bad(p,n); inout p,n; electrical p,n; analog I(p,n) <+ {expression}; endmodule"
         );
-        let message = VerilogACompiler::default()
+        let error = VerilogACompiler::default()
             .compile_canonical_ir(&source)
-            .expect_err("unsupported placement must fail")
-            .to_string();
+            .expect_err("unsupported placement must fail");
+        let findings = rspice_veriloga::compile_diagnostics(&source, &error);
+        assert_eq!(findings.len(), 1, "{error}");
+        assert_eq!(findings[0].code, "VA-SEM-INVALID-ANALOG-OPERATOR");
+        let span = findings[0].span.as_ref().unwrap();
+        assert_eq!(
+            &source[span.byte_start as usize..span.byte_end as usize],
+            format!("white_noise(1.0, \"{expected}\")")
+        );
+        let message = error.to_string();
         assert!(
             message.contains(expected),
             "unexpected diagnostic: {message}"

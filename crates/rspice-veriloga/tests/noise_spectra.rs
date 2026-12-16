@@ -1,5 +1,6 @@
 //! Measured noise spectra are a compile-time input, including for replayed
 //! source specializations. Check the actual grouped processes on both routes.
+use num_complex::Complex64;
 use rspice_veriloga::device::{EvaluatedNoiseProcess, VerilogADevice};
 use rspice_veriloga::{
     CompilerOptions, NoPipelineControl, RuntimeCompileReport, ScalarParameterValue,
@@ -40,6 +41,130 @@ fn measured(
     )
     .unwrap();
     VerilogACompiler::default().compile_virtual_runtime(&bundle, "m", Default::default())
+}
+
+fn inline_device(body: &str) -> VerilogADevice {
+    let source = format!(
+        "module dut(p,a); inout p,a; electrical p,a; real b; analog begin {body} end endmodule"
+    );
+    let runtime = VerilogACompiler::default()
+        .compile_runtime(&source, None)
+        .unwrap_or_else(|error| panic!("{body}: {error}"));
+    let mut device = VerilogADevice::try_new_with_canonical_ir(
+        "X",
+        runtime.model,
+        &runtime.canonical_ir,
+        &[1, 2],
+    )
+    .unwrap();
+    device.try_set_analysis_type(3).unwrap();
+    device
+}
+
+/// The complex derivative with respect to each unit sample. Current
+/// contributions leave p, so their RHS injections have the opposite sign.
+#[test]
+fn inline_and_assigned_noise_linearize_at_the_same_bias() {
+    let expressions = [
+        "@",
+        "(1+@)*V(a)",
+        "(1+@)*(1+@)",
+        "pow(2+@,2)",
+        "sin(1+@)",
+        "exp(1+@)",
+        r#"$table_model(1+@,"0 0;2 8")"#,
+        "2/(1+@)",
+        "ddt(@)",
+        "absdelay(@,0.125)",
+        "laplace_nd(@,{1},{1,0.25})",
+        "ddt(absdelay(@,0.125))",
+        "laplace_nd(ddt(@),{1},{1,0.25})",
+        "(V(a)>0 ? @ : 0)",
+        "@-@",
+        "@+@",
+    ];
+    let sample = r#"white_noise(1,"shared")"#;
+    for (index, expression) in expressions.iter().enumerate() {
+        for inline in [false, true] {
+            let pre = if inline {
+                String::new()
+            } else {
+                format!("b={sample};")
+            };
+            let value = expression.replace('@', if inline { sample } else { "b" });
+            let body = format!("{pre} I(p)<+{value};");
+            let mut device = inline_device(&body);
+            for frequency in [1., 10.] {
+                let s = Complex64::new(0., std::f64::consts::TAU * frequency);
+                let delay = (-0.125 * s).exp();
+                let lp = 1. / (1. + 0.25 * s);
+                let expected = match index {
+                    0 | 13 => 1.0.into(),
+                    1 | 2 | 15 => 2.0.into(),
+                    3 | 6 => 4.0.into(),
+                    4 => 1.0f64.cos().into(),
+                    5 => std::f64::consts::E.into(),
+                    7 => (-2.0).into(),
+                    8 => s,
+                    9 => delay,
+                    10 => lp,
+                    11 => s * delay,
+                    12 => s * lp,
+                    14 => 0.0.into(),
+                    _ => unreachable!(),
+                };
+                let processes = device
+                    .try_noise_processes_at_frequency(&[0., 2.], frequency)
+                    .unwrap_or_else(|error| panic!("{body}: {error}"));
+                let gains = processes
+                    .iter()
+                    .map(|p| {
+                        assert_eq!(p.psd, 1.);
+                        assert_eq!(p.name, "shared");
+                        p.injections
+                            .iter()
+                            .map(|injection| -injection.gain)
+                            .sum::<Complex64>()
+                    })
+                    .collect::<Vec<_>>();
+                if inline && matches!(index, 2 | 14 | 15) {
+                    assert_eq!(gains.len(), 2, "{body}");
+                    assert_ne!(processes[0].process_id, processes[1].process_id);
+                    assert_eq!(gains[0], Complex64::new(1., 0.));
+                    assert_eq!(
+                        gains[1],
+                        Complex64::new(if index == 14 { -1. } else { 1. }, 0.)
+                    );
+                } else {
+                    assert!(gains.len() <= 1, "{body} {gains:?}");
+                    let total = gains.iter().sum::<Complex64>();
+                    assert!(
+                        (total - expected).norm() < 1e-8,
+                        "{body} {frequency} Hz: {total} vs {expected}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn nonlinear_noise_keeps_guard_and_bias_through_a_branch_change() {
+    let mut device =
+        inline_device(r#"I(p)<+(V(a)>0 ? V(a)/(1+white_noise(1,"yes")) : white_noise(4,"no"));"#);
+    for (control, label, power, gain) in [
+        (2., "yes", 1., 2.),
+        (-1., "no", 4., -1.),
+        (3., "yes", 1., 3.),
+    ] {
+        let processes = device
+            .try_noise_processes_at_frequency(&[0., control], 1.)
+            .unwrap();
+        assert_eq!(processes.len(), 1);
+        assert_eq!(processes[0].name, label);
+        assert_eq!(processes[0].psd, power);
+        assert_eq!(processes[0].injections[0].gain, Complex64::new(gain, 0.));
+    }
 }
 
 #[test]

@@ -559,6 +559,7 @@ pub(crate) const MAX_DIGITAL_VECTOR_WIDTH: u32 = 65_536;
 pub(crate) mod ac_stimulus;
 mod analog_events;
 mod analyzed;
+mod inline_noise;
 mod source_warnings;
 pub use analog_events::AnalogEventBinding;
 mod array_coordinates;
@@ -5774,8 +5775,12 @@ impl SemanticAnalyzer {
 
         self.validate_direct_zi_contribution(&contrib.value, contrib.span)?;
 
-        let expression =
+        let first_process = self.next_noise_process;
+        let mut expression =
             self.lower_typed_expression(&contrib.value, ValueType::Real, module, sink)?;
+        if self.next_noise_process != first_process {
+            self.materialize_inline_noise(&mut expression, module, sink)?;
+        }
         let expr_type = self.infer_type(&expression)?;
         if !expr_type.is_numeric() && expr_type != ValueType::Unknown {
             self.record_error_at(
@@ -6876,7 +6881,26 @@ impl SemanticAnalyzer {
         };
 
         self.note_parameter_only_assignment(&target_name, assigned, symbol_name == target_name);
+        self.push_scalar_assignment(&target_name, var_index, expression, value_type, span, sink);
 
+        if let Some(increment) =
+            self.assignment_events
+                .record(&target_name, self.in_analog_initial, span)
+        {
+            self.analyze_statement(&increment, module, sink)?;
+        }
+        Ok(())
+    }
+
+    fn push_scalar_assignment(
+        &mut self,
+        target_name: &SmolStr,
+        var_index: usize,
+        expression: Expression,
+        value_type: ValueType,
+        span: Span,
+        sink: &mut Vec<AnalyzedStatement>,
+    ) {
         // Under a guard, the variable keeps its previous value when the
         // guard is inactive
         let fallback = Expression::Identifier(Identifier {
@@ -6914,14 +6938,6 @@ impl SemanticAnalyzer {
             span,
             unfiltered_initial_step_guard: self.unfiltered_initial_step_guards.last().cloned(),
         }));
-
-        if let Some(increment) =
-            self.assignment_events
-                .record(&target_name, self.in_analog_initial, span)
-        {
-            self.analyze_statement(&increment, module, sink)?;
-        }
-        Ok(())
     }
 
     /// Record an array element assignment whose index is only known at
