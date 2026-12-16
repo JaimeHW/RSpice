@@ -76,7 +76,9 @@
 //! module shapes itself through `ddt`, `idt` or `laplace_*`. Its scaled train
 //! is the input of the process's exact finite-state realization, discretized
 //! on the sample grid ([`shaped`]), and each injection carries one of the
-//! filter's outputs.
+//! filter's outputs. Paths through a fixed `absdelay` keep physical-time
+//! histories instead. Each accepted interval has separate endpoint limits,
+//! so interpolation of continuous signals preserves held noise jumps.
 //!
 //! # What is refused
 //!
@@ -84,8 +86,7 @@
 //! refused by name rather than approximated, because guessing the missing
 //! degree of freedom would be inventing physics:
 //!
-//! * a shaped process whose shaping passes through `absdelay`, `zi_*` or
-//!   `idtmod`, which no finite-state realization represents, as
+//! * a shaped process whose shaping passes through `zi_*` or `idtmod`, as
 //!   `analysis.tran.noise.non_rational_shaping`; and one whose filter
 //!   dynamics move with the bias, as
 //!   `analysis.tran.noise.bias_dependent_shaping`;
@@ -116,7 +117,8 @@ use super::noise::{
 use crate::abort_signal::AbortSignal;
 use crate::analysis::noise::{NoiseSource, NoiseSourceIdentity, NoiseSourceType};
 use crate::circuit::device_noise::{
-    InjectedNoiseSource, NoiseInjection, NoiseTrain, ShapedNoise, TransientDeviceNoise,
+    InjectedNoiseSource, NoiseInjection, NoiseShaping, NoiseTrain, ShapedNoise,
+    TransientDeviceNoise,
 };
 use crate::config::SpiceDialect;
 use crate::engine::noise::CollectedNoiseSources;
@@ -127,7 +129,7 @@ use crate::numerics::fnv1a;
 use crate::{CircuitData, Value};
 use processes::{
     CollectedNoiseProcess, NoiseProcessKey, NoiseProcessRoute, NoiseProcessSpectrum,
-    ShapingDescriptor, collect_noise_processes, has_structural_noise_processes,
+    collect_noise_processes, has_structural_noise_processes,
 };
 use shaped::{ShapedRealization, ShapingRefusal};
 use table::{TableShape, tabulated_unit_train};
@@ -324,7 +326,7 @@ struct ProcessEntry {
     classified: Vec<(usize, usize)>,
     /// A shaped process's descriptor as installed, whose state rows the
     /// rendered filter integrates; `None` for a frequency-flat process.
-    shaping: Option<ShapingDescriptor>,
+    shaping: Option<ShapedRealization>,
     /// Where the process's injected source sits in the installed plan.
     slot: usize,
 }
@@ -520,7 +522,8 @@ impl TransientNoiseRuntime {
         // A shaped filter absorbs the samples this point has completed at
         // the amplitudes its stamps used, before the bias re-derives them.
         if let Some(plan) = circuit.transient_device_noise_mut() {
-            plan.commit_accepted(time);
+            plan.commit_accepted(time)
+                .map_err(SimulationError::Circuit)?;
         }
         if (self.entries.is_empty() && !self.tracks_processes) || !self.bias_moved(solution) {
             #[cfg(test)]
@@ -720,6 +723,7 @@ impl TransientNoiseRuntime {
         process: &CollectedNoiseProcess,
         law: AmplitudeLaw,
         shape: ProcessShape,
+        _start: Value,
         abort: &dyn AbortSignal,
     ) -> Result<(InjectedNoiseSource, ProcessEntry), SimulationError> {
         let named = process.describe();
@@ -738,21 +742,35 @@ impl TransientNoiseRuntime {
                 (source, None)
             }
             ProcessShape::Shaped(realization) => {
-                let warmup = self.shaping_warmup();
+                // An actual transport or sampling history begins at the
+                // noise-free operating point. No fictitious pre-run samples.
+                let warmup = match &realization {
+                    ShapedRealization::Rational(_) => self.shaping_warmup(),
+                    #[cfg(feature = "veriloga")]
+                    ShapedRealization::History(_) => 0,
+                };
                 let train = self.draw_train(law, &frozen, seed, warmup, &named, abort)?;
                 let nt = self.grid.nt;
-                let step =
-                    shaped::discretized_step(&realization.descriptor, nt).map_err(|detail| {
-                        SimulationError::Circuit(format!(
-                            "transient noise cannot render noise process '{named}': {detail}"
+                let shaping = match &realization {
+                    ShapedRealization::Rational(descriptor) => {
+                        let step = shaped::discretized_step(descriptor, nt).map_err(|detail| {
+                            SimulationError::Circuit(format!(
+                                "transient noise cannot render noise process '{named}': {detail}"
+                            ))
+                        })?;
+                        let outputs =
+                            shaped::discretized_outputs(descriptor, process.injections.len(), nt);
+                        NoiseShaping::Rational(ShapedNoise::warmed(
+                            step, outputs, warmup, &train, amplitude,
                         ))
-                    })?;
-                let outputs = shaped::discretized_outputs(
-                    &realization.descriptor,
-                    process.injections.len(),
-                    nt,
-                );
-                let shaping = ShapedNoise::warmed(step, outputs, warmup, &train, amplitude);
+                    }
+                    #[cfg(feature = "veriloga")]
+                    ShapedRealization::History(template) => {
+                        let mut history = template.clone();
+                        history.start_at(_start);
+                        NoiseShaping::History(history)
+                    }
+                };
                 let source = InjectedNoiseSource {
                     train,
                     amplitude,
@@ -765,7 +783,7 @@ impl TransientNoiseRuntime {
                         .collect(),
                     shaping: Some(shaping),
                 };
-                (source, Some(realization.descriptor))
+                (source, Some(realization))
             }
         };
         let entry = ProcessEntry {
@@ -870,22 +888,30 @@ impl TransientNoiseRuntime {
             let realization =
                 realization.map_err(|refusal| shaping_error(process, refusal, time))?;
             let entry = &self.processes[*index];
-            let installed = entry.shaping.as_ref();
-            if injection_endpoints(process) != entry.classified
-                || installed.is_none_or(|installed| {
-                    shaped::state_rows_moved(installed, &realization.descriptor, self.reltol)
-                })
-            {
+            if injection_endpoints(process) != entry.classified {
                 return Err(bias_dependent_shaping_refusal(process, time));
             }
-            shaped_outputs.insert(
-                *index,
-                shaped::discretized_outputs(
-                    &realization.descriptor,
-                    process.injections.len(),
-                    self.grid.nt,
-                ),
-            );
+            let gains = match (&entry.shaping, realization) {
+                (
+                    Some(ShapedRealization::Rational(installed)),
+                    ShapedRealization::Rational(current),
+                ) if !shaped::state_rows_moved(installed, &current, self.reltol) => {
+                    ProcessGains::Shaped(shaped::discretized_outputs(
+                        &current,
+                        process.injections.len(),
+                        self.grid.nt,
+                    ))
+                }
+                #[cfg(feature = "veriloga")]
+                (
+                    Some(ShapedRealization::History(installed)),
+                    ShapedRealization::History(current),
+                ) if installed.same_dynamics(&current, self.reltol) => {
+                    ProcessGains::History(current)
+                }
+                _ => return Err(bias_dependent_shaping_refusal(process, time)),
+            };
+            shaped_outputs.insert(*index, gains);
         }
 
         let mut updates = Vec::with_capacity(known.len());
@@ -893,7 +919,7 @@ impl TransientNoiseRuntime {
             let entry = &self.processes[*index];
             let amplitude = self.process_amplitude(entry.law, process.psd, &process.describe())?;
             let gains = match shaped_outputs.remove(index) {
-                Some(outputs) => ProcessGains::Shaped(outputs),
+                Some(outputs) => outputs,
                 None => ProcessGains::Static(process_injections(process)),
             };
             updates.push((entry.slot, amplitude, gains));
@@ -907,7 +933,7 @@ impl TransientNoiseRuntime {
         let mut added = Vec::with_capacity(fresh.len());
         for (process, shape) in fresh.iter().zip(fresh_shapes) {
             let law = process_law(process)?;
-            added.push(self.process_source(process, law, shape, abort)?);
+            added.push(self.process_source(process, law, shape, time, abort)?);
         }
 
         let silent: Vec<usize> = self
@@ -925,8 +951,14 @@ impl TransientNoiseRuntime {
                 match gains {
                     ProcessGains::Static(injections) => source.injections = injections,
                     ProcessGains::Shaped(outputs) => {
-                        if let Some(shaping) = source.shaping.as_mut() {
+                        if let Some(NoiseShaping::Rational(shaping)) = source.shaping.as_mut() {
                             shaping.set_outputs(outputs);
+                        }
+                    }
+                    #[cfg(feature = "veriloga")]
+                    ProcessGains::History(current) => {
+                        if let Some(NoiseShaping::History(shaping)) = source.shaping.as_mut() {
+                            shaping.refresh_outputs(*current);
                         }
                     }
                 }
@@ -974,6 +1006,8 @@ enum ProcessGains {
     Static(Vec<NoiseInjection>),
     /// The discretized gain rows of a shaped process.
     Shaped(Vec<crate::circuit::device_noise::ShapedOutput>),
+    #[cfg(feature = "veriloga")]
+    History(Box<rspice_veriloga::vm::NoiseHistory>),
 }
 
 /// The endpoints of every injection of a process, in order.
@@ -1435,7 +1469,7 @@ impl Engine {
         }
         for (process, law, shape) in plan.processes {
             check_noise_abort(abort)?;
-            let (source, mut entry) = runtime.process_source(&process, law, shape, abort)?;
+            let (source, mut entry) = runtime.process_source(&process, law, shape, 0.0, abort)?;
             entry.slot = injected.len();
             injected.push(source);
             runtime
@@ -1485,6 +1519,31 @@ impl Engine {
         }
         for index in 1..=count {
             Self::add_breakpoint_if_in_range(breakpoints, index as Value * nt, tstop);
+        }
+        #[cfg(feature = "veriloga")]
+        {
+            let mut remaining = max_points - count;
+            for delay in plan
+                .delay_offsets(max_points)
+                .map_err(SimulationError::Circuit)?
+            {
+                let periods = delay / nt;
+                if delay > tstop
+                    || (periods - periods.round()).abs() <= 8.0 * Value::EPSILON * periods
+                {
+                    continue;
+                }
+                for index in 0..=count {
+                    let edge = delay + index as Value * nt;
+                    if edge > tstop {
+                        break;
+                    }
+                    remaining = remaining.checked_sub(1).ok_or_else(|| SimulationError::Circuit(
+                        format!("delayed transient noise exceeds the {max_points}-point breakpoint budget")
+                    ))?;
+                    Self::add_breakpoint_if_in_range(breakpoints, edge, tstop);
+                }
+            }
         }
         Ok(())
     }

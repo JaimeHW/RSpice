@@ -10,8 +10,8 @@
 //!   process, and two calls are independent whatever their names;
 //! * flicker and tabulated densities keep their shape in time;
 //! * noise the module shapes through `ddt`, `idt` or `laplace_*` renders at
-//!   `|H|²·S`, and shaping no finite-state filter represents, or whose
-//!   dynamics move with the bias, is refused by name;
+//!   `|H|²·S`. Fixed delays shift the same samples to their arrival times.
+//!   Dynamics that move with the bias are refused by name;
 //! * the run is a function of its seed alone, rejected steps included;
 //! * the run seed is one seed, whatever authored the noise;
 //! * a transient-noise run that would need its noise streams persisted is a
@@ -796,27 +796,59 @@ endmodule
         assert_eq!(refusal.module.as_deref(), Some(module));
     }
 
-    /// Noise shaped through `absdelay` has no finite-state realization, and
-    /// is refused by name with its instance and module.
     #[test]
-    fn non_rational_shaping_is_a_typed_refusal() {
-        let error = refused(
+    fn absdelay_tracks_one_process_across_fractional_and_cascaded_edges() {
+        let file = ModelFile::new(
             "delayed",
             r#"
 `include "disciplines.vams"
-module delayed(p, n);
-  inout p, n; electrical p, n;
-  analog I(p, n) <+ V(p, n)/1000.0 + absdelay(white_noise(1e-18, "a"), 1n);
+module delayed(raw, out, casc, n);
+  inout raw, out, casc, n; electrical raw, out, casc, n;
+  real x, y;
+  analog begin
+    x = white_noise(1e-18, "a");
+    y = absdelay(x, 1.25n);
+    I(raw, n) <+ V(raw, n) + x;
+    I(out, n) <+ V(out, n) - 2*y;
+    I(casc, n) <+ V(casc, n) + absdelay(y, 0.75n);
+  end
 endmodule
 "#,
-            "x1 p 0 delayed",
         );
-        assert_shaping_refusal(
-            &error,
-            "analysis.tran.noise.non_rational_shaping",
-            "delayed",
+        let deck = format!(
+            "delayed noise\nx1 p q r 0 delayed\n.va \"{}\" delayed\n.tran 1n 40n NOISEFMAX=500meg NOISESEED=7\n.end\n",
+            file.deck_path()
         );
-        assert!(error.to_string().contains("absdelay"), "{error}");
+        for step in [0.4e-9, 1.0e-9] {
+            let result = run(&deck, 40e-9, step);
+            let raw = held_samples(&result, "p", NT);
+            let out = held_samples(&result, "q", NT);
+            let casc = held_samples(&result, "r", NT);
+            assert!(raw.values().any(|v| v.abs() > 1e-8));
+            let q = result.try_voltage_waveform_named("q").unwrap();
+            for k in 1..=40 {
+                let direct = |j: usize| raw.get(&j).copied().unwrap_or_default();
+                let expected = -2.0 * direct(k - 1);
+                assert!(
+                    (out[&k] - expected).abs() < 1e-12,
+                    "out {k}: {} vs {expected}",
+                    out[&k]
+                );
+                assert!(
+                    (casc[&k] - direct(k.saturating_sub(2))).abs() < 1e-12,
+                    "cascade {k}"
+                );
+                if k < 40 {
+                    let edge = (k as f64 + 0.25) * NT;
+                    let index = result
+                        .time
+                        .iter()
+                        .position(|t| (t - edge).abs() < 1e-7 * NT)
+                        .unwrap_or_else(|| panic!("missing delayed edge {edge:e}"));
+                    assert!((q[index] - expected).abs() < 1e-12, "edge {k}");
+                }
+            }
+        }
     }
 
     /// A filter whose input map moves with the bias cannot be continued from

@@ -328,8 +328,7 @@ pub(in crate::engine) struct ShapingDescriptor {
 /// Why a shaped process has no finite-state realization.
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::engine) enum RealizationFailure {
-    /// The shaping passes through an operator no finite rational
-    /// realization represents: `absdelay`, `zi_*` or `idtmod`.
+    /// The shaping passes through an unsupported operator.
     #[cfg_attr(not(feature = "veriloga"), allow(dead_code))]
     NonRational(&'static str),
     /// The realization could not be evaluated.
@@ -337,10 +336,10 @@ pub(in crate::engine) enum RealizationFailure {
 }
 
 /// The shaping of one process of a runtime instance or mixed host.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub(in crate::engine) struct ProcessRealization {
     pub(in crate::engine) process_id: usize,
-    pub(in crate::engine) descriptor: ShapingDescriptor,
+    pub(super) descriptor: super::shaped::ShapedRealization,
     /// `(node_pos, node_neg)` of each injection, in evaluation order.
     pub(in crate::engine) injections: Vec<(usize, usize)>,
 }
@@ -396,7 +395,8 @@ fn realize_runtime_device(
     instance: &str,
     solution: &[Value],
 ) -> Result<Vec<ProcessRealization>, RealizationFailure> {
-    use rspice_veriloga::vm::{DescriptorIndex, VmError};
+    use super::shaped::ShapedRealization;
+    use rspice_veriloga::vm::{DescriptorIndex, TransientNoiseTransfer, VmError};
 
     let mut probe = device.clone();
     probe.try_set_analysis_type(3).map_err(|err| {
@@ -406,7 +406,7 @@ fn realize_runtime_device(
     })?;
     crate::device::veriloga::record_small_signal();
     let realizations = probe
-        .try_noise_process_realizations(solution)
+        .try_transient_noise_process_realizations(solution)
         .map_err(|err| match err {
             VmError::NonRationalOperator(name) => RealizationFailure::NonRational(name),
             other => RealizationFailure::Failed(format!(
@@ -421,19 +421,25 @@ fn realize_runtime_device(
     Ok(realizations
         .into_iter()
         .map(|realization| {
-            let descriptor = ShapingDescriptor {
-                states: realization.descriptor.states.len(),
-                entries: realization
-                    .descriptor
-                    .entries
-                    .iter()
-                    .map(|entry| ShapingEntry {
-                        row: index(entry.row),
-                        col: index(entry.col),
-                        g: entry.g,
-                        c: entry.c,
+            let descriptor = match realization.descriptor {
+                TransientNoiseTransfer::History(history) => {
+                    ShapedRealization::History(Box::new(history))
+                }
+                TransientNoiseTransfer::Rational(realization) => {
+                    ShapedRealization::Rational(ShapingDescriptor {
+                        states: realization.states.len(),
+                        entries: realization
+                            .entries
+                            .iter()
+                            .map(|entry| ShapingEntry {
+                                row: index(entry.row),
+                                col: index(entry.col),
+                                g: entry.g,
+                                c: entry.c,
+                            })
+                            .collect(),
                     })
-                    .collect(),
+                }
             };
             ProcessRealization {
                 process_id: realization.process_id,

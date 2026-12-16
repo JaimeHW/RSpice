@@ -116,7 +116,42 @@ pub(crate) struct InjectedNoiseSource {
     /// reaches the circuit, or `None` when every injection is a plain gain.
     /// A shaped source's injections carry unit gain: injection `i` carries
     /// the filter's output `i`.
-    pub(crate) shaping: Option<ShapedNoise>,
+    pub(crate) shaping: Option<NoiseShaping>,
+}
+
+#[derive(Clone)]
+pub(crate) enum NoiseShaping {
+    Rational(ShapedNoise),
+    #[cfg(feature = "veriloga")]
+    History(Box<rspice_veriloga::vm::NoiseHistory>),
+}
+
+impl NoiseShaping {
+    fn outputs_at(
+        &self,
+        time: Value,
+        sample: usize,
+        train: &NoiseTrain,
+        amplitude: Value,
+        mut visit: impl FnMut(usize, Value),
+    ) {
+        match self {
+            Self::Rational(shaping) => shaping.outputs_at(sample, train, amplitude, &mut visit),
+            #[cfg(feature = "veriloga")]
+            Self::History(history) => {
+                if history
+                    .evaluate(time, amplitude * train_sample(train, sample), &mut visit)
+                    .is_err()
+                {
+                    // Mark the candidate invalid for the nonlinear solver.
+                    // An attempted acceptance reports the operator error.
+                    visit(0, Value::NAN);
+                }
+            }
+        }
+        #[cfg(not(feature = "veriloga"))]
+        let _ = time;
+    }
 }
 
 /// One output of a [`ShapedNoise`] filter, as the circuit injection it
@@ -449,11 +484,17 @@ impl TransientDeviceNoise {
         };
         if let Some(shaping) = &source.shaping {
             let mut first = 0.0;
-            shaping.outputs_at(sample, &source.train, source.amplitude, |output, value| {
-                if output == 0 {
-                    first = value;
-                }
-            });
+            shaping.outputs_at(
+                time,
+                sample,
+                &source.train,
+                source.amplitude,
+                |output, value| {
+                    if output == 0 {
+                        first = value;
+                    }
+                },
+            );
             return first;
         }
         source.amplitude * Self::unit_sample(source, sample)
@@ -464,9 +505,9 @@ impl TransientDeviceNoise {
     ///
     /// Called at accepted points only, before the refresh re-derives the
     /// amplitudes from that point's bias.
-    pub(crate) fn commit_accepted(&mut self, time: Value) {
+    pub(crate) fn commit_accepted(&mut self, time: Value) -> Result<(), String> {
         let Some(sample) = self.sample_index(time) else {
-            return;
+            return Ok(());
         };
         for source in &mut self.sources {
             let InjectedNoiseSource {
@@ -475,10 +516,35 @@ impl TransientDeviceNoise {
                 shaping,
                 ..
             } = source;
-            if let Some(shaping) = shaping {
-                shaping.commit_through(sample, train, *amplitude);
+            match shaping {
+                Some(NoiseShaping::Rational(shaping)) => {
+                    shaping.commit_through(sample, train, *amplitude)
+                }
+                #[cfg(feature = "veriloga")]
+                Some(NoiseShaping::History(history)) => history
+                    .commit(time, *amplitude * train_sample(train, sample))
+                    .map_err(|error| format!("transient noise history at {time:e} s: {error}"))?,
+                None => {}
             }
         }
+        Ok(())
+    }
+
+    #[cfg(feature = "veriloga")]
+    pub(crate) fn delay_offsets(&self, limit: usize) -> Result<Vec<Value>, String> {
+        let mut offsets = Vec::new();
+        for source in &self.sources {
+            if let Some(NoiseShaping::History(history)) = &source.shaping {
+                offsets.extend(
+                    history
+                        .delay_offsets(limit)
+                        .map_err(|error| error.to_string())?,
+                );
+            }
+        }
+        offsets.sort_unstable_by(Value::total_cmp);
+        offsets.dedup();
+        Ok(offsets)
     }
 
     /// Every source's amplitude, in plan order, for the oracle tests.
@@ -498,11 +564,17 @@ impl TransientDeviceNoise {
         };
         for source in &self.sources {
             if let Some(shaping) = &source.shaping {
-                shaping.outputs_at(sample, &source.train, source.amplitude, |output, value| {
-                    if let Some(injection) = source.injections.get(output) {
-                        Self::stamp_injection(rhs, injection, value);
-                    }
-                });
+                shaping.outputs_at(
+                    time,
+                    sample,
+                    &source.train,
+                    source.amplitude,
+                    |output, value| {
+                        if let Some(injection) = source.injections.get(output) {
+                            Self::stamp_injection(rhs, injection, value);
+                        }
+                    },
+                );
                 continue;
             }
             let value = source.amplitude * Self::unit_sample(source, sample);
@@ -813,7 +885,7 @@ mod tests {
                 train,
                 amplitude: 2.0,
                 injections: vec![NoiseInjection::unit(1, 0)],
-                shaping: Some(shaping),
+                shaping: Some(NoiseShaping::Rational(shaping)),
             }],
         )
     }
@@ -850,14 +922,14 @@ mod tests {
             .map(|time| stamped(&plan, *time))
             .collect();
         assert_eq!(stamped(&plan, 1.5), ahead[2], "a restamp is identical");
-        plan.commit_accepted(0.75);
-        plan.commit_accepted(0.6);
+        plan.commit_accepted(0.75).unwrap();
+        plan.commit_accepted(0.6).unwrap();
         let after: Vec<Value> = [0.75, 1.5, 2.0]
             .iter()
             .map(|time| stamped(&plan, *time))
             .collect();
         assert_eq!(after, ahead[1..].to_vec());
-        plan.commit_accepted(2.0);
+        plan.commit_accepted(2.0).unwrap();
         assert_eq!(stamped(&plan, 2.0), ahead[3]);
     }
 

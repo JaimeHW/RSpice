@@ -60,15 +60,17 @@ use crate::{CircuitData, Complex64, Value};
 const REALIZATION_AGREEMENT: Value = 1.0e-6;
 
 /// The descriptor of one shaped process at one bias.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct ShapedRealization {
-    pub(super) descriptor: ShapingDescriptor,
+#[derive(Clone, Debug)]
+pub(super) enum ShapedRealization {
+    Rational(ShapingDescriptor),
+    #[cfg(feature = "veriloga")]
+    History(Box<rspice_veriloga::vm::NoiseHistory>),
 }
 
 /// Why a shaped process cannot be rendered.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum ShapingRefusal {
-    /// The shaping passes through `absdelay`, `zi_*` or `idtmod`.
+    /// The shaping passes through an unsupported operator.
     NonRational(&'static str),
     /// Any other failure: a defect, reported as a circuit error.
     Failed(String),
@@ -100,7 +102,9 @@ pub(super) fn realize_shaped_processes(
         .iter()
         .map(|process| {
             let descriptor = match process.route {
-                NoiseProcessRoute::Generated => first_order_descriptor(process, frequency),
+                NoiseProcessRoute::Generated => {
+                    ShapedRealization::Rational(first_order_descriptor(process, frequency))
+                }
                 route => {
                     let realized = by_instance
                         .entry((route, process.instance.as_str()))
@@ -137,8 +141,18 @@ pub(super) fn realize_shaped_processes(
                     descriptor.clone()
                 }
             };
-            check_reproduces(&descriptor, process, frequency).map_err(ShapingRefusal::Failed)?;
-            Ok(ShapedRealization { descriptor })
+            match &descriptor {
+                ShapedRealization::Rational(descriptor) => {
+                    check_reproduces(descriptor, process, frequency)
+                }
+                #[cfg(feature = "veriloga")]
+                ShapedRealization::History(history) => history
+                    .gains(frequency)
+                    .map_err(|error| error.to_string())
+                    .and_then(|gains| check_gains(&gains, process, frequency)),
+            }
+            .map_err(ShapingRefusal::Failed)?;
+            Ok(descriptor)
         })
         .collect()
 }
@@ -229,6 +243,20 @@ fn check_reproduces(
     frequency: Value,
 ) -> Result<(), String> {
     let gains = reduced_gains(descriptor, process.injections.len(), frequency)?;
+    check_gains(&gains, process, frequency)
+}
+
+fn check_gains(
+    gains: &[Complex64],
+    process: &CollectedNoiseProcess,
+    frequency: Value,
+) -> Result<(), String> {
+    if gains.len() != process.injections.len() {
+        return Err(format!(
+            "wrong gain count for process {}",
+            process.describe()
+        ));
+    }
     let scale = process
         .injections
         .iter()
