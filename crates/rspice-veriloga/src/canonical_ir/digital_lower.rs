@@ -5333,11 +5333,7 @@ impl ProcessLowerer<'_> {
         guarded: Option<&DigitalStatement>,
     ) -> DigitalWait {
         let crate::ast::Sensitivity::Explicit(terms) = &event.sensitivity else {
-            return DigitalWait::Event(self.sensitivity_terms(
-                &event.sensitivity,
-                guarded,
-                event.span,
-            ));
+            return DigitalWait::Event(self.sensitivity_terms(&event.sensitivity, guarded));
         };
         if terms.iter().all(|term| {
             signal_name(&term.signal).is_some_and(|name| {
@@ -5346,11 +5342,7 @@ impl ProcessLowerer<'_> {
                         || self.assignment_array_source(name).is_some())
             })
         }) {
-            return DigitalWait::Event(self.sensitivity_terms(
-                &event.sensitivity,
-                guarded,
-                event.span,
-            ));
+            return DigitalWait::Event(self.sensitivity_terms(&event.sensitivity, guarded));
         }
         let expressions = terms.iter().map(|term| {
             let mut reads = BTreeSet::new();
@@ -5447,7 +5439,6 @@ impl ProcessLowerer<'_> {
         &mut self,
         sensitivity: &crate::ast::Sensitivity,
         guarded: Option<&DigitalStatement>,
-        span: Span,
     ) -> Vec<DigitalSensitivityTerm> {
         match sensitivity {
             crate::ast::Sensitivity::Explicit(terms) => terms.iter().flat_map(|term| {
@@ -5470,13 +5461,8 @@ impl ProcessLowerer<'_> {
             crate::ast::Sensitivity::Implicit => {
                 let terms = guarded.map(|statement| self.scoped_read_dependencies(statement))
                     .unwrap_or_default();
-                if terms.is_empty() {
-                    self.error(
-                        "`@*` names no signal: the statement it guards reads none, \
-                         so the process could never resume",
-                        span,
-                    );
-                }
+                // An implicit empty read set suspends indefinitely. This is
+                // still a wait: a containing scope can be disabled.
                 terms.into_iter()
                     .map(|signal| DigitalSensitivityTerm { signal, edge: None })
                     .collect()

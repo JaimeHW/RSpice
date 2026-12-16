@@ -847,12 +847,8 @@ impl CanonicalDigitalPlan {
                         wait
                     };
                     match wait {
-                        DigitalWait::Event(terms) => {
-                            if terms.is_empty() {
-                                return Err(error("event wait must have sensitivity terms"));
-                            }
-                            check_terms(terms)
-                        }
+                        // A legal implicit control can have no signal to wake it.
+                        DigitalWait::Event(terms) => check_terms(terms),
                         DigitalWait::Expressions(terms) => {
                             check_expressions(function, terms, self, &event_signals)
                         }

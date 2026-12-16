@@ -2986,13 +2986,6 @@ fn no_digital_lowering_refusal_reaches_the_author_as_an_internal_error() {
             "requires 2 unpacked indices",
             "Invalid expression: ",
         ),
-        // `@*` over a statement that reads nothing would never resume.
-        (
-            "    reg q;\n\
-             \x20   always @* q = 1'b1;",
-            "names no signal",
-            "Unsupported feature: ",
-        ),
         // No row for `sized`'s "a real value has no four-state form here": an
         // assignment and a `repeat` count both reach a real through VAMS-2023
         // 4.2.1's numeric conversion and lower, so no program was found that
@@ -3261,6 +3254,15 @@ fn an_event_wait_reports_the_terms_it_was_compiled_with() {
         classify_edge(FourStateBit::One, FourStateBit::Unknown),
         Some(DigitalEdge::Negedge)
     );
+}
+
+#[test]
+fn empty_implicit_read_sets_suspend_without_subscriptions() {
+    for stmt in ["always @* q = 1'b1;", "initial begin @*; q=1'b1; end"] {
+        let mut harness = Harness::new(&format!("reg q; {stmt}"));
+        let suspension = expect_suspended(harness.run());
+        assert!(matches!(suspension.wait(), DigitalWaitRequest::Event(terms) if terms.is_empty()));
+    }
 }
 
 /// Section 9.7.5: `@*` derives its terms from the read set of the statement it

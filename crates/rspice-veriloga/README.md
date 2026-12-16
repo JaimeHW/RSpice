@@ -248,6 +248,10 @@ needs feedback to determine its DC output. An open-loop integrator can
 fail the operating point even with zero input. [Harmonic balance](../rspice-core/tests/veriloga/veriloga_hb.rs)
 excludes filters with a pole at the origin.
 
+An implicit `@*` waits for changes in the guarded statement's read set.
+With no reads, the process remains suspended. An explicit `@()` is a
+syntax error.
+
 ### Digital delays
 
 A continuous assignment, gate or individual logic net may use variable
