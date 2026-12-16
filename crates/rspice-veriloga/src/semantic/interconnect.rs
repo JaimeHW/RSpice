@@ -41,6 +41,7 @@ pub(super) fn implicitly_discrete_ports(
         modules: &modules,
         db,
         memo: HashMap::new(),
+        digital_parents: Default::default(),
     };
     let mut found: HashMap<SmolStr, HashSet<SmolStr>> = HashMap::new();
     for module in modules.values() {
@@ -68,6 +69,7 @@ pub(super) fn implicitly_discrete_ports_of(
         modules: &modules,
         db,
         memo: HashMap::new(),
+        digital_parents: Default::default(),
     }
     .discrete_ports(module);
     if ports.is_empty() {
@@ -126,12 +128,55 @@ struct Resolver<'a> {
     modules: &'a HashMap<&'a str, &'a Module>,
     db: &'a DisciplineDb,
     memo: HashMap<(SmolStr, SmolStr), Option<Domain>>,
+    digital_parents: std::cell::OnceCell<HashMap<SmolStr, bool>>,
 }
 
 impl Resolver<'_> {
+    /// An otherwise empty leaf may declare only input ports and parameters.
+    /// In a digital hierarchy those inputs are implicit wires (IEEE 1364
+    /// section 12.3.3), including vectors sized by instance overrides. Keep
+    /// uninstantiated stubs and any occurrence with an analog parent unresolved.
+    fn digital_input_leaf(&self, module: &Module) -> bool {
+        if !module.instances.is_empty()
+            || module.port_declarations.is_empty()
+            || module.has_digital_content()
+            || !module.nets.is_empty()
+            || analog_blocks(module).next().is_some()
+            || module.port_declarations.iter().any(|port| {
+                port.direction != crate::ast::PortDirection::Input || port.discipline.is_some()
+            })
+        {
+            return false;
+        }
+        let parents = self.digital_parents.get_or_init(|| {
+            let mut parents = HashMap::new();
+            for parent in self.modules.values() {
+                let digital = parent.has_digital_content()
+                    && analog_blocks(parent).next().is_none()
+                    && parent.nets.is_empty()
+                    && parent
+                        .port_declarations
+                        .iter()
+                        .all(|port| port.discipline.is_none());
+                for instance in &parent.instances {
+                    *parents.entry(instance.module.clone()).or_insert(true) &= digital;
+                }
+            }
+            parents
+        });
+        parents.get(&module.name).copied().unwrap_or(false)
+    }
+
     /// The ports of `module` that declare no discipline and no storage and
     /// resolve to the discrete domain.
     fn discrete_ports(&mut self, module: &Module) -> HashSet<SmolStr> {
+        if self.digital_input_leaf(module) {
+            return module
+                .port_declarations
+                .iter()
+                .flat_map(|port| port.names.iter().cloned())
+                .collect();
+        }
         module
             .ports
             .iter()

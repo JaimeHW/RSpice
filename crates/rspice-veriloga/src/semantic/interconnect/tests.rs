@@ -194,3 +194,15 @@ fn a_mixed_modules_unused_port_takes_the_domain_of_the_ports_it_joins() {
     ));
     assert_eq!(ports(&found, "mixed"), ["c", "d", "q", "u"]);
 }
+
+#[test]
+fn input_only_leaf_ports_follow_unambiguous_digital_parents() {
+    let source = "module leaf(data); input [3:0] data; endmodule
+                  module top; reg [3:0] data; leaf u(data); endmodule";
+    assert_eq!(ports(&implicit(source), "leaf"), ["data"]);
+    let mixed = format!(
+        "{source} module analog_parent(p); inout p; electrical p;
+                         leaf u(p); analog I(p)<+1; endmodule"
+    );
+    assert!(ports(&implicit(&mixed), "leaf").is_empty());
+}

@@ -9281,3 +9281,23 @@ fn multiple_packed_dimensions_report_the_unsupported_declaration() {
         .to_string();
     assert!(error.contains("multiple packed dimensions"), "{error}");
 }
+
+#[test]
+fn empty_parameter_slots_specialize_unused_input_vector_widths() {
+    let mut h = Harness::from_module(
+        r#"
+module leaf(clock, data);
+ parameter mode=3, width=32;
+ input clock;
+ input [width-1:0] data;
+endmodule
+module top;
+ reg clock; reg [3:0] data; reg [7:0] result;
+ leaf #(,4) u(clock,data);
+ initial result=u.mode*16+u.width;
+endmodule"#,
+        Some("top"),
+    );
+    expect_finished(h.run());
+    assert_eq!(h.get("result"), "00110100");
+}
