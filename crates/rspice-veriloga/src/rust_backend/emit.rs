@@ -1755,9 +1755,24 @@ impl<'a> Emitter<'a> {
             .iter()
             .any(|(_, argument)| pairs.iter().any(|(parameter, _)| parameter == argument));
         if !clobbers {
-            for (param, argument) in pairs {
-                let argument = self.coerce_operand(argument, self.function.value(param).value_type);
-                self.line(depth, &format!("{}={argument};", self.value_name(param)));
+            // A branch can pass thousands of these independent, short
+            // copies. Keep their order and token boundaries while sharing
+            // each line's indentation, without emitting unbounded lines.
+            let mut line = String::new();
+            for group in pairs.chunks(8) {
+                for &(param, argument) in group {
+                    let argument =
+                        self.coerce_operand(argument, self.function.value(param).value_type);
+                    if !line.is_empty()
+                        && line.len() + self.value_name(param).len() + argument.len() + 2 > 96
+                    {
+                        self.line(depth, &line);
+                        line.clear();
+                    }
+                    let _ = write!(line, "{}={argument};", self.value_name(param));
+                }
+                self.line(depth, &line);
+                line.clear();
             }
             return;
         }
