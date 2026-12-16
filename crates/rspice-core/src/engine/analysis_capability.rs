@@ -919,8 +919,11 @@ fn rational_descriptor_refusal(
             .iter()
             .map(|host| (host.instance_name().to_owned(), host.analog_device()));
         for (instance, device) in devices.chain(hosts) {
+            // Circular integration is rational only on a stationary open
+            // branch. The measured descriptor checks that after the bias
+            // solve, when the integrand and phase are both available.
             let blockers = device.small_signal_descriptor_blockers();
-            if let Some(&operator) = blockers.first() {
+            if let Some(&operator) = blockers.iter().find(|&&op| op != "idtmod") {
                 let module = device.model_name().to_owned();
                 return Some(
                     UnsupportedCapabilityError::new(
