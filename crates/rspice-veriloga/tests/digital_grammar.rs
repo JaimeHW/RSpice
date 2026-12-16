@@ -5029,6 +5029,14 @@ fn routines_and_events_are_checked_where_they_are_used() {
             "a nonblocking assignment cannot write `l`",
         ),
         (
+            "task automatic t; begin : b reg l; r <= @(l) 0; end endtask",
+            "nonblocking assignment event control cannot use `l`",
+        ),
+        (
+            "task automatic t(input integer i); r <= @(posedge (r & i)) 0; endtask",
+            "nonblocking assignment event control cannot use `i`",
+        ),
+        (
             "initial -> late; event late;",
             "used before its declaration",
         ),

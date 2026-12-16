@@ -601,20 +601,33 @@ fn automatic_nonblocking(
     locals: &mut HashSet<SmolStr>,
 ) -> Option<(SmolStr, crate::source::Span, &'static str)> {
     if let DigitalStatement::Block(block) | DigitalStatement::Fork(block) = statement {
-        locals.extend(
-            block
-                .variables
-                .iter()
-                .flat_map(|declaration| &declaration.items)
-                .map(|item| item.name.clone()),
-        );
-        locals.extend(
-            block
-                .digital_variables
-                .iter()
-                .flat_map(|declaration| &declaration.items)
-                .map(|item| item.name.clone()),
-        );
+        // Restore lexical shadowing before checking a sibling branch.
+        let mut introduced = Vec::new();
+        for name in block
+            .variables
+            .iter()
+            .flat_map(|d| &d.items)
+            .map(|i| &i.name)
+            .chain(
+                block
+                    .digital_variables
+                    .iter()
+                    .flat_map(|d| &d.items)
+                    .map(|i| &i.name),
+            )
+        {
+            if locals.insert(name.clone()) {
+                introduced.push(name);
+            }
+        }
+        let result = block
+            .statements
+            .iter()
+            .find_map(|inner| automatic_nonblocking(inner, locals));
+        for name in introduced {
+            locals.remove(name);
+        }
+        return result;
     }
     let mut nested = |statement: &DigitalStatement| automatic_nonblocking(statement, locals);
     match statement {
@@ -623,7 +636,33 @@ fn automatic_nonblocking(
             .written_names()
             .into_iter()
             .find(|(name, _)| locals.contains(*name))
-            .map(|(name, span)| (name.clone(), span, "a nonblocking assignment cannot write")),
+            .map(|(name, span)| (name.clone(), span, "a nonblocking assignment cannot write"))
+            .or_else(|| {
+                // IEEE 1364-2005 section 10.2.1: the intra-assignment
+                // event control survives the caller, unlike an ordinary wait.
+                let Some(TimingControl::Event(event)) = &assign.timing else {
+                    return None;
+                };
+                let Sensitivity::Explicit(terms) = &event.sensitivity else {
+                    return None;
+                };
+                let mut found = None;
+                for term in terms {
+                    crate::ast::visit_expression(&term.signal, &mut |expression| {
+                        if found.is_none()
+                            && let Some((name, span)) = expression_base_name(expression)
+                            && locals.contains(&name)
+                        {
+                            found = Some((
+                                name,
+                                span,
+                                "a nonblocking assignment event control cannot use",
+                            ));
+                        }
+                    });
+                }
+                found
+            }),
         // Section 10.2.1 forbids an automatic variable as the target or an
         // operand of a procedural continuous assignment: the override outlives
         // the activation that owns the variable.
@@ -656,9 +695,7 @@ fn automatic_nonblocking(
             }
             found
         }
-        DigitalStatement::Block(block) | DigitalStatement::Fork(block) => {
-            block.statements.iter().find_map(nested)
-        }
+        DigitalStatement::Block(_) | DigitalStatement::Fork(_) => unreachable!(),
         DigitalStatement::Conditional(conditional) => nested(&conditional.then_branch)
             .or_else(|| conditional.else_branch.as_deref().and_then(nested)),
         DigitalStatement::Case(case) => case
