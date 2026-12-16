@@ -1804,10 +1804,20 @@ pub(in crate::engine) fn mixed_periodic_refusal(
             .coincident_tick(period, 32.0 * f64::EPSILON * period),
         Some(1..)
     );
+    let external = !linked_hdl_family(circuit, CapabilityFamily::XspiceEvent);
     for host in hosts {
-        let Some(reason) = host.periodic_blocker().or_else(|| {
-            off_grid.then_some("the period must be a positive integer number of linked HDL ticks")
-        }) else {
+        let Some(reason) = host
+            .periodic_blocker()
+            .or_else(|| {
+                external.then_some(
+                    "an external XSPICE process or converter keeps its own event history",
+                )
+            })
+            .or_else(|| {
+                off_grid
+                    .then_some("the period must be a positive integer number of linked HDL ticks")
+            })
+        else {
             continue;
         };
         let instance = host.instance_name();

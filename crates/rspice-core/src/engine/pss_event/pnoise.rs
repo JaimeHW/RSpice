@@ -1201,6 +1201,10 @@ impl Engine {
         }
         let circuit = &prepared.image.circuit;
         #[cfg(feature = "veriloga")]
+        if circuit.has_mixed_signal_hosts() {
+            Self::ensure_analysis_capability(circuit, crate::engine::CapabilityAnalysis::Pnoise)?;
+        }
+        #[cfg(feature = "veriloga")]
         if let Some(device) = circuit.veriloga_devices().iter().next() {
             let instance = device.name.to_string();
             return Err(refusal(

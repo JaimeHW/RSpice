@@ -212,3 +212,91 @@ fn a_pending_one_shot_prevents_false_closure_even_before_it_runs() {
     let error = expect_not_periodic(divider("initial #100000 q = 0;"), 50e6);
     assert!(error.contains("scheduler"), "{error}");
 }
+
+#[test]
+fn a_mixed_integrator_repeats_its_accepted_history() {
+    let wave = driver(
+        "reg q; initial q = 0; always #5 q = ~q;
+        analog I(y) <+ (V(y) - idt((q - V(y))/5e-9,0)) / 1000;",
+        false,
+    );
+    let engine = Engine::default();
+    let orbit = engine
+        .run_pss(&wave.deck, config(100e6))
+        .expect("mixed integrator orbit")
+        .result;
+    let tran = engine.run_tran(&wave.deck, 220e-9, 20e-12).unwrap();
+    let node = orbit
+        .node_names
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case("y"))
+        .unwrap();
+    let reference = tran.try_voltage_waveform_named("y").unwrap();
+    for i in 0..20 {
+        let t = i as f64 * 0.5e-9;
+        let measured = sample(&orbit.time, &orbit.waveforms[node].values, t);
+        let expected = sample(&tran.time, reference, 200e-9 + t);
+        assert!(
+            (measured - expected).abs() < 1e-3,
+            "at {t:e} s, PSS {measured}, transient {expected}"
+        );
+    }
+}
+
+fn corpus(design: &str, analysis: &str) -> Netlist {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+        "../../tests/mixed-corpus/{design}/deck/mx.{analysis}.cir"
+    ));
+    Netlist::parse_file(&path).unwrap()
+}
+
+fn assert_mixed_refusal(error: SimulationError, instance: &str) {
+    let SimulationError::UnsupportedCapability(refusal) = &error else {
+        panic!("{error}")
+    };
+    assert_eq!(
+        refusal.capability, "analysis.mixed_signal.discrete_state",
+        "{error}"
+    );
+    assert_eq!(refusal.instance.as_deref(), Some(instance), "{error}");
+}
+
+#[test]
+fn external_xspice_processes_keep_the_pll_refusal_on_the_mixed_instance() {
+    let deck = corpus("c02-pll", "pss");
+    let error = Engine::default()
+        .run_pss(&deck, PssConfig::new(10e6).with_tstab(20e-6))
+        .expect_err("peer divide-by-two process");
+    assert_mixed_refusal(error, "xpfd");
+}
+
+#[test]
+fn the_clocked_filter_holds_its_dc_input_and_keeps_unqualified_linearizations_closed() {
+    use rspice_core::{NoAbort, analysis::pac::PacConfig};
+    let engine = Engine::default();
+    let deck = corpus("c11-sc", "pss");
+    let point = engine
+        .run_pss_operating_point_with_abort(&deck, PssConfig::new(1e6).with_tstab(10e-6), &NoAbort)
+        .expect("a nonoverlapping clock drives the switched capacitor filter");
+    let orbit = &point.analysis().result;
+    let out = orbit
+        .node_names
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case("out"))
+        .unwrap();
+    for &value in &orbit.waveforms[out].values {
+        assert!((value - 0.5).abs() < 5e-5, "settled output {value}");
+    }
+    let pac = PacConfig::new()
+        .with_sweep(100., 1e5, 10)
+        .with_input_source("vin")
+        .with_output_node("out");
+    let error = engine
+        .run_pac_from_pss_with_abort(&deck, pac, &point, &NoAbort)
+        .expect_err("mixed event sensitivity is unqualified");
+    assert_mixed_refusal(error, "xclk");
+    let error = engine
+        .run_pnoise_from_pss_with_abort(&deck, &[100., 1e5], "out", None, None, 3, &point, &NoAbort)
+        .expect_err("mixed event noise is unqualified");
+    assert_mixed_refusal(error, "xclk");
+}
