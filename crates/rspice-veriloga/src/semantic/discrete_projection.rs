@@ -576,7 +576,7 @@ impl CaseOperand {
 
 /// Why a real operand is refused.
 const REAL_OPERAND: &str = "this operand is real, and Verilog-AMS LRM 2.4 section 4.2.1 makes `===` and `!==` illegal \
-     on a real";
+     on a real. Use == or != for real values";
 
 /// The width of an analog integer (Verilog-AMS LRM 2.4 section 3.2).
 const INTEGER_BITS: u32 = 32;
@@ -922,7 +922,7 @@ impl SemanticAnalyzer {
             if shape.real {
                 return Err(refuse(format!(
                     "`{name}` is real, and Verilog-AMS LRM 2.4 section 4.2.1 makes `===` and \
-                     `!==` illegal on a real"
+                     `!==` illegal on a real. Use == or != for numbers or wreal4state X/Z tags"
                 )));
             }
             if shape.unpacked.is_some() {

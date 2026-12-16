@@ -536,3 +536,36 @@ fn clog2_in_an_analog_block_is_still_refused() {
         );
     }
 }
+
+#[test]
+fn wreal4state_tag_comparisons_use_value_equality() {
+    use rspice_veriloga_runtime::real_net::RealSlot;
+    let mut harness = Harness::from_source(
+        r#"
+module dut;
+ wreal4state w;
+ reg [5:0] q;
+ always @(w) q={w==`wrealZState, w!=`wrealZState, w==`wrealXState, w!=`wrealXState, w==1.5, w!=1.5};
+endmodule"#,
+    );
+    let mut state = expect_suspended(harness.start(0)).into_parts().1;
+    for (value, expected) in [
+        (RealSlot::Z.to_abi(), "100101"),
+        (RealSlot::X.to_abi(), "011001"),
+        (1.5, "010110"),
+        (-1., "010101"),
+    ] {
+        harness.set_real("w", value);
+        state = expect_suspended(harness.resume(0, &state)).into_parts().1;
+        assert_eq!(harness.get("q"), expected);
+    }
+    for op in ["===", "!=="] {
+        let source =
+            format!("module dut; wreal4state w; reg q; always @(w) q=w{op}`wrealXState; endmodule");
+        let error = VerilogACompiler::default()
+            .compile_canonical_ir_module(&source, None)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(op) && error.contains("== or !="), "{error}");
+    }
+}

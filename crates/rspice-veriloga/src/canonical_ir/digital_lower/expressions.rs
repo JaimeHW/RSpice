@@ -1293,6 +1293,12 @@ pub(super) fn lower_prepared(
             Expression::Digital(DigitalExpr::CaseEquality(value)) => {
                 let left = shapes[&key(&value.left)];
                 let right = shapes[&key(&value.right)];
+                if left.real || right.real {
+                    let operator = if value.negate { "!==" } else { "===" };
+                    lowerer.error(format!("{operator} cannot compare real operands. Use == or != to compare numeric values or wreal4state X/Z tags"), value.span);
+                    values.push(lowerer.unknown(1));
+                    continue;
+                }
                 let context = Context {
                     width: left.width.max(right.width),
                     signed: left.signed && right.signed,
