@@ -90,6 +90,19 @@ abs_db = 0.05
 abs_deg = 0.5
 why = "0.1/(1 − 0.9·e^−jωT) · sinc(πfT) · e^−jω·0.54T: sampled at the ph1 fall (0.48 T), held from the ph2 rise (0.52 T) for one period; the twin's sample and update are both 0.556 ns later, 40 ns apart as the module's"
 
+# The HDL-clocked filter has a constant input in mx.pss.cir.
+[[q]]
+id = "held_dc"
+analysis = "pss"
+variants = ["mx"]
+kind = "mean"
+signal = "v(out)"
+window = [0.0, 1e-6]
+oracle = "O6"
+expect = "c11::held_dc"
+abs = 5e-5
+why = "The fixed point of y = 0.1·0.5 + 0.9·y is 0.5 V. Apply the same 50 µV budget as the analog-clock twin."
+
 # P7, analog-clock twin: the periodic steady state. The 1 MHz carrier peaks
 # where S1 opens, so every period samples the same value and v(out) holds it
 # over the whole period.

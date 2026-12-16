@@ -23,6 +23,7 @@ pub const REGISTRY: Registry = &[
     ("pn", pn),
     ("proc", proc),
     ("held", held),
+    ("held_dc", held_dc),
     ("track", track),
     ("pac_lsb", pac_lsb),
     ("pn_band", pn_band),
@@ -184,6 +185,12 @@ fn twin_tracking(time: f64) -> f64 {
 /// it, and y = 0.1·x + 0.9·y holds it on C2.
 fn twin_held() -> f64 {
     twin_tracking(TWIN_SAMPLE)
+}
+
+/// The mixed clock samples a constant input. At closure y = a*x+(1-a)*y,
+/// so the held voltage is exactly the input for every nonzero share a.
+fn held_dc(_: &Context<'_>) -> Result<Expected, String> {
+    Ok(values(vec![INPUT_OFFSET]))
 }
 
 /// Variant `pulse` pss: the held output, constant over the period.
