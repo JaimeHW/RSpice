@@ -87,13 +87,13 @@ fn solve(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> f64 {
         for x in &mut a[i] {
             *x /= p
         }
-        for r in 0..b.len() {
-            if r != i {
-                let f = a[r][i];
-                b[r] -= f * b[i];
-                for c in 0..b.len() {
-                    a[r][c] -= f * a[i][c];
-                }
+        let (above, rest) = a.split_at_mut(i);
+        let (pivot, below) = rest.split_first_mut().unwrap();
+        for (r, row) in above.iter_mut().enumerate().chain((i + 1..).zip(below)) {
+            let f = row[i];
+            b[r] -= f * b[i];
+            for (value, &coefficient) in row.iter_mut().zip(pivot.iter()) {
+                *value -= f * coefficient;
             }
         }
     }
