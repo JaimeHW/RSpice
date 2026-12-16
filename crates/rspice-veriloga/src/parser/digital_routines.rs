@@ -259,6 +259,15 @@ impl Parser<'_> {
                 &arguments[start.2..],
             )?;
         }
+        // IEEE 1364 section 10.4.1 requires an input, irrespective of
+        // parameters and locals. Check both ANSI and body declarations.
+        if self.language == SourceLanguage::Verilog2005 && !is_task && arguments.is_empty() {
+            return Err(ParseError::expected(
+                format!("at least one input port for function '{name}' in Verilog-2005"),
+                "no ports",
+                start.extend(self.previous_span()),
+            ));
+        }
         type_arguments(&mut arguments, &mut variables, &mut digital_variables);
 
         let end = if is_task {

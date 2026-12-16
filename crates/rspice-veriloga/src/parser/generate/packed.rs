@@ -169,6 +169,28 @@ impl Unroller<'_> {
     }
 }
 
+// A reversed constant part select is invalid in either dimension. Check
+// it before flattening erases the declaration's original orientation.
+fn check_direction(
+    name: &str,
+    range: VectorBounds,
+    first: i64,
+    last: i64,
+    span: Span,
+) -> Result<(), ParseError> {
+    if first != last && (first > last) != (range.msb >= range.lsb) {
+        return Err(ParseError::expected(
+            format!(
+                "a part select of '{name}' in the declared direction [{}:{}]",
+                range.msb, range.lsb
+            ),
+            format!("[{first}:{last}]"),
+            span,
+        ));
+    }
+    Ok(())
+}
+
 impl Shape {
     fn selection(
         &self,
@@ -184,12 +206,7 @@ impl Shape {
             Selection::Part(msb, lsb) => {
                 let first = bound(msb)?;
                 let last = bound(lsb)?;
-                if first != last && (first > last) != descending {
-                    return Err(error(
-                        span,
-                        "row part-select direction disagrees with its declaration",
-                    ));
-                }
+                check_direction(name, self.rows, first, last, span)?;
                 let count = first.abs_diff(last);
                 if count >= u64::from(MAX_DIGITAL_VECTOR_WIDTH) {
                     return Err(error(span, "row selection exceeds the vector width limit"));
@@ -216,13 +233,11 @@ impl Shape {
                     }
                     PackedSelect::Part { msb, lsb } => (bound(msb)?, bound(lsb)?),
                 };
-                if !self.columns.contains(first)
-                    || !self.columns.contains(last)
-                    || (first != last && (first > last) != (self.columns.msb > self.columns.lsb))
-                {
+                check_direction(name, self.columns, first, last, span)?;
+                if !self.columns.contains(first) || !self.columns.contains(last) {
                     return Err(error(
                         span,
-                        "column selection must lie within the declared range and direction",
+                        "column selection must lie within the declared range",
                     ));
                 }
                 (
