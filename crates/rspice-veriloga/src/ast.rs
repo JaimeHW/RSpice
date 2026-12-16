@@ -514,6 +514,8 @@ pub struct Module {
 /// `` `begin_keywords `` directive selects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum SourceLanguage {
+    /// IEEE 1364-2005 without the mixed-language extensions.
+    Verilog2005,
     /// Verilog-AMS LRM 2.4, over IEEE 1364-2005.
     #[default]
     VerilogAms,

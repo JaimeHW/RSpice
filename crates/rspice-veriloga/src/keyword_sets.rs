@@ -48,9 +48,8 @@ impl KeywordSet {
     /// The language a design element begun under this set is written in.
     pub(crate) const fn language(self) -> crate::ast::SourceLanguage {
         match self {
-            // Both share the IEEE 1364 grammar in the parser, including
-            // positional ports and Verilog task argument rules.
-            Self::VerilogAms | Self::Verilog2005 => crate::ast::SourceLanguage::VerilogAms,
+            Self::Verilog2005 => crate::ast::SourceLanguage::Verilog2005,
+            Self::VerilogAms => crate::ast::SourceLanguage::VerilogAms,
             Self::SystemVerilog2017 => crate::ast::SourceLanguage::SystemVerilog,
         }
     }

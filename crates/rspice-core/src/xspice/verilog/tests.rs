@@ -1702,6 +1702,15 @@ fn standalone_verilog_uses_plain_keywords_and_restores_after_directives() {
         run_digital_testbench(&sources, &HdlTestbenchOptions::default()),
         Err(DigitalRunError::Compile { .. })
     ));
+    let ams_math = "module top; real x; initial x=abs(-2.0); endmodule";
+    testbench(&[("math.vams", ams_math)], &HdlTestbenchOptions::default());
+    assert!(matches!(
+        run_digital_testbench(
+            &[(std::path::PathBuf::from("math.v"), ams_math.to_owned())],
+            &options
+        ),
+        Err(DigitalRunError::Compile { .. })
+    ));
     let reserved = vec![(
         std::path::PathBuf::from("bad.v"),
         "module top; reg always; endmodule".to_owned(),
