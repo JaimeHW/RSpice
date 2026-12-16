@@ -2378,11 +2378,9 @@ impl CfgValueKind {
                 }
             }
             Self::DigitalCallOutput { call, .. } => *call = map(*call),
-            Self::FrameSlotRead { index, .. } => {
-                if let Some(at) = index {
-                    at.value = map(at.value);
-                }
-            }
+            Self::FrameSlotRead {
+                index: Some(at), ..
+            } => at.value = map(at.value),
             Self::FrameSlotWrite { value, index, .. } => {
                 if let Some(at) = index {
                     at.value = map(at.value);
