@@ -1883,20 +1883,31 @@ fn take_load_card<'a>(
     if flag {
         tokens.pop();
     }
-    // ngspice's and Xyce's `PWL(...) R=<time>` repeats the list from that
-    // time: after a PWL, `R=` is the waveform's, not a resistive load's.
-    let pwl = tokens
-        .iter()
-        .any(|token| matches!(&token.kind, TokenKind::Ident(word) if word == "PWL"));
+    // A trailing R= belongs to PWL (repeat time) or PAT (repeat count).
+    // Check only preceding top-level words so R=PAT still reads a resistance.
+    let waveform_repeat = |tokens: &[Token], index: usize| {
+        let mut depth = 0usize;
+        for token in tokens.iter().take(index) {
+            match &token.kind {
+                TokenKind::LParen => depth += 1,
+                TokenKind::RParen => depth = depth.saturating_sub(1),
+                TokenKind::Ident(word) if depth == 0 && matches!(word.as_str(), "PWL" | "PAT") => {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        false
+    };
     let key_at = |tokens: &[Token], index: usize, depth: usize| match &tokens[index].kind {
         TokenKind::Ident(word)
             if depth == 0
                 && LOAD_KEYS.contains(&word.as_str())
-                && !(pwl && word == "R")
                 && matches!(
                     tokens.get(index + 1).map(|token| &token.kind),
                     Some(TokenKind::Equals)
-                ) =>
+                )
+                && !(word == "R" && waveform_repeat(tokens, index)) =>
         {
             Some(word.clone())
         }

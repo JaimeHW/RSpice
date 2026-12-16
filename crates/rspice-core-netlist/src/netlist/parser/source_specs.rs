@@ -2277,6 +2277,47 @@ fn is_source_multiplier_parameter(keyword: &str) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn pat_repeat_counts_survive_current_source_load_detection() {
+        use crate::netlist::{ElectronicLoadMode, ElementKind, Netlist};
+
+        let parse = |tail: &str| Netlist::parse(&format!("pattern\nI1 p 0 {tail}\n.end\n"));
+        for (tail, count) in [
+            ("PAT(1 0 0 1n 1n 10n b10) R=-1", -1),
+            ("pat(1 0 0 1n 1n 10n b10) r=3", 3),
+            ("PAT(1 0 0 1n 1n 10n b10 R=2)", 2),
+            ("PAT(1 0 0 1n 1n 10n b10) REPEAT=4 RB=1", 4),
+            ("PAT 1 0 0 1n 1n 10n b10 R=-1", -1),
+        ] {
+            let deck = parse(tail).unwrap_or_else(|error| panic!("{tail}: {error}"));
+            assert_eq!(deck.elements.len(), 1, "{tail}");
+            assert!(
+                matches!(
+                    deck.elements.first().map(|element| &element.kind),
+                    Some(ElementKind::CurrentSource(SourceSpec::Pat { repeat_count, .. }))
+                        if *repeat_count == count
+                ),
+                "{tail}"
+            );
+        }
+        for (tail, diagnostic) in [
+            ("PAT(1 0 0 1n 1n 10n b10) R=1.5", "PAT R must be an integer"),
+            ("R=-1", "'R' must be positive"),
+            ("DC 1 R=2", "a resistive load takes only 'R='"),
+        ] {
+            let error = parse(tail).unwrap_err().to_string();
+            assert!(error.contains(diagnostic), "{tail}: {error}");
+        }
+        let deck = Netlist::parse("load\n.param pat=10\nI1 p 0 R=pat\n.end\n").unwrap();
+        assert!(deck.elements.iter().any(|element| matches!(
+            element.kind,
+            ElementKind::ElectronicLoad {
+                mode: ElectronicLoadMode::ConstantResistance,
+                ..
+            }
+        )));
+    }
+
     /// A quoted `PWL FILE=` path is the path that was written, backslashes and
     /// all. Reading it as an escaped string literal turned every Windows path
     /// into one that does not exist — `C:\meas\step.csv` came back as
