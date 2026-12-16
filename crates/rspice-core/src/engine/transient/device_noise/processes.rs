@@ -399,7 +399,7 @@ fn realize_runtime_device(
     use rspice_veriloga::vm::{DescriptorIndex, TransientNoiseTransfer, VmError};
 
     let mut probe = device.clone();
-    probe.try_set_analysis_type(3).map_err(|err| {
+    probe.try_prepare_transient_noise_probe().map_err(|err| {
         RealizationFailure::Failed(format!(
             "Verilog-A device '{instance}' noise analysis setup failed: {err}"
         ))
@@ -471,7 +471,7 @@ fn measure_runtime_device(
     frequency: Value,
 ) -> Result<rspice_veriloga::small_signal::SmallSignalNoise, SimulationError> {
     let mut probe = device.clone();
-    probe.try_set_analysis_type(3).map_err(|err| {
+    probe.try_prepare_transient_noise_probe().map_err(|err| {
         SimulationError::Circuit(format!(
             "Verilog-A device '{instance}' noise analysis setup failed: {err}"
         ))

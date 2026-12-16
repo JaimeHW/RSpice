@@ -5119,6 +5119,17 @@ impl VerilogADevice {
         !self.context.zi_filters.is_empty()
     }
 
+    /// Configure a disposable copy for bias-dependent transient noise.
+    /// Time zero may still have speculative samples when the engine measures
+    /// its initial gains. The probe uses the frozen coefficients only. Its
+    /// gain replays cannot retain a candidate owned by the live solver.
+    pub fn try_prepare_transient_noise_probe(&mut self) -> Result<(), VmError> {
+        for filter in &mut self.context.zi_filters {
+            filter.reset_analysis();
+        }
+        self.try_set_analysis_type(3)
+    }
+
     /// Validate an accepted-state commit without mutating this instance.
     pub fn validate_advance_state(&self) -> Result<(), VmError> {
         self.validate_initialization_ready()?;
