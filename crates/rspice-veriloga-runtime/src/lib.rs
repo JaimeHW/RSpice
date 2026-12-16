@@ -25,6 +25,7 @@ mod analog_lifecycle;
 mod analog_system;
 pub mod arithmetic;
 pub mod array_index;
+mod complex_arithmetic;
 mod descriptor;
 mod event_control;
 mod ground_reference;
@@ -32,6 +33,7 @@ pub mod integer;
 mod integration;
 mod integration_state;
 mod lanes;
+pub mod laplace;
 mod limexp;
 pub mod loop_abort;
 mod math;
@@ -43,6 +45,7 @@ pub mod random;
 pub mod real_net;
 mod simparam;
 pub mod transport_delay;
+pub mod zfilter;
 
 pub use ground_reference::{
     GroundGuardOp, GroundJoin, GroundReference, GroundReferenceGraph, GroundReferenceInputs,
@@ -257,6 +260,61 @@ impl std::fmt::Display for GeneratedDdtTimestepError {
 impl std::error::Error for GeneratedDdtTimestepError {}
 
 impl GeneratedDdtCoefficients {
+    /// Backward Euler for one interval. Zero requests a static evaluation.
+    pub fn backward_euler(timestep: Value) -> Result<Self, GeneratedDdtTimestepError> {
+        Self::from_companion_values(1.0, 1.0, 0.0, false, false, timestep)
+    }
+
+    /// Validate a solver-provided companion rule before it reaches an
+    /// integration operator.
+    ///
+    /// The value-history coefficients must reproduce a constant exactly up
+    /// to ordinary floating-point roundoff. Besides being required by `ddt`
+    /// and `idt`, this affine invariant is what makes translating every
+    /// `idtmod` history lane onto a common wrap branch mathematically sound.
+    pub fn validate(self) -> Result<(), String> {
+        let scales = [
+            self.derivative_scale,
+            self.previous_value_scale,
+            self.older_value_scale,
+            self.previous_derivative_scale,
+        ];
+        if scales.iter().any(|value| !value.is_finite()) {
+            return Err("integration coefficients must all be finite".to_string());
+        }
+
+        if !self.active {
+            if scales.iter().any(|value| *value != 0.0) {
+                return Err("inactive integration coefficients must have zero scales".to_string());
+            }
+            return Ok(());
+        }
+
+        if self.derivative_scale <= 0.0 {
+            return Err(format!(
+                "active integration requires a positive derivative scale, got {}",
+                self.derivative_scale
+            ));
+        }
+
+        // Compare the history sum to the derivative scale, not to the
+        // potentially much larger individual history terms. Scaling by those
+        // terms would accept catastrophic cancellation such as MAX + -MAX.
+        let history_sum = self.previous_value_scale + self.older_value_scale;
+        let normalized_error = history_sum / self.derivative_scale - 1.0;
+        if !history_sum.is_finite()
+            || !normalized_error.is_finite()
+            || normalized_error.abs() > 64.0 * f64::EPSILON
+        {
+            return Err(format!(
+                "integration value-history scales must sum to the derivative scale: previous {} + older {} != derivative {}",
+                self.previous_value_scale, self.older_value_scale, self.derivative_scale
+            ));
+        }
+
+        Ok(())
+    }
+
     #[inline]
     pub const fn inactive() -> Self {
         Self {

@@ -17,8 +17,15 @@ test-support = []
 [dependencies]
 # Part of the Verilog numeric ABI, including generated models.
 fpmath = "=0.2.0"
+log.workspace = true
+num-complex.workspace = true
+thiserror.workspace = true
 rspice-matrix.workspace = true
 serde = { workspace = true, features = ["derive"], optional = true }
+
+[dev-dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
 
 [lib]
 doctest = false

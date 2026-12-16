@@ -55,8 +55,8 @@ pub const REGENERATE_BUILTINS_COMMAND: &str = "cargo run -p rspice-veriloga --pr
 /// byte either.
 ///
 /// `src/vm` is not an exclusion of that kind despite serving the bytecode
-/// runtime: `src/laplace.rs` imports `vm::IntegrationCoefficients`
-/// unconditionally, which puts the whole module on the generator's graph.
+/// runtime. The compiler still shares its operator and evaluation contracts
+/// with the bytecode route. Filter state is covered by the runtime tree.
 /// Nor are `src/row_charge.rs` and `src/canonical_compat.rs`: the compiler
 /// plans a runtime model's row charges as it compiles, which puts both on
 /// the graph the generator's compile runs.
@@ -80,7 +80,6 @@ const GENERATOR_SOURCE_DIGEST_INPUTS: &[&str] = &[
     "src/canonical_ir",
     "src/codegen",
     "src/compile_stack.rs",
-    "src/complex_arithmetic.rs",
     "src/connect",
     "src/connect.rs",
     "src/connection_artifact.rs",
@@ -128,7 +127,6 @@ const GENERATOR_SOURCE_DIGEST_INPUTS: &[&str] = &[
     "src/types.rs",
     "src/virtual_source.rs",
     "src/vm",
-    "src/zfilter.rs",
 ];
 const DEBUG_PREPROCESSOR_ENV: &str = "RSPICE_DEBUG_PP";
 

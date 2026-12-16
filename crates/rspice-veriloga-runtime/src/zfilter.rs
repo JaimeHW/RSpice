@@ -17,6 +17,7 @@
 //! [`ZiFilter::next_sample_step_bound`]; a caller that nevertheless crosses an
 //! edge is refused because the input at the missed edge is unknowable.
 
+#[cfg(any(feature = "serde", test))]
 use serde::{Deserialize, Deserializer, Serialize};
 
 const TIME_ULPS: f64 = 8.0;
@@ -86,7 +87,8 @@ pub fn validate_zi_runtime_operand_budget(
     Ok(total)
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
+#[cfg_attr(any(feature = "serde", test), derive(Serialize, Deserialize))]
 enum Candidate {
     Failed,
     Hold,
@@ -100,7 +102,8 @@ enum Candidate {
     },
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
+#[cfg_attr(any(feature = "serde", test), derive(Serialize))]
 pub struct ZiFilter {
     /// Whether this site's constant arguments have been frozen for the
     /// current analysis. Compiled models start with validated placeholders;
@@ -143,7 +146,7 @@ pub struct ZiFilter {
     transient_seen: bool,
     /// Candidate produced by the latest complete device evaluation. In-flight
     /// Newton state is intentionally not checkpoint state.
-    #[serde(skip)]
+    #[cfg_attr(any(feature = "serde", test), serde(skip))]
     candidate: Option<Candidate>,
 }
 
@@ -172,6 +175,7 @@ pub struct ZiCheckpoint {
 /// absent: they belong to an in-flight Newton pass and are never checkpoint
 /// state. Keeping this type private ensures every external serde format goes
 /// through [`ZiFilter::validate_integrity`] before it can construct a filter.
+#[cfg(any(feature = "serde", test))]
 #[derive(Deserialize)]
 struct ZiFilterWire {
     #[serde(default = "definition_frozen_default")]
@@ -195,6 +199,7 @@ struct ZiFilterWire {
     transient_seen: bool,
 }
 
+#[cfg(any(feature = "serde", test))]
 impl<'de> Deserialize<'de> for ZiFilter {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -277,7 +282,7 @@ impl ZiFilter {
     /// an analysis. The freeze-time refusal in [`Self::new_with_timing`]
     /// stays that site's diagnostic, so the placeholder takes the smallest
     /// constructible width rather than turning it into a compile error.
-    pub(crate) fn unfrozen_placeholder(
+    pub fn unfrozen_placeholder(
         numerator_coefficients: usize,
         denominator_coefficients: usize,
     ) -> Result<Self, ZiFilterError> {
@@ -449,7 +454,7 @@ impl ZiFilter {
         Ok(())
     }
 
-    pub(crate) fn checkpoint(&self) -> ZiCheckpoint {
+    pub fn checkpoint(&self) -> ZiCheckpoint {
         ZiCheckpoint {
             definition_frozen: self.definition_frozen,
             num: self.num.clone(),
@@ -469,7 +474,7 @@ impl ZiFilter {
         }
     }
 
-    pub(crate) fn validate_checkpoint_ready(&self) -> Result<(), ZiFilterError> {
+    pub fn validate_checkpoint_ready(&self) -> Result<(), ZiFilterError> {
         if self.candidate.is_some() {
             return Err(ZiFilterError::InvalidState(
                 "Zi filter has an in-flight Newton candidate".into(),
@@ -478,10 +483,7 @@ impl ZiFilter {
         self.validate_integrity()
     }
 
-    pub(crate) fn validate_checkpoint(
-        &self,
-        checkpoint: &ZiCheckpoint,
-    ) -> Result<(), ZiFilterError> {
+    pub fn validate_checkpoint(&self, checkpoint: &ZiCheckpoint) -> Result<(), ZiFilterError> {
         if checkpoint.num.len() != self.num.len() || checkpoint.den.len() != self.den.len() {
             return Err(ZiFilterError::InvalidState(format!(
                 "checkpoint coefficient shape is ({}, {}), expected ({}, {})",
@@ -494,7 +496,7 @@ impl ZiFilter {
         Self::from_checkpoint(checkpoint.clone())?.validate_integrity()
     }
 
-    pub(crate) fn restore_checkpoint(&mut self, checkpoint: &ZiCheckpoint) {
+    pub fn restore_checkpoint(&mut self, checkpoint: &ZiCheckpoint) {
         *self = Self::from_checkpoint(checkpoint.clone())
             .expect("validated Zi checkpoint must remain constructible");
     }
@@ -524,7 +526,7 @@ impl ZiFilter {
 
     /// Read the per-instance coefficient form and clock without copying any
     /// sample history. Small-signal callers first freeze the definition.
-    pub(crate) fn definition(&self) -> (&[f64], &[f64], f64, f64) {
+    pub fn definition(&self) -> (&[f64], &[f64], f64, f64) {
         (&self.num, &self.den, self.period, self.first_transition)
     }
 
@@ -555,14 +557,9 @@ impl ZiFilter {
             )));
         }
         let (num, den, period, _) = self.definition();
-        rspice_veriloga_runtime::polynomial::unit_circle_polynomial_ratio(
-            num,
-            den,
-            frequency_hz,
-            period,
-        )
-        .map(|[real, imaginary]| (real, imaginary))
-        .map_err(|error| arithmetic_error(error, "Zi frequency response", false))
+        crate::polynomial::unit_circle_polynomial_ratio(num, den, frequency_hz, period)
+            .map(|[real, imaginary]| (real, imaginary))
+            .map_err(|error| arithmetic_error(error, "Zi frequency response", false))
     }
 
     /// Instantaneous feedthrough b0/a0, used by an exact transient Jacobian
@@ -576,11 +573,11 @@ impl ZiFilter {
         )
     }
 
-    pub(crate) fn definition_is_frozen(&self) -> bool {
+    pub fn definition_is_frozen(&self) -> bool {
         self.definition_frozen
     }
 
-    pub(crate) fn invalidate_definition(&mut self) {
+    pub fn invalidate_definition(&mut self) {
         self.definition_frozen = false;
         self.reset_analysis();
     }
@@ -595,7 +592,7 @@ impl ZiFilter {
     /// Dormant analysis-specific slots have neither accepted activity nor a
     /// successful candidate from the latest device pass and must not impose
     /// placeholder or stale-definition breakpoints.
-    pub(crate) fn participates_in_transient_schedule(&self) -> bool {
+    pub fn participates_in_transient_schedule(&self) -> bool {
         self.transient_active
             || matches!(
                 self.candidate,
@@ -612,7 +609,7 @@ impl ZiFilter {
     /// evaluated on every iteration and consequently forbids them in dynamic
     /// conditionals; this guard also fails closed if malformed IR violates
     /// that rule.
-    pub(crate) fn begin_evaluation(&mut self) {
+    pub fn begin_evaluation(&mut self) {
         self.candidate = None;
     }
 
@@ -621,7 +618,7 @@ impl ZiFilter {
     /// defines no analog-operator history before time zero; reusing a device
     /// for another analysis must therefore not inherit a prior run's hold,
     /// histories, schedule, or speculative candidate.
-    pub(crate) fn reset_analysis(&mut self) {
+    pub fn reset_analysis(&mut self) {
         self.x_hist.fill(0.0);
         self.y_hist.fill(0.0);
         self.held = 0.0;
@@ -637,7 +634,7 @@ impl ZiFilter {
 
     /// Start a newly active noise path on its original absolute clock.
     /// Noise before activation, including the operating point, is zero.
-    pub(crate) fn start_noise(
+    pub fn start_noise(
         &mut self,
         time: f64,
         transition: f64,
@@ -661,7 +658,7 @@ impl ZiFilter {
 
     /// The same sample or visible ramp as a trial evaluation, without
     /// copying either delay line or publishing a candidate.
-    pub(crate) fn noise_output(
+    pub fn noise_output(
         &self,
         input: f64,
         time: f64,
@@ -690,7 +687,7 @@ impl ZiFilter {
         self.eval_with_transition_constraint(input, time, transient, transition, false)
     }
 
-    pub(crate) fn eval_with_transition_constraint(
+    pub fn eval_with_transition_constraint(
         &mut self,
         input: f64,
         time: f64,
@@ -742,7 +739,7 @@ impl ZiFilter {
     /// Read the settled sample/ramp without sampling a changed input again.
     /// All sample values are held state in a static DAE observation; even an
     /// instantaneous sample edge has no derivative through its retained input.
-    pub(crate) fn static_dae_output(
+    pub fn static_dae_output(
         &self,
         input: f64,
         time: f64,
@@ -812,7 +809,7 @@ impl ZiFilter {
         self.eval_derivative_with_constraint(operand_derivative, time, transient, transition, false)
     }
 
-    pub(crate) fn eval_derivative_with_constraint(
+    pub fn eval_derivative_with_constraint(
         &self,
         operand_derivative: f64,
         time: f64,
@@ -858,7 +855,7 @@ impl ZiFilter {
     }
 
     /// Exact absolute time of the next sample edge or visible ramp corner.
-    pub(crate) fn next_event_time(&self, time: f64) -> Result<f64, ZiFilterError> {
+    pub fn next_event_time(&self, time: f64) -> Result<f64, ZiFilterError> {
         if !time.is_finite() || time < 0.0 {
             return Err(ZiFilterError::InvalidEvaluation(format!(
                 "sample breakpoint requested at invalid simulation time {time}"
@@ -890,7 +887,7 @@ impl ZiFilter {
 
     /// First phase of an atomic multi-filter commit. This performs every
     /// fallible check without changing accepted or candidate state.
-    pub(crate) fn validate_commit(&self, time: f64) -> Result<(), ZiFilterError> {
+    pub fn validate_commit(&self, time: f64) -> Result<(), ZiFilterError> {
         if !time.is_finite() || time < 0.0 {
             return Err(ZiFilterError::InvalidEvaluation(format!(
                 "cannot commit invalid simulation time {time}"
@@ -966,7 +963,7 @@ impl ZiFilter {
 
     /// Second phase of a commit previously accepted by
     /// [`Self::validate_commit`]. No validation or allocation occurs here.
-    pub(crate) fn apply_validated_commit(&mut self, time: f64) {
+    pub fn apply_validated_commit(&mut self, time: f64) {
         let latest_pass_executed = matches!(
             self.candidate,
             Some(Candidate::Hold | Candidate::Sample { .. })
@@ -1267,6 +1264,7 @@ fn validate_direct_transition(
     }
 }
 
+#[cfg(any(feature = "serde", test))]
 const fn definition_frozen_default() -> bool {
     true
 }
@@ -1338,7 +1336,7 @@ where
     I: Iterator<Item = (f64, f64)> + Clone,
     D: Iterator<Item = (f64, f64)> + Clone,
 {
-    rspice_veriloga_runtime::arithmetic::sum_products_ratio(numerator_terms, denominator_terms)
+    crate::arithmetic::sum_products_ratio(numerator_terms, denominator_terms)
         .map_err(|error| arithmetic_error(error, context, singular_dc))
 }
 
@@ -1346,16 +1344,15 @@ fn checked_sum_products_binary<I>(terms: I, context: &str) -> Result<f64, ZiFilt
 where
     I: Iterator<Item = (f64, f64)> + Clone,
 {
-    rspice_veriloga_runtime::arithmetic::sum_products(terms)
-        .map_err(|error| arithmetic_error(error, context, false))
+    crate::arithmetic::sum_products(terms).map_err(|error| arithmetic_error(error, context, false))
 }
 
 fn arithmetic_error(
-    error: rspice_veriloga_runtime::arithmetic::ArithmeticError,
+    error: crate::arithmetic::ArithmeticError,
     context: &str,
     singular_dc: bool,
 ) -> ZiFilterError {
-    use rspice_veriloga_runtime::arithmetic::ArithmeticError;
+    use crate::arithmetic::ArithmeticError;
     match error {
         ArithmeticError::ZeroDenominator if singular_dc => ZiFilterError::SingularDc,
         ArithmeticError::ZeroDenominator => {

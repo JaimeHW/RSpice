@@ -198,58 +198,11 @@ impl IntegrationCoefficients {
         .map(Self::from)
     }
 
-    /// Validate a solver-provided companion rule before it reaches an
-    /// integration operator.
-    ///
-    /// The value-history coefficients must reproduce a constant exactly up
-    /// to ordinary floating-point roundoff. Besides being required by `ddt`
-    /// and `idt`, this affine invariant is what makes translating every
-    /// `idtmod` history lane onto a common wrap branch mathematically sound.
+    /// Validate the same solver rule as generated models and filters.
     pub fn validate(self) -> Result<(), VmError> {
-        let scales = [
-            self.derivative_scale,
-            self.previous_value_scale,
-            self.older_value_scale,
-            self.previous_derivative_scale,
-        ];
-        if scales.iter().any(|value| !value.is_finite()) {
-            return Err(VmError::InvalidRuntimeConfiguration(
-                "integration coefficients must all be finite".to_string(),
-            ));
-        }
-
-        if !self.active {
-            if scales.iter().any(|value| *value != 0.0) {
-                return Err(VmError::InvalidRuntimeConfiguration(
-                    "inactive integration coefficients must have zero scales".to_string(),
-                ));
-            }
-            return Ok(());
-        }
-
-        if self.derivative_scale <= 0.0 {
-            return Err(VmError::InvalidRuntimeConfiguration(format!(
-                "active integration requires a positive derivative scale, got {}",
-                self.derivative_scale
-            )));
-        }
-
-        // Compare the history sum to the derivative scale, not to the
-        // potentially much larger individual history terms. Scaling by those
-        // terms would accept catastrophic cancellation such as MAX + -MAX.
-        let history_sum = self.previous_value_scale + self.older_value_scale;
-        let normalized_error = history_sum / self.derivative_scale - 1.0;
-        if !history_sum.is_finite()
-            || !normalized_error.is_finite()
-            || normalized_error.abs() > 64.0 * f64::EPSILON
-        {
-            return Err(VmError::InvalidRuntimeConfiguration(format!(
-                "integration value-history scales must sum to the derivative scale: previous {} + older {} != derivative {}",
-                self.previous_value_scale, self.older_value_scale, self.derivative_scale
-            )));
-        }
-
-        Ok(())
+        rspice_veriloga_runtime::GeneratedDdtCoefficients::from(self)
+            .validate()
+            .map_err(VmError::InvalidRuntimeConfiguration)
     }
 }
 

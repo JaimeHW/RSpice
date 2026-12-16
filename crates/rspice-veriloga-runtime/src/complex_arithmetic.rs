@@ -1,7 +1,7 @@
 //! Range-protected complex arithmetic for the Laplace filters.
 
+use crate::arithmetic::{ArithmeticError, sum_products, sum_products_ratio};
 use num_complex::Complex64;
-use rspice_veriloga_runtime::arithmetic::{ArithmeticError, sum_products, sum_products_ratio};
 
 fn ordinary_product_sum(pairs: [(f64, f64); 2]) -> Option<f64> {
     let products = pairs.map(|(a, b)| a * b);

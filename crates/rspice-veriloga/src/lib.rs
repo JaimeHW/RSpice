@@ -77,7 +77,6 @@ mod canonical_compat;
 pub mod canonical_ir;
 pub mod codegen;
 mod compile_stack;
-mod complex_arithmetic;
 pub mod connect;
 mod connection_artifact;
 mod connection_configuration;
@@ -140,7 +139,7 @@ pub mod wasm_jit;
 pub mod laplace;
 
 /// Z-domain (sampled-data) filters for the zi_* operators
-pub mod zfilter;
+pub use rspice_veriloga_runtime::zfilter;
 
 /// Virtual machine for bytecode execution
 pub mod vm;
