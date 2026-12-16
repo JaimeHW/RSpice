@@ -1026,8 +1026,8 @@ fn hb_operator_reason(operator: &str, analysis: CapabilityAnalysis) -> Option<&'
         // `ddt` becomes jω or an unknown of its own; `idt`, `laplace_*` and
         // `absdelay` become unknowns of their own tied by 1/(jω), H(jω) and
         // e^(-jωτ).
-        "laplace_*" | "absdelay" if matches!(analysis, CapabilityAnalysis::Envelope) => {
-            "whose slow-time filter or delay history is not represented by the envelope"
+        "absdelay" if matches!(analysis, CapabilityAnalysis::Envelope) => {
+            "whose delayed waveform history is not represented by the envelope"
         }
         "ddt" | "idt" | "laplace_*" | "absdelay" => return None,
         "transition" | "slew" | "cross" | "last_crossing" | "above" | "timer" => {
@@ -1153,6 +1153,21 @@ pub(in crate::engine) fn hb_veriloga_operator_refusal(
             format!(
                 "it uses {written}, whose transfer has a pole at the origin, so its DC output \
                  is undefined"
+            )
+        } else if matches!(analysis, CapabilityAnalysis::Envelope)
+            && let Some(site) = device.periodic_operator_sites().into_iter().find(|site| {
+                site.kind == rspice_veriloga::vm::PeriodicOperatorKind::Laplace
+                    && device
+                        .laplace_filter(site.slot)
+                        .and_then(|f| f.realization().ok())
+                        .is_none_or(|r| r.a.len() > 1 || (r.a.len() == 1 && r.c[0] == 0.))
+            })
+        {
+            let written = device
+                .analog_operator_origin("laplace", site.slot)
+                .map_or_else(|| "`laplace_*`".to_owned(), written_origin);
+            format!(
+                "it uses {written}, which requires an Envelope filter realization with at most one observable state"
             )
         } else if inventory.contains(&"ddt") && device.periodic_derivative_slots().is_none() {
             "it uses `ddt` in a form harmonic balance can neither sample as the derivative \

@@ -32,9 +32,12 @@ impl HbSolver {
         if abort.is_aborted() {
             return Err(Error::Aborted);
         }
-        let storage = self.envelope_storage()?;
+        let (storage, rows_by_output) = self.envelope_storage()?;
         envelope::event::transition(
-            &mut EnvelopeEquations::new(self),
+            &mut EnvelopeEquations {
+                solver: self,
+                rows: rows_by_output,
+            },
             previous,
             rows,
             config,
@@ -50,7 +53,7 @@ impl HbSolver {
         self.envelope_storage().map(|_| ())
     }
 
-    fn envelope_storage(&self) -> Result<Vec<JacobianEntry>, Error> {
+    fn envelope_storage(&self) -> Result<(Vec<JacobianEntry>, operators::OutputRows), Error> {
         self.validate_quasi_periodic_circuit()?;
         if self.quasi_prescribed_integrals.is_some()
             || self.prescribed_integrals.iter().any(Option::is_some)
@@ -60,8 +63,9 @@ impl HbSolver {
             ));
         }
         let mut storage = self.c_matrix.clone();
+        let mut rows = operators::OutputRows::new();
         for network in &self.exact_periodic_networks {
-            storage.push(Self::envelope_network_storage(network)?);
+            operators::add_network(network, &mut storage, &mut rows)?;
         }
         for (index, branch) in self.periodic_mna_branches.iter().enumerate() {
             if let ExactMnaBranch::Inductor { inductance, .. } = branch {
@@ -74,43 +78,7 @@ impl HbSolver {
                 .iter()
                 .map(|&(row, col, value)| (row, col, -value)),
         );
-        Ok(storage)
-    }
-
-    /// The slow-time storage of one exact periodic network. A Verilog-A
-    /// model's carried `ddt` holds `y - jω u = 0` at its output row; with
-    /// the envelope's slow time `τ` it is `y - (jω + d/dτ) u = 0`, so the
-    /// row stores its input with coefficient -1.
-    fn envelope_network_storage(network: &ExactPeriodicNetwork) -> Result<JacobianEntry, Error> {
-        match network {
-            #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
-            ExactPeriodicNetwork::VerilogAOperator {
-                input,
-                output,
-                transfer: HbOperatorTransfer::Derivative,
-                ..
-            } => Ok((*output, *input, -1.0)),
-            // The initial carrier holds an integration constant or an input
-            // mean. In slow time its output follows (jω + d/dτ)y = u.
-            #[cfg(feature = "veriloga")]
-            ExactPeriodicNetwork::VerilogAOperator {
-                output,
-                transfer: HbOperatorTransfer::Integral | HbOperatorTransfer::MeanFreeIntegral,
-                ..
-            } => Ok((*output, *output, 1.0)),
-            #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
-            ExactPeriodicNetwork::VerilogAOperator { name, .. } => {
-                Err(Error::InvalidCircuit(format!(
-                    "multirate Envelope does not carry the slow-time state of operator '{name}'"
-                )))
-            }
-            // A distributed Y(jw) needs slow-time convolution/state
-            // equations. dY/dw alone would approximate it and lose delayed
-            // physical history.
-            _ => Err(Error::InvalidCircuit(
-                "multirate Envelope requires explicit distributed-network memory states".into(),
-            )),
-        }
+        Ok((storage, rows))
     }
 
     /// Capture the physical charge and flux of an initial periodic solution.
@@ -126,9 +94,12 @@ impl HbSolver {
         if abort.is_aborted() {
             return Err(Error::Aborted);
         }
-        let storage = self.envelope_storage()?;
+        let (storage, rows_by_output) = self.envelope_storage()?;
         envelope::initialize(
-            &mut EnvelopeEquations::new(self),
+            &mut EnvelopeEquations {
+                solver: self,
+                rows: rows_by_output,
+            },
             time,
             initial,
             &storage,
@@ -159,9 +130,12 @@ impl HbSolver {
         if abort.is_aborted() {
             return Err(Error::Aborted);
         }
-        let storage = self.envelope_storage()?;
+        let (storage, rows_by_output) = self.envelope_storage()?;
         envelope::step(
-            &mut EnvelopeEquations::new(self),
+            &mut EnvelopeEquations {
+                solver: self,
+                rows: rows_by_output,
+            },
             previous,
             time,
             method,

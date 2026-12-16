@@ -718,7 +718,7 @@ pub(crate) const fn periodic_capability_descriptor(
             noise: Restricted(RUNTIME_VERILOGA_NOISE),
             pss_state: Restricted(RUNTIME_VERILOGA_PSS_STATE),
             envelope: Restricted(
-                "memoryless equations, derivatives and integrals restarted from the carrier's phase zero",
+                "memoryless equations, derivatives, integrals and one-pole filters restarted from the carrier's phase zero",
             ),
         },
         F::GeneratedVerilogA => PeriodicCapabilityDescriptor {

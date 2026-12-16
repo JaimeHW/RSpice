@@ -5479,7 +5479,8 @@ impl VerilogADevice {
     /// order receives its supplied value during the stamp, so a downstream
     /// charge sees the actual carrier output even for nested sites. Retain
     /// the charge of a derivative or the output of an integral and their
-    /// corresponding rates as a single accepted point.
+    /// corresponding rates as a single accepted point. A one-pole
+    /// realization exposes its state through the output minus feedthrough.
     pub fn try_seed_periodic_origin(
         &mut self,
         solution: &[f64],
@@ -5496,7 +5497,7 @@ impl VerilogADevice {
             || self.context.periodic_frame.is_some()
             || sites
                 .iter()
-                .any(|site| !matches!(site.kind, Kind::Integral | Kind::Derivative))
+                .any(|site| !matches!(site.kind, Kind::Integral | Kind::Derivative | Kind::Laplace))
         {
             return Err(VmError::InvalidRuntimeConfiguration(format!(
                 "invalid transient origin or unsupported periodic operator history in '{}'",
@@ -5518,6 +5519,37 @@ impl VerilogADevice {
                         self.name
                     )));
                 };
+                if site.kind == Kind::Laplace {
+                    let failure = |why: String| {
+                        VmError::InvalidRuntimeConfiguration(format!(
+                            "cannot restore periodic filter {site:?} in '{}': {why}",
+                            self.name
+                        ))
+                    };
+                    let filter = ctx
+                        .laplace_filters
+                        .get_mut(site.slot)
+                        .ok_or_else(|| failure("missing filter".into()))?;
+                    let model = filter.realization().map_err(|e| failure(e.to_string()))?;
+                    if model.a.is_empty() {
+                        continue;
+                    }
+                    if model.a.len() != 1 || model.c[0] == 0. {
+                        return Err(failure("expected one observable filter state".into()));
+                    }
+                    let x = (-model.d).mul_add(input, output) / model.c[0];
+                    let dx = model.a[0][0].mul_add(x, model.b[0] * input);
+                    let state = crate::laplace::LaplaceCheckpoint {
+                        state: vec![x],
+                        older_state: vec![x],
+                        derivative: vec![dx],
+                    };
+                    filter
+                        .validate_checkpoint(&state)
+                        .map_err(|e| failure(e.to_string()))?;
+                    filter.restore_checkpoint(&state);
+                    continue;
+                }
                 let (value, rate) = if site.kind == Kind::Integral {
                     (output, input)
                 } else {
