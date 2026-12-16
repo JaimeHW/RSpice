@@ -232,6 +232,12 @@ fn build_model_plan_inner(
         })
         .collect::<JitResult<Vec<_>>>()?;
 
+    let selections =
+        canonical_artifact.map(|artifact| base_limits.equation_selections(&artifact.hir));
+    let base_limits = match &selections {
+        Some(selections) => base_limits.with_equation_selections(selections),
+        None => base_limits,
+    };
     let mut static_conditions = Vec::with_capacity(model.stamp_programs.len());
     let mut static_condition_branch_unknown_dependencies =
         Vec::with_capacity(model.stamp_programs.len());

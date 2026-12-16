@@ -1755,9 +1755,17 @@ for v in [-3.0_f64,-0.75,0.5,1.25] {{
 
 #[test]
 fn generated_derivative_domains() {
-    for (label, expression, x, current, gain) in
-        [("zero power", "pow(abs(V(p,n)),exponent)", 0.0, 0.0, 0.0)]
-    {
+    for (label, expression, x, current, gain) in [
+        ("zero power", "pow(abs(V(p,n)),exponent)", 0.0, 0.0, 0.0),
+        ("flat sqrt", "sqrt(max(V(p,n)-1.0,0.0))", 0.0, 0.0, 0.0),
+        (
+            "flat ddx",
+            "ddx(sqrt(V(p,n)>1.0?V(p,n)-1.0:0.0),V(p,n))",
+            0.0,
+            0.0,
+            0.0,
+        ),
+    ] {
         let source = format!(
             "module gain(p,n); inout p,n; electrical p,n; parameter real exponent=1.001; analog I(p,n)<+{expression}; endmodule"
         );

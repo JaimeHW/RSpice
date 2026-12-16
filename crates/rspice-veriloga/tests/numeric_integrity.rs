@@ -948,4 +948,114 @@ mod derivative_domains {
         .device("X", &[1, 2]);
         check(&mut dev, -1.25, -1.25, 1.0, "earlier contribution");
     }
+
+    #[test]
+    fn selected_constant_operands_do_not_evaluate_singular_factors() {
+        for (expr, value) in [
+            ("sqrt(max(V(a)-1.0,0.0))", 0.0),
+            ("sqrt(V(a)>1.0?V(a)-1.0:0.0)", 0.0),
+            ("sqrt(V(a)>1.0?sqrt(V(a)-1.0):0.0)", 0.0),
+            ("V(a)>1.0?sqrt(V(a)-1.0):0.0", 0.0),
+            ("hypot(max(V(a)-1.0,0.0),0.0)", 0.0),
+            ("acosh(max(V(a)-1.0,0.0)+1.0)", 0.0),
+            ("asin(1.0-max(V(a)-1.0,0.0))", std::f64::consts::FRAC_PI_2),
+            ("acos(1.0-max(V(a)-1.0,0.0))", 0.0),
+        ] {
+            check(&mut model(expr), 0.0, value, 0.0, expr);
+            check(
+                &mut model(&format!("ddx({expr},V(a))")),
+                0.0,
+                0.0,
+                0.0,
+                expr,
+            );
+        }
+        for expr in ["sqrt(max(V(a)-1.0,0.0))", "sqrt(V(a)>1.0?V(a)-1.0:0.0)"] {
+            let mut dev = model(expr);
+            for x in [0.0, 1.25, 2.0, 0.75] {
+                if x < 1.0 {
+                    check(&mut dev, x, 0.0, 0.0, expr);
+                } else {
+                    let y = (x - 1.0_f64).sqrt();
+                    check(&mut dev, x, y, 0.5 / y, expr);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn flat_scalar_assignment_and_axis_specific_reads() {
+        for expr in ["sqrt(t)", "ddx(sqrt(t),V(a))"] {
+            let source = format!(
+                "module dut(a,y); inout a,y; electrical a,y; real t;
+                analog begin t=max(V(a)-1.0,0.0); I(y)<+{expr}; end endmodule"
+            );
+            let mut dev = DeviceFixture::compile_per_statement(&source).device("X", &[1, 2]);
+            check(&mut dev, 0.0, 0.0, 0.0, expr);
+            let (value, gain) = if expr.starts_with("ddx") {
+                (1.0, -2.0)
+            } else {
+                (0.5, 1.0)
+            };
+            check(&mut dev, 1.25, value, gain, expr);
+        }
+        // At the origin the derivative in a is locally zero, even though
+        // sqrt's derivative in y would be singular here.
+        let mut dev = model("ddx(sqrt(max(V(a)-1.0,0.0)+V(y)),V(a))");
+        for (x, value, gain) in [(0.0, 0.0, 0.0), (1.25, 1.0, -2.0)] {
+            check(&mut dev, x, value, gain, "mixed-axis");
+            dev.set_analysis_type(0);
+            let mut dy = 0.0;
+            dev.try_stamp(
+                &[x, 0.0],
+                |r, c, g| {
+                    if (r, c) == (1, 1) {
+                        dy += g;
+                    }
+                },
+                |_, _| {},
+            )
+            .unwrap();
+            close(dy, gain, "mixed-axis dy");
+            dev.set_analysis_type(1);
+            let mut ac = [0.0; 2];
+            dev.try_stamp_small_signal_complex(&[x, 0.0], 10.0, |r, c, g, b| {
+                if (r, c) == (1, 1) {
+                    ac[0] += g;
+                    ac[1] += b;
+                }
+            })
+            .unwrap();
+            close(ac[0], gain, "mixed-axis AC dy");
+            close(ac[1], 0.0, "mixed-axis AC imaginary dy");
+        }
+    }
+
+    #[test]
+    fn guarding_derivatives_keeps_primal_domain_checks() {
+        for expr in [
+            "sqrt(max(V(a)-2.0,-1.0))",
+            "ddx(sqrt(max(V(a)-2.0,-1.0)),V(a))",
+        ] {
+            let mut dev = model(expr);
+            dev.update_voltages(&[0.0, 0.0]);
+            assert!(dev.try_evaluate().is_err(), "{expr}");
+        }
+    }
+
+    #[test]
+    fn zero_tangents_and_ties_alone_never_hide_a_singular_slope() {
+        for expr in [
+            "sqrt(V(a))",
+            "sqrt(V(a)*V(a))",
+            "sqrt(max(V(a),0.0))",
+            "sqrt(V(a)>0.0?V(a):0.0)",
+        ] {
+            let mut dev = model(expr);
+            assert!(
+                dev.try_stamp(&[0.0, 0.0], |_, _, _| {}, |_, _| {}).is_err(),
+                "{expr}"
+            );
+        }
+    }
 }

@@ -81,6 +81,7 @@ mod complex_arithmetic;
 pub mod connect;
 mod connection_artifact;
 mod connection_configuration;
+mod derivative_rules;
 pub mod disciplines;
 pub mod error;
 pub mod expr_converter;

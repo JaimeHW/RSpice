@@ -58,6 +58,8 @@
 //! should not be rewriting the graph's shape — it is written arithmetically as
 //! `db + c*(da - db)` with `c` the comparison the primal already implies.
 
+mod activity;
+
 use std::collections::{HashMap, HashSet};
 
 use crate::metrics::{NoPipelineControl, PipelineCancelled, PipelineControl, PipelinePhase};
@@ -1092,6 +1094,7 @@ fn ddx_dependencies(
 /// Sparse scalar forward mode used only to materialize `ddx` primals. The
 /// ordinary packed pass follows it and differentiates these expressions again.
 struct ScalarDdxBuilder<'a> {
+    choices: activity::Choices,
     source: &'a CfgFunction,
     seeds: Vec<AdSeed>,
     seed_indices: HashMap<AdSeed, usize>,
@@ -1142,6 +1145,7 @@ impl<'a> ScalarDdxBuilder<'a> {
             .map(|(index, seed)| (*seed, index))
             .collect();
         let mut builder = Self {
+            choices: activity::Choices::default(),
             source,
             seeds,
             seed_indices,
@@ -1338,7 +1342,16 @@ impl<'a> ScalarDdxBuilder<'a> {
         match kind {
             CfgValueKind::Unary { op, input } => {
                 let derivative = self.derivative(*input, lane)?;
-                let (action, factor) = self.unary_factor(*op, *input);
+                let argument = if let Some(safe) = activity::regular_argument(*op) {
+                    let flat = self
+                        .choices
+                        .path(self.source, *input, |value| self.live.contains(value, lane));
+                    let safe = self.constant(safe);
+                    activity::protect(*input, safe, flat, |ty, kind| self.push(ty, kind))
+                } else {
+                    *input
+                };
+                let (action, factor) = self.unary_factor(*op, argument);
                 Some(self.push_binary(action, derivative, factor))
             }
             CfgValueKind::Binary { op, left, right } => self.binary_rule(*op, *left, *right, lane),
@@ -1768,6 +1781,12 @@ impl<'a> ScalarDdxBuilder<'a> {
                 if d_left.is_none() && d_right.is_none() {
                     return None;
                 }
+                let live = |value| self.live.contains(value, lane);
+                let flat = self
+                    .choices
+                    .path(self.source, left, live)
+                    .both(self.choices.path(self.source, right, live));
+                let left = activity::protect(left, self.one, flat, |ty, kind| self.push(ty, kind));
                 let (_, left, right) =
                     normalized_coordinates(left, right, |kind| self.push(CfgValueType::Real, kind));
                 let magnitude = self.push_binary(CfgBinaryOp::Hypot, left, right);
@@ -2223,6 +2242,7 @@ fn check_cancelled(control: &dyn PipelineControl) -> Result<(), PipelineCancelle
 }
 
 struct AdBuilder<'a> {
+    choices: activity::Choices,
     source: &'a CfgFunction,
     lanes: Vec<AdSeed>,
     /// The shape each source value's derivative must end up with, from
@@ -2269,6 +2289,7 @@ impl<'a> AdBuilder<'a> {
         });
 
         let mut builder = Self {
+            choices: activity::Choices::default(),
             source,
             lanes: lanes.to_vec(),
             target: vec![None; source.values.len()],
@@ -2662,7 +2683,16 @@ impl<'a> AdBuilder<'a> {
         match kind {
             CfgValueKind::Unary { op, input } => {
                 let derivative = self.derivatives[usize::from(*input)]?;
-                let (action, factor) = self.unary_factor(*op, *input);
+                let argument = if let Some(safe) = activity::regular_argument(*op) {
+                    let flat = self.choices.path(self.source, *input, |value| {
+                        self.target[usize::from(value)].is_some()
+                    });
+                    let safe = self.constant(safe);
+                    activity::protect(*input, safe, flat, |ty, kind| self.push(ty, kind))
+                } else {
+                    *input
+                };
+                let (action, factor) = self.unary_factor(*op, argument);
                 Some(self.lane_scalar(action, derivative, factor))
             }
             CfgValueKind::Binary { op, left, right } => {
@@ -3134,6 +3164,12 @@ impl<'a> AdBuilder<'a> {
                 if d_left.is_none() && d_right.is_none() {
                     return None;
                 }
+                let live = |value| self.target[usize::from(value)].is_some();
+                let flat = self
+                    .choices
+                    .path(self.source, left, live)
+                    .both(self.choices.path(self.source, right, live));
+                let left = activity::protect(left, self.one, flat, |ty, kind| self.push(ty, kind));
                 let (_, left, right) =
                     normalized_coordinates(left, right, |kind| self.push(CfgValueType::Real, kind));
                 let magnitude = self.push_binary(CfgBinaryOp::Hypot, left, right);

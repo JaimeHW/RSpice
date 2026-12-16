@@ -1259,6 +1259,42 @@ endmodule
 }
 
 #[test]
+fn derivative_domains_share_scalar_and_packed_cfg_rules() {
+    for (expr, x, current, gain) in [
+        ("pow(abs(V(p,n)),exponent)", 0.0, 0.0, 0.0),
+        ("sqrt(V(p,n)>1.0?V(p,n)-1.0:0.0)", 0.0, 0.0, 0.0),
+        ("ddx(sqrt(max(V(p,n)-1.0,0.0)),V(p,n))", 0.0, 0.0, 0.0),
+        ("ddx(sqrt(max(V(p,n)-1.0,0.0)),V(p,n))", 1.25, 1.0, -2.0),
+    ] {
+        let artifact = artifact(&format!(
+            "module domains(p,n); inout p,n; electrical p,n; parameter real exponent=1.001; analog I(p,n)<+{expr}; endmodule"
+        ));
+        let cfg = CfgModel::from_hir(&artifact.hir, &artifact.mir).unwrap();
+        let lanes = [
+            AdSeed::NodePotential(0usize.into()),
+            AdSeed::NodePotential(1usize.into()),
+        ];
+        let mut ad = differentiate(&cfg.function, &lanes).unwrap();
+        let row = ad.derivative_row(cfg.residuals[0]);
+        let mut bias = bias_point(&artifact);
+        bias.node_potentials[0] = x;
+        bias.node_potentials[1] = 0.0;
+        let snapshot = evaluate_cfg(&ad.function, &inputs(&bias)).unwrap();
+        let value = snapshot.value(cfg.residuals[0]).unwrap();
+        assert!((value - current).abs() < 1e-10, "{expr}: {value}");
+        for (lane, expected) in [gain, -gain].into_iter().enumerate() {
+            let actual = row[lane]
+                .and_then(|entry| snapshot.value(entry))
+                .unwrap_or(0.0);
+            assert!(
+                (actual - expected).abs() < 1e-10,
+                "{expr}, lane {lane}: {actual}"
+            );
+        }
+    }
+}
+
+#[test]
 fn nested_ddx_preserves_the_readback_and_its_jacobian() {
     for body in [
         "analog I(p,n)<+ddx(ddx(V(p,n)*V(p,n)*V(p,n),V(p,n)),V(p,n));",

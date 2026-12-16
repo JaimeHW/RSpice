@@ -6560,12 +6560,16 @@ endmodule
     }
 
     fn check_derivative_domain(rhs: &str, x: f64, p: f64, value: f64, gain: f64) {
-        use super::abi::FRAME_RESULT_OFFSET;
         let source = format!(
             "module domains(a,y);inout a,y; electrical a,y;parameter real p=1.001;analog I(y)<+{rhs}; endmodule"
         );
+        check_source_domain(&source, rhs, x, p, value, gain);
+    }
+
+    fn check_source_domain(source: &str, rhs: &str, x: f64, p: f64, value: f64, gain: f64) {
+        use super::abi::FRAME_RESULT_OFFSET;
         for postfix in [false, true] {
-            let mut h = FusedKernelHarness::for_source_with_plan(&source, "domains", postfix);
+            let mut h = FusedKernelHarness::for_source_with_plan(source, "domains", postfix);
             h.reset();
             h.write_f64(FusedKernelHarness::VOLTAGES as usize, x);
             h.write_f64(FusedKernelHarness::PARAMETERS as usize, p);
@@ -6583,6 +6587,31 @@ endmodule
                 );
             }
         }
+    }
+
+    #[test]
+    fn wasm_flat_operands_keep_finite_jacobians() {
+        for rhs in [
+            "sqrt(max(V(a)-1.0,0.0))",
+            "sqrt(V(a)>1.0?V(a)-1.0:0.0)",
+            "hypot(max(V(a)-1.0,0.0),0.0)",
+            "acosh(1.0+max(V(a)-1.0,0.0))",
+            "acos(1.0-max(V(a)-1.0,0.0))",
+        ] {
+            check_derivative_domain(rhs, 0.0, 1.001, 0.0, 0.0);
+            check_derivative_domain(&format!("ddx({rhs},V(a))"), 0.0, 1.001, 0.0, 0.0);
+        }
+        check_derivative_domain("sqrt(max(V(a)-1.0,0.0))", 1.25, 1.001, 0.5, 1.0);
+        let source = "module domains(a,y);inout a,y; electrical a,y;parameter real p=1.001;real t;
+        analog begin t=max(V(a)-1.0,0.0); I(y)<+sqrt(t); end endmodule";
+        check_source_domain(source, "sqrt(t)", 0.0, 1.001, 0.0, 0.0);
+        check_derivative_domain(
+            "ddx(sqrt(max(V(a)-1.0,0.0)+V(y)),V(a))",
+            0.0,
+            1.001,
+            0.0,
+            0.0,
+        );
     }
 
     #[test]

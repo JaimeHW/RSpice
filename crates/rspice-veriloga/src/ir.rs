@@ -2322,6 +2322,7 @@ impl DeviceIR {
 /// Automatic differentiation for Jacobian generation
 pub mod autodiff {
     use super::*;
+    use crate::derivative_rules::{Flat, Relation};
     use crate::ir::arena::{rewrite, visit};
     use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -2399,7 +2400,10 @@ pub mod autodiff {
         shadowed: HashMap<SmolStr, AxisMask>,
         /// Reaching scalar dependencies after the assignment pass. Array
         /// aliases and possible zero-trip loops keep their full mask.
-        final_reads: Option<HashMap<SmolStr, AxisMask>>,
+        final_reads: Option<ReachingReads>,
+        // Simple selectors defined using inputs that cannot change before
+        // the read. A later write must replace or invalidate this proof.
+        selections: HashMap<SmolStr, NodeId>,
         /// First slot of the contiguous shadow run per shadow-array name
         /// (`shadow_name(array, wrt)` -> variable index of element `lower`)
         array_shadow_base: HashMap<SmolStr, usize>,
@@ -2409,6 +2413,12 @@ pub mod autodiff {
         auxiliary_shadowed: HashMap<SmolStr, BTreeSet<DerivativeWrt>>,
     }
 
+    #[derive(Debug)]
+    struct ReachingReads {
+        shadowed: HashMap<SmolStr, AxisMask>,
+        selections: HashMap<SmolStr, NodeId>,
+    }
+
     impl ShadowContext {
         pub fn empty() -> Self {
             Self::default()
@@ -2416,7 +2426,8 @@ pub mod autodiff {
 
         pub(super) fn use_final_reads(&mut self) {
             if let Some(reads) = self.final_reads.take() {
-                self.shadowed = reads;
+                self.shadowed = reads.shadowed;
+                self.selections = reads.selections;
             }
         }
 
@@ -3292,6 +3303,7 @@ pub mod autodiff {
                     let target = &variables[assign.var_index].name;
                     if let Some(&mask) = layout.shadowed.get(target) {
                         reads.shadowed.insert(target.clone(), mask);
+                        reads.selections.remove(target);
                     }
                 }
                 IrAssignmentItem::Loop { body, .. } => {
@@ -3390,6 +3402,19 @@ pub mod autodiff {
                         let mask = derivative_axes(arena, assign.expr, &reads.shadowed, num_nodes);
                         // Loop and array inputs may conservatively carry more
                         // axes than reach this particular scalar destination.
+                        let mut budget = crate::derivative_rules::PROOF_BUDGET;
+                        if matches!(
+                            arena.node(assign.expr),
+                            Node::Call {
+                                func: IrFunction::Min | IrFunction::Max,
+                                ..
+                            } | Node::Conditional(..)
+                        ) && stable_selector(arena, assign.expr, &mut budget)
+                        {
+                            reads.selections.insert(target.clone(), assign.expr);
+                        } else {
+                            reads.selections.remove(&target);
+                        }
                         reads.shadowed.insert(target, mask & allocated);
                     }
                     if stage {
@@ -3633,7 +3658,10 @@ pub mod autodiff {
             assignments.len(),
             exprs.len()
         ));
-        ctx.final_reads = Some(reads.shadowed);
+        ctx.final_reads = Some(ReachingReads {
+            shadowed: reads.shadowed,
+            selections: reads.selections,
+        });
         Ok(ctx)
     }
 
@@ -4896,6 +4924,168 @@ pub mod autodiff {
         simplify_from(arena, derivative, Some(primal_len))
     }
 
+    // Do not replay mutable operands (including other local variables),
+    // stateful calls or arrays from an earlier definition.
+    fn stable_selector(arena: &ExprArena, id: NodeId, budget: &mut usize) -> bool {
+        if *budget == 0 {
+            return false;
+        }
+        *budget -= 1;
+        let mut stable = |id| stable_selector(arena, id, budget);
+        match *arena.node(id) {
+            Node::Const(_) | Node::Param(_) | Node::Voltage(..) | Node::BranchCurrent(_) => true,
+            Node::Binary(_, l, r)
+            | Node::Call {
+                func: IrFunction::Min | IrFunction::Max,
+                a: Some(l),
+                b: Some(r),
+                ..
+            } => stable(l) && stable(r),
+            Node::Unary(_, inner) => stable(inner),
+            Node::Conditional(c, l, r) => stable(c) && stable(l) && stable(r),
+            _ => false,
+        }
+    }
+
+    /// Recognize strict selections through arithmetic such as 1 - max(x,0).
+    /// Do not replay a discarded arm to decide activity. For a conditional
+    /// we need only the selector and the two static dependency masks.
+    fn flat_path(
+        arena: &ExprArena,
+        expr: NodeId,
+        wrt: &DerivativeWrt,
+        shadows: &ShadowContext,
+    ) -> Flat<NodeId> {
+        if !matches!(
+            wrt,
+            DerivativeWrt::Voltage(_) | DerivativeWrt::BranchCurrent(_)
+        ) {
+            return Flat::Never;
+        }
+        let mut budget = crate::derivative_rules::PROOF_BUDGET;
+        visit_flat_path(arena, expr, wrt, shadows, &mut budget)
+    }
+
+    fn visit_flat_path(
+        arena: &ExprArena,
+        expr: NodeId,
+        wrt: &DerivativeWrt,
+        shadows: &ShadowContext,
+        budget: &mut usize,
+    ) -> Flat<NodeId> {
+        if *budget == 0 {
+            return Flat::Never;
+        }
+        *budget -= 1;
+        let mut visit = |x| visit_flat_path(arena, x, wrt, shadows, budget);
+        match *arena.node(expr) {
+            Node::Call {
+                func: func @ (IrFunction::Min | IrFunction::Max),
+                a: Some(l),
+                b: Some(r),
+                ..
+            } => {
+                let (a, b) = (visit(l).unconditional(), visit(r).unconditional());
+                if a && b {
+                    return Flat::Always;
+                }
+                Flat::choice(
+                    if matches!(func, IrFunction::Min) {
+                        Relation::Less
+                    } else {
+                        Relation::Greater
+                    },
+                    l,
+                    r,
+                    a,
+                    b,
+                )
+            }
+            Node::Conditional(cond, a, b) => {
+                let Node::Binary(op, l, r) = *arena.node(cond) else {
+                    return Flat::Never;
+                };
+                let comparison = match op {
+                    BinaryOp::Lt | BinaryOp::Le => Relation::Less,
+                    BinaryOp::Gt | BinaryOp::Ge => Relation::Greater,
+                    BinaryOp::Eq => Relation::Equal,
+                    BinaryOp::Ne => Relation::Unequal,
+                    _ => return Flat::Never,
+                };
+                Flat::choice(
+                    comparison,
+                    l,
+                    r,
+                    visit(a).unconditional(),
+                    visit(b).unconditional(),
+                )
+            }
+            Node::Binary(BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div, a, b) => {
+                let l = visit(a);
+                if matches!(l, Flat::Never) {
+                    return Flat::Never;
+                }
+                l.both(visit(b))
+            }
+            Node::Unary(IrUnaryOp::Neg | IrUnaryOp::Pos | IrUnaryOp::ToReal, arg) => visit(arg),
+            Node::Var(name) => {
+                let name = arena.name(name);
+                if !shadows.is_shadowed_on(name, wrt) {
+                    Flat::Always
+                } else if let Some(&selection) = shadows.selections.get(name) {
+                    visit(selection)
+                } else {
+                    Flat::Never
+                }
+            }
+            Node::Voltage(..) | Node::BranchCurrent(_)
+                if !mask_contains_axis(
+                    derivative_axes(arena, expr, &shadows.shadowed, shadows.num_nodes),
+                    wrt,
+                    shadows.num_nodes,
+                ) =>
+            {
+                Flat::Always
+            }
+            Node::Const(_)
+            | Node::Param(_)
+            | Node::ParamGiven(_)
+            | Node::Temperature
+            | Node::Time
+            | Node::Vt => Flat::Always,
+            _ => Flat::Never,
+        }
+    }
+
+    fn safe_factor_input(
+        arena: &mut ExprArena,
+        id: NodeId,
+        safe: f64,
+        flat: Flat<NodeId>,
+    ) -> NodeId {
+        fn emit(arena: &mut ExprArena, flat: Flat<NodeId>) -> NodeId {
+            match flat {
+                Flat::Less(a, b) => arena.push(Node::Binary(BinaryOp::Lt, a, b)),
+                Flat::Unequal(a, b) => arena.push(Node::Binary(BinaryOp::Ne, a, b)),
+                Flat::Both(l, r) => {
+                    let a = emit(arena, *l);
+                    let b = emit(arena, *r);
+                    arena.push(Node::Binary(BinaryOp::And, a, b))
+                }
+                Flat::Always | Flat::Never => unreachable!(),
+            }
+        }
+        match flat {
+            Flat::Never => id,
+            Flat::Always => arena.push(Node::Const(safe)),
+            _ => {
+                let cond = emit(arena, flat);
+                let safe = arena.push(Node::Const(safe));
+                arena.push(Node::Conditional(cond, safe, id))
+            }
+        }
+    }
+
     fn differentiate_raw(
         arena: &mut ExprArena,
         expr: NodeId,
@@ -5136,6 +5326,20 @@ pub mod autodiff {
             } => {
                 let di = differentiate!(inner);
 
+                let safe = match func {
+                    IrFunction::Sqrt => Some(1.0),
+                    IrFunction::Acosh => Some(2.0),
+                    IrFunction::Asin | IrFunction::Acos => Some(0.0),
+                    _ => None,
+                };
+                let inner = if let Some(safe) = safe
+                    && variable_derivatives.is_none()
+                {
+                    let flat = flat_path(arena, inner, wrt, shadows);
+                    safe_factor_input(arena, inner, safe, flat)
+                } else {
+                    inner
+                };
                 // Chain rule: d(f(g)) = f'(g) * g'
                 let outer_deriv = match func {
                     IrFunction::Abs => {
@@ -5265,6 +5469,13 @@ pub mod autodiff {
             } => {
                 let dl = differentiate!(left);
                 let dr = differentiate!(right);
+                let left = if variable_derivatives.is_none() {
+                    let flat = flat_path(arena, left, wrt, shadows)
+                        .both(flat_path(arena, right, wrt, shadows));
+                    safe_factor_input(arena, left, 1.0, flat)
+                } else {
+                    left
+                };
                 let (_, left, right) = normalized_coordinates(arena, left, right);
                 let magnitude = arena.push_call(IrFunction::Hypot, &[left, right]);
                 let left_factor = binary!(BinaryOp::Div, left, magnitude);

@@ -22,6 +22,7 @@ use crate::canonical_ir::{
 use crate::codegen::{
     BytecodeProgram, CompiledModel, Instruction, LookupTable, TableDerivative, ZiRuntimeLayout,
 };
+use crate::derivative_rules::{Flat, Relation};
 use crate::integer_runtime::{
     IntegerArithmeticOperation, IntegerBinaryOperation as RuntimeIntegerBinaryOperation,
     integer_binary, real_to_integer, shift_count,
@@ -495,6 +496,7 @@ pub(crate) struct NativeLoweringLimits<'a> {
     variable_count: usize,
     variable_names: &'a [SmolStr],
     identifier_index: Option<&'a NativeIdentifierIndex>,
+    selections: Option<&'a HashMap<usize, ExprId>>,
     branch_unknown_count: usize,
     canonical_branch_unknown_map: &'a [BranchUnknownRuntimeMapping],
     lookup_table_count: usize,
@@ -540,6 +542,7 @@ impl<'a> NativeLoweringLimits<'a> {
             variable_count,
             variable_names: &[],
             identifier_index: None,
+            selections: None,
             branch_unknown_count,
             canonical_branch_unknown_map: &[],
             lookup_table_count: 0,
@@ -606,6 +609,57 @@ impl<'a> NativeLoweringLimits<'a> {
     {
         NativeLoweringLimits {
             identifier_index: Some(identifier_index),
+            ..self
+        }
+    }
+
+    // Only use final definitions while lowering equations, never while
+    // lowering earlier assignment statements. Key by the resolved slot so
+    // a snapshot cannot accidentally use a later assignment to its name.
+    pub(crate) fn equation_selections(
+        self,
+        hir: &crate::canonical_ir::HirModel,
+    ) -> HashMap<usize, ExprId> {
+        let mut selections = HashMap::new();
+        let Some(index) = self.identifier_index else {
+            return selections;
+        };
+        for statement in &hir.statements {
+            let crate::canonical_ir::HirStatement::Assignment(write) = statement else {
+                selections.clear();
+                continue;
+            };
+            let Some(NativeIdentifierSlot::Variable(slot)) = index.get(&write.target_name) else {
+                continue;
+            };
+            let id = write.expr.id;
+            if write.index.is_none()
+                && write.unfiltered_initial_step_guard.is_none()
+                && let Some(expr) = hir.expressions.get(usize::from(id))
+                && matches!(
+                    &expr.kind,
+                    HirExprKind::Number { .. }
+                        | HirExprKind::Conditional { .. }
+                        | HirExprKind::Call { .. }
+                )
+            {
+                selections.insert(slot, id);
+            } else {
+                selections.remove(&slot);
+            }
+        }
+        selections
+    }
+
+    pub(crate) fn with_equation_selections<'b>(
+        self,
+        selections: &'b HashMap<usize, ExprId>,
+    ) -> NativeLoweringLimits<'b>
+    where
+        'a: 'b,
+    {
+        NativeLoweringLimits {
+            selections: Some(selections),
             ..self
         }
     }
@@ -706,6 +760,7 @@ impl<'a> NativeLoweringLimits<'a> {
         NativeLoweringLimits {
             variable_names,
             identifier_index: None,
+            selections: None,
             available_current_pairs: &[],
             ..self
         }
@@ -2541,6 +2596,12 @@ fn validate_dependency_list(name: &str, recorded: &[usize], actual: &[usize]) ->
     })
 }
 
+struct FactorGuard {
+    arg: ExprId,
+    safe: f64,
+    conditions: Vec<Flat<ExprId>>,
+}
+
 struct MirEquationLowerer<'a, 'limits> {
     model: SmolStr,
     entry_kind: EntryKind,
@@ -2553,6 +2614,7 @@ struct MirEquationLowerer<'a, 'limits> {
     current_pair_dependencies: Vec<usize>,
     prior_current_dependencies: Vec<usize>,
     limiter_context_stack: Vec<LimiterLoweringContext>,
+    factor_guard: Option<FactorGuard>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -2583,6 +2645,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
             current_pair_dependencies: Vec::new(),
             prior_current_dependencies: Vec::new(),
             limiter_context_stack: Vec::new(),
+            factor_guard: None,
         }
     }
 
@@ -4456,6 +4519,204 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         }
     }
 
+    fn flat_path(&self, id: ExprId, axis: CanonicalDerivativeAxis) -> JitResult<Flat<ExprId>> {
+        let mut budget = crate::derivative_rules::PROOF_BUDGET;
+        self.visit_flat_path(id, axis, &mut budget)
+    }
+
+    fn stable_selector(&self, id: ExprId, budget: &mut usize) -> JitResult<bool> {
+        if *budget == 0 {
+            return Ok(false);
+        }
+        *budget -= 1;
+        let mut stable = |id| self.stable_selector(id, budget);
+        Ok(match &self.expression(id)?.kind {
+            HirExprKind::Number { .. } => true,
+            HirExprKind::BranchAccess { kind, .. } => !is_flow_access(kind),
+            HirExprKind::Identifier { name } => matches!(
+                self.limits.identifier_slot(self.mir, name),
+                Some(NativeIdentifierSlot::Parameter(_))
+            ),
+            HirExprKind::Binary { left, right, .. } => stable(*left)? && stable(*right)?,
+            HirExprKind::Unary { operand, .. } => stable(*operand)?,
+            HirExprKind::Call { name, args }
+                if matches!(name.as_str(), "min" | "max") && args.len() == 2 =>
+            {
+                stable(args[0])? && stable(args[1])?
+            }
+            HirExprKind::Conditional {
+                condition,
+                then_expr,
+                else_expr,
+            } => stable(*condition)? && stable(*then_expr)? && stable(*else_expr)?,
+            _ => false,
+        })
+    }
+
+    fn visit_flat_path(
+        &self,
+        id: ExprId,
+        axis: CanonicalDerivativeAxis,
+        budget: &mut usize,
+    ) -> JitResult<Flat<ExprId>> {
+        if *budget == 0 {
+            return Ok(Flat::Never);
+        }
+        *budget -= 1;
+        let mut visit = |id| self.visit_flat_path(id, axis, budget);
+        match &self.expression(id)?.kind {
+            HirExprKind::Call { name, args }
+                if matches!(name.as_str(), "min" | "max") && args.len() == 2 =>
+            {
+                let [l, r] = [args[0], args[1]];
+                Ok(Flat::choice(
+                    if name == "min" {
+                        Relation::Less
+                    } else {
+                        Relation::Greater
+                    },
+                    l,
+                    r,
+                    visit(l)?.unconditional(),
+                    visit(r)?.unconditional(),
+                ))
+            }
+            HirExprKind::Conditional {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                let HirExprKind::Binary { op, left, right } = &self.expression(*condition)?.kind
+                else {
+                    return Ok(Flat::Never);
+                };
+                let comparison = match op.as_str() {
+                    "Lt" | "Le" => Relation::Less,
+                    "Gt" | "Ge" => Relation::Greater,
+                    "Eq" => Relation::Equal,
+                    "Ne" => Relation::Unequal,
+                    _ => return Ok(Flat::Never),
+                };
+                Ok(Flat::choice(
+                    comparison,
+                    *left,
+                    *right,
+                    visit(*then_expr)?.unconditional(),
+                    visit(*else_expr)?.unconditional(),
+                ))
+            }
+            HirExprKind::Binary { op, left, right }
+                if matches!(op.as_str(), "Add" | "Sub" | "Mul" | "Div") =>
+            {
+                let l = visit(*left)?;
+                if matches!(l, Flat::Never) {
+                    return Ok(Flat::Never);
+                }
+                Ok(l.both(visit(*right)?))
+            }
+            HirExprKind::Unary { op, operand } if matches!(op.as_str(), "Neg" | "Pos") => {
+                visit(*operand)
+            }
+            HirExprKind::Number { .. }
+            | HirExprKind::Identifier { .. }
+            | HirExprKind::BranchAccess { .. }
+            | HirExprKind::NamedBranchAccess { .. }
+                if self.expr_derivative_is_zero(id, axis)? =>
+            {
+                Ok(Flat::Always)
+            }
+            HirExprKind::Identifier { name } => {
+                if let Some(NativeIdentifierSlot::Variable(slot)) =
+                    self.limits.identifier_slot(self.mir, name)
+                    && let Some(&selection) = self.limits.selections.and_then(|s| s.get(&slot))
+                    && self.stable_selector(selection, budget)?
+                {
+                    self.visit_flat_path(selection, axis, budget)
+                } else {
+                    Ok(Flat::Never)
+                }
+            }
+            _ => Ok(Flat::Never),
+        }
+    }
+
+    fn lower_flat_predicate(&mut self, flat: &Flat<ExprId>) -> JitResult<()> {
+        match flat {
+            Flat::Less(a, b) => {
+                self.lower(*a)?;
+                self.lower(*b)?;
+                self.append_compare("Lt")
+            }
+            Flat::Unequal(a, b) => {
+                self.lower(*a)?;
+                self.lower(*b)?;
+                self.append_compare("Ne")
+            }
+            Flat::Both(a, b) => {
+                self.lower_flat_predicate(a)?;
+                self.lower_flat_predicate(b)?;
+                self.append_arithmetic("Mul")
+            }
+            Flat::Always => self.push(NativeOp::Const(1.0)),
+            Flat::Never => unreachable!(),
+        }
+    }
+
+    /// Protect the argument before evaluating a potentially singular
+    /// factor. Wasm select evaluates both operands, so selecting a zero
+    /// *after* the division would still materialize the singularity.
+    fn factor_guard(
+        &self,
+        name: &str,
+        args: &[ExprId],
+        axes: &[CanonicalDerivativeAxis],
+    ) -> JitResult<Option<FactorGuard>> {
+        let safe = match name {
+            "sqrt" | "hypot" => 1.0,
+            "acosh" => 2.0,
+            "asin" | "acos" => 0.0,
+            _ => return Ok(None),
+        };
+        let mut conditions = Vec::new();
+        for &axis in axes {
+            // A mixed partial is zero if either direction is locally absent.
+            let flat = match args {
+                [arg] => self.flat_path(*arg, axis)?,
+                [a, b] => self.flat_path(*a, axis)?.both(self.flat_path(*b, axis)?),
+                _ => Flat::Never,
+            };
+            if !matches!(flat, Flat::Never) {
+                conditions.push(flat);
+            }
+        }
+        Ok((!conditions.is_empty()).then(|| FactorGuard {
+            arg: args[0],
+            safe,
+            conditions,
+        }))
+    }
+
+    fn lower_factor_input(&mut self, id: ExprId) -> JitResult<()> {
+        if self
+            .factor_guard
+            .as_ref()
+            .is_none_or(|guard| guard.arg != id)
+        {
+            return self.lower(id);
+        }
+        let guard = self.factor_guard.take().unwrap();
+        for condition in &guard.conditions {
+            self.lower_flat_predicate(condition)?;
+            self.push(NativeOp::Const(guard.safe))?;
+        }
+        self.lower(id)?;
+        for _ in &guard.conditions {
+            self.append_ifelse()?;
+        }
+        self.factor_guard = Some(guard);
+        Ok(())
+    }
+
     fn lower_call_derivative(
         &mut self,
         expr_id: ExprId,
@@ -4464,6 +4725,8 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         wrt: CanonicalDerivativeAxis,
     ) -> JitResult<()> {
         let normalized = normalize_intrinsic_name(name);
+        let guard = self.factor_guard(&normalized, args, &[wrt])?;
+        let previous = std::mem::replace(&mut self.factor_guard, guard);
         match normalized.as_str() {
             query if electrically_independent_query(query) => self.push(NativeOp::Const(0.0)),
             "vt" | "thermal_vt" => self.lower_thermal_voltage_intrinsic(
@@ -4521,7 +4784,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
             "sqrt" => {
                 self.require_intrinsic_arity(name, args, 1)?;
                 self.push(NativeOp::Const(0.5))?;
-                self.lower(args[0])?;
+                self.lower_factor_input(args[0])?;
                 self.append_unary(NativeOp::Sqrt)?;
                 self.append_arithmetic("Div")?;
                 self.lower_derivative(args[0], wrt)?;
@@ -4601,7 +4864,9 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                 self.push(NativeOp::Const(0.0))
             }
             _ => Err(self.unsupported(format!("ddx derivative of intrinsic function '{name}'"))),
-        }
+        }?;
+        self.factor_guard = previous;
+        Ok(())
     }
 
     fn lower_system_function_derivative(
@@ -4667,6 +4932,8 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         second: CanonicalDerivativeAxis,
     ) -> JitResult<()> {
         let normalized = normalize_intrinsic_name(name);
+        let guard = self.factor_guard(&normalized, args, &[first, second])?;
+        let previous = std::mem::replace(&mut self.factor_guard, guard);
         match normalized.as_str() {
             query if electrically_independent_query(query) => self.push(NativeOp::Const(0.0)),
             "vt" | "thermal_vt" => self.lower_thermal_voltage_intrinsic(
@@ -4741,13 +5008,13 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                 second,
                 |lowerer, arg| {
                     lowerer.push(NativeOp::Const(0.5))?;
-                    lowerer.lower(arg)?;
+                    lowerer.lower_factor_input(arg)?;
                     lowerer.append_unary(NativeOp::Sqrt)?;
                     lowerer.append_arithmetic("Div")
                 },
                 |lowerer, arg| {
                     lowerer.push(NativeOp::Const(-0.25))?;
-                    lowerer.lower(arg)?;
+                    lowerer.lower_factor_input(arg)?;
                     lowerer.push(NativeOp::Const(-1.5))?;
                     lowerer.append_binary_math("Pow")?;
                     lowerer.append_arithmetic("Mul")
@@ -4925,7 +5192,9 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
             "atan2" => self.lower_atan2_second_derivative(name, args, first, second),
             "hypot" => self.lower_hypot_second_derivative(name, args, first, second),
             _ => Err(self.unsupported(format!("second derivative of intrinsic function '{name}'"))),
-        }
+        }?;
+        self.factor_guard = previous;
+        Ok(())
     }
 
     fn lower_unary_function_second_derivative<F, G>(
@@ -5208,7 +5477,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
     }
 
     fn lower_inverse_hyperbolic_denominator(&mut self, name: &str, arg: ExprId) -> JitResult<()> {
-        self.lower(arg)?;
+        self.lower_factor_input(arg)?;
         self.push(NativeOp::Const(1.0))?;
         if name == "asinh" {
             self.pop_binary("asinh derivative magnitude")?;
@@ -5217,7 +5486,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         debug_assert_eq!(name, "acosh");
         self.append_arithmetic("Sub")?;
         self.append_unary(NativeOp::Sqrt)?;
-        self.lower(arg)?;
+        self.lower_factor_input(arg)?;
         self.push(NativeOp::Const(1.0))?;
         self.append_arithmetic("Add")?;
         self.append_unary(NativeOp::Sqrt)?;
@@ -5349,9 +5618,9 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
     }
 
     fn lower_planar_scale(&mut self, left: ExprId, right: ExprId) -> JitResult<()> {
-        self.lower(left)?;
+        self.lower_factor_input(left)?;
         self.append_unary(NativeOp::Abs)?;
-        self.lower(right)?;
+        self.lower_factor_input(right)?;
         self.append_unary(NativeOp::Abs)?;
         self.append_extremum(ExtremumOp::Max)
     }
@@ -5362,7 +5631,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         left: ExprId,
         right: ExprId,
     ) -> JitResult<()> {
-        self.lower(coordinate)?;
+        self.lower_factor_input(coordinate)?;
         self.lower_planar_scale(left, right)?;
         self.append_arithmetic("Div")
     }
@@ -5438,8 +5707,8 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
     }
 
     fn lower_arg_square(&mut self, arg: ExprId) -> JitResult<()> {
-        self.lower(arg)?;
-        self.lower(arg)?;
+        self.lower_factor_input(arg)?;
+        self.lower_factor_input(arg)?;
         self.append_arithmetic("Mul")
     }
 
