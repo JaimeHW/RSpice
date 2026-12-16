@@ -5,9 +5,10 @@ use super::{
     CanonicalIrArtifact, CfgFunction, CfgValueKind, ExprId, HirExprKind, ModelPlan, RowIntegral,
     RowTarget, RustBackendError, operator_spelling, state_file::StateFileExtensions, unsupported,
 };
-use crate::canonical_ir::cfg::CfgLaplaceTransfer;
+use crate::canonical_ir::cfg::{CfgLaplaceTransfer, CfgZiPolynomial};
 use crate::laplace::{StateSpaceFilter, laplace_roots_to_polynomial};
 use crate::rust_backend::expr::format_f64;
+use crate::zfilter::{ZiPolynomialLayout, ZiRuntimeLayout};
 use std::collections::HashMap;
 use std::fmt::Write;
 
@@ -22,6 +23,8 @@ pub(super) struct LaplaceSite {
 #[derive(Default)]
 pub(super) struct FilterPlan {
     pub(super) laplace: Vec<LaplaceSite>,
+    pub(super) zi: Vec<(ExprId, ZiRuntimeLayout)>,
+    history_fields: HashMap<ExprId, &'static str>,
     pub(super) coupled_tolerances: Vec<(usize, f64)>,
     pub(super) slots: HashMap<ExprId, usize>,
 }
@@ -33,6 +36,39 @@ impl FilterPlan {
     ) -> Result<Self, RustBackendError> {
         let mut plan = Self::default();
         for value in &function.values {
+            if let CfgValueKind::Zi {
+                operator,
+                numerator,
+                denominator,
+                direct_assignment,
+                ..
+            } = &value.kind
+            {
+                if plan.slots.contains_key(operator) {
+                    continue;
+                }
+                let polynomial = |p: &CfgZiPolynomial| match p {
+                    CfgZiPolynomial::Coefficients(values) => {
+                        ZiPolynomialLayout::Coefficients { len: values.len() }
+                    }
+                    CfgZiPolynomial::Roots(values) => {
+                        ZiPolynomialLayout::Roots { len: values.len() }
+                    }
+                };
+                let slot = plan.zi.len();
+                let layout = ZiRuntimeLayout {
+                    filter_id: slot,
+                    numerator: polynomial(numerator),
+                    denominator: polynomial(denominator),
+                    direct_assignment: *direct_assignment,
+                };
+                layout
+                    .validate_operand_budget()
+                    .map_err(|e| unsupported(artifact, format!("zi site {operator}: {e}")))?;
+                plan.slots.insert(*operator, slot);
+                plan.history_fields.insert(*operator, "zi");
+                plan.zi.push((*operator, layout));
+            }
             if let CfgValueKind::Laplace {
                 operator, transfer, ..
             } = &value.kind
@@ -107,7 +143,10 @@ impl FilterPlan {
     pub(super) fn emit_frequency(&self, sites: &[ExprId]) -> String {
         sites
             .iter()
-            .map(|id| format!("&self.generated_laplace[{}]", self.slots[id]))
+            .map(|id| match self.history_fields.get(id) {
+                Some(field) => format!("&self.histories.{field}[{}]", self.slots[id]),
+                None => format!("&self.generated_laplace[{}]", self.slots[id]),
+            })
             .collect::<Vec<_>>()
             .join(",")
     }
@@ -174,7 +213,74 @@ impl FilterPlan {
         out.push_str("        limit.is_finite().then_some(limit)\n    }\n");
     }
 
-    pub(super) fn extend(&self, runtime: &str, ext: &mut StateFileExtensions) {
+    pub(super) fn uses_histories(&self) -> bool {
+        !self.history_fields.is_empty()
+    }
+    fn extend_histories(
+        &self,
+        artifact: &CanonicalIrArtifact,
+        runtime: &str,
+        ext: &mut StateFileExtensions,
+    ) {
+        if !self.uses_histories() {
+            return;
+        }
+        ext.uses_histories = true;
+        writeln!(
+            ext.instance_fields,
+            "    pub(crate) histories:{runtime}::histories::GeneratedHistories,"
+        )
+        .unwrap();
+        ext.clone_fields
+            .push_str("            histories:self.histories.clone(),\n");
+        let digest =
+            blake3::hash(format!("{}:{}", artifact.hir_digest, artifact.mir_digest).as_bytes());
+        let identity: Vec<_> = digest
+            .as_bytes()
+            .chunks_exact(4)
+            .map(|chunk| u32::from_le_bytes(chunk.try_into().unwrap()))
+            .collect();
+        writeln!(
+            ext.new_initializers,
+            "            histories:{runtime}::histories::GeneratedHistories::new({identity:?},&["
+        )
+        .unwrap();
+        let polynomial = |p: ZiPolynomialLayout| {
+            format!(
+                "{runtime}::zfilter::ZiPolynomialLayout::{} {{len:{}}}",
+                if p.is_roots() {
+                    "Roots"
+                } else {
+                    "Coefficients"
+                },
+                p.definition_len()
+            )
+        };
+        for (_, layout) in &self.zi {
+            writeln!(ext.new_initializers,"                {runtime}::zfilter::ZiRuntimeLayout {{ filter_id:{}, numerator:{},denominator:{},direct_assignment:{} }},",layout.filter_id,polynomial(layout.numerator),polynomial(layout.denominator),layout.direct_assignment).unwrap();
+        }
+        ext.new_initializers.push_str("            ])?,\n");
+        ext.set_parameter_hook.push_str("self.histories.reset();\n");
+        ext.set_multiplicity_hook
+            .push_str("self.histories.reset();\n");
+        ext.validate_advance_state
+            .push_str("        self.histories.validate_commit(self.time)?;\n");
+        ext.apply_advance_state
+            .push_str("        self.histories.commit(self.time);\n");
+        ext.normalize_candidates
+            .push_str("        self.histories.begin_evaluation();\n");
+        ext.validate_checkpoint_ready
+            .push_str("        self.histories.validate_checkpoint_ready()?;\n");
+        ext.impl_methods.push_str("    /// The upcoming sample or transition corner. The host must land on this time.\n    pub fn next_filter_event_time(&self,time:f64)->Result<Option<f64>,String>{self.histories.next_event_time(time)}\n");
+    }
+
+    pub(super) fn extend(
+        &self,
+        artifact: &CanonicalIrArtifact,
+        runtime: &str,
+        ext: &mut StateFileExtensions,
+    ) {
+        self.extend_histories(artifact, runtime, ext);
         self.emit_tolerances(runtime, &mut ext.impl_methods);
         if self.laplace.is_empty() {
             return;

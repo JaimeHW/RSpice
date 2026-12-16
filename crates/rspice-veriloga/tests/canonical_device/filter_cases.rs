@@ -62,8 +62,13 @@ fn runtime_libraries() -> ([PathBuf; 2], Vec<String>) {
 }
 
 fn add_device(code: &mut String, name: &str, body: &str) {
+    let parameters = if name == "znd" {
+        "parameter real beta=1;"
+    } else {
+        ""
+    };
     let src = format!(
-        "module dut(x,y); inout x,y; electrical x,y; real aux; analog begin {body} end endmodule"
+        "module dut(x,y); inout x,y; electrical x,y; {parameters} real aux; analog begin {body} end endmodule"
     );
     let (state, stamp, noise) = generated_parts(&src, name);
     writeln!(code,"mod {name} {{ pub mod state {{\n{}\n}} pub mod stamp {{\n{}\n}} pub mod noise {{\n{}\n}} pub use state::Instance; }}",indent(&state),indent(&stamp),indent(&noise)).unwrap();
@@ -85,6 +90,15 @@ fn generated_filters_stamp_retry_and_resume_with_the_real_runtime() {
         ("cap", "I(y)<+ddt(laplace_zd(V(x),,'{1,1}));"),
         ("origin", "I(y)<+laplace_nd(V(x),'{2},'{0,1},1e-4);"),
         ("tol", "I(y)<+laplace_nd(V(x),'{2},'{1,3},1e-4);"),
+        ("znd", "aux=zi_nd(V(x,y),'{beta},'{1,-0.5},1,0); I(y)<+aux;"),
+        ("znp", "aux=zi_np(V(x),'{1},'{0.5,0},1,0); I(y)<+aux;"),
+        ("zzp", "aux=zi_zp(V(x),'{0,0},'{0.5,0},1,0); I(y)<+aux;"),
+        ("zzd", "aux=zi_zd(V(x),'{0,0},'{1,-0.5},1,0); I(y)<+aux;"),
+        ("zramp", "I(y)<+zi_nd(V(x),'{1},'{1},1,0.5,0.25);"),
+        (
+            "zchain",
+            "aux=zi_nd(V(x),'{1},'{1,-0.5},1,0); I(y)<+laplace_nd(aux,'{1},'{1,1});",
+        ),
     ] {
         add_device(&mut code, name, body);
     }

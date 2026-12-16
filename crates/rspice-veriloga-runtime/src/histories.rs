@@ -1,0 +1,213 @@
+//! Accepted histories for generated sampled and time-domain filters.
+//!
+//! Models without these operators have no store. Trial snapshots contain
+//! speculative work only, separate from the potentially long accepted record.
+//! Persistent lanes are cold and self-describing. Their order is fixed by the
+//! generated layout and exact 64-bit values never pass through a lossy cast.
+
+use crate::zfilter::{GeneratedZi, ZiRuntimeLayout, ZiTrial};
+
+const VERSION: f64 = 1.;
+
+#[derive(Clone, Debug)]
+pub struct GeneratedHistories {
+    identity: [u32; 8],
+    pub zi: Box<[GeneratedZi]>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct GeneratedHistoryTrial {
+    zi: Box<[ZiTrial]>,
+}
+
+impl GeneratedHistories {
+    pub fn new(identity: [u32; 8], zi: &[ZiRuntimeLayout]) -> Result<Self, String> {
+        let zi = zi
+            .iter()
+            .copied()
+            .map(GeneratedZi::new)
+            .collect::<Result<_, _>>()?;
+        Ok(Self { identity, zi })
+    }
+
+    pub fn reset(&mut self) {
+        for f in &mut self.zi {
+            f.reset();
+        }
+    }
+
+    pub fn begin_evaluation(&mut self) {
+        for f in &mut self.zi {
+            f.begin_evaluation();
+        }
+    }
+
+    pub fn capture_trial(&self) -> Box<GeneratedHistoryTrial> {
+        Box::new(GeneratedHistoryTrial {
+            zi: self.zi.iter().map(GeneratedZi::capture_trial).collect(),
+        })
+    }
+
+    pub fn restore_trial(&mut self, trial: &GeneratedHistoryTrial) {
+        assert_eq!(self.zi.len(), trial.zi.len());
+        for (f, t) in self.zi.iter_mut().zip(&trial.zi) {
+            f.restore_trial(t);
+        }
+    }
+
+    pub fn validate_commit(&self, time: f64) -> Result<(), String> {
+        for f in &self.zi {
+            f.validate_commit(time)?;
+        }
+        Ok(())
+    }
+
+    pub fn commit(&mut self, time: f64) {
+        for f in &mut self.zi {
+            f.commit(time);
+        }
+    }
+
+    /// The host lands on sample edges and visible transition corners.
+    pub fn next_event_time(&self, time: f64) -> Result<Option<f64>, String> {
+        let mut bound = f64::INFINITY;
+        for f in &self.zi {
+            if let Some(edge) = f.next_event_time(time)? {
+                bound = bound.min(edge);
+            }
+        }
+        Ok(bound.is_finite().then_some(bound))
+    }
+
+    pub fn validate_checkpoint_ready(&self) -> Result<(), String> {
+        for f in &self.zi {
+            f.validate_checkpoint_ready()?;
+        }
+        Ok(())
+    }
+
+    pub fn write_accepted(&self, out: &mut Vec<f64>, params: &[f64], given: &[bool]) {
+        let start = out.len();
+        out.push(VERSION);
+        out.extend(self.identity.map(f64::from));
+        out.push(params.len() as f64);
+        for (&param, &explicit) in params.iter().zip(given) {
+            write_u64(out, param.to_bits());
+            out.push(f64::from(explicit));
+        }
+        out.push(self.zi.len() as f64);
+        for f in &self.zi {
+            f.write_accepted(out);
+        }
+        write_u64(out, checksum(&out[start..]));
+    }
+
+    /// Reconstruct independently of the destination. A malformed tail cannot
+    /// leave a prefix of the accepted histories restored.
+    pub fn read_accepted(
+        &self,
+        lanes: &[f64],
+        params: &[f64],
+        given: &[bool],
+    ) -> Result<Self, String> {
+        let mut r = Lanes(lanes);
+        r.expect(VERSION, "version")?;
+        for word in self.identity {
+            r.expect(f64::from(word), "definition")?;
+        }
+        r.expect(params.len() as f64, "parameter count")?;
+        for (&param, &explicit) in params.iter().zip(given) {
+            if r.u64()? != param.to_bits() || r.flag()? != explicit {
+                return Err("generated filter history parameter mismatch".into());
+            }
+        }
+        r.expect(self.zi.len() as f64, "zi site count")?;
+        let zi = self
+            .zi
+            .iter()
+            .map(|f| f.read_accepted(&mut r))
+            .collect::<Result<_, _>>()?;
+        let used = lanes.len() - r.0.len();
+        if r.u64()? != checksum(&lanes[..used]) {
+            return Err("corrupt generated filter history checksum".into());
+        }
+        if !r.0.is_empty() {
+            return Err("unexpected trailing generated filter history".into());
+        }
+        Ok(Self {
+            identity: self.identity,
+            zi,
+        })
+    }
+}
+
+/// Stable FNV-1a over IEEE words detects accidental finite-lane edits to an
+/// otherwise valid record. Each operator still validates its own invariants.
+fn checksum(values: &[f64]) -> u64 {
+    values
+        .iter()
+        .flat_map(|x| x.to_le_bytes())
+        .fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+        })
+}
+
+pub(crate) fn write_u64(out: &mut Vec<f64>, value: u64) {
+    out.extend([f64::from((value >> 32) as u32), f64::from(value as u32)]);
+}
+
+pub(crate) struct Lanes<'a>(&'a [f64]);
+
+impl Lanes<'_> {
+    pub(crate) fn value(&mut self) -> Result<f64, String> {
+        let Some((&value, rest)) = self.0.split_first() else {
+            return Err("truncated generated filter history".into());
+        };
+        self.0 = rest;
+        if value.is_finite() {
+            Ok(value)
+        } else {
+            Err("non-finite generated filter history".into())
+        }
+    }
+    pub(crate) fn flag(&mut self) -> Result<bool, String> {
+        match self.value()? {
+            0. => Ok(false),
+            1. => Ok(true),
+            _ => Err("invalid generated filter history flag".into()),
+        }
+    }
+    pub(crate) fn expect(&mut self, value: f64, field: &str) -> Result<(), String> {
+        if self.value()?.to_bits() != value.to_bits() {
+            return Err(format!("generated filter history {field} mismatch"));
+        }
+        Ok(())
+    }
+    pub(crate) fn u64(&mut self) -> Result<u64, String> {
+        let mut word = || {
+            let value = self.value()?;
+            let word = value as u32;
+            if f64::from(word).to_bits() != value.to_bits() {
+                return Err("invalid generated filter history integer lane".to_string());
+            }
+            Ok(u64::from(word))
+        };
+        Ok((word()? << 32) | word()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn wide_integers_never_round_or_saturate() {
+        for value in [0, 1, (1u64 << 53) + 1, u64::MAX] {
+            let mut lanes = vec![];
+            write_u64(&mut lanes, value);
+            assert_eq!(Lanes(&lanes).u64().unwrap(), value);
+        }
+        for bad in [-1., 0.5, 4294967296., f64::NAN, f64::INFINITY] {
+            assert!(Lanes(&[0., bad]).u64().is_err());
+        }
+    }
+}

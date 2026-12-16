@@ -2205,6 +2205,29 @@ impl ModelPlan {
             }
         }
 
+        if !self.filters.zi.is_empty() {
+            shape.section("zi-v1", self.filters.zi.len());
+            for &(operator, layout) in &self.filters.zi {
+                shape.operator(
+                    "zi",
+                    layout.filter_id,
+                    expression(operator)?.span,
+                    None,
+                    &[
+                        "frozen:bool",
+                        "clock:u64",
+                        "input_history:f64:finite",
+                        "output_history:f64:finite",
+                        "hold_and_ramp:f64:finite",
+                    ],
+                );
+                for p in [layout.numerator, layout.denominator] {
+                    shape.u64(p.definition_len() as u64);
+                    shape.u64(u64::from(p.is_roots()));
+                }
+                shape.u64(u64::from(layout.direct_assignment));
+            }
+        }
         if !self.filters.coupled_tolerances.is_empty() {
             shape.section("laplace-row", self.filters.coupled_tolerances.len());
             for &(slot, abstol) in &self.filters.coupled_tolerances {
@@ -3711,6 +3734,9 @@ impl ModelPlan {
         }
         if !self.initialization.is_empty() {
             out.push_str("        self.initialize_analysis(ctx);\n        if ctx.evaluation_failed() || !self.canonical_initialization_valid { return; }\n");
+        }
+        if self.filters.uses_histories() {
+            out.push_str("        if ctx.integration_operators_enabled() { self.histories.begin_evaluation(); }\n");
         }
         if !self.filters.laplace.is_empty() {
             out.push_str("        if ctx.integration_operators_enabled() { for f in self.generated_laplace.iter_mut() { f.begin_evaluation(); } }\n");
@@ -5620,7 +5646,8 @@ let idtmod_branch_derivative = |primal: f64, ic: f64, modulus: f64, offset: f64,
         self.push_limit_state_fields(&mut extensions);
         self.push_timestep_bound_state_fields(&mut extensions);
         self.push_discontinuity_state_fields(artifact, &mut extensions);
-        self.filters.extend(&options.runtime_path, &mut extensions);
+        self.filters
+            .extend(artifact, &options.runtime_path, &mut extensions);
         self.push_event_control_state_fields(&mut extensions);
         if !self.initialization.is_empty() {
             extensions
@@ -6696,15 +6723,6 @@ fn reject_unsupported_kinds(
                     format!(
                         "the {} event control in the direct generated-Rust backend; use the VM, native JIT, or WebAssembly JIT runtime so the event takes effect at its instant",
                         operator_spelling(artifact, *operator, family)
-                    ),
-                ));
-            }
-            CfgValueKind::Zi { operator, .. } | CfgValueKind::ZiDerivative { operator, .. } => {
-                return Err(unsupported(
-                    artifact,
-                    format!(
-                        "a {} sampled filter in the direct generated-Rust backend; use the VM, native JIT, or WebAssembly JIT runtime so the sample schedule and its accepted history are preserved",
-                        operator_spelling(artifact, *operator, "zi")
                     ),
                 ));
             }

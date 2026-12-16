@@ -106,7 +106,122 @@ fn origin_pole() {
     assert!(i.laplace_truncation_limit(1., 1e-3).is_none());
 }
 
+fn sampled_filters() {
+    let be = |dt| GeneratedDdtCoefficients::backward_euler(dt).unwrap();
+    let a = 1. - 0.5 * 1_f64.cos();
+    let b = 0.5 * 1_f64.sin();
+    let re = a / (a * a + b * b);
+    let im = -b / (a * a + b * b);
+    macro_rules! sampled {
+        ($name:ident) => {{
+            println!("testing {}", stringify!($name));
+            let mut i = $name::Instance::new(&[1, 2]);
+            assert_eq!(i.next_filter_event_time(0.).unwrap(), None);
+            let (y, g, ..) = sample!(i, 2., 0., 0., be(0.), false);
+            check(y, 2.);
+            check(g, 1.);
+            let trial = i.capture_rollback_state();
+            sample!(i, 99., 0., 0., be(0.), false);
+            i.restore_rollback_state(&trial);
+            i.validate_advance_state().unwrap();
+            i.apply_validated_advance_state();
+            i.validate_checkpoint_ready().unwrap();
+            let cp = i.capture_persistent_state();
+            check(i.next_filter_event_time(0.).unwrap().unwrap(), 1.);
+            let mut j = $name::Instance::new(&[1, 2]);
+            j.restore_persistent_state(&cp).unwrap();
+            for (t, x, want, gain) in [
+                (0.5, -4., 2., 0.),
+                (1., 3., 4., 1.),
+                (1.5, 7., 4., 0.),
+                (2., 0., 2., 1.),
+            ] {
+                let original = sample!(i, x, t, 0.5, be(0.5), false);
+                assert_eq!(original, sample!(j, x, t, 0.5, be(0.5), false));
+                check(original.0, want);
+                check(original.1, gain);
+                i.validate_advance_state().unwrap();
+                i.apply_validated_advance_state();
+                j.validate_advance_state().unwrap();
+                j.apply_validated_advance_state();
+            }
+            let (_, _, r, s) = sample!(i, 4., 0., 0., be(0.), true);
+            check(r, re);
+            check(s, im);
+            cp
+        }};
+    }
+    let cp = sampled!(znd);
+    sampled!(znp);
+    sampled!(zzp);
+    sampled!(zzd);
+    let mut j = znd::Instance::new(&[1, 2]);
+    for n in 0..cp.event_variables.len() {
+        let mut corrupt = cp.clone();
+        corrupt.event_variables[n] += 1.;
+        assert!(
+            j.restore_persistent_state(&corrupt).is_err(),
+            "accepted changed lane {n}"
+        );
+        corrupt.event_variables.truncate(n);
+        assert!(
+            j.restore_persistent_state(&corrupt).is_err(),
+            "accepted prefix {n}"
+        );
+    }
+    let mut corrupt = cp.clone();
+    corrupt.event_variables.push(0.);
+    assert!(j.restore_persistent_state(&corrupt).is_err());
+    assert!(
+        znp::Instance::new(&[1, 2])
+            .restore_persistent_state(&cp)
+            .is_err()
+    );
+    j.set_parameter("beta", 2.).unwrap();
+    j.finalize_parameters().unwrap();
+    assert!(j.restore_persistent_state(&cp).is_err());
+    let (y, g, ..) = sample!(j, 2., 0., 0., be(0.), false);
+    check(y, 4.);
+    check(g, 2.);
+    let mut ramp = zramp::Instance::new(&[1, 2]);
+    for (t, x, y, edge) in [
+        (0., 4., 0., 0.25),
+        (0.25, 4., 0., 0.75),
+        (0.5, 6., 2., 0.75),
+        (0.75, 7., 4., 1.25),
+    ] {
+        let result = sample!(ramp, x, t, 0.25, be(0.25), false);
+        check(result.0, y);
+        check(result.1, 0.);
+        ramp.validate_advance_state().unwrap();
+        ramp.apply_validated_advance_state();
+        check(ramp.next_filter_event_time(t).unwrap().unwrap(), edge);
+    }
+    let mut chain = zchain::Instance::new(&[1, 2]);
+    let (_, _, r, s) = sample!(chain, 4., 0., 0., be(0.), true);
+    check(r, (re + im) / 2.);
+    check(s, (im - re) / 2.);
+    // Explicitly stepping past an edge must not manufacture its input.
+    j.validate_advance_state().unwrap();
+    j.apply_validated_advance_state();
+    j.set_timepoint(1.01, 1.01, be(1.01));
+    j.begin_stateful_evaluation();
+    point(3., false, |ctx, s, _| {
+        j.stamp(ctx, s);
+        assert!(matches!(
+            ctx.take_evaluation_error(),
+            Some(GeneratedEvaluationError::Operator {
+                operator: "zi",
+                slot: 0,
+                ..
+            })
+        ));
+    });
+    assert!(j.validate_advance_state().is_err());
+}
+
 fn main() {
+    sampled_filters();
     let be = |dt| GeneratedDdtCoefficients::backward_euler(dt).unwrap();
     let trap =
         GeneratedDdtCoefficients::from_companion_values(2., 2., 0., false, true, 0.5).unwrap();

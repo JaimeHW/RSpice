@@ -2628,11 +2628,67 @@ impl<'a> Emitter<'a> {
                     )
                 }
             }
-            CfgValueKind::Zi { .. } | CfgValueKind::ZiDerivative { .. } => {
-                return Err(EmitError::UnsupportedStatefulOperator {
-                    value,
-                    operator: "zi filter",
-                });
+            CfgValueKind::Zi {
+                operator,
+                input,
+                numerator,
+                denominator,
+                period,
+                transition,
+                first_transition,
+                ..
+            }
+            | CfgValueKind::ZiDerivative {
+                operator,
+                input_derivative: input,
+                numerator,
+                denominator,
+                period,
+                transition,
+                first_transition,
+                ..
+            } => {
+                let slot = bindings.filter_slots.get(operator).ok_or(
+                    EmitError::UnsupportedStatefulOperator {
+                        value,
+                        operator: "zi filter",
+                    },
+                )?;
+                let derivative = matches!(
+                    &self.function.values[usize::from(value)].kind,
+                    CfgValueKind::ZiDerivative { .. }
+                );
+                // Supply definition operands lazily. The last two helper lanes
+                // belong to the changing action and transition, passed separately.
+                let operands = numerator
+                    .operands()
+                    .into_iter()
+                    .chain(denominator.operands())
+                    .chain([*period, *first_transition])
+                    .map(|x| self.numeric_operand(x))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let transition = self.numeric_operand(*transition);
+                let action = if bindings.frozen_filters {
+                    "observe"
+                } else {
+                    "evaluate"
+                };
+                let emit = |x: &str| {
+                    format!(
+                        "self.histories.zi[{slot}].{action}::<{derivative},_>(ctx,self.time,{x},{transition},||[{operands},0.0,0.0])"
+                    )
+                };
+                let width = self.function.lanes_of(value).map_or(1, <[u32]>::len);
+                if width == 1 {
+                    emit(&self.lane_element(*input, 0))
+                } else {
+                    format!(
+                        "{}(std::array::from_fn(|i|{}))",
+                        lane_type_name(width),
+                        emit(&format!("({})[i]", self.operand(*input)))
+                    )
+                }
             }
             CfgValueKind::EvaluationInputIndexed { base, len, index } => format!(
                 "{}(&{}, {}, {base}usize, {len}usize)",

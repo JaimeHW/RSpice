@@ -20,7 +20,10 @@
 #[cfg(any(feature = "serde", test))]
 use serde::{Deserialize, Deserializer, Serialize};
 
+mod generated;
 mod layout;
+pub use generated::GeneratedZi;
+pub(crate) use generated::ZiTrial;
 pub use layout::{ZiPolynomialLayout, ZiRuntimeLayout};
 
 const TIME_ULPS: f64 = 8.0;
@@ -90,7 +93,7 @@ pub fn validate_zi_runtime_operand_budget(
     Ok(total)
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(any(feature = "serde", test), derive(Serialize, Deserialize))]
 enum Candidate {
     Failed,

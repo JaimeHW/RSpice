@@ -1803,7 +1803,7 @@ endmodule
     // `idt` is written with its initial condition: the one-argument form is
     // given a solver equation by semantic lowering rather than an integrator
     // node, so it never reaches the kind this row is about.
-    let emitted: [EmittedCase; 4] = [
+    let emitted: [EmittedCase; 6] = [
         ("idt", "1.0e-3 * idt(V(p, n), 0.0)", |kind| {
             matches!(kind, CfgValueKind::Idt { .. })
         }),
@@ -1822,6 +1822,16 @@ endmodule
             "1.0e-3 * laplace_zp(V(p, n), '{0.0, 0.0}, '{-1.0e6, 0.0})",
             |kind| matches!(kind, CfgValueKind::Laplace { .. }),
         ),
+        (
+            "zi_nd",
+            "1.0e-3 * zi_nd(V(p, n), '{1.0}, '{1.0, 1.0}, 1.0e-9)",
+            |kind| matches!(kind, CfgValueKind::Zi { .. }),
+        ),
+        (
+            "zi_zp",
+            "1.0e-3 * zi_zp(V(p, n), '{0.0, 0.0}, '{0.5, 0.0}, 1.0e-9)",
+            |kind| matches!(kind, CfgValueKind::Zi { .. }),
+        ),
     ];
     for (name, expression, kind) in emitted {
         let artifact = artifact_of(name, expression);
@@ -1836,7 +1846,7 @@ endmodule
     // What is still refused, in the spelling the refusal reports. A filter is
     // named by the spelling the source wrote rather than by the form it
     // reduces to, so both spellings of each filter family are pinned.
-    let refused: [RefusedCase; 4] = [
+    let refused: [RefusedCase; 2] = [
         (
             "absdelay",
             "1.0e-3 * absdelay(V(p, n), 1.0e-9)",
@@ -1848,18 +1858,6 @@ endmodule
             "1.0e-3 * slew(V(p, n), 1.0e6)",
             "rate-limited slew",
             |kind| matches!(kind, CfgValueKind::Slew { .. }),
-        ),
-        (
-            "zi_nd",
-            "1.0e-3 * zi_nd(V(p, n), '{1.0}, '{1.0, 1.0}, 1.0e-9)",
-            "a zi_nd sampled filter",
-            |kind| matches!(kind, CfgValueKind::Zi { .. }),
-        ),
-        (
-            "zi_zp",
-            "1.0e-3 * zi_zp(V(p, n), '{0.0, 0.0}, '{0.5, 0.0}, 1.0e-9)",
-            "a zi_zp sampled filter",
-            |kind| matches!(kind, CfgValueKind::Zi { .. }),
         ),
     ];
     for (name, expression, expected, kind) in refused {

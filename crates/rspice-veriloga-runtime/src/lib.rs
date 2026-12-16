@@ -29,6 +29,7 @@ mod complex_arithmetic;
 mod descriptor;
 mod event_control;
 mod ground_reference;
+pub mod histories;
 pub mod integer;
 mod integration;
 mod integration_state;
@@ -453,6 +454,9 @@ pub struct GeneratedVerilogARollbackState {
     /// Task models retain the exact delivery and candidate state during solver
     /// rollback. Numerical-only models leave this unallocated.
     pub analog_effects: Option<Box<AnalogEffectJournal>>,
+    /// Sampled and time-domain trial records only. Accepted delay lines stay
+    /// on the instance for the lifetime of the Newton pass.
+    pub histories: Option<Box<histories::GeneratedHistoryTrial>>,
 }
 
 pub const GENERATED_PERSISTENT_STATE_VERSION: u32 = 5;

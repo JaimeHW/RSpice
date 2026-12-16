@@ -576,7 +576,7 @@ endmodule
             .compile_runtime_with_qualifications(source, None, qualification_only)
             .unwrap_or_else(|error| panic!("{operator} runtime compilation failed: {error}"));
         let generated = report.targets.get(RuntimeTarget::GeneratedRust);
-        if operator == "Laplace" {
+        if matches!(operator, "Laplace" | "Zi") {
             assert_eq!(
                 generated.readiness,
                 RuntimeTargetReadiness::Available,

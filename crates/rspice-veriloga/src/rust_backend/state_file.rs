@@ -60,6 +60,7 @@ pub(super) struct StateFileExtensions {
     pub uses_cross_event_state: bool,
     pub uses_analog_tasks: bool,
     pub uses_point_analog_tasks: bool,
+    pub uses_histories: bool,
     pub uses_initialization: bool,
     pub params_visibility: &'static str,
     pub support_types: String,
@@ -107,6 +108,7 @@ impl Default for StateFileExtensions {
             uses_cross_event_state: false,
             uses_analog_tasks: false,
             uses_point_analog_tasks: false,
+            uses_histories: false,
             uses_initialization: false,
             params_visibility: "pub",
             support_types: String::new(),
@@ -664,13 +666,22 @@ pub(super) fn generate_state_file_with_extensions(
     out.push_str("        flags.extend_from_slice(&self.stamp_state.ddt_candidate_valid);\n");
     out.push_str("        flags.extend_from_slice(&self.stamp_state.idt_candidate_valid);\n");
     out.push_str(&extensions.rollback_capture_flags);
-    if idtmod_state_count > 0 {
+    if extensions.uses_histories {
+        out.push_str("        GeneratedVerilogARollbackState { values, flags, histories: Some(self.histories.capture_trial()), ");
+        if idtmod_state_count > 0 {
+            out.push_str("idtmod: self.idtmod_state.to_vec(), ");
+        }
+        if extensions.uses_analog_tasks {
+            out.push_str("analog_effects: self.analog_effects.clone(), ");
+        }
+        out.push_str("..Default::default() }\n");
+    } else if idtmod_state_count > 0 {
         let effects = if extensions.uses_analog_tasks {
             "self.analog_effects.clone()"
         } else {
             "None"
         };
-        writeln!(out, "        GeneratedVerilogARollbackState {{ values, flags, idtmod: self.idtmod_state.to_vec(), analog_effects: {effects} }}").unwrap();
+        writeln!(out, "        GeneratedVerilogARollbackState {{ values, flags, idtmod: self.idtmod_state.to_vec(), analog_effects: {effects}, ..Default::default() }}").unwrap();
     } else if extensions.uses_analog_tasks {
         out.push_str("        GeneratedVerilogARollbackState { values, flags, analog_effects: self.analog_effects.clone(), ..Default::default() }\n");
     } else {
@@ -750,6 +761,9 @@ pub(super) fn generate_state_file_with_extensions(
     out.push_str("        self.stamp_state.idt_candidate_valid.copy_from_slice(field);\n");
     out.push_str("        rollback_flags = remaining;\n");
     out.push_str(&extensions.rollback_restore_fields);
+    if extensions.uses_histories {
+        out.push_str("        self.histories.restore_trial(state.histories.as_deref().expect(\"generated history rollback\"));\n");
+    }
     if extensions.uses_analog_tasks {
         out.push_str("        self.analog_effects.clone_from(&state.analog_effects);\n");
     }
@@ -832,12 +846,24 @@ pub(super) fn generate_state_file_with_extensions(
         out.push_str("        self.event_state_accepted.fill(0.0);\n        self.event_state_candidate.fill(0.0);\n");
     }
     out.push_str("        self.reset_analog_tasks();\n");
+    if extensions.uses_histories {
+        // Analysis restart is the only reset permitted to discard accepted
+        // filter histories. Preserve those if initialization itself can fail.
+        if extensions.uses_initialization {
+            out.push_str("        let accepted_histories = self.histories.clone();\n");
+        }
+        out.push_str("        self.histories.reset();\n");
+    }
     out.push_str(&extensions.reset_analysis_state);
     if idtmod_state_count > 0 {
         out.push_str("        self.idtmod_state.fill_with(GeneratedIdtModState::default);\n");
     }
     if extensions.uses_initialization {
-        out.push_str("        self.initialize_analysis(ctx);\n        if ctx.evaluation_failed() { self.restore_rollback_state(&rollback); return; }\n");
+        if extensions.uses_histories {
+            out.push_str("        self.initialize_analysis(ctx);\n        if ctx.evaluation_failed() { self.histories=accepted_histories; self.restore_rollback_state(&rollback); return; }\n");
+        } else {
+            out.push_str("        self.initialize_analysis(ctx);\n        if ctx.evaluation_failed() { self.restore_rollback_state(&rollback); return; }\n");
+        }
     }
     out.push_str("        self.time = 0.0;\n        self.timestep = 0.0;\n        self.ddt_coefficients = GeneratedDdtCoefficients::inactive();\n");
     out.push_str(&extensions.after_begin_analysis);
@@ -845,11 +871,12 @@ pub(super) fn generate_state_file_with_extensions(
     out.push_str(
         "    #[doc(hidden)]\n    pub fn capture_persistent_state(&self) -> GeneratedVerilogAPersistentState {\n",
     );
-    let event_variables_mutability = if extensions.checkpoint_event_capture.is_empty() {
-        ""
-    } else {
-        "mut "
-    };
+    let event_variables_mutability =
+        if extensions.checkpoint_event_capture.is_empty() && !extensions.uses_histories {
+            ""
+        } else {
+            "mut "
+        };
     if event_state_count > 0 {
         out.push_str(&format!(
             "        let {event_variables_mutability}event_variables = self.event_state_accepted.to_vec();\n"
@@ -860,6 +887,9 @@ pub(super) fn generate_state_file_with_extensions(
         ));
     }
     out.push_str(&extensions.checkpoint_event_capture);
+    if extensions.uses_histories {
+        out.push_str("        self.histories.write_accepted(&mut event_variables,&self.params.values,self.param_given.as_ref());\n");
+    }
     out.push_str("        GeneratedVerilogAPersistentState {\n");
     out.push_str("            ddt_previous: self.stamp_state.ddt_previous.to_vec(),\n");
     out.push_str("            ddt_older: self.stamp_state.ddt_older.to_vec(),\n");
@@ -893,11 +923,14 @@ pub(super) fn generate_state_file_with_extensions(
     out.push_str("        }\n");
     let persistent_event_lane_count =
         event_state_count.saturating_add(extensions.persistent_event_lane_count);
-    out.push_str(&format!(
-        "        if state.event_variables.len() != {persistent_event_lane_count} {{\n"
-    ));
-    out.push_str(&format!("            return Err(format!(\"generated event-state checkpoint shape mismatch: expected {persistent_event_lane_count}, found {{}}\", state.event_variables.len()));\n"));
-    out.push_str("        }\n");
+    if !extensions.uses_histories || persistent_event_lane_count > 0 {
+        let test = if extensions.uses_histories { "<" } else { "!=" };
+        out.push_str(&format!(
+            "        if state.event_variables.len() {test} {persistent_event_lane_count} {{\n"
+        ));
+        out.push_str(&format!("            return Err(format!(\"generated event-state checkpoint shape mismatch: expected {persistent_event_lane_count}, found {{}}\", state.event_variables.len()));\n"));
+        out.push_str("        }\n");
+    }
     out.push_str("        if state.ddt_previous.iter().chain(&state.ddt_older).chain(&state.ddt_derivative_previous).chain(&state.idt_previous).chain(&state.idt_older).chain(&state.idt_input_previous).chain(&state.limiter_anchor).any(|value| !value.is_finite()) {\n");
     out.push_str("            return Err(\"generated Verilog-A checkpoint contains non-finite persistent state\".to_string());\n");
     out.push_str("        }\n");
@@ -906,6 +939,12 @@ pub(super) fn generate_state_file_with_extensions(
     out.push_str("        }\n");
     out.push_str(&extensions.checkpoint_event_validate);
     out.push_str(&extensions.checkpoint_shape_checks);
+    if extensions.uses_histories {
+        let _ = writeln!(
+            out,
+            "        self.histories.read_accepted(&state.event_variables[{persistent_event_lane_count}..],&self.params.values,self.param_given.as_ref())?;"
+        );
+    }
     out.push_str("        Ok(())\n");
     out.push_str("    }\n\n");
     out.push_str("    #[doc(hidden)]\n    pub fn restore_persistent_state(&mut self, state: &GeneratedVerilogAPersistentState) -> Result<(), String> {\n");
@@ -952,6 +991,12 @@ pub(super) fn generate_state_file_with_extensions(
     out.push_str("        self.stamp_state.ddt_candidate_valid.fill(false);\n");
     out.push_str("        self.stamp_state.idt_candidate_valid.fill(false);\n");
     out.push_str(&extensions.checkpoint_restore_fields);
+    if extensions.uses_histories {
+        let _ = writeln!(
+            out,
+            "        self.histories=self.histories.read_accepted(&state.event_variables[{persistent_event_lane_count}..],&self.params.values,self.param_given.as_ref())?;"
+        );
+    }
     out.push_str("        self.reset_analog_tasks();\n");
     out.push_str("        Ok(())\n");
     out.push_str("    }\n\n");
