@@ -2707,3 +2707,23 @@ fn standalone_switches_jointly_settle_overlapping_inout_aliases() {
         "1111\n11zz\n0000\nzzzz\n"
     );
 }
+
+#[test]
+fn plain_verilog_escaped_commas_are_signal_name_characters() {
+    let source = r#"module top;
+        reg \a,b.1 ;
+        initial begin \a,b.1 =1; $display("%b",\a,b.1 ); end
+    endmodule"#;
+    let options = HdlTestbenchOptions {
+        verilog_mode: true,
+        ..Default::default()
+    };
+    assert_eq!(stdout(&testbench(&[("id.v", source)], &options)), "1\n");
+    assert!(
+        run_digital_testbench(
+            &[(std::path::PathBuf::from("bad.v"), source.to_owned())],
+            &Default::default()
+        )
+        .is_err()
+    );
+}
