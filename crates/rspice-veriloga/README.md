@@ -104,15 +104,33 @@ let device = VerilogADevice::try_new("R1", report.model, &[1, 0])?;
 
 ## Compilation and execution
 
-| What to check | Behavior | Evidence |
+### Capability matrix
+
+This snapshot covers RSpice 0.1.0 as of 2026-12-15 with
+[canonical IR 207](src/canonical_ir/metadata.rs) and
+[browser JIT ABI 22](src/wasm_jit/mod.rs). For a particular run, record the
+target, build features and [reported backend](../rspice-core/tests/veriloga/execution_backends.rs).
+
+| Source or backend | What it can establish | Checks and limits |
 | :--- | :--- | :--- |
-| Source and ports | `rspice compile-va model.va --show-usage` reports the module interface and emits an example instance. Vector terminals consume one SPICE node per bit, starting at the left index. | [CLI port and header tests](../rspice-cli/tests/compile_va.rs) |
-| Executable construction | `--backend native` constructs the selected module with its default parameters. Use `rspice run` to solve a deck with instance overrides. | [Qualification](../rspice-cli/tests/compile_va.rs) and [deck runs](../rspice-cli/tests/veriloga_diagnostics.rs) |
-| Backends | Desktop builds can use the interpreter or native JIT. The browser JIT requires a compatible worker. Pre-generated Rust devices carry the model equations chosen at generation. | [Runtime reports](../rspice-core/tests/veriloga/execution_backends.rs), [browser gate](../../tools/ci/check_wasm_jit_browser.py), [generated models](tests/canonical_device.rs) |
-| Mixed analyses | `.op` solves a coupled time-zero point. `.tran` advances events. `.dc` carries the held state. AC, noise, sensitivity, transfer function and pole-zero analyses linearize about the held equilibrium. A running discrete state precludes periodic analysis. | [Analysis and refusal tests](../rspice-core/tests/veriloga/capability_refusals.rs) |
-| Electrical boundaries | Basic and [detail discipline resolution](#discipline-resolution) support merged and split boundaries. | [Resolution](src/connect/tests.rs) and [boundary levels](../rspice-core/tests/veriloga/boundary_supply_derivation.rs) |
-| Digital timing | `specify` supports conditional and edge-sensitive paths and pulse limits. [SDF annotation](#sdf-annotation) applies external delays and timing checks. | [Path timing](../rspice-core/src/xspice/verilog/tests/specify.rs) and [SDF tests](../rspice-core/src/xspice/verilog/tests/sdf.rs) |
-| Real nets | Plain `wreal` permits one driver by default. `wrealsum`, `wrealavg`, `wrealmin` and `wrealmax` combine numeric drivers. [Four-state real nets](#four-state-real-nets) can also carry X and Z. | [Numeric resolution](tests/digital_process_execution.rs) and [four-state resolution](../rspice-core/src/xspice/verilog/tests/wreal4state.rs) |
+| `.va` and `.vams` | Both use the Verilog-AMS 2.4 subset. `compile-va --show-usage` prints a deck example, expanding vector ports from the left index. | [Interface and instantiation](../rspice-cli/tests/compile_va.rs). Run a deck to exercise overrides and measure the outputs. |
+| Project or browser source | A virtual bundle supplies the source, dependencies and build profile. Built-in headers remain available. | [Saved profiles, relocation and export](../rspice-cli/tests/compile_va.rs). A virtual compile cannot read arbitrary files from the host. |
+| Bytecode VM and native JIT | The interpreter runs bytecode. `compile-va --backend native` requires native construction with module defaults. | [Target checks](tests/runtime_compile_report.rs). The [comparison of both compiler paths](tests/route_parity.rs) requires x86-64 and `native-bytecode-contract-tests`. AArch64 needs its own run. |
+| Browser JIT | The worker instantiates a WebAssembly module per model. | [Browser check](../../tools/ci/check_wasm_jit_browser.py) requires the packaged worker and Chrome or Chromium. Compiling a bundle alone leaves worker execution unverified. |
+| Generated Rust | Offline generation builds selected analog models. The [emitter](src/rust_backend/canonical.rs) excludes `$stop`, `$fatal` and file output. | [Backend checks](tests/runtime_compile_report.rs) reject `laplace_*`, `zi_*`, `absdelay`, `transition` and rate-limited `slew`. [Catalog comparisons](../../tools/rspice-conformance/src/bin/rspice_veriloga_golden.rs) distinguish stored values from numerical derivative checks. |
+
+| Feature or analysis | Behavior and limits | Checks |
+| :--- | :--- | :--- |
+| Digital timing | The IEEE 1364-2005 subset includes conditional and edge-sensitive `specify` paths and pulse limits. [SDF annotation](#sdf-annotation) can change delays and timing checks. | [Paths](../rspice-core/src/xspice/verilog/tests/specify.rs), [SDF](../rspice-core/src/xspice/verilog/tests/sdf.rs) |
+| SystemVerilog | `.sv` selects the IEEE 1800-2017 subset with packages, imports and real nettypes. Use Verilog-AMS for analog blocks, disciplines and `wreal`. | [Syntax and refusals](tests/sv_grammar.rs), [execution](../rspice-core/src/xspice/verilog/tests/packages.rs) |
+| Real nets | Plain `wreal` permits one driver by default. `wrealsum`, `wrealavg`, `wrealmin` and `wrealmax` combine numeric drivers. [Four-state real nets](#four-state-real-nets) can carry X and Z. | [Numeric](tests/digital_process_execution.rs), [four-state](../rspice-core/src/xspice/verilog/tests/wreal4state.rs) |
+| Electrical boundaries | Basic and [detail discipline resolution](#discipline-resolution) support merged and split boundaries. | [Resolution](src/connect/tests.rs), [supplies](../rspice-core/tests/veriloga/boundary_supply_derivation.rs) |
+| Bias and transient | `.op` settles the coupled circuit at time zero. `.dc` carries discrete state between points unless `RESTART=YES`. `.tran` advances events. | [DC latch](../rspice-core/tests/veriloga/mixed_dc_sweep_state.rs), [bus run](../rspice-cli/tests/veriloga_diagnostics.rs) |
+| Small signal | AC, noise, transfer function and sensitivity use the held discrete equilibrium. Pole-zero analysis rejects runtime analog bodies with `absdelay`, `zi_*` or `idtmod`. | [Held state](../rspice-core/tests/veriloga/mixed_small_signal_held.rs), [poles and zeros](../rspice-core/tests/veriloga/pole_zero_veriloga_rational.rs) |
+| Transient noise | White, flicker and tabulated processes can pass through `ddt`, `idt` and bias-independent Laplace dynamics. A delay, `zi_*` or `idtmod` on the noise path prevents rendering. | [Noise waveforms](../rspice-core/tests/transient_noise_veriloga.rs) |
+| Periodic analyses | Harmonic balance and shooting PSS check the operators in each analog instance. Running digital or real-net state precludes a periodic solve. Runtime Verilog-A also excludes envelope and quasi-periodic analyses. | [Engine rules](../rspice-core/src/engine/analysis_capability.rs), [analysis tests](../rspice-core/tests/veriloga/capability_refusals.rs) |
+
+### Building a component
 
 For an HDL header, the compiler searches beside the including file first,
 then `-I` directories in command order relative to the working directory,
@@ -122,6 +140,19 @@ then `[paths].veriloga_includes` relative to the config file, then the
 bundle. The [worked example](../../README.md#verilog-ams) uses a separate
 header to connect two three-bit buses.
 
+In [Import Verilog-A/AMS](../rspice-app-code/src/workbench/documents/source_editing/veriloga/import.rs),
+choose a source folder containing both the module and its headers on
+desktop. In a browser, use **Locate** for missing files. Set include
+folders and macros before **Read modules**. Review dependencies and the selected modules
+before **Create cells**. Use [Build settings](../rspice-app-code/src/workbench/app/dialogs/veriloga_build_settings.rs)
+to change the entry module and preprocessor settings later.
+
+A [symbol](../rspice-app/src/feature_tests/code/veriloga_interface.rs)
+can show a single bus pin for several conductors. Check bit order and use
+**Update symbol** if a hand-edited symbol has drifted. The schematic editor
+[reserves `m` for multiplicity](../rspice-design/src/library/metadata.rs),
+including aliases. Choose a different name for a model parameter.
+
 Converter levels depend on the circuit. An explicit connect rule can set
 `vsup`. To use 1.8 V for the deck's default converters, set `.param vcc=1.8`
 as in [rotate.cir](../../tests/verilog/ams/examples/rotate.cir). Without
@@ -129,6 +160,8 @@ either setting, the builder looks for a supply reachable through the passive
 network of each boundary. It reports a 3.3 V fallback when none reaches the
 node and rejects ambiguous rails. The built-in `a2d` switches at half the
 supply. For strong logic levels `d2a` drives ground or the supply through 20 Ω.
+
+### Solver tolerances
 
 The [engine defaults](../rspice-core-base/src/constants.rs) are `RELTOL=1e-3`,
 `VNTOL=1e-6` V, current tolerance `1e-12` A and `CHGTOL=1e-14` C. These are
@@ -154,6 +187,11 @@ tolerance can shorten the step. Direct feedthrough contributes no integration
 error, so a pure gain validates the argument and adds no step limit. Omitting
 it preserves the default controls. The [low-pass test](../rspice-core/tests/veriloga/language_forms.rs)
 compares loose and tight step responses and checks that AC gain is unchanged.
+
+A [filter with a pole at the origin](../rspice-core/tests/veriloga/veriloga_dc_lifecycle.rs)
+needs feedback to determine its DC output. An open-loop integrator can
+fail the operating point even with zero input. [Harmonic balance](../rspice-core/tests/veriloga/veriloga_hb.rs)
+excludes filters with a pole at the origin.
 
 ### SDF annotation
 
@@ -231,12 +269,11 @@ cannot store NaN or infinity. This code does not retain their bit patterns.
 
 ## Language support
 
-Unsupported input is always a `CompileError` naming the construct and its span.
-The compiler does not silently drop what it cannot lower, and `semantic`
-carries tests pinning that. Statements and expressions nest to any depth: a
-compile runs on a thread of its own whose stack is sized from the deepest
-nesting its source can build, and a source that would need more stack than
-the machine has memory is refused (`VA-INPUT-NESTING`) before it is read.
+Use digits on both sides of a decimal point in HDL, for example `0.5` and
+`12.0`. The [lexer](src/lexer.rs) rejects `.5` and `12.`. Deeply nested
+source can exceed the compiler stack budget (`VA-INPUT-NESTING`).
+Some restrictions depend on the selected backend, circuit or analysis.
+See the [capability matrix](#capability-matrix).
 
 - **Analog operators**: `ddt`, `idt`, `idtmod`, `ddx`, `limexp`, `absdelay`,
   `transition`, `slew`, `laplace_zp/zd/np/nd`, `zi_nd/zp/zd/np`,
@@ -323,15 +360,17 @@ the machine has memory is refused (`VA-INPUT-NESTING`) before it is read.
   unknown, one per source, with analysis-constant control flow and an access
   function (optionally under `ddt`, `idt` or `idtmod`) on the left side.
 - **System functions**: `$temperature`, `$vt`, `$thermal_vt`, `$abstime`,
-  `$realtime`, `$simparam`, `$simparam$str` (`"module"`, the module's name;
-  other names are refused by name), `$param_given`, `$port_connected`, `$mfactor`
+  `$realtime`, `$simparam`, [`$simparam$str`](tests/analysis_queries.rs)
+  (`"module"` for the enclosing module or `"instance"` for the hierarchical
+  instance name), `$param_given`, `$port_connected`, `$mfactor`
   (with automatic multiplicity scaling), `$bound_step`, `$discontinuity`, and
   the `analysis()` query. AC and noise operating points expose `static`;
   transient ones expose `tran`, `ic` and `static`. An unknown query name
   evaluates false.
 - **Data**: 1-D array variables with compile-time and runtime indexing and
   shadowed derivatives, runtime-bounded loops, parameters with dependent
-  defaults, ranges and exclusions, localparams, `aliasparam`, attribute
+  defaults, [multiple ranges and exclusions](../rspice-cli/tests/compile_va.rs),
+  localparams, `aliasparam`, attribute
   instances (`(* desc, units *)`), string parameters (with `from '{"a", "b"}`
   and `exclude` value sets, checked per instance).
 - **Paramsets**: `paramset`/`endparamset` read as the module they stand for, with
@@ -375,7 +414,8 @@ and `$error`, including in called functions and constant-folded branches.
 
 ### Analog output and control
 
-The [CLI](../rspice-cli/tests/veriloga_diagnostics.rs) and
+These results apply to runtime-compiled modules in a deck. The
+[CLI](../rspice-cli/tests/veriloga_diagnostics.rs) and
 [workbench](../rspice-app-runs/src/simulation/controller/tests/run_checks.rs)
 run the same [task probe](../../tests/verilog/ams/examples/task_probe.va)
 at the operating point and at 1 ns in a 3 ns transient. Change `operation` in
@@ -400,13 +440,13 @@ print when another argument changes. A compound expression such as
 `$monitoron` resumes it and `$fclose` cancels the corresponding file monitor.
 See [accepted-point, retry and restart tests](../rspice-core/tests/veriloga_system_tasks.rs).
 
-The preprocessor refuses an undefined macro or an unknown compiler directive
-where it is written, in any position, and names the directive or macro it most
-likely misspells; a directive written after other text on its line is refused
-too. `` `celldefine ``, `` `endcelldefine ``, `` `pragma ``, `` `line ``,
-`` `begin_keywords ``, `` `end_keywords `` and `` `nounconnected_drive `` change
-nothing an analog model computes and are read past with a warning
-(`VA-PARSE-IGNORED-DIRECTIVE`); `` `unconnected_drive `` is refused by name.
+The [preprocessor](src/preprocessor.rs) reports unknown macros and
+directives. `` `begin_keywords `` and `` `end_keywords `` select and restore
+the [keyword set](tests/sv_grammar.rs). `` `unconnected_drive pull0 `` or
+`` `unconnected_drive pull1 `` sets the pull for
+[unconnected inputs](../rspice-core/src/xspice/verilog/tests/values.rs)
+until `` `nounconnected_drive `` or `` `resetall ``. Cell markers, `` `line ``
+and ignored pragmas produce `VA-PARSE-IGNORED-DIRECTIVE` warnings.
 
 Real `%` is a remainder, differentiated as `da - trunc(a/b)*db` away from its
 discontinuities. Analog real-to-integer assignment rounds to nearest, half away
@@ -513,7 +553,14 @@ cargo test -p rspice-veriloga --test canonical_device \
     the_whole_corpus_reports_what_the_canonical_backend_carries -- --ignored --nocapture
 ```
 
-`bsim4_frontier.rs` activates only when `RSPICE_BSIM4_VA` points at an
-externally supplied BSIM4.8 source.
+The [BSIM4.8 compilation test](tests/bsim4_frontier.rs) looks for
+`RSPICE_BSIM4_VA` first, then `models/veriloga/bsim4.va`. With neither
+source available, the optional case returns without compiling a model.
+
+[The audit script](../../tools/ci/veriloga_audit.py) checks the inventory by
+default. Pass `--sar PATH_TO_RSPICE` to run the full ADC deck and check all
+32 codes, conversion times and VCD signals. `--replay FILE` checks a saved
+report. Record skipped checks and expected refusals separately from
+simulations whose outputs were compared.
 
 Licensed under the [RSpice License](../../LICENSE).

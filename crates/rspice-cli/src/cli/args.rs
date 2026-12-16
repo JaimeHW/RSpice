@@ -801,7 +801,7 @@ pub enum CompileVaBackend {
 /// Arguments for the `compile-va` subcommand
 #[derive(Args, Debug)]
 pub struct CompileVaArgs {
-    /// Verilog-A source file
+    /// Verilog-A, Verilog-AMS, Verilog or supported SystemVerilog source file
     #[arg(value_name = "FILE")]
     pub input: PathBuf,
 

@@ -33,16 +33,13 @@ transient, small-signal AC, noise, distortion and sensitivity analyses, plus
 the RF steady-state family: harmonic balance, periodic and quasi-periodic
 steady state, and phase noise. Its device library spans the classic SPICE
 elements, native BSIM3, BSIM4, BSIM-SOI and VBIC compact models, and 60
-more models generated from their Verilog-A sources. Mixed-signal decks are
-first-class: RSpice implements both halves of Verilog-AMS, so digital and
-real-number modules simulate alongside the analog solve, with connect modules
-inserted automatically where a deck node joins analog and discrete ports.
+more models generated from their Verilog-A sources. Mixed-signal decks can combine
+[Verilog-A, digital logic and real-number models](#verilog-ams). RSpice
+inserts connect modules where analog and discrete ports share a node.
 
-One engine sits behind every interface. The command line and the desktop and
-browser application run the same `rspice-core` code, so a result never depends
-on how the run was launched. Where a deck needs physics RSpice does not have,
-the answer is a typed error naming the parameter or model level responsible,
-never a silent approximation.
+The command line, desktop app and browser share `rspice-core`. The
+[capability matrix](crates/rspice-veriloga/README.md#capability-matrix)
+lists which Verilog features depend on the build, model and analysis.
 
 ## Quick start
 
@@ -176,14 +173,12 @@ A deck reaches a generated device by its model name on an `X` line, or through
 an ordinary element whose `.model` card names the model's type or a `LEVEL`
 routed to it (`.model qh hicuml0va`, `.model dcmc d level=2002`). Each compiles
 in only when its `veriloga-model-*` feature is enabled, so a build pays only
-for the models it uses. All 60 models reach every shipped target, including
-WebAssembly with no native JIT dependency and Android or iOS ARM64.
-
-Catalog and round-trip checks prove a device is reachable and consistently
-represented, not that it is numerically accurate; that needs comparison against
-an independent reference for each compact-model version. ASM-HEMT and MVSG-CMC
-have no such qualification, and the in-tree `Z`-device GaN HEMT is a
-physics-style model, not a CMC one.
+for the models it uses. The
+[catalog tests](tools/rspice-conformance/src/bin/rspice_veriloga_golden.rs) compare
+stored results and check derivatives numerically. Qualifying a model's
+physical accuracy requires independent data for that model version.
+ASM-HEMT and MVSG-CMC lack that qualification. The in-tree `Z`-device GaN
+HEMT is a separate physics-based model.
 
 ## Netlist dialect
 
@@ -282,19 +277,15 @@ cargo run --release -p rspice-app
 
 ### Verilog-AMS
 
-Verilog-A is the analog subset of Verilog-AMS, and RSpice treats them as the
-one language they are: a single compiler against LRM 2.4, with `.va` and
-`.vams` sources going through the same pipeline and no mode selector between
-them.
+RSpice uses one compiler for the supported Verilog-AMS 2.4 constructs in
+`.va` and `.vams` files. A module can describe analog equations, digital
+logic or both. The [capability matrix](crates/rspice-veriloga/README.md#capability-matrix)
+covers dialects, runtime backends and analysis limits.
 
-`rspice-veriloga` compiles behavioral modules through parser, semantic
-analysis, canonical IR, and either a bytecode VM or the RSpice-owned native JIT
-(x86-64 hosts plus AArch64 on macOS, Linux and Windows). When native mode is
-requested, construction is full JIT or a typed error, never a silent fall back
-to the interpreter. The same crate owns the Rust backend that produces the
-generated devices above. External models compile standalone with
-`rspice compile-va`. Add `--backend native` to check executable construction
-with default parameters. Run a deck to test circuit behavior.
+Use `rspice compile-va` to inspect ports and parameters. Add `--backend native`
+to construct the native executable with default parameters on a supported
+host. Use `rspice check` to validate deck connections and overrides,
+then `rspice run` to measure the circuit.
 
 External Verilog-A sources now default to strict `limexp`. Newton iteration
 limits the updates until the current and slope match the exponential.
@@ -321,17 +312,17 @@ prints `param=actual-text` at 1 ns. The [compiler guide](crates/rspice-veriloga/
 explains header search, bridge supplies, analysis limits, monitor behavior and
 the exit statuses of analog control tasks.
 
-The discrete half is the IEEE 1364-2005 digital subset: four-state (`0 1 x z`)
-logic, gate primitives, blocking and non-blocking assignment, vectors, module
-hierarchy, and clause 13 library maps and configurations, driven by an event
-wheel alongside the analog solve. Real-number modeling has `wreal` nets and the
-four resolved forms. SystemVerilog sources (IEEE 1800-2017) add packages,
-`import` and real nettypes. Mixed-discipline boundaries follow LRM 2.4 clause 7
-— discipline resolution, `connect_mode` auto-insertion, `resolveto` with
-`exclude`, and `merged`/`split` segmentation — and a boundary inside one HDL
-design converts exactly as one at a deck node does. Semantics outside that
-clause, such as Annex F.2.2 detail resolution, are refused by name rather than
-approximated.
+The digital subset includes four-state logic, gate primitives, vectors,
+hierarchy, library maps and configurations. The [SystemVerilog subset](crates/rspice-veriloga/tests/sv_grammar.rs)
+adds packages, imports and real nettypes. For real signals, choose a
+[numeric or four-state net](crates/rspice-veriloga/README.md#four-state-real-nets)
+according to how drivers can contend or release the line.
+
+Mixed designs use basic discipline resolution by default. Set
+`.options discipline_resolution=detail` to propagate continuous domains
+down through a hierarchy before converter insertion.
+[The compiler guide](crates/rspice-veriloga/README.md#discipline-resolution)
+covers per-source settings and tracing.
 
 Digital and mixed runs export to VCD with `rspice run --format vcd`, one wire
 per digital node and one N-bit vector per declared bus (`--expand-buses` writes

@@ -27,7 +27,7 @@ cargo install --path crates/rspice-cli   # puts rspice on PATH
 | `info` | Summarize a netlist without simulating it |
 | `compare` | Compare a result against a golden reference |
 | `convert` | Convert a result between file formats |
-| `compile-va` | Compile a Verilog-A model and report its interface |
+| `compile-va` | Inspect a Verilog-A/AMS module and optionally construct its native executable |
 | `health` | Probe liveness or numerical readiness |
 | `capabilities` | Report this build's execution routes, control-script coverage, result mappings and unsupported workflows |
 | `completions` | Print a shell completion script for `bash`, `zsh`, `fish`, `powershell` or `elvish` |
@@ -255,7 +255,7 @@ exactly.
 
 ### HDL designs
 
-For a deck that instantiates Verilog designs:
+For a deck with Verilog sources, these options control the HDL run.
 
 | Option | Effect |
 | :--- | :--- |
@@ -265,10 +265,12 @@ For a deck that instantiates Verilog designs:
 | `--hdl-delay-select WHICH` | Which value of each HDL `min:typ:max` expression the design elaborates with: `typ` (default), `min` or `max`; it takes precedence over the deck's `.options hdl_delay_select` |
 
 A positional argument after the netlist that does not begin with `+` is a usage
-error. An HDL `$error` or `$fatal` fails the run with exit 3. So does an
-`.ASSERT` card at `LEVEL=ERROR` that is violated, or any assertion that could
-not be evaluated; the run's results are kept, and the text report ends with one
-row per violated assertion. With `-o`, the
+error. Analog `$stop` ends the simulation with a reason and exit 0. An HDL
+`$error` or `$fatal` fails the run with exit 3. [For analog tasks](../rspice-veriloga/README.md#analog-output-and-control),
+`$error` lets the simulation continue and `$fatal` ends it. A violated
+`.ASSERT` at `LEVEL=ERROR` or an assertion that cannot be evaluated also
+gives exit 3. Results are kept, and the text report ends with one row per
+violated assertion. With `-o`, the
 designs' console transcript is also written as `<output stem>.hdl.log`; when
 `--summary -` reserves stdout, design text goes to stderr.
 
@@ -783,30 +785,43 @@ integer timeline.
 
 ## Verilog-A models (`compile-va`)
 
-`rspice compile-va MODEL.va` compiles a Verilog-A source and prints its
-interface table unless `--quiet` is set. The table lists the public parameters
-with their type, their default as declared (the expression, for one computed
-from other parameters) and their range as a declaration writes it
-(`(0:inf)`, `[0:10] exclude 5`).
+`rspice compile-va MODEL.va` checks the selected Verilog-A/AMS module
+and prints its interface unless `--quiet` is set. For each public
+parameter, the table shows the type, declared default or expression, and
+range such as `[0:10] exclude 5`.
 
 | Option | Effect |
 | :--- | :--- |
-| `-o`, `--output FILE` | Write a versioned `rspice.compile_va` JSON summary: source, model, terminals, ports (each with its `direction`, `discipline`, `domain` and declared `msb`/`lsb`), internal nodes, parameters, and compiler warnings. Each public parameter gives its `type`, its constant `default` (a string for a string parameter) or, for a default computed from other parameters, `default: null` with the source text in `default_expression`, and its `min`/`max` bounds with `min_exclusive`/`max_exclusive`, `min_expression`/`max_expression` and `exclude` |
-| `-I`, `--include DIR` | Extra include directory (repeatable) |
-| `-D`, `--define NAME[=VALUE]` | Define a preprocessor macro before reading the source, empty when no value is given (repeatable) |
-| `-U`, `--undefine NAME` | Remove a predefined macro such as `__VAMS_ENABLE__` before the definitions apply (repeatable) |
-| `--module NAME` | Select one module of a multi-module source |
-| `--detailed` | Also print per-branch stamp and Jacobian entry counts |
-| `--show-usage` | Print an example netlist instantiation, with the absolute source path and module selection |
+| `-o`, `--output FILE` | Write a versioned `rspice.compile_va` JSON interface, including port directions, disciplines, domains and indices, public parameters, internal nodes, limiting mode and diagnostics |
+| `--backend native` | Require a native executable with default parameters. Success adds `qualified_backend` to the JSON. |
+| `--limexp MODE` | Use `strict` for the converged exponential (default) or `legacy` for its tangent above 80 |
+| `--discipline-resolution MODE` | Choose `basic` (default) or `detail` before converter insertion |
+| `-I`, `--include DIR` | Add a header search directory (repeatable) |
+| `-D`, `--define NAME[=VALUE]` | Define a macro, empty by default (repeatable) |
+| `-U`, `--undefine NAME` | Remove a predefined macro before applying definitions (repeatable) |
+| `--module NAME` | Select a module in a multi-module source |
+| `--detailed` | Print per-branch stamp and Jacobian entry counts |
+| `--show-usage` | Print deck cards with the selected options and one node per bus bit in declaration order. The active instance leaves parameters unset to preserve `$param_given`. A numeric override, when available, appears in a comment. |
 
-Includes resolve against the including file first, then the directories
-preprocessing discovered, `-I` directories, configured
-`paths.veriloga_includes`, and finally the built-in standard headers; an
-unreadable entry or broken link stops resolution rather than selecting another
-file. Diagnostics name the original file, line and column after include and
-macro expansion, and under `--error-format json` carry their code, phase and
-UTF-8 byte range in `error.diagnostics`. `run` and `check` report the same
-compiler findings. The `[resources]` source, dependency and include-depth
+[The JSON interface](tests/compile_va.rs) uses schema 3 for simple bounds
+and schema 4 when a parameter has an interval set. A dependent default has
+`default: null` and its source in `default_expression`. Simple bounds use
+`min` and `max` with `_exclusive` flags and `_expression` fields for dependent
+bounds. Read `exclude` for individual exclusions and, in schema 4, `intervals`
+for included and excluded intervals.
+
+For HDL headers, `compile-va`, `check` and `run` look beside the including
+file, then in `-I` directories in order relative to the working directory,
+then in `paths.veriloga_includes` relative to the config file and finally
+in the built-in headers. An unreadable entry or broken link stops the search.
+On `check` and `run`, `-D` sets a SPICE parameter. Use the `define=` and
+`undef=` options on the HDL source card for macros.
+
+Run the [bus example](../../README.md#verilog-ams) to check the connected
+circuit. [Compiler diagnostics](tests/veriloga_diagnostics.rs) identify
+the original file, line and column after include and macro expansion.
+With `--error-format json`, `error.diagnostics` carries the code, phase and
+UTF-8 byte range. The `[resources]` source, dependency and include-depth
 budgets apply, and Ctrl-C cancels compilation.
 
 ## Health and capabilities
@@ -930,7 +945,7 @@ show_progress = false            # default for --progress
 [paths]
 include_paths = ["./models", "./lib"]   # extra .include/.lib search dirs for run/check/info
 library_paths = []                      # extra .include/.lib search dirs for run/check/info
-veriloga_includes = []                  # extra include dirs for compile-va
+veriloga_includes = []                  # extra HDL include dirs for compile-va, check and run
 
 [resources]
 # shipped_limits = true                  # start from the engine's shipped limits
