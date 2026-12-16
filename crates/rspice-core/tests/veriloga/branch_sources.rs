@@ -110,6 +110,26 @@ fn relay_implicit_off_matches_explicit_off() {
 }
 
 #[test]
+fn parallel_noise_current_needs_its_own_branch_to_preserve_a_short() {
+    // VAMS 2.4 §§4.6.4, 5.6.1.3. Reversing terminals still selects the
+    // same unnamed branch. Even a zero-valued flow replaces the short.
+    for (target, volts) in [("di,d", 0.), ("parallel", 1.2)] {
+        let source = format!(
+            "module dut(d); inout d; electrical d,di; branch(di,d) parallel;
+            analog begin
+                I(di)<+1e-3*V(di);
+                V(d,di)<+0;
+                I({target})<+white_noise(1e-22,\"rd\");
+            end endmodule"
+        );
+        let (_files, netlist) = deck(&source, "X1 d dut", "Vd d 0 1.2");
+        let op = Engine::default().run_dc_op(&netlist).unwrap();
+        close(op.try_voltage_named("X1.di").unwrap(), volts);
+        close(op.branch_current_named("Vd").unwrap(), -1e-3 * volts);
+    }
+}
+
+#[test]
 fn empty_loop_keeps_branch_open() {
     for bound in ["0", "n"] {
         let source = format!(

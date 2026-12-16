@@ -422,6 +422,13 @@ Named branches remain independent even across the same terminals. For an
 unnamed branch, reversing the two terminals reverses the reference sign.
 Use `I(name)` to measure the current of a particular named branch.
 
+**Parallel noise sources.** In DC, `white_noise` returns zero. Writing
+`I(di,d)<+white_noise(power,"Rd");` after `V(d,di)<+0;` replaces the
+short with a zero-current source on the same branch. To keep the short,
+declare `branch(di,d) rd_noise;` and write `I(rd_noise)<+white_noise(power,"Rd");`.
+See [Verilog-AMS 2.4 §§4.6.4 and 5.6.1.3](https://www.vhdl.org/images/downloads/standards/v-ams/VAMS-LRM-2-4.pdf#page=121)
+and the [DC check](../rspice-core/tests/veriloga/branch_sources.rs).
+
 In a runtime loop, each contribution needs a fixed target. For a given
 branch, use only potential contributions or only flow contributions in
 that loop. A loop with zero iterations or no matching guards leaves
