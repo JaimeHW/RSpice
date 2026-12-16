@@ -252,6 +252,13 @@ An implicit `@*` waits for changes in the guarded statement's read set.
 With no reads, the process remains suspended. An explicit `@()` is a
 syntax error.
 
+The default compiler follows IEEE 1364 section 9.3 for procedural
+overrides. Set `CompilerOptions::icarus_extensions` or
+`HdlTestbenchOptions::icarus_extensions` to allow constant bit and part
+selections of variables. Each bit keeps its own procedural assignment and
+force owner, including through checkpoint restore. Memory variables remain
+ineligible. A force may name a constant word of a net array.
+
 ### Digital delays
 
 A continuous assignment, gate or individual logic net may use variable

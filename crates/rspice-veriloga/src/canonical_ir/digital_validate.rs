@@ -2288,10 +2288,7 @@ impl CanonicalDigitalPlan {
                 } else {
                     target.target.select.checked_width(signal.declared_range())
                 };
-                if width != Some(target.width)
-                    || (variable_only && !signal.procedurally_assignable)
-                    || (signal.procedurally_assignable
-                        && target.target.select != DigitalWriteSelect::Whole)
+                if width != Some(target.width) || (variable_only && !signal.procedurally_assignable)
                 {
                     return Err(error(format!(
                         "digital {} names an invalid target",

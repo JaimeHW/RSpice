@@ -210,7 +210,9 @@ struct ForcesSection {
     image: super::super::store::OverridesImage,
 }
 
-const FORCES_SECTION_VERSION: u32 = 1;
+// Section 2 records procedural ownership per bit. The store reader
+// expands a section 1 whole-variable assignment to all its positions.
+const FORCES_SECTION_VERSION: u32 = 2;
 
 /// The effects section, tagged with its own version.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -658,7 +660,7 @@ impl DigitalHost {
             .restore_checkpoint(&image.scheduler, limits.scheduler)
             .map_err(|e| e.to_string())?;
         let forces = match &image.forces {
-            Some(section) if section.version != FORCES_SECTION_VERSION => {
+            Some(section) if !(1..=FORCES_SECTION_VERSION).contains(&section.version) => {
                 return Err("host forces section version differs".into());
             }
             Some(section) => Some(&section.image),
@@ -1847,6 +1849,122 @@ endmodule"#;
             .expect_err("a real has no four-state transition classes")
             .to_string();
         assert!(error.contains("single delay"), "{error}");
+    }
+
+    #[test]
+    fn selected_variable_overrides_retain_per_bit_ownership_after_resume() {
+        const SOURCE: &str = r#"`timescale 1ns/1ns
+module partial;
+    reg [3:0] bus = 0;
+    reg [1:0] src = 2'b10;
+    initial begin
+        #1 assign bus[3:2] = src;
+        #1 force bus[2:1] = 2'b11;
+        #1 bus = 4'b0001;
+        #1 src = 0;
+        #1 release bus[2:1];
+        #1 deassign bus[3:2];
+        #1 bus = 0;
+    end
+endmodule"#;
+        use rspice_veriloga::{CompilerOptions, VerilogACompiler};
+        let error = VerilogACompiler::default()
+            .compile_canonical_ir(SOURCE)
+            .expect_err("strict IEEE 1364 disallows selected variables")
+            .to_string();
+        assert!(
+            error.contains("bit- or part-select of the variable"),
+            "{error}"
+        );
+        let compiler = VerilogACompiler::new(CompilerOptions {
+            icarus_extensions: true,
+            ..Default::default()
+        });
+        let plan = compiler.compile_canonical_ir(SOURCE).unwrap().digital;
+        let make = || {
+            DigitalHost::new(
+                &plan,
+                TimeResolution::new(-9).unwrap(),
+                SchedulerLimits::default(),
+            )
+        };
+        let mut original = make();
+        original.start().unwrap();
+        original.advance_to(3).unwrap();
+        let saved = transport(&image(&original));
+        let mut restored = make();
+        restored
+            .restore_checkpoint(&saved, HostCheckpointLimits::default())
+            .unwrap();
+        for host in [&mut original, &mut restored] {
+            for (tick, expected) in [
+                (3, "1111"),
+                (4, "0111"),
+                (5, "0011"),
+                (6, "0011"),
+                (7, "0000"),
+            ] {
+                host.advance_to(tick).unwrap();
+                assert_eq!(
+                    host.read(signal(host, "bus")).unwrap().spelling(),
+                    expected,
+                    "t={tick}"
+                );
+            }
+        }
+        let mut bad = serde_json::to_value(&saved).unwrap();
+        let assignments = &mut bad["forces"]["image"]["signals"][0]["assignments"];
+        assignments[0] = assignments[2].clone();
+        let bad = serde_json::from_value(bad).unwrap();
+        assert!(
+            make()
+                .restore_checkpoint(&bad, HostCheckpointLimits::default())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn net_array_forces_resolve_words_and_ignore_invalid_icarus_coordinates() {
+        let source = r#"`timescale 1ns/1ns
+module words;
+    wire [1:0] bus[2:1];
+    wire real levels[1:0];
+    reg [1:0] stimulus;
+    reg [3:0] seen;
+    real held;
+    assign bus[1] = 0;
+    assign bus[2] = 0;
+    assign levels[0] = 0.0;
+    assign levels[1] = 0.0;
+    initial begin
+        stimulus = 1;
+        force bus[2] = stimulus;
+        force bus['bx] = 2;
+        force bus[3] = 2;
+        force levels[0] = 1.25;
+        #1 stimulus = 2;
+        #1 seen = {bus[2], bus[1]};
+        held = levels[0];
+        release levels[0];
+        release bus[2];
+    end
+endmodule"#;
+        let plan = rspice_veriloga::VerilogACompiler::new(rspice_veriloga::CompilerOptions {
+            icarus_extensions: true,
+            ..Default::default()
+        })
+        .compile_canonical_ir(source)
+        .unwrap()
+        .digital;
+        let mut host = DigitalHost::new(
+            &plan,
+            TimeResolution::new(-9).unwrap(),
+            SchedulerLimits::default(),
+        );
+        host.start().unwrap();
+        host.advance_to(3).unwrap();
+        assert_eq!(host.read(signal(&host, "seen")).unwrap().spelling(), "1000");
+        assert_eq!(host.read_real(signal(&host, "held")), Some(1.25));
     }
 
     /// A version 1 image (per-process slots, no

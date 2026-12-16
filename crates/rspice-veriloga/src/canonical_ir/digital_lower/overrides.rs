@@ -22,6 +22,27 @@ impl ProcessLowerer<'_> {
         block: BlockId,
         statement: &DigitalProceduralContinuous,
     ) {
+        // Icarus ignores a standalone force/release of a net-array word
+        // whose fixed coordinate is unknown or outside the declaration.
+        if self.calls.icarus_extensions
+            && matches!(
+                statement.kind,
+                ProceduralContinuousKind::Force | ProceduralContinuousKind::Release
+            )
+            && let DigitalLValue::BitSelect { name, index, .. } = &statement.target
+            && let Some(array) = self.array_declaration(name)
+            && !self.signals[usize::from(array.storage.base)].procedurally_assignable
+            && self.array_rank(name) == 1
+            && (matches!(index.as_ref(), Expression::Digital(crate::ast::DigitalExpr::FourState(literal))
+                  if literal.value.has_unknown_bits())
+                || self.constant(index).is_some_and(|coordinate| {
+                    array
+                        .layout()
+                        .is_ok_and(|layout| layout.slot(&[coordinate], 0).is_err())
+                }))
+        {
+            return;
+        }
         let mut targets = Vec::new();
         if !self.override_targets(statement.kind, &statement.target, &mut targets) {
             return;
@@ -166,7 +187,33 @@ impl ProcessLowerer<'_> {
             DigitalLValue::IndexedPartSelect(select) => (&select.name, select.span),
             DigitalLValue::ArraySelect(select) => (&select.name, select.span),
         };
-        if self.digital_array(name).is_some() || matches!(target, DigitalLValue::ArraySelect(_)) {
+        if let Some(array) = self.digital_array(name) {
+            // A net array has a separate resolved signal for every word.
+            // It is not a variable memory. The ordinary constant driver
+            // selector gives the exact word, packed subrange and direction.
+            if !variables_only
+                && !self.signals[usize::from(array.base)].procedurally_assignable
+                && !matches!(target, DigitalLValue::Identifier { .. })
+            {
+                let Some(target) = self.write_target(target) else {
+                    return false;
+                };
+                let declared = &self.signals[usize::from(target.signal)];
+                let width = if declared.kind.is_real() && target.select == DigitalWriteSelect::Whole
+                {
+                    0
+                } else if let Some(width) = target.select.checked_width(declared.declared_range()) {
+                    width
+                } else {
+                    self.error(
+                        format!("the `{keyword}` target select of `{name}` has no valid width"),
+                        span,
+                    );
+                    return false;
+                };
+                out.push(DigitalOverrideTarget { target, width });
+                return true;
+            }
             self.error(
                 format!(
                     "a `{keyword}` names `{name}`, a memory or one of its words; IEEE 1364-2005 \
@@ -208,7 +255,7 @@ impl ProcessLowerer<'_> {
         let select = if let DigitalLValue::Identifier { .. } = target {
             DigitalWriteSelect::Whole
         } else {
-            if variable || variables_only {
+            if variable && !self.calls.icarus_extensions {
                 self.error(
                     format!(
                         "a `{keyword}` names a bit- or part-select of the variable `{name}`; \

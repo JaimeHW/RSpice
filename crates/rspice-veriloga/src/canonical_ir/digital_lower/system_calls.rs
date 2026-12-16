@@ -41,6 +41,7 @@ pub(super) struct ScopeFrame {
 /// so a lowered process's tables append to the plan unchanged.
 #[derive(Default)]
 pub(super) struct CallTables {
+    pub icarus_extensions: bool,
     pub scope_base: u32,
     pub site_base: u32,
     pub observer_base: u32,
@@ -88,6 +89,7 @@ pub(super) struct CallTables {
 /// The plan-level tables the processes' calls collect into.
 #[derive(Default)]
 pub(super) struct PlanCalls {
+    pub icarus_extensions: bool,
     pub scopes: Vec<DigitalScope>,
     pub sites: Vec<DigitalSystemCall>,
     pub observers: Vec<DigitalObserver>,
@@ -187,6 +189,7 @@ impl PlanCalls {
     /// Tables for one process lowered in `scope`.
     pub fn tables_for(&self, scope: Option<&ScopeFrame>) -> CallTables {
         CallTables {
+            icarus_extensions: self.icarus_extensions,
             scope_base: self.scopes.len() as u32,
             site_base: self.sites.len() as u32,
             observer_base: self.observers.len() as u32,

@@ -235,6 +235,7 @@ fn execute_end(spec: &CaseSpec) -> RunEnd {
             Schedule::Reverse => HdlSchedule::ReverseActive,
         },
         tick_ceiling: spec.compile_only.then_some(0),
+        icarus_extensions: true,
         ..HdlTestbenchOptions::default()
     };
     match run_digital_testbench(&[(spec.source.clone(), text)], &options) {

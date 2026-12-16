@@ -308,7 +308,7 @@ impl DigitalLoweringDiagnostic {
 /// diagnostics, and the compiler's own path ([`lower_module`]) keeps it so the
 /// author's constructs and the compiler's invariants are rendered apart.
 pub fn lower(digital: &AnalyzedDigital) -> Result<CanonicalDigitalPlan, Vec<IrDiagnostic>> {
-    lower_with_analog_variables(digital, &HashMap::new(), "top", HashMap::new()).map_err(
+    lower_with_analog_variables(digital, &HashMap::new(), "top", HashMap::new(), false).map_err(
         |diagnostics| {
             diagnostics
                 .into_iter()
@@ -352,6 +352,7 @@ impl AnalogVariable {
 pub(crate) fn lower_module(
     module: &crate::semantic::AnalyzedModule,
     top_levels: HashMap<SmolStr, crate::time_scale::ModuleTimeScale>,
+    icarus_extensions: bool,
 ) -> Result<CanonicalDigitalPlan, Vec<DigitalLoweringDiagnostic>> {
     // Tasks and functions alone run only when called. A digital module of
     // nothing else is a scope another top-level module may call into (IEEE
@@ -364,6 +365,7 @@ pub(crate) fn lower_module(
         &analog_variables(module),
         &module.name,
         top_levels,
+        icarus_extensions,
     )
 }
 
@@ -465,6 +467,7 @@ fn lower_with_analog_variables(
     analog_variables: &HashMap<SmolStr, AnalogVariable>,
     root_name: &str,
     top_levels: HashMap<SmolStr, crate::time_scale::ModuleTimeScale>,
+    icarus_extensions: bool,
 ) -> Result<CanonicalDigitalPlan, Vec<DigitalLoweringDiagnostic>> {
     if digital.is_empty() && digital.routines.is_empty() {
         return Ok(CanonicalDigitalPlan::default());
@@ -1008,6 +1011,7 @@ fn lower_with_analog_variables(
     // The scopes `%m` names: the root module, then each instance frame in the
     // elaboration's depth-first order, so a parent always precedes its child.
     let mut calls = PlanCalls {
+        icarus_extensions,
         disabled: std::sync::Arc::new(disable::disabled_names(
             std::iter::once((&digital.processes, &digital.routines))
                 .chain(

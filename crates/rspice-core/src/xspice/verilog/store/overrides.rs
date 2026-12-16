@@ -49,25 +49,25 @@ pub(crate) struct SignalOverride {
     owners: Vec<Option<u32>>,
     /// The forced value at the owned positions.
     forced: OverrideValue,
-    /// The active procedural `assign` of a variable, and its value.
-    assign: Option<(u32, OverrideValue)>,
-    /// The value beneath the override.
+    /// Procedural assignment owners, allocated only while a variable
+    /// has an assign. Selected targets can have independent owners.
+    assignments: Vec<Option<u32>>,
+    /// The value beneath force, including active procedural assignments.
     base: OverrideValue,
 }
 
 impl SignalOverride {
     fn is_empty(&self) -> bool {
-        self.assign.is_none() && self.owners.iter().all(Option::is_none)
+        self.assignments.iter().all(Option::is_none) && self.owners.iter().all(Option::is_none)
     }
 
     fn owns(&self, site: u32) -> bool {
-        self.owners.contains(&Some(site)) || self.assign.as_ref().is_some_and(|a| a.0 == site)
+        self.owners.contains(&Some(site)) || self.assignments.contains(&Some(site))
     }
 
     /// Force over assign over base.
     fn effective(&self) -> OverrideValue {
-        let under = self.assign.as_ref().map_or(&self.base, |(_, value)| value);
-        match (&self.forced, under) {
+        match (&self.forced, &self.base) {
             (OverrideValue::FourState(forced), OverrideValue::FourState(under)) => {
                 let mut value = under.clone();
                 for (position, owner) in self.owners.iter().enumerate() {
@@ -184,7 +184,11 @@ struct SignalOverrideImage {
     signal: u32,
     owners: Vec<Option<u32>>,
     forced: ValueImage,
+    /// Section v1 had a single whole-variable assignment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     assign: Option<(u32, ValueImage)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    assignments: Vec<Option<u32>>,
     base: ValueImage,
 }
 
@@ -317,39 +321,38 @@ impl DigitalSignalStore {
                 .or_insert_with(|| SignalOverride {
                     owners: vec![None; if real { 1 } else { width as usize }],
                     forced: current.clone(),
-                    assign: None,
+                    assignments: Vec::new(),
                     base: current,
                 });
-            match entry.kind {
-                ProceduralContinuousKind::Assign => {
-                    if claim || record.assign.as_ref().is_some_and(|a| a.0 == site) {
-                        record.assign = Some((site, slice));
+            let (owners, destination) = if entry.kind == ProceduralContinuousKind::Assign {
+                record.assignments.resize(record.owners.len(), None);
+                (&mut record.assignments, &mut record.base)
+            } else {
+                (&mut record.owners, &mut record.forced)
+            };
+            match (destination, slice) {
+                (OverrideValue::Real(output), OverrideValue::Real(slice)) => {
+                    if claim || owners[0] == Some(site) {
+                        owners[0] = Some(site);
+                        *output = slice;
                     }
                 }
-                _ => match (&mut record.forced, slice) {
-                    (OverrideValue::Real(forced), OverrideValue::Real(slice)) => {
-                        if claim || record.owners[0] == Some(site) {
-                            record.owners[0] = Some(site);
-                            *forced = slice;
+                (OverrideValue::FourState(output), OverrideValue::FourState(slice)) => {
+                    let range = self.plan.signals[index].declared_range();
+                    let low = target.target.select.low_position(range);
+                    for bit in 0..target.width {
+                        let position = low + i64::from(bit);
+                        if position < 0 || position >= i64::from(width) {
+                            continue;
+                        }
+                        let position = position as usize;
+                        if claim || owners[position] == Some(site) {
+                            owners[position] = Some(site);
+                            output.set_bit(position as u32, slice.bit(bit));
                         }
                     }
-                    (OverrideValue::FourState(forced), OverrideValue::FourState(slice)) => {
-                        let range = self.plan.signals[index].declared_range();
-                        let low = target.target.select.low_position(range);
-                        for bit in 0..target.width {
-                            let position = low + i64::from(bit);
-                            if position < 0 || position >= i64::from(width) {
-                                continue;
-                            }
-                            let position = position as usize;
-                            if claim || record.owners[position] == Some(site) {
-                                record.owners[position] = Some(site);
-                                forced.set_bit(position as u32, slice.bit(bit));
-                            }
-                        }
-                    }
-                    _ => unreachable!("domain matched above"),
-                },
+                }
+                _ => unreachable!("domain matched above"),
             }
             self.refresh_override(signal);
         }
@@ -361,44 +364,48 @@ impl DigitalSignalStore {
         for target in &entry.targets {
             let signal = target.target.signal;
             let index = usize::from(signal);
-            let variable = self.variables[index];
             let real = self.is_real(signal);
-            let width = self.widths[index];
-            let current = if real {
-                OverrideValue::Real(self.reals[index].to_abi())
-            } else {
-                OverrideValue::FourState(self.values[index].clone())
-            };
             let Some(record) = self.overrides.signals.get_mut(&signal) else {
                 continue;
             };
-            match entry.kind {
-                ProceduralContinuousKind::Deassign => {
-                    // Section 9.3.1: the variable keeps its value until the
-                    // next procedural assignment.
-                    if record.assign.take().is_some() {
-                        record.base = current;
+            let (low, count) = if real {
+                (0, 1)
+            } else {
+                (
+                    target
+                        .target
+                        .select
+                        .low_position(self.plan.signals[index].declared_range()),
+                    target.width,
+                )
+            };
+            for bit in 0..count {
+                let Ok(position) = usize::try_from(low + i64::from(bit)) else {
+                    continue;
+                };
+                if entry.kind == ProceduralContinuousKind::Deassign {
+                    if let Some(owner) = record.assignments.get_mut(position) {
+                        *owner = None;
                     }
-                }
-                _ => {
-                    let range = self.plan.signals[index].declared_range();
-                    let (low, count) = if real {
-                        (0, 1)
-                    } else {
-                        (target.target.select.low_position(range), target.width)
-                    };
-                    let mut released = false;
-                    for bit in 0..count {
-                        let position = low + i64::from(bit);
-                        if position < 0 || position >= i64::from(width.max(1)) {
-                            continue;
+                } else if let Some(owner) = record.owners.get_mut(position) {
+                    // A released variable retains the forced value until a
+                    // procedural write, unless an assign owns that bit.
+                    if owner.take().is_some()
+                        && self.variables[index]
+                        && !record
+                            .assignments
+                            .get(position)
+                            .is_some_and(Option::is_some)
+                    {
+                        match (&mut record.base, &record.forced) {
+                            (OverrideValue::FourState(value), OverrideValue::FourState(forced)) => {
+                                value.set_bit(position as u32, forced.bit(position as u32))
+                            }
+                            (OverrideValue::Real(value), OverrideValue::Real(forced)) => {
+                                *value = *forced
+                            }
+                            _ => unreachable!("matching override domains"),
                         }
-                        released |= record.owners[position as usize].take().is_some();
-                    }
-                    // Section 9.3.2: a released variable keeps the forced
-                    // value until the next procedural assignment.
-                    if released && variable {
-                        record.base = current;
                     }
                 }
             }
@@ -461,7 +468,8 @@ impl DigitalSignalStore {
     }
 
     /// A write is arriving at an overridden signal: record it beneath the
-    /// override and answer what to publish instead. A variable discards it.
+    /// override and answer what to publish instead. Variables discard
+    /// writes to owned positions and admit the remaining bits.
     pub(super) fn admit(
         &mut self,
         signal: DigitalSignalId,
@@ -472,8 +480,18 @@ impl DigitalSignalStore {
         let Some(record) = self.overrides.signals.get_mut(&signal) else {
             return value;
         };
-        if variable {
-            return self.values[index].clone();
+        let mut value = value;
+        if variable && let OverrideValue::FourState(base) = &record.base {
+            for (position, force) in record.owners.iter().enumerate() {
+                if force.is_some()
+                    || record
+                        .assignments
+                        .get(position)
+                        .is_some_and(Option::is_some)
+                {
+                    value.set_bit(position as u32, base.bit(position as u32));
+                }
+            }
         }
         record.base = OverrideValue::FourState(value);
         match record.effective() {
@@ -596,10 +614,8 @@ impl DigitalSignalStore {
                     signal: signal.index(),
                     owners: record.owners.clone(),
                     forced: ValueImage::capture(&record.forced),
-                    assign: record
-                        .assign
-                        .as_ref()
-                        .map(|(site, value)| (*site, ValueImage::capture(value))),
+                    assign: None,
+                    assignments: record.assignments.clone(),
                     base: ValueImage::capture(&record.base),
                 })
                 .collect(),
@@ -626,36 +642,48 @@ impl DigitalSignalStore {
             if record.owners.len() != if real { 1 } else { width as usize } {
                 return Err("override ownership width differs from its signal".into());
             }
-            let names = |site: u32, kinds: &[ProceduralContinuousKind]| {
+            let names = |site: u32, kind: ProceduralContinuousKind, position: usize| {
                 plan.overrides.get(site as usize).is_some_and(|entry| {
-                    kinds.contains(&entry.kind)
-                        && entry
-                            .targets
-                            .iter()
-                            .any(|target| target.target.signal == signal)
+                    kind == entry.kind
+                        && entry.targets.iter().any(|target| {
+                            if target.target.signal != signal {
+                                return false;
+                            }
+                            let low = target.target.select.low_position(declared.declared_range());
+                            real || (low..low + i64::from(target.width))
+                                .contains(&(position as i64))
+                        })
                 })
             };
-            if record
-                .owners
-                .iter()
-                .flatten()
-                .any(|site| !names(*site, &[ProceduralContinuousKind::Force]))
-                || record.assign.as_ref().is_some_and(|(site, _)| {
-                    !declared.procedurally_assignable
-                        || !names(*site, &[ProceduralContinuousKind::Assign])
-                })
+            let mut assignments = record.assignments.clone();
+            let mut base = record.base.restore(real, width)?;
+            // A v1 assignment owned the entire variable and its value was
+            // stored apart from the underlying procedural value.
+            if let Some((site, value)) = &record.assign {
+                if !assignments.is_empty() {
+                    return Err("duplicate procedural assignment representations".into());
+                }
+                assignments.resize(record.owners.len(), Some(*site));
+                base = value.restore(real, width)?;
+            }
+            if record.owners.iter().enumerate().any(|(position, owner)| {
+                owner.is_some_and(|site| !names(site, ProceduralContinuousKind::Force, position))
+            }) || (!assignments.is_empty()
+                && (!declared.procedurally_assignable
+                    || assignments.len() != record.owners.len()
+                    || assignments.iter().enumerate().any(|(position, owner)| {
+                        owner.is_some_and(|site| {
+                            !names(site, ProceduralContinuousKind::Assign, position)
+                        })
+                    })))
             {
-                return Err("override owner is not a site naming its signal".into());
+                return Err("override owner is not a site naming its signal position".into());
             }
             let restored = SignalOverride {
                 owners: record.owners.clone(),
                 forced: record.forced.restore(real, width)?,
-                assign: record
-                    .assign
-                    .as_ref()
-                    .map(|(site, value)| value.restore(real, width).map(|value| (*site, value)))
-                    .transpose()?,
-                base: record.base.restore(real, width)?,
+                assignments,
+                base,
             };
             if restored.is_empty() {
                 return Err("an empty override record was saved".into());
@@ -675,7 +703,7 @@ impl DigitalSignalStore {
                 .owners
                 .iter()
                 .flatten()
-                .chain(restored.assign.iter().map(|a| &a.0))
+                .chain(restored.assignments.iter().flatten())
             {
                 self.overrides.active.insert(*site);
             }

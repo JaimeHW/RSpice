@@ -777,6 +777,9 @@ pub struct HdlTestbenchOptions {
     /// The run ends at the first tick past this one. `None` is the exact tick
     /// range's limit.
     pub tick_ceiling: Option<u64>,
+    /// Accept selected variable targets for procedural overrides, an
+    /// Icarus extension to IEEE 1364 section 9.3.
+    pub icarus_extensions: bool,
 }
 
 impl Default for HdlTestbenchOptions {
@@ -794,6 +797,7 @@ impl Default for HdlTestbenchOptions {
             top_module: None,
             schedule: HdlSchedule::default(),
             tick_ceiling: None,
+            icarus_extensions: false,
         }
     }
 }
@@ -924,6 +928,7 @@ pub fn run_digital_testbench(
     let compiler = VerilogACompiler::new(CompilerOptions {
         include_paths: options.include_dirs.clone(),
         delay_select: compiler_delay_select(options.delay_select),
+        icarus_extensions: options.icarus_extensions,
         ..CompilerOptions::default()
     });
     // An include may supply the entire design. Discover and compile the

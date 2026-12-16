@@ -552,6 +552,10 @@ pub struct CompilerOptions {
     /// and integrates one charge. The built-in generator sets it, so the
     /// generated models keep the equations they were generated with.
     pub equation_per_statement: bool,
+    /// Accept the Icarus extension for constant bit and part selections
+    /// of procedural assign/deassign and force/release variable targets.
+    /// Verilog-AMS compilation keeps the IEEE 1364 §9.3 restrictions by default.
+    pub icarus_extensions: bool,
 }
 
 impl CompilerOptions {
@@ -1961,8 +1965,12 @@ impl VerilogACompiler {
                     .map(|candidate| (candidate.name.clone(), candidate.time_scale)),
             );
         }
-        let digital = canonical_ir::digital_lower::lower_module(module, top_levels)
-            .map_err(Self::digital_lowering_error)?;
+        let digital = canonical_ir::digital_lower::lower_module(
+            module,
+            top_levels,
+            self.options.icarus_extensions,
+        )
+        .map_err(Self::digital_lowering_error)?;
         // A signal reports the file and line it was declared on, and a
         // process, a system call and an analog read of a discrete value the
         // ones they were written on. A replay keeps where its artifact placed
