@@ -522,6 +522,12 @@ impl ZiFilter {
         Ok(filter)
     }
 
+    /// Read the per-instance coefficient form and clock without copying any
+    /// sample history. Small-signal callers first freeze the definition.
+    pub(crate) fn definition(&self) -> (&[f64], &[f64], f64, f64) {
+        (&self.num, &self.den, self.period, self.first_transition)
+    }
+
     /// DC gain H(1) = Σb / Σa.
     pub fn dc_gain(&self) -> Result<f64, ZiFilterError> {
         coefficient_dc_gain(&self.num, &self.den)
@@ -548,11 +554,12 @@ impl ZiFilter {
                 "frequency must be finite and nonnegative, got {frequency_hz}"
             )));
         }
+        let (num, den, period, _) = self.definition();
         rspice_veriloga_runtime::polynomial::unit_circle_polynomial_ratio(
-            &self.num,
-            &self.den,
+            num,
+            den,
             frequency_hz,
-            self.period,
+            period,
         )
         .map(|[real, imaginary]| (real, imaginary))
         .map_err(|error| arithmetic_error(error, "Zi frequency response", false))
