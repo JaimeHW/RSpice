@@ -766,6 +766,9 @@ jobs:
         run: rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal
       - name: Build shipped binaries
         run: cargo build --locked --release -p rspice-app -p rspice-cli --features rspice-app/generated-veriloga-catalog
+      - name: Verify the full SAR sequence and VCD timing with the shipped CLI
+        if: runner.os == 'Linux'
+        run: python3 tools/ci/veriloga_audit.py --sar target/release/rspice
       - name: Stage release artifacts
         shell: bash
         run: |

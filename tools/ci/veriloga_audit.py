@@ -1,0 +1,211 @@
+"""Check the named Verilog-AMS regressions, with optional replay and full SAR evidence."""
+
+import argparse
+import csv
+from collections import Counter
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[2]
+# Frozen 15 December 2026 baseline. A change of outcome never renames a control.
+BASELINE = {
+    "PASS": """spline_1 second_ddt_gear nested_delay_via_real nested_slew_via_real
+               nested_laplace_via_real hb_tahb hb_dc5 monitor_continuous expanded mixed_sample sar""",
+    "FAIL": """spline_2 spline_3 second_ddt_default second_ddt_trap limexp nested_delay
+               nested_slew nested_laplace hb_dc0 monitor_abstime monitor_realtime monitor_once
+               usage_bus usage_case usage_include usage_include_I""",
+    "GAP": """noise_file two_inputs transition_tol laplace_tol ranges instance
+              function_array sdf wreal4state""",
+}
+NAMES = {case for group in BASELINE.values() for case in group.split()}
+FRONT = "veriloga/tests/"
+CORE = "core/tests/veriloga/"
+TASKS = "core/tests/veriloga_system_tasks"
+CLI = "cli/tests/compile_va"
+SDF = "core/src/xspice/verilog/tests/sdf"
+# One row per parameterized test. Multiple inputs of one test are distinct cases.
+TESTS = (
+    ("spline_1 spline_2 spline_3", FRONT + "table_higher_derivatives", "table_slope_ac_matches_the_analytic_curvature_and_centered_dc_difference"),
+    ("second_ddt_default second_ddt_trap second_ddt_gear mixed_sample", CLI, "ramp_history_and_clocked_samples_match_physical_time"),
+    ("limexp", CORE + "veriloga_dc_lifecycle", "limexp_dc_value_and_ac_gain_follow_the_deck_even_on_a_warm_cache"),
+    ("nested_delay nested_delay_via_real nested_slew nested_slew_via_real nested_laplace nested_laplace_via_real",
+     FRONT + "nested_state_sites", "direct_split_and_sibling_operators_match_their_complex_transfer"),
+    ("hb_dc0", CORE + "veriloga_hb", "a_bias_dependent_idt_starts_the_orbit_from_its_initial_condition"),
+    ("hb_tahb hb_dc5", CORE + "veriloga_hb", "two_root_idt_with_matched_or_implicit_bias_agrees_with_a_transient_start"),
+    ("monitor_abstime monitor_realtime", TASKS, "analog_monitor_prints_bare_clocks_without_triggering_on_them"),
+    ("monitor_once monitor_continuous", TASKS, "analog_monitor_follows_accepted_values_across_rejected_trials"),
+    ("usage_bus expanded", CLI, "usage_drives_discrete_bus_bits_in_declared_order"),
+    ("usage_case", CLI, "usage_keeps_case_distinct_pins_on_separate_spice_nodes"),
+    ("usage_include usage_include_I", CLI, "usage_records_ordered_roots_and_run_accepts_the_same_flags"),
+    ("noise_file", CORE + "veriloga_noise", "measured_spectra_match_inline_density_and_integrated_power"),
+    ("two_inputs", CLI, "two_input_table_interpolates_both_independent_drive_voltages"),
+    ("laplace_tol", CORE + "language_forms", "laplace_tolerance_controls_transient_accuracy_and_preserves_ac_gain"),
+    ("transition_tol", CORE + "veriloga_mixed_signal_regressions", "transition_tolerance_resolves_delayed_corners_without_moving_hdl_ticks"),
+    ("ranges", CORE + "veriloga_instance_parameters", "interval_sets_agree_on_model_instance_and_sweep_values"),
+    ("instance", CORE + "veriloga_instance_parameters", "instance_query_binds_device_and_child_names_on_cache_reuse"),
+    ("function_array", CORE + "language_forms", "function_array_identity_has_unity_dc_and_ac_gain"),
+    ("sdf", SDF, "absolute_and_incremental_paths_retain_already_scheduled_edges_in_vcd"),
+    ("wreal4state", "core/src/xspice/verilog/tests/wreal4state", "equal_and_conflicting_drivers_warn_and_only_state_changes_wake"),
+)
+
+
+# Keep each original case unique above. The same input family can also
+# require a precise diagnostic, a numerical oracle or a second backend.
+CONTROLS = (
+    (FRONT + "table_multidimensional", "bilinear_value_partials_mixed_derivative_and_two_ac_excitations"),
+    (FRONT + "table_multidimensional", "malformed_layouts_name_the_bad_dimension_or_row"),
+    (FRONT + "transition_tolerance", "a_late_discrete_edge_refines_only_outside_the_authored_window"),
+    ("veriloga/src/semantic/tests", "transition_time_tolerance_must_be_constant_nonnegative_and_finite"),
+    (CLI, "laplace_accepts_the_fourth_operand_in_a_usage_deck"),
+    ("veriloga/src/laplace", "invalid_laplace_tolerance_points_at_the_operand_even_for_static_gain"),
+    (SDF, "missing_file_bad_binding_and_invalid_scale_are_distinct_failures"),
+)
+
+# Regressions from the six independent replays and the reviewer cross-checks.
+# The external replay programs are local to the audit. Their full reports
+# remain separate evidence from these tracked tests.
+REVIEW = {
+    "language": (
+        ("veriloga/src/preprocessor", "arguments_are_substituted_simultaneously_even_across_nested_calls"),
+        (FRONT + "expression_semantics", "analog_function_parameters_are_typed_local_constants"),
+        (FRONT + "array_vars", "child_parameter_overrides_read_the_parents_array_in_its_own_scope"),
+    ),
+    "mixed": (
+        (CORE + "authored_connect_modules", "real_outputs_convert_per_selected_segment_across_hierarchy"),
+        (CORE + "mixed_live_supply", "supply_formals_follow_x_card_terminals_for_adc_and_dac"),
+        (CORE + "mixed_live_supply", "merged_supply_ports_require_the_same_effective_rail"),
+    ),
+    "numerics": (
+        (FRONT + "ddt_history", "charge_corner_settles_and_integrated_current_converges"),
+        (CORE + "veriloga_noise", "noise_table_log_interpolates_in_log_coordinates"),
+    ),
+    "digital": (
+        ("core/src/xspice/verilog/tests/hierarchical", "hierarchical_time_queries_use_the_declaring_module_across_calls_and_delays"),
+        ("core/src/xspice/verilog/tests/files", "dumpvars_selects_memory_words_once_at_registration"),
+        ("cli/tests/convert_roundtrip", "esave_all_exports_case_distinct_hdl_events_to_csv_and_vcd"),
+    ),
+    "workflow": (
+        (CLI, "saved_project_profiles_survive_relocation_worker_compile_and_source_export"),
+        (CLI, "usage_carries_macro_removals_and_quoted_definitions_into_a_fresh_run"),
+    ),
+    "backends": (
+        (FRONT + "nested_state_sites", "nested_and_split_histories_agree_after_rejection_and_restore"),
+        (CORE + "veriloga_instance_parameters", "ekv26_source_m_against_explicit_parallel_devices"),
+    ),
+    "crosscheck": (
+        (FRONT + "expression_semantics", "analog_function_calls_resolve_actuals_in_caller_and_free_names_in_definition"),
+        (FRONT + "expression_semantics", "analog_function_substitution_preserves_declared_real_types"),
+        (FRONT + "expression_semantics", "integer_loop_counters_keep_assignment_rounding_and_division_when_unrolled"),
+        (CORE + "measure_event_operands", "hdl_event_measurements_preserve_spelling_in_both_save_orders"),
+        (CORE + "veriloga_instance_parameters", "instance_and_model_expressions_follow_the_device_temperature"),
+    ),
+}
+
+
+def exact_cases(names):
+    counts = Counter(names)
+    duplicate = sorted(name for name, count in counts.items() if count > 1)
+    if duplicate or set(counts) != NAMES:
+        raise ValueError(f"duplicate {duplicate}, missing {sorted(NAMES - counts.keys())}, "
+                         f"unexpected {sorted(counts.keys() - NAMES)}")
+
+
+def check_test(source, name):
+    attrs = re.findall(rf"^((?:[ \t]*#\[[^\n]+\]\s*\n)+)[ \t]*fn {name}\(\)", source, re.M)
+    if len(attrs) != 1 or "#[test]" not in attrs[0] or re.search(r"\bignore\b", attrs[0]):
+        raise ValueError(f"missing, duplicate or ignored test: {name}")
+
+
+def check_inventory():
+    if len(NAMES) != 36 or [len(group.split()) for group in BASELINE.values()] != [11, 16, 9]:
+        raise ValueError("expected 11 controls, 16 original failures and 9 original gaps")
+    exact_cases(["sar", *(case for group, _, _ in TESTS for case in group.split())])
+    checks = [(file, test) for _, file, test in TESTS]
+    checks.extend(CONTROLS)
+    for group in REVIEW.values():
+        checks.extend(group)
+    if len(checks) != len(set(checks)):
+        raise ValueError("duplicate Verilog-A regression test")
+    for file, test in checks:
+        check_test((ROOT / f"crates/rspice-{file}.rs").read_text(encoding="utf-8"), test)
+    if not (SAR / "deck/full.tran.cir").is_file() or len(staircase()) != 32:
+        raise ValueError("missing full SAR deck or 32-code stimulus")
+
+
+def check_replay(rows):
+    rows = list(rows)
+    exact_cases(row["case"] for row in rows)
+    for row in rows:
+        observation = (row["observation"] or "").strip()
+        if (row["status"] != "PASS" or not observation
+                or re.search(r"\b(?:nan|inf(?:inity)?)j?\b", observation, re.I)):
+            raise ValueError(f"{row['case']}: expected PASS with finite evidence, got {row}")
+
+
+SAR = ROOT / "tests/mixed-corpus/c04-sar8"
+
+
+def staircase():
+    text = (SAR / "net/vin_codes.cir").read_text(encoding="utf-8")
+    # Read each mid-code level at its leading edge, before the hold.
+    return [int(float(v) * 256) for v in re.findall(r"[\d.]+u\s+([\d.]+)", text)][::2]
+
+
+def check_vcd(text):
+    """Verify the actual 32 conversion ticks and eight wires, independent of $display."""
+    scale = re.search(r"\$timescale\s+(\d+)\s+(fs|ps|ns|us)\s+\$end", text)
+    if not scale or not int(scale[1]):
+        raise ValueError("missing or invalid SAR timescale")
+    tick_fs = int(scale[1]) * {"fs": 1, "ps": 1000, "ns": 10**6, "us": 10**9}[scale[2]]
+    eoc, = re.findall(r"\$var wire 1 (\S+) eoc \$end", text, re.I)
+    wires = {key: int(n) for key, n in re.findall(r"\$var wire 1 (\S+) b([0-7]) \$end", text, re.I)}
+    if sorted(wires.values()) != list(range(8)) or eoc in wires:
+        raise ValueError("expected distinct SAR wires b0..b7 and eoc")
+    bits = ["x"] * 8
+    edges, codes, tick = [], [], 0
+    for line in text.splitlines():
+        if line.startswith("#"):
+            tick = int(line[1:]) * tick_fs
+        elif line[1:] in wires:
+            bits[wires[line[1:]]] = line[0]
+        elif line == "1" + eoc:
+            edges.append(tick)
+            codes.append(int("".join(reversed(bits)), 2))
+    expected = [(950 + k * 1000) * 10**6 for k in range(32)]
+    if codes != staircase():
+        raise ValueError(f"wrong SAR wire values: {codes}")
+    if edges != expected or tick != expected[-1]:
+        raise ValueError(f"wrong SAR EOC ticks or finish (fs): {edges}, {tick}")
+
+
+def run_sar(executable):
+    with tempfile.TemporaryDirectory() as directory:
+        vcd = Path(directory) / "sar.vcd"
+        result = subprocess.run(
+            [executable.resolve(), "run", SAR / "deck/full.tran.cir", "-f", "vcd", "-o", vcd, "--no-store"],
+            cwd=directory, capture_output=True, text=True, encoding="utf-8", timeout=1800,
+        )
+        if result.returncode:
+            raise ValueError(result.stderr)
+        codes = [(int(k), int(v)) for k, v in re.findall(r"^(\d+) (\d+)\s*$", result.stdout, re.M)]
+        if codes != list(enumerate(staircase())):
+            raise ValueError(f"wrong SAR conversion sequence: {codes}")
+        check_vcd(vcd.read_text(encoding="utf-8"))
+        print(f"sar: {len(codes)} ordered conversions, finish at 31.95 us")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--replay", type=Path, help="complete replay TSV, including SAR")
+    parser.add_argument("--sar", type=Path, help="run the full 32-code fixture with this rspice binary")
+    args = parser.parse_args()
+    check_inventory()
+    print("Inventoried 36 baseline cases, six independent review areas and reviewer cross-checks.")
+    if args.replay:
+        with args.replay.open(encoding="utf-8-sig") as source:
+            check_replay(list(csv.DictReader(source, delimiter="\t")))
+    if args.sar:
+        run_sar(args.sar)

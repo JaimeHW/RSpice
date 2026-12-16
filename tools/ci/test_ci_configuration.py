@@ -1,6 +1,7 @@
 import ast
 import importlib.util
 import re
+import runpy
 import sys
 import tempfile
 import unittest
@@ -285,6 +286,54 @@ class BrowserJitGateTests(unittest.TestCase):
 
 
 class CiConfigurationTests(unittest.TestCase):
+    def test_veriloga_audit_names_and_live_evidence(self):
+        gate = runpy.run_path(str(ROOT / "tools/ci/veriloga_audit.py"))
+        gate["check_inventory"]()
+        self.assertEqual(set(gate["REVIEW"]), {
+            "language", "mixed", "numerics", "digital", "workflow", "backends", "crosscheck",
+        })
+        self.assertTrue(all(gate["REVIEW"].values()))
+        rows = [
+            {"case": name, "status": "PASS", "observation": "measured 1.5 V"}
+            for name in sorted(gate["NAMES"])
+        ]
+        check = gate["check_replay"]
+        check(rows)
+        for broken in (
+            rows[1:],
+            rows[:-1] + [rows[0]],
+            rows[1:] + [dict(rows[0], case="unexpected")],
+            rows[1:] + [dict(rows[0], status="FAIL")],
+            rows[1:] + [dict(rows[0], status="SKIP")],
+            rows[1:] + [dict(rows[0], status="GAP")],
+            rows[1:] + [dict(rows[0], observation=" ")],
+            rows[1:] + [dict(rows[0], observation="gain NaN")],
+            rows[1:] + [dict(rows[0], observation="1.5-infJ")],
+        ):
+            with self.assertRaises(ValueError):
+                check(broken)
+        test = "#[test]\nfn example() {}\n"
+        for source in ("", test + test, "#[ignore]\n" + test):
+            with self.assertRaises(ValueError):
+                gate["check_test"](source, "example")
+
+    def test_veriloga_release_sar_requires_all_wires_and_exact_ticks(self):
+        command = "python3 tools/ci/veriloga_audit.py --sar target/release/rspice"
+        release = read_text(".github/workflows/nightly.yml").split("\n  release-build:", 1)[1]
+        self.assertIn(f"run: {command}", release)
+        gate = runpy.run_path(str(ROOT / "tools/ci/veriloga_audit.py"))
+        lines = ["$timescale 1 ns $end", "$var wire 1 e eoc $end"]
+        lines += [f"$var wire 1 n{i} b{i} $end" for i in range(8)]
+        for index, code in enumerate(gate["staircase"]()):
+            lines += [f"#{950 + 1000 * index}", "0e"]
+            lines += [f"{(code >> bit) & 1}n{bit}" for bit in range(8)]
+            lines.append("1e")
+        text = "\n".join(lines)
+        gate["check_vcd"](text)
+        for old, new in [("#950", "#951"), ("0n0", "1n0"), ("b1", "b0")]:
+            with self.assertRaises(ValueError):
+                gate["check_vcd"](text.replace(old, new, 1))
+
     def test_xyce_upstream_exclusion_manifest_is_byte_exact_and_reproducible(self) -> None:
         module, _, manifest, expected = xyce_exclusion_fixture()
         module.verify_manifest_bytes(manifest, expected)
