@@ -1366,21 +1366,7 @@ impl VerilogADeviceCheckpoint {
         }
         encoder.word(self.accepted.zi_filters.len() as u64);
         for state in &self.accepted.zi_filters {
-            encoder.boolean(state.definition_frozen);
-            encoder.floats(&state.num);
-            encoder.floats(&state.den);
-            encoder.float(state.period);
-            encoder.float(state.first_transition);
-            encoder.floats(&state.x_hist);
-            encoder.floats(&state.y_hist);
-            encoder.float(state.held);
-            encoder.float(state.ramp_start_time);
-            encoder.float(state.ramp_end_time);
-            encoder.float(state.ramp_start_value);
-            encoder.word(state.next_sample_index);
-            encoder.optional_float(state.accepted_time);
-            encoder.boolean(state.transient_active);
-            encoder.boolean(state.transient_seen);
+            encoder.zi(state);
         }
         encoder.optional_float(self.accepted.timer_event_bound);
         encoder.optional_float(self.accepted.accepted_event_step);
@@ -1419,7 +1405,6 @@ impl VerilogADeviceCheckpoint {
             PendingTransitionCheckpoint, SlewCheckpoint, TransitionCheckpoint,
             TransitionSegmentCheckpoint,
         };
-        use crate::zfilter::ZiCheckpoint;
 
         let mut decoder = CheckpointWordDecoder::new(words);
         let state_version = decoder.u32("state version")?;
@@ -1614,24 +1599,7 @@ impl VerilogADeviceCheckpoint {
         let zi_count = decoder.length("Zi filters", 12)?;
         let mut zi_filters = Vec::with_capacity(zi_count);
         for index in 0..zi_count {
-            zi_filters.push(ZiCheckpoint {
-                definition_frozen: decoder.boolean(&format!("Zi filter {index} frozen"))?,
-                num: decoder.floats(&format!("Zi filter {index} numerator"))?,
-                den: decoder.floats(&format!("Zi filter {index} denominator"))?,
-                period: decoder.float(&format!("Zi filter {index} period"))?,
-                first_transition: decoder.float(&format!("Zi filter {index} first transition"))?,
-                x_hist: decoder.floats(&format!("Zi filter {index} input history"))?,
-                y_hist: decoder.floats(&format!("Zi filter {index} output history"))?,
-                held: decoder.float(&format!("Zi filter {index} held output"))?,
-                ramp_start_time: decoder.float(&format!("Zi filter {index} ramp start time"))?,
-                ramp_end_time: decoder.float(&format!("Zi filter {index} ramp end time"))?,
-                ramp_start_value: decoder.float(&format!("Zi filter {index} ramp start value"))?,
-                next_sample_index: decoder.word(&format!("Zi filter {index} sample index"))?,
-                accepted_time: decoder
-                    .optional_float(&format!("Zi filter {index} accepted time"))?,
-                transient_active: decoder.boolean(&format!("Zi filter {index} active"))?,
-                transient_seen: decoder.boolean(&format!("Zi filter {index} seen"))?,
-            });
+            zi_filters.push(decoder.zi(index)?);
         }
         let timer_event_bound = decoder.optional_float("timer event bound")?;
         let accepted_event_step = decoder.optional_float("accepted event step")?;
@@ -1716,21 +1684,21 @@ impl VerilogADeviceCheckpoint {
 }
 
 #[derive(Default)]
-struct CheckpointWordEncoder {
-    words: Vec<u64>,
+pub(crate) struct CheckpointWordEncoder {
+    pub(crate) words: Vec<u64>,
 }
 
 impl CheckpointWordEncoder {
-    fn word(&mut self, value: u64) {
+    pub(crate) fn word(&mut self, value: u64) {
         self.words.push(value);
     }
     fn boolean(&mut self, value: bool) {
         self.word(u64::from(value));
     }
-    fn float(&mut self, value: f64) {
+    pub(crate) fn float(&mut self, value: f64) {
         self.word(value.to_bits());
     }
-    fn floats(&mut self, values: &[f64]) {
+    pub(crate) fn floats(&mut self, values: &[f64]) {
         self.word(values.len() as u64);
         self.words
             .extend(values.iter().map(|value| value.to_bits()));
@@ -1755,21 +1723,39 @@ impl CheckpointWordEncoder {
             u64::from_le_bytes(word)
         }));
     }
+
+    pub(crate) fn zi(&mut self, state: &crate::zfilter::ZiCheckpoint) {
+        self.boolean(state.definition_frozen);
+        self.floats(&state.num);
+        self.floats(&state.den);
+        self.float(state.period);
+        self.float(state.first_transition);
+        self.floats(&state.x_hist);
+        self.floats(&state.y_hist);
+        self.float(state.held);
+        self.float(state.ramp_start_time);
+        self.float(state.ramp_end_time);
+        self.float(state.ramp_start_value);
+        self.word(state.next_sample_index);
+        self.optional_float(state.accepted_time);
+        self.boolean(state.transient_active);
+        self.boolean(state.transient_seen);
+    }
 }
 
-struct CheckpointWordDecoder<'a> {
+pub(crate) struct CheckpointWordDecoder<'a> {
     words: &'a [u64],
     cursor: usize,
 }
 
 impl<'a> CheckpointWordDecoder<'a> {
-    fn new(words: &'a [u64]) -> Self {
+    pub(crate) fn new(words: &'a [u64]) -> Self {
         Self { words, cursor: 0 }
     }
     fn remaining(&self) -> usize {
         self.words.len().saturating_sub(self.cursor)
     }
-    fn word(&mut self, name: &str) -> Result<u64, String> {
+    pub(crate) fn word(&mut self, name: &str) -> Result<u64, String> {
         let value = self
             .words
             .get(self.cursor)
@@ -1788,10 +1774,10 @@ impl<'a> CheckpointWordDecoder<'a> {
             value => Err(format!("{name} boolean tag {value} is invalid")),
         }
     }
-    fn float(&mut self, name: &str) -> Result<f64, String> {
+    pub(crate) fn float(&mut self, name: &str) -> Result<f64, String> {
         Ok(f64::from_bits(self.word(name)?))
     }
-    fn length(&mut self, name: &str, words_per_entry: usize) -> Result<usize, String> {
+    pub(crate) fn length(&mut self, name: &str, words_per_entry: usize) -> Result<usize, String> {
         let length = usize::try_from(self.word(&format!("{name} count"))?)
             .map_err(|_| format!("{name} count exceeds this platform"))?;
         let required = length
@@ -1805,7 +1791,7 @@ impl<'a> CheckpointWordDecoder<'a> {
         }
         Ok(length)
     }
-    fn floats(&mut self, name: &str) -> Result<Vec<f64>, String> {
+    pub(crate) fn floats(&mut self, name: &str) -> Result<Vec<f64>, String> {
         let length = self.length(name, 1)?;
         let mut values = Vec::with_capacity(length);
         for index in 0..length {
@@ -1854,7 +1840,7 @@ impl<'a> CheckpointWordDecoder<'a> {
         self.cursor += count;
         Ok(words)
     }
-    fn finish(self) -> Result<(), String> {
+    pub(crate) fn finish(self) -> Result<(), String> {
         if self.cursor == self.words.len() {
             Ok(())
         } else {
@@ -1863,6 +1849,26 @@ impl<'a> CheckpointWordDecoder<'a> {
                 self.words.len() - self.cursor
             ))
         }
+    }
+
+    pub(crate) fn zi(&mut self, index: usize) -> Result<crate::zfilter::ZiCheckpoint, String> {
+        Ok(crate::zfilter::ZiCheckpoint {
+            definition_frozen: self.boolean(&format!("Zi filter {index} frozen"))?,
+            num: self.floats(&format!("Zi filter {index} numerator"))?,
+            den: self.floats(&format!("Zi filter {index} denominator"))?,
+            period: self.float(&format!("Zi filter {index} period"))?,
+            first_transition: self.float(&format!("Zi filter {index} first transition"))?,
+            x_hist: self.floats(&format!("Zi filter {index} input history"))?,
+            y_hist: self.floats(&format!("Zi filter {index} output history"))?,
+            held: self.float(&format!("Zi filter {index} held output"))?,
+            ramp_start_time: self.float(&format!("Zi filter {index} ramp start time"))?,
+            ramp_end_time: self.float(&format!("Zi filter {index} ramp end time"))?,
+            ramp_start_value: self.float(&format!("Zi filter {index} ramp start value"))?,
+            next_sample_index: self.word(&format!("Zi filter {index} sample index"))?,
+            accepted_time: self.optional_float(&format!("Zi filter {index} accepted time"))?,
+            transient_active: self.boolean(&format!("Zi filter {index} active"))?,
+            transient_seen: self.boolean(&format!("Zi filter {index} seen"))?,
+        })
     }
 }
 
