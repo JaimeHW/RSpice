@@ -615,7 +615,8 @@ use super::*;
 // Version 205 rebuilds analog programs for canonical IR 209.
 // Version 206 separates synthetic AC quadratures from user noise labels.
 // Version 207 rebuilds digital programs for canonical IR 211.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 207;
+// Version 208 rebuilds digital programs for canonical IR 212.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 208;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
