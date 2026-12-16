@@ -10173,6 +10173,7 @@ mod tests {
             default_transition: 1.0e-9,
             default_discipline: None,
             noise_process_count: 0,
+            ac_stimuli: Default::default(),
             noise_file_error: None,
             table_resources: None,
             noise_branches: Default::default(),

@@ -512,6 +512,24 @@ pub(super) fn grouped_noise_extension(
     periodic_sites: PeriodicSites<'_>,
     control: &dyn PipelineControl,
 ) -> Result<String, RustBackendError> {
+    // Generated instances expose noise descriptors but no AC excitation
+    // entry. Publishing a unit process here would inject spurious noise.
+    if let Some((&process, _)) = artifact.hir.ac_stimuli.first_key_value() {
+        let site = artifact.hir.expressions.iter().find(|expr| {
+            matches!(expr.kind, HirExprKind::NoiseSource { process_id, .. } if process_id == process)
+        });
+        let location = site.map_or_else(String::new, |expr| {
+            let span = expr.span;
+            format!(
+                " at preprocessed source {} bytes {}..{}",
+                span.source_file_id, span.start, span.end
+            )
+        });
+        return Err(unsupported(
+            artifact,
+            format!("ac_stim{location} requires a runtime AC excitation entry"),
+        ));
+    }
     let Some(plan) = plan_grouped_noise(artifact, periodic_sites, control)? else {
         return Ok(
             "\npub static GROUPED_NOISE_PROCESSES: [GeneratedNoiseProcessDescriptor; 0] = [];\n\

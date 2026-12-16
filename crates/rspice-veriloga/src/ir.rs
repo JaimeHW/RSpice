@@ -608,6 +608,7 @@ pub struct NoiseInjectionDef {
 pub struct NoiseSourceDef {
     pub site: NoiseSiteId,
     pub process_id: usize,
+    pub ac_quadrature: Option<crate::semantic::AcQuadrature>,
     /// First legacy injection fields are retained while canonical generated
     /// backends migrate to the grouped process representation.
     pub branch: BranchRef,
@@ -1134,7 +1135,8 @@ impl DeviceIR {
             Self::collect_noise_processes(*expr, &mut ir.exprs, &mut ir.noise_sources)?;
         }
         ir.noise_sources.sort_by_key(|source| source.process_id);
-        for (expected, source) in ir.noise_sources.iter().enumerate() {
+        for (expected, source) in ir.noise_sources.iter_mut().enumerate() {
+            source.ac_quadrature = module.ac_stimuli.get(&source.site.ordinal).copied();
             if source.process_id != expected {
                 return Err(crate::error::CodeGenError::new(
                     crate::error::CodeGenErrorKind::Internal(format!(
@@ -1481,6 +1483,7 @@ impl DeviceIR {
             out.push(NoiseSourceDef {
                 site,
                 process_id,
+                ac_quadrature: None,
                 branch: BranchRef {
                     pos_terminal: crate::expr_converter::GROUND_NODE,
                     neg_terminal: crate::expr_converter::GROUND_NODE,

@@ -610,15 +610,34 @@ impl SmallSignalNoise {
 #[derive(Clone, Debug)]
 pub struct AcStimulus {
     processes: SmallSignalNoise,
-    scale: f64,
+    phasors: Vec<Complex64>,
 }
 
 impl AcStimulus {
-    pub(crate) fn new(processes: SmallSignalNoise, multiplicity: f64) -> Self {
-        Self {
-            processes,
-            scale: multiplicity.sqrt(),
+    pub(crate) fn new(
+        processes: SmallSignalNoise,
+        multiplicity: f64,
+        sources: &[crate::codegen::CompiledNoiseSource],
+    ) -> Result<Self, VmError> {
+        use crate::semantic::AcQuadrature;
+        let scale = multiplicity.sqrt();
+        let mut phasors = Vec::with_capacity(processes.processes.len());
+        for process in &processes.processes {
+            let part = sources
+                .get(process.process_id)
+                .and_then(|source| source.ac_quadrature);
+            phasors.push(match part {
+                Some(AcQuadrature::Real) => Complex64::new(scale, 0.0),
+                Some(AcQuadrature::Imaginary) => Complex64::new(0.0, scale),
+                None => {
+                    return Err(VmError::InvalidModel(format!(
+                        "AC stimulus process {} has no quadrature",
+                        process.process_id
+                    )));
+                }
+            });
         }
+        Ok(Self { processes, phasors })
     }
 
     /// Whether no stimulus reaches the circuit.
@@ -634,11 +653,12 @@ impl AcStimulus {
         frequency_hz: f64,
     ) -> Result<Vec<crate::device::EvaluatedNoiseInjection>, VmError> {
         let mut injections = Vec::new();
-        for process in self.processes.processes_at(frequency_hz)? {
-            let part = match crate::semantic::ac_stimulus::ac_stimulus_part(&process.name) {
-                Some(true) => num_complex::Complex64::new(0.0, self.scale),
-                _ => num_complex::Complex64::new(self.scale, 0.0),
-            };
+        for (process, &part) in self
+            .processes
+            .processes_at(frequency_hz)?
+            .into_iter()
+            .zip(&self.phasors)
+        {
             injections.extend(process.injections.into_iter().map(|injection| {
                 crate::device::EvaluatedNoiseInjection {
                     gain: injection.gain * part,

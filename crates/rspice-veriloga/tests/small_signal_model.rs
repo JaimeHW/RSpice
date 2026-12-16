@@ -15,6 +15,156 @@ use support::DeviceFixture;
 const FREQUENCIES: [f64; 5] = [0.01, 0.3, 1.0, 3.0, 50.0];
 
 #[test]
+fn noise_labels_cannot_create_or_redirect_ac_stimuli() {
+    for label in ["plain", "$rspice$ac_stim$re$abc", "$rspice$ac_stim$im$0"] {
+        for mixed in [false, true] {
+            let stimulus = if mixed {
+                r#" + ac_stim("ac",2,1.5707963267948966)"#
+            } else {
+                ""
+            };
+            let source = module(
+                "p",
+                "",
+                &format!(r#"I(p)<+white_noise(1,"{label}") + white_noise(4,"{label}"){stimulus};"#),
+            );
+            let fixture = DeviceFixture::compile(&source);
+            let fixture = DeviceFixture {
+                model: serde_json::from_slice(&serde_json::to_vec(&fixture.model).unwrap())
+                    .unwrap(),
+                canonical_ir: serde_json::from_slice(
+                    &serde_json::to_vec(&fixture.canonical_ir).unwrap(),
+                )
+                .unwrap(),
+            };
+            let mut device = fixture.device("X", &[1]);
+            assert_eq!(device.has_ac_stimulus(), mixed);
+            for analysis in [0, 2] {
+                device.try_set_analysis_type(analysis).unwrap();
+                if analysis == 2 {
+                    device.try_set_time(1e-9).unwrap();
+                    device.try_set_timestep(1e-9).unwrap();
+                }
+                let mut rhs = 0.;
+                device
+                    .try_stamp(&[0.], |_, _, _| {}, |_, value| rhs += value)
+                    .unwrap();
+                assert_eq!(rhs, 0.);
+            }
+            device.try_set_analysis_type(1).unwrap();
+            let ac = device.try_ac_stimulus(&[0.]).unwrap();
+            assert_eq!(ac.is_empty(), !mixed);
+            device.try_set_analysis_type(3).unwrap();
+            let sources = device.try_noise_sources(&[0.]).unwrap();
+            assert_eq!(sources.len(), 2);
+            assert!(sources.iter().all(|source| source.name == label));
+            for frequency in [1., 10.] {
+                let gain: Complex64 = ac
+                    .injections_at(frequency)
+                    .unwrap()
+                    .into_iter()
+                    .map(|injection| injection.gain)
+                    .sum();
+                let expected = Complex64::new(0., if mixed { -2. } else { 0. });
+                assert!((gain - expected).norm() < 1e-12, "{label} {gain}");
+                let noise = device
+                    .try_noise_processes_at_frequency(&[0.], frequency)
+                    .unwrap();
+                assert_eq!(noise.len(), 2);
+                assert_ne!(noise[0].process_id, noise[1].process_id);
+                for (process, power) in noise.iter().zip([1., 4.]) {
+                    assert_eq!(process.name, label);
+                    assert_eq!(process.psd, power);
+                    assert_eq!(process.injections[0].gain, Complex64::new(-1., 0.));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(feature = "rust-codegen")]
+#[test]
+fn generated_rust_distinguishes_ac_stim_from_a_noise_label() {
+    use rspice_veriloga::rust_backend::{RustBackendErrorKind, RustTranspiler};
+    let compiler = RustTranspiler::default();
+    let user = module("p", "", r#"I(p)<+white_noise(1,"$rspice$ac_stim$im$0");"#);
+    compiler
+        .transpile(&DeviceFixture::compile(&user).canonical_ir)
+        .unwrap();
+    let genuine = r#"module dut(p); inout p; electrical p; analog I(p)<+ac_stim("ac"); endmodule"#;
+    let err = compiler
+        .transpile(&DeviceFixture::compile(genuine).canonical_ir)
+        .unwrap_err();
+    assert_eq!(err.kind, RustBackendErrorKind::Unsupported);
+    let start = genuine.find("ac_stim").unwrap();
+    assert!(
+        err.message.contains("ac_stim") && err.message.contains(&format!("bytes {start}..")),
+        "{err}"
+    );
+}
+
+#[test]
+fn ac_stimulus_quadratures_follow_rebased_child_processes() {
+    let report = rspice_veriloga::VerilogACompiler::default()
+        .compile_runtime(
+            r#"
+        module child(p); inout p; electrical p;
+          analog I(p)<+white_noise(1,"$rspice$ac_stim$re$1")+ac_stim("ac",2,1.5707963267948966);
+        endmodule
+        module pair(a,b); inout a,b; electrical a,b;
+          child left(a); child right(b);
+        endmodule
+        module dut(a,b); inout a,b; electrical a,b;
+          analog I(a)<+ac_stim("ac",3)+white_noise(4,"$rspice$ac_stim$re$1");
+          pair both(a,b);
+        endmodule"#,
+            Some("dut"),
+        )
+        .unwrap();
+    let fixture = DeviceFixture {
+        model: report.model,
+        canonical_ir: report.canonical_ir,
+    };
+    let mut device = fixture.device("X", &[1, 2]);
+    device.try_set_analysis_type(1).unwrap();
+    let mut gain = [Complex64::default(); 2];
+    for injection in device
+        .try_ac_stimulus(&[0., 0.])
+        .unwrap()
+        .injections_at(1.)
+        .unwrap()
+    {
+        if injection.node_pos != 0 {
+            gain[injection.node_pos - 1] += injection.gain;
+        }
+        if injection.node_neg != 0 {
+            gain[injection.node_neg - 1] -= injection.gain;
+        }
+    }
+    assert!(
+        (gain[0] - Complex64::new(-3., -2.)).norm() < 1e-12,
+        "{gain:?}"
+    );
+    assert!(
+        (gain[1] - Complex64::new(0., -2.)).norm() < 1e-12,
+        "{gain:?}"
+    );
+    device.try_set_analysis_type(3).unwrap();
+    let noise = device
+        .try_noise_processes_at_frequency(&[0., 0.], 1.)
+        .unwrap();
+    assert_eq!(noise.len(), 3);
+    assert!(
+        noise
+            .iter()
+            .all(|p| p.name.rsplit(':').next() == Some("$rspice$ac_stim$re$1"))
+    );
+    assert_ne!(noise[1].name, noise[2].name);
+    assert_ne!(noise[1].process_id, noise[2].process_id);
+    assert_eq!(noise.iter().map(|p| p.psd).sum::<f64>(), 6.);
+}
+
+#[test]
 fn ac_stimulus_follows_guards_and_keeps_correlated_noise_separate() {
     let source = module(
         "a,b,c",

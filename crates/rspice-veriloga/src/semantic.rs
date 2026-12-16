@@ -793,6 +793,7 @@ pub struct SemanticAnalyzer {
     /// Dense identity assigned once, before an analyzed expression is cloned
     /// into the flat compatibility stream and the structured CFG body.
     next_noise_process: u32,
+    ac_stimuli: std::collections::BTreeMap<u32, AcQuadrature>,
     implicit_integrators: Vec<implicit_integrator::ImplicitIntegrator>,
 }
 
@@ -879,6 +880,7 @@ impl SemanticAnalyzer {
             digital_scope_names: HashSet::new(),
             digital_has_sdf: false,
             next_noise_process: 0,
+            ac_stimuli: Default::default(),
             implicit_integrators: Vec::new(),
         }
     }
@@ -1060,6 +1062,7 @@ impl SemanticAnalyzer {
                 self.current_default_transition = default_transition;
                 self.parameter_arrays.clear();
                 self.next_noise_process = 0;
+                self.ac_stimuli.clear();
 
                 match self.analyze_module(module, default_transition) {
                     Ok(mut analyzed) => {
@@ -1454,6 +1457,7 @@ impl SemanticAnalyzer {
             default_transition,
             default_discipline: None,
             noise_process_count: 0,
+            ac_stimuli: Default::default(),
             noise_file_error: None,
             table_resources: module.noise_resources.clone(),
             noise_branches: Default::default(),
@@ -2941,6 +2945,7 @@ impl SemanticAnalyzer {
 
         analyzed.symbol_table = self.symbols.clone();
         analyzed.noise_process_count = self.next_noise_process;
+        analyzed.ac_stimuli = std::mem::take(&mut self.ac_stimuli);
         analyzed.noise_file_error = self.noise_file_error.take();
         let retained = retained_inputs::record(&mut analyzed);
         if let Some(first) = retained.first() {

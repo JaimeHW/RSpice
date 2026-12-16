@@ -9,6 +9,14 @@ use serde::{Deserialize, Serialize};
 use smol_str::SmolStr;
 use std::collections::HashMap;
 
+/// An AC stimulus uses the same transfer calculation as a unit noise
+/// process. Its quadrature, unlike a noise label, changes the excitation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+pub enum AcQuadrature {
+    Real,
+    Imaginary,
+}
+
 /// Analyzed source file with resolved symbols
 #[derive(Debug, Clone)]
 pub struct AnalyzedFile {
@@ -95,6 +103,8 @@ pub struct AnalyzedModule {
     /// IDs are dense from zero and are remapped per instance during hierarchy
     /// elaboration so repeated children never alias one another.
     pub noise_process_count: u32,
+    /// Synthetic AC processes by identity. Every other process is noise.
+    pub ac_stimuli: std::collections::BTreeMap<u32, AcQuadrature>,
     /// A child can override an unavailable file parameter. Report a failure
     /// only if this version of the module enters the executable hierarchy.
     pub(crate) noise_file_error: Option<Box<(String, Span)>>,

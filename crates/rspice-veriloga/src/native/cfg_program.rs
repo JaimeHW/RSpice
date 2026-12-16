@@ -2297,6 +2297,7 @@ mod tests {
             default_discipline: None,
             node_aliases: Vec::new(),
             noise_branches: Default::default(),
+            ac_stimuli: Default::default(),
         };
         let function = {
             let mut builder = SsaBuilder::new();

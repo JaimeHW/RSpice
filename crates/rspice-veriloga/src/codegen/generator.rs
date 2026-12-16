@@ -692,6 +692,7 @@ impl CodeGenerator {
                 .collect::<CompileResult<Vec<_>>>()?;
             model.noise_sources.push(CompiledNoiseSource {
                 process_id: source.process_id,
+                ac_quadrature: source.ac_quadrature,
                 pos: Self::node_stamp_index(num_terminals, source.branch.pos_terminal),
                 neg: Self::node_stamp_index(num_terminals, source.branch.neg_terminal),
                 is_current: source.is_current,

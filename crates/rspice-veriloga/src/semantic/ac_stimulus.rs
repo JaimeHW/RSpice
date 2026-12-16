@@ -8,28 +8,11 @@
 //! Where it reaches the circuit, through whatever operators and scaling, is
 //! found exactly as a noise source's injections are, so the analyzer writes
 //! it as unit white-noise processes scaled by the real and imaginary parts of
-//! `mag * exp(j * phase)`, under reserved names. The device keeps those
+//! `mag * exp(j * phase)`, tagged by quadrature. The device keeps those
 //! processes out of every noise analysis and the AC analysis adds their
 //! injections to its excitation.
 
 use super::*;
-
-/// The start of the name of every process that carries an `ac_stim`; the
-/// part follows (`re$` or `im$`), then the process number.
-pub(crate) const AC_STIMULUS_PROCESS_PREFIX: &str = "$rspice$ac_stim$";
-
-/// Whether a noise process of this name carries an `ac_stim`, and whether
-/// it is the imaginary part.
-pub(crate) fn ac_stimulus_part(name: &str) -> Option<bool> {
-    let part = name.strip_prefix(AC_STIMULUS_PROCESS_PREFIX)?;
-    if part.starts_with("re$") {
-        Some(false)
-    } else if part.starts_with("im$") {
-        Some(true)
-    } else {
-        None
-    }
-}
 
 impl SemanticAnalyzer {
     pub(super) fn materializes_ac_stimulus(&self, call: &CallExpr) -> bool {
@@ -149,22 +132,26 @@ impl SemanticAnalyzer {
             })
         };
         let parts = match &phase {
-            None => vec![("re", magnitude)],
+            None => vec![(AcQuadrature::Real, magnitude)],
             Some(phase) => vec![
                 (
-                    "re",
+                    AcQuadrature::Real,
                     product(magnitude.clone(), trigonometric("cos", phase)),
                 ),
-                ("im", product(magnitude, trigonometric("sin", phase))),
+                (
+                    AcQuadrature::Imaginary,
+                    product(magnitude, trigonometric("sin", phase)),
+                ),
             ],
         };
         let mut terms = Vec::with_capacity(parts.len());
         for (part, scale) in parts {
             let process_id = self.allocate_noise_process_id(span)?;
+            self.ac_stimuli.insert(process_id, part);
             let process = Expression::NoiseSource(NoiseSource::White {
                 process_id: Some(process_id),
                 power: Box::new(Self::number_expr(1.0, span)),
-                name: Some(format!("{AC_STIMULUS_PROCESS_PREFIX}{part}${process_id}").into()),
+                name: None,
                 span,
             });
             terms.push(product(scale, process));

@@ -868,6 +868,17 @@ impl<'a> HierarchyElaborator<'a> {
                     "module hierarchy at instance '{path}' exceeds the noise-process identity range"
                 ))
             })?;
+        // Remap the stimulus role with the child process that owns it.
+        for (&process, &part) in &child.ac_stimuli {
+            if process >= child.noise_process_count {
+                return Err(internal_error(format!(
+                    "AC stimulus process {process} outside the process range at '{path}'"
+                )));
+            }
+            self.flattened
+                .ac_stimuli
+                .insert(noise_process_base + process, part);
+        }
         let mut scope = ScopeMap {
             node_reference_aliases,
             connections: super::node_vectors::ConnectionScope::new(child_source, child),

@@ -1199,6 +1199,9 @@ pub struct HirModel {
     /// written on when its contribution now sits on another branch.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub noise_branches: std::collections::BTreeMap<u32, [SmolStr; 2]>,
+    /// AC-only unit processes. Labels never select an analysis.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub ac_stimuli: std::collections::BTreeMap<u32, crate::semantic::AcQuadrature>,
 }
 
 /// A local net `$analog_node_alias(net, "path")` or
@@ -1606,6 +1609,7 @@ impl HirModel {
             default_discipline: module.default_discipline.clone(),
             node_aliases: module.node_aliases.clone(),
             noise_branches: module.noise_branches.clone(),
+            ac_stimuli: module.ac_stimuli.clone(),
             digital_observations: Vec::new(),
             discrete_reads: Vec::new(),
             discrete_selections: module

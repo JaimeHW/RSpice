@@ -495,6 +495,9 @@ pub struct CompiledNoiseSource {
     /// Dense syntactic process identity (labels do not define correlation).
     #[serde(default)]
     pub process_id: usize,
+    /// Only synthetic AC unit processes have a quadrature. Physical noise
+    /// processes can carry any user-supplied label.
+    pub ac_quadrature: Option<crate::semantic::AcQuadrature>,
     /// Positive injection node
     pub pos: StampIndex,
     /// Negative injection node

@@ -2296,6 +2296,23 @@ impl GroupedNoiseMetadata {
                 )))
             })?;
         Self::validate_compiled_injections(artifact, model).map_err(NoisePlanFailure::Artifact)?;
+        let stimuli = &artifact.hir.ac_stimuli;
+        if stimuli
+            .keys()
+            .next_back()
+            .is_some_and(|&id| id as usize >= model.noise_sources.len())
+            || model
+                .noise_sources
+                .iter()
+                .enumerate()
+                .any(|(index, source)| {
+                    source.ac_quadrature.as_ref() != stimuli.get(&(index as u32))
+                })
+        {
+            return Err(NoisePlanFailure::Artifact(VmError::InvalidModel(
+                "canonical AC stimulus routing does not match compiled model".into(),
+            )));
+        }
         if artifact.hir.module_name != model.name
             || artifact.hir.ports.len() != model.num_terminals
             || artifact
@@ -9825,11 +9842,7 @@ impl VerilogADevice {
         &mut self,
         circuit_voltages: &[f64],
     ) -> Result<Vec<EvaluatedNoiseSource>, VmError> {
-        let mut sources = self.try_all_noise_sources(circuit_voltages)?;
-        sources.retain(|source| {
-            crate::semantic::ac_stimulus::ac_stimulus_part(&source.name).is_none()
-        });
-        Ok(sources)
+        self.evaluate_scalar_sources(circuit_voltages, false)
     }
 
     /// Evaluate the model's noise sources at an operating point.
@@ -10017,9 +10030,10 @@ impl VerilogADevice {
     /// Checked noise-source evaluation path for callers that can surface
     /// runtime model diagnostics instead of panicking or dropping sources.
     #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
-    fn try_all_noise_sources(
+    fn evaluate_scalar_sources(
         &mut self,
         circuit_voltages: &[f64],
+        include_ac: bool,
     ) -> Result<Vec<EvaluatedNoiseSource>, VmError> {
         self.try_update_all_voltages(circuit_voltages)?;
         self.begin_observation(crate::vm::VerilogAEvaluationMode::SmallSignal);
@@ -10073,6 +10087,9 @@ impl VerilogADevice {
 
         let mut sources = Vec::with_capacity(model.noise_sources.len());
         for (idx, source) in model.noise_sources.iter().enumerate() {
+            if !include_ac && source.ac_quadrature.is_some() {
+                continue;
+            }
             let active = if source.injections.is_empty() {
                 program_active
                     .get(source.program_idx)
@@ -10572,19 +10589,19 @@ impl VerilogADevice {
         circuit_voltages: &[f64],
     ) -> Result<crate::small_signal::SmallSignalNoise, VmError> {
         let plan = self.noise_plan(circuit_voltages)?.retain(|process| {
-            crate::semantic::ac_stimulus::ac_stimulus_part(&process.name).is_none()
+            self.model.noise_sources[process.process_id]
+                .ac_quadrature
+                .is_none()
         });
         self.measure_noise_plan(plan)
     }
 
     /// Whether the module drives an `ac_stim`.
     pub fn has_ac_stimulus(&self) -> bool {
-        self.model.noise_sources.iter().any(|source| {
-            source
-                .name
-                .as_deref()
-                .is_some_and(|name| crate::semantic::ac_stimulus::ac_stimulus_part(name).is_some())
-        })
+        self.model
+            .noise_sources
+            .iter()
+            .any(|source| source.ac_quadrature.is_some())
     }
 
     /// This instance's `ac_stim` injections at `circuit_voltages`, measured
@@ -10596,12 +10613,15 @@ impl VerilogADevice {
     ) -> Result<crate::small_signal::AcStimulus, VmError> {
         let multiplicity = self.context.multiplicity;
         let plan = self.noise_plan(circuit_voltages)?.retain(|process| {
-            crate::semantic::ac_stimulus::ac_stimulus_part(&process.name).is_some()
+            self.model.noise_sources[process.process_id]
+                .ac_quadrature
+                .is_some()
         });
-        Ok(crate::small_signal::AcStimulus::new(
+        crate::small_signal::AcStimulus::new(
             self.measure_noise_plan(plan)?,
             multiplicity,
-        ))
+            &self.model.noise_sources,
+        )
     }
 
     /// Measure the gains of `plan`'s processes; see
@@ -11023,7 +11043,7 @@ impl VerilogADevice {
     fn scalar_noise_plan(&mut self, circuit_voltages: &[f64]) -> Result<NoisePlan, VmError> {
         self.try_update_all_voltages(circuit_voltages)?;
         let variable_seed = self.context.variables.clone();
-        let scalar_sources = self.try_all_noise_sources(circuit_voltages)?;
+        let scalar_sources = self.evaluate_scalar_sources(circuit_voltages, true)?;
         let multiplicity = self.context.multiplicity;
         if !multiplicity.is_finite() || multiplicity <= 0.0 {
             return Err(VmError::InvalidRuntimeConfiguration(format!(
@@ -11284,9 +11304,10 @@ impl VerilogADevice {
         not(feature = "native"),
         not(all(feature = "wasm-jit", target_arch = "wasm32"))
     ))]
-    fn try_all_noise_sources(
+    fn evaluate_scalar_sources(
         &mut self,
         circuit_voltages: &[f64],
+        include_ac: bool,
     ) -> Result<Vec<EvaluatedNoiseSource>, VmError> {
         self.try_update_all_voltages(circuit_voltages)?;
         self.begin_observation(crate::vm::VerilogAEvaluationMode::SmallSignal);
@@ -11324,6 +11345,9 @@ impl VerilogADevice {
 
         let mut sources = Vec::with_capacity(model.noise_sources.len());
         for (idx, source) in model.noise_sources.iter().enumerate() {
+            if !include_ac && source.ac_quadrature.is_some() {
+                continue;
+            }
             let active = if source.injections.is_empty() {
                 program_active
                     .get(source.program_idx)
@@ -13905,6 +13929,7 @@ endmodule
             });
         model.noise_sources.push(CompiledNoiseSource {
             process_id: 0,
+            ac_quadrature: None,
             pos: StampIndex::Terminal(0),
             neg: StampIndex::Ground,
             is_current: true,
