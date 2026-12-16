@@ -7,20 +7,19 @@
 //! refused on a read-only project. A view still on the compiler's built-in defaults gains the
 //! document on its first save.
 //!
-//! Each list field states why it refuses an entry in a line under it, there
-//! only while the entry is refused: an empty line under every list would put
-//! a hole in the form for an error that is rarely there. A refused entry holds
-//! Save until it is fixed or cleared, since saving without it would drop what
-//! the reader typed. The status line is left for what belongs to no field: a
-//! read-only project, or a save the project refused.
+//! Each table explains an invalid entry directly beneath its rows. Saving
+//! waits for the user to fix or clear it, so a pending edit cannot be lost.
+//! The footer reports problems that apply to the whole form.
 //!
-//! The entry module is offered only when the source declares more than one
-//! top module. Choosing another makes it the module this view compiles: the
+//! The entry module follows the draft's includes and preprocessor symbols.
+//! Choosing another makes it the module this view compiles: the
 //! profile names it, and the view binds it. A profile naming one module while
 //! the view compiles another could only fail, so the save is one step, and
 //! one Undo takes back the profile and the binding together.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::time::Duration;
 
 use egui::{Context, Id};
 use rspice_simulation::project_veriloga::build_profile::{
@@ -43,6 +42,7 @@ use crate::workbench::{MessageCatalog, MessageId};
 const LABEL_COLUMN: f32 = 112.0;
 
 const ENTRY_MODULE_ID: &str = "workbench.veriloga-build.entry-module";
+const PREVIEW_DELAY: Duration = Duration::from_millis(300);
 
 /// The view metadata key naming the module a Verilog-A view compiles.
 const MODULE_KEY: &str = "veriloga.module";
@@ -71,36 +71,192 @@ pub struct VerilogABuildSettingsDraft {
     /// The top modules the source declares: the entry module's choices.
     pub modules: Vec<String>,
     pub entry_module: String,
-    pub include_paths: Vec<String>,
-    pub include_draft: String,
-    pub defines: Vec<(String, String)>,
-    pub define_draft: String,
-    pub(crate) undefines: Vec<String>,
-    pub(crate) undefine_draft: String,
+    pub preprocessing: PreprocessingDraft,
+    /// Inputs that produced the last survey, including pending field text.
+    surveyed: PreprocessingDraft,
+    refresh_after: Option<f64>,
+    survey_error: Option<String>,
+    missing_folder: Option<String>,
     pub checks: VerilogACheckProfile,
     /// Why the last save was refused, when no field owns the reason.
     pub error: Option<String>,
 }
 
 impl VerilogABuildSettingsDraft {
-    /// The profile the draft describes, with any entry still in a list's
-    /// field added to its list.
-    fn profile(&self, messages: &MessageCatalog) -> Result<VerilogABuildProfile, String> {
-        let mut draft = self.clone();
-        draft.take_pending(messages)?;
-        let mut profile = draft.profile;
-        if draft.modules.len() > 1 {
-            profile.entry_modules = vec![draft.entry_module];
-        }
-        profile.include_paths = draft.include_paths;
-        profile.preprocessor.defines = draft.defines.into_iter().collect::<BTreeMap<_, _>>();
-        profile.preprocessor.undefines = draft.undefines;
-        profile.checks = draft.checks;
+    /// Previewing must not take a pending input away from the user.
+    fn proposed_profile(&self, messages: &MessageCatalog) -> Result<VerilogABuildProfile, String> {
+        let mut fields = self.preprocessing.clone();
+        fields.take_pending(messages)?;
+        let mut profile = self.profile.clone();
+        fields.apply_to(&mut profile);
+        profile.checks = self.checks;
         Ok(profile)
     }
 
-    /// Move what each list's field holds into its list, or say why it cannot.
-    fn take_pending(&mut self, messages: &MessageCatalog) -> Result<(), String> {
+    fn set_modules(&mut self, modules: Result<Vec<String>, String>) {
+        self.modules.clear();
+        self.survey_error = match modules {
+            Ok(names) => {
+                self.modules = names;
+                if !self.modules.contains(&self.entry_module) {
+                    // A sole replacement is unambiguous. Never silently pick
+                    // the first of several candidates after a branch change.
+                    self.entry_module = match self.modules.as_slice() {
+                        [only] => only.clone(),
+                        _ => String::new(),
+                    };
+                }
+                None
+            }
+            Err(error) => Some(error),
+        };
+    }
+
+    fn module_refusal(&self, messages: &MessageCatalog) -> Option<String> {
+        if self.modules.is_empty() {
+            Some(
+                self.survey_error
+                    .clone()
+                    .unwrap_or_else(|| messages.text(MessageId::VerilogABuildSettingsNoModules)),
+            )
+        } else if !self.modules.contains(&self.entry_module) {
+            Some(messages.text(MessageId::VerilogABuildSettingsChooseEntry))
+        } else {
+            None
+        }
+    }
+
+    /// A saved profile is checked against exactly the branch it will compile,
+    /// even when the user presses Save before the typing delay has elapsed.
+    fn refresh(&mut self, model: &Model, profile: &VerilogABuildProfile) {
+        self.refresh_after = None;
+        if self.preprocessing == self.surveyed {
+            return;
+        }
+        self.surveyed.clone_from(&self.preprocessing);
+        let bundle = self.source.bundle();
+        let project = model.workspace.content.project.data_root();
+        self.missing_folder = missing_folder(&profile.include_paths, bundle.file_path(project));
+        let modules = preview_modules(bundle, profile, project);
+        self.set_modules(modules);
+    }
+
+    fn profile(
+        &mut self,
+        model: &Model,
+        messages: &MessageCatalog,
+    ) -> Result<VerilogABuildProfile, String> {
+        let mut profile = self.proposed_profile(messages)?;
+        self.refresh(model, &profile);
+        // Source files can legitimately be unfinished while their settings
+        // are edited. Plain Save retains the original binding in that case.
+        if self.modules.is_empty() {
+            return Ok(profile);
+        }
+        if let Some(reason) = self.module_refusal(messages) {
+            return Err(reason);
+        }
+        if !self.source.bundle().shared_with().is_empty() {
+            // Each view names its own entry. Narrowing a shared profile to
+            // just this view would prevent its siblings from compiling.
+            if !profile.entry_modules.is_empty()
+                && !profile.entry_modules.contains(&self.entry_module)
+            {
+                profile.entry_modules.push(self.entry_module.clone());
+            }
+        } else if self.modules.len() > 1
+            || !profile.entry_modules.is_empty()
+            || self
+                .source
+                .selected_module()
+                .is_none_or(|bound| bound != self.entry_module)
+        {
+            profile.entry_modules = vec![self.entry_module.clone()];
+        }
+        Ok(profile)
+    }
+}
+
+/// Stage only this source in memory. Use the same include rules and retained
+/// unsaved edits as a compile, without touching any project state or file.
+fn preview_modules(
+    source: &crate::state::ProjectSourceBundle,
+    profile: &VerilogABuildProfile,
+    project: Option<&std::path::Path>,
+) -> Result<Vec<String>, String> {
+    let mut preview = source.clone();
+    let content = profile.to_toml()?;
+    if let Some(path) = source.build_profile_path() {
+        preview
+            .replace_file_content(path, content)
+            .map_err(|e| e.to_string())?;
+    } else {
+        let path = (0..=source.files().len() + 1)
+            .map(|n| format!(".rspice/preview-{n}.toml"))
+            .find(|path| !source.contains_file(path))
+            .ok_or("Could not allocate a build profile for the preview.")?;
+        let file =
+            crate::state::ProjectSourceFile::try_new(path, content).map_err(|e| e.to_string())?;
+        preview
+            .add_build_profile_file(source.root().logical_path(), file)
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if preview.file().is_some() {
+        let id = preview.id();
+        let mut sources =
+            crate::state::workspace::ProjectSourceRegistry::try_from_bundles([preview])
+                .map_err(|e| e.to_string())?;
+        crate::state::workspace::read_source_file(&mut sources, id, project, true)?;
+        return module_names(
+            sources
+                .get_bundle(id)
+                .ok_or("The preview source is unavailable.")?,
+        );
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = project;
+    module_names(&preview)
+}
+
+fn module_names(bundle: &crate::state::ProjectSourceBundle) -> Result<Vec<String>, String> {
+    crate::state::workspace::survey_veriloga_bundle(bundle)
+        .map(|survey| survey.tops.into_iter().map(|module| module.name).collect())
+}
+
+/// The same preprocessor fields control import and subsequent compiles.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PreprocessingDraft {
+    pub include_paths: Vec<String>,
+    pub include_draft: String,
+    pub include_edit: Option<usize>,
+    pub defines: Vec<(String, String)>,
+    pub define_draft: String,
+    pub define_edit: Option<usize>,
+    pub(crate) undefines: Vec<String>,
+    pub(crate) undefine_draft: String,
+    pub(crate) undefine_edit: Option<usize>,
+}
+
+/// Keep a row's position while editing it. The original is retained until the
+/// replacement validates, so Escape never loses the entry or its priority.
+fn commit_entry<T>(entries: &mut Vec<T>, editing: &mut Option<usize>, value: T) {
+    if let Some(entry) = editing.take().and_then(|index| entries.get_mut(index)) {
+        *entry = value;
+    } else {
+        entries.push(value);
+    }
+}
+
+impl PreprocessingDraft {
+    pub(crate) fn apply_to(self, profile: &mut VerilogABuildProfile) {
+        profile.include_paths = self.include_paths;
+        profile.preprocessor.defines = self.defines.into_iter().collect::<BTreeMap<_, _>>();
+        profile.preprocessor.undefines = self.undefines;
+    }
+
+    /// Apply pending table rows, including any in-place edits.
+    pub(crate) fn take_pending(&mut self, messages: &MessageCatalog) -> Result<(), String> {
         if !self.include_draft.trim().is_empty() {
             self.add_include(messages)?;
         }
@@ -113,6 +269,26 @@ impl VerilogABuildSettingsDraft {
         Ok(())
     }
 
+    pub(crate) fn has_invalid_entry(&self, messages: &MessageCatalog) -> bool {
+        FieldRefusals::of(self, messages).any()
+    }
+
+    /// Check once during discovery, never on paint. A virtual bundle has no
+    /// host directory. Relative names are resolved beside the source file.
+    pub(crate) fn missing_folder(&self, root: Option<PathBuf>) -> Option<String> {
+        missing_folder(&self.include_paths, root)
+    }
+
+    pub(crate) fn render(
+        &mut self,
+        rows: &mut FormRows<'_>,
+        messages: &MessageCatalog,
+        missing_folder: Option<&str>,
+    ) -> bool {
+        let refusals = FieldRefusals::of(self, messages);
+        render_preprocessing_fields(rows, self, &refusals, messages, missing_folder)
+    }
+
     fn include_refusal(&self, messages: &MessageCatalog) -> Option<String> {
         let path = self.include_draft.trim();
         if path.is_empty() {
@@ -123,7 +299,10 @@ impl VerilogABuildSettingsDraft {
         }
         self.include_paths
             .iter()
-            .any(|existing| existing.eq_ignore_ascii_case(path))
+            .enumerate()
+            .any(|(i, existing)| {
+                Some(i) != self.include_edit && existing.eq_ignore_ascii_case(path)
+            })
             .then(|| {
                 messages.format(
                     MessageId::VerilogABuildSettingsIncludeTwice,
@@ -137,16 +316,21 @@ impl VerilogABuildSettingsDraft {
             return None;
         }
         let (name, _) = typed_define(&self.define_draft);
-        symbol_refusal(&name, messages).or_else(|| {
-            if self.defines.iter().any(|(existing, _)| *existing == name) {
+        symbol_refusal(name, messages).or_else(|| {
+            if self
+                .defines
+                .iter()
+                .enumerate()
+                .any(|(i, (existing, _))| Some(i) != self.define_edit && existing == name)
+            {
                 Some(messages.format(
                     MessageId::VerilogABuildSettingsDefineTwice,
-                    &[("name", &name)],
+                    &[("name", name)],
                 ))
-            } else if self.undefines.contains(&name) {
+            } else if self.undefines.iter().any(|existing| existing == name) {
                 Some(messages.format(
                     MessageId::VerilogABuildSettingsDefinedAndUndefined,
-                    &[("name", &name)],
+                    &[("name", name)],
                 ))
             } else {
                 None
@@ -160,12 +344,19 @@ impl VerilogABuildSettingsDraft {
             return None;
         }
         symbol_refusal(name, messages).or_else(|| {
-            if self.undefines.iter().any(|existing| existing == name) {
+            if self
+                .undefines
+                .iter()
+                .enumerate()
+                .any(|(i, existing)| Some(i) != self.undefine_edit && existing == name)
+            {
                 Some(messages.format(
                     MessageId::VerilogABuildSettingsUndefineTwice,
                     &[("name", name)],
                 ))
-            } else if self.defines.iter().any(|(existing, _)| existing == name) {
+            } else if self.defines.iter().any(|(existing, _)| existing == name)
+                || typed_define(&self.define_draft).0 == name
+            {
                 Some(messages.format(
                     MessageId::VerilogABuildSettingsDefinedAndUndefined,
                     &[("name", name)],
@@ -180,8 +371,11 @@ impl VerilogABuildSettingsDraft {
         if let Some(refusal) = self.include_refusal(messages) {
             return Err(refusal);
         }
-        self.include_paths
-            .push(std::mem::take(&mut self.include_draft).trim().to_owned());
+        commit_entry(
+            &mut self.include_paths,
+            &mut self.include_edit,
+            std::mem::take(&mut self.include_draft).trim().to_owned(),
+        );
         Ok(())
     }
 
@@ -189,8 +383,13 @@ impl VerilogABuildSettingsDraft {
         if let Some(refusal) = self.define_refusal(messages) {
             return Err(refusal);
         }
-        self.defines
-            .push(typed_define(&std::mem::take(&mut self.define_draft)));
+        let (name, value) = typed_define(&self.define_draft);
+        commit_entry(
+            &mut self.defines,
+            &mut self.define_edit,
+            (name.to_owned(), value.to_owned()),
+        );
+        self.define_draft.clear();
         Ok(())
     }
 
@@ -198,21 +397,37 @@ impl VerilogABuildSettingsDraft {
         if let Some(refusal) = self.undefine_refusal(messages) {
             return Err(refusal);
         }
-        self.undefines
-            .push(std::mem::take(&mut self.undefine_draft).trim().to_owned());
+        commit_entry(
+            &mut self.undefines,
+            &mut self.undefine_edit,
+            std::mem::take(&mut self.undefine_draft).trim().to_owned(),
+        );
         Ok(())
     }
 }
 
-/// `NAME=value` as typed, or a bare `NAME`, which defines it empty.
-fn typed_define(typed: &str) -> (String, String) {
-    match typed.split_once('=') {
-        Some((name, value)) => (name.trim().to_owned(), value.trim().to_owned()),
-        None => (typed.trim().to_owned(), String::new()),
-    }
+fn missing_folder(paths: &[String], root: Option<PathBuf>) -> Option<String> {
+    let root = root.filter(|path| path.is_absolute() && !cfg!(target_arch = "wasm32"))?;
+    let parent = root.parent()?;
+    paths.iter().find_map(|path| {
+        let folder = parent.join(path);
+        let missing = match folder.metadata() {
+            Ok(info) => !info.is_dir(),
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        };
+        missing.then(|| path.clone())
+    })
 }
 
-/// How a define reads in its list: `NAME=value`, or `NAME` when it is empty.
+/// The two cells share one draft so entering a bare name, pasting NAME=value
+/// and editing either cell have the same validation. Only the first equals
+/// sign is a separator. Subsequent ones belong to the macro expansion.
+fn typed_define(typed: &str) -> (&str, &str) {
+    let (name, value) = typed.split_once('=').unwrap_or((typed, ""));
+    (name.trim(), value.trim())
+}
+
+/// Serialize a stored row for the table editor without losing an empty value.
 fn define_entry((name, value): &(String, String)) -> String {
     if value.is_empty() {
         name.clone()
@@ -252,38 +467,39 @@ pub fn open_veriloga_build_settings(
     let profile = resolved.profile;
     // A source that does not parse yet still has settings to edit; its entry
     // module is then the one the view or the profile already names.
-    let declared = crate::state::workspace::survey_veriloga_bundle(source.bundle())
-        .map(|survey| survey.tops.into_iter().map(|module| module.name).collect())
-        .unwrap_or_else(|_| Vec::<String>::new());
+    let declared = module_names(source.bundle());
     let entry_module = source
         .selected_module()
         .map(str::to_owned)
         .or_else(|| profile.entry_modules.first().cloned())
-        .or_else(|| declared.first().cloned())
         .unwrap_or_default();
-    let mut modules = declared;
-    if !entry_module.is_empty() && !modules.contains(&entry_module) {
-        modules.insert(0, entry_module.clone());
-    }
-    *form = Some(VerilogABuildSettingsDraft {
-        modules,
-        entry_module,
+    let preprocessing = PreprocessingDraft {
         include_paths: profile.include_paths.clone(),
-        include_draft: String::new(),
         defines: profile
             .preprocessor
             .defines
             .iter()
             .map(|(name, value)| (name.clone(), value.clone()))
             .collect(),
-        define_draft: String::new(),
         undefines: profile.preprocessor.undefines.clone(),
-        undefine_draft: String::new(),
+        ..Default::default()
+    };
+    let project = model.workspace.content.project.data_root();
+    let mut draft = VerilogABuildSettingsDraft {
+        modules: Vec::new(),
+        entry_module,
+        missing_folder: preprocessing.missing_folder(source.bundle().file_path(project)),
+        surveyed: preprocessing.clone(),
+        preprocessing,
+        refresh_after: None,
+        survey_error: None,
         checks: profile.checks,
         error: None,
         source,
         profile,
-    });
+    };
+    draft.set_modules(declared);
+    *form = Some(draft);
     Ok(())
 }
 
@@ -306,11 +522,11 @@ pub fn save_veriloga_build_settings(
         return Err(messages.text(MessageId::VerilogABuildSettingsReadOnly));
     }
     let draft = form
-        .clone()
+        .as_mut()
         .ok_or_else(|| "Build settings is not open.".to_owned())?;
-    let profile = draft.profile(&messages)?;
+    let profile = draft.profile(model, &messages)?;
     profile.to_toml()?;
-    let rebind = module_rebind(model, &draft)?;
+    let rebind = module_rebind(model, draft)?;
     let bundle = draft.source.bundle().id();
     let before_graph = draft.source.bundle().source_graph();
     let before_revision = draft.source.bundle().revision();
@@ -348,7 +564,10 @@ fn module_rebind(
     draft: &VerilogABuildSettingsDraft,
 ) -> Result<Option<ModuleRebind>, String> {
     let bound = draft.source.selected_module();
-    if draft.modules.len() < 2 || bound.is_none_or(|bound| bound == draft.entry_module) {
+    if draft.modules.is_empty()
+        || bound == Some(draft.entry_module.as_str())
+        || (bound.is_none() && draft.source.bundle().shared_with().is_empty())
+    {
         return Ok(None);
     }
     let reference = draft.source.view();
@@ -396,7 +615,7 @@ impl ModuleRebind {
     }
 }
 
-/// The refusal each list's field states, read once per frame.
+/// The refusal each table shows, read once per frame.
 struct FieldRefusals {
     include: Option<String>,
     define: Option<String>,
@@ -404,7 +623,7 @@ struct FieldRefusals {
 }
 
 impl FieldRefusals {
-    fn of(draft: &VerilogABuildSettingsDraft, messages: &MessageCatalog) -> Self {
+    fn of(draft: &PreprocessingDraft, messages: &MessageCatalog) -> Self {
         Self {
             include: draft.include_refusal(messages),
             define: draft.define_refusal(messages),
@@ -417,12 +636,10 @@ impl FieldRefusals {
     }
 }
 
-/// State `refusal` in the line under the list field `field`, when there is
-/// one. Without one the row ends at its field, an ordinary row gap above the
-/// next.
+/// Keep validation attached to the table, even in a stacked dialog.
 fn refusal_line(rows: &mut FormRows<'_>, field: Id, refusal: Option<&String>) {
     if let Some(refusal) = refusal {
-        rows.field_line(Some(field), FieldLine::Error(refusal));
+        rows.table_line(Some(field), FieldLine::Error(refusal));
     }
 }
 
@@ -460,12 +677,30 @@ pub(in crate::workbench) fn render_veriloga_build_settings(
         .project_sources
         .get_bundle(draft.source.bundle().id())?;
     let read_only = model.safe_mode.project_read_only();
-    let refusals = FieldRefusals::of(&draft, messages);
-    let can_save = !read_only && !refusals.any();
+    let refusals = FieldRefusals::of(&draft.preprocessing, messages);
+    let now = ctx.input(|i| i.time);
+    if draft.preprocessing == draft.surveyed {
+        draft.refresh_after = None;
+    } else if !refusals.any() {
+        if let Some(at) = draft.refresh_after.filter(|at| *at > now) {
+            ctx.request_repaint_after(Duration::from_secs_f64(at - now));
+        } else if let Ok(profile) = draft.proposed_profile(messages) {
+            draft.refresh(model, &profile);
+        }
+    }
+    let refusal = if draft.preprocessing == draft.surveyed {
+        draft.module_refusal(messages)
+    } else {
+        None
+    };
+    let can_save = !read_only && !refusals.any() && (refusal.is_none() || draft.modules.is_empty());
+    let can_compile = can_save && refusal.is_none() && draft.refresh_after.is_none();
     let status = if read_only {
         Some(messages.text(MessageId::VerilogABuildSettingsReadOnly))
+    } else if refusals.any() {
+        None
     } else {
-        draft.error.clone()
+        draft.error.clone().or(refusal)
     };
     let title = messages.text(MessageId::VerilogABuildSettingsTitle);
     let primary = messages.text(MessageId::VerilogABuildSettingsPrimary);
@@ -477,22 +712,37 @@ pub(in crate::workbench) fn render_veriloga_build_settings(
         .describe(&description)
         .secondary(&save)
         .label_column(LABEL_COLUMN)
-        .primary_enabled(can_save)
+        .primary_enabled(can_compile)
         .secondary_enabled(can_save)
         .fields_enabled(!read_only)
         .status(match status.as_deref() {
             Some(message) => Err(message),
             None => Ok(None),
         })
-        .show(ctx, |rows| {
+        .show_sections(ctx, |rows| {
             edited = form_body(rows, &mut draft, &refusals, messages);
             None
         });
     if edited {
         draft.error = None;
+        if draft.preprocessing != draft.surveyed {
+            // Committed edits refresh on the next frame. Free typing gets a
+            // short pause, so a long model is not parsed on every keystroke.
+            let fields = &draft.preprocessing;
+            let typing = !fields.include_draft.is_empty()
+                || !fields.define_draft.is_empty()
+                || !fields.undefine_draft.is_empty();
+            let delay = if typing {
+                PREVIEW_DELAY
+            } else {
+                Duration::ZERO
+            };
+            draft.refresh_after = Some(now + delay.as_secs_f64());
+            ctx.request_repaint_after(delay);
+        }
     }
     match choice {
-        DialogChoice::Primary if can_save => {
+        DialogChoice::Primary if can_compile && draft.preprocessing == draft.surveyed => {
             *build_settings = Some(draft);
             Some(true)
         }
@@ -508,49 +758,51 @@ pub(in crate::workbench) fn render_veriloga_build_settings(
     }
 }
 
-/// The form's rows, in the order a build reads them. Returns whether the
-/// reader changed anything this frame.
-fn form_body(
+fn render_preprocessing_fields(
     rows: &mut FormRows<'_>,
-    draft: &mut VerilogABuildSettingsDraft,
+    draft: &mut PreprocessingDraft,
     refusals: &FieldRefusals,
     messages: &MessageCatalog,
+    missing_folder: Option<&str>,
 ) -> bool {
     let text = |id| messages.text(id);
     let mut edited = false;
-
-    if draft.modules.len() > 1
-        && let Some(index) = rows.select(
-            &text(MessageId::VerilogAEntryModule),
-            ENTRY_MODULE_ID,
-            &draft.entry_module,
-            &draft.modules,
-        )
-        && let Some(module) = draft.modules.get(index)
-    {
-        draft.entry_module = module.clone();
-        edited = true;
-    }
-
     let remove = text(MessageId::VerilogABuildSettingsRemove);
+    let apply = text(MessageId::CommonApply);
+    let cancel = text(MessageId::CommonCancel);
     let (include_hint, choose_folder) = (
         text(MessageId::VerilogABuildSettingsIncludeHint),
         text(MessageId::VerilogABuildSettingsChooseFolder),
     );
-    let entries = draft.include_paths.clone();
-    let edit = rows.list(
+    let up = text(MessageId::NetlistIncludeSearchPathMoveUp);
+    let down = text(MessageId::NetlistIncludeSearchPathMoveDown);
+    let reorder = text(MessageId::VerilogABuildSettingsReorder);
+    let edit = rows.editable_table(
         &text(MessageId::VerilogABuildSettingsIncludePaths),
         include_id(),
-        &entries,
+        &draft.include_paths,
         &mut draft.include_draft,
+        &mut draft.include_edit,
         ListWords {
             hint: &include_hint,
             remove: &remove,
             pick: (!cfg!(target_arch = "wasm32"))
                 .then_some((WorkbenchIcon::Folder, choose_folder.as_str())),
         },
+        Some([&up, &down, &reorder]),
+        [&apply, &cancel],
+        None,
     );
     edited |= edit.field.changed() || edit.add || edit.remove.is_some();
+    if let Some((from, to)) = edit.moved
+        && from < draft.include_paths.len()
+        && from != to
+    {
+        let folder = draft.include_paths.remove(from);
+        let slot = to.min(draft.include_paths.len());
+        draft.include_paths.insert(slot, folder);
+        edited = true;
+    }
     if let Some(index) = edit.remove {
         draft.include_paths.remove(index);
     }
@@ -567,19 +819,33 @@ fn form_body(
         edited = true;
     }
     refusal_line(rows, include_id(), refusals.include.as_ref());
+    if refusals.include.is_none()
+        && let Some(path) = missing_folder
+    {
+        let warning = messages.format(
+            MessageId::VerilogABuildSettingsFolderMissing,
+            &[("path", path)],
+        );
+        rows.table_line(Some(include_id()), FieldLine::Derived(&warning));
+    }
 
     let define_hint = text(MessageId::VerilogABuildSettingsDefineHint);
+    let value_hint = text(MessageId::VerilogABuildSettingsValueHint);
     let entries = draft.defines.iter().map(define_entry).collect::<Vec<_>>();
-    let edit = rows.list(
+    let edit = rows.editable_table(
         &text(MessageId::VerilogABuildSettingsDefines),
         define_id(),
         &entries,
         &mut draft.define_draft,
+        &mut draft.define_edit,
         ListWords {
             hint: &define_hint,
             remove: &remove,
             pick: None,
         },
+        None,
+        [&apply, &cancel],
+        Some(&value_hint),
     );
     edited |= edit.field.changed() || edit.add || edit.remove.is_some();
     if let Some(index) = edit.remove {
@@ -591,17 +857,20 @@ fn form_body(
     refusal_line(rows, define_id(), refusals.define.as_ref());
 
     let undefine_hint = text(MessageId::VerilogABuildSettingsUndefineHint);
-    let entries = draft.undefines.clone();
-    let edit = rows.list(
+    let edit = rows.editable_table(
         &text(MessageId::VerilogABuildSettingsUndefines),
         undefine_id(),
-        &entries,
+        &draft.undefines,
         &mut draft.undefine_draft,
+        &mut draft.undefine_edit,
         ListWords {
             hint: &undefine_hint,
             remove: &remove,
             pick: None,
         },
+        None,
+        [&apply, &cancel],
+        None,
     );
     edited |= edit.field.changed() || edit.add || edit.remove.is_some();
     if let Some(index) = edit.remove {
@@ -611,7 +880,57 @@ fn form_body(
         let _ = draft.add_undefine(messages);
     }
     refusal_line(rows, undefine_id(), refusals.undefine.as_ref());
+    edited
+}
 
+/// The form's rows, in the order a build reads them. Returns whether the
+/// reader changed anything this frame.
+fn form_body(
+    rows: &mut FormRows<'_>,
+    draft: &mut VerilogABuildSettingsDraft,
+    refusals: &FieldRefusals,
+    messages: &MessageCatalog,
+) -> bool {
+    let text = |id| messages.text(id);
+    let mut edited = false;
+
+    let entry_label = text(MessageId::VerilogAEntryModule);
+    if draft.modules.len() > 1 && draft.refresh_after.is_some() && !refusals.any() {
+        rows.group_enabled(false, |rows| {
+            rows.select(
+                &entry_label,
+                ENTRY_MODULE_ID,
+                &text(MessageId::VerilogABuildSettingsRefreshing),
+                &[],
+            );
+        });
+    } else if draft.modules.len() > 1
+        && let Some(index) = rows.select(
+            &entry_label,
+            ENTRY_MODULE_ID,
+            &draft.entry_module,
+            &draft.modules,
+        )
+        && let Some(module) = draft.modules.get(index)
+    {
+        draft.entry_module = module.clone();
+        edited = true;
+    } else if draft.modules.len() == 1
+        && draft
+            .source
+            .selected_module()
+            .is_some_and(|bound| bound != draft.entry_module)
+    {
+        rows.value_mono(&entry_label, &draft.entry_module);
+    }
+
+    edited |= render_preprocessing_fields(
+        rows,
+        &mut draft.preprocessing,
+        refusals,
+        messages,
+        draft.missing_folder.as_deref(),
+    );
     let [units, convergence, discontinuities, hidden, portability] = [
         MessageId::VerilogABuildSettingsUnitsRanges,
         MessageId::VerilogABuildSettingsConvergence,
@@ -620,8 +939,16 @@ fn form_body(
         MessageId::VerilogABuildSettingsPortability,
     ]
     .map(text);
+    let hints = [
+        MessageId::VerilogABuildSettingsUnitsRangesHint,
+        MessageId::VerilogABuildSettingsConvergenceHint,
+        MessageId::VerilogABuildSettingsDiscontinuitiesHint,
+        MessageId::VerilogABuildSettingsHiddenStateHint,
+        MessageId::VerilogABuildSettingsPortabilityHint,
+    ]
+    .map(text);
     let checks = &mut draft.checks;
-    edited |= rows.checks(
+    edited |= rows.checks_with_hints(
         &text(MessageId::VerilogABuildSettingsChecks),
         &mut [
             (units.as_str(), &mut checks.units_and_ranges),
@@ -630,6 +957,33 @@ fn form_body(
             (hidden.as_str(), &mut checks.hidden_state),
             (portability.as_str(), &mut checks.portability),
         ],
+        &hints.each_ref().map(String::as_str),
     );
     edited
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workbench::UiTextLocale;
+
+    #[test]
+    fn pending_macro_cells_validate_together_and_preserve_the_expansion() {
+        let messages = MessageCatalog::new(UiTextLocale::EnglishUnitedStates);
+        let mut fields = PreprocessingDraft {
+            define_draft: "=1".into(),
+            ..Default::default()
+        };
+        assert!(fields.has_invalid_entry(&messages));
+        fields.define_draft = "FLAG=".into();
+        fields.take_pending(&messages).unwrap();
+        assert_eq!(fields.defines[0].1, "");
+        fields.define_draft = "MATCH=(a == b)".into();
+        fields.undefine_draft = "MATCH".into();
+        assert!(fields.has_invalid_entry(&messages));
+        fields.undefine_draft.clear();
+        fields.take_pending(&messages).unwrap();
+        assert_eq!(fields.defines[1].1, "(a == b)");
+        assert_eq!(define_entry(&fields.defines[1]), "MATCH=(a == b)");
+    }
 }

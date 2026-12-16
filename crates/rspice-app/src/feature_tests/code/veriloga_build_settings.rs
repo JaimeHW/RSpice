@@ -46,6 +46,11 @@ fn messages() -> rspice_app_workbench::workbench::localization::MessageCatalog {
 /// replaced by `source`.
 fn veriloga_view_holding(source: &str) -> RSpiceApp {
     let mut app = open_project_app();
+    open_gain(&mut app, source);
+    app
+}
+
+fn open_gain(app: &mut RSpiceApp, source: &str) {
     let (reference, _) = add_veriloga_cell(&mut app.state, "gain", "model.va", "gain");
     open_in_design(&mut app.state, &reference);
     let selected = source_editing::selected_veriloga_source_in(&app.state.model).unwrap();
@@ -56,7 +61,6 @@ fn veriloga_view_holding(source: &str) -> RSpiceApp {
         source.to_owned(),
     )
     .unwrap();
-    app
 }
 
 fn draft(app: &mut RSpiceApp) -> &mut VerilogABuildSettingsDraft {
@@ -103,8 +107,8 @@ fn node_rect(node: &egui::accesskit::Node) -> egui::Rect {
 fn click(ctx: &egui::Context, app: &mut RSpiceApp, name: &str) {
     frame_with(ctx, app, DESKTOP, Vec::new());
     let output = frame_with(ctx, app, DESKTOP, Vec::new());
-    let at =
-        node_rect(node(&output, name).unwrap_or_else(|| panic!("{name} is on screen"))).center();
+    let target = field_node(&output, name).or_else(|| node(&output, name));
+    let at = node_rect(target.unwrap_or_else(|| panic!("{name} is on screen"))).center();
     frame_with(
         ctx,
         app,
@@ -132,6 +136,231 @@ fn click(ctx: &egui::Context, app: &mut RSpiceApp, name: &str) {
     );
 }
 
+#[test]
+fn macro_preview_rebinds_the_sole_replacement_only_after_save() {
+    let source =
+        "`ifdef FAST\nmodule gain_fast; endmodule\n`else\nmodule gain; endmodule\n`endif\n";
+    let mut app = open_project_app();
+    let schematic = app.state.model.workspace.content.active_view.clone();
+    open_gain(&mut app, source);
+    let ctx = themed_context();
+    app.execute_command_key(SourceCommand::VerilogABuildSettings.key());
+    assert_eq!(draft(&mut app).modules, ["gain"]);
+    draft(&mut app).preprocessing.define_draft = "FAST=1".to_owned();
+    frame_with(&ctx, &mut app, DESKTOP, vec![]);
+    assert_eq!(draft(&mut app).modules, ["gain_fast"]);
+    assert_eq!(draft(&mut app).entry_module, "gain_fast");
+    let view = app.state.model.workspace.content.active_view.clone();
+    let bound = |app: &RSpiceApp| {
+        app.state
+            .model
+            .library_manager
+            .get_library(&view.library)
+            .unwrap()
+            .get_cell(&view.cell)
+            .unwrap()
+            .get_view(&view.view)
+            .unwrap()
+            .metadata["veriloga.module"]
+            .to_owned()
+    };
+    assert_eq!(bound(&app), "gain");
+    click(&ctx, &mut app, "Save");
+    frame_with(&ctx, &mut app, DESKTOP, vec![]);
+    assert_eq!(bound(&app), "gain_fast");
+    // Project Undo is routed from the schematic. The source editor owns its text history.
+    assert!(app.state.model.can_undo_project_design());
+    open_in_design(&mut app.state, &schematic);
+    frame_with(&ctx, &mut app, DESKTOP, vec![]);
+    assert!(app.command_key_enabled(ids::UNDO));
+    app.execute_command_key(ids::UNDO);
+    assert_eq!(bound(&app), "gain");
+    open_in_design(&mut app.state, &schematic);
+    frame_with(&ctx, &mut app, DESKTOP, vec![]);
+    assert!(app.command_key_enabled(ids::REDO));
+    app.execute_command_key(ids::REDO);
+    assert_eq!(bound(&app), "gain_fast");
+}
+
+#[test]
+fn settings_for_unfinished_sources_can_be_saved_without_compiling() {
+    let mut app = veriloga_view_holding("`include \"missing.vh\"\nmodule gain; endmodule\n");
+    app.execute_command_key(SourceCommand::VerilogABuildSettings.key());
+    let ctx = themed_context();
+    draft(&mut app).checks.hidden_state = false;
+    frame_with(&ctx, &mut app, DESKTOP, vec![]);
+    let out = frame_with(&ctx, &mut app, DESKTOP, vec![]);
+    assert!(node(&out, "Save & compile").unwrap().is_disabled());
+    assert!(!node(&out, "Save").unwrap().is_disabled());
+    save(&mut app).unwrap();
+    let source = source_editing::selected_veriloga_source_in(&app.state.model).unwrap();
+    assert_eq!(source.selected_module(), Some("gain"));
+    let saved = resolve_veriloga_build_profile(source.bundle()).unwrap();
+    assert!(!saved.profile.checks.hidden_state);
+}
+
+#[test]
+fn changing_checks_leaves_other_imported_views_available() {
+    let mut app = open_project_app();
+    app.execute_command_key(SourceCommand::ImportVerilogA.key());
+    source_editing::complete_veriloga_files_pick(
+        &mut app.source_editing_parts(),
+        &[("gain.va", TWO_MODULES)],
+        None,
+    );
+    let view = app.commit_veriloga_import().unwrap();
+    open_in_design(&mut app.state, &view);
+    app.execute_command_key(SourceCommand::VerilogABuildSettings.key());
+    draft(&mut app).checks.portability = false;
+    save(&mut app).unwrap();
+    let source = source_editing::selected_veriloga_source_in(&app.state.model).unwrap();
+    assert!(!source.bundle().shared_with().is_empty());
+    let saved = resolve_veriloga_build_profile(source.bundle()).unwrap();
+    assert!(saved.profile.entry_modules.is_empty());
+}
+
+#[test]
+fn build_settings_reorders_folders_and_edits_macros_in_place() {
+    let mut app = veriloga_view_holding(TWO_MODULES);
+    let ctx = themed_context();
+    app.execute_command_key(SourceCommand::VerilogABuildSettings.key());
+    let fields = &mut draft(&mut app).preprocessing;
+    fields.include_paths = vec!["include".into(), "common".into()];
+    fields.defines = vec![("WIDTH".into(), "8".into()), ("FAST".into(), "1".into())];
+    click(&ctx, &mut app, "Move up common");
+    assert_eq!(
+        draft(&mut app).preprocessing.include_paths,
+        ["common", "include"]
+    );
+    let key = |key| egui::Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let footer = |out: &egui::FullOutput| node_rect(node(out, "Save & compile").unwrap());
+    let at_rest = footer(&settled_dialog(&mut app, &ctx, DESKTOP));
+    click(&ctx, &mut app, "WIDTH=8 Value");
+    assert_eq!(footer(&settled_dialog(&mut app, &ctx, DESKTOP)), at_rest);
+    frame_with(
+        &ctx,
+        &mut app,
+        DESKTOP,
+        vec![egui::Event::Text("16".into())],
+    );
+    frame_with(&ctx, &mut app, DESKTOP, vec![key(egui::Key::Escape)]);
+    assert_eq!(draft(&mut app).preprocessing.defines[0].1, "8");
+    click(&ctx, &mut app, "WIDTH=8 Value");
+    frame_with(
+        &ctx,
+        &mut app,
+        DESKTOP,
+        vec![egui::Event::Text("32".into())],
+    );
+    frame_with(&ctx, &mut app, DESKTOP, vec![key(egui::Key::Enter)]);
+    assert_eq!(draft(&mut app).preprocessing.defines[0].1, "32");
+    click(&ctx, &mut app, "Defines");
+    frame_with(
+        &ctx,
+        &mut app,
+        DESKTOP,
+        vec![egui::Event::Paste("MODE=1==1".into())],
+    );
+    save(&mut app).unwrap();
+    app.execute_command_key(SourceCommand::VerilogABuildSettings.key());
+    let fields = &draft(&mut app).preprocessing;
+    assert_eq!(fields.include_paths, ["common", "include"]);
+    assert_eq!(fields.defines.len(), 3);
+    assert!(fields.defines.contains(&("MODE".into(), "1==1".into())));
+    assert!(fields.defines.contains(&("WIDTH".into(), "32".into())));
+}
+
+fn settled_dialog(app: &mut RSpiceApp, ctx: &egui::Context, size: egui::Vec2) -> egui::FullOutput {
+    for _ in 0..3 {
+        frame_with(ctx, app, size, vec![]);
+    }
+    frame_with(ctx, app, size, vec![])
+}
+
+#[test]
+fn dragging_an_include_folder_moves_it_without_swapping_the_others() {
+    let mut app = veriloga_view_holding(TWO_MODULES);
+    let ctx = themed_context();
+    app.execute_command_key(SourceCommand::VerilogABuildSettings.key());
+    draft(&mut app).preprocessing.include_paths =
+        vec!["include".into(), "models".into(), "local".into()];
+    let out = settled_dialog(&mut app, &ctx, DESKTOP);
+    let start = node_rect(node(&out, "Drag to reorder local").unwrap()).center();
+    let end =
+        node_rect(node(&out, "Drag to reorder include").unwrap()).center() - egui::vec2(0., 4.);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        pressed,
+        button: egui::PointerButton::Primary,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame_with(
+        &ctx,
+        &mut app,
+        DESKTOP,
+        vec![egui::Event::PointerMoved(start), button(start, true)],
+    );
+    for at in [start.lerp(end, 0.4), end] {
+        frame_with(&ctx, &mut app, DESKTOP, vec![egui::Event::PointerMoved(at)]);
+    }
+    frame_with(&ctx, &mut app, DESKTOP, vec![button(end, false)]);
+    assert_eq!(
+        draft(&mut app).preprocessing.include_paths,
+        ["local", "include", "models"]
+    );
+}
+
+#[test]
+fn only_the_entries_scroll_after_five_folders_and_the_footer_stays_visible() {
+    let mut app = veriloga_view_holding(TWO_MODULES);
+    let ctx = themed_context();
+    app.execute_command_key(SourceCommand::VerilogABuildSettings.key());
+    let folders = |n| (1..=n).map(|i| format!("folder_{i}")).collect();
+    let field = |out: &egui::FullOutput| node_rect(field_node(out, "Include folders").unwrap());
+    let save = |out: &egui::FullOutput| node_rect(node(out, "Save & compile").unwrap());
+    draft(&mut app).preprocessing.include_paths = folders(5);
+    let five = settled_dialog(&mut app, &ctx, DESKTOP);
+    draft(&mut app).preprocessing.include_paths = folders(30);
+    let many = settled_dialog(&mut app, &ctx, DESKTOP);
+    assert!((field(&five).top() - field(&many).top()).abs() <= 1.0);
+    assert!((save(&five).bottom() - save(&many).bottom()).abs() <= 1.0);
+    let third = node_rect(node(&many, "folder_3").unwrap()).center();
+    frame_with(
+        &ctx,
+        &mut app,
+        DESKTOP,
+        vec![
+            egui::Event::PointerMoved(third),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0., -620.),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    for _ in 0..25 {
+        frame_with(&ctx, &mut app, DESKTOP, vec![]);
+    }
+    let scrolled = settled_dialog(&mut app, &ctx, DESKTOP);
+    let last = node_rect(node(&scrolled, "folder_30").unwrap());
+    assert!(
+        last.center().y < field(&scrolled).top(),
+        "last folder {last:?} must be visible"
+    );
+    assert_eq!(field(&scrolled), field(&many));
+    assert_eq!(save(&scrolled), save(&many));
+    let size = egui::vec2(720., 420.);
+    let small = settled_dialog(&mut app, &ctx, size);
+    assert!(save(&small).bottom() <= size.y && save(&small).top() > 0.);
+}
+
 /// Every field the form shows is written to the profile document and read
 /// back from it: what the form saves is what the next form opens on.
 #[test]
@@ -144,10 +373,10 @@ fn build_settings_round_trips_every_field_through_the_profile_document() {
     assert_eq!(form.modules, ["gain", "gain_fast"]);
     assert_eq!(form.entry_module, "gain", "the module the view binds");
     form.entry_module = "gain_fast".to_owned();
-    form.include_paths = vec!["include".to_owned(), "models/common".to_owned()];
-    form.defines = vec![("WIDTH".to_owned(), "8".to_owned())];
+    form.preprocessing.include_paths = vec!["include".to_owned(), "models/common".to_owned()];
+    form.preprocessing.defines = vec![("WIDTH".to_owned(), "8".to_owned())];
     // Still in its field: Save takes it rather than dropping it.
-    form.define_draft = "FAST".to_owned();
+    form.preprocessing.define_draft = "FAST".to_owned();
     form.checks.convergence = false;
     form.checks.portability = false;
 
@@ -191,9 +420,12 @@ fn build_settings_round_trips_every_field_through_the_profile_document() {
     app.execute_command_key(SourceCommand::VerilogABuildSettings.key());
     let reread = draft(&mut app);
     assert_eq!(reread.entry_module, "gain_fast");
-    assert_eq!(reread.include_paths, ["include", "models/common"]);
     assert_eq!(
-        reread.defines,
+        reread.preprocessing.include_paths,
+        ["include", "models/common"]
+    );
+    assert_eq!(
+        reread.preprocessing.defines,
         [
             ("FAST".to_owned(), String::new()),
             ("WIDTH".to_owned(), "8".to_owned()),
@@ -447,8 +679,8 @@ fn a_refused_entry_is_stated_under_its_field_and_holds_save() {
     );
 
     // Any folder is an include folder; one listed already is refused.
-    draft(&mut app).include_paths = vec!["../outside".to_owned()];
-    draft(&mut app).include_draft = "../outside".to_owned();
+    draft(&mut app).preprocessing.include_paths = vec!["../outside".to_owned()];
+    draft(&mut app).preprocessing.include_draft = "../outside".to_owned();
     frame_with(&ctx, &mut app, DESKTOP, Vec::new());
     let output = frame_with(&ctx, &mut app, DESKTOP, Vec::new());
 
@@ -494,7 +726,7 @@ fn a_refused_entry_is_stated_under_its_field_and_holds_save() {
     );
     assert_eq!(save(&mut app).expect_err("held"), refusal);
 
-    draft(&mut app).include_draft = r"D:\shared\headers".to_owned();
+    draft(&mut app).preprocessing.include_draft = r"D:\shared\headers".to_owned();
     assert!(save(&mut app).unwrap());
     let selected = source_editing::selected_veriloga_source_in(&app.state.model).unwrap();
     let profile = resolve_veriloga_build_profile(selected.bundle())
@@ -533,7 +765,7 @@ fn save_and_compile_compiles_with_the_new_settings() {
     );
 
     app.execute_command_key(SourceCommand::VerilogABuildSettings.key());
-    draft(&mut app).define_draft = "GAIN_VALUE=2m".to_owned();
+    draft(&mut app).preprocessing.define_draft = "GAIN_VALUE=2m".to_owned();
     click(
         &ctx,
         &mut app,
