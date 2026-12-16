@@ -23,7 +23,8 @@ mod veriloga_starter;
 pub use veriloga_cells::{
     DeclaredModule, ImportClosure, ImportClosureFile, ImportedInclude, VERILOGA_VIEW,
     declared_cell_interface, hdl_cell_for_module, hdl_view, place_veriloga_view,
-    resolve_veriloga_import, survey_veriloga_bundle, veriloga_view,
+    resolve_veriloga_import, resolve_veriloga_import_with_profile, survey_veriloga_bundle,
+    veriloga_view,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use veriloga_disk::{
