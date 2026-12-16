@@ -137,7 +137,7 @@ target, build features and [reported backend](../rspice-core/tests/veriloga/exec
 | Project or browser source | A virtual bundle supplies the source, dependencies and build profile. Built-in headers remain available. | [Saved profiles, relocation and export](../rspice-cli/tests/compile_va.rs). A virtual compile cannot read arbitrary files from the host. |
 | Bytecode VM and native JIT | The interpreter runs bytecode. `compile-va --backend native` requires native construction with module defaults. | [Target checks](tests/runtime_compile_report.rs). The [comparison of both compiler paths](tests/route_parity.rs) requires x86-64 and `native-bytecode-contract-tests`. AArch64 needs its own run. |
 | Browser JIT | The worker instantiates a WebAssembly module per model. | [Browser check](../../tools/ci/check_wasm_jit_browser.py) requires the packaged worker and Chrome or Chromium. Compiling a bundle alone leaves worker execution unverified. |
-| Generated Rust | Offline generation builds selected analog models. The [emitter](src/rust_backend/canonical.rs) supports static Laplace filters, sampled filters, bounded delays, transitions and slew limits. | Check [backend qualification](tests/runtime_compile_report.rs) and [filter histories](tests/canonical_device/filter_cases.rs) separately from [catalog comparisons](../../tools/rspice-conformance/src/bin/rspice_veriloga_golden.rs). |
+| Generated Rust | Offline generation builds selected analog models. The [emitter](src/rust_backend/canonical.rs) supports static Laplace filters, sampled filters, bounded delays, transitions and slew limits. [Control and file tasks](../rspice-veriloga-runtime/README.md#generated-control-and-file-tasks) require an explicit host. | Check [task delivery](tests/canonical_device/tasks.rs), [backend qualification](tests/runtime_compile_report.rs) and [filter histories](tests/canonical_device/filter_cases.rs) separately from [catalog comparisons](../../tools/rspice-conformance/src/bin/rspice_veriloga_golden.rs). |
 
 | Feature or analysis | Behavior and limits | Checks |
 | :--- | :--- | :--- |
@@ -216,6 +216,25 @@ circuit into the digital schedule, changes in D/A conductance and
 analog histories outside this formulation require coupled simulation.
 Periodic small-signal and noise analysis of the live scheduler remain
 unsupported.
+
+### Embedding generated models
+
+Use the [generated filter and timing checks](tests/canonical_device/filter_host.rs)
+as a host example. Schedule the time returned by `next_filter_event_time`.
+For a known `transition` input step, pass its time to
+`set_transition_input_step_origin`
+and use `transition_corner_refinement_time` to retry missed corners.
+Retain accepted filter and ramp history across retries and restarts.
+
+Generated [analog task callbacks](tests/canonical_device/tasks.rs) require
+a host to call `dispatch_accepted_analog_tasks` and honor its returned status.
+See the [host contract](../rspice-veriloga-runtime/README.md#generated-control-and-file-tasks).
+`$stop` requests termination. `$fatal` also fails the batch, even with
+diagnostic level zero. For `$fopen`, `$fwrite`, `$fdisplay`, `$fstrobe`,
+`$fmonitor` and `$fclose`, supply an [`AnalogFileTable`](../rspice-veriloga-runtime/src/analog_files.rs)
+before initialization or restore. Save file state after accepted delivery.
+Use [runtime execution](../rspice-core/tests/veriloga_system_tasks.rs) for
+`$debug`, `$fdebug`, `$fscanf`, random draws or plusarg queries.
 
 ### Building a component
 
