@@ -162,6 +162,14 @@ impl ParameterAssignments {
             return;
         };
         parameter.param_type = value.numeric_type;
+        // Keep the resolved packed spelling through the ordinary parameter
+        // normalizer. It admits exact values to the analog numeric ABI and
+        // retains X/Z or unrepresentable values for digital consumers only.
+        if self.selected_defaults.contains(&parameter.name)
+            && let Some(default) = &value.value
+        {
+            parameter.default = Some(default.clone());
+        }
         if let Some(bounds) = value.bounds {
             let span = parameter
                 .packed_range
@@ -176,9 +184,6 @@ impl ParameterAssignments {
     }
 
     pub(super) fn packed_default(&self, parameter: &ParameterDecl) -> Option<Expression> {
-        if self.selected_defaults.contains(&parameter.name) {
-            return self.values.get(&parameter.name)?.value.clone();
-        }
         if parameter.packed_range.is_none() && parameter.signedness.is_none() {
             return None;
         }

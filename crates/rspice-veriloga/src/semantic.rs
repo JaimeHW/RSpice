@@ -1947,7 +1947,7 @@ impl SemanticAnalyzer {
             let original = &module.parameters[parameter_index];
             let mut expanded = original.clone();
             parameter_assignments.prepare(&mut expanded);
-            expanded.default = original
+            expanded.default = expanded
                 .default
                 .as_ref()
                 .map(|value| local_defaults.expand(value))

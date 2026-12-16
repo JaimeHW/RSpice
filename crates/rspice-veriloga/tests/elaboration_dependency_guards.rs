@@ -177,3 +177,38 @@ fn lexical_variables_do_not_freeze_or_impersonate_public_parameters() {
     assert!(compiler.compile_runtime("module reversed(p); inout p; electrical p; parameter integer N=2; analog begin:scope real cells[0:N-1]; integer N; N=4; I(p)<+N; end endmodule",None).is_err());
     assert!(compiler.compile_runtime("module shadow(p); inout p; electrical p; parameter integer N=2; analog begin:scope integer N; real cells[0:N-1]; N=4; I(p)<+N; end endmodule",None).is_err());
 }
+
+#[test]
+fn selected_parameter_defaults_follow_source_specialization() {
+    let compiler = compiler();
+    for declaration in ["parameter value=2'b10;", "parameter integer value=2;"] {
+        let source = format!(
+            "module m(p); inout p; electrical p; {declaration}
+            parameter a=value[0]; localparam b=value[1]; analog I(p)<+10*a+b; endmodule"
+        );
+        let base = compiler.compile_runtime(&source, None).unwrap();
+        let specialized = compiler
+            .specialize_mixed_runtime_typed(
+                &base.canonical_ir,
+                &[("value", ScalarParameterValue::Integer(1))],
+                &NoPipelineControl,
+            )
+            .unwrap();
+        for (report, expected) in [(base, 1.), (specialized, 10.)] {
+            let mut device = rspice_veriloga::device::VerilogADevice::try_new_with_canonical_ir(
+                "X",
+                report.model,
+                &report.canonical_ir,
+                &[1],
+            )
+            .unwrap();
+            device.update_voltages(&[1.]);
+            assert_eq!(device.try_evaluate().unwrap(), [expected], "{declaration}");
+            let error = device.try_set_parameter("value", 3.).unwrap_err();
+            assert!(
+                error.to_string().contains("specialize the source"),
+                "{error}"
+            );
+        }
+    }
+}
