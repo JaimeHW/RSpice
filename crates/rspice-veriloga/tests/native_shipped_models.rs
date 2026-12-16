@@ -244,6 +244,26 @@ fn census_record(record: serde_json::Value) {
     eprintln!("NATIVE_SHIPPED_CENSUS={record}");
 }
 
+fn initialize(name: &str, device: &mut VerilogADevice, solution: &[f64]) {
+    device
+        .try_update_all_voltages(solution)
+        .unwrap_or_else(|error| panic!("{name}: update voltages: {error}"));
+    device
+        .try_set_analysis_step(true, false)
+        .unwrap_or_else(|error| panic!("{name}: enter initial step: {error}"));
+    device
+        .try_evaluate()
+        .unwrap_or_else(|error| panic!("{name}: initial evaluation: {error}"));
+    // Accept the initial step as the engine does. VBIC restores tiniK from
+    // accepted state on each evaluation and divides by it to compute rT.
+    device
+        .try_advance_state()
+        .unwrap_or_else(|error| panic!("{name}: accept initial step: {error}"));
+    device
+        .try_set_analysis_step(false, false)
+        .unwrap_or_else(|error| panic!("{name}: leave initial step: {error}"));
+}
+
 fn qualify_shipped_model(name: &str, path: &Path, module: Option<&str>) -> serde_json::Value {
     let frontend_started = Instant::now();
     let runtime = VerilogACompiler::new(CompilerOptions::default())
@@ -302,32 +322,34 @@ fn qualify_shipped_model(name: &str, path: &Path, module: Option<&str>) -> serde
         .filter(|node| !node.is_external)
         .collect::<Vec<_>>();
     assert_eq!(canonical_internal_nodes.len(), internal_count);
-    for (ordinal, node) in canonical_internal_nodes.into_iter().enumerate() {
+    for (ordinal, node) in canonical_internal_nodes.iter().enumerate() {
         if let Some(value) = internal_bias(name, node.name.as_str(), &terminal_biases) {
             solution[terminal_count + ordinal] = value;
         }
     }
-    device
-        .try_update_all_voltages(&solution)
-        .unwrap_or_else(|error| panic!("{name}: update voltages: {error}"));
-    device
-        .try_set_analysis_step(true, false)
-        .unwrap_or_else(|error| panic!("{name}: enter initial step: {error}"));
-    device
-        .try_evaluate()
-        .unwrap_or_else(|error| panic!("{name}: initial evaluation: {error}"));
-    // Accept the initial step before leaving it, as the engine does
-    // (`rspice-core/src/device/veriloga_builtins.rs` initial-step protocol):
-    // every evaluation begins by restoring the *accepted* event-controlled
-    // variables, so an unaccepted `@(initial_step)` block leaves them at the
-    // zeros they were allocated with. VBIC's `tiniK` is one, and `rT =
-    // tdevK / tiniK` then poisons the whole body.
-    device
-        .try_advance_state()
-        .unwrap_or_else(|error| panic!("{name}: accept initial step: {error}"));
-    device
-        .try_set_analysis_step(false, false)
-        .unwrap_or_else(|error| panic!("{name}: leave initial step: {error}"));
+    // R3 and VBIC default to zero charge. Keep the default DC and zero-C
+    // checks, then exercise one known capacitor on a fresh native instance.
+    const CAP: f64 = 1e-15;
+    let charge_control = match name {
+        "r3_cmc" => {
+            let mut charged = device.clone();
+            // One square micrometre at 1 fF/µm² between nc and i1.
+            assert!(charged.try_set_parameter("a1", 1e-12).unwrap());
+            assert!(charged.try_set_parameter("ca", CAP).unwrap());
+            let i1 = canonical_internal_nodes
+                .iter()
+                .position(|node| node.name == "i1")
+                .unwrap();
+            Some((charged, 1, terminal_count + i1))
+        }
+        "vbic13_4t" => {
+            let mut charged = device.clone();
+            assert!(charged.try_set_parameter("cbeo", CAP).unwrap());
+            Some((charged, 1, 2)) // base to emitter overlap
+        }
+        _ => None,
+    };
+    initialize(name, &mut device, &solution);
 
     let currents = device
         .try_evaluate()
@@ -362,6 +384,33 @@ fn qualify_shipped_model(name: &str, path: &Path, module: Option<&str>) -> serde
     assert!(matrix_entries > 0, "{name}: no matrix entries");
     assert!(rhs_entries > 0, "{name}: no RHS entries");
 
+    let expected_charge = charge_control.map(|(mut charged, a, b)| {
+        device
+            .try_stamp_reactive(&solution, |row, column, value| {
+                assert_eq!(
+                    value, 0.0,
+                    "{name}: unexpected default charge at ({row}, {column})"
+                );
+            })
+            .unwrap();
+        assert!(
+            charged.is_using_native(),
+            "{name}: interpreter fallback on charge control"
+        );
+        charged.try_resolve_parameter_defaults().unwrap();
+        charged.try_set_analysis_type(1).unwrap();
+        initialize(name, &mut charged, &solution);
+        assert!(
+            charged
+                .try_evaluate()
+                .unwrap()
+                .iter()
+                .all(|value| value.is_finite())
+        );
+        device = charged;
+        [(a, a, CAP), (a, b, -CAP), (b, a, -CAP), (b, b, CAP)]
+    });
+    let mut measured_charge = Vec::new();
     let mut reactive_entries = 0_usize;
     device
         .try_stamp_reactive(&solution, |row, column, value| {
@@ -369,10 +418,43 @@ fn qualify_shipped_model(name: &str, path: &Path, module: Option<&str>) -> serde
                 value.is_finite(),
                 "{name}: non-finite reactive entry ({row}, {column})"
             );
+            if expected_charge.is_some() {
+                measured_charge.push((row, column, value));
+            }
             reactive_entries += 1;
         })
         .unwrap_or_else(|error| panic!("{name}: native reactive stamp: {error}"));
     assert!(reactive_entries > 0, "{name}: no reactive entries");
+    if let Some(expected) = expected_charge {
+        let mut admittance = Vec::new();
+        const FREQUENCY: f64 = 1e6;
+        device
+            .try_stamp_small_signal_complex(&solution, FREQUENCY, |r, c, re, im| {
+                assert!(
+                    re.is_finite() && im.is_finite(),
+                    "{name}: non-finite AC entry"
+                );
+                if im != 0.0 {
+                    admittance.push((r, c, im));
+                }
+            })
+            .unwrap();
+        for (kind, mut entries, scale) in [
+            ("C", measured_charge, 1.0),
+            ("Im(Y)", admittance, std::f64::consts::TAU * FREQUENCY),
+        ] {
+            entries.sort_unstable_by_key(|&(r, c, _)| (r, c));
+            assert_eq!(entries.len(), expected.len(), "{name}: {kind} entry count");
+            for ((r, c, value), (row, column, cap)) in entries.into_iter().zip(expected) {
+                assert_eq!((r, c), (row, column), "{name}: {kind} entry position");
+                let target = scale * cap;
+                assert!(
+                    (value / target - 1.0).abs() <= 8.0 * f64::EPSILON,
+                    "{name}: {kind} at ({r}, {c}) was {value:e}, expected {target:e}"
+                );
+            }
+        }
+    }
 
     eprintln!(
         "native-shipped model={name} frontend_ms={:.3} native_ms={:.3} code_bytes={} code_chunks={} currents={} matrix_entries={matrix_entries} rhs_entries={rhs_entries} reactive_entries={reactive_entries}",
