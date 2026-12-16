@@ -268,8 +268,14 @@ pub fn event_vcd_stream<S: EventSource>(
         let name = checked_node_name(&reference)?;
         let mut total = 0usize;
         let mut hdl_precision = Some(Value::INFINITY);
-        for &index in &members {
-            let trace = &digital_traces[index];
+        for (member, &index) in bus.members.iter().zip(&members) {
+            let trace =
+                digital_traces
+                    .get(index)
+                    .ok_or_else(|| DigitalBusError::UnknownMember {
+                        bus: bus.name.clone(),
+                        member: member.clone(),
+                    })?;
             let mut times = SignalTimes::default();
             for point in points.digital(index) {
                 times.place(&trace.node_name, point?.0)?;

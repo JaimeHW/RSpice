@@ -33,6 +33,9 @@ use crate::{SimulationError, Value};
 
 use crate::xspice::verilog::{BoundaryBitSource, BoundaryBus, MixedSignalHost};
 
+/// Host index, fully qualified name and HDL variable for a saved signal.
+type HdlSaveBinding = (usize, String, crate::xspice::verilog::HdlVariable);
+
 /// A converter input found at a decision boundary of a held equilibrium.
 ///
 /// The held discrete state is frozen for every analysis that linearizes
@@ -1935,7 +1938,7 @@ impl CircuitData {
         &self,
         name: &str,
         depth: Option<u32>,
-    ) -> Result<Option<Vec<(usize, String, crate::xspice::verilog::HdlVariable)>>, String> {
+    ) -> Result<Option<Vec<HdlSaveBinding>>, String> {
         let Some((index, host, identifier)) = self
             .mixed_signal_hosts
             .iter()

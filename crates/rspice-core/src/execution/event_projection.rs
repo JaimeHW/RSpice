@@ -522,8 +522,13 @@ fn bus_signal(
     // A word is on its HDL's tick only when an HDL observes every bit of it;
     // one vector variable cannot carry two grids.
     let mut hdl_precision = Some(Value::INFINITY);
-    for &index in indices {
-        let trace = &digital_traces[index];
+    for (member, &index) in bus.members.iter().zip(indices) {
+        let trace = digital_traces
+            .get(index)
+            .ok_or_else(|| DigitalBusError::UnknownMember {
+                bus: bus.name.clone(),
+                member: member.clone(),
+            })?;
         let mut times = SignalTimes::default();
         for point in &trace.points {
             times.place(&trace.node_name, point.time)?;
