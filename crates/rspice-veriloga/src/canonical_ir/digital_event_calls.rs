@@ -201,15 +201,13 @@ pub(super) fn dependencies(
     }) {
         return Err("analog event expression cannot capture process state".into());
     }
+    if requires_host(function) {
+        return Err("analog event expressions must be pure and independent of host state".into());
+    }
     let direct = digital_validate::expression_dependencies(function, result)?;
     let order = callees(function, routines)?;
     if order.is_empty() {
         return Ok(direct);
-    }
-    if requires_host(function) {
-        return Err(
-            "analog event function arguments must be pure and independent of host state".into(),
-        );
     }
     let mut inputs = BTreeSet::from_iter(direct);
     for id in order {

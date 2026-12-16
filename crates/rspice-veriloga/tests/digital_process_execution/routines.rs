@@ -710,3 +710,25 @@ fn analog_event_calls_track_discrete_real_values_and_guarded_inputs() {
         );
     }
 }
+
+#[test]
+fn analog_events_reject_clock_reads_even_without_a_direct_call() {
+    for operand in ["$time ^ data", "sample($time ^ data)", "clocked(data)"] {
+        let source = format!(
+            "module top(p); inout p; electrical p; reg data; real count;
+            function automatic sample(input i); sample=i; endfunction
+            function automatic clocked(input i); clocked=i ^ $time; endfunction
+            initial data=0;
+            analog begin @({operand}) count=count+1; V(p)<+count; end
+        endmodule"
+        );
+        let error = VerilogACompiler::default()
+            .compile_canonical_ir_module(&source, None)
+            .expect_err(operand)
+            .to_string();
+        assert!(
+            error.contains("event") && error.contains("host state"),
+            "{operand}: {error}"
+        );
+    }
+}
