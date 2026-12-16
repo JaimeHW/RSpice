@@ -1104,13 +1104,13 @@ const _: () = assert!(rspice_veriloga_runtime::LIMITED_EXP_FLOOR == 1.804851387e
 
 fn limexp_value_expr(arg: &str) -> String {
     format!(
-        "{{ let limexp_arg = {arg}; if limexp_arg < 80.0 {{ limexp_arg.exp() }} else {{ LIMEXP_MAX * (1.0 + (limexp_arg - 80.0)) }} }}"
+        "{{ let limexp_arg = {arg}; if limexp_arg < 80.0 {{ limexp_arg.va_exp() }} else {{ LIMEXP_MAX * (1.0 + (limexp_arg - 80.0)) }} }}"
     )
 }
 
 fn limited_exp_value_expr(arg: &str) -> String {
     format!(
-        "{{ let limited_exp_arg = {arg}; if limited_exp_arg > 80.0 {{ LIMEXP_MAX * (1.0 + limited_exp_arg - 80.0) }} else if limited_exp_arg < -80.0 {{ 1.804851387e-35 }} else {{ limited_exp_arg.exp() }} }}"
+        "{{ let limited_exp_arg = {arg}; if limited_exp_arg > 80.0 {{ LIMEXP_MAX * (limited_exp_arg - 80.0 + 1.0) }} else if limited_exp_arg < -80.0 {{ 1.804851387e-35 }} else {{ limited_exp_arg.va_exp() }} }}"
     )
 }
 
@@ -1141,6 +1141,10 @@ fn trim_enclosing_parentheses(mut expr: &str) -> &str {
         expr = &trimmed[1..trimmed.len() - 1];
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/support/portable_math.rs"]
+mod portable_math;
 
 #[cfg(test)]
 mod tests {
@@ -1196,6 +1200,7 @@ mod tests {
             ));
         }
         source.push_str("} }");
+        source.insert_str(0, super::super::emit::RUNTIME_PRELUDE);
         let directory =
             std::env::temp_dir().join(format!("rspice-noise-math-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
@@ -1204,7 +1209,7 @@ mod tests {
             .join("noise_math")
             .with_extension(std::env::consts::EXE_EXTENSION);
         std::fs::write(&input, source).unwrap();
-        let built = std::process::Command::new("rustc")
+        let built = super::portable_math::rustc()
             .args(["--edition=2024", "-C", "debuginfo=0"])
             .arg(&input)
             .arg("-o")
@@ -1238,7 +1243,7 @@ mod tests {
             power_value_expr("x", "4.0_f64"),
             "{let pb=x;let ps=pb*pb;ps*ps}"
         );
-        assert_eq!(power_value_expr("x", "0.5"), "(x).powf(0.5)");
+        assert_eq!(power_value_expr("x", "0.5"), "(x).va_powf(0.5)");
         assert_eq!(
             binary_value("Pow", "x", "2.0").expect("pow value"),
             "{let pb=x;pb*pb}"
@@ -1357,7 +1362,7 @@ pub(super) fn pure_intrinsic_value(name: &str, left: &str, right: Option<&str>) 
             return Some(extremum_value_expr(left, right, name == "min"));
         }
         ("hypot" | "atan2", Some(right)) => {
-            return Some(format!("{}.{name}({right})", f64_binary_receiver(left)));
+            return Some(format!("{}.va_{name}({right})", f64_binary_receiver(left)));
         }
         ("abs" | "fabs", None) => "abs",
         ("ln", None) => "ln",
@@ -1370,7 +1375,12 @@ pub(super) fn pure_intrinsic_value(name: &str, left: &str, right: Option<&str>) 
         ) => name,
         _ => return None,
     };
-    Some(format!("{}.{method}()", f64_binary_receiver(left)))
+    let prefix = if matches!(method, "abs" | "sqrt" | "floor" | "ceil") {
+        ""
+    } else {
+        "va_"
+    };
+    Some(format!("{}.{prefix}{method}()", f64_binary_receiver(left)))
 }
 
 /// Mirror the shared runtime's numeric-over-NaN and left-tie selection rule.
@@ -1388,7 +1398,7 @@ pub(super) fn power_value_expr(base: &str, exponent: &str) -> String {
     if let Some(exponent) = integer_power_exponent_literal(exponent) {
         constant_integer_power_value_expr(base, exponent)
     } else {
-        format!("{}.powf({exponent})", f64_binary_receiver(base))
+        format!("{}.va_powf({exponent})", f64_binary_receiver(base))
     }
 }
 
@@ -1399,7 +1409,7 @@ fn constant_integer_power_value_expr(base: &str, exponent: i32) -> String {
         2 => repeated_integer_power_value_expr(base, 2),
         3 => repeated_integer_power_value_expr(base, 3),
         4 => quartic_integer_power_value_expr(base),
-        _ => format!("{}.powi({exponent})", f64_binary_receiver(base)),
+        _ => format!("{}.va_powi({exponent})", f64_binary_receiver(base)),
     }
 }
 

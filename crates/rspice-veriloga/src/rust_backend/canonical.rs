@@ -150,7 +150,7 @@ pub(crate) fn generate_device_measured(
     let outputs = plan.outputs_file(options);
     measurements.record(PipelinePhase::NoiseEmission, phase_started.elapsed());
 
-    let files = vec![
+    let mut files = vec![
         GeneratedRustFile {
             relative_path: "mod.rs".to_string(),
             contents: state_file::generate_mod_file(),
@@ -166,6 +166,18 @@ pub(crate) fn generate_device_measured(
         noise,
         outputs,
     ];
+
+    // Defaults, preprocessed stages, stamps and both noise emitters can each
+    // introduce a portable operation. Bind the trait only in modules using it.
+    for file in &mut files {
+        if file.contents.contains(".va_") {
+            let _ = writeln!(
+                file.contents,
+                "use {}::PortableMath as _;",
+                options.runtime_path
+            );
+        }
+    }
 
     Ok(GeneratedRustDevice {
         module_name: artifact.mir.module_name.to_string(),

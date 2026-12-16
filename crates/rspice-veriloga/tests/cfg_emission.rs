@@ -20,6 +20,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "support/portable_math.rs"]
+mod portable_math;
 mod support;
 
 use support::artifact;
@@ -273,7 +275,7 @@ for call in calls {{ println!("{{call}}"); }}
     let source = directory.join("output_tasks.rs");
     let binary = directory.join(format!("output_tasks{}", std::env::consts::EXE_SUFFIX));
     std::fs::write(&source, &program).unwrap();
-    let compiled = Command::new("rustc")
+    let compiled = portable_math::rustc()
         .args(["--edition=2021", "-O", "-o"])
         .arg(&binary)
         .arg(&source)
@@ -713,7 +715,7 @@ endmodule
         "diamonds that cannot affect an output must not survive emission:\n{body}"
     );
     assert!(
-        !body.contains(".exp()"),
+        !body.contains(".va_exp()"),
         "operands used only by a dead condition or arm must not be emitted:\n{body}"
     );
 }
@@ -1077,7 +1079,7 @@ fn compile_and_run(directory: &Path, name: &str, program: &str) -> Vec<f64> {
     let binary = directory.join(format!("{slug}{}", std::env::consts::EXE_SUFFIX));
     std::fs::write(&source, program).expect("scratch directory is writable");
 
-    let compile = Command::new("rustc")
+    let compile = portable_math::rustc()
         .arg("--edition=2021")
         .arg("-O")
         .arg("-o")

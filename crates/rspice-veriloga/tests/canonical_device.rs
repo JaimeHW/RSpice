@@ -21,6 +21,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+#[path = "support/portable_math.rs"]
+mod portable_math;
 mod support;
 
 use support::model_root;
@@ -6569,11 +6571,11 @@ endmodule
         "the load records what it computed and calls nothing:\n{stamp}"
     );
     assert!(
-        !load.contains(".ln()") && tail.contains(".ln()"),
+        !load.contains(".va_ln()") && tail.contains(".va_ln()"),
         "only a request computes what only the report reads:\n{stamp}"
     );
     assert!(
-        load.contains(".exp()") && !tail.contains(".exp()"),
+        load.contains(".va_exp()") && !tail.contains(".va_exp()"),
         "the request reads what the load computed instead of deriving it again:\n{stamp}"
     );
     run_generated_main(
@@ -7592,7 +7594,7 @@ fn run_generated_main(
     )
     .map_err(|error| error.to_string())?;
     let binary = root.join(format!("probe{}", std::env::consts::EXE_SUFFIX));
-    let output = Command::new("rustc")
+    let output = portable_math::rustc()
         .arg("--edition=2024")
         .arg("-A")
         .arg("warnings")
@@ -7640,7 +7642,7 @@ fn compile(name: &str, state: &str, stamp: &str, noise: &str) -> Result<(), Stri
     )
     .map_err(|error| error.to_string())?;
 
-    let output = Command::new("rustc")
+    let output = portable_math::rustc()
         .arg("--edition=2024")
         .arg("--crate-type=lib")
         .arg("-A")
@@ -7728,7 +7730,7 @@ fn run_shared_model_cache(name: &str, state: &str, stamp: &str, noise: &str) -> 
         "shared_model_cache{}",
         std::env::consts::EXE_SUFFIX
     ));
-    let output = Command::new("rustc")
+    let output = portable_math::rustc()
         .arg("--edition=2024")
         .arg("-A")
         .arg("warnings")
@@ -7837,7 +7839,7 @@ fn run_dependent_parameter_defaults(
         "dependent_parameter_defaults{}",
         std::env::consts::EXE_SUFFIX
     ));
-    let output = Command::new("rustc")
+    let output = portable_math::rustc()
         .arg("--edition=2024")
         .arg("-A")
         .arg("warnings")
@@ -7918,7 +7920,7 @@ fn run_noise_call_order(name: &str, state: &str, stamp: &str, noise: &str) -> Re
     .map_err(|error| error.to_string())?;
 
     let binary = root.join(format!("noise_call_order{}", std::env::consts::EXE_SUFFIX));
-    let output = Command::new("rustc")
+    let output = portable_math::rustc()
         .arg("--edition=2024")
         .arg("-O")
         .arg("-A")
@@ -7986,7 +7988,7 @@ fn run_structural_variants(
         "structural_variants{}",
         std::env::consts::EXE_SUFFIX
     ));
-    let output = Command::new("rustc")
+    let output = portable_math::rustc()
         .arg("--edition=2024")
         .arg("-O")
         .arg("-A")
@@ -8306,6 +8308,12 @@ endmodule
 const RUNTIME_STUB: &str = concat!(
     r#"
 #![allow(dead_code, non_snake_case, unused_parens, unused_variables, unused_mut, unused_imports)]
+mod math {
+"#,
+    include_str!("../../rspice-veriloga-runtime/src/math.rs"),
+    r#"
+}
+pub use math::PortableMath;
 fn checked_discrete_value(validity:f64, value:f64) -> Result<f64, &'static str> {
     if validity == 0.0 {
         Err("analog read of discrete input has an X, Z, or non-finite value")
@@ -8335,6 +8343,7 @@ mod analog_effects {
     r#"
 }
 pub mod runtime {
+    pub use crate::PortableMath;
     pub mod arithmetic {
         mod scalar {
 "#,

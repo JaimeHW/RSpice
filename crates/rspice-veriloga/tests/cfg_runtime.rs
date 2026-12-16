@@ -36,6 +36,8 @@ use rspice_veriloga::{CompilerOptions, VerilogACompiler};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+#[path = "support/portable_math.rs"]
+mod portable_math;
 mod support;
 
 use std::process::Command;
@@ -475,7 +477,7 @@ fn compile_and_time(
     // stronger LTO/one-CGU configuration than those devices receive can select
     // a change that regresses the real build.
     let started = Instant::now();
-    let compile = Command::new("rustc")
+    let compile = portable_math::rustc()
         .arg("--edition=2021")
         .arg("-C")
         .arg("opt-level=3")
