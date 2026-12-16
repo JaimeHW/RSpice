@@ -297,7 +297,13 @@ class CiConfigurationTests(unittest.TestCase):
         self.assertIn("veriloga_audit.py --dec16", followup)
         for route in ("cli", "vm", "native"):
             self.assertIn(f"target/followup-report/dec16-{route}.tsv", followup)
-        self.assertIn("--followup principal --followup-cli target/release/rspice", release)
+        self.assertIn("actions/setup-python@", release)
+        self.assertIn("os: [ubuntu-latest, macos-latest, windows-latest]", release)
+        for arguments in ("--sar", "--followup principal --followup-cli"):
+            command = f"run: python tools/ci/veriloga_audit.py {arguments} target/release/rspice"
+            self.assertIn(command + "${{ runner.os == 'Windows' && '.exe' || '' }}", release)
+            step = release.split(command)[0].rsplit("- name:", 1)[1]
+            self.assertNotIn("if:", step)
 
     def test_veriloga_audit_names_and_live_evidence(self):
         gate = runpy.run_path(str(ROOT / "tools/ci/veriloga_audit.py"))
@@ -355,7 +361,7 @@ class CiConfigurationTests(unittest.TestCase):
                 check(cli, matrix, rows)
 
     def test_veriloga_release_sar_requires_all_wires_and_exact_ticks(self):
-        command = "python3 tools/ci/veriloga_audit.py --sar target/release/rspice"
+        command = "python tools/ci/veriloga_audit.py --sar target/release/rspice"
         release = read_text(".github/workflows/nightly.yml").split("\n  release-build:", 1)[1]
         self.assertIn(f"run: {command}", release)
         gate = runpy.run_path(str(ROOT / "tools/ci/veriloga_audit.py"))
