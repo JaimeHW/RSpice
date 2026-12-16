@@ -642,6 +642,7 @@ struct CaseRead {
 }
 
 /// One operand of a case comparison, as the bits it compares.
+#[derive(Clone)]
 enum CaseOperand {
     /// A constant, with whether it is signed (IEEE 1364-2005 section 5.4.2).
     Constant {
@@ -754,8 +755,10 @@ impl SemanticAnalyzer {
         equality: &CaseEqualityExpr,
     ) -> CompileResult<Expression> {
         let operator = if equality.negate { "!==" } else { "===" };
-        let matched =
-            self.lower_case_match(&equality.left, &equality.right, operator, equality.span)?;
+        let left = self.case_operand(&equality.left, operator)?;
+        let right = self.case_operand(&equality.right, operator)?;
+        let width = left.width().max(right.width());
+        let matched = self.lower_case_match(left, right, width, operator, equality.span)?;
         Ok(if equality.negate {
             Self::not_expr(matched)
         } else {
@@ -768,7 +771,7 @@ impl SemanticAnalyzer {
     /// label may name, and every label is a constant or such a read; or a
     /// label is a constant holding `x` or `z`. Any other `case` compares by
     /// value, as it always has.
-    pub(super) fn analog_case_compares_bits(&self, case: &CaseStmt) -> bool {
+    fn analog_case_compares_bits(&self, case: &CaseStmt) -> bool {
         let mut labels = case.items.iter().flat_map(|item| &item.matches);
         let contextual = |value: &Expression| {
             matches!(
@@ -820,18 +823,41 @@ impl SemanticAnalyzer {
         }
     }
 
-    /// One `===` of an analog `case` arm or operator, 1 when the operands'
-    /// bits are identical at the wider width and 0 otherwise.
-    pub(super) fn lower_case_match(
+    /// A `case` supplies a single width across the selector and every
+    /// label. Prepare the operands once while the unbased fills are intact.
+    /// Execution order remains the guarded search in the statement lowerer.
+    pub(super) fn lower_analog_case_labels(
         &mut self,
-        left: &Expression,
-        right: &Expression,
+        case: &CaseStmt,
+    ) -> CompileResult<Option<std::vec::IntoIter<Expression>>> {
+        if !self.analog_case_compares_bits(case) {
+            return Ok(None);
+        }
+        let selector = self.case_operand(&case.expr, "case")?;
+        let mut width = selector.width();
+        let mut labels = Vec::new();
+        for label in case.items.iter().flat_map(|item| &item.matches) {
+            let operand = self.case_operand(label, "case")?;
+            width = width.max(operand.width());
+            labels.push((operand, label.span()));
+        }
+        let matches = labels
+            .into_iter()
+            .map(|(label, span)| {
+                self.lower_case_match(selector.clone(), label, width, "case", span)
+            })
+            .collect::<CompileResult<Vec<_>>>()?;
+        Ok(Some(matches.into_iter()))
+    }
+
+    fn lower_case_match(
+        &mut self,
+        mut left: CaseOperand,
+        mut right: CaseOperand,
+        width: u32,
         construct: &str,
         span: Span,
     ) -> CompileResult<Expression> {
-        let mut left = self.case_operand(left, construct)?;
-        let mut right = self.case_operand(right, construct)?;
-        let width = left.width().max(right.width());
         left.resolve_fill(width);
         right.resolve_fill(width);
         let signed = left.signed() && right.signed();

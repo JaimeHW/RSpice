@@ -3916,7 +3916,8 @@ impl SemanticAnalyzer {
                 // 1364-2005 section 9.5; Verilog-AMS LRM 2.4 section 7.3.2),
                 // so an `x` or `z` selector takes its own arm or the default
                 // rather than refusing the read.
-                let compares_bits = self.analog_case_compares_bits(case_stmt);
+                let mut bit_labels = self.lower_analog_case_labels(case_stmt)?;
+                let compares_bits = bit_labels.is_some();
                 let compares_strings = !compares_bits && self.is_string_operand(&case_stmt.expr);
                 let (selector, mut dynamic_case) = if compares_bits {
                     // Analog code cannot write discrete storage.
@@ -3971,7 +3972,10 @@ impl SemanticAnalyzer {
                             };
                             Self::binary_expr(BinaryOp::Eq, selector.clone(), operand)
                         } else {
-                            self.lower_case_match(&case_stmt.expr, label, "case", label.span())?
+                            bit_labels
+                                .as_mut()
+                                .and_then(Iterator::next)
+                                .expect("one comparison per case label")
                         };
                         matches = Some(match matches {
                             Some(previous) => Self::binary_expr(BinaryOp::Or, previous, eq),
