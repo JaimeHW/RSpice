@@ -1,5 +1,71 @@
 use super::{generated_parts, indent, runtime_host};
 use std::fmt::Write;
+
+/// Compare the generated host to the canonical native or interpreter build
+/// running this test. Apply a rejected step before changing the spacing.
+fn runtime_reference(name: &str, source: &str) -> String {
+    if !matches!(
+        name,
+        "asym" | "pair" | "fixed" | "limited" | "delayed_step" | "znd" | "zchain"
+    ) {
+        return String::new();
+    }
+    let fixture = super::support::DeviceFixture::compile(source);
+    let mut device = fixture.device(name, &[1, 2]);
+    assert_eq!(device.is_using_native(), cfg!(feature = "native"));
+    device.set_analysis_type(2);
+    let mut accepted = 0.;
+    let mut walk = Vec::new();
+    for (time, x, commit) in [
+        (0., 0., true),
+        (0.5, -8., false),
+        (0.25, 2., true),
+        (0.5, -1., true),
+        (0.75, 0.5, true),
+        (1., 2., true),
+        (1.25, 1., true),
+    ] {
+        let dt = time - accepted;
+        device.set_time(time);
+        device.set_timestep(dt);
+        let mut g = 0.;
+        let mut rhs = 0.;
+        device
+            .try_stamp(
+                &[x, 0.],
+                |r, c, v| {
+                    if (r, c) == (1, 0) {
+                        g += v;
+                    }
+                },
+                |r, v| {
+                    if r == 1 {
+                        rhs += v;
+                    }
+                },
+            )
+            .unwrap();
+        walk.push((time, dt, x, x * g - rhs, g, commit));
+        if commit {
+            device.advance_state();
+            accepted = time;
+        }
+    }
+    let mut ac = fixture.device(name, &[1, 2]);
+    ac.set_analysis_type(1);
+    let mut gain = (0., 0.);
+    ac.try_stamp_small_signal_complex(&[1., 0.], std::f64::consts::TAU.recip(), |r, c, g, b| {
+        if (r, c) == (1, 0) {
+            gain.0 += g;
+            gain.1 += b;
+        }
+    })
+    .unwrap();
+    format!(
+        "pub const WALK:&[(f64,f64,f64,f64,f64,bool)]=&{walk:?};pub const AC:(f64,f64)={gain:?};"
+    )
+}
+
 fn add_device(code: &mut String, name: &str, body: &str) {
     let parameters = if name == "znd" {
         "parameter real beta=1;"
@@ -17,7 +83,8 @@ fn add_device(code: &mut String, name: &str, body: &str) {
         src
     };
     let (state, stamp, noise) = generated_parts(&src, name);
-    writeln!(code,"mod {name} {{ pub mod state {{\n{}\n}} pub mod stamp {{\n{}\n}} pub mod noise {{\n{}\n}} pub use state::Instance; }}",indent(&state),indent(&stamp),indent(&noise)).unwrap();
+    let reference = runtime_reference(name, &src);
+    writeln!(code,"mod {name} {{ {reference} pub mod state {{\n{}\n}} pub mod stamp {{\n{}\n}} pub mod noise {{\n{}\n}} pub use state::Instance; }}",indent(&state),indent(&stamp),indent(&noise)).unwrap();
 }
 
 #[test]

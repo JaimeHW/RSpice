@@ -476,7 +476,36 @@ fn slew_limit() {
     check(im, 0.);
 }
 
+fn compare_runtime() {
+    let be = |dt| GeneratedDdtCoefficients::backward_euler(dt).unwrap();
+    macro_rules! compare {
+        ($name:ident) => {{
+            println!("comparing {}", stringify!($name));
+            let mut i = $name::Instance::new(&[1, 2]);
+            for &(t, dt, x, value, gain, commit) in $name::WALK {
+                let (y, g, ..) = sample!(i, x, t, dt, be(dt), false);
+                assert_eq!((y, g), (value, gain), "trial at {t}");
+                if commit {
+                    i.validate_advance_state().unwrap();
+                    i.apply_validated_advance_state();
+                }
+            }
+            let mut ac = $name::Instance::new(&[1, 2]);
+            let (_, _, re, im) = sample!(ac, 1., 0., 0., be(0.), true);
+            assert_eq!((re, im), $name::AC);
+        }};
+    }
+    compare!(asym);
+    compare!(pair);
+    compare!(fixed);
+    compare!(limited);
+    compare!(delayed_step);
+    compare!(znd);
+    compare!(zchain);
+}
+
 fn main() {
+    compare_runtime();
     transition_queue();
     slew_limit();
     refresh_rollback();
