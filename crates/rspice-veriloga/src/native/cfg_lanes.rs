@@ -740,6 +740,57 @@ mod tests {
         (function, outputs[0])
     }
 
+    #[test]
+    fn inactive_ddt_has_zero_tangent_even_at_a_singular_charge_slope() {
+        use crate::canonical_ir::{CfgUnaryOp, ExprId};
+
+        // ddt(sqrt(V(p))) has zero static Jacobian even at V(p) = 0.
+        let mut builder = SsaBuilder::new();
+        let block = builder.create_block();
+        builder.seal_block(block);
+        let p = NodeId::from(0usize);
+        let operator = ExprId::from(0usize);
+        let voltage = builder.push_leaf(CfgValueType::Real, CfgValueKind::NodePotential(p));
+        let input = builder.push(
+            block,
+            CfgValueType::Real,
+            CfgValueKind::Unary {
+                op: CfgUnaryOp::Sqrt,
+                input: voltage,
+            },
+        );
+        let ddt = builder.push(
+            block,
+            CfgValueType::Real,
+            CfgValueKind::Ddt { operator, input },
+        );
+        builder.set_terminator(block, CfgTerminator::Return);
+        let (function, outputs) = builder.finish_with_outputs(block, &[ddt]).unwrap();
+        let mut ad = differentiate(&function, &[AdSeed::NodePotential(p)]).unwrap();
+        let derivative = ad.derivative_row(outputs[0])[0].unwrap();
+        let scalarized = scalarize_lanes(&ad.function).unwrap();
+        for (function, output) in [
+            (&ad.function, derivative),
+            (&scalarized.function, scalarized.scalar(derivative).unwrap()),
+        ] {
+            let slope = |point: &CfgEvalInputs<f64>| {
+                evaluate_cfg(function, point)
+                    .unwrap()
+                    .value(output)
+                    .unwrap()
+            };
+            let mut point = inputs(vec![0.0], vec![]);
+            assert_eq!(slope(&point), 0.0);
+            point.ddt_scale = 2.0;
+            assert!(!slope(&point).is_finite());
+            point.node_potentials[0] = 4.0;
+            assert_eq!(slope(&point), 0.5);
+            point.ddt_scale = 0.0;
+            point.integral_derivatives.insert(operator, [3.0, 0.0, 0.0]);
+            assert_eq!(slope(&point), 0.75);
+        }
+    }
+
     /// The whole contract in one assertion: every lane of the scalarized
     /// function answers what the packed function's own read-out answers.
     ///

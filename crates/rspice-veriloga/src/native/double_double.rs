@@ -805,6 +805,10 @@ impl CfgScalar for DoubleDouble {
         self.real
     }
 
+    fn is_exact_zero(self) -> bool {
+        self == Self::from_f64(0.0)
+    }
+
     fn neg(self) -> Self {
         Self::neg(self).carrying(-self.real)
     }

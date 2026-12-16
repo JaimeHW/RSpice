@@ -885,6 +885,22 @@ fn complex_inputs(bias: &BiasPoint) -> CfgEvalInputs<ComplexStep> {
     }
 }
 
+#[test]
+fn a_purely_imaginary_ddt_weight_is_active() {
+    let artifact =
+        artifact("module cap(p); inout p; electrical p; analog I(p) <+ ddt(3.0 * V(p)); endmodule");
+    let cfg = CfgModel::from_hir(&artifact.hir, &artifact.mir).unwrap();
+    let mut ad = differentiate(&cfg.function, &[AdSeed::NodePotential(0usize.into())]).unwrap();
+    let entry = ad.derivative_row(cfg.residuals[0])[0].unwrap();
+    let mut point = complex_inputs(&bias_point(&artifact));
+    point.ddt_scale = ComplexStep::seed(0.0);
+    let snapshot = evaluate_cfg(&ad.function, &point).unwrap();
+    assert_eq!(
+        snapshot.value(entry),
+        Some(ComplexStep::new(0.0, 3.0 * COMPLEX_STEP))
+    );
+}
+
 /// Rule and oracle read the same inputs, so their agreement cannot show that
 /// the inputs are the runtime's: fed the wrong event state, a census
 /// differentiates a different model and agrees with itself. So the state is

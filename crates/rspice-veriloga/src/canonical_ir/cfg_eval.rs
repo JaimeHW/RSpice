@@ -36,6 +36,12 @@ pub trait CfgScalar: Copy {
     fn from_f64(value: f64) -> Self;
     fn real(self) -> f64;
 
+    /// A proven zero, including every derivative component. A zero real
+    /// part alone does not make a complex-step coefficient inactive.
+    fn is_exact_zero(self) -> bool {
+        false
+    }
+
     fn neg(self) -> Self;
     fn add(self, rhs: Self) -> Self;
     fn sub(self, rhs: Self) -> Self;
@@ -198,6 +204,9 @@ impl CfgScalar for f64 {
     }
     fn real(self) -> f64 {
         self
+    }
+    fn is_exact_zero(self) -> bool {
+        self == 0.0
     }
     fn neg(self) -> Self {
         -self
@@ -509,6 +518,21 @@ struct Evaluator<'a, S> {
 }
 
 impl<S: CfgScalar> Evaluator<'_, S> {
+    /// The static solve has no ddt Jacobian, even when the charge has a
+    /// singular slope. Multiplying that slope by zero would manufacture
+    /// a NaN. Keep per-site integration weights authoritative.
+    fn ddt_weight(&self, operator: ExprId) -> Option<S> {
+        if let Some(weights) = self.inputs.integral_derivatives.get(&operator) {
+            return Some(weights[0]);
+        }
+        let inputs = self.inputs;
+        if inputs.ddt_scale.is_exact_zero() && inputs.ddt.is_exact_zero() {
+            None
+        } else {
+            Some(inputs.ddt_scale)
+        }
+    }
+
     fn run(&mut self, step_limit: usize) -> Result<(), CfgEvalError> {
         // A local copy of the shared reference, so walking the graph does not
         // borrow `self` while the value table is being written.
@@ -723,15 +747,14 @@ impl<S: CfgScalar> Evaluator<'_, S> {
                 input_derivative,
             } => {
                 self.read(primal)?;
-                let scale = self
-                    .inputs
-                    .integral_derivatives
-                    .get(&operator)
-                    .map_or(self.inputs.ddt_scale, |weights| weights[0]);
-                self.read_lanes(input_derivative)?
-                    .into_iter()
-                    .map(|input| input.mul(scale))
-                    .collect()
+                let mut inputs = self.read_lanes(input_derivative)?;
+                match self.ddt_weight(operator) {
+                    Some(scale) => inputs.into_iter().map(|input| input.mul(scale)).collect(),
+                    None => {
+                        inputs.fill(S::from_f64(0.0));
+                        inputs
+                    }
+                }
             }
             CfgValueKind::IntegralDerivative {
                 operator,
@@ -1035,12 +1058,11 @@ impl<S: CfgScalar> Evaluator<'_, S> {
                 input_derivative,
             } => {
                 self.read(primal)?;
-                let scale = self
-                    .inputs
-                    .integral_derivatives
-                    .get(&operator)
-                    .map_or(self.inputs.ddt_scale, |weights| weights[0]);
-                self.read(input_derivative)?.mul(scale)
+                let input = self.read(input_derivative)?;
+                match self.ddt_weight(operator) {
+                    Some(scale) => input.mul(scale),
+                    None => S::from_f64(0.0),
+                }
             }
             // Same static treatment: the running total is supplied, and both
             // operands are still evaluated because either may carry a side

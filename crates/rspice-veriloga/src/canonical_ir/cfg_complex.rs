@@ -82,6 +82,10 @@ impl CfgScalar for ComplexStep {
         self.re
     }
 
+    fn is_exact_zero(self) -> bool {
+        self.re == 0.0 && self.im == 0.0
+    }
+
     fn neg(self) -> Self {
         Self::new(-self.re, -self.im)
     }
