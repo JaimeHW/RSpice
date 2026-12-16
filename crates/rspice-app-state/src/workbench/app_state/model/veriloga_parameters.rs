@@ -222,7 +222,7 @@ pub fn instance_multiplicity_definition() -> PropertyDefinition {
     let mut definition = PropertyDefinition::new(InstanceMultiplicity::PARAMETER_NAME)
         .with_display_name("Multiplicity (m)")
         .with_description(
-            "Number of identical copies of the master this instance stands for, emitted as `m=` on the instance line.",
+            "m= sets the number of identical copies in parallel. Verilog-A reads this value through $mfactor. Rename any source parameter called M before placing the model on a schematic.",
         )
         .with_type(PropertyType::Number)
         .with_default(PropertyValue::number(1.0))
@@ -312,6 +312,13 @@ fn parameter_property(parameter: &CellParameter, order: i32) -> PropertyDefiniti
     let Some(range) = declaration.range.as_ref() else {
         return definition;
     };
+    if !range.intervals.is_empty() {
+        definition.parameter_intervals =
+            Some(Box::new(rspice_vocabulary::property::ParameterIntervals {
+                intervals: range.intervals.clone(),
+                summary: range.summary(),
+            }));
+    }
     let constant = |bound: &RangeBound| match bound {
         RangeBound::Inclusive(RangeValue::Constant(value)) => Some((*value, false)),
         RangeBound::Exclusive(RangeValue::Constant(value)) => Some((*value, true)),
@@ -364,7 +371,11 @@ fn parameter_description(parameter: &CellParameter, declaration: &ParameterDecla
         )),
     }
     if let Some(range) = declaration.range.as_ref() {
-        text.push_str(&format!(" Declared {}.", range.source_text()));
+        if range.intervals.is_empty() {
+            text.push_str(&format!(" Declared {}.", range.source_text()));
+        } else {
+            text.push_str(&format!(" Choose a value in {}.", range.summary()));
+        }
         if range.has_dependent_terms() {
             text.push_str(
                 " Terms that name other parameters are checked by the compiled module when a run binds their values.",

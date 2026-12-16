@@ -9,18 +9,19 @@
 
 use std::sync::Arc;
 
-use egui::{Color32, Sense, Ui, Vec2};
+use egui::Ui;
 
-use crate::ui::theme::{self, FontWeight};
-use crate::ui::tokens::{self, Tokens};
+use crate::ui::tokens::Tokens;
 use crate::workbench::design_system::{
     FACT_MARK_ROOM, Fact, Problem, code_inspector_section, fact_label_width, fact_row_wrapped_on,
-    fact_rows_on, panel_bleed, panel_inset, problem_line, property_row_height,
+    fact_rows_on, problem_line,
 };
 use crate::workbench::{MessageCatalog, MessageId};
 
 use rspice_app_state::workbench::app_state::model::compiled_parameters;
 use rspice_design::library::metadata::{CellParameter, ParameterValueType};
+use rspice_design::schematic::component::InstanceMultiplicity;
+use rspice_ui_kit::widgets::table::{Align, Cell, Column, DataTable, TableState};
 
 use super::page::VerilogAWorkbenchState;
 use super::{SelectedVerilogASource, VerilogAModuleKey, VerilogAModuleStanding};
@@ -272,7 +273,6 @@ pub fn show_veriloga_inspector(
     selected: &SelectedVerilogASource,
     messages: MessageCatalog,
 ) {
-    let t = Tokens::get(ui.ctx());
     ui.set_width(ui.available_width());
     let receipt = veriloga_receipt(state, selected);
     module_section(ui, state, selected, receipt, messages);
@@ -291,7 +291,12 @@ pub fn show_veriloga_inspector(
             .then(|| stated_parameters(model, selected.view()))
             .flatten()
         });
-    parameters_section(ui, parameters, messages, &t);
+    let revision = egui::Id::new((
+        selected.bundle().id(),
+        selected.bundle().revision().get(),
+        selected.selected_module(),
+    ));
+    parameters_section(ui, parameters, messages, revision);
 }
 
 /// The parameters the view states an instance takes: what its last compile
@@ -311,11 +316,7 @@ fn stated_parameters(
         .flatten()
 }
 
-/// Gap between two columns of the parameter table. The table's rows are panel
-/// rows: one row tall, on the panel inset.
-const PARAMETER_COLUMN_GAP: f32 = 8.0;
-
-/// The parameters an instance of the compiled module takes, one dense row
+/// The parameters an instance of the compiled module takes, one row
 /// each: name, type, default, range and units, with the module's description
 /// of the parameter on hover. These are exactly what the compile writes as the
 /// view's parameter contract, so the table and an instance's property sheet
@@ -324,7 +325,7 @@ fn parameters_section(
     ui: &mut Ui,
     parameters: Option<Vec<CellParameter>>,
     messages: MessageCatalog,
-    t: &Tokens,
+    revision: egui::Id,
 ) {
     // A module that takes no parameters has no section to show it.
     if parameters
@@ -346,217 +347,97 @@ fn parameters_section(
         None,
         |ui| match parameters.as_deref() {
             None => muted_row(ui, &messages.text(MessageId::VerilogAParametersNotCompiled)),
-            Some(parameters) => parameter_table(ui, parameters, messages, t),
+            Some(parameters) => {
+                parameter_table(ui, parameters, messages, revision);
+                if parameters.iter().any(|parameter| {
+                    std::iter::once(&parameter.name)
+                        .chain(&parameter.aliases)
+                        .any(|name| name.eq_ignore_ascii_case(InstanceMultiplicity::PARAMETER_NAME))
+                }) {
+                    rspice_ui_kit::panels::inspector::toned_inspector_copy(
+                        ui,
+                        InstanceMultiplicity::RESERVED_GUIDANCE,
+                        Tokens::get(ui.ctx()).color.warn,
+                    );
+                }
+            }
         },
     );
-}
-
-/// One parameter's cells, as the table shows them.
-struct ParameterCells {
-    name: String,
-    kind: String,
-    default: String,
-    range: String,
-    units: String,
-    description: Option<String>,
-}
-
-impl ParameterCells {
-    fn of(parameter: &CellParameter, messages: MessageCatalog) -> Self {
-        let declaration = parameter.declaration.as_ref();
-        let kind = match declaration.map(|declaration| declaration.value_type) {
-            Some(ParameterValueType::Integer) => MessageId::VerilogAParameterTypeInteger,
-            Some(ParameterValueType::String) => MessageId::VerilogAParameterTypeString,
-            _ => MessageId::VerilogAParameterTypeReal,
-        };
-        // In a narrow column the interval reads without its `from`.
-        let range = declaration
-            .and_then(|declaration| declaration.range.as_ref())
-            .map(|range| {
-                let text = range.source_text();
-                text.strip_prefix("from ")
-                    .map_or(text.clone(), str::to_owned)
-            })
-            .unwrap_or_else(|| messages.text(MessageId::VerilogAParameterAnyValue));
-        Self {
-            name: parameter.name.clone(),
-            kind: messages.text(kind),
-            default: parameter
-                .default_display()
-                .unwrap_or_else(|| messages.text(MessageId::VerilogAParameterComputed)),
-            range,
-            units: declaration
-                .and_then(|declaration| declaration.units.clone())
-                .unwrap_or_default(),
-            description: declaration
-                .and_then(|declaration| declaration.description.clone())
-                .filter(|description| !description.trim().is_empty()),
-        }
-    }
-
-    fn columns(&self) -> [&str; 5] {
-        [
-            &self.name,
-            &self.kind,
-            &self.default,
-            &self.range,
-            &self.units,
-        ]
-    }
-}
-
-/// Narrowest a column is narrowed to before the next one gives way.
-const PARAMETER_COLUMN_MIN_W: f32 = 36.0;
-
-/// Column widths for a table `available` wide: each column as wide as its
-/// widest cell and the spare width to the range. When the cells do not fit,
-/// the range gives way first, since its full text is on hover; then the
-/// default, the name, and the type, each no narrower than a few characters.
-fn parameter_column_widths(natural: [f32; 5], available: f32) -> [f32; 5] {
-    let room = (available - PARAMETER_COLUMN_GAP * 4.0).max(0.0);
-    let mut widths = natural;
-    let total: f32 = natural.iter().sum();
-    if total <= room {
-        widths[3] += room - total;
-        return widths;
-    }
-    let mut excess = total - room;
-    for column in [3, 2, 0, 1] {
-        let give = (widths[column] - PARAMETER_COLUMN_MIN_W)
-            .max(0.0)
-            .min(excess);
-        widths[column] -= give;
-        excess -= give;
-    }
-    widths
 }
 
 fn parameter_table(
     ui: &mut Ui,
     parameters: &[CellParameter],
     messages: MessageCatalog,
-    t: &Tokens,
+    revision: egui::Id,
 ) {
-    let mono = theme::mono(tokens::FS_0, FontWeight::Regular);
-    let sans = theme::sans(tokens::FS_0, FontWeight::Regular);
-    let caption = theme::sans(tokens::FS_MICRO, FontWeight::Medium);
-    let cells = parameters
-        .iter()
-        .map(|parameter| ParameterCells::of(parameter, messages))
-        .collect::<Vec<_>>();
-    let captions = [
-        MessageId::VerilogAParameterName,
-        MessageId::VerilogAParameterType,
-        MessageId::VerilogAParameterDefault,
-        MessageId::VerilogAParameterRange,
-        MessageId::VerilogAParameterUnits,
-    ]
-    .map(|id| messages.text(id));
-    // Units are painted in the sans face: the mono face has no `Ω`.
-    let font_of = |column: usize| if column == 4 { &sans } else { &mono };
-    let measure = |text: &str, font: &egui::FontId| {
-        ui.painter()
-            .layout_no_wrap(text.to_owned(), font.clone(), t.color.text)
-            .size()
-            .x
-    };
-    let mut natural = [0.0_f32; 5];
-    for (column, width) in natural.iter_mut().enumerate() {
-        *width = cells
-            .iter()
-            .map(|row| measure(row.columns()[column], font_of(column)))
-            .fold(measure(&captions[column], &caption), f32::max);
-    }
-    let width = ui.available_width();
-    let pad = panel_inset(ui);
-    let row_height = property_row_height(ui);
-    let widths = parameter_column_widths(natural, width - 2.0 * pad);
-    let lefts = {
-        let mut left = pad;
-        widths.map(|width| {
-            let start = left;
-            left += width + PARAMETER_COLUMN_GAP;
-            start
-        })
-    };
-    let paint_cells = |ui: &Ui,
-                       rect: egui::Rect,
-                       texts: [&str; 5],
-                       fonts: [&egui::FontId; 5],
-                       colors: [Color32; 5]| {
-        for column in 0..5 {
-            let cell = egui::Rect::from_min_size(
-                egui::pos2(rect.left() + lefts[column], rect.top()),
-                Vec2::new(widths[column], rect.height()),
-            );
-            let shown = crate::workbench::design_system::elide_text(
-                ui,
-                texts[column],
-                fonts[column],
-                cell.width(),
-            );
-            ui.painter().with_clip_rect(cell).text(
-                egui::pos2(cell.left(), cell.center().y),
-                egui::Align2::LEFT_CENTER,
-                shown,
-                fonts[column].clone(),
-                colors[column],
-            );
-        }
-    };
+    const TABLE: &str = "veriloga-inspector-parameters";
+    // Fit all five heads in the narrow inspector. Range takes the remaining
+    // width and the shared table shows the full value when it cuts one short.
+    let columns = [
+        Column::name(messages.text(MessageId::VerilogAParameterName), 58.0).unsortable(),
+        Column::name(messages.text(MessageId::VerilogAParameterType), 44.0).unsortable(),
+        Column::name(messages.text(MessageId::VerilogAParameterDefault), 58.0)
+            .align(Align::Right)
+            .unsortable(),
+        Column::reading(messages.text(MessageId::VerilogAParameterRange), 50.0).unsortable(),
+        Column::name(messages.text(MessageId::VerilogAParameterUnits), 48.0).unsortable(),
+    ];
+    // Keep keyboard selection and copy local to this version of the module.
+    let id = ui.id().with(TABLE);
+    let mut state = ui
+        .data(|data| data.get_temp::<(egui::Id, TableState)>(id))
+        .filter(|(shown, _)| *shown == revision)
+        .map(|(_, state)| state)
+        .unwrap_or_default();
+    // The inspector scrolls the panel. DataTable requests only rows in view.
+    DataTable::new(TABLE, &columns, parameters.len())
+        .state(&mut state)
+        .revision(revision.value())
+        .standard_rows()
+        .without_head_rules()
+        .freeze(1)
+        .show(ui, |index| parameter_row(&parameters[index], messages));
+    ui.data_mut(|data| data.insert_temp(id, (revision, state)));
+}
 
-    let (header, _) = ui.allocate_exact_size(Vec2::new(width, row_height), Sense::hover());
-    paint_cells(
-        ui,
-        header,
-        [
-            &captions[0],
-            &captions[1],
-            &captions[2],
-            &captions[3],
-            &captions[4],
-        ],
-        [&caption; 5],
-        [t.color.text_faint; 5],
+fn parameter_row(parameter: &CellParameter, messages: MessageCatalog) -> Vec<Cell> {
+    let declaration = parameter.declaration.as_ref();
+    let kind = match declaration.map(|declaration| declaration.value_type) {
+        Some(ParameterValueType::Integer) => MessageId::VerilogAParameterTypeInteger,
+        Some(ParameterValueType::String) => MessageId::VerilogAParameterTypeString,
+        _ => MessageId::VerilogAParameterTypeReal,
+    };
+    let default = parameter.default_display().map_or_else(
+        || Cell::faint(messages.text(MessageId::VerilogAParameterComputed)),
+        Cell::number,
     );
-    for row in &cells {
-        let (rect, response) = ui.allocate_exact_size(Vec2::new(width, row_height), Sense::hover());
-        if response.hovered() {
-            ui.painter()
-                .rect_filled(panel_bleed(ui, rect), 0.0, t.color.bg_hover);
-        }
-        paint_cells(
-            ui,
-            rect,
-            row.columns(),
-            [&mono, &mono, &mono, &mono, &sans],
-            [
-                t.color.text,
-                t.color.text_dim,
-                t.color.text_dim,
-                t.color.text_dim,
-                t.color.text_dim,
-            ],
-        );
-        let summary = [
-            row.kind.as_str(),
-            row.default.as_str(),
-            row.range.as_str(),
-            row.units.as_str(),
-        ]
-        .into_iter()
-        .filter(|cell| !cell.is_empty())
-        .collect::<Vec<_>>()
-        .join(" · ");
-        let spoken = format!("{}: {summary}", row.name);
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Label, true, spoken.clone())
-        });
-        let _ = response.on_hover_text(match row.description.as_deref() {
-            Some(description) => format!("{spoken}\n{description}"),
-            None => spoken.clone(),
-        });
+    let mut range = declaration
+        .and_then(|declaration| declaration.range.as_ref())
+        .map(|range| {
+            let mut text = range.summary();
+            if text.starts_with("from ") {
+                text.drain(.."from ".len());
+            }
+            Cell::text(text).secondary()
+        })
+        .unwrap_or_else(|| Cell::faint(messages.text(MessageId::VerilogAParameterAnyValue)));
+    let mut name = Cell::identifier(&parameter.name);
+    if let Some(description) = declaration
+        .and_then(|declaration| declaration.description.as_deref())
+        .filter(|description| !description.trim().is_empty())
+    {
+        name = name.hint(description);
+        range = range.hint(description);
     }
+    let units = declaration.and_then(|declaration| declaration.units.as_deref());
+    vec![
+        name,
+        Cell::text(messages.text(kind)).secondary(),
+        default,
+        range,
+        units.map_or_else(Cell::empty, |units| Cell::text(units).secondary()),
+    ]
 }
 
 fn module_section(

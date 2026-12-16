@@ -16,6 +16,7 @@ use crate::workbench::app_state::model::{
     instance_multiplicity_definition, states_compiled_parameters,
 };
 use crate::workbench::state::WorkbenchSession;
+use rspice_app_state::veriloga_library::{builtin_parameter_meaning, builtin_parameter_range};
 use rspice_core::xspice::{CodeModelRegistry, ParamSpec, ParamType};
 
 /// Resolve the exact persistent parameter contract owned by a placed cell's
@@ -482,11 +483,16 @@ fn generated_veriloga_parameter_definition(
         })
         .unwrap_or_else(|| PropertyValue::expression(""));
     // The source's own `desc` where it gives one.
-    let mut description = if parameter.description.is_empty() {
+    let meaning = builtin_parameter_meaning(model_name, parameter);
+    let mut description = if meaning.is_empty() {
         format!("Built-in Verilog-A {scope} parameter of {model_name}.")
     } else {
-        parameter.description.to_owned()
+        meaning.to_owned()
     };
+    let range = builtin_parameter_range(parameter);
+    if !range.is_empty() {
+        description.push_str(&format!(" Range {range}."));
+    }
     if parameter.has_dynamic_constraints {
         description.push_str(
             " Its final range depends on other parameters; the compiled model validates the complete set.",
@@ -511,16 +517,17 @@ fn generated_veriloga_parameter_definition(
     if !parameter.units.is_empty() {
         definition.unit = Some(parameter.units.to_owned());
     }
-    if !parameter.has_dynamic_constraints {
-        definition.min_value = parameter
-            .minimum
-            .filter(|bound| !bound.exclusive)
-            .map(|bound| bound.value);
-        definition.max_value = parameter
-            .maximum
-            .filter(|bound| !bound.exclusive)
-            .map(|bound| bound.value);
+    // Only literal endpoints reach these fields. The compiled model checks
+    // the rest once all instance and model parameters have been bound.
+    if let Some(bound) = parameter.minimum {
+        definition.min_value = Some(bound.value);
+        definition.min_exclusive = bound.exclusive;
     }
+    if let Some(bound) = parameter.maximum {
+        definition.max_value = Some(bound.value);
+        definition.max_exclusive = bound.exclusive;
+    }
+    definition.excluded_values = parameter.excluded_values.to_vec();
     definition
 }
 
@@ -1147,6 +1154,40 @@ mod tests {
             "Built-in Verilog-A instance parameter of bjt505t_va."
         );
         assert_eq!(row.unit, None);
+    }
+
+    #[test]
+    fn generated_veriloga_fields_check_literal_bounds_and_point_exclusions() {
+        use rspice_core::device::veriloga_builtins::{
+            GeneratedVerilogAParameterBound as Bound, GeneratedVerilogAParameterDescriptor as Param,
+        };
+
+        let gain = Param::instance("gain", Some(1.0))
+            .minimum(Bound::exclusive(0.0))
+            .maximum(Bound::inclusive(4.0))
+            .excluded_values(&[0.5])
+            .dynamic_constraints();
+        let row = generated_veriloga_parameter_definition(&gain, 0, "test");
+        assert!(row.description.contains("above 0 to 4 exclude 0.5"));
+        for (value, allowed) in [(0.0, false), (0.5, false), (4.0, true), (5.0, false)] {
+            assert_eq!(row.validate(&PropertyValue::number(value)).is_ok(), allowed);
+        }
+
+        let mode = Param::model("mode", None)
+            .intervals("from [0:1] from [3:4]")
+            .excluded_values(&[3.5]);
+        let row = generated_veriloga_parameter_definition(&mode, 0, "test");
+        assert!(
+            row.description
+                .contains("from [0:1] from [3:4] exclude 3.5")
+        );
+        assert!(row.validate(&PropertyValue::number(3.5)).is_err());
+
+        let m = Param::instance("M", Some(1.0)).described("", "Model factor");
+        let row = generated_veriloga_parameter_definition(&m, 0, "ekv_va");
+        assert!(row.description.contains("LEVEL=260"));
+        let other = generated_veriloga_parameter_definition(&m, 0, "other");
+        assert_eq!(other.description, "Model factor");
     }
 
     #[test]

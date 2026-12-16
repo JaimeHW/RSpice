@@ -337,6 +337,9 @@ fn hash_generated_veriloga_interface(
             hasher.update(excluded.to_bits().to_le_bytes());
         }
         hasher.update([u8::from(parameter.has_dynamic_constraints)]);
+        if !parameter.interval_clauses.is_empty() {
+            hash_text(hasher, parameter.interval_clauses);
+        }
     }
 }
 

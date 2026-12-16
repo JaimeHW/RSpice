@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use rspice_design_model::port::{PortDirection, PortSpec};
+pub use rspice_vocabulary::property::{ParameterInterval, RangeBound, RangeValue};
 use serde::{Deserialize, Serialize};
 
 use super::{Cell, View};
@@ -79,36 +80,17 @@ pub enum ParameterScope {
     Model,
 }
 
-/// One `from` interval and its `exclude` values.
+/// A numeric parameter's range. Earlier contracts contain only the single
+/// lower/upper pair and point exclusions. Interval sets leave that pair open.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ParameterRange {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub intervals: Vec<ParameterInterval>,
     pub lower: RangeBound,
     pub upper: RangeBound,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exclude: Vec<RangeValue>,
-}
-
-/// One end of a `from` interval.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RangeBound {
-    /// `-inf` or `inf`.
-    Unbounded,
-    /// `[` or `]`: the bound itself is accepted.
-    Inclusive(RangeValue),
-    /// `(` or `)`: the bound itself is refused.
-    Exclusive(RangeValue),
-}
-
-/// A bound or excluded value: a number a property editor can enforce, or the
-/// source text of one that depends on other parameters, which only the
-/// compiled module can check once an instance's values are known.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum RangeValue {
-    Constant(f64),
-    Dependent(String),
 }
 
 /// A parameter's number as source text: plain between 1m and 1Meg, and
@@ -166,28 +148,75 @@ pub fn parameter_engineering_text(value: f64) -> String {
 impl ParameterRange {
     /// The range as Verilog-A writes it: `from [0:inf) exclude 0.5`.
     pub fn source_text(&self) -> String {
+        self.format_range(false)
+    }
+
+    /// Show unions and holes explicitly, retaining the open and closed ends.
+    pub fn summary(&self) -> String {
+        self.format_range(!self.intervals.is_empty())
+    }
+
+    fn format_range(&self, summary: bool) -> String {
         let value = |value: &RangeValue| match value {
             RangeValue::Constant(value) => parameter_engineering_text(*value),
             RangeValue::Dependent(text) => text.clone(),
         };
-        let bounded = !matches!(
-            (&self.lower, &self.upper),
-            (RangeBound::Unbounded, RangeBound::Unbounded)
-        ) || self.exclude.is_empty();
-        let mut text = String::new();
-        if bounded {
-            let (open, lower) = match &self.lower {
+        let interval = |lower: &RangeBound, upper: &RangeBound, excluded: bool| {
+            let (open, lower) = match lower {
                 RangeBound::Unbounded => ('(', "-inf".to_owned()),
                 RangeBound::Inclusive(bound) => ('[', value(bound)),
                 RangeBound::Exclusive(bound) => ('(', value(bound)),
             };
-            let (upper, close) = match &self.upper {
+            let (upper, close) = match upper {
                 RangeBound::Unbounded => ("inf".to_owned(), ')'),
                 RangeBound::Inclusive(bound) => (value(bound), ']'),
                 RangeBound::Exclusive(bound) => (value(bound), ')'),
             };
-            text = format!("from {open}{lower}:{upper}{close}");
+            if summary {
+                format!("{open}{lower}, {upper}{close}")
+            } else {
+                let keyword = if excluded { "exclude" } else { "from" };
+                format!("{keyword} {open}{lower}:{upper}{close}")
+            }
+        };
+        if summary {
+            let mut allowed = Vec::new();
+            let mut excluded = Vec::new();
+            for item in &self.intervals {
+                let list = if item.excluded {
+                    &mut excluded
+                } else {
+                    &mut allowed
+                };
+                list.push(interval(&item.lower, &item.upper, item.excluded));
+            }
+            excluded.extend(self.exclude.iter().map(value));
+            let mut text = if allowed.is_empty() {
+                "(-inf, inf)".to_owned()
+            } else {
+                allowed.join(" or ")
+            };
+            if !excluded.is_empty() {
+                text.push_str(", excluding ");
+                text.push_str(&excluded.join(" and "));
+            }
+            return text;
         }
+        let mut text = if !self.intervals.is_empty() {
+            self.intervals
+                .iter()
+                .map(|i| interval(&i.lower, &i.upper, i.excluded))
+                .collect::<Vec<_>>()
+                .join(" ")
+        } else if !matches!(
+            (&self.lower, &self.upper),
+            (RangeBound::Unbounded, RangeBound::Unbounded)
+        ) || self.exclude.is_empty()
+        {
+            interval(&self.lower, &self.upper, false)
+        } else {
+            String::new()
+        };
         for excluded in &self.exclude {
             if !text.is_empty() {
                 text.push(' ');
@@ -200,15 +229,12 @@ impl ParameterRange {
 
     /// Whether any bound or excluded value depends on other parameters.
     pub fn has_dependent_terms(&self) -> bool {
-        let dependent = |bound: &RangeBound| {
-            matches!(
-                bound,
-                RangeBound::Inclusive(RangeValue::Dependent(_))
-                    | RangeBound::Exclusive(RangeValue::Dependent(_))
-            )
-        };
-        dependent(&self.lower)
-            || dependent(&self.upper)
+        self.lower.dependent()
+            || self.upper.dependent()
+            || self
+                .intervals
+                .iter()
+                .any(|i| i.lower.dependent() || i.upper.dependent())
             || self
                 .exclude
                 .iter()
@@ -881,6 +907,7 @@ mod tests {
             ParameterValueType::Real,
             Some("2.5"),
             Some(ParameterRange {
+                intervals: Vec::new(),
                 lower: RangeBound::Exclusive(RangeValue::Constant(0.0)),
                 upper: RangeBound::Inclusive(RangeValue::Dependent("vmax".to_owned())),
                 exclude: vec![RangeValue::Constant(1e-12)],
@@ -967,8 +994,41 @@ mod tests {
     }
 
     #[test]
+    fn disjoint_intervals_survive_contract_storage_and_single_ranges_stay_compatible() {
+        let encoded = r#"[{"name":"gain","type":"real","scope":"instance","range":{"lower":"unbounded","upper":"unbounded","intervals":[
+            {"lower":{"inclusive":0.0},"upper":{"inclusive":1.0},"excluded":false},
+            {"lower":{"inclusive":3.0},"upper":{"exclusive":"top+1"},"excluded":false},
+            {"lower":{"exclusive":3.25},"upper":{"inclusive":3.75},"excluded":true}
+        ]}}]"#;
+        let decoded = decode_veriloga_parameter_contract(encoded).unwrap();
+        let range = decoded[0]
+            .declaration
+            .as_ref()
+            .unwrap()
+            .range
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            range.source_text(),
+            "from [0:1] from [3:top+1) exclude (3.25:3.75]"
+        );
+        assert_eq!(
+            range.summary(),
+            "[0, 1] or [3, top+1), excluding (3.25, 3.75]"
+        );
+        assert!(range.has_dependent_terms());
+        let saved = encode_veriloga_parameter_contract(&decoded).unwrap();
+        assert_eq!(decode_veriloga_parameter_contract(&saved).unwrap(), decoded);
+        let old = r#"{"lower":{"exclusive":0.0},"upper":"unbounded"}"#;
+        let single: ParameterRange = serde_json::from_str(old).unwrap();
+        assert!(single.intervals.is_empty());
+        assert_eq!(serde_json::to_string(&single).unwrap(), old);
+    }
+
+    #[test]
     fn a_range_reads_as_the_module_writes_it() {
         let range = |lower, upper, exclude| ParameterRange {
+            intervals: Vec::new(),
             lower,
             upper,
             exclude,

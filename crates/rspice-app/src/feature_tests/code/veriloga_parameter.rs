@@ -9,6 +9,7 @@ use super::veriloga_interface::{
 };
 use crate::workbench::RSpiceApp;
 use crate::workbench::app::veriloga_design_tests::{open_in_design, open_project_app};
+use crate::workbench::app::veriloga_flow_tests::User;
 use crate::workbench::app::veriloga_interface_tests::edit_source;
 use crate::workbench::app_state::AppState;
 use rspice_app_state::state::{
@@ -119,11 +120,28 @@ fn sheet_of(state: &AppState, id: u64) -> PropertySheet {
     .expect("an instance of a compiled module has a sheet")
 }
 
+fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed: true,
+        repeat: false,
+        modifiers,
+    }
+}
+
+fn type_into(user: &mut User, field: &str, text: &str) {
+    user.click_role(field, egui::accesskit::Role::TextInput);
+    user.frame(vec![
+        key(egui::Key::A, egui::Modifiers::COMMAND),
+        egui::Event::Text(text.to_owned()),
+    ]);
+}
+
 /// Exercise both editors with the actual compiled definition. The module's
 /// `value` and the optional caption on the symbol have independent lives.
 #[test]
 fn compiled_value_and_gain_survive_the_inspector_and_object_properties() {
-    use crate::workbench::app::veriloga_flow_tests::User;
     use rspice_app_state::state::parse_params_string;
     let mut app = open_project_app();
     let text = module(
@@ -150,20 +168,6 @@ fn compiled_value_and_gain_survive_the_inspector_and_object_properties() {
         .selection
         .select_only_component(id);
     let mut user = User::new(app);
-    let key = |key, modifiers| egui::Event::Key {
-        key,
-        physical_key: Some(key),
-        pressed: true,
-        repeat: false,
-        modifiers,
-    };
-    let type_into = |user: &mut User, field: &str, text: &str| {
-        user.click_role(field, egui::accesskit::Role::TextInput);
-        user.frame(vec![
-            key(egui::Key::A, egui::Modifiers::COMMAND),
-            egui::Event::Text(text.to_owned()),
-        ]);
-    };
     type_into(&mut user, "value", "10M");
     user.frame(vec![key(egui::Key::Enter, egui::Modifiers::NONE)]);
     user.settle();
@@ -503,6 +507,151 @@ fn an_instance_placed_before_its_module_gained_a_parameter_takes_it() {
     set_params(&mut app.state, id, "bogus=1");
     let refusal = configured_deck(&app).expect_err("an undeclared name is refused");
     assert!(refusal.contains("bogus"), "{refusal}");
+}
+
+#[test]
+fn a_narrow_source_inspector_announces_the_full_range_and_scrolls_to_the_last_parameter() {
+    use rspice_ui_kit::{tokens::Tokens, widgets::table::LineHeights};
+    use std::fmt::Write;
+
+    let mut app = open_project_app();
+    app.state.workbench.inspector_width_custom = true;
+    app.state.workbench.inspector_width = 278.0;
+    let mut declarations = String::from(
+        "  (* desc=\"Small-signal gain\", units=\"S\" *) parameter real gain=3.75 from [0:1] from [3:4] exclude (3.25:3.75) exclude 0.5;\n",
+    );
+    for index in 1..=68 {
+        writeln!(declarations, "  parameter integer stage{index} = {index};").unwrap();
+    }
+    let reference = add_module_cell(&mut app.state, "amp", "amp", &module("amp", &declarations));
+    open_in_design(&mut app.state, &reference);
+    compile_and_publish(&mut app);
+    let mut user = User::new(app);
+
+    let gain = "Name: gain, Type: real, Default: 3.75, Range: [0, 1] or [3, 4], excluding (3.25, 3.75) and 0.5, Units: S";
+    let last = "Name: stage68, Type: integer, Default: 68, Range: any";
+    let row = user.expect(gain);
+    assert!(row.width() <= 278.0, "{row:?}");
+    assert_eq!(
+        row.height(),
+        LineHeights::standard(&Tokens::get(&user.ctx)).row
+    );
+    assert!(user.find(last).is_none());
+    user.click_role(gain, egui::accesskit::Role::Row);
+    user.frame(vec![
+        egui::Event::PointerMoved(row.center()),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -2400.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]);
+    for _ in 0..25 {
+        user.frame(Vec::new());
+    }
+    assert!(user.find(gain).is_none());
+    assert!(user.ctx.content_rect().contains(user.expect(last).center()));
+}
+
+#[test]
+fn excluded_gain_can_be_corrected_in_the_same_property_editor() {
+    use rspice_app_state::state::parse_params_string;
+    let mut app = open_project_app();
+    let source = module(
+        "amp",
+        "  (* desc=\"Small-signal gain\", units=\"S\" *) parameter real gain=3.75 from [0:1] from [3:4] exclude (3.25:3.75) exclude 0.5;\n\
+         parameter real threshold=0.8 from [0:1] from [3:gain+4] exclude (gain:gain+1);\n",
+    );
+    let reference = add_module_cell(&mut app.state, "amp", "amp", &source);
+    open_in_design(&mut app.state, &reference);
+    compile_and_publish(&mut app);
+    let id = place_from_shelf(&mut app.state, &reference);
+    let mut user = User::new(app);
+    user.app.state.open_property_editor(id);
+    user.settle();
+    let original = user.component(id);
+    type_into(&mut user, "gain", "3.5");
+    user.settle();
+    let dialog = &user.app.state.design.tabbed_property_dialog;
+    assert!(dialog.open);
+    assert_eq!(
+        dialog.source.as_ref(),
+        Some(&rspice_app_design::workbench::app::schematic::edit_authority::schematic_editor_request_source(&user.app.state)),
+        "{:?}", dialog.session_error
+    );
+    assert_eq!(dialog.session_error, None);
+    assert!(dialog.draft.validation_errors["gain"].contains("(3.25, 3.75)"));
+    assert_eq!(user.component(id), original);
+    type_into(&mut user, "gain", "3.25");
+    // The validation row closes and the centered dialog shrinks before OK is clicked.
+    user.settle();
+    let dialog = &user.app.state.design.tabbed_property_dialog;
+    assert_eq!(dialog.session_error, None);
+    assert!(
+        dialog.draft.validation_errors.is_empty(),
+        "{:?}",
+        dialog.draft.validation_errors
+    );
+    assert_eq!(
+        dialog.draft.get_value("gain"),
+        Some(&PropertyValue::number(3.25))
+    );
+    user.click("OK");
+    user.settle();
+    let dialog = &user.app.state.design.tabbed_property_dialog;
+    assert!(
+        !dialog.open,
+        "{:?} {:?}",
+        dialog.session_error, dialog.draft.commit_error
+    );
+    assert_eq!(
+        parse_params_string(&user.component(id).params)["gain"],
+        "3.25"
+    );
+}
+
+#[test]
+fn interval_sheet_checks_static_holes_and_describes_dependent_terms() {
+    let mut app = open_project_app();
+    let source = module(
+        "amp",
+        "  parameter real gain=1 from [0:1] from [3:4] exclude (3.25:3.75) exclude 0.5;\n\
+         parameter real threshold=1 from [0:1] from [3:gain+4] exclude (gain:gain+1);\n",
+    );
+    let reference = add_module_cell(&mut app.state, "amp", "amp", &source);
+    open_in_design(&mut app.state, &reference);
+    compile_and_publish(&mut app);
+    let id = place_from_shelf(&mut app.state, &reference);
+    let sheet = sheet_of(&app.state, id);
+    let gain = sheet.get("gain").unwrap();
+    let clauses = "[0, 1] or [3, 4], excluding (3.25, 3.75) and 0.5";
+    assert!(gain.description.contains(clauses), "{}", gain.description);
+    for value in [0., 1., 3., 3.25, 3.75, 4.] {
+        assert!(gain.validate(&PropertyValue::number(value)).is_ok());
+    }
+    for value in [2., 3.5, 5.] {
+        assert!(
+            gain.validate(&PropertyValue::number(value))
+                .unwrap_err()
+                .contains(clauses)
+        );
+    }
+    assert!(gain.validate(&PropertyValue::number(0.5)).is_err());
+    let threshold = sheet.get("threshold").unwrap();
+    assert!(
+        threshold
+            .description
+            .contains("[0, 1] or [3, gain+4], excluding (gain, gain+1)")
+    );
+    assert!(
+        threshold
+            .description
+            .contains("checked by the compiled module")
+    );
+    assert!(threshold.validate(&PropertyValue::number(2.)).is_err());
+    assert!(threshold.validate(&PropertyValue::number(8.)).is_ok());
+    assert!(sheet.get("m").unwrap().description.contains("$mfactor"));
 }
 
 /// Each parameter is a field typed by its declaration: a real with its unit

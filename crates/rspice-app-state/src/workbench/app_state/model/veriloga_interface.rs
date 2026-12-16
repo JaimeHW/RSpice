@@ -724,6 +724,20 @@ fn updated_view_metadata(
 /// them: every public parameter, whatever its scope, because an instance of
 /// a module takes all of them on its own line.
 pub fn compiled_parameters(abi: &RuntimeAbiSummary) -> Vec<CellParameter> {
+    use rspice_design::library::metadata::ParameterInterval;
+    use rspice_veriloga::types::RangeEndpoint;
+    fn endpoint(bound: &RangeEndpoint<impl ToString>, exclusive: bool) -> RangeBound {
+        let value = match bound {
+            RangeEndpoint::Unbounded => return RangeBound::Unbounded,
+            RangeEndpoint::Constant(n) => RangeValue::Constant(*n),
+            RangeEndpoint::Expression(text) => RangeValue::Dependent(text.to_string()),
+        };
+        if exclusive {
+            RangeBound::Exclusive(value)
+        } else {
+            RangeBound::Inclusive(value)
+        }
+    }
     let value = |value: &RuntimeAbiRangeValue| match value {
         RuntimeAbiRangeValue::Constant(value) => RangeValue::Constant(*value),
         RuntimeAbiRangeValue::Dependent(text) => RangeValue::Dependent(text.to_string()),
@@ -755,6 +769,15 @@ pub fn compiled_parameters(abi: &RuntimeAbiSummary) -> Vec<CellParameter> {
                     rspice_veriloga::ParameterScope::Model => ParameterScope::Model,
                 },
                 range: parameter.range.as_ref().map(|range| ParameterRange {
+                    intervals: range
+                        .intervals
+                        .iter()
+                        .map(|i| ParameterInterval {
+                            lower: endpoint(&i.lower, i.lower_exclusive),
+                            upper: endpoint(&i.upper, i.upper_exclusive),
+                            excluded: i.excluded,
+                        })
+                        .collect(),
                     lower: bound(&range.lower),
                     upper: bound(&range.upper),
                     exclude: range.exclude.iter().map(value).collect(),

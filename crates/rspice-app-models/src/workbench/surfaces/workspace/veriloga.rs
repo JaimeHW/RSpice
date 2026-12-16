@@ -3,12 +3,13 @@
 //! its source. It has no card, so there is nothing to draw curves of until
 //! an instance gives it parameters.
 
-use std::ops::Bound;
-
 use egui::Ui;
 
 use rspice_app_state::state::{GeneratedVerilogAModelDescriptor, generated_veriloga_devices};
-use rspice_app_state::veriloga_library::{BuiltinVerilogAModel, read_builtin_veriloga_model};
+use rspice_app_state::veriloga_library::{
+    BuiltinVerilogAModel, builtin_parameter_meaning, builtin_parameter_range,
+    read_builtin_veriloga_model,
+};
 
 use crate::ui::tokens::Tokens;
 use crate::ui::widgets::table::{Cell, Column, DataTable, TableState};
@@ -196,8 +197,6 @@ fn parameter_table(ui: &mut Ui, device: &GeneratedVerilogAModelDescriptor, state
             "" => Cell::empty(),
             text => Cell::text(text).secondary(),
         };
-        let lower = bound(parameter.minimum.map(|end| (end.value, end.exclusive)));
-        let upper = bound(parameter.maximum.map(|end| (end.value, end.exclusive)));
         vec![
             Cell::code(parameter.name),
             match parameter.default {
@@ -205,34 +204,9 @@ fn parameter_table(ui: &mut Ui, device: &GeneratedVerilogAModelDescriptor, state
                 None => Cell::faint("worked out")
                     .hint("The model works it out from its other parameters."),
             },
-            said(&range(lower, upper)),
+            said(&builtin_parameter_range(parameter)),
             said(parameter.units),
-            said(parameter.description),
+            said(builtin_parameter_meaning(device.model_name, parameter)),
         ]
     });
-}
-
-fn bound(end: Option<(f64, bool)>) -> Bound<f64> {
-    match end {
-        None => Bound::Unbounded,
-        Some((value, true)) => Bound::Excluded(value),
-        Some((value, false)) => Bound::Included(value),
-    }
-}
-
-/// A parameter's range in words: `0 to 1`, `above 0`, `at least 1`.
-fn range(lower: Bound<f64>, upper: Bound<f64>) -> String {
-    use Bound::{Excluded, Included, Unbounded};
-    let said = card::card_number;
-    match (lower, upper) {
-        (Unbounded, Unbounded) => String::new(),
-        (Included(low), Unbounded) => format!("at least {}", said(low)),
-        (Excluded(low), Unbounded) => format!("above {}", said(low)),
-        (Unbounded, Included(high)) => format!("at most {}", said(high)),
-        (Unbounded, Excluded(high)) => format!("below {}", said(high)),
-        (Included(low), Included(high)) => format!("{} to {}", said(low), said(high)),
-        (Excluded(low), Included(high)) => format!("above {} to {}", said(low), said(high)),
-        (Included(low), Excluded(high)) => format!("{} to below {}", said(low), said(high)),
-        (Excluded(low), Excluded(high)) => format!("above {} to below {}", said(low), said(high)),
-    }
 }

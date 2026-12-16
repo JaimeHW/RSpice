@@ -6,12 +6,64 @@
 
 use std::collections::BTreeMap;
 
+use rspice_core::device::veriloga_builtins::GeneratedVerilogAParameterDescriptor;
+
 use crate::state::workspace::{ImportClosure, resolve_veriloga_import};
 
 include!(concat!(env!("OUT_DIR"), "/veriloga_sources.rs"));
 
 /// The name the Library page gives the built-in library.
 pub const BUILTIN_VERILOGA_LIBRARY: &str = "Verilog-A models";
+
+/// The parameter range shown in the Models browser and in instance properties.
+/// Point exclusions are stored separately, even for a union of intervals.
+pub fn builtin_parameter_range(parameter: &GeneratedVerilogAParameterDescriptor) -> String {
+    use crate::workbench::app_state::parts_index::card_number;
+    use std::fmt::Write;
+    let mut range = if parameter.interval_clauses.is_empty() {
+        let mut text = String::new();
+        if let Some(lower) = parameter.minimum {
+            text.push_str(match (lower.exclusive, parameter.maximum.is_some()) {
+                (true, _) => "above ",
+                (false, false) => "at least ",
+                (false, true) => "",
+            });
+            text.push_str(&card_number(lower.value));
+        }
+        if let Some(upper) = parameter.maximum {
+            text.push_str(match (upper.exclusive, parameter.minimum.is_some()) {
+                (true, true) => " to below ",
+                (false, true) => " to ",
+                (true, false) => "below ",
+                (false, false) => "at most ",
+            });
+            text.push_str(&card_number(upper.value));
+        }
+        text
+    } else {
+        parameter.interval_clauses.to_owned()
+    };
+    for &value in parameter.excluded_values {
+        if !range.is_empty() {
+            range.push(' ');
+        }
+        let _ = write!(range, "exclude {}", card_number(value));
+    }
+    range
+}
+
+/// The generated EKV device runs the source equations directly. A MOS card
+/// with the same spelling of M is routed through the LEVEL=260 wrapper.
+pub fn builtin_parameter_meaning(
+    model_name: &str,
+    parameter: &GeneratedVerilogAParameterDescriptor,
+) -> &'static str {
+    if parameter.name.eq_ignore_ascii_case("m") && model_name.eq_ignore_ascii_case("ekv_va") {
+        "M enters the EKV equations directly. On a LEVEL=260 card M sets the number of identical parallel copies."
+    } else {
+        parameter.description
+    }
+}
 
 /// The classes the library groups its models by, in the order it shows them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

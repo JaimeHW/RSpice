@@ -205,6 +205,86 @@ pub fn deck_list_spelling(text: &str) -> String {
     )
 }
 
+/// One side of a numeric parameter interval.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RangeBound {
+    Unbounded,
+    Inclusive(RangeValue),
+    Exclusive(RangeValue),
+}
+
+/// Only the model can evaluate a bound that names other parameters.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum RangeValue {
+    Constant(f64),
+    Dependent(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ParameterInterval {
+    pub lower: RangeBound,
+    pub upper: RangeBound,
+    pub excluded: bool,
+}
+
+/// Static checks can disprove membership in a dependent interval. They
+/// can exclude a value only when both sides of the exclusion are known.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ParameterIntervals {
+    pub intervals: Vec<ParameterInterval>,
+    #[serde(alias = "source_text")]
+    pub summary: String,
+}
+
+impl ParameterIntervals {
+    fn permits(&self, value: f64) -> bool {
+        let accepts = |bound: &RangeBound, lower: bool| match bound {
+            RangeBound::Unbounded => true,
+            RangeBound::Inclusive(RangeValue::Constant(n)) => {
+                if lower {
+                    value >= *n
+                } else {
+                    value <= *n
+                }
+            }
+            RangeBound::Exclusive(RangeValue::Constant(n)) => {
+                if lower {
+                    value > *n
+                } else {
+                    value < *n
+                }
+            }
+            _ => true,
+        };
+        let mut has_from = false;
+        let mut included = false;
+        for interval in &self.intervals {
+            let inside = accepts(&interval.lower, true) && accepts(&interval.upper, false);
+            if interval.excluded {
+                if inside && !interval.lower.dependent() && !interval.upper.dependent() {
+                    return false;
+                }
+            } else {
+                has_from = true;
+                included |= inside;
+            }
+        }
+        !has_from || included
+    }
+}
+
+impl RangeBound {
+    pub fn dependent(&self) -> bool {
+        matches!(
+            self,
+            Self::Inclusive(RangeValue::Dependent(_)) | Self::Exclusive(RangeValue::Dependent(_))
+        )
+    }
+}
+
 /// Metadata for a property definition.
 ///
 /// Defines the name, type, constraints, and display information for a property.
@@ -260,6 +340,9 @@ pub struct PropertyDefinition {
     /// `exclude` clause.
     #[serde(default)]
     pub excluded_values: Vec<f64>,
+    /// Present for disjoint intervals and interval exclusions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parameter_intervals: Option<Box<ParameterIntervals>>,
 
     /// What an empty field means when that is not a value the field could
     /// hold, such as `computed` for a parameter its module derives from others.
@@ -317,6 +400,7 @@ impl Default for PropertyDefinition {
             max_exclusive: false,
             integer: false,
             excluded_values: Vec::new(),
+            parameter_intervals: None,
             value_list: None,
             verilog_numbers: false,
             default_hint: None,
@@ -557,6 +641,11 @@ impl PropertyDefinition {
         if let PropertyValue::Number { value: v, .. } = value {
             if self.integer && v.fract() != 0.0 {
                 return Err(format!("{} must be a whole number", self.display_name));
+            }
+            if let Some(set) = &self.parameter_intervals
+                && !set.permits(*v)
+            {
+                return Err(format!("Choose {} in {}.", self.display_name, set.summary));
             }
             if let Some(min) = self.min_value {
                 if self.min_exclusive && *v <= min {

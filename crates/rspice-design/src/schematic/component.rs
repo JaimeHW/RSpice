@@ -477,8 +477,7 @@ impl InstanceMultiplicity {
 
     /// Shown wherever `m` is refused as an ordinary parameter name, so the
     /// authoring gate and the netlist gate say the same thing.
-    pub const RESERVED_GUIDANCE: &'static str =
-        "`m` is the instance multiplicity; set it on the instance";
+    pub const RESERVED_GUIDANCE: &'static str = "To place this cell, rename the model parameter or alias M, update its references and recompile. The schematic reserves m for parallel copies ($mfactor).";
 
     pub fn new(value: f64) -> Result<Self, String> {
         if !value.is_finite() || value <= 0.0 {
