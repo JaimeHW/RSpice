@@ -572,3 +572,90 @@ endmodule"#,
         assert!(error.contains(op) && error.contains("== or !="), "{error}");
     }
 }
+
+#[test]
+fn analog_event_calls_observe_transitive_inputs_without_mutating_static_storage() {
+    use rspice_veriloga::canonical_ir::digital_eval::{DigitalEvalScratch, evaluate_analog_event};
+    let mut h = Harness::from_source(
+        "module top(p); inout p; electrical p;
+         reg [3:0] data; reg idx, idle; real count;
+         function select_bit(input [1:0] pair);
+           begin if (idx) select_bit=pair[1]; else select_bit=pair[0]; end
+         endfunction
+         function automatic sample(input enabled);
+           reg tmp; begin tmp=select_bit(data[2:1]); sample=enabled ? tmp : 0; end
+         endfunction
+         initial begin data=0; idx=0; idle=0; end
+         analog begin
+           @(sample(1'b1)) count=count+1;
+           @(posedge sample(1'b1)) count=count+1;
+           V(p)<+count;
+         end endmodule",
+    );
+    let [event] = h.plan.analog_event_expressions.as_slice() else {
+        panic!("identical operands should have one observation");
+    };
+    assert_eq!(event.slots.len(), 2);
+    assert_eq!(
+        event.value.dependencies,
+        [h.signal("data"), h.signal("idx")]
+    );
+    let mut scratch = DigitalEvalScratch::default();
+    for (data, idx, expected) in [
+        ("0100", "0", "0"),
+        ("0100", "1", "1"),
+        ("0z00", "1", "z"),
+        ("0xx0", "0", "x"),
+    ] {
+        h.set("data", data);
+        h.set("idx", idx);
+        let before = h.store.values.clone();
+        let observed = evaluate_analog_event(&h.plan, 0, &mut h.store, &mut scratch).unwrap();
+        assert_eq!(observed, DigitalScalar::FourState(parse_value(expected)));
+        assert_eq!(h.store.values, before);
+    }
+    let mut copy: CanonicalDigitalPlan =
+        serde_json::from_slice(&serde_json::to_vec(&h.plan).unwrap()).unwrap();
+    copy.validate().unwrap();
+    copy.analog_event_expressions[0].value.dependencies.clear();
+    assert!(copy.validate().is_err(), "dependencies must be revalidated");
+}
+
+#[test]
+fn analog_event_calls_refuse_recursion_side_effects_and_hidden_state() {
+    for (declaration, reason) in [
+        (
+            "function f(input a); f = a ? f(1'b0) : a; endfunction",
+            "recurs",
+        ),
+        (
+            "function automatic f(input a); begin other=a; f=a; end endfunction",
+            "pure",
+        ),
+        (
+            "function automatic f(input a); begin $display(a); f=a; end endfunction",
+            "pure",
+        ),
+        (
+            "function f(input a); reg hold; begin if(a) hold=1; f=hold; end endfunction",
+            "static",
+        ),
+        ("function f(input a); if(a) f=0; endfunction", "static"),
+        ("function f(input a); f=a ^ f; endfunction", "static"),
+    ] {
+        let source = format!(
+            "module top(p); inout p; electrical p;
+        reg data,other; real count; {declaration}
+        initial begin data=0; other=0; end
+        analog begin @(f(data)) count=count+1; V(p)<+count; end endmodule"
+        );
+        let err = VerilogACompiler::default()
+            .compile_canonical_ir_module(&source, None)
+            .expect_err(declaration)
+            .to_string();
+        assert!(
+            err.contains(reason) && err.contains("event"),
+            "{declaration}: {err}"
+        );
+    }
+}
