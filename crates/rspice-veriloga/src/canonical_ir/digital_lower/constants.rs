@@ -161,6 +161,24 @@ fn required_parameters<'a>(
     for routine in routines {
         let routine = &routine.routine;
         collect_parameters(&routine.body, &BTreeSet::new(), &mut required);
+        // A constant used only by the extent of a routine-local memory
+        // still participates in elaboration, including its dependencies.
+        for dimension in routine
+            .variables
+            .iter()
+            .flat_map(|d| &d.items)
+            .flat_map(|item| &item.dimensions)
+            .chain(
+                routine
+                    .digital_variables
+                    .iter()
+                    .flat_map(|d| &d.items)
+                    .flat_map(|item| &item.dimensions),
+            )
+        {
+            collect_expression_reads(&dimension.start, &mut required);
+            collect_expression_reads(&dimension.end, &mut required);
+        }
         let result = match &routine.kind {
             crate::ast::DigitalRoutineKind::Function(ty) => Some(ty.as_ref()),
             crate::ast::DigitalRoutineKind::Task => None,
@@ -895,17 +913,12 @@ fn collect_parameters(
                 collect_parameters(inner, locals, reads);
             }
         }
-        DigitalStatement::Fork(block) => {
-            for inner in &block.statements {
-                collect_parameters(inner, locals, reads);
-            }
-        }
         DigitalStatement::SystemTask(task) => {
             for argument in &task.args {
                 expression(argument, reads);
             }
         }
-        DigitalStatement::Block(block) => {
+        DigitalStatement::Block(block) | DigitalStatement::Fork(block) => {
             let mut locals = locals.clone();
             locals.extend(block.variables.iter().flat_map(|declaration| {
                 declaration.items.iter().map(|item| item.name.to_string())

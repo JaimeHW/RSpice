@@ -2255,6 +2255,7 @@ endmodule"#;
     fn static_routine_arrays_persist_but_constant_calls_get_fresh_elements() {
         let source = r#"`timescale 1ns/1ns
 module memory;
+    parameter A = 3, WORDS = 1 << A;
     function [7:0] swap(input [7:0] data);
         reg [3:0] words[2:1];
         begin
@@ -2266,7 +2267,7 @@ module memory;
     reg [7:0] old;
     task save(input [7:0] data);
         begin : block
-            reg [7:0] saved[1:2];
+            reg [7:0] saved[1:WORDS];
             old = saved[1];
             saved[1] = data;
         end
