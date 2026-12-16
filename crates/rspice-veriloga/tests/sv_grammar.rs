@@ -510,3 +510,15 @@ fn a_virtual_systemverilog_file_reads_under_its_keywords() {
         .compile_virtual_runtime(&bundle, "m", limits)
         .unwrap_or_else(|failure| panic!("{failure}"));
 }
+
+#[test]
+fn traditional_ams_math_does_not_claim_systemverilog_routine_names() {
+    let files = Sources::new();
+    files.write("m.sv", "module m; real y; initial y=sqrt(25.0); endmodule");
+    let refusal = files.refusal(&["m.sv"], "m");
+    assert!(refusal.message.contains("sqrt"), "{refusal:?}");
+    files.write("m.sv", "module m; real y; initial y=$sqrt(25.0); endmodule");
+    files.compiles(&["m.sv"], "m");
+    files.write("m.sv", "module m; function integer abs(input integer i); abs=i; endfunction integer y; initial y=abs(-1); endmodule");
+    files.compiles(&["m.sv"], "m");
+}

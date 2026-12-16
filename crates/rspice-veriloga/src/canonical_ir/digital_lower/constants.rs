@@ -3,7 +3,6 @@
 use super::*;
 use crate::ast::{ParamType, ParameterDecl};
 use crate::canonical_ir::digital_eval::{DigitalScalar, evaluate_constant_expression};
-use crate::canonical_ir::{CfgBinaryOp, CfgUnaryOp};
 use std::collections::HashSet;
 
 /// Canonical values stay in the lowering layer; semantic declarations keep
@@ -143,28 +142,6 @@ fn scalar_impl(
         DigitalScalar::Real(value) => Some(Real(value)),
         DigitalScalar::Effect => None,
     }
-}
-
-pub(super) enum MathCall {
-    Unary(CfgUnaryOp),
-    Binary(CfgBinaryOp),
-}
-
-pub(super) fn math_call(name: &str) -> Option<MathCall> {
-    Some(match name {
-        "abs" => MathCall::Unary(CfgUnaryOp::Abs),
-        "sqrt" => MathCall::Unary(CfgUnaryOp::Sqrt),
-        "exp" => MathCall::Unary(CfgUnaryOp::Exp),
-        // LRM 2.4 section 4.3.2: `ln` is natural, `log` decimal.
-        "ln" => MathCall::Unary(CfgUnaryOp::Ln),
-        "log" | "log10" => MathCall::Unary(CfgUnaryOp::Log10),
-        "floor" => MathCall::Unary(CfgUnaryOp::Floor),
-        "ceil" => MathCall::Unary(CfgUnaryOp::Ceil),
-        "min" => MathCall::Binary(CfgBinaryOp::Min),
-        "max" => MathCall::Binary(CfgBinaryOp::Max),
-        "pow" => MathCall::Binary(CfgBinaryOp::Pow),
-        _ => return None,
-    })
 }
 
 fn required_parameters<'a>(

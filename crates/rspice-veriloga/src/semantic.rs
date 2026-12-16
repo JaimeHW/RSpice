@@ -787,6 +787,8 @@ pub struct SemanticAnalyzer {
     /// threading a scope through every one of them would put the same argument
     /// in every signature to be used by three.
     digital_scopes: Vec<Vec<digital::AnalyzedProcessLocal>>,
+    /// Traditional mathematical function names are intrinsic to Verilog-AMS only.
+    module_language: SourceLanguage,
     /// The module's tasks and functions by name, while its digital content
     /// is analyzed (IEEE 1364-2005 section 10).
     digital_routines: HashMap<SmolStr, digital_routines::RoutineSignature>,
@@ -883,6 +885,7 @@ impl SemanticAnalyzer {
             warnings: Vec::new(),
             digital_scopes: Vec::new(),
             digital_routines: HashMap::new(),
+            module_language: SourceLanguage::default(),
             digital_function_names: HashSet::new(),
             digital_scope_names: HashSet::new(),
             digital_has_sdf: false,
@@ -1509,6 +1512,7 @@ impl SemanticAnalyzer {
             .map(|f| (f.name.clone(), f.clone()))
             .collect();
         self.effectful_functions = function_effects::effectful_functions(&self.user_functions);
+        self.module_language = module.language;
         self.digital_function_names = module
             .digital_routines
             .iter()
@@ -8919,6 +8923,18 @@ impl SemanticAnalyzer {
                 }
             }
             Expression::Call(call) => {
+                if self.module_language == SourceLanguage::SystemVerilog
+                    && !self.digital_function_names.contains(&call.name)
+                    && crate::canonical_ir::digital_value::DigitalMathFunction::from_ams_name(
+                        &call.name,
+                    )
+                    .is_some()
+                {
+                    return Err(CompileError::Semantic(SemanticError::new(
+                        SemanticErrorKind::UnknownFunction(call.name.to_string()),
+                        call.span,
+                    )));
+                }
                 self.validate_round_call(call)?;
                 // An event control reaches here only through its arguments:
                 // its own call is built from the event expression after them.

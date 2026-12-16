@@ -3896,15 +3896,34 @@ impl SemanticAnalyzer {
                     source.span(),
                 );
             }
-            // Function and system-task calls in a process are outside this
-            // wave; their arguments are still resolved so an undeclared name
-            // inside one is not hidden by the refusal.
             Expression::Call(call) => {
                 if let Some(access) = self.digital_access_call(call) {
                     self.check_analog_probe(&access, index);
                     return;
                 }
                 if self.check_function_call(call, signals, index) {
+                    return;
+                }
+                if self.module_language == SourceLanguage::VerilogAms
+                    && let Some(math) =
+                        crate::canonical_ir::digital_value::DigitalMathFunction::from_ams_name(
+                            &call.name,
+                        )
+                {
+                    if call.args.len() != math.arity() {
+                        self.record_error_at(
+                            SemanticErrorKind::InvalidExpression(format!(
+                                "`{}` takes {} argument(s), and was given {}",
+                                call.name,
+                                math.arity(),
+                                call.args.len()
+                            )),
+                            call.span,
+                        );
+                    }
+                    for argument in &call.args {
+                        self.check_digital_expression(argument, signals, index);
+                    }
                     return;
                 }
                 // An event's own call is the term of its control, not an

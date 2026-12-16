@@ -1537,7 +1537,7 @@ pub enum DigitalPureFunction {
 }
 
 /// The real math functions of IEEE 1364-2005 section 17.11.2, plus the
-/// truncation `$rtoi` performs (section 17.8).
+/// truncation `$rtoi` performs (section 17.8) and Verilog-AMS §4.3.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DigitalMathFunction {
     Ln,
@@ -1563,40 +1563,59 @@ pub enum DigitalMathFunction {
     Pow,
     Atan2,
     Hypot,
+    /// Verilog-AMS §4.3.1 overloads with at least one real operand.
+    Abs,
+    Min,
+    Max,
 }
 
 impl DigitalMathFunction {
+    /// Traditional spellings, without enabling nonstandard system functions.
+    pub(crate) fn from_ams_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "abs" => Self::Abs,
+            "min" => Self::Min,
+            "max" => Self::Max,
+            "log" => Self::Log10,
+            _ => Self::from_stem(name)?,
+        })
+    }
+
     /// The function a `$name` spells.
     pub fn from_name(name: &str) -> Option<Self> {
+        Self::from_stem(name.strip_prefix('$')?)
+    }
+
+    fn from_stem(name: &str) -> Option<Self> {
         Some(match name {
-            "$ln" => Self::Ln,
-            "$log10" => Self::Log10,
-            "$exp" => Self::Exp,
-            "$sqrt" => Self::Sqrt,
-            "$floor" => Self::Floor,
-            "$ceil" => Self::Ceil,
-            "$sin" => Self::Sin,
-            "$cos" => Self::Cos,
-            "$tan" => Self::Tan,
-            "$asin" => Self::Asin,
-            "$acos" => Self::Acos,
-            "$atan" => Self::Atan,
-            "$sinh" => Self::Sinh,
-            "$cosh" => Self::Cosh,
-            "$tanh" => Self::Tanh,
-            "$asinh" => Self::Asinh,
-            "$acosh" => Self::Acosh,
-            "$atanh" => Self::Atanh,
-            "$pow" => Self::Pow,
-            "$atan2" => Self::Atan2,
-            "$hypot" => Self::Hypot,
+            "ln" => Self::Ln,
+            "log10" => Self::Log10,
+            "exp" => Self::Exp,
+            "sqrt" => Self::Sqrt,
+            "floor" => Self::Floor,
+            "ceil" => Self::Ceil,
+            "sin" => Self::Sin,
+            "cos" => Self::Cos,
+            "tan" => Self::Tan,
+            "asin" => Self::Asin,
+            "acos" => Self::Acos,
+            "atan" => Self::Atan,
+            "sinh" => Self::Sinh,
+            "cosh" => Self::Cosh,
+            "tanh" => Self::Tanh,
+            "asinh" => Self::Asinh,
+            "acosh" => Self::Acosh,
+            "atanh" => Self::Atanh,
+            "pow" => Self::Pow,
+            "atan2" => Self::Atan2,
+            "hypot" => Self::Hypot,
             _ => return None,
         })
     }
 
     pub const fn arity(self) -> usize {
         match self {
-            Self::Pow | Self::Atan2 | Self::Hypot => 2,
+            Self::Pow | Self::Atan2 | Self::Hypot | Self::Min | Self::Max => 2,
             _ => 1,
         }
     }
@@ -1630,6 +1649,9 @@ impl DigitalMathFunction {
             Self::Pow => x.powf(y),
             Self::Atan2 => x.atan2(y),
             Self::Hypot => x.hypot(y),
+            Self::Abs => x.abs(),
+            Self::Min => x.min(y),
+            Self::Max => x.max(y),
         }
     }
 }

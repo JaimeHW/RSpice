@@ -4,6 +4,7 @@
 //! The borrowed AST remains fixed throughout each walk; pointer keys identify
 //! its nodes only within that walk and are never dereferenced or persisted.
 
+use super::super::digital_value::DigitalMathFunction;
 use super::*;
 use crate::ast::{DigitalExpr, PackedSelect};
 
@@ -353,6 +354,31 @@ fn shapes(lowerer: &ProcessLowerer<'_>, root: &Expression) -> Shapes {
                     }
                 }
             }
+            Expression::Call(call)
+                if lowerer.user_function(call).is_none()
+                    && DigitalMathFunction::from_ams_name(&call.name).is_some() =>
+            {
+                match (
+                    DigitalMathFunction::from_ams_name(&call.name),
+                    call.args.as_slice(),
+                ) {
+                    (Some(DigitalMathFunction::Abs), [arg]) => get(arg),
+                    (Some(DigitalMathFunction::Min | DigitalMathFunction::Max), [left, right])
+                        if !get(left).real && !get(right).real =>
+                    {
+                        Shape {
+                            width: get(left).width.max(get(right).width),
+                            signed: get(left).signed && get(right).signed,
+                            real: false,
+                        }
+                    }
+                    _ => Shape {
+                        width: 0,
+                        signed: true,
+                        real: true,
+                    },
+                }
+            }
             Expression::SystemFunction(function) => system_function_shape(function, get)
                 .unwrap_or_else(|| Shape {
                     width: lowerer.self_width_leaf(expression),
@@ -409,7 +435,7 @@ fn system_function_shape(
         "$rtoi" | "$clog2" | "$size" => integer(true),
         "$itor" => real,
         crate::analog_tasks::CDS_GET_ANALOG_VALUE => real,
-        name if super::super::digital_value::DigitalMathFunction::from_name(name).is_some() => real,
+        name if DigitalMathFunction::from_name(name).is_some() => real,
         name => match DigitalSystemCallKind::from_name(name) {
             Some(kind) if kind.is_function() => integer(kind.result_signed()),
             _ => return None,
@@ -442,12 +468,11 @@ enum Operation {
     ArithmeticShift(Context),
     CaseEquality(bool, bool),
     Reduction(crate::ast::ReductionOp),
-    MathUnary(super::super::CfgUnaryOp),
-    MathBinary(super::super::CfgBinaryOp),
+    PackedMath(DigitalMathFunction, Context),
     BitsToReal,
     RealToBits,
     /// A section 17.11.2 math function over real operands.
-    Math(super::super::digital_value::DigitalMathFunction),
+    Math(DigitalMathFunction),
     /// `$rtoi`: truncate toward zero, then take the 32-bit integer.
     RealToIntegerTruncated,
     /// A real `$itor` argument: round half away from zero, then take the
@@ -997,30 +1022,32 @@ pub(super) fn lower_prepared(
                 pending.push(Work::Expression(block, &value.condition, Mode::Condition));
             }
             Expression::Call(call)
-                if real && lowerer.constant_expression && lowerer.user_function(call).is_none() =>
+                if lowerer.user_function(call).is_none()
+                    && DigitalMathFunction::from_ams_name(&call.name).is_some() =>
             {
-                match (constants::math_call(&call.name), call.args.as_slice()) {
-                    (Some(constants::MathCall::Unary(op)), [input]) => {
-                        push_unary(
-                            &mut pending,
-                            block,
-                            Operation::MathUnary(op),
-                            input,
-                            Mode::Real,
-                        );
-                    }
-                    (Some(constants::MathCall::Binary(op)), [left, right]) => {
-                        pending.push(Work::Apply(block, Operation::MathBinary(op)));
-                        pending.push(Work::Expression(block, right, Mode::Real));
-                        pending.push(Work::Expression(block, left, Mode::Real));
-                    }
-                    _ => {
-                        lowerer.error(
-                            format!("`{}` has no supported constant math signature", call.name),
-                            call.span,
-                        );
-                        values.push(lowerer.real_constant(0.0));
-                    }
+                let math = DigitalMathFunction::from_ams_name(&call.name)
+                    .expect("matched AMS math function");
+                if call.args.len() != math.arity() {
+                    lowerer.error(
+                        format!("`{}` takes {} argument(s)", call.name, math.arity()),
+                        call.span,
+                    );
+                    values.push(lowerer.real_constant(0.0));
+                    continue;
+                }
+                let op = if real {
+                    Operation::Math(math)
+                } else {
+                    Operation::PackedMath(math, context)
+                };
+                pending.push(Work::Apply(block, op));
+                let mode = if real {
+                    Mode::Real
+                } else {
+                    Mode::Operand(context)
+                };
+                for argument in call.args.iter().rev() {
+                    pending.push(Work::Expression(block, argument, mode));
                 }
             }
             // `$size(drivers)` and `drivers.size()`, inside a nettype's
@@ -1151,15 +1178,10 @@ pub(super) fn lower_prepared(
                 }
             }
             Expression::SystemFunction(function)
-                if real
-                    && super::super::digital_value::DigitalMathFunction::from_name(
-                        &function.name,
-                    )
-                    .is_some() =>
+                if real && DigitalMathFunction::from_name(&function.name).is_some() =>
             {
                 let math =
-                    super::super::digital_value::DigitalMathFunction::from_name(&function.name)
-                        .expect("matched math function");
+                    DigitalMathFunction::from_name(&function.name).expect("matched math function");
                 if function.args.len() != math.arity() {
                     lowerer.error(
                         format!("`{}` takes {} argument(s)", function.name, math.arity()),
@@ -1634,10 +1656,60 @@ fn apply(
             (bits(1), CfgValueKind::DigitalLogicalNot { input: matched })
         }
         Operation::Reduction(op) => return lowerer.reduce_value(block, op, right),
-        Operation::MathUnary(op) => (CfgValueType::Real, CfgValueKind::Unary { op, input: right }),
-        Operation::MathBinary(op) => {
-            let left = values.pop().expect("left math argument");
-            (CfgValueType::Real, CfgValueKind::Binary { op, left, right })
+        Operation::PackedMath(math, context) => {
+            // Bind each argument once so an effectful call is never repeated.
+            // A four-state comparison and select also retain the X/Z rules
+            // for the equivalent conditional expression (LRM 2.4 §4.3.1).
+            let (op, left, then_value) = match math {
+                DigitalMathFunction::Abs => {
+                    let zero = lowerer.builder.push_leaf(
+                        bits(context.width),
+                        CfgValueKind::FourStateConstant(FourStateValue::zero(context.width)),
+                    );
+                    let negative = lowerer.builder.push(
+                        block,
+                        bits(context.width),
+                        CfgValueKind::DigitalArithmetic {
+                            op: ArithmeticOp::Sub,
+                            left: zero,
+                            right,
+                            signed: context.signed,
+                        },
+                    );
+                    (RelationalOp::Gt, zero, negative)
+                }
+                DigitalMathFunction::Min | DigitalMathFunction::Max => {
+                    let left = values.pop().expect("left math argument");
+                    (
+                        if matches!(math, DigitalMathFunction::Min) {
+                            RelationalOp::Lt
+                        } else {
+                            RelationalOp::Gt
+                        },
+                        left,
+                        left,
+                    )
+                }
+                _ => unreachable!("real function follows its own math path"),
+            };
+            let condition = lowerer.builder.push(
+                block,
+                bits(1),
+                CfgValueKind::DigitalRelational {
+                    op,
+                    left,
+                    right,
+                    signed: context.signed,
+                },
+            );
+            (
+                bits(context.width),
+                CfgValueKind::DigitalSelect {
+                    condition,
+                    then_value,
+                    else_value: right,
+                },
+            )
         }
         Operation::BitsToReal => (
             CfgValueType::Real,
@@ -1668,7 +1740,7 @@ fn apply(
                 CfgValueType::Real,
                 CfgValueKind::DigitalPure {
                     function: super::super::digital_value::DigitalPureFunction::Math(
-                        super::super::digital_value::DigitalMathFunction::Truncate,
+                        DigitalMathFunction::Truncate,
                     ),
                     args: vec![right],
                 },

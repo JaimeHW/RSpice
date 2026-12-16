@@ -5445,9 +5445,6 @@ impl ProcessLowerer<'_> {
             {
                 true
             }
-            Expression::Call(call) if self.constant_expression => {
-                constants::math_call(&call.name).is_some()
-            }
             Expression::Number(number) => is_real_literal(&number.raw),
             Expression::Identifier(identifier) => match self.lookup_local(&identifier.name) {
                 Some(local) => self.local_is_real(local),
