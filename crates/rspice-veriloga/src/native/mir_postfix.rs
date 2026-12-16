@@ -260,6 +260,15 @@ impl<'a, S: CfgScalar> PlanWalk<'a, S> {
 
     /// Evaluate one postfix program to its single result.
     pub(super) fn run(&mut self, program: &NativeProgram) -> Result<S, PostfixRefusal> {
+        // An eager postfix walk would attempt a missing $simparam even
+        // when its fallback was selected, leaving the assigned slot at
+        // zero. Follow the same guarded edges as the executable while
+        // still evaluating every selected operation in the walk's scalar.
+        if program.needs_guarded_conditionals() {
+            let guarded = ssa::Program::lower_executable(program)
+                .map_err(|_| self.refuse(PostfixRefusal::Malformed("guarded-conditional")))?;
+            return self.run_blocks(&guarded);
+        }
         let mut stack: Vec<S> = Vec::with_capacity(program.max_stack_depth().max(1));
         for op in program.ops() {
             match self.step(&mut stack, *op) {
@@ -1188,6 +1197,51 @@ mod tests {
         assert_eq!(
             walk.run(&program(vec![NativeOp::LoadPreludeSlot(1)], 1)),
             Ok(6.25)
+        );
+    }
+
+    #[test]
+    fn a_simparam_fallback_guards_the_value_load_in_both_precisions() {
+        use crate::jit::assignment::NativeAssignment;
+        use rspice_veriloga_runtime::SimulationParameter::Scale;
+
+        // R2_CMC uses this assignment for its geometry scale. A refused
+        // value load leaves the slot at zero and opens the resistor.
+        let assignments = [NativeAssignment::Direct {
+            var_index: 0,
+            program: program(
+                vec![
+                    NativeOp::LoadSimParamPresent(Scale),
+                    NativeOp::LoadSimParamValue(Scale),
+                    NativeOp::Const(1.0),
+                    NativeOp::IfElse,
+                ],
+                3,
+            ),
+        }];
+        let read = program(vec![NativeOp::LoadVariable(0)], 1);
+        for scale in [None, Some(2.5)] {
+            let mut point = point();
+            point.simparams.try_set(Scale, scale).unwrap();
+            let mut narrow = PlanWalk::<f64>::new(&point, 1, 0);
+            let mut wide = PlanWalk::<DoubleDouble>::new(&point, 1, 0);
+            narrow.fill_variables(&assignments);
+            wide.fill_variables(&assignments);
+            assert_eq!(narrow.run(&read).unwrap(), scale.unwrap_or(1.0));
+            assert_eq!(wide.run(&read).unwrap().to_f64(), scale.unwrap_or(1.0));
+            assert_eq!(narrow.refusals().count() + wide.refusals().count(), 0);
+        }
+
+        // A missing value in the selected arm must still be refused.
+        let required = vec![
+            NativeOp::Const(1.0),
+            NativeOp::LoadSimParamValue(Scale),
+            NativeOp::Const(1.0),
+            NativeOp::IfElse,
+        ];
+        assert_eq!(
+            run_f64(required, 3),
+            Err(PostfixRefusal::RuntimeError("LoadSimParamValue"))
         );
     }
 
