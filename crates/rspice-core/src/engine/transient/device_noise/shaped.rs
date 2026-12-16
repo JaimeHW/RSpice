@@ -562,7 +562,9 @@ mod tests {
         let descriptor = match realized[0].as_ref().expect("realizes") {
             ShapedRealization::Rational(descriptor) => descriptor,
             #[cfg(feature = "veriloga")]
-            ShapedRealization::History(_) => panic!("a generated first-order gain must be rational"),
+            ShapedRealization::History(_) => {
+                panic!("a generated first-order gain must be rational")
+            }
         };
         assert_eq!(descriptor.states, 0);
         assert_eq!(descriptor.entries[0].g, 2.0);
