@@ -3612,9 +3612,45 @@ assert_eq!(sink[0], 6.0, "the parameter and shadowing local must remain distinct
     .unwrap_or_else(|report| panic!("parameter-shadowing probe failed:\n{report}"));
 }
 
+/// The switch has a private current oriented from n to p (canonical node
+/// order). Use a nonzero trial current to check the residual as well as the
+/// Jacobian. In the open state the only equation is I = 0. In the driven
+/// state the terminals carry opposite currents and V(p,n) = 2.
+fn check_generated_switch(source: &str, name: &str, body: &str) {
+    let (state, stamp, noise) = generated_parts(source, name);
+    let check = r#"
+assert_eq!(device::state::Instance::INTERNAL_STATE_NODES, &[0]);
+assert_eq!(device::state::Instance::BRANCH_COUNT, 0);
+fn check(instance: &mut device::state::Instance, voltages: &[f64], driven: bool) {
+    let private = voltages.len() - 1;
+    let current = voltages[private];
+    let ctx = runtime::GeneratedEvalContext { voltages, temperature: 300.15 };
+    let mut sink = [0.0; 32];
+    instance.stamp(&ctx, &mut runtime::GeneratedStamper { sink: Some(&mut sink) });
+    assert!(!ctx.evaluation_failed());
+    let mut expected = [0.0; 20];
+    if driven {
+        expected[private] = -1.0;
+        expected[4 + private] = 1.0;
+        expected[4 * private] = -1.0;
+        expected[4 * private + 1] = 1.0;
+        expected[16] = -current;
+        expected[17] = current;
+        expected[16 + private] = voltages[1] - voltages[0] + 2.0;
+    } else {
+        expected[4 * private + private] = 1.0;
+        expected[16 + private] = current;
+    }
+    assert_eq!(&sink[12..], &expected, "voltages={voltages:?}, driven={driven}");
+}
+"#;
+    run_generated_main(name, &state, &stamp, &noise, &format!("{check}\n{body}"))
+        .unwrap_or_else(|report| panic!("{name} failed:\n{report}"));
+}
+
 #[test]
 fn generated_guard_uses_a_later_dynamic_redefinition() {
-    let (state, stamp, noise) = generated_parts(
+    check_generated_switch(
         r#"
 module redefined_mode(p, n, sense);
     inout p, n, sense;
@@ -3630,30 +3666,17 @@ module redefined_mode(p, n, sense);
 endmodule
 "#,
         "dynamic redefinition guard",
-    );
-    let body = r#"
-fn sample(selector: f64, sense: f64) -> [f64; 9] {
-    let mut instance = device::state::Instance::new(&[0, 1, 2]);
-    instance.set_branch_indices(&[3]);
+        r#"
+let mut instance = device::state::Instance::new(&[0, 1, 2, 3]);
+for selector in [0.0, 2.0] {
     instance.set_parameter("selector", selector).unwrap();
     instance.finalize_parameters().unwrap();
-    let voltages = [0.0, 0.0, sense, 0.0];
-    let ctx = runtime::GeneratedEvalContext { voltages: &voltages, temperature: 300.15 };
-    let mut sink = [0.0; 9];
-    let mut stamper = runtime::GeneratedStamper { sink: Some(&mut sink) };
-    instance.stamp(&ctx, &mut stamper);
-    sink
+    for sense in [-1.0, 1.0, -1.0] {
+        check(&mut instance, &[0.75, 0.25, sense, 0.5], sense > 0.0);
+    }
 }
-let runtime_false = sample(2.0, -1.0);
-assert_eq!(runtime_false[0], 1.0, "dynamic guard must retain topology: {runtime_false:?}");
-assert_eq!(runtime_false[1], 0.0, "dynamic branch must not be pinned: {runtime_false:?}");
-assert_eq!(runtime_false[2], 0.0, "untaken dynamic contribution is zero: {runtime_false:?}");
-let runtime_true = sample(0.0, 1.0);
-assert_eq!(runtime_true[0], 1.0, "dynamic topology must remain fixed: {runtime_true:?}");
-assert_eq!(runtime_true[2], 2.0, "taken dynamic contribution: {runtime_true:?}");
-"#;
-    run_generated_main("dynamic redefinition guard", &state, &stamp, &noise, body)
-        .unwrap_or_else(|report| panic!("dynamic-redefinition guard probe failed:\n{report}"));
+"#,
+    );
 }
 
 #[test]
@@ -4750,8 +4773,18 @@ assert!(capture.0.iter().all(|process| process.2.iter().all(|entry| entry.2 == 0
 }
 
 #[test]
-fn generated_dynamic_potential_guards_keep_static_prefix_topology() {
-    let (state, stamp, noise) = generated_parts(
+fn generated_dynamic_potential_guards_open_when_either_condition_fails() {
+    let mixed = r#"
+let mut instance = device::state::Instance::new(&[0, 1, 2]);
+for enabled in [0.0, 1.0, 0.0] {
+    instance.set_parameter("enabled", enabled).unwrap();
+    instance.finalize_parameters().unwrap();
+    for voltage in [-1.0, 1.0, -1.0] {
+        check(&mut instance, &[voltage, 0.0, 0.5], enabled > 0.0 && voltage > 0.0);
+    }
+}
+"#;
+    check_generated_switch(
         r#"
 module static_then_dynamic(p, n);
     inout p, n;
@@ -4766,36 +4799,10 @@ module static_then_dynamic(p, n);
 endmodule
 "#,
         "static then dynamic guard",
+        mixed,
     );
-    let body = r#"
-fn sample(enabled: f64, voltage: f64) -> [f64; 9] {
-    let mut instance = device::state::Instance::new(&[0, 1]);
-    instance.set_branch_indices(&[2]);
-    instance.set_parameter("enabled", enabled).unwrap();
-    instance.finalize_parameters().unwrap();
-    let voltages = [voltage, 0.0, 0.0];
-    let ctx = runtime::GeneratedEvalContext { voltages: &voltages, temperature: 300.15 };
-    let mut sink = [0.0; 9];
-    let mut stamper = runtime::GeneratedStamper { sink: Some(&mut sink) };
-    instance.stamp(&ctx, &mut stamper);
-    sink
-}
-let disabled = sample(0.0, 1.0);
-assert_eq!(disabled[0], 0.0, "static outer false opens: {disabled:?}");
-assert_eq!(disabled[1], 1.0, "static outer false pins: {disabled:?}");
-let runtime_false = sample(1.0, -1.0);
-assert_eq!(runtime_false[0], 1.0, "dynamic inner false retains topology: {runtime_false:?}");
-assert_eq!(runtime_false[1], 0.0, "active topology is not pinned: {runtime_false:?}");
-assert_eq!(runtime_false[2], 0.0, "dynamic inner false contributes zero: {runtime_false:?}");
-assert_eq!(runtime_false[5], 1.0, "zero residual is still stamped on active branch: {runtime_false:?}");
-let runtime_true = sample(1.0, 1.0);
-assert_eq!(runtime_true[0], 1.0);
-assert_eq!(runtime_true[2], 2.0, "dynamic inner true residual: {runtime_true:?}");
-"#;
-    run_generated_main("static then dynamic guard", &state, &stamp, &noise, body)
-        .unwrap_or_else(|report| panic!("static/dynamic guard probe failed:\n{report}"));
 
-    let (state, stamp, noise) = generated_parts(
+    check_generated_switch(
         r#"
 module dynamic_then_static(p, n);
     inout p, n;
@@ -4810,25 +4817,10 @@ module dynamic_then_static(p, n);
 endmodule
 "#,
         "dynamic then static guard",
+        mixed,
     );
-    let body = r#"
-let mut instance = device::state::Instance::new(&[0, 1]);
-instance.set_branch_indices(&[2]);
-instance.set_parameter("enabled", 0.0).unwrap();
-instance.finalize_parameters().unwrap();
-let voltages = [-1.0, 0.0, 0.0];
-let ctx = runtime::GeneratedEvalContext { voltages: &voltages, temperature: 300.15 };
-let mut sink = [0.0; 9];
-let mut stamper = runtime::GeneratedStamper { sink: Some(&mut sink) };
-instance.stamp(&ctx, &mut stamper);
-assert_eq!(sink[0], 1.0, "first dynamic guard stops static peeling: {sink:?}");
-assert_eq!(sink[1], 0.0, "dynamic-prefix topology remains active: {sink:?}");
-assert_eq!(sink[2], 0.0, "untaken residual stays zero: {sink:?}");
-"#;
-    run_generated_main("dynamic then static guard", &state, &stamp, &noise, body)
-        .unwrap_or_else(|report| panic!("dynamic/static guard probe failed:\n{report}"));
 
-    let (state, stamp, noise) = generated_parts(
+    check_generated_switch(
         r#"
 module time_guard(p, n);
     inout p, n;
@@ -4840,38 +4832,17 @@ module time_guard(p, n);
 endmodule
 "#,
         "time-dependent potential guard",
-    );
-    let body = r#"
-fn sample(time: f64) -> [f64; 9] {
-    let mut instance = device::state::Instance::new(&[0, 1]);
-    instance.set_branch_indices(&[2]);
-    instance.finalize_parameters().unwrap();
+        r#"
+let mut instance = device::state::Instance::new(&[0, 1, 2]);
+instance.finalize_parameters().unwrap();
+for time in [0.0, 1.0, 2.0] {
     instance.set_timepoint(time, 0.1, runtime::GeneratedDdtCoefficients::inactive());
-    let voltages = [0.0; 3];
-    let ctx = runtime::GeneratedEvalContext { voltages: &voltages, temperature: 300.15 };
-    let mut sink = [0.0; 9];
-    let mut stamper = runtime::GeneratedStamper { sink: Some(&mut sink) };
-    instance.stamp(&ctx, &mut stamper);
-    sink
+    check(&mut instance, &[0.75, 0.25, 0.5], time > 1.0);
 }
-let before = sample(0.0);
-assert_eq!(before[0], 1.0, "time guard must not change topology: {before:?}");
-assert_eq!(before[1], 0.0, "time-guarded branch stays active: {before:?}");
-assert_eq!(before[2], 0.0, "before threshold residual is zero: {before:?}");
-let after = sample(2.0);
-assert_eq!(after[0], 1.0);
-assert_eq!(after[2], 2.0, "after threshold residual: {after:?}");
-"#;
-    run_generated_main(
-        "time dependent potential guard",
-        &state,
-        &stamp,
-        &noise,
-        body,
-    )
-    .unwrap_or_else(|report| panic!("time guard probe failed:\n{report}"));
+"#,
+    );
 
-    let (state, stamp, noise) = generated_parts(
+    check_generated_switch(
         r#"
 module stateful_call_guard(p, n);
     inout p, n;
@@ -4884,36 +4855,19 @@ module stateful_call_guard(p, n);
 endmodule
 "#,
         "stateful-call potential guard",
-    );
-    let body = r#"
-let mut instance = device::state::Instance::new(&[0, 1]);
-instance.set_branch_indices(&[2]);
+        r#"
+let mut instance = device::state::Instance::new(&[0, 1, 2]);
 instance.finalize_parameters().unwrap();
-// A constant operand does not make ddt instance-static. At the first
-// evaluation its value is zero, so the residual path is untaken while the
-// physical potential topology must remain active.
-let voltages = [0.0; 3];
-let ctx = runtime::GeneratedEvalContext { voltages: &voltages, temperature: 300.15 };
-let mut sink = [0.0; 9];
-let mut stamper = runtime::GeneratedStamper { sink: Some(&mut sink) };
-instance.stamp(&ctx, &mut stamper);
-assert_eq!(sink[0], 1.0, "ddt guard must not change topology: {sink:?}");
-assert_eq!(sink[1], 0.0, "stateful-call branch stays active: {sink:?}");
-assert_eq!(sink[2], 0.0, "false ddt guard contributes zero: {sink:?}");
-"#;
-    run_generated_main(
-        "stateful call potential guard",
-        &state,
-        &stamp,
-        &noise,
-        body,
-    )
-    .unwrap_or_else(|report| panic!("stateful-call guard probe failed:\n{report}"));
+// A constant operand does not make ddt instance-static. Its initial
+// derivative vanishes, so the switch must start open.
+check(&mut instance, &[0.75, 0.25, 0.5], false);
+"#,
+    );
 }
 
 #[test]
-fn generated_case_distinct_dynamic_guard_keeps_topology_active() {
-    let (state, stamp, noise) = generated_parts(
+fn generated_case_distinct_dynamic_guard_follows_the_variable() {
+    check_generated_switch(
         r#"
 module case_distinct_guard(p, n);
     inout p, n;
@@ -4928,29 +4882,14 @@ module case_distinct_guard(p, n);
 endmodule
 "#,
         "case-distinct dynamic guard",
-    );
-    let body = r#"
-fn sample(voltage: f64) -> [f64; 9] {
-    let mut instance = device::state::Instance::new(&[0, 1]);
-    instance.set_branch_indices(&[2]);
-    instance.finalize_parameters().unwrap();
-    let voltages = [voltage, 0.0, 0.0];
-    let ctx = runtime::GeneratedEvalContext { voltages: &voltages, temperature: 300.15 };
-    let mut sink = [0.0; 9];
-    let mut stamper = runtime::GeneratedStamper { sink: Some(&mut sink) };
-    instance.stamp(&ctx, &mut stamper);
-    sink
+        r#"
+let mut instance = device::state::Instance::new(&[0, 1, 2]);
+instance.finalize_parameters().unwrap();
+for voltage in [-1.0, 1.0, -1.0] {
+    check(&mut instance, &[voltage, 0.0, 0.5], voltage > 0.0);
 }
-let runtime_false = sample(-1.0);
-assert_eq!(runtime_false[0], 1.0, "case-distinct dynamic guard retains topology: {runtime_false:?}");
-assert_eq!(runtime_false[1], 0.0, "dynamic guard must not pin the branch: {runtime_false:?}");
-assert_eq!(runtime_false[2], 0.0, "untaken contribution has zero residual: {runtime_false:?}");
-let runtime_true = sample(1.0);
-assert_eq!(runtime_true[0], 1.0, "topology remains fixed when guard becomes true: {runtime_true:?}");
-assert_eq!(runtime_true[2], 2.0, "taken contribution residual: {runtime_true:?}");
-"#;
-    run_generated_main("case distinct dynamic guard", &state, &stamp, &noise, body)
-        .unwrap_or_else(|report| panic!("case-distinct dynamic guard probe failed:\n{report}"));
+"#,
+    );
 }
 
 #[test]

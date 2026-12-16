@@ -272,15 +272,37 @@ fn activation(
 /// Whether `expression` reads the bias, the time or an operator's state, or a
 /// variable computed from one: a value no instance holds fixed.
 pub(super) fn reads_bias(expression: &Expression, dynamic: &BTreeSet<SmolStr>) -> bool {
+    fn step_event(args: &[Expression]) -> bool {
+        args.iter().any(|arg| {
+            matches!(arg, Expression::StringLit(s)
+                if matches!(s.value.as_str(), "__rspice_initial_step" | "__rspice_final_step"))
+        })
+    }
     let mut found = false;
     visit_expression(expression, &mut |expression| {
+        if found {
+            return;
+        }
         found |= match expression {
             Expression::BranchAccess(_)
             | Expression::AnalogOperator(_)
             | Expression::NoiseSource(_) => true,
-            Expression::SystemFunction(function) => {
-                matches!(function.name.as_str(), "$abstime" | "$realtime")
-            }
+            // Some operators, including ddt, reach this pass as ordinary
+            // calls. Their state can change even with constant operands.
+            Expression::Call(call) => match call.name.as_str() {
+                "analysis" => step_event(&call.args),
+                "ddx" | "cross" | "above" | "timer" | "white_noise" | "flicker_noise"
+                | "noise_table" | "noise_table_log" => true,
+                name => stateful_analog_operator_call_name(name).is_some(),
+            },
+            // Match the static leaves accepted by the IR guard peel. In
+            // particular, $simparam is a runtime query, unlike $param_given.
+            Expression::SystemFunction(function) => match function.name.as_str() {
+                "$temperature" | "$mfactor" | "$param_given" | "$port_connected" | "$vt"
+                | "$thermal_vt" => false,
+                "analysis" => step_event(&function.args),
+                _ => true,
+            },
             Expression::Identifier(identifier) => dynamic.contains(&identifier.name),
             Expression::ArrayAccess(access) => dynamic.contains(&access.array),
             _ => false,

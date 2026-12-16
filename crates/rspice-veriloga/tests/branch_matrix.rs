@@ -237,6 +237,9 @@ fn branch_guard_retains_source_order_and_skips_invalid_arithmetic() {
         ("k=V(g); if(k>0) V(a)<+2; k=n;", 5., 2., 1),
         ("k=n; k=V(g); if(k>0) V(a)<+2;", 5., 2., 1),
         ("k=V(g); k=n; if(k==2) V(a)<+2;", 5., 5., 0),
+        ("if(ddt(n)>0) V(a)<+2;", 5., 5., 1),
+        ("if($simparam(\"gmin\",0)>1) V(a)<+2;", 5., 5., 1),
+        ("if(sqrt(n)>1) V(a)<+2;", 5., 5., 0),
         (
             "if(V(g)>0.5) V(a)<+2; I(a)<+1e-3; if(V(g)>0.5) V(a)<+1;",
             4.,
