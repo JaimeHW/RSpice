@@ -741,6 +741,23 @@ impl Resolver {
                     .get(&member)
                     .copied()
                     .ok_or_else(|| {
+                        // A declared port names a value, not a scope. This
+                        // remains a language error for a port list with
+                        // omitted slots and inside an otherwise valid path.
+                        if self.frames[frame]
+                            .source
+                            .ports
+                            .iter()
+                            .any(|p| p.name == member)
+                        {
+                            return invalid(
+                                format!(
+                                    "port '{}' cannot be used as a hierarchical scope",
+                                    key.name
+                                ),
+                                span,
+                            );
+                        }
                         error(
                             format!("`{}` is not a module or generated scope", key.name),
                             span,

@@ -5974,3 +5974,21 @@ module m; sub #(3) child(); endmodule"#,
         assert!(error.contains(detail), "{case}: {error}");
     }
 }
+
+#[test]
+fn non_ansi_empty_slots_do_not_mask_a_port_used_as_a_scope() {
+    let source = "module top(a,y,); input a; output y; assign y=a.q; endmodule";
+    let error = VerilogACompiler::default()
+        .compile_canonical_ir_module(source, None)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("Invalid expression")
+            && error.contains("port 'a'")
+            && error.contains("scope"),
+        "{error}"
+    );
+    VerilogACompiler::default()
+        .compile_canonical_ir_module(&source.replace("a.q", "a"), None)
+        .unwrap();
+}
