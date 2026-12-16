@@ -23,24 +23,43 @@ impl MixedSignalHost {
         {
             return Some("system tasks or file operations cannot be replayed on private orbits");
         }
-        if plan
+        // Event and override expressions own separate CFGs. A wait on a
+        // time predicate can be silent over both observed periods and then
+        // wake on a later one. Inspect every root and nested expression.
+        let mut pending: Vec<_> = plan
             .processes
             .iter()
             .map(|process| &process.function)
-            .chain(plan.routines.iter().map(|routine| &routine.function))
-            .chain(
-                plan.real_resolvers
-                    .iter()
-                    .map(|resolver| &resolver.function),
-            )
-            .any(|function| {
-                function
-                    .values
-                    .iter()
-                    .any(|value| matches!(value.kind, CfgValueKind::DigitalTime { .. }))
-            })
-            || device.analog_operator_inventory().contains(&"$abstime")
-        {
+            .collect();
+        pending.extend(plan.routines.iter().map(|routine| &routine.function));
+        pending.extend(
+            plan.overrides
+                .iter()
+                .filter_map(|site| site.value.as_ref().map(|value| &value.evaluator.function)),
+        );
+        pending.extend(
+            plan.analog_event_expressions
+                .iter()
+                .map(|event| &event.value.evaluator.function),
+        );
+        for resolver in &plan.real_resolvers {
+            pending.push(&resolver.function);
+            pending.extend(resolver.routines.iter().map(|routine| &routine.function));
+        }
+        while let Some(function) = pending.pop() {
+            for value in &function.values {
+                match &value.kind {
+                    CfgValueKind::DigitalTime { .. } => {
+                        return Some(
+                            "an absolute time read can distinguish otherwise identical periods",
+                        );
+                    }
+                    CfgValueKind::DigitalExpression { function, .. } => pending.push(function),
+                    _ => {}
+                }
+            }
+        }
+        if device.analog_operator_inventory().contains(&"$abstime") {
             return Some("an absolute time read can distinguish otherwise identical periods");
         }
         None

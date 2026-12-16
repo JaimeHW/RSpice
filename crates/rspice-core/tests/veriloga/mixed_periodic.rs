@@ -153,6 +153,37 @@ fn an_edge_on_the_period_boundary_closes_the_real_net_and_the_inserted_dac() {
     }
 }
 
+#[test]
+fn clock_read_nested_inside_a_wait_cannot_certify_an_orbit() {
+    let wave = divider("reg seen; initial seen = 0; always @(clk & ($time > 1000)) seen = ~seen;");
+    let error = Engine::default()
+        .run_pss(&wave.deck, config(50e6))
+        .expect_err("the event can wake on a later orbit");
+    assert_absolute_time(error);
+}
+
+fn assert_absolute_time(error: SimulationError) {
+    let SimulationError::UnsupportedCapability(refusal) = &error else {
+        panic!("{error}")
+    };
+    assert_eq!(refusal.capability, "analysis.mixed_signal.discrete_state");
+    assert!(error.to_string().contains("absolute time"), "{error}");
+}
+
+#[test]
+fn a_requested_period_between_hdl_ticks_is_refused() {
+    let wave = divider("");
+    let error = Engine::default()
+        .run_pss(&wave.deck, config(1.0 / 20.0005e-9))
+        .expect_err("half tick offset");
+    assert!(
+        error
+            .to_string()
+            .contains("integer number of linked HDL ticks"),
+        "{error}"
+    );
+}
+
 fn expect_not_periodic(divider: Divider, frequency: f64) -> String {
     let error = Engine::default()
         .run_pss(&divider.deck, config(frequency))
