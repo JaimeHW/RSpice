@@ -9231,3 +9231,22 @@ endmodule"#,
     assert_eq!(h.get("named.result"), "010000100101");
     assert_eq!(h.get("ordered.result"), "000101100011");
 }
+
+#[test]
+fn escaped_scalar_and_memory_word_remain_separately_addressable() {
+    let mut h = Harness::from_source(
+        r#"
+module collision;
+ reg [7:0] mem[1:0];
+ reg \mem[0] ;
+ reg \mem[1] ;
+ reg [17:0] result;
+ initial begin
+   mem[0]=8'hf0; mem[1]=8'h0f; \mem[0] = 1; \mem[1] = 0;
+   result={mem[0],mem[1],\mem[0] ,\mem[1] };
+ end
+endmodule"#,
+    );
+    expect_finished(h.run());
+    assert_eq!(h.get("result"), "111100000000111110");
+}

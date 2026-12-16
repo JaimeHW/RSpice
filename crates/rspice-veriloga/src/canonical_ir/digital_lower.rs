@@ -599,14 +599,26 @@ fn lower_with_analog_variables(
                     }
                 }
             }
-            let existing = elaborated.get(&signal.name).filter(|_| !shadowed);
+            let escaped = own
+                .then(|| {
+                    escaped_memory_word(&signal.declared, &signal.name, |base| {
+                        instance
+                            .signals
+                            .iter()
+                            .any(|s| s.declared.name == base && s.declared.unpacked.is_some())
+                    })
+                })
+                .flatten();
+            let existing = elaborated
+                .get(&signal.name)
+                .filter(|_| !shadowed && escaped.is_none());
             let id = match existing {
                 Some(existing) => *existing,
                 None => {
                     let start = signals.len();
                     let id = append_signal(
                         &signal.declared,
-                        signal.name.clone(),
+                        escaped.unwrap_or_else(|| signal.name.clone()),
                         Some(&resolver_maps[frame + 1]),
                         &mut signals,
                         &mut arrays,
@@ -2498,6 +2510,25 @@ fn lower_continuous_assign(
     })
 }
 
+/// The spelling of an escaped scalar can be identical to a memory
+/// word's display name. Preserve the escape on the scalar's stored name
+/// while keeping the lexical lookup keyed by the parser's identifier.
+fn escaped_memory_word(
+    scalar: &AnalyzedDigitalSignal,
+    storage_name: &str,
+    mut is_memory: impl FnMut(&str) -> bool,
+) -> Option<SmolStr> {
+    if scalar.synthetic || scalar.element_alias.is_some() || scalar.unpacked.is_some() {
+        return None;
+    }
+    let (base, _) = scalar.name.split_once('[')?;
+    if !is_memory(base) {
+        return None;
+    }
+    let prefix = storage_name.strip_suffix(scalar.name.as_str())?;
+    Some(format!("{prefix}\\{} ", scalar.name).into())
+}
+
 fn lower_signals(
     declarations: &[AnalyzedDigitalSignal],
     resolvers: Option<&[DigitalRealResolverId]>,
@@ -2533,13 +2564,13 @@ fn lower_signals(
             )]);
         }
         if signal.element_alias.is_none() && !borrowed(&signal.name) {
-            let id = append_signal(
-                signal,
-                signal.name.clone(),
-                resolvers,
-                &mut signals,
-                &mut arrays,
-            );
+            let name = escaped_memory_word(signal, &signal.name, |base| {
+                declarations
+                    .iter()
+                    .any(|s| s.name == base && s.unpacked.is_some())
+            })
+            .unwrap_or_else(|| signal.name.clone());
+            let id = append_signal(signal, name, resolvers, &mut signals, &mut arrays);
             ids[index] = id;
             allocated.insert(signal.name.as_str(), id);
         }
