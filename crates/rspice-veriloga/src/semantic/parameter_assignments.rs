@@ -7,7 +7,7 @@ pub(super) struct ParameterAssignments {
     fixed_inputs: HashSet<SmolStr>,
     /// Defaults selecting bits of a parameter need the packed elaboration
     /// value. An analog scalar slot has neither a packed range nor X/Z bits.
-    selected_defaults: HashSet<SmolStr>,
+    selected_defaults: HashMap<SmolStr, Expression>,
     fixed_given: HashSet<SmolStr>,
 }
 
@@ -33,22 +33,19 @@ impl ParameterAssignments {
                 .collect::<HashMap<_, _>>()
         };
         let mut by_name = None;
-        let mut selected_defaults = HashSet::new();
+        let mut selected_defaults = HashMap::new();
         for parameter in &declarations {
             if let Some(default) = &parameter.default {
                 visit_expression(default, &mut |expr| {
-                    let name = match expr {
-                        Expression::ArrayAccess(access) => &access.array,
-                        Expression::Digital(DigitalExpr::PartSelect(select)) => &select.name,
-                        Expression::Digital(DigitalExpr::IndexedPartSelect(select)) => &select.name,
-                        _ => return,
-                    };
-                    if by_name
-                        .get_or_insert_with(build_index)
-                        .get(name)
-                        .is_some_and(|p| p.dimensions.is_empty())
+                    if let Some(name) = Self::selected_parameter(expr)
+                        && by_name
+                            .get_or_insert_with(build_index)
+                            .get(name)
+                            .is_some_and(|p| p.dimensions.is_empty())
                     {
-                        selected_defaults.insert(parameter.name.clone());
+                        selected_defaults
+                            .entry(parameter.name.clone())
+                            .or_insert_with(|| default.clone());
                     }
                 });
             }
@@ -66,9 +63,10 @@ impl ParameterAssignments {
                 fixed_given: HashSet::new(),
             });
         }
+        let given = parameter_given::GivenParameters::new(module);
         let assignments = crate::canonical_ir::digital_lower::parameter_assignments(
             &declarations,
-            &parameter_given::GivenParameters::new(module),
+            &given,
             &DigitalConstants::functions_of(module),
             module.time_scale,
         )
@@ -93,20 +91,92 @@ impl ParameterAssignments {
         let mut pending: Vec<_> = declarations
             .iter()
             .filter(|parameter| {
-                selected_defaults.contains(&parameter.name)
-                    || (parameter.packed_range.is_some() || parameter.signedness.is_some())
-                        && values.get(&parameter.name).is_some_and(|value| {
-                            matches!(
-                                value.value,
-                                Some(Expression::Digital(DigitalExpr::FourState(_)))
-                            )
-                        })
+                (parameter.packed_range.is_some() || parameter.signedness.is_some())
+                    && values.get(&parameter.name).is_some_and(|value| {
+                        matches!(
+                            value.value,
+                            Some(Expression::Digital(DigitalExpr::FourState(_)))
+                        )
+                    })
             })
             .map(|value| value.name.clone())
             .collect();
         let mut fixed_inputs = HashSet::new();
         let mut fixed_given = HashSet::new();
-        let given = parameter_given::GivenParameters::new(module);
+        let mut read = |expression: &Expression, pending: &mut Vec<SmolStr>| -> CompileResult<()> {
+            let (folded, dependencies) = given.fold(expression).map_err(|message| {
+                SemanticError::new(
+                    SemanticErrorKind::InvalidExpression(message),
+                    expression.span(),
+                )
+            })?;
+            fixed_given.extend(dependencies);
+            flow_probes::visit_expression(&folded, &mut |expression| {
+                let name = match expression {
+                    Expression::Identifier(value) => Some(&value.name),
+                    Expression::ArrayAccess(value) => Some(&value.array),
+                    Expression::Digital(value) => value.base_name(),
+                    _ => None,
+                };
+                if let Some(name) = name.filter(|name| by_name.contains_key(*name)) {
+                    pending.push(name.clone());
+                }
+            });
+            Ok(())
+        };
+        // Only the selected operand and its indices require elaboration.
+        // Keep the enclosing expression symbolic, including its assignment
+        // boundary, so independent numeric inputs and the result stay mutable.
+        if !selected_defaults.is_empty() {
+            let mut source = None;
+            let scalar_select = |value: &Expression| {
+                Self::selected_parameter(value)
+                    .and_then(|name| by_name.get(name))
+                    .is_some_and(|p| p.dimensions.is_empty())
+            };
+            for parameter in declarations {
+                let Some(default) = selected_defaults.get_mut(&parameter.name) else {
+                    continue;
+                };
+                // A bare select was already evaluated at the correct width.
+                if scalar_select(default)
+                    && let Some(literal) =
+                        values.get(&parameter.name).and_then(|v| v.value.as_ref())
+                {
+                    read(default, &mut pending)?;
+                    *default = literal.clone();
+                    continue;
+                }
+                let source = source.get_or_insert_with(|| DigitalConstants::from_module(module));
+                let mut operand = parameter.clone();
+                operand.param_type = ParamType::Real;
+                operand.type_is_explicit = false;
+                operand.signedness = None;
+                operand.packed_range = None;
+                operand.dimensions.clear();
+                let mut stack = vec![default];
+                while let Some(value) = stack.pop() {
+                    if scalar_select(value) {
+                        read(value, &mut pending)?;
+                        operand.span = value.span();
+                        operand.default = Some(value.clone());
+                        *value = crate::canonical_ir::digital_lower::parameter_override_literal(
+                            &operand,
+                            source,
+                            module.time_scale,
+                        )
+                        .map_err(|message| {
+                            SemanticError::new(
+                                SemanticErrorKind::InvalidExpression(message),
+                                operand.span,
+                            )
+                        })?;
+                    } else {
+                        flow_probes::for_child_mut(value, &mut |child| stack.push(child));
+                    }
+                }
+            }
+        }
         while let Some(name) = pending.pop() {
             if !fixed_inputs.insert(name.clone()) {
                 continue;
@@ -114,33 +184,12 @@ impl ParameterAssignments {
             let Some(parameter) = by_name.get(&name) else {
                 continue;
             };
-            let mut read = |expression: &Expression| -> CompileResult<()> {
-                let (folded, dependencies) = given.fold(expression).map_err(|message| {
-                    SemanticError::new(
-                        SemanticErrorKind::InvalidExpression(message),
-                        expression.span(),
-                    )
-                })?;
-                fixed_given.extend(dependencies);
-                flow_probes::visit_expression(&folded, &mut |expression| {
-                    let name = match expression {
-                        Expression::Identifier(value) => Some(&value.name),
-                        Expression::ArrayAccess(value) => Some(&value.array),
-                        Expression::Digital(value) => value.base_name(),
-                        _ => None,
-                    };
-                    if let Some(name) = name.filter(|name| by_name.contains_key(*name)) {
-                        pending.push(name.clone());
-                    }
-                });
-                Ok(())
-            };
             if let Some(default) = &parameter.default {
-                read(default)?;
+                read(default, &mut pending)?;
             }
             if let Some(range) = &parameter.packed_range {
-                read(&range.msb)?;
-                read(&range.lsb)?;
+                read(&range.msb, &mut pending)?;
+                read(&range.lsb, &mut pending)?;
             }
         }
         Ok(Self {
@@ -165,9 +214,7 @@ impl ParameterAssignments {
         // Keep the resolved packed spelling through the ordinary parameter
         // normalizer. It admits exact values to the analog numeric ABI and
         // retains X/Z or unrepresentable values for digital consumers only.
-        if self.selected_defaults.contains(&parameter.name)
-            && let Some(default) = &value.value
-        {
+        if let Some(default) = self.selected_defaults.get(&parameter.name) {
             parameter.default = Some(default.clone());
         }
         if let Some(bounds) = value.bounds {
@@ -180,6 +227,15 @@ impl ParameterAssignments {
                 lsb: exact_integer_expression(bounds.lsb, span),
                 span,
             });
+        }
+    }
+
+    fn selected_parameter(expression: &Expression) -> Option<&SmolStr> {
+        match expression {
+            Expression::ArrayAccess(access) => Some(&access.array),
+            Expression::Digital(DigitalExpr::PartSelect(select)) => Some(&select.name),
+            Expression::Digital(DigitalExpr::IndexedPartSelect(select)) => Some(&select.name),
+            _ => None,
         }
     }
 

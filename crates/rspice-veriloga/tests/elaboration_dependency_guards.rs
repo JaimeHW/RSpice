@@ -212,3 +212,43 @@ fn selected_parameter_defaults_follow_source_specialization() {
         }
     }
 }
+
+#[test]
+fn only_the_source_and_index_of_a_select_require_specialization() {
+    let compiler = compiler();
+    let source = r#"module pick(p);
+        inout p; electrical p;
+        parameter word=16'h0201;
+        parameter integer offset=0;
+        parameter real base=2.5;
+        parameter real result=base+(word[offset+:8]+8'd255);
+        analog I(p)<+result;
+    endmodule"#;
+    let low = compiler.compile_runtime(source, None).unwrap();
+    let high = compiler
+        .specialize_mixed_runtime_typed(
+            &low.canonical_ir,
+            &[("offset", ScalarParameterValue::Integer(8))],
+            &NoPipelineControl,
+        )
+        .unwrap();
+    // The selected byte plus 255 wraps before the real addition.
+    for (report, wrapped) in [(low, 0.0), (high, 1.0)] {
+        let mut device = rspice_veriloga::device::VerilogADevice::try_new_with_canonical_ir(
+            "X",
+            report.model,
+            &report.canonical_ir,
+            &[1],
+        )
+        .unwrap();
+        device.update_voltages(&[1.0]);
+        assert_eq!(device.try_evaluate().unwrap(), [2.5 + wrapped]);
+        assert!(device.try_set_parameter("word", 0.0).is_err());
+        assert!(device.try_set_parameter("offset", 4.0).is_err());
+        device.try_set_parameter("base", 10.5).unwrap();
+        device.try_resolve_parameter_defaults().unwrap();
+        assert_eq!(device.try_evaluate().unwrap(), [10.5 + wrapped]);
+        device.try_set_parameter("result", 7.0).unwrap();
+        assert_eq!(device.try_evaluate().unwrap(), [7.0]);
+    }
+}
