@@ -79,6 +79,12 @@ pub struct Parser<'a> {
     dynamic_arrays: Vec<SmolStr>,
 }
 
+/// Exact declaration provenance avoids interpreting an escaped module
+/// parameter containing dots as a named-block or task parameter.
+pub(crate) fn scoped_parameter(module: &Module, qualified: &str) -> bool {
+    module.scoped_parameters.contains(qualified)
+}
+
 impl<'a> Parser<'a> {
     /// Create a new parser
     pub fn new(tokens: &'a [Token]) -> Self {

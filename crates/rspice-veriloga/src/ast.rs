@@ -360,6 +360,9 @@ pub struct Module {
     pub ports: Vec<Port>,
     /// Port declarations with types
     pub port_declarations: Vec<PortDeclaration>,
+    /// Parameters declared by routines or named blocks. Qualified names
+    /// participate in defparam lookup but never in ordered port overrides.
+    pub(crate) scoped_parameters: std::collections::BTreeSet<SmolStr>,
     /// Parameter declarations
     pub parameters: Vec<ParameterDecl>,
     /// Local parameter declarations
@@ -636,6 +639,7 @@ impl Module {
             name: name.into(),
             ports: Vec::new(),
             port_declarations: Vec::new(),
+            scoped_parameters: Default::default(),
             parameters: Vec::new(),
             localparams: Vec::new(),
             aliasparams: Vec::new(),
