@@ -378,6 +378,58 @@ fn continuous_arithmetic_uses_the_projected_signal_type() {
 }
 
 #[test]
+fn live_comparisons_size_their_arms_before_comparing() {
+    // The comparison returns a bit but both operands inherit their common
+    // width and sign, including through a runtime selection.
+    for (operation, selected, other) in [
+        ("==16'd255", 1., 0.),
+        ("<16'd255", 0., 1.),
+        ("==16'shffff", 1., 0.),
+        (">=32'd255", 1., 0.),
+        ("+32'd255", 510., 256.),
+        ("-32'd255", 0., 4_294_967_042.),
+        ("*32'd255", 65_025., 255.),
+    ] {
+        let f = model(
+            "real x;",
+            &format!("x=V(u); I(p)<+x+((x>0.0?8'shff:8'sh01){operation});"),
+        );
+        let mut device = f.device("X", &[1, 2]);
+        check(&mut device, 2.5, 2.5 + selected, 1.);
+        check(&mut device, -2.5, -2.5 + other, 1.);
+    }
+}
+
+#[test]
+fn live_unsigned_words_wrap_before_conversion_and_compare_by_magnitude() {
+    for (operation, selected, other) in [
+        ("", 4_294_967_295., 1.),
+        ("+32'd1", 0., 2.),
+        ("-32'd1", 4_294_967_294., 0.),
+        ("*32'hffffffff", 1., 4_294_967_295.),
+        ("==32'hffffffff", 1., 0.),
+        ("<32'd2", 0., 1.),
+        (">32'h80000000", 1., 0.),
+        ("<<2", 4_294_967_292., 4.),
+        (">>2", 1_073_741_823., 0.),
+        ("&32'd3", 3., 1.),
+        ("/32'd2", 2_147_483_647., 0.),
+        ("/32'd1", 4_294_967_295., 1.),
+        ("%32'h80000001", 2_147_483_646., 1.),
+        ("%32'd2", 1., 1.),
+        ("/32'd2+32'h80000001", 0., 2_147_483_649.),
+    ] {
+        let f = model(
+            "real x;",
+            &format!("x=V(u); I(p)<+x+((x>0.0?32'hffffffff:8'sh01){operation});"),
+        );
+        let mut device = f.device("X", &[1, 2]);
+        check(&mut device, 2.5, 2.5 + selected, 1.);
+        check(&mut device, -2.5, -2.5 + other, 1.);
+    }
+}
+
+#[test]
 fn mixed_signs_recover_unsigned_32_bit_results_at_real_conversion() {
     let f = model("integer i; real y;", "i=V(u); y=i+8'd1; I(p)<+y;");
     let mut device = f.device("X", &[1, 2]);
