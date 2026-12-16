@@ -139,7 +139,10 @@ fn explicit_studies_publish_domains_and_operator_certificates_separately() {
         let refused = run(body, &["--method", method, "--max-hz", limit]);
         assert!(!refused.status.success(), "{refused:?}");
         assert!(
-            String::from_utf8_lossy(&refused.stderr).contains(needle),
+            String::from_utf8_lossy(&refused.stderr)
+                .lines()
+                .next()
+                .is_some_and(|reason| reason.contains(needle)),
             "{refused:?}"
         );
         assert!(refused.stdout.is_empty());
