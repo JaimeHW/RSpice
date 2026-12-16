@@ -317,7 +317,8 @@ use smol_str::SmolStr;
 /// Version 208 binds computed digital event expressions to analog event flags.
 /// Version 209 invalidates programs with stale analog control flow,
 /// function bodies and derivative rules.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 209;
+/// Version 210 records AC excitation quadrature by process ID in HIR.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 210;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

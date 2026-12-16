@@ -181,7 +181,8 @@ pub const WASM_JIT_ABI_VERSION: u32 = 22;
 /// Version 68 emits table partials in outer-to-inner axis order.
 /// Version 69 rebuilds kernels after corrections to analog control flow,
 /// user functions and derivatives. The frame ABI is unchanged.
-pub const WASM_JIT_EMITTER_VERSION: u32 = 69;
+/// Version 70 rebuilds AC and noise entries with typed source routing.
+pub const WASM_JIT_EMITTER_VERSION: u32 = 70;
 
 /// The largest module the browsers compile: the WebAssembly JavaScript API's
 /// implementation limit (<https://webassembly.github.io/spec/js-api/#limits>),

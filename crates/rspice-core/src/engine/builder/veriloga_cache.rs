@@ -613,7 +613,8 @@ use super::*;
 // Version 203 couples origin poles into the DAE and retains their output tolerances.
 // Version 204 stores the digital evaluators and subscriptions of analog event expressions.
 // Version 205 rebuilds analog programs for canonical IR 209.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 205;
+// Version 206 separates synthetic AC quadratures from user noise labels.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 206;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
