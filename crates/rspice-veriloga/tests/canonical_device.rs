@@ -1437,6 +1437,33 @@ assert!(!ctx.evaluation_failed());
 }
 
 #[test]
+fn generated_analog_conversions_match_runtime_and_keep_zero_slope() {
+    let name = "generated analog conversions";
+    let source = "module convert(p,n); inout p,n; electrical p,n; integer q; analog begin q=$rtoi(V(p,n)); I(p,n)<+$itor(q)/2+$clog2(q)+0.25*V(p,n); end endmodule";
+    let (state, stamp, noise) = generated_parts(source, name);
+    run_generated_main(
+        name,
+        &state,
+        &stamp,
+        &noise,
+        r#"
+let mut instance=device::state::Instance::new(&[0,1]);
+instance.finalize_parameters().unwrap();
+for (v, converted) in [(-2.8,31.),(0.2,0.),(1.1,0.5),(8.1,7.),(9.2,8.5)] {
+    let bias=[v,0.0];
+    let ctx=runtime::GeneratedEvalContext { voltages:&bias,temperature:300.0 };
+    let mut real=[0.0;12];
+    instance.stamp(&ctx,&mut runtime::GeneratedStamper { sink:Some(&mut real) });
+    assert_eq!(real[9],converted+0.25*v,"at {v}: {real:?}");
+    assert_eq!(real[10],0.25);
+    assert!(!ctx.evaluation_failed());
+}
+"#,
+    )
+    .unwrap_or_else(|report| panic!("{report}"));
+}
+
+#[test]
 fn generated_integer_assignments_and_bitwise_operations_execute_shared_semantics() {
     let source = r#"
 module integer_generated(p,n);

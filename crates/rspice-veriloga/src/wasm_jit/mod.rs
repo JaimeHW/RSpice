@@ -6113,6 +6113,31 @@ endmodule
     }
 
     #[test]
+    fn analog_conversions_execute_in_wasm_with_piecewise_zero_slope() {
+        use super::abi::FRAME_RESULT_OFFSET;
+        let source = "module convert(p,n); inout p,n; electrical p,n; integer q; analog begin q=$rtoi(V(p,n)); I(p,n)<+$itor(q)/2+$clog2(q)+0.25*V(p,n); end endmodule";
+        for postfix in [false, true] {
+            let mut harness = FusedKernelHarness::for_source_with_plan(source, "convert", postfix);
+            let value = harness.stamp_value_export(0);
+            let jacobian = harness.jacobian_export(0, 0);
+            harness.reset();
+            for (v, converted) in [(-2.8, 31.), (0.2, 0.), (1.1, 0.5), (8.1, 7.), (9.2, 8.5)] {
+                harness.write_f64(FusedKernelHarness::VOLTAGES as usize, v);
+                harness.call_assignments();
+                harness.call_prelude();
+                for (export, expected) in [(&value, converted + 0.25 * v), (&jacobian, 0.25)] {
+                    assert_eq!(harness.call(export), 0);
+                    assert_eq!(
+                        harness.read_f64(FRAME_RESULT_OFFSET as usize),
+                        expected,
+                        "at {v}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn integer_wasm_assignments_round_before_differentiation() {
         use super::abi::FRAME_RESULT_OFFSET;
         let source = "module integer_wasm(p,n); inout p,n; electrical p,n; integer q; analog begin q=V(p,n); I(p,n)<+q+0.25*V(p,n); end endmodule";
