@@ -5,7 +5,7 @@ use std::path::PathBuf;
 /// Resolve one matching runtime and matrix pair for the host rustc. A glob
 /// can silently pick stale or incompatible artifacts from another build.
 /// All devices in the fixture share this one dependency build and executable.
-fn runtime_libraries() -> [PathBuf; 2] {
+fn runtime_libraries() -> ([PathBuf; 2], Vec<String>) {
     let built = Command::new(env!("CARGO"))
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .args([
@@ -30,12 +30,18 @@ fn runtime_libraries() -> [PathBuf; 2] {
         String::from_utf8_lossy(&built.stdout)
     );
     let mut result = [PathBuf::new(), PathBuf::new()];
+    let mut search = Vec::new();
     for line in built
         .stdout
         .split(|&c| c == b'\n')
         .filter(|line| !line.is_empty())
     {
         let msg: serde_json::Value = serde_json::from_slice(line).unwrap();
+        // In particular windows-sys can install windows.lib in a package
+        // build-script search directory outside target/deps.
+        if let Some(paths) = msg["linked_paths"].as_array() {
+            search.extend(paths.iter().filter_map(|p| p.as_str()).map(String::from));
+        }
         let index = match msg["target"]["name"].as_str() {
             Some("rspice_veriloga_runtime") => 0,
             Some("rspice_matrix") => 1,
@@ -52,7 +58,7 @@ fn runtime_libraries() -> [PathBuf; 2] {
         }
     }
     assert!(result.iter().all(|p| p.is_file()), "{result:?}");
-    result
+    (result, search)
 }
 
 fn add_device(code: &mut String, name: &str, body: &str) {
@@ -86,8 +92,12 @@ fn generated_filters_stamp_retry_and_resume_with_the_real_runtime() {
     let main = root.join("main.rs");
     std::fs::write(&main, code).unwrap();
     let binary = root.join(format!("probe{}", std::env::consts::EXE_SUFFIX));
-    let [runtime, matrix] = runtime_libraries();
-    let output = Command::new("rustc")
+    let ([runtime, matrix], search) = runtime_libraries();
+    let mut compiler = Command::new("rustc");
+    for path in search {
+        compiler.arg("-L").arg(path);
+    }
+    let output = compiler
         .arg("--edition=2024")
         .args(["-A", "warnings"])
         .arg("--extern")
