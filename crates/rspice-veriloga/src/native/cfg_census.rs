@@ -30,7 +30,8 @@ use crate::canonical_ir::charge::stored_charges;
 use crate::canonical_ir::{
     AdFunction, AdSeed, CanonicalNoiseSourceKind, CanonicalStateFamily, CanonicalStateLayout,
     CfgEvalInputs, CfgEvalSnapshot, CfgFunction, CfgScalar, CfgStateAllocation, CfgValueKind,
-    ComplexStep, EmissionCensus, ValueId, differentiate, evaluate_cfg, prune_cfg_to_outputs,
+    ComplexStep, EmissionCensus, MirModel, ValueId, differentiate, evaluate_cfg,
+    prune_cfg_to_outputs,
 };
 use crate::codegen::{AssignmentStep, BytecodeProgram, CompiledModel, Instruction};
 use crate::jit::cfg_lanes::{ScalarLanes, scalarize_lanes};
@@ -44,6 +45,7 @@ use crate::native::model::NativeRequiredStorage;
 use crate::native::runtime::ExecutableMemory;
 use crate::native::x64::codegen::compile_value_function_artifact_from_ssa;
 use crate::rust_backend::canonical::noise_plan_decline;
+use crate::vm::{Vm, VmContext};
 
 /// Outputs lowered and compared per model.
 ///
@@ -128,6 +130,101 @@ pub(super) struct OperatingPoint {
 
 use rspice_veriloga_runtime::THERMAL_VOLTAGE_PER_K as BOLTZMANN_OVER_ELECTRON;
 
+pub(super) const BIASES: [(u64, u8); 3] = [(0x0005_EED1, 0), (0x00C0_FFEE, 2), (0x0000_BEEF, 0)];
+
+/// A dependent default is a program, e.g. TOXP = TOXE. MIR's absent literal
+/// cannot be replaced by a random number. Use the device's declaration order
+/// once per model, without building a second native copy of the entire model.
+fn resolved_defaults(model: &CompiledModel, mir: &MirModel) -> Vec<Option<f64>> {
+    let mut context = VmContext::with_internal_nodes(model.num_terminals, model.internal_nodes);
+    context.parameters = model.parameters.iter().map(|p| p.default).collect();
+    context.param_given = vec![0; model.parameters.len()];
+    context.variables = vec![0.0; model.num_variables];
+    assert_eq!(model.parameters.len(), mir.parameters.len());
+    for (index, (parameter, slot)) in model.parameters.iter().zip(&mir.parameters).enumerate() {
+        assert_eq!(
+            parameter.name, slot.name,
+            "{} parameter {index}",
+            model.name
+        );
+        if let Some(program) = &parameter.default_program {
+            let value = Vm::new(&mut context)
+                .execute(program)
+                .unwrap_or_else(|error| {
+                    panic!("{} default {}: {error}", model.name, parameter.name)
+                });
+            context.set_param(index, value);
+        }
+    }
+    context.parameters.into_iter().map(Some).collect()
+}
+
+/// Preserve every voltage and flow draw. RSPICE_CFG_CENSUS_STRESS=1 replays
+/// the original synthetic parameter vector, including its all-given mask.
+pub(super) fn census_points<const N: usize>(
+    model: &CompiledModel,
+    mir: &MirModel,
+    branch_unknowns: &[BranchUnknownRuntimeMapping],
+    state_len: usize,
+    event_slots: usize,
+    biases: [(u64, u8); N],
+    stress: bool,
+) -> [OperatingPoint; N] {
+    let defaults = if stress {
+        mir.parameters.iter().map(|p| p.default).collect()
+    } else {
+        resolved_defaults(model, mir)
+    };
+    biases.map(|(seed, analysis)| {
+        let mut point = OperatingPoint::new(
+            seed,
+            analysis,
+            &defaults,
+            model.num_terminals,
+            model.internal_nodes,
+            branch_unknowns,
+            state_len,
+            event_slots,
+        )
+        .with_initial_step();
+        if !stress {
+            point.parameter_given.fill(0);
+        }
+        point
+    })
+}
+
+pub(super) fn synthetic_parameters() -> bool {
+    let stress = std::env::var("RSPICE_CFG_CENSUS_STRESS").as_deref() == Ok("1");
+    if stress {
+        println!("cfg-census stress=synthetic-parameters");
+    }
+    stress
+}
+
+#[test]
+fn dependent_defaults_are_resolved_without_marking_parameters_given() {
+    let source = r#"module defaults(p);
+        inout p; electrical p;
+        parameter real a=3;
+        parameter real b=2*a;
+        parameter real c=b+1;
+        analog I(p) <+ ($param_given(c) ? -c : c) * V(p);
+    endmodule"#;
+    let compiler = crate::VerilogACompiler::default();
+    let model = compiler.compile(source).unwrap();
+    let artifact = compiler.compile_canonical_ir(source).unwrap();
+    let mir = &artifact.mir;
+    let points = |stress| census_points(&model, mir, &[], 8, 0, BIASES, stress);
+    for (normal, synthetic) in points(false).iter().zip(points(true)) {
+        assert_eq!(normal.parameters, [3.0, 6.0, 7.0]);
+        assert_eq!(normal.parameter_given, [0; 3]);
+        assert_eq!(synthetic.parameter_given, [1; 3]);
+        assert_eq!(normal.terminal_voltages, synthetic.terminal_voltages);
+        assert_eq!(normal.analysis, synthetic.analysis);
+    }
+}
+
 impl OperatingPoint {
     pub(super) fn new(
         seed: u64,
@@ -142,12 +239,8 @@ impl OperatingPoint {
         let parameter_count = parameter_defaults.len();
         let mut rng = Rng::new(seed);
         let mut fill = |count: usize| (0..count).map(|_| rng.next()).collect::<Vec<f64>>();
-        // A compact model's parameters are not interchangeable numbers: a
-        // random oxide thickness makes half the body compute a logarithm of
-        // something negative, and a comparison that both routes refuse proves
-        // nothing. Declared defaults are the operating point the model was
-        // written for; only a parameter with no default gets a number from the
-        // sequence.
+        // Draw even for supplied values so changing the default resolution
+        // never changes the subsequent voltages and branch flows.
         let parameters = parameter_defaults
             .iter()
             .zip(fill(parameter_count))
@@ -274,7 +367,7 @@ impl OperatingPoint {
         &self,
         node_count: usize,
         branch_count: usize,
-        seed: AdSeed,
+        seed: Option<AdSeed>,
     ) -> CfgEvalInputs<ComplexStep> {
         let real = self.interpreter_inputs(node_count, branch_count);
         let lift = |values: &[f64]| -> Vec<ComplexStep> {
@@ -283,12 +376,12 @@ impl OperatingPoint {
         let mut node_potentials = lift(&real.node_potentials);
         let mut branch_unknown_flows = lift(&real.branch_unknown_flows);
         match seed {
-            AdSeed::NodePotential(node) => {
+            Some(AdSeed::NodePotential(node)) => {
                 if let Some(slot) = node_potentials.get_mut(usize::from(node)) {
                     *slot = ComplexStep::seed(slot.re);
                 }
             }
-            AdSeed::BranchUnknownFlow(unknown) => {
+            Some(AdSeed::BranchUnknownFlow(unknown)) => {
                 if let Some(slot) = branch_unknown_flows.get_mut(usize::from(unknown)) {
                     *slot = ComplexStep::seed(slot.re);
                 }
@@ -297,7 +390,7 @@ impl OperatingPoint {
             // noise process has no bias to perturb, and the limiter
             // correction is a displacement rather than a coordinate. The
             // caller never asks for them.
-            AdSeed::NoiseProcess(_) | AdSeed::LimiterCorrection => {}
+            Some(AdSeed::NoiseProcess(_) | AdSeed::LimiterCorrection) | None => {}
         }
         CfgEvalInputs {
             parameters: lift(&real.parameters),
@@ -576,6 +669,7 @@ fn the_cfg_block_lowering_agrees_with_the_reference_interpreter() {
         total_compile_seconds += compile_seconds;
         total_census_seconds += census_seconds;
     };
+    let stress = synthetic_parameters();
     for shipped in shipped_census_models_matching(filter.as_deref()) {
         let module = &shipped.name;
         let started = std::time::Instant::now();
@@ -649,29 +743,15 @@ fn the_cfg_block_lowering_agrees_with_the_reference_interpreter() {
         // context exposes. The slack keeps a stray slot inside the
         // allocation rather than deciding whether this process survives.
         let state_len = state.family_len(CanonicalStateFamily::Integration) + 8;
-        let parameter_defaults: Vec<Option<f64>> = artifact
-            .mir
-            .parameters
-            .iter()
-            .map(|parameter| parameter.default)
-            .collect();
-        let mut points: Vec<OperatingPoint> =
-            [(0x0005_EED1_u64, 0_u8), (0x00C0_FFEE, 2), (0x0000_BEEF, 0)]
-                .into_iter()
-                .map(|(seed, analysis)| {
-                    OperatingPoint::new(
-                        seed,
-                        analysis,
-                        &parameter_defaults,
-                        bindings.terminal_count,
-                        bindings.internal_node_count,
-                        &bindings.branch_unknowns,
-                        state_len,
-                        cfg.event_state_candidates.len(),
-                    )
-                    .with_initial_step()
-                })
-                .collect();
+        let mut points = census_points(
+            &runtime.model,
+            &artifact.mir,
+            &bindings.branch_unknowns,
+            state_len,
+            cfg.event_state_candidates.len(),
+            BIASES,
+            stress,
+        );
 
         // Zeroed, and the interpreter's accepted event state is zero too:
         // the only variable slot a CFG-lowered residual reads is the
@@ -885,6 +965,28 @@ const ORACLE_SIGNIFICANCE: f64 = 1.0e-9;
 /// ordinary-magnitude reading and still fails.
 const ORACLE_DIVERGENCE_FACTOR: f64 = 1.0e12;
 
+/// An unperturbed imaginary component is already present outside the real
+/// model's domain. Dividing that by 1e-200 cannot measure a derivative.
+/// Check once per model and retain only the outputs used by this census.
+fn real_outputs(
+    point: &OperatingPoint,
+    mir: &MirModel,
+    function: &CfgFunction,
+    outputs: impl Iterator<Item = ValueId>,
+) -> HashSet<ValueId> {
+    let inputs = point.complex_inputs(mir.nodes.len(), mir.branches.len(), None);
+    let Ok(snapshot) = evaluate_cfg(function, &inputs) else {
+        return HashSet::new();
+    };
+    outputs
+        .filter(|&id| {
+            snapshot
+                .value(id)
+                .is_some_and(|value| value.re.is_finite() && value.im == 0.0)
+        })
+        .collect()
+}
+
 #[derive(Default)]
 struct JacobianTally {
     models: usize,
@@ -899,6 +1001,7 @@ struct JacobianTally {
     nonfinite_references: usize,
     runtime_errors: usize,
     oracle_comparisons: usize,
+    invalid_probes: usize,
     sparsity: SparsityTally,
     /// Models whose shipped equation count and canonical residual count differ,
     /// so no sparsity comparison is meaningful for them.
@@ -932,6 +1035,7 @@ fn the_cfg_jacobian_route_agrees_with_the_interpreter_and_the_oracles() {
     let mut worst_overall = 0.0_f64;
     let mut worst_oracle_overall = 0.0_f64;
     let filter = std::env::var("RSPICE_CFG_CENSUS_FILTER").ok();
+    let stress = synthetic_parameters();
     for shipped in shipped_census_models_matching(filter.as_deref()) {
         let module = &shipped.name;
         let started = std::time::Instant::now();
@@ -994,29 +1098,15 @@ fn the_cfg_jacobian_route_agrees_with_the_interpreter_and_the_oracles() {
             event_state_variables,
         );
         let state_len = state.family_len(CanonicalStateFamily::Integration) + 8;
-        let parameter_defaults: Vec<Option<f64>> = artifact
-            .mir
-            .parameters
-            .iter()
-            .map(|parameter| parameter.default)
-            .collect();
-        let mut points: Vec<OperatingPoint> =
-            [(0x0005_EED1_u64, 0_u8), (0x00C0_FFEE, 2), (0x0000_BEEF, 0)]
-                .into_iter()
-                .map(|(seed, analysis)| {
-                    OperatingPoint::new(
-                        seed,
-                        analysis,
-                        &parameter_defaults,
-                        bindings.terminal_count,
-                        bindings.internal_node_count,
-                        &bindings.branch_unknowns,
-                        state_len,
-                        cfg.event_state_candidates.len(),
-                    )
-                    .with_initial_step()
-                })
-                .collect();
+        let mut points = census_points(
+            &runtime.model,
+            &artifact.mir,
+            &bindings.branch_unknowns,
+            state_len,
+            cfg.event_state_candidates.len(),
+            BIASES,
+            stress,
+        );
         let variables = vec![0.0_f64; runtime.model.num_variables + 8];
 
         // ---- sparsity ---------------------------------------------------
@@ -1078,7 +1168,7 @@ fn the_cfg_jacobian_route_agrees_with_the_interpreter_and_the_oracles() {
                     let complex = points[0].complex_inputs(
                         artifact.mir.nodes.len(),
                         artifact.mir.branches.len(),
-                        seed,
+                        Some(seed),
                     );
                     current = evaluate_cfg(&differentiated.function, &complex)
                         .ok()
@@ -1125,6 +1215,13 @@ fn the_cfg_jacobian_route_agrees_with_the_interpreter_and_the_oracles() {
         let mut refused = 0_usize;
         let mut instructions = 0_usize;
         let mut executed = 0_usize;
+        let real = real_outputs(
+            &points[0],
+            &artifact.mir,
+            &differentiated.function,
+            cfg.residuals.iter().copied(),
+        );
+        let mut invalid_probes = 0;
         let mut oracle_checks = 0_usize;
         let mut worst = 0.0_f64;
         let mut worst_case: Option<String> = None;
@@ -1235,10 +1332,13 @@ fn the_cfg_jacobian_route_agrees_with_the_interpreter_and_the_oracles() {
                         let complex = point.complex_inputs(
                             artifact.mir.nodes.len(),
                             artifact.mir.branches.len(),
-                            seeds[lane],
+                            Some(seeds[lane]),
                         );
-                        if let Ok(snapshot) = evaluate_cfg(&differentiated.function, &complex)
+                        if real.contains(&residual)
+                            && let Ok(snapshot) = evaluate_cfg(&differentiated.function, &complex)
                             && let Some(value) = snapshot.value(residual)
+                            && value.re.is_finite()
+                            && value.derivative().is_finite()
                         {
                             let oracle = value.derivative();
                             tally.oracle_comparisons += 1;
@@ -1246,7 +1346,7 @@ fn the_cfg_jacobian_route_agrees_with_the_interpreter_and_the_oracles() {
                             // figures, and demanding agreement there
                             // manufactures failures rather than finding them.
                             let scale = oracle.abs().max(actual.abs());
-                            if scale > 1.0e-30
+                            if (!actual.is_finite() || scale > 1.0e-30)
                                 && let Some(delta) = deviation(oracle, actual)
                                 && delta > worst_oracle
                             {
@@ -1256,6 +1356,8 @@ fn the_cfg_jacobian_route_agrees_with_the_interpreter_and_the_oracles() {
                                          complex_step={oracle:.17e} block_program={actual:.17e}"
                                 ));
                             }
+                        } else {
+                            invalid_probes += 1;
                         }
                     }
                 }
@@ -1268,11 +1370,12 @@ fn the_cfg_jacobian_route_agrees_with_the_interpreter_and_the_oracles() {
         tally.lowered_instructions += instructions;
         tally.executed += executed;
         worst_overall = worst_overall.max(worst);
+        tally.invalid_probes += invalid_probes;
         worst_oracle_overall = worst_oracle_overall.max(worst_oracle);
         println!(
             "cfg-jacobian model={module} equations={} lanes={} residual_programs={residual_programs} \
                  jacobian_programs={jacobian_programs} refused={refused} instructions={instructions} \
-                 executed={executed} max_relative_deviation={worst:.3e} oracle_deviation={worst_oracle:.3e} \
+                 executed={executed} max_relative_deviation={worst:.3e} oracle_deviation={worst_oracle:.3e} invalid_probes={invalid_probes} \
                  sparsity[shared={shared} cfg_only={cfg_only} shipped_only={shipped_only}{}] seconds={:.1}{}{}{}{}",
             cfg.residuals.len(),
             seeds.len(),
@@ -1295,7 +1398,7 @@ fn the_cfg_jacobian_route_agrees_with_the_interpreter_and_the_oracles() {
     println!(
         "cfg-jacobian models={} differentiation_refusals={} residual_programs={} jacobian_programs={} \
          refused_programs={} lowered_instructions={} executed={} comparisons={} runtime_errors={} \
-         oracle_refusals={} nonfinite_references={} oracle_comparisons={} sparsity[shared={} cfg_only={} shipped_only={} \
+         oracle_refusals={} nonfinite_references={} oracle_comparisons={} invalid_probes={} sparsity[shared={} cfg_only={} shipped_only={} \
          shipped_only_nonzero={} shipped_only_unmapped={} unpaired_models={}] \
          max_relative_deviation={worst_overall:.3e} max_oracle_deviation={worst_oracle_overall:.3e}",
         tally.models,
@@ -1310,6 +1413,7 @@ fn the_cfg_jacobian_route_agrees_with_the_interpreter_and_the_oracles() {
         tally.oracle_refusals,
         tally.nonfinite_references,
         tally.oracle_comparisons,
+        tally.invalid_probes,
         tally.sparsity.shared,
         tally.sparsity.cfg_only,
         tally.sparsity.shipped_only,
@@ -1785,7 +1889,7 @@ fn probe_charge_pairs(
             continue;
         };
         if current.as_ref().is_none_or(|(held, _)| *held != lane) {
-            let complex = point.complex_inputs(node_count, branch_count, seed);
+            let complex = point.complex_inputs(node_count, branch_count, Some(seed));
             current = evaluate_cfg(differentiated, &complex)
                 .ok()
                 .map(|snapshot| (lane, snapshot));
@@ -1836,6 +1940,7 @@ struct ReactiveTally {
     nonfinite_references: usize,
     runtime_errors: usize,
     oracle_comparisons: usize,
+    invalid_probes: usize,
     sparsity: SparsityTally,
     sparsity_unpaired: usize,
 }
@@ -1880,6 +1985,7 @@ fn the_cfg_reactive_jacobian_route_agrees_with_the_interpreter_and_the_oracles()
     let mut worst_overall = 0.0_f64;
     let mut worst_oracle_overall = 0.0_f64;
     let filter = std::env::var("RSPICE_CFG_CENSUS_FILTER").ok();
+    let stress = synthetic_parameters();
     for shipped in shipped_census_models_matching(filter.as_deref()) {
         let module = &shipped.name;
         let started = std::time::Instant::now();
@@ -1950,29 +2056,15 @@ fn the_cfg_reactive_jacobian_route_agrees_with_the_interpreter_and_the_oracles()
             event_state_variables,
         );
         let state_len = state.family_len(CanonicalStateFamily::Integration) + 8;
-        let parameter_defaults: Vec<Option<f64>> = artifact
-            .mir
-            .parameters
-            .iter()
-            .map(|parameter| parameter.default)
-            .collect();
-        let mut points: Vec<OperatingPoint> =
-            [(0x0005_EED1_u64, 0_u8), (0x00C0_FFEE, 2), (0x0000_BEEF, 0)]
-                .into_iter()
-                .map(|(seed, analysis)| {
-                    OperatingPoint::new(
-                        seed,
-                        analysis,
-                        &parameter_defaults,
-                        bindings.terminal_count,
-                        bindings.internal_node_count,
-                        &bindings.branch_unknowns,
-                        state_len,
-                        cfg.event_state_candidates.len(),
-                    )
-                    .with_initial_step()
-                })
-                .collect();
+        let mut points = census_points(
+            &runtime.model,
+            &artifact.mir,
+            &bindings.branch_unknowns,
+            state_len,
+            cfg.event_state_candidates.len(),
+            BIASES,
+            stress,
+        );
         let variables = vec![0.0_f64; runtime.model.num_variables + 8];
 
         let charged_equations = charges.iter().filter(|charge| charge.is_some()).count();
@@ -2055,6 +2147,13 @@ fn the_cfg_reactive_jacobian_route_agrees_with_the_interpreter_and_the_oracles()
         let mut refused = 0_usize;
         let mut instructions = 0_usize;
         let mut executed = 0_usize;
+        let real = real_outputs(
+            &points[0],
+            &artifact.mir,
+            &differentiated.function,
+            charges.iter().flatten().copied(),
+        );
+        let mut invalid_probes = 0;
         let mut oracle_checks = 0_usize;
         let mut worst = 0.0_f64;
         let mut worst_case: Option<String> = None;
@@ -2151,15 +2250,18 @@ fn the_cfg_reactive_jacobian_route_agrees_with_the_interpreter_and_the_oracles()
                         let complex = point.complex_inputs(
                             artifact.mir.nodes.len(),
                             artifact.mir.branches.len(),
-                            seeds[lane],
+                            Some(seeds[lane]),
                         );
-                        if let Ok(snapshot) = evaluate_cfg(&differentiated.function, &complex)
+                        if real.contains(&charge)
+                            && let Ok(snapshot) = evaluate_cfg(&differentiated.function, &complex)
                             && let Some(value) = snapshot.value(charge)
+                            && value.re.is_finite()
+                            && value.derivative().is_finite()
                         {
                             let oracle = value.derivative();
                             tally.oracle_comparisons += 1;
                             let scale = oracle.abs().max(actual.abs());
-                            if scale > 1.0e-30
+                            if (!actual.is_finite() || scale > 1.0e-30)
                                 && let Some(delta) = deviation(oracle, actual)
                                 && delta > worst_oracle
                             {
@@ -2169,6 +2271,8 @@ fn the_cfg_reactive_jacobian_route_agrees_with_the_interpreter_and_the_oracles()
                                          complex_step={oracle:.17e} block_program={actual:.17e}"
                                 ));
                             }
+                        } else {
+                            invalid_probes += 1;
                         }
                     }
                 }
@@ -2180,12 +2284,13 @@ fn the_cfg_reactive_jacobian_route_agrees_with_the_interpreter_and_the_oracles()
         tally.lowered_instructions += instructions;
         tally.executed += executed;
         worst_overall = worst_overall.max(worst);
+        tally.invalid_probes += invalid_probes;
         worst_oracle_overall = worst_oracle_overall.max(worst_oracle);
         println!(
             "cfg-reactive model={module} equations={} charged={charged_equations} \
                  shipped_reactive_rows={} reactive_programs={reactive_programs} refused={refused} \
                  instructions={instructions} executed={executed} \
-                 max_relative_deviation={worst:.3e} oracle_deviation={worst_oracle:.3e} \
+                 max_relative_deviation={worst:.3e} oracle_deviation={worst_oracle:.3e} invalid_probes={invalid_probes} \
                  sparsity[shared={shared} cfg_only={cfg_only} shipped_only={shipped_only} \
                  cfg_only_nonzero={} shipped_only_nonzero={}{}] \
                  seconds={:.1}{}{}{}{}{}",
@@ -2222,7 +2327,7 @@ fn the_cfg_reactive_jacobian_route_agrees_with_the_interpreter_and_the_oracles()
     println!(
         "cfg-reactive models={} resistive_models={} charged_equations={} reactive_programs={} \
          refused_programs={} lowered_instructions={} executed={} comparisons={} runtime_errors={} \
-         oracle_refusals={} nonfinite_references={} oracle_comparisons={} sparsity[shared={} cfg_only={} shipped_only={} \
+         oracle_refusals={} nonfinite_references={} oracle_comparisons={} invalid_probes={} sparsity[shared={} cfg_only={} shipped_only={} \
          cfg_only_nonzero={} shipped_only_nonzero={} shipped_only_unmapped={} \
          unpaired_models={}] \
          max_relative_deviation={worst_overall:.3e} max_oracle_deviation={worst_oracle_overall:.3e}",
@@ -2238,6 +2343,7 @@ fn the_cfg_reactive_jacobian_route_agrees_with_the_interpreter_and_the_oracles()
         tally.oracle_refusals,
         tally.nonfinite_references,
         tally.oracle_comparisons,
+        tally.invalid_probes,
         tally.sparsity.shared,
         tally.sparsity.cfg_only,
         tally.sparsity.shipped_only,
@@ -2430,6 +2536,7 @@ fn the_cfg_noise_route_agrees_with_the_interpreter_and_the_shipped_plan() {
     let mut tally = NoiseTally::default();
     let mut worst_overall = 0.0_f64;
     let filter = std::env::var("RSPICE_CFG_CENSUS_FILTER").ok();
+    let stress = synthetic_parameters();
     for shipped in shipped_census_models_matching(filter.as_deref()) {
         let module = &shipped.name;
         let started = std::time::Instant::now();
@@ -2574,32 +2681,16 @@ fn the_cfg_noise_route_agrees_with_the_interpreter_and_the_shipped_plan() {
             event_state_variables,
         );
         let state_len = state.family_len(CanonicalStateFamily::Integration) + 8;
-        let parameter_defaults: Vec<Option<f64>> = artifact
-            .mir
-            .parameters
-            .iter()
-            .map(|parameter| parameter.default)
-            .collect();
-        // Noise first, because that is the analysis these magnitudes are
-        // evaluated in; a DC point alongside it so a `$analysis` guard
-        // inside a power is exercised both ways. These are fresh points with
-        // no accepted event state, so initialize temperature maps first.
-        let mut points: Vec<OperatingPoint> = [(0x0000_5E15_u64, 3_u8), (0x0005_EED1, 0)]
-            .into_iter()
-            .map(|(seed, analysis)| {
-                OperatingPoint::new(
-                    seed,
-                    analysis,
-                    &parameter_defaults,
-                    bindings.terminal_count,
-                    bindings.internal_node_count,
-                    &bindings.branch_unknowns,
-                    state_len,
-                    cfg.event_state_candidates.len(),
-                )
-                .with_initial_step()
-            })
-            .collect();
+        // Noise and DC exercise both sides of analysis-dependent guards.
+        let mut points = census_points(
+            &runtime.model,
+            &artifact.mir,
+            &bindings.branch_unknowns,
+            state_len,
+            cfg.event_state_candidates.len(),
+            [(0x0000_5E15, 3), (0x0005_EED1, 0)],
+            stress,
+        );
         let variables = vec![0.0_f64; runtime.model.num_variables + 8];
 
         // The scalarized differentiated body, cut once and only if a
