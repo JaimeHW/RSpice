@@ -1102,6 +1102,97 @@ fn usage_drives_discrete_bus_bits_in_declared_order() {
 }
 
 #[test]
+fn ramp_history_and_clocked_samples_match_physical_time() {
+    let dir = common::test_dir("ramp_history");
+    let model = |body: &str| {
+        format!(
+            "`timescale 1ns/1ps\n`include \"disciplines.vams\"\nmodule dut(a,y); inout a,y; electrical a,y;\n{body}\nendmodule\n"
+        )
+    };
+    let run = |options: &str| {
+        let deck = format!(
+            "* 1 V/ns ramp\n{options}\n.va device.vams module=dut\nX1 a y dut\nV1 a 0 pwl(0 0 12n 12)\nR1 y 0 1k\n.tran 20p 10n 0 20p\n.end\n"
+        );
+        std::fs::write(dir.join("probe.cir"), deck).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
+            .current_dir(&dir)
+            .args([
+                "--quiet",
+                "run",
+                "probe.cir",
+                "-f",
+                "csv",
+                "-o",
+                "probe.csv",
+                "--no-store",
+            ])
+            .output()
+            .unwrap();
+        common::passed(&output);
+        let csv = std::fs::read_to_string(dir.join("probe.csv")).unwrap();
+        let time = common::csv_column(&csv, "time");
+        let volts = common::csv_column(&csv, "V(Y)");
+        assert_eq!(time.len(), volts.len());
+        assert!(time.iter().chain(&volts).all(|v| v.is_finite()));
+        assert!((time.last().unwrap() - 10e-9).abs() < 1e-18);
+        time.into_iter().zip(volts).collect::<Vec<_>>()
+    };
+    let path = dir.join("device.vams");
+    std::fs::write(&path, model("analog V(y)<+ddt(ddt(V(a)*V(a)))*1e-18;")).unwrap();
+    for options in ["", ".options method=trap", ".options method=gear"] {
+        for (time, volts) in run(options).into_iter().filter(|(t, _)| *t > 9e-9) {
+            assert!(
+                (volts - 2.).abs() < 1e-3,
+                "{options} at {time:e} s: {volts} V"
+            );
+        }
+    }
+    std::fs::write(path,model("reg clk; initial clk=0; always #2 clk=~clk; real hold;\nanalog begin @(posedge clk) hold=V(a); V(y)<+hold; end")).unwrap();
+    let held = run("");
+    for (ns, expected) in [(3., 2.), (5., 2.), (7., 6.), (9., 6.)] {
+        let &(time, volts) = held.iter().rev().find(|(t, _)| *t <= ns * 1e-9).unwrap();
+        assert!((time - ns * 1e-9).abs() <= 21e-12);
+        assert!((volts - expected).abs() < 1e-6, "at {time:e} s: {volts} V");
+    }
+}
+
+#[test]
+fn two_input_table_interpolates_both_independent_drive_voltages() {
+    let dir = common::test_dir("two_input_table");
+    std::fs::write(dir.join("grid.tbl"), "1 1 1\n1 2 2\n2 1 2\n2 2 4\n").unwrap();
+    let text = compile_usage(
+        &dir,
+        r#"module dut(a,b,y); inout a,b,y; electrical a,b,y;
+        analog V(y)<+$table_model(V(a),V(b),"grid.tbl","1,1"); endmodule"#,
+        &[],
+    );
+    run_usage(
+        &dir,
+        usage_cards(&text),
+        "Va a 0 1.25\nVb b 0 1.5\nRy y 0 1k\n.op",
+        &[("y", 1.875)],
+    );
+}
+
+#[test]
+fn laplace_refusal_identifies_the_unsupported_operand() {
+    let dir = common::test_dir("laplace_tolerance");
+    let source = "module dut(a,y); inout a,y; electrical a,y; analog V(y)<+laplace_nd(V(a),'{1},'{1,1},1n); endmodule\n";
+    std::fs::write(dir.join("device.va"), source).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
+        .current_dir(&dir)
+        .args(["compile-va", "device.va"])
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success()
+            && error.contains("VA-SEM-ARGUMENT-COUNT")
+            && error.contains("'laplace_nd' expects 1..3 argument(s), got 4"),
+        "{error}"
+    );
+}
+#[test]
 fn usage_keeps_case_distinct_pins_on_separate_spice_nodes() {
     let dir = common::test_dir("usage_case");
     let text = compile_usage(
