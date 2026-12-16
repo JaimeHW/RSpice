@@ -4574,8 +4574,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
             "sinh" => self.lower_unary_chain_derivative(name, args, wrt, UnaryMathOp::Cosh),
             "cosh" => self.lower_unary_chain_derivative(name, args, wrt, UnaryMathOp::Sinh),
             "tanh" => self.lower_tanh_derivative(name, args, wrt),
-            "asinh" => self.lower_asinh_derivative(name, args, wrt),
-            "acosh" => self.lower_acosh_derivative(name, args, wrt),
+            "asinh" | "acosh" => self.lower_inverse_hyperbolic_derivative(&normalized, args, wrt),
             "atanh" => self.lower_atanh_derivative(name, args, wrt),
             "limexp" => {
                 self.require_intrinsic_arity(name, args, 1)?;
@@ -4909,8 +4908,9 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                 },
             ),
             "tanh" => self.lower_tanh_second_derivative(name, args, first, second),
-            "asinh" => self.lower_asinh_second_derivative(name, args, first, second),
-            "acosh" => self.lower_acosh_second_derivative(name, args, first, second),
+            "asinh" | "acosh" => {
+                self.lower_inverse_hyperbolic_second_derivative(&normalized, args, first, second)
+            }
             "atanh" => self.lower_atanh_second_derivative(name, args, first, second),
             "asin" => self.lower_asin_second_derivative(name, args, first, second),
             "acos" => self.lower_acos_second_derivative(name, args, first, second),
@@ -5027,62 +5027,28 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         )
     }
 
-    fn lower_asinh_second_derivative(
+    fn lower_inverse_hyperbolic_second_derivative(
         &mut self,
         name: &str,
         args: &[ExprId],
         first: CanonicalDerivativeAxis,
         second: CanonicalDerivativeAxis,
     ) -> JitResult<()> {
-        self.lower_unary_function_second_derivative(
-            name,
-            args,
-            first,
-            second,
-            |lowerer, arg| {
-                lowerer.push(NativeOp::Const(1.0))?;
-                lowerer.lower_arg_square_plus_const(arg, 1.0)?;
-                lowerer.append_unary(NativeOp::Sqrt)?;
-                lowerer.append_arithmetic("Div")
-            },
-            |lowerer, arg| {
-                lowerer.lower(arg)?;
-                lowerer.append_unary(NativeOp::Neg)?;
-                lowerer.lower_arg_square_plus_const(arg, 1.0)?;
-                lowerer.push(NativeOp::Const(1.5))?;
-                lowerer.append_binary_math("Pow")?;
-                lowerer.append_arithmetic("Div")
-            },
-        )
-    }
-
-    fn lower_acosh_second_derivative(
-        &mut self,
-        name: &str,
-        args: &[ExprId],
-        first: CanonicalDerivativeAxis,
-        second: CanonicalDerivativeAxis,
-    ) -> JitResult<()> {
-        self.lower_unary_function_second_derivative(
-            name,
-            args,
-            first,
-            second,
-            |lowerer, arg| {
-                lowerer.push(NativeOp::Const(1.0))?;
-                lowerer.lower_arg_square_plus_const(arg, -1.0)?;
-                lowerer.append_unary(NativeOp::Sqrt)?;
-                lowerer.append_arithmetic("Div")
-            },
-            |lowerer, arg| {
-                lowerer.lower(arg)?;
-                lowerer.append_unary(NativeOp::Neg)?;
-                lowerer.lower_arg_square_plus_const(arg, -1.0)?;
-                lowerer.push(NativeOp::Const(1.5))?;
-                lowerer.append_binary_math("Pow")?;
-                lowerer.append_arithmetic("Div")
-            },
-        )
+        self.require_intrinsic_arity(name, args, 1)?;
+        let arg = args[0];
+        // For h = sqrt(x² ± 1), d12 f = d12 x/h - (x/h)(d1 x/h)(d2 x/h).
+        // Divide before multiplying so large gains do not overflow or vanish.
+        self.lower_second_derivative(arg, first, second)?;
+        self.lower_inverse_hyperbolic_denominator(name, arg)?;
+        self.append_arithmetic("Div")?;
+        self.lower(arg)?;
+        self.lower_inverse_hyperbolic_denominator(name, arg)?;
+        self.append_arithmetic("Div")?;
+        for axis in [first, second] {
+            self.lower_inverse_hyperbolic_derivative(name, args, axis)?;
+            self.append_arithmetic("Mul")?;
+        }
+        self.append_arithmetic("Sub")
     }
 
     fn lower_atanh_second_derivative(
@@ -5248,7 +5214,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         self.append_arithmetic("Mul")
     }
 
-    fn lower_asinh_derivative(
+    fn lower_inverse_hyperbolic_derivative(
         &mut self,
         name: &str,
         args: &[ExprId],
@@ -5256,29 +5222,25 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
     ) -> JitResult<()> {
         self.require_intrinsic_arity(name, args, 1)?;
         self.lower_derivative(args[0], wrt)?;
-        self.lower_arg_square_plus_const(args[0], 1.0)?;
-        self.append_unary(NativeOp::Sqrt)?;
+        self.lower_inverse_hyperbolic_denominator(name, args[0])?;
         self.append_arithmetic("Div")
     }
 
-    fn lower_acosh_derivative(
-        &mut self,
-        name: &str,
-        args: &[ExprId],
-        wrt: CanonicalDerivativeAxis,
-    ) -> JitResult<()> {
-        self.require_intrinsic_arity(name, args, 1)?;
-        self.lower_derivative(args[0], wrt)?;
-        self.lower(args[0])?;
+    fn lower_inverse_hyperbolic_denominator(&mut self, name: &str, arg: ExprId) -> JitResult<()> {
+        self.lower(arg)?;
         self.push(NativeOp::Const(1.0))?;
+        if name == "asinh" {
+            self.pop_binary("asinh derivative magnitude")?;
+            return self.append_binary_math_op(BinaryMathOp::Hypot);
+        }
+        debug_assert_eq!(name, "acosh");
         self.append_arithmetic("Sub")?;
         self.append_unary(NativeOp::Sqrt)?;
-        self.lower(args[0])?;
+        self.lower(arg)?;
         self.push(NativeOp::Const(1.0))?;
         self.append_arithmetic("Add")?;
         self.append_unary(NativeOp::Sqrt)?;
-        self.append_arithmetic("Mul")?;
-        self.append_arithmetic("Div")
+        self.append_arithmetic("Mul")
     }
 
     fn lower_atanh_derivative(

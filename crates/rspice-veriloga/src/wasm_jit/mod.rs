@@ -5756,6 +5756,23 @@ endmodule
     }
 
     #[test]
+    fn wasm_inverse_hyperbolic_gain_keeps_finite_curvature() {
+        for (op, p) in [("asinh", 1.25_f64), ("asinh", -1.25), ("acosh", 1.25)] {
+            let expr = format!("{op}(V(p)*1e200)");
+            let x = p * 1e200;
+            let value = if op == "asinh" { x.asinh() } else { x.acosh() };
+            assert_large_gain_derivative(&expr, p, 0.0, value, 0.8);
+            assert_large_gain_derivative(
+                &format!("ddx({expr},V(p))"),
+                p,
+                0.0,
+                0.8,
+                -0.64 * p.signum(),
+            );
+        }
+    }
+
+    #[test]
     fn wasm_quotient_derivatives_preserve_representable_results() {
         use super::abi::FRAME_RESULT_OFFSET;
         for derivative in [false, true] {

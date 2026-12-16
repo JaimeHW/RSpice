@@ -5114,15 +5114,10 @@ pub mod autodiff {
                     }
                     IrFunction::Asinh => {
                         let one = constant!(1.0);
-                        let outer_one = constant!(1.0);
-                        let two = constant!(2.0);
-                        let squared = binary!(BinaryOp::Pow, inner, two);
-                        let sum = binary!(BinaryOp::Add, outer_one, squared);
-                        let root = arena.push_call(IrFunction::Sqrt, &[sum]);
-                        binary!(BinaryOp::Div, one, root)
+                        let magnitude = arena.push_call(IrFunction::Hypot, &[inner, one]);
+                        return binary!(BinaryOp::Div, di, magnitude);
                     }
                     IrFunction::Acosh => {
-                        let one = constant!(1.0);
                         let lower_one = constant!(1.0);
                         let below = binary!(BinaryOp::Sub, inner, lower_one);
                         let below_root = arena.push_call(IrFunction::Sqrt, &[below]);
@@ -5130,7 +5125,7 @@ pub mod autodiff {
                         let above = binary!(BinaryOp::Add, inner, upper_one);
                         let above_root = arena.push_call(IrFunction::Sqrt, &[above]);
                         let product = binary!(BinaryOp::Mul, below_root, above_root);
-                        binary!(BinaryOp::Div, one, product)
+                        return binary!(BinaryOp::Div, di, product);
                     }
                     IrFunction::Atanh => {
                         let one = constant!(1.0);

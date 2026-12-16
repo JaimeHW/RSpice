@@ -5,6 +5,84 @@ mod support;
 use support::DeviceFixture;
 
 #[test]
+fn inverse_hyperbolic_gain_matches_dc_slope() {
+    // p18, d18, p19 and d19 from the expression probes. The analytic
+    // reference factors out the gain before taking any powers.
+    for (op, sign, p) in [
+        ("asinh", 1.0, 1.25_f64),
+        ("asinh", 1.0, -1.25),
+        ("acosh", -1.0, 1.25),
+    ] {
+        for scale in [10_f64, 1e154, 1.1e154, 1e200] {
+            let x = p * scale;
+            let value = if op == "asinh" { x.asinh() } else { x.acosh() };
+            let first = (p * p + sign * scale.recip().powi(2)).sqrt().recip();
+            let second = -p * first.powi(3);
+            let third = (2.0 * p * p - sign * scale.recip().powi(2)) * first.powi(5);
+            let expr = format!("{op}(V(a)*{scale:e})");
+            for (rhs, expected, slope) in [
+                (expr.clone(), value, first),
+                (format!("ddx({expr},V(a))"), first, second),
+                (format!("ddx(ddx({expr},V(a)),V(a))"), second, third),
+            ] {
+                let fixture = DeviceFixture::compile_per_statement(&format!(
+                    "module dut(a,y); inout a,y; electrical a,y; analog I(y)<+{rhs}; endmodule"
+                ));
+                let mut device = fixture.device("X", &[1, 2]);
+                let mut eval = |a| {
+                    device.update_voltages(&[a, 0.0]);
+                    device.try_evaluate().unwrap()[0]
+                };
+                let actual = eval(p);
+                let delta = 1e-5;
+                let difference = (eval(p + delta) - eval(p - delta)) / (2.0 * delta);
+                let mut stamp = 0.0;
+                device
+                    .try_stamp(
+                        &[p, 0.0],
+                        |row, col, v| {
+                            if (row, col) == (1, 0) {
+                                stamp += v;
+                            }
+                        },
+                        |_, _| {},
+                    )
+                    .unwrap();
+                assert!(
+                    (actual - expected).abs() < 1e-12,
+                    "{rhs} at {p}, value {actual}, expected {expected}"
+                );
+                assert!(
+                    (stamp - slope).abs() < 1e-12,
+                    "{rhs} at {p}, slope {stamp}, expected {slope}"
+                );
+                assert!(
+                    (stamp - difference).abs() < 1e-8,
+                    "{rhs} at {p}, slope {stamp}, DC difference {difference}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn inverse_hyperbolic_acosh_preserves_domain_and_boundary_checks() {
+    let fixture = DeviceFixture::compile(
+        "module dut(a); inout a; electrical a; analog I(a)<+ddx(acosh(V(a)),V(a)); endmodule",
+    );
+    let mut device = fixture.device("X", &[1]);
+    for a in [-2.0, 0.99, 1.0] {
+        device.update_voltages(&[a]);
+        assert!(device.try_evaluate().is_err(), "acosh derivative at {a}");
+    }
+    let a = 1.0 + f64::EPSILON;
+    device.update_voltages(&[a]);
+    let slope = device.try_evaluate().unwrap()[0];
+    let expected = ((a - 1.0) * (a + 1.0)).sqrt().recip();
+    assert!((slope / expected - 1.0).abs() < 1e-12);
+}
+
+#[test]
 fn extrema_values_and_derivatives_ignore_inactive_nan_and_infinite_slopes() {
     for (expression, p) in [
         ("max(V(p),sqrt(V(q)))", 1.0),

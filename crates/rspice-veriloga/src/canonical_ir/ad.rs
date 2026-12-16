@@ -935,6 +935,29 @@ fn normalized_coordinates(
     (scale, left, right)
 }
 
+/// Divide the incoming derivative by this denominator directly. Multiplying
+/// by its reciprocal first can lose the entire slope on a second AD pass.
+fn inverse_hyperbolic_denominator(
+    op: CfgUnaryOp,
+    input: ValueId,
+    one: ValueId,
+    mut emit: impl FnMut(CfgValueKind) -> ValueId,
+) -> ValueId {
+    let binary = |op, left, right| CfgValueKind::Binary { op, left, right };
+    if op == CfgUnaryOp::Asinh {
+        return emit(binary(CfgBinaryOp::Hypot, input, one));
+    }
+    debug_assert_eq!(op, CfgUnaryOp::Acosh);
+    let [below, above] = [CfgBinaryOp::Sub, CfgBinaryOp::Add].map(|op| {
+        let input = emit(binary(op, input, one));
+        emit(CfgValueKind::Unary {
+            op: CfgUnaryOp::Sqrt,
+            input,
+        })
+    });
+    emit(binary(CfgBinaryOp::Mul, below, above))
+}
+
 /// Between remainder discontinuities, d(a % b) = da - trunc(a/b) db.
 /// Express truncation using existing scalar operations, whose derivatives are
 /// zero. The two clipped terms also avoid infinity times a zero sign mask.
@@ -1281,8 +1304,8 @@ impl<'a> ScalarDdxBuilder<'a> {
         match kind {
             CfgValueKind::Unary { op, input } => {
                 let derivative = self.derivative(*input, lane)?;
-                let factor = self.unary_factor(*op, *input);
-                Some(self.push_binary(CfgBinaryOp::Mul, derivative, factor))
+                let (action, factor) = self.unary_factor(*op, *input);
+                Some(self.push_binary(action, derivative, factor))
             }
             CfgValueKind::Binary { op, left, right } => self.binary_rule(*op, *left, *right, lane),
             CfgValueKind::SumProductsDiv { terms, divisor } => {
@@ -1795,8 +1818,8 @@ impl<'a> ScalarDdxBuilder<'a> {
         self.push_unary(CfgUnaryOp::LimExp, knee)
     }
 
-    fn unary_factor(&mut self, op: CfgUnaryOp, input: ValueId) -> ValueId {
-        match op {
+    fn unary_factor(&mut self, op: CfgUnaryOp, input: ValueId) -> (CfgBinaryOp, ValueId) {
+        let factor = match op {
             CfgUnaryOp::FreezeDerivative => self.constant(0.0),
             CfgUnaryOp::Neg => self.constant(-1.0),
             CfgUnaryOp::Exp => self.push_unary(CfgUnaryOp::Exp, input),
@@ -1856,17 +1879,11 @@ impl<'a> ScalarDdxBuilder<'a> {
                 let denominator = self.push_binary(CfgBinaryOp::Add, self.one, squared);
                 self.push_binary(CfgBinaryOp::Div, self.one, denominator)
             }
-            CfgUnaryOp::Asinh => {
-                let squared = self.push_binary(CfgBinaryOp::Mul, input, input);
-                let sum = self.push_binary(CfgBinaryOp::Add, self.one, squared);
-                let root = self.push_unary(CfgUnaryOp::Sqrt, sum);
-                self.push_binary(CfgBinaryOp::Div, self.one, root)
-            }
-            CfgUnaryOp::Acosh => {
-                let squared = self.push_binary(CfgBinaryOp::Mul, input, input);
-                let difference = self.push_binary(CfgBinaryOp::Sub, squared, self.one);
-                let root = self.push_unary(CfgUnaryOp::Sqrt, difference);
-                self.push_binary(CfgBinaryOp::Div, self.one, root)
+            CfgUnaryOp::Asinh | CfgUnaryOp::Acosh => {
+                let denominator = inverse_hyperbolic_denominator(op, input, self.one, |kind| {
+                    self.push(CfgValueType::Real, kind)
+                });
+                return (CfgBinaryOp::Div, denominator);
             }
             CfgUnaryOp::Atanh => {
                 let squared = self.push_binary(CfgBinaryOp::Mul, input, input);
@@ -1874,7 +1891,8 @@ impl<'a> ScalarDdxBuilder<'a> {
                 self.push_binary(CfgBinaryOp::Div, self.one, denominator)
             }
             CfgUnaryOp::Not | CfgUnaryOp::Floor | CfgUnaryOp::Ceil => self.constant(0.0),
-        }
+        };
+        (CfgBinaryOp::Mul, factor)
     }
 
     fn ddt_rule(
@@ -2619,8 +2637,8 @@ impl<'a> AdBuilder<'a> {
         match kind {
             CfgValueKind::Unary { op, input } => {
                 let derivative = self.derivatives[usize::from(*input)]?;
-                let factor = self.unary_factor(*op, *input);
-                Some(self.scale(derivative, factor))
+                let (action, factor) = self.unary_factor(*op, *input);
+                Some(self.lane_scalar(action, derivative, factor))
             }
             CfgValueKind::Binary { op, left, right } => {
                 self.binary_rule(*op, *left, *right, target)
@@ -3176,9 +3194,9 @@ impl<'a> AdBuilder<'a> {
         self.push_unary(CfgUnaryOp::LimExp, knee)
     }
 
-    /// `d(f(x)) = f'(x) * dx`; this returns `f'(x)`.
-    fn unary_factor(&mut self, op: CfgUnaryOp, input: ValueId) -> ValueId {
-        match op {
+    /// Returns the multiplier or divisor to apply to each input derivative.
+    fn unary_factor(&mut self, op: CfgUnaryOp, input: ValueId) -> (CfgBinaryOp, ValueId) {
+        let factor = match op {
             CfgUnaryOp::FreezeDerivative => self.constant(0.0),
             CfgUnaryOp::Neg => self.constant(-1.0),
             CfgUnaryOp::Exp => self.push_unary(CfgUnaryOp::Exp, input),
@@ -3255,21 +3273,11 @@ impl<'a> AdBuilder<'a> {
                 let denominator = self.push_binary(CfgBinaryOp::Add, one, squared);
                 self.push_binary(CfgBinaryOp::Div, one, denominator)
             }
-            CfgUnaryOp::Asinh => {
-                let squared = self.push_binary(CfgBinaryOp::Mul, input, input);
-                let one = self.one;
-                let sum = self.push_binary(CfgBinaryOp::Add, one, squared);
-                let root = self.push_unary(CfgUnaryOp::Sqrt, sum);
-                self.push_binary(CfgBinaryOp::Div, one, root)
-            }
-            // `1 / sqrt(x² - 1)`, the same shape with the subtraction the other
-            // way round — which is also where its domain differs.
-            CfgUnaryOp::Acosh => {
-                let squared = self.push_binary(CfgBinaryOp::Mul, input, input);
-                let one = self.one;
-                let difference = self.push_binary(CfgBinaryOp::Sub, squared, one);
-                let root = self.push_unary(CfgUnaryOp::Sqrt, difference);
-                self.push_binary(CfgBinaryOp::Div, one, root)
+            CfgUnaryOp::Asinh | CfgUnaryOp::Acosh => {
+                let denominator = inverse_hyperbolic_denominator(op, input, self.one, |kind| {
+                    self.push(CfgValueType::Real, kind)
+                });
+                return (CfgBinaryOp::Div, denominator);
             }
             CfgUnaryOp::Atanh => {
                 let squared = self.push_binary(CfgBinaryOp::Mul, input, input);
@@ -3281,7 +3289,8 @@ impl<'a> AdBuilder<'a> {
             // keeps these out, and this arm exists so adding a unary op cannot
             // silently take the wrong branch.
             CfgUnaryOp::Not | CfgUnaryOp::Floor | CfgUnaryOp::Ceil => self.constant(0.0),
-        }
+        };
+        (CfgBinaryOp::Mul, factor)
     }
 
     // ---- stateful-operator operands ----------------------------------------

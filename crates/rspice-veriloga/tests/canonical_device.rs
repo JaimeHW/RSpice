@@ -1727,6 +1727,32 @@ for v in [-3.0_f64,-0.75,0.5,1.25] {{
 }
 
 #[test]
+fn generated_inverse_hyperbolic_gain_keeps_finite_curvature() {
+    for op in ["asinh", "acosh"] {
+        let source = format!(
+            "module gain(p,n); inout p,n; electrical p,n; analog I(p,n)<+ddx({op}(1e200*V(p,n)),V(p,n)); endmodule"
+        );
+        let (state, stamp, noise) = generated_parts(&source, op);
+        run_generated_main(
+            op,
+            &state,
+            &stamp,
+            &noise,
+            r#"
+let mut instance=device::state::Instance::new(&[0,1]);
+instance.finalize_parameters().unwrap();
+let ctx=runtime::GeneratedEvalContext {voltages:&[1.25,0.0],temperature:300.0};
+let mut sink=[0.0;12];
+instance.stamp(&ctx,&mut runtime::GeneratedStamper {sink:Some(&mut sink)});
+assert!((sink[9]-0.8).abs()<1e-12 && (sink[10]+0.64).abs()<1e-12, "{sink:?}");
+assert!(!ctx.evaluation_failed());
+"#,
+        )
+        .unwrap_or_else(|report| panic!("{op}: {report}"));
+    }
+}
+
+#[test]
 fn generated_nested_ddx_mathematical_jacobians_include_both_operands() {
     for (op, second, third) in [
         ("hypot", "9.0/d.powf(1.5)", "-27.0*(2.0*v+3.0)/d.powf(2.5)"),

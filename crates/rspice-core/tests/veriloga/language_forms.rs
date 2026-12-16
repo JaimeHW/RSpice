@@ -463,6 +463,30 @@ endmodule
     );
 }
 
+#[test]
+fn inverse_hyperbolic_gain_matches_dc_slope() {
+    for (op, sign) in [("asinh", 1.0), ("acosh", -1.0)] {
+        for scale in [10_f64, 1e200] {
+            let model = Model::new(&format!(
+                "module dut(a,p); inout a,p; electrical a,p;
+                 analog V(p)<+{op}(V(a)*{scale:e}); endmodule"
+            ));
+            let deck = netlist(&model, "X1 a p dut\nVa a 0 DC 1.25 AC 1\nRp p 0 1k\n");
+            let expected = (1.25_f64.powi(2) + sign * scale.recip().powi(2))
+                .sqrt()
+                .recip();
+            let gains = ac(&deck, &[1.0, 10.0], "p");
+            assert_eq!(gains.len(), 2);
+            for gain in gains {
+                assert!(
+                    (gain - expected).norm() < 1e-8,
+                    "{op} at {scale:e} returned {gain}"
+                );
+            }
+        }
+    }
+}
+
 /// `ac_stim` drives the AC sweep: magnitude one by default, the given
 /// magnitude and phase (in radians) otherwise, into a potential or out of a
 /// node as a current. It is zero in a transient run.
