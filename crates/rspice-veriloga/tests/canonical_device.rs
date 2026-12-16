@@ -28,7 +28,11 @@ mod filter_cases;
 mod portable_math;
 #[path = "support/portable_vectors.rs"]
 mod portable_vectors;
+#[path = "canonical_device/runtime_host.rs"]
+mod runtime_host;
 mod support;
+#[path = "canonical_device/tasks.rs"]
+mod tasks;
 
 use support::model_root;
 

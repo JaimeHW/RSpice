@@ -2126,7 +2126,7 @@ impl<'a> Emitter<'a> {
             }
             // A generated model has no task table at run time, so it journals
             // the whole typed argument list, literals included.
-            CfgValueKind::AnalogTask(task) if task.kind.is_output() => {
+            CfgValueKind::AnalogTask(task) if task.kind.records_operands() => {
                 use crate::analog_tasks::AnalogTaskOperand;
                 let arguments = task
                     .arguments

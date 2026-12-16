@@ -3186,7 +3186,7 @@ impl ModelPlan {
                 .chain(self.initialization.iter().map(|plan| &plan.function))
                 .any(|function| {
                     function.values.iter().any(|value|
-                    matches!(&value.kind, CfgValueKind::AnalogTask(task) if task.kind.is_output())
+                    matches!(&value.kind, CfgValueKind::AnalogTask(task) if task.kind.records_operands())
                 )
                 })
         {
@@ -5636,6 +5636,18 @@ let idtmod_branch_derivative = |primal: f64, ic: f64, modulus: f64, offset: f64,
         sites
     }
 
+    fn has_task_host(&self) -> bool {
+        use crate::analog_tasks::AnalogTaskKind;
+        std::iter::once(&self.function)
+            .chain(self.initialization.iter().map(|plan| &plan.function))
+            .any(|function| {
+                function.values.iter().any(|value| {
+                    matches!(&value.kind, CfgValueKind::AnalogTask(task)
+                        if matches!(task.kind, AnalogTaskKind::Stop | AnalogTaskKind::Fatal))
+                })
+            })
+    }
+
     fn has_analog_tasks(&self) -> bool {
         self.has_newton_tasks()
             || self.initialization.iter().any(|plan| {
@@ -5672,6 +5684,19 @@ let idtmod_branch_derivative = |primal: f64, ic: f64, modulus: f64, offset: f64,
             extensions
                 .new_initializers
                 .push_str("            analog_effects: None,\n");
+        }
+        if self.has_task_host() {
+            let runtime = &options.runtime_path;
+            let _ = writeln!(
+                extensions.impl_methods,
+                r#"    /// Deliver the entire accepted queue to the analysis host, in execution order.
+    /// The host owns formatting and run control, including the exit status of a fatal call.
+    pub fn visit_accepted_analog_tasks(&mut self, instance:&str, model:&str, consume:&mut dyn FnMut({runtime}::AnalogTaskEvent<'_>)) {{
+        for call in self.drain_analog_tasks() {{
+            consume({runtime}::AnalogTaskEvent {{ instance, model, call, source: None, files: None }});
+        }}
+    }}"#
+            );
         }
         self.push_limit_state_fields(&mut extensions);
         self.push_timestep_bound_state_fields(&mut extensions);
@@ -6611,7 +6636,7 @@ impl Wants {
                 self.analog_tasks = true;
                 self.time = true;
                 if let CfgValueKind::AnalogTask(task) = kind {
-                    self.analog_output |= task.kind.is_output();
+                    self.analog_output |= task.kind.records_operands();
                 }
             }
             CfgValueKind::Parameter(_) => self.parameters = true,
@@ -6697,16 +6722,9 @@ fn reject_unsupported_kinds(
                     format!("an unresolved flow probe on {branch}"),
                 ));
             }
-            // A generated model has no file table, no run control past
-            // `$finish`, and journals one accepted evaluation's output only.
+            // File and per-evaluation output require additional host support.
             CfgValueKind::AnalogTask(task)
-                if task.kind.writes_file()
-                    || task.kind.writes_every_evaluation()
-                    || matches!(
-                        task.kind,
-                        crate::analog_tasks::AnalogTaskKind::Stop
-                            | crate::analog_tasks::AnalogTaskKind::Fatal
-                    ) =>
+                if task.kind.writes_file() || task.kind.writes_every_evaluation() =>
             {
                 return Err(unsupported(
                     artifact,
