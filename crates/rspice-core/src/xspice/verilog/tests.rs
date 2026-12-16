@@ -2601,3 +2601,36 @@ fn standalone_localparam_evaluation_respects_wildcard_functions_and_specialized_
         run_digital_testbench(&[(std::path::PathBuf::from("bad.v"), invalid)], &options).is_err()
     );
 }
+
+#[test]
+fn positional_ports_bind_disjoint_ranges_preserve_undriven_bits_and_join_inouts() {
+    let source = r#"
+      module part(.first(a[7:6]), , .rest({b,a[3:2]}), .out(y[5:0]));
+        input [7:2] a;
+        input b;
+        output [5:0] y;
+        assign y={b,a[7:3]};
+      endmodule
+      module jumper(x,x); inout x; endmodule
+      module top;
+        wire [5:0] y;
+        wire left,right;
+        reg drive;
+        assign right=drive;
+        jumper j(left,right);
+        part p(2'b01,,3'b110,y);
+        initial begin
+          drive=0; #1 $display("%b %b %b",p.a,y,left);
+          drive=1; #1 $display("%b",left);
+        end
+      endmodule
+    "#;
+    let options = HdlTestbenchOptions {
+        verilog_mode: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        stdout(&testbench(&[("ports.v", source)], &options)),
+        "01zz10 101zz1 0\n1\n"
+    );
+}

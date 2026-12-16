@@ -151,7 +151,7 @@ fn digital_declarations_resolve_their_shape() {
 }
 
 #[test]
-fn non_ansi_port_expressions_are_refused_at_the_header() {
+fn non_ansi_port_expressions_require_declared_terminals() {
     for ports in [".a(b)", "a[7:4], a[2:0]", "{a,b}", ",a,b", "a,a"] {
         let error = parse_error(&format!("module mapped({ports}); endmodule"));
         assert!(
@@ -160,6 +160,15 @@ fn non_ansi_port_expressions_are_refused_at_the_header() {
         );
     }
     parse("module ordinary(a,b); input a,b; endmodule");
+    parse("module mapped(.name({a,b}),q[3:2],); input a,b; output [3:0] q; endmodule");
+    for bad in [
+        "module bad(.name({a,b})); input a; output b; endmodule",
+        "module bad(.alias(q)); input q; electrical q; endmodule",
+        "module bad(.same(a),.same(b)); input a,b; endmodule",
+    ] {
+        let error = parse_error(bad);
+        assert!(error.contains("non-ANSI module port mapping"), "{error}");
+    }
 }
 
 /// IEEE 1364-2005 section 12.3.3: a port declaration carries the same
