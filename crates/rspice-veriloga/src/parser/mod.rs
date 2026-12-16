@@ -1050,7 +1050,7 @@ impl<'a> Parser<'a> {
                 let span = self.current_span();
                 let name = self.expect_identifier("attribute name")?;
                 let value = if self.match_token(TokenKind::Assign_) {
-                    Some(self.parse_attribute_value()?)
+                    Some(self.parse_expression()?)
                 } else {
                     None
                 };
@@ -1080,30 +1080,14 @@ impl<'a> Parser<'a> {
         Ok(attrs)
     }
 
-    /// Parse a restricted attribute value: constant primary with optional sign
-    fn parse_attribute_value(&mut self) -> Result<Expression, ParseError> {
-        let start = self.current_span();
-        if self.match_token(TokenKind::Minus) {
-            let operand = self.parse_attribute_value()?;
-            return Ok(Expression::Unary(UnaryExpr {
-                op: UnaryOp::Neg,
-                operand: Box::new(operand),
-                span: start.extend(self.previous_span()),
-            }));
+    /// An operator's attributes have no simulation effect. Keep the ordinary
+    /// expression path free of attribute allocation or parsing.
+    #[inline]
+    fn operator_attributes(&mut self) -> Result<(), ParseError> {
+        if self.check(TokenKind::LParen) && self.peek_is(TokenKind::Star) {
+            self.parse_attributes()?;
         }
-        match self.current().kind {
-            TokenKind::IntegerLiteral
-            | TokenKind::RealLiteral
-            | TokenKind::StringLiteral
-            | TokenKind::Identifier => self.parse_primary(),
-            TokenKind::LParen => {
-                self.advance();
-                let expr = self.parse_expression()?;
-                self.expect(TokenKind::RParen)?;
-                Ok(expr)
-            }
-            _ => Err(self.error(ParseErrorKind::InvalidExpression)),
-        }
+        Ok(())
     }
 
     /// Parse a module item (declaration or statement)
@@ -1625,6 +1609,7 @@ impl<'a> Parser<'a> {
         self.expect(TokenKind::LParen)?;
         let mut connections = Vec::new();
         if !self.check(TokenKind::RParen) {
+            self.parse_attributes()?;
             let named = self.check(TokenKind::Dot);
             loop {
                 let start = self.current_span();
@@ -1658,6 +1643,7 @@ impl<'a> Parser<'a> {
                 if !self.match_token(TokenKind::Comma) {
                     break;
                 }
+                self.parse_attributes()?;
                 if self.check(TokenKind::Dot) != named {
                     return Err(
                         self.unsupported_current("mixed named and ordered module port connections")
@@ -3509,6 +3495,7 @@ impl<'a> Parser<'a> {
             if !self.match_token(TokenKind::Question) {
                 break condition;
             }
+            self.operator_attributes()?;
             let then_expr = self.parse_expression()?;
             self.expect(TokenKind::Colon)?;
             arms.push((condition, then_expr, start));
@@ -3526,6 +3513,7 @@ impl<'a> Parser<'a> {
         let mut left = self.parse_and()?;
 
         while self.match_token(TokenKind::Or) {
+            self.operator_attributes()?;
             let right = self.parse_and()?;
             left = Expression::Binary(BinaryExpr {
                 op: BinaryOp::Or,
@@ -3544,6 +3532,7 @@ impl<'a> Parser<'a> {
         let mut left = self.parse_bit_or()?;
 
         while self.match_token(TokenKind::And) {
+            self.operator_attributes()?;
             let right = self.parse_bit_or()?;
             left = Expression::Binary(BinaryExpr {
                 op: BinaryOp::And,
@@ -3562,6 +3551,7 @@ impl<'a> Parser<'a> {
         let mut left = self.parse_bit_xor()?;
 
         while self.match_token(TokenKind::BitOr) {
+            self.operator_attributes()?;
             let right = self.parse_bit_xor()?;
             left = Expression::Binary(BinaryExpr {
                 op: BinaryOp::BitOr,
@@ -3589,6 +3579,7 @@ impl<'a> Parser<'a> {
                 _ => break,
             };
             self.advance();
+            self.operator_attributes()?;
             let right = self.parse_bit_and()?;
             let span = start.extend(self.previous_span());
             left = if xnor {
@@ -3616,6 +3607,7 @@ impl<'a> Parser<'a> {
         let mut left = self.parse_equality()?;
 
         while self.match_token(TokenKind::BitAnd) {
+            self.operator_attributes()?;
             let right = self.parse_equality()?;
             left = Expression::Binary(BinaryExpr {
                 op: BinaryOp::BitAnd,
@@ -3649,6 +3641,7 @@ impl<'a> Parser<'a> {
             let negate = self.check(TokenKind::CaseNe);
             self.advance();
 
+            self.operator_attributes()?;
             let right = self.parse_relational()?;
             let span = start.extend(self.previous_span());
             left = match op {
@@ -3696,6 +3689,7 @@ impl<'a> Parser<'a> {
                 _ => break,
             };
 
+            self.operator_attributes()?;
             let right = self.parse_shift()?;
             left = Expression::Binary(BinaryExpr {
                 op,
@@ -3720,6 +3714,7 @@ impl<'a> Parser<'a> {
             // holding one refuse by name rather than shift the wrong bits in.
             if matches!(self.current().kind, TokenKind::ArithShr) {
                 self.advance();
+                self.operator_attributes()?;
                 let right = self.parse_additive()?;
                 left =
                     Expression::Digital(DigitalExpr::ArithmeticShiftRight(ArithmeticShiftExpr {
@@ -3741,6 +3736,7 @@ impl<'a> Parser<'a> {
                 _ => break,
             };
 
+            self.operator_attributes()?;
             let right = self.parse_additive()?;
             left = Expression::Binary(BinaryExpr {
                 op,
@@ -3775,6 +3771,7 @@ impl<'a> Parser<'a> {
                 _ => break,
             };
 
+            self.operator_attributes()?;
             let right = self.parse_multiplicative()?;
             left = Expression::Binary(BinaryExpr {
                 op,
@@ -3794,7 +3791,8 @@ impl<'a> Parser<'a> {
 
         loop {
             let op = match self.current().kind {
-                TokenKind::Star => {
+                // The closing `*)` of an attribute follows its final value.
+                TokenKind::Star if !self.peek_is(TokenKind::RParen) => {
                     self.advance();
                     BinaryOp::Mul
                 }
@@ -3809,6 +3807,7 @@ impl<'a> Parser<'a> {
                 _ => break,
             };
 
+            self.operator_attributes()?;
             let right = self.parse_power()?;
             left = Expression::Binary(BinaryExpr {
                 op,
@@ -3827,6 +3826,7 @@ impl<'a> Parser<'a> {
         let mut left = self.parse_unary()?;
 
         while self.match_token(TokenKind::StarStar) {
+            self.operator_attributes()?;
             let right = self.parse_unary()?;
             left = Expression::Binary(BinaryExpr {
                 op: BinaryOp::Pow,
@@ -3844,6 +3844,7 @@ impl<'a> Parser<'a> {
         let start = self.current_span();
 
         if let Some(op) = self.reduction_operator() {
+            self.operator_attributes()?;
             self.reject_unary_operand()?;
             let operand = self.parse_unary()?;
             return Ok(Expression::Digital(DigitalExpr::Reduction(ReductionExpr {
@@ -3874,6 +3875,7 @@ impl<'a> Parser<'a> {
         };
 
         if let Some(op) = op {
+            self.operator_attributes()?;
             self.reject_unary_operand()?;
             let operand = self.parse_unary()?;
             return Ok(Expression::Unary(UnaryExpr {
@@ -5016,6 +5018,31 @@ mod tests {
         ] {
             assert_eq!(net(name).kind, kind, "{name}");
         }
+    }
+
+    #[test]
+    fn attributes_accept_expressions_and_operator_or_connection_sites() {
+        let module = parse_module(
+            r#"module annotated(input wire [3:0] a, b, output wire y);
+            localparam integer n = 2;
+            (* cost = n * 3 + 1, mask = {n{2'b01}}, enabled = !n ? 0 : n[0] *) wire [3:0] tmp;
+            assign tmp = - (* name = "neg" *) a + (* adder *) b;
+            assign y = tmp[0] ? (* mux *) &tmp : 0;
+            cell_a one((* input_pin *) .p(a), (* data *) .q(b));
+            cell_a two((* input_pin *) a, (* data *) b);
+            endmodule"#,
+        );
+        assert_eq!(module.continuous_assigns.len(), 2);
+        assert!(matches!(
+            module.instances[0].connections[0],
+            Connection::Named { .. }
+        ));
+        assert!(matches!(
+            module.instances[1].connections[1],
+            Connection::Ordered { .. }
+        ));
+        parse_error("module bad; (* cost = 2 + *) wire a; endmodule");
+        parse_error("module bad; wire a; assign a = 2 *); endmodule");
     }
 
     /// An unknown directive's operand must leave with the directive. Before
