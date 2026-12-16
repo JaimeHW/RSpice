@@ -1770,7 +1770,12 @@ endmodule
     // `idt` is written with its initial condition: the one-argument form is
     // given a solver equation by semantic lowering rather than an integrator
     // node, so it never reaches the kind this row is about.
-    let emitted: [EmittedCase; 8] = [
+    let emitted: [EmittedCase; 9] = [
+        (
+            "transition",
+            "transition(V(p,n),0.0,2e-9,1e-9,1e-12)",
+            |kind| matches!(kind, CfgValueKind::Transition { .. }),
+        ),
         ("slew", "1.0e-3 * slew(V(p, n),1.0e6)", |kind| {
             matches!(kind, CfgValueKind::Slew { .. })
         }),

@@ -565,6 +565,13 @@ endmodule
 "#,
             "rate-limited slew",
         ),
+        // Deferred event controls still require an accepted-event host.
+        (
+            "timer",
+            "module guarded(p,n); inout p,n; electrical p,n; real w;
+             analog begin @(timer(1e-6)) w=1; I(p,n)<+w; end endmodule",
+            "timer",
+        ),
     ];
     let qualification_only = RuntimeQualificationOptions {
         generated_rust: true,
@@ -578,7 +585,7 @@ endmodule
         let generated = report.targets.get(RuntimeTarget::GeneratedRust);
         if matches!(
             operator,
-            "Laplace" | "Zi" | "absdelay" | "rate-limited slew"
+            "Laplace" | "Zi" | "absdelay" | "rate-limited slew" | "transition"
         ) {
             assert_eq!(
                 generated.readiness,
