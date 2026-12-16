@@ -199,7 +199,7 @@ jobs:
   veriloga-corpus:
     name: Verilog-A corpus gates (Linux)
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 240
     # Every gate after the first carries `if: ${{ !cancelled() }}`: the gates
     # are independent, and a red one must not leave the rest unrun.
     steps:
@@ -292,23 +292,29 @@ jobs:
         # construct the production VerilogADevice, and reject any interpreter
         # fallback. They are release-only and ignored by ordinary cargo test.
         if: ${{ !cancelled() }}
+        shell: bash
         env:
           RUST_MIN_STACK: "67108864"
+          # The cache always keeps the newest image. Evict prior models between rows.
+          RSPICE_VERILOGA_NATIVE_CACHE_MAX_BYTES: "1"
         run: >-
           cargo test --locked --release -p rspice-veriloga --features native --lib
           native_x64_shipped_model_devices_run_without_interpreter_fallback
           -- --ignored --nocapture --test-threads=1
+          2>&1 | python3 -u tools/ci/check_native_census.py
       - name: Shipped native x64 finite entries match bytecode
         # Independent backend agreement over every finite current, charge, and
         # Jacobian entry catches native lowering errors that merely-finite
         # smoke tests cannot detect.
         if: ${{ !cancelled() }}
+        shell: bash
         env:
           RUST_MIN_STACK: "67108864"
         run: >-
           cargo test --locked --release -p rspice-veriloga --features native --lib
           native_x64_shipped_model_finite_entries_match_bytecode_reference
           -- --ignored --nocapture --test-threads=1
+          2>&1 | python3 -u tools/ci/check_native_census.py
       - name: Shipped machine code is the code that was last measured
         # The strongest identity gate the Verilog-A backend has, and until now
         # the only one nothing ran: `#[ignore]`d so no lane pays for it, and

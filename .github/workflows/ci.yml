@@ -456,7 +456,7 @@ jobs:
   test-linux-native:
     name: Test Verilog-A native JIT (Linux x64)
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 150
     env:
       CARGO_BUILD_JOBS: "2"
     steps:
@@ -532,11 +532,15 @@ jobs:
       - name: Test Verilog-A native contract (Linux x64 release)
         run: cargo test --locked -p rspice-veriloga --release --features native-bytecode-contract-tests --test native_contract -- --test-threads=1
       - name: Qualify full shipped device census through the x64 JIT (Linux x64)
+        shell: bash
         env:
           RUST_MIN_STACK: "67108864"
+          # The cache always keeps the newest image. Evict prior models between rows.
+          RSPICE_VERILOGA_NATIVE_CACHE_MAX_BYTES: "1"
         run: >-
           cargo test --locked --release -p rspice-veriloga --features native
           --test native_shipped_models -- --ignored --nocapture --test-threads=1
+          2>&1 | python3 -u tools/ci/check_native_census.py
       - name: Smoke Verilog-A native JIT benchmark gate (Linux x64)
         run: >-
           cargo run --locked -p rspice-bench --release -- native-jit
@@ -549,7 +553,7 @@ jobs:
   test-windows:
     name: Build & unit test (Windows)
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust toolchain
@@ -595,6 +599,16 @@ jobs:
         run: cargo test --locked -p rspice-veriloga --features native-bytecode-contract-tests --test route_parity -- --test-threads=1
       - name: Verilog-A native multiplicity tests
         run: cargo test --locked -p rspice-veriloga --features native-bytecode-contract-tests --test mfactor -- --test-threads=1
+      - name: Qualify full shipped device census through the x64 JIT (Windows x64)
+        shell: bash
+        env:
+          RUST_MIN_STACK: "67108864"
+          # The cache always keeps the newest image. Evict prior models between rows.
+          RSPICE_VERILOGA_NATIVE_CACHE_MAX_BYTES: "1"
+        run: >-
+          cargo test --locked --release -p rspice-veriloga --features native
+          --test native_shipped_models -- --ignored --nocapture --test-threads=1
+          2>&1 | python -u tools/ci/check_native_census.py
       - name: Smoke Verilog-A native JIT benchmark gate
         run: >-
           cargo run --locked -p rspice-bench --release -- native-jit
@@ -607,7 +621,7 @@ jobs:
   test-macos-x64-native:
     name: Test Verilog-A native JIT (macOS Intel x64)
     runs-on: macos-15-intel
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Verify Intel x64 runner
@@ -654,12 +668,16 @@ jobs:
       - name: Test Verilog-A native JIT contracts
         run: cargo test --locked -p rspice-veriloga --features native-bytecode-contract-tests --test native_contract -- --test-threads=1
       - name: Qualify full shipped device census through the x64 JIT (macOS Intel x64)
+        shell: bash
         env:
           RUSTFLAGS: -D warnings
           RUST_MIN_STACK: "67108864"
+          # The cache always keeps the newest image. Evict prior models between rows.
+          RSPICE_VERILOGA_NATIVE_CACHE_MAX_BYTES: "1"
         run: >-
           cargo test --locked --release -p rspice-veriloga --features native
           --test native_shipped_models -- --ignored --nocapture --test-threads=1
+          2>&1 | python3 -u tools/ci/check_native_census.py
       - name: Gate Verilog-A native JIT performance
         run: >-
           cargo run --locked -p rspice-bench --release -- native-jit
@@ -672,7 +690,7 @@ jobs:
   test-aarch64-native:
     name: Test Verilog-A native JIT (${{ matrix.label }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
@@ -736,12 +754,16 @@ jobs:
       - name: Test core transient suite through the native JIT
         run: cargo test --locked -p rspice-core --features veriloga-native --test veriloga_transient -- --test-threads=1
       - name: Qualify full shipped device census through the AArch64 JIT
+        shell: bash
         env:
           RUSTFLAGS: -D warnings
           RUST_MIN_STACK: "67108864"
+          # The cache always keeps the newest image. Evict prior models between rows.
+          RSPICE_VERILOGA_NATIVE_CACHE_MAX_BYTES: "1"
         run: >-
           cargo test --locked --release -p rspice-veriloga --features native
           --test native_shipped_models -- --ignored --nocapture --test-threads=1
+          2>&1 | ${{ runner.os == 'Windows' && 'python' || 'python3' }} -u tools/ci/check_native_census.py
       - name: Gate AArch64 native JIT performance
         run: >-
           cargo run --locked -p rspice-bench --release -- native-jit
