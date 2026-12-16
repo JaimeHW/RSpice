@@ -2807,3 +2807,44 @@ fn standalone_packed_rows_are_unsigned_slices_in_declaration_order() {
         );
     }
 }
+
+#[test]
+fn packed_row_indices_are_self_determined_and_never_wrap_into_other_rows() {
+    let source = r#"
+      module top;
+        reg [3:0][3:0] word;
+        reg [-2:1][3:0] reverse;
+        reg [63:0] large_i;
+        reg [127:0] huge_i;
+        reg signed [3:0] negative;
+        reg [1:0] three;
+        reg [3:0] saved;
+        integer calls;
+        function [1:0] pick(input [1:0] row);
+          begin calls=calls+1; pick=row; end
+        endfunction
+        initial begin
+          word=16'hc852;
+          reverse=16'h74ae;
+          large_i=64'h4000000000000000;
+          huge_i=128'h40000000000000000000000000000000;
+          $display("%h %h",word[large_i],word[huge_i]);
+          word[large_i]=0;
+          word[huge_i]=1;
+          calls=0;
+          saved=word[pick(2)];
+          negative=-1;
+          three=3;
+          $display("%h %h %h %h %0d",word,reverse[negative],word[three+2'd1],saved,calls);
+        end
+      endmodule
+    "#;
+    let options = HdlTestbenchOptions {
+        verilog_mode: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        stdout(&testbench(&[("index.v", source)], &options)),
+        "x x\nc852 4 2 8 1\n"
+    );
+}
