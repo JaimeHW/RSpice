@@ -559,7 +559,11 @@ mod tests {
         let (reference, other) = (5.0e8, 2.0e6);
         let realized =
             realize_shaped_processes(&CircuitData::new(), &[], &[&at(reference)], reference);
-        let descriptor = realized[0].as_ref().expect("realizes").descriptor.clone();
+        let descriptor = match realized[0].as_ref().expect("realizes") {
+            ShapedRealization::Rational(descriptor) => descriptor,
+            #[cfg(feature = "veriloga")]
+            ShapedRealization::History(_) => panic!("a generated first-order gain must be rational"),
+        };
         assert_eq!(descriptor.states, 0);
         assert_eq!(descriptor.entries[0].g, 2.0);
         assert!((descriptor.entries[0].c - 3.0).abs() < 1.0e-15);
