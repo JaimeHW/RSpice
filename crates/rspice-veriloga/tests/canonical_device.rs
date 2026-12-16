@@ -8379,12 +8379,11 @@ mod analog_files {
     include_str!("../../rspice-veriloga-runtime/src/analog_files.rs"),
     r#"
 }
-pub use analog_files::AnalogFileTable;
-mod analog_effects {
-"#,
-    include_str!("../../rspice-veriloga-runtime/src/analog_effects.rs"),
-    r#"
-}
+pub use analog_files::{AnalogFileOpen, AnalogFileTable};
+#[path = r""#,
+    env!("CARGO_MANIFEST_DIR"),
+    r#"/../rspice-veriloga-runtime/src/analog_effects.rs"]
+mod analog_effects;
 pub mod runtime {
     pub use crate::PortableMath;
     pub mod arithmetic {

@@ -7,6 +7,7 @@
 //! them. Batch run control, including `$fatal`, belongs to the accepted
 //! execution point, never a rejected solver iteration.
 
+#[path = "analog_effects/generated.rs"]
 mod generated;
 pub use generated::{GeneratedTaskStatus, GeneratedTermination};
 
