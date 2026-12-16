@@ -485,6 +485,9 @@ struct Emitter<'a> {
     source: String,
     declared: HashSet<ValueId>,
     loop_headers: HashSet<BlockId>,
+    /// Structured regions are emitted once. A second entry means the
+    /// supposed exit was an edge inside the same cycle.
+    emitted_loops: HashSet<BlockId>,
     /// Header instructions read in another CFG block need bindings outside
     /// the Rust loop. Header-local predicates retain ordinary `let` bindings.
     loop_header_exports: HashSet<ValueId>,
@@ -554,6 +557,7 @@ impl<'a> Emitter<'a> {
             source: String::new(),
             declared: HashSet::new(),
             loop_headers: back_edge_targets(function),
+            emitted_loops: HashSet::new(),
             loop_header_exports: HashSet::new(),
             post_dominators: immediate_post_dominators(function),
             predecessor_counts: predecessor_counts(function),
@@ -1036,14 +1040,16 @@ impl<'a> Emitter<'a> {
                 return Ok(());
             }
             if self.loop_headers.contains(&current) {
-                if let Some(exit) = self.loop_exit(current) {
-                    pending.push(Pending::Region {
-                        block: exit,
-                        stop,
-                        depth,
-                    });
+                if !self.emitted_loops.insert(current) {
+                    return Err(EmitError::UnstructuredControlFlow(current));
                 }
-                let steps = self.emit_loop(current, depth)?;
+                let (test, exit) = self.loop_test(current)?;
+                pending.push(Pending::Region {
+                    block: exit,
+                    stop,
+                    depth,
+                });
+                let steps = self.emit_loop(current, test, exit, depth)?;
                 pending.extend(steps.into_iter().rev());
                 return Ok(());
             }
@@ -1480,7 +1486,13 @@ impl<'a> Emitter<'a> {
     /// `loop { .. if !c { break } .. }` for the header/body/exit triple the
     /// lowering builds.
     /// Returns the steps, in order, that emit the body and close the loop.
-    fn emit_loop(&mut self, header: BlockId, depth: usize) -> Result<Vec<Pending>, EmitError> {
+    fn emit_loop(
+        &mut self,
+        header: BlockId,
+        test: BlockId,
+        exit: BlockId,
+        depth: usize,
+    ) -> Result<Vec<Pending>, EmitError> {
         // The carried variables enter with the values the edge into the loop
         // supplied, and are reassigned on the back edge.
         for param in &self.function.block(header).params.clone() {
@@ -1499,7 +1511,15 @@ impl<'a> Emitter<'a> {
             }
         }
         self.line(depth, "loop{");
-        self.instructions(header, depth + 1)?;
+        // The condition can itself contain diamonds (a ternary or a
+        // guarded logical operand). Emit them inside the loop, up to the
+        // branch that actually chooses between the body and the exit.
+        if test != header {
+            self.loop_headers.remove(&header);
+            self.block(header, Some(test), depth + 1)?;
+            self.loop_headers.insert(header);
+        }
+        self.instructions(test, depth + 1)?;
 
         let CfgTerminator::Branch {
             condition,
@@ -1507,18 +1527,26 @@ impl<'a> Emitter<'a> {
             then_args,
             else_target,
             else_args,
-        } = self.function.block(header).terminator.clone()
+        } = self.function.block(test).terminator.clone()
         else {
-            return Err(EmitError::UnstructuredControlFlow(header));
+            return Err(EmitError::UnstructuredControlFlow(test));
         };
-        let (body, body_args, exit, exit_args) =
-            if self.reaches_back_to(then_target, header, else_target) {
-                (then_target, then_args, else_target, else_args)
-            } else {
-                (else_target, else_args, then_target, then_args)
-            };
+        let (body, body_args, exit_args, condition) = if exit == else_target {
+            (
+                then_target,
+                then_args,
+                else_args,
+                self.false_operand(condition),
+            )
+        } else {
+            (
+                else_target,
+                else_args,
+                then_args,
+                self.truth_operand(condition),
+            )
+        };
 
-        let condition = self.false_operand(condition);
         self.line(depth + 1, &format!("if {condition}{{"));
         self.pass_arguments(exit, &exit_args, depth + 2);
         self.line(depth + 2, "break;");
@@ -1540,20 +1568,38 @@ impl<'a> Emitter<'a> {
         ])
     }
 
-    fn loop_exit(&self, header: BlockId) -> Option<BlockId> {
-        let CfgTerminator::Branch {
-            then_target,
-            else_target,
-            ..
-        } = self.function.block(header).terminator
-        else {
-            return None;
-        };
-        if self.reaches_back_to(then_target, header, else_target) {
-            Some(else_target)
-        } else {
-            Some(then_target)
+    /// Follow joins of the expression computing the test. A branch is
+    /// the loop decision only when one edge exits directly at the join
+    /// and the other can return to the header without passing that join.
+    /// This also distinguishes a one-sided conditional from a loop exit.
+    fn loop_test(&self, header: BlockId) -> Result<(BlockId, BlockId), EmitError> {
+        let mut current = header;
+        let mut seen = HashSet::new();
+        while seen.insert(current) {
+            if current != header && self.loop_headers.contains(&current) {
+                break;
+            }
+            match self.function.block(current).terminator {
+                CfgTerminator::Jump { target, .. } => current = target,
+                CfgTerminator::Branch {
+                    then_target,
+                    else_target,
+                    ..
+                } => {
+                    let Some(join) = self.join_of(current) else {
+                        break;
+                    };
+                    if (else_target == join && self.reaches_back_to(then_target, header, join))
+                        || (then_target == join && self.reaches_back_to(else_target, header, join))
+                    {
+                        return Ok((current, join));
+                    }
+                    current = join;
+                }
+                _ => break,
+            }
         }
+        Err(EmitError::UnstructuredControlFlow(header))
     }
 
     /// Whether `candidate` leads back to `header` without passing `other`.

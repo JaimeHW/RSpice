@@ -2313,6 +2313,39 @@ fn nodeset_capability_tracks_simulation_code_across_runtime_and_generated_models
 }
 
 #[test]
+fn generated_loop_tests_recompute_guarded_operands_and_ternaries() {
+    let (state, stamp, noise) = generated_parts(
+        r#"module conditional_loop(p,n);
+inout p,n; electrical p,n; integer i,j;
+analog begin
+    i=0; j=0;
+    while (V(p,n)>0 ? i<2 : i<1) i=i+1;
+    while (j<2 && (2/(2-j))>0) j=j+1;
+    I(p,n)<+10*i+j;
+end
+endmodule"#,
+        "conditional loop tests",
+    );
+    run_generated_main(
+        "conditional loop tests",
+        &state,
+        &stamp,
+        &noise,
+        r#"
+let mut instance = device::state::Instance::new(&[0,1]);
+for (voltage, expected) in [(1.0,22.0),(-1.0,12.0)] {
+    let ctx = runtime::GeneratedEvalContext { voltages: &[voltage,0.0], temperature: 300.0 };
+    let mut sink = [0.0];
+    instance.stamp(&ctx, &mut runtime::GeneratedStamper { sink: Some(&mut sink) });
+    assert_eq!(sink[0],expected);
+    assert!(!ctx.evaluation_failed());
+}
+"#,
+    )
+    .expect("guarded loop headers compile and execute");
+}
+
+#[test]
 fn generated_boolean_initializers_and_uninitialized_loop_locals_are_numeric() {
     let (state, stamp, noise) = generated_parts(
         r#"module initial_loop(p,n);
