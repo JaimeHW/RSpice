@@ -906,6 +906,8 @@ impl NegativeNoiseReports {
 pub struct VerilogADevice {
     /// Compiler-proven eligibility for externally weighted F/Q integration.
     one_step_dae_split_safe: bool,
+    /// A ddt tangent flows through an assignment, outside direct charge extraction.
+    has_assigned_ddt: bool,
     /// Device instance name
     pub name: SmolStr,
     /// Compiled model, shared between clones. Newton line-search snapshots
@@ -1020,6 +1022,7 @@ impl Clone for VerilogADevice {
     fn clone(&self) -> Self {
         let Self {
             one_step_dae_split_safe,
+            has_assigned_ddt,
             name,
             model,
             context,
@@ -1060,6 +1063,7 @@ impl Clone for VerilogADevice {
         } = self;
         Self {
             one_step_dae_split_safe: one_step_dae_split_safe.clone(),
+            has_assigned_ddt: *has_assigned_ddt,
             name: name.clone(),
             model: model.clone(),
             context: context.clone(),
@@ -1103,6 +1107,7 @@ impl Clone for VerilogADevice {
     fn clone_from(&mut self, source: &Self) {
         let Self {
             one_step_dae_split_safe,
+            has_assigned_ddt,
             name,
             model,
             context,
@@ -1143,6 +1148,7 @@ impl Clone for VerilogADevice {
         } = source;
         self.one_step_dae_split_safe
             .clone_from(one_step_dae_split_safe);
+        self.has_assigned_ddt = *has_assigned_ddt;
         self.name.clone_from(name);
         self.model.clone_from(model);
         self.context.clone_from(context);
@@ -3314,6 +3320,7 @@ impl VerilogADevice {
             canonical_noise_plan,
             negative_noise_reports: NegativeNoiseReports::default(),
             one_step_dae_split_safe,
+            has_assigned_ddt: false,
             #[cfg(not(any(
                 feature = "native",
                 all(feature = "wasm-jit", target_arch = "wasm32")
@@ -5107,13 +5114,21 @@ impl VerilogADevice {
         use crate::canonical_ir::state::CanonicalStateOperator;
 
         let mut slots = Vec::new();
-        Self::for_each_bytecode_program(&self.model, true, &mut |program| {
+        Self::for_each_bytecode_program(&self.model, true, &mut |program, assigned| {
             for instruction in &program.instructions {
                 // `DdtDerivativeState` addresses the same record as its
                 // primal site, so the dedup below keeps one entry for both.
                 if let Some(slot) = CanonicalStateOperator::Ddt.bytecode_slot(instruction) {
                     slots.push(slot);
                 }
+                // The row integration rewrite can move a guarded assignment's
+                // operator to its stamp and leave a marker at the original site.
+                self.has_assigned_ddt |= assigned
+                    && matches!(
+                        instruction,
+                        Instruction::DdtDerivativeState(_)
+                            | Instruction::RowIntegratedDdtDerivative
+                    );
             }
         });
 
@@ -5140,11 +5155,12 @@ impl VerilogADevice {
     /// the analog body uses. `include_noise` is what separates them. A state
     /// record inside the noise specialization still has to rotate on an
     /// accepted step, so the charge walk takes it; nothing in it reaches a
-    /// small-signal descriptor, so the operator scan does not.
+    /// small-signal descriptor, so the operator scan does not. The callback
+    /// flag identifies the ordinary assignment pass.
     fn for_each_bytecode_program(
         model: &CompiledModel,
         include_noise: bool,
-        scan_program: &mut impl FnMut(&crate::codegen::BytecodeProgram),
+        scan_program: &mut impl FnMut(&crate::codegen::BytecodeProgram, bool),
     ) {
         fn scan_steps(
             steps: &[AssignmentStep],
@@ -5167,9 +5183,13 @@ impl VerilogADevice {
             }
         }
 
-        scan_steps(&model.assignment_steps, &mut *scan_program);
+        scan_steps(&model.assignment_steps, &mut |program| {
+            scan_program(program, true)
+        });
+        let mut scan_program =
+            |program: &crate::codegen::BytecodeProgram| scan_program(program, false);
         if include_noise {
-            scan_steps(&model.noise_assignment_steps, &mut *scan_program);
+            scan_steps(&model.noise_assignment_steps, &mut scan_program);
         }
         for stamp in &model.stamp_programs {
             if let Some(condition) = &stamp.static_condition {
@@ -5293,7 +5313,7 @@ impl VerilogADevice {
         ];
 
         let mut seen = [false; NAMES.len()];
-        Self::for_each_bytecode_program(&self.model, false, &mut |program| {
+        Self::for_each_bytecode_program(&self.model, false, &mut |program, _| {
             for instruction in &program.instructions {
                 match instruction {
                     Instruction::LastCrossingState(_) => seen[9] = true,
@@ -5327,7 +5347,7 @@ impl VerilogADevice {
 
         let carried = self.model.periodic_derivative_slots().unwrap_or_default();
         let mut sites = std::collections::BTreeSet::new();
-        Self::for_each_bytecode_program(&self.model, false, &mut |program| {
+        Self::for_each_bytecode_program(&self.model, false, &mut |program, _| {
             for instruction in &program.instructions {
                 let (kind, slot) = match instruction {
                     Instruction::IdtState(slot) | Instruction::IdtDerivativeState(slot) => {
@@ -5539,7 +5559,7 @@ impl VerilogADevice {
         operators: [crate::canonical_ir::state::CanonicalStateOperator; N],
     ) -> [bool; N] {
         let mut seen = [false; N];
-        Self::for_each_bytecode_program(&self.model, false, &mut |program| {
+        Self::for_each_bytecode_program(&self.model, false, &mut |program, _| {
             for instruction in &program.instructions {
                 for (index, operator) in operators.into_iter().enumerate() {
                     if !seen[index] && operator.bytecode_slot(instruction).is_some() {
@@ -7263,6 +7283,22 @@ impl VerilogADevice {
     where
         M: FnMut(usize, usize, f64),
     {
+        // Direct charge entries only see operators in the contribution.
+        // For an assigned ddt, recover the whole linear s coefficient once
+        // from the ordered Jacobians, including any direct terms on the row.
+        // This API also serves callers outside AC analysis.
+        if self.has_assigned_ddt {
+            return self.measure_small_signal(circuit_voltages, |layout, base, run, _| {
+                for (entry, value) in crate::small_signal::SmallSignalDynamics::reactive(base, run)?
+                {
+                    let (row, col) = layout.positions[entry];
+                    let value =
+                        Self::finite_result(value, || format!("reactive Jacobian {row}:{col}"))?;
+                    matrix_add(row, col, value);
+                }
+                Ok(())
+            });
+        }
         self.try_update_all_voltages(circuit_voltages)?;
         // Reactive stamping is a small-signal surface. It must never advance
         // Newton limiter history or replace the convergence result produced
@@ -7333,7 +7369,9 @@ impl VerilogADevice {
                 let deriv = Self::finite_result(deriv * scale, || {
                     format!("reactive Jacobian {}:{}", program_idx, entry.jacobian_idx)
                 })?;
-                if let (Some(row), Some(col)) = (entry.row, entry.col) {
+                if deriv != 0.0
+                    && let (Some(row), Some(col)) = (entry.row, entry.col)
+                {
                     matrix_add(row, col, entry.sign * deriv);
                 }
             }
@@ -13209,6 +13247,7 @@ endmodule
             canonical_noise_plan,
             negative_noise_reports: NegativeNoiseReports::default(),
             one_step_dae_split_safe: false,
+            has_assigned_ddt: false,
             #[cfg(not(any(
                 feature = "native",
                 all(feature = "wasm-jit", target_arch = "wasm32")

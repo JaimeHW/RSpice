@@ -84,6 +84,24 @@ fn newton_limits_the_tangent_until_the_proposal_is_reached() {
 }
 
 #[test]
+fn assigned_ddt_reactive_replay_preserves_newton_limiting() {
+    let fixture = DeviceFixture::compile_with(
+        "module diode(p); inout p; electrical p; real x;
+         analog begin x=ddt(3*V(p)); I(p)<+x; I(p)<+limexp(V(p)); end endmodule",
+        CompilerOptions::for_external_source(),
+    );
+    let mut d = fixture.device("D", &[1]);
+    for knee in [16.0_f64, 32.0, 48.0, 64.0, 80.0, 90.0] {
+        close(stamp(&mut d, 90.0, Mode::NewtonLimited).1, knee.exp());
+        let mut charge = 0.0;
+        d.try_stamp_reactive(&[90.0], |_, _, c| charge += c)
+            .unwrap();
+        close(charge, 3.0);
+        assert_eq!(d.limiter_converged(), knee == 90.0);
+    }
+}
+
+#[test]
 fn two_calls_advance_independently_and_an_accepted_checkpoint_restarts_them() {
     let m = model(LimexpMode::Strict, "limexp(V(p)) - limexp(-V(p))");
     let mut d = m.device("D", &[1]);

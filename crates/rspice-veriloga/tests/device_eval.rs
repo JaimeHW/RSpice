@@ -2226,6 +2226,99 @@ fn nested_ddx_preserves_variable_array_and_self_assignment_jacobians() {
 }
 
 #[test]
+fn assigned_ddt_uses_the_ordered_tangent_without_an_ac_mode_prerequisite() {
+    for (body, expected) in [
+        ("x=ddt(3n*V(p)); I(p)<+x;", 3e-9),
+        ("x=ddt(3n*V(p))*V(p); I(p)<+x;", 6e-9),
+        ("x=ddt(3n*V(p)); I(p)<+V(p)*x;", 6e-9),
+        ("x=ddt(3n*V(p)); y=x; x=ddt(2n*V(p)); I(p)<+x+2*y;", 8e-9),
+        ("x=ddt(3n*V(p)); if(V(p)>0) I(p)<+x;", 3e-9),
+        ("x=ddt(3n*V(p)); if(V(p)<0) I(p)<+x;", 0.0),
+        ("x=ddt(3n*V(p)); x=V(p); I(p)<+x;", 0.0),
+        ("x=ddt(3n*V(p)); I(p)<+V(p); I(p)<+x;", 3e-9),
+        ("x=ddt(3n*V(p)); I(p)<+x+ddt(2n*V(p));", 5e-9),
+        ("x=ddt(1p*V(p)); I(p)<+1e9*V(p)+x;", 1e-12),
+        ("x=ddt(3n*V(p)); I(p)<+x+idt(V(p),0);", 3e-9),
+        ("x=ddt(3n*V(p)); I(p)<+x+ddt(x);", 3e-9),
+    ] {
+        let fixture = compile(&format!(
+            "module assigned_ddt(p); inout p; electrical p; real x,y;
+             analog begin {body} end endmodule"
+        ));
+        let mut device = fixture.device("X", &[1]);
+        let mut sum = 0.0;
+        device
+            .try_stamp_reactive(&[2.0], |row, col, value| {
+                assert_eq!((row, col), (0, 0));
+                assert_ne!(value, 0.0, "{body}");
+                sum += value;
+            })
+            .unwrap();
+        assert!(
+            (sum - expected).abs() <= 1e-12 * expected.abs(),
+            "{body}: {sum:e} != {expected:e}"
+        );
+    }
+}
+
+#[test]
+fn reactive_and_complex_stamps_keep_small_charge_slopes_and_retry_overflow() {
+    for (body, expected) in [
+        ("x=ddt(1p*V(p)); I(p)<+1e30*V(p)+x;", 1e-12),
+        ("I(p)<+1e30*V(p)+ddt(1p*V(p));", 1e-12),
+        ("x=ddt(1e300*V(p)); I(p)<+x;", 1e300),
+    ] {
+        let fixture = compile(&format!(
+            "module dynamic_range(p); inout p; electrical p; real x;
+             analog begin {body} end endmodule"
+        ));
+        let mut device = fixture.device("X", &[1]);
+        let mut charge = 0.0;
+        device
+            .try_stamp_reactive(&[2.0], |_, _, c| charge += c)
+            .unwrap();
+        device.try_set_analysis_type(1).unwrap();
+        let mut ac = 0.0;
+        device
+            .try_stamp_small_signal_complex(&[2.0], 1.0, |_, _, _, im| {
+                ac += im / std::f64::consts::TAU;
+            })
+            .unwrap();
+        for actual in [charge, ac] {
+            assert!(
+                (actual - expected).abs() <= 1e-12 * expected,
+                "{body}: {actual:e} != {expected:e}"
+            );
+        }
+    }
+}
+
+#[test]
+fn assigned_ddt_respects_internal_node_signs_multiplicity_and_frozen_gain() {
+    let fixture = compile(
+        "module internal_cap(p,n,c); inout p,n,c; electrical p,n,c,m; real x;
+         analog begin x=ddt(2*V(m,p)); I(m,p)<+V(c,n)*x; I(n,m)<+x; end endmodule",
+    );
+    let mut device = fixture.device("X", &[1, 0, 2]);
+    device.set_internal_node_indices(&[3]);
+    device.try_set_multiplicity(3.0).unwrap();
+    for control in [2.0, 0.0, -1.5] {
+        let mut matrix = [[0.0; 3]; 3];
+        device
+            .try_stamp_reactive(&[3.0, control, 4.0], |row, col, value| {
+                assert_ne!(value, 0.0);
+                matrix[row][col] += value;
+            })
+            .unwrap();
+        let gain = 6.0 * control;
+        assert_eq!(
+            matrix,
+            [[gain, 0.0, -gain], [0.0; 3], [6.0 - gain, 0.0, gain - 6.0]]
+        );
+    }
+}
+
+#[test]
 fn reactive_stamping_holds_external_derivative_coefficients_at_the_bias_point() {
     for (expression, capacitances, current, driven_derivative, control_derivative) in [
         ("V(p,n)*ddt(V(p,n))", [3.0, -2.0], 12.0, 10.0, 0.0),

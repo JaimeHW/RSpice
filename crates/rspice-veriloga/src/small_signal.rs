@@ -167,13 +167,15 @@ impl Cut {
 }
 
 /// What the cuts of one run return.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) enum Seed {
     /// Every cut returns zero: the static linearization.
     Zero,
     /// Every cut with the transfer of `class` returns `scale` times its input;
     /// every other cut returns zero.
     Class { class: Cut, scale: f64 },
+    /// Scaled inputs of the ddt cuts in the zero-seed run, zero elsewhere.
+    Reactive(Box<[f64]>),
     /// The cut evaluated `index`-th returns `value`; every other returns zero.
     Call { index: usize, value: f64 },
 }
@@ -230,6 +232,7 @@ impl SmallSignalTape {
         self.cuts.push((cut, input));
         match self.seed {
             Seed::Zero => 0.0,
+            Seed::Reactive(ref inputs) => inputs.get(index).copied().unwrap_or_default(),
             Seed::Class { class, scale } if class.same_transfer(cut) => scale * input,
             Seed::Call {
                 index: seeded,
@@ -656,13 +659,62 @@ pub(crate) struct Run {
     pub(crate) tape: SmallSignalTape,
 }
 
-/// The power-of-two seed every measurement uses. Scaling by it is exact, and
-/// it lifts an operator's term far above the static value it is added to, so
-/// the subtraction that recovers the term loses nothing that matters to the
-/// admittance below about 10^19 rad/s.
+/// The usual power-of-two seed, 2^64. Scaling by it is exact.
 pub(crate) const SEED: f64 = 18_446_744_073_709_551_616.0;
 
+impl Run {
+    /// A small dynamic term must survive addition to the static Jacobian
+    /// before differencing. Scale the seed by the largest base magnitude's
+    /// power of two, also covering a nested cut added to a large input.
+    /// Keep the usual and unit seeds as fallbacks for overflowing products.
+    fn seed_scales(&self) -> impl Iterator<Item = f64> + Clone + use<> {
+        let largest = self
+            .entries
+            .iter()
+            .copied()
+            .chain(self.tape.cuts.iter().map(|&(_, input)| input))
+            .map(f64::abs)
+            .fold(1.0, f64::max)
+            .min(f64::MAX / SEED);
+        const FRACTION: u32 = f64::MANTISSA_DIGITS - 1;
+        let magnitude = f64::from_bits(largest.to_bits() >> FRACTION << FRACTION);
+        (magnitude > 1.0)
+            .then_some(magnitude * SEED)
+            .into_iter()
+            .chain([SEED, 1.0])
+    }
+}
+
 impl SmallSignalDynamics {
+    /// Extract the direct coefficient of s in the compiled linearization.
+    /// Use the zero-run inputs, so a nested ddt cannot feed another ddt
+    /// and add an s^2 term. Other transfers stay cut. Multiplying a ddt
+    /// by a bias-dependent gain contributes only the frozen gain times
+    /// the charge tangent, never the derivative of gain times charge.
+    pub(crate) fn reactive(
+        base: &Run,
+        mut run: impl FnMut(Seed) -> Result<Run, VmError>,
+    ) -> Result<Vec<(usize, f64)>, VmError> {
+        let cuts = &base.tape.cuts;
+        if !cuts
+            .iter()
+            .any(|(cut, input)| matches!(cut, Cut::Derivative(_)) && *input != 0.0)
+        {
+            return Ok(Vec::new());
+        }
+        let (seeded, scale) = Self::seeded_run(&mut run, base, base.seed_scales(), |scale| {
+            Seed::Reactive(
+                cuts.iter()
+                    .map(|&(cut, input)| match cut {
+                        Cut::Derivative(_) => input * scale,
+                        _ => 0.0,
+                    })
+                    .collect(),
+            )
+        })?;
+        Ok(Self::differences(&base.entries, &seeded.entries, scale))
+    }
+
     /// Measure the dynamic part from the zero-seed run `base`, calling `run`
     /// for each further seed it needs. `transfer` freezes a class's transfer.
     pub(crate) fn measure(
@@ -684,9 +736,11 @@ impl SmallSignalDynamics {
         // Flat until a seeded run shows a cut's input moving.
         let mut flat = Vec::with_capacity(classes.len());
         let mut nested = false;
+        let scales = base.seed_scales();
         for &class in &classes {
-            let (seeded, scale) =
-                Self::seeded_run(&mut run, base, |scale| Seed::Class { class, scale })?;
+            let (seeded, scale) = Self::seeded_run(&mut run, base, scales.clone(), |scale| {
+                Seed::Class { class, scale }
+            })?;
             if seeded
                 .tape
                 .cuts
@@ -772,14 +826,15 @@ impl SmallSignalDynamics {
     }
 
     /// One seeded run, checked against the zero-seed run's structure; an
-    /// overflow at [`SEED`] repeats the run at unit scale.
+    /// overflow retries the run at the next smaller scale.
     fn seeded_run(
         run: &mut impl FnMut(Seed) -> Result<Run, VmError>,
         base: &Run,
+        scales: impl Iterator<Item = f64>,
         seed: impl Fn(f64) -> Seed,
     ) -> Result<(Run, f64), VmError> {
         let mut last = None;
-        for scale in [SEED, 1.0] {
+        for scale in scales {
             let seeded = run(seed(scale))?;
             if seeded.tape.cuts.len() != base.tape.cuts.len()
                 || seeded.entries.len() != base.entries.len()
@@ -1365,10 +1420,12 @@ impl Calls {
         let inputs = cuts.iter().map(|&(_, input)| input).collect::<Vec<_>>();
         let mut feeds = vec![Vec::new(); cuts.len()];
         let mut entries = Vec::new();
+        let scales = base.seed_scales();
         for index in 0..cuts.len() {
-            let (seeded, scale) = SmallSignalDynamics::seeded_run(&mut run, base, |value| {
-                Seed::Call { index, value }
-            })?;
+            let (seeded, scale) =
+                SmallSignalDynamics::seeded_run(&mut run, base, scales.clone(), |value| {
+                    Seed::Call { index, value }
+                })?;
             for (later, (&(_, after), &(_, before))) in
                 seeded.tape.cuts.iter().zip(cuts).enumerate()
             {
