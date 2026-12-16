@@ -4312,13 +4312,15 @@ endmodule
     fn compiled_entry_from(source_path: &Path, source: &str) -> CachedVerilogAModel {
         std::fs::write(source_path, source).expect("write temporary Verilog-A source");
 
-        let runtime = rspice_veriloga::VerilogACompiler::default()
-            .compile_file_runtime_with_metadata_and_control(
-                source_path,
-                None,
-                &rspice_veriloga::NoPipelineControl,
-            )
-            .expect("compile runtime artifacts");
+        let runtime = rspice_veriloga::VerilogACompiler::new(deck_include_compiler_options(
+            &DeckHdl::default(),
+        ))
+        .compile_file_runtime_with_metadata_and_control(
+            source_path,
+            None,
+            &rspice_veriloga::NoPipelineControl,
+        )
+        .expect("compile runtime artifacts");
         let dependencies = fingerprint_paths(&runtime.dependencies).expect("fingerprint source");
         CachedVerilogAModel {
             missing_headers: Default::default(),
@@ -4925,6 +4927,37 @@ endmodule
         assert_eq!(loaded.dependencies, entry.dependencies);
 
         std::fs::remove_dir_all(root).expect("remove temporary cache root");
+    }
+
+    #[test]
+    fn computed_event_operands_survive_disk_cache_and_refuse_older_records() {
+        let root = unique_test_root("computed-events");
+        let source_path = root.join("model.vams");
+        std::fs::create_dir_all(&root).unwrap();
+        let entry = compiled_entry_from(
+            &source_path,
+            r#"
+module counter(p);
+    inout p; electrical p;
+    reg [1:0] clk=0;
+    real n=0;
+    always #1 clk=clk+1;
+    analog begin @(posedge clk[0]) n=n+1; V(p)<+n; end
+endmodule"#,
+        );
+        let store = root.join("store");
+        let key = VerilogASourceKey::new(&source_path, None);
+        file_in_store(&key, &entry, &store);
+        let loaded = read_from_store(&key, &store).expect("warm mixed-model cache hit");
+        let plan = &loaded.canonical_ir.as_ref().unwrap().digital;
+        assert_eq!(plan.analog_event_expressions.len(), 1);
+        assert_eq!(plan, &entry.canonical_ir.as_ref().unwrap().digital);
+        let path = store_file(&key, &store);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[8..12].copy_from_slice(&(VERILOGA_CACHE_RECORD_VERSION - 1).to_le_bytes());
+        std::fs::write(path, bytes).unwrap();
+        assert!(read_from_store(&key, &store).is_none());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
