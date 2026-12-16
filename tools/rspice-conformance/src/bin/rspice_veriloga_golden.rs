@@ -203,7 +203,26 @@ struct AuditArgs {
 }
 
 fn main() -> ExitCode {
-    match run(&Cli::parse()) {
+    let args = Cli::parse();
+    // Unoptimized generated stamps retain stack slots for thousands of
+    // temporaries. The Windows process stack is too small for the largest
+    // models, and RUST_MIN_STACK does not apply to the main thread.
+    #[cfg(debug_assertions)]
+    let result = std::thread::Builder::new()
+        .name("veriloga-golden".into())
+        .stack_size(64 * 1024 * 1024)
+        .spawn(move || run(&args))
+        .map_err(|error| GoldenError {
+            message: format!("cannot start model evaluation thread: {error}"),
+        })
+        .and_then(|worker| {
+            worker
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        });
+    #[cfg(not(debug_assertions))]
+    let result = run(&args);
+    match result {
         Ok(code) => code,
         Err(error) => {
             eprintln!("rspice-veriloga-golden: error: {error}");
