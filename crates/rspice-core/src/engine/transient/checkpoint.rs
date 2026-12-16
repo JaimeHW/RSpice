@@ -7439,6 +7439,11 @@ impl TransientCheckpoint {
         count.saturating_add(self.transient_noise_words.len())
     }
 
+    /// Whether the image includes accepted device-noise state for NOISEFMAX.
+    pub fn has_transient_noise(&self) -> bool {
+        !self.transient_noise_words.is_empty()
+    }
+
     /// Startup contract captured for the selected transient analysis.
     pub fn startup_mode(&self) -> TransientStartupMode {
         self.startup_mode

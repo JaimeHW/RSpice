@@ -66,6 +66,7 @@ fn execute(
             None,
             task.execution_environment.clone(),
             CheckpointExecution {
+                spec: &task.task.spec,
                 request: task.task.spec_options.tran_checkpoint.as_ref().unwrap(),
                 observer: &observer,
             },
@@ -378,6 +379,115 @@ fn transient_checkpoint_dependency_windows_and_rebinding_preserve_producer_ident
             }
         }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn transient_checkpoint_typed_noise_draft_runs_and_continues_the_same_realization() {
+    use crate::analysis_preparation::{
+        AnalysisInputs, analysis_draft_spec, analysis_spec_execution_options,
+        build_transient_noise_command,
+    };
+    use rspice_results::{analysis_result::AnalysisResult, run::SimulationRun};
+    use rspice_simulation_contract::{
+        analysis_draft::AnalysisDraft,
+        drafts::{TranNoise, TranSetup},
+    };
+    use std::time::{Duration, Instant};
+
+    let draft = AnalysisDraft::Transient(TranSetup {
+        stop: "20n".into(),
+        step: "1n".into(),
+        max_step: "1n".into(),
+        checkpoint: Some(TranCheckpointDraft {
+            interval: Some("7n".into()),
+            resume: vec![],
+        }),
+        noise: TranNoise {
+            enabled: true,
+            fmax: "1G".into(),
+            seed: "97".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let inputs: AnalysisInputs<'_, SimulationRun, AnalysisResult> = AnalysisInputs {
+        sim_setup: &Default::default(),
+        schematic: &Default::default(),
+        selected_components: &Default::default(),
+        selection_occurrence: None,
+        runs: &[],
+        active_run: None,
+        project_revision: rspice_vocabulary::product::ObjectRevision::INITIAL,
+        plan_payloads: &[],
+    };
+    let deck = || {
+        let spec = analysis_draft_spec(&inputs, &draft).unwrap();
+        let spec_options =
+            analysis_spec_execution_options(inputs.sim_setup, &draft, None, &spec).unwrap();
+        let card = build_transient_noise_command(&spec).unwrap();
+        let mut input = parts();
+        input.executable_netlist =
+            format!("Thermal noise\nR1 out 0 1k\nC1 out 0 1p\n{card}\n.end\n");
+        input.tasks = vec![prepared(
+            "tran-noise",
+            "Transient noise",
+            QueuedAnalysis {
+                analysis_line: card,
+                spec,
+                config: None,
+                numeric_override: None,
+                spec_options,
+            },
+        )];
+        input
+    };
+
+    // A prepared typed request must not silently pick up a different card.
+    let mut stale = deck();
+    stale.executable_netlist = stale
+        .executable_netlist
+        .replace("NOISESEED=97", "NOISESEED=98");
+    let error = PreparedRunSnapshot::new(stale)
+        .err()
+        .expect("changed noise card");
+    assert!(error.message().contains("NOISESEED"), "{error}");
+
+    let run = |input| {
+        let snapshot = PreparedRunSnapshot::new(input).unwrap();
+        let dispatch = crate::execution::PreparedRunAuthorization::default()
+            .authorize_campaign_member(snapshot)
+            .unwrap();
+        let task = dispatch
+            .into_tasks()
+            .pop_front()
+            .unwrap()
+            .resolve_dependency_artifacts(&Default::default())
+            .unwrap();
+        let mut runner = crate::runner::SimulationRunner::new();
+        runner.start_prepared(task, false).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let result = loop {
+            if let Some(result) = runner.poll_result() {
+                break result.unwrap();
+            }
+            assert!(Instant::now() < deadline, "transient noise did not finish");
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        let images: Vec<_> = runner
+            .take_task_transient_checkpoints()
+            .into_iter()
+            .map(|bytes| TransientCheckpointEvidence::from_bytes(bytes).unwrap())
+            .collect();
+        (result, images)
+    };
+    let (baseline, images) = run(deck());
+    assert_eq!(images.len(), 3);
+    let mut input = deck();
+    select(&mut input, vec![images[0].clone()]);
+    let (resumed, remaining) = run(input);
+    assert_continuation(&baseline, resumed, images[0].accepted_time());
+    assert_eq!(remaining, &images[1..]);
 }
 
 #[test]

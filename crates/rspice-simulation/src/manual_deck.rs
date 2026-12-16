@@ -1095,7 +1095,7 @@ const ENGINE_DEFAULT_NOISE_SEED: u64 = 0x5EED_0001;
 /// that the card the Studio would write for this analysis re-runs the same
 /// realization the deck just ran. Leaving it unresolved would produce a plan
 /// whose seed field disagreed with the run it came from.
-const fn resolved_transient_noise_seed(
+pub(crate) const fn resolved_transient_noise_seed(
     noise: &rspice_core::netlist::TransientNoiseConfig,
     options_seed: Option<u64>,
 ) -> u64 {

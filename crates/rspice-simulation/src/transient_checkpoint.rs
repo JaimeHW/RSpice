@@ -165,6 +165,7 @@ pub type CheckpointLog = Arc<Mutex<Vec<Arc<[u8]>>>>;
 pub type CheckpointObserver = Arc<dyn Fn(&[u8]) -> Result<(), SimulationError> + Send + Sync>;
 pub(crate) type BorrowedObserver<'a> = dyn Fn(&[u8]) -> Result<(), SimulationError> + Sync + 'a;
 pub(crate) struct CheckpointExecution<'a> {
+    pub spec: &'a rspice_simulation_contract::analysis_spec::AnalysisSpec,
     pub request: &'a TransientCheckpointRequest,
     pub observer: &'a BorrowedObserver<'a>,
 }

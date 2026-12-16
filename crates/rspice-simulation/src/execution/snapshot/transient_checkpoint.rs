@@ -172,10 +172,10 @@ pub(super) fn route_resumes(
             )?;
             continue;
         }
-        let AnalysisSpec::Transient { stop_time, .. } = task.task.spec else {
-            return Err(invalid(
-                "Transient checkpoint requires an ordinary transient task",
-            ));
+        let (AnalysisSpec::Transient { stop_time, .. }
+        | AnalysisSpec::TransientNoise { stop_time, .. }) = task.task.spec
+        else {
+            return Err(invalid("Transient checkpoint requires a transient task"));
         };
         if task.config_digest != task.payload_digest() {
             return Err(invalid("Transient task payload changed after preparation"));
@@ -183,8 +183,6 @@ pub(super) fn route_resumes(
         request
             .validate_times(stop_time)
             .map_err(preparation_error)?;
-        let config = crate::analysis_preparation::analysis_spec_to_config(&task.task.spec)
-            .map_err(invalid)?;
         let source = task
             .executable_netlist_override
             .as_deref()
@@ -216,7 +214,7 @@ pub(super) fn route_resumes(
                     .filter(|time| *time > checkpoint.time)
                     .collect();
                 match bridge.validate_transient_checkpoint(
-                    &config,
+                    &task.task.spec,
                     source,
                     task.execution_environment.clone(),
                     Some(&checkpoint),
@@ -280,7 +278,7 @@ pub(super) fn route_resumes(
             }
             bridge
                 .validate_transient_checkpoint(
-                    &config,
+                    &task.task.spec,
                     source,
                     task.execution_environment.clone(),
                     checkpoint.as_ref(),

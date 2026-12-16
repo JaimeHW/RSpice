@@ -92,6 +92,8 @@ pub struct TransientCheckpointEvidence {
     bytes: Arc<[u8]>,
     digest: ContentDigest,
     accepted_time_bits: u64,
+    // Recomputed from the verified payload on every import.
+    has_noise: bool,
 }
 
 impl TransientCheckpointEvidence {
@@ -119,6 +121,7 @@ impl TransientCheckpointEvidence {
         Ok(Self {
             digest: checkpoint_digest(&bytes),
             accepted_time_bits: checkpoint.time.to_bits(),
+            has_noise: checkpoint.has_transient_noise(),
             bytes,
         })
     }
@@ -137,10 +140,10 @@ impl TransientCheckpointEvidence {
         &self,
         analysis: &crate::analysis_result::AnalysisResult<W>,
     ) -> Result<(), String> {
-        if analysis.analysis_type != crate::analysis_type::AnalysisType::Transient
-            || analysis.provenance.is_none()
-            || analysis.import_source.is_some()
-        {
+        use crate::analysis_type::AnalysisType;
+        let compatible = analysis.analysis_type == AnalysisType::Transient
+            || (analysis.analysis_type == AnalysisType::TransientNoise && self.has_noise);
+        if !compatible || analysis.provenance.is_none() || analysis.import_source.is_some() {
             return Err(
                 "Transient checkpoints require native prepared transient provenance".into(),
             );

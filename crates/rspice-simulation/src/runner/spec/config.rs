@@ -7,7 +7,7 @@ use rspice_simulation_contract::config::{
     PoleZeroConfig, PzAnalysisType, SensitivityConfig, SensitivitySweep, TransientAnalysisConfig,
 };
 
-pub(super) fn analysis_config_from_spec(spec: &AnalysisSpec) -> Option<AnalysisConfig> {
+pub(crate) fn analysis_config_from_spec(spec: &AnalysisSpec) -> Option<AnalysisConfig> {
     match spec {
         AnalysisSpec::LegacyDcOp => Some(AnalysisConfig::dc_op()),
         AnalysisSpec::DcOp {

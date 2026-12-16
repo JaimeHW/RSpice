@@ -97,18 +97,6 @@ impl TranSetup {
             }
         }
         refused.read("Scale", parse_nonnegative(&self.noise.scale, "noise scale"));
-        // A checkpoint restores the circuit, not the noise sources' draw,
-        // so a resumed noisy run would not be the run it continues.
-        if self
-            .checkpoint
-            .as_ref()
-            .is_some_and(|draft| draft.interval.is_some() || !draft.resume.is_empty())
-        {
-            refused.refuse(
-                "Transient noise",
-                "checkpoints are not kept for a transient with noise",
-            );
-        }
     }
 }
 

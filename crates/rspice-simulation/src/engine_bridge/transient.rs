@@ -10,6 +10,7 @@ use super::{EngineBridge, ensure_not_aborted};
 use crate::error::SimulationError;
 use crate::results::{SampledWaveform, SimulationResult};
 use rspice_core::netlist::AnalysisCommand;
+use rspice_simulation_contract::analysis_spec::AnalysisSpec;
 use rspice_simulation_contract::config::TransientAnalysisConfig;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -43,26 +44,67 @@ impl StoredTransient {
     }
 }
 
+// A typed noise task gets its noise settings from the card in the executable
+// deck. Verify that projection before accepting or publishing a checkpoint.
+// An ordinary transient may instead get its noise entirely from a manual deck.
+fn check_checkpoint_noise(
+    spec: &AnalysisSpec,
+    deck: &rspice_core::Netlist,
+) -> Result<(), SimulationError> {
+    if let AnalysisSpec::TransientNoise {
+        noise_fmax,
+        noise_fmin,
+        scale,
+        seed,
+        ..
+    } = spec
+        && !deck.options.transient_noise.as_ref().is_some_and(|noise| {
+            noise.fmax == *noise_fmax
+                && noise.fmin == *noise_fmin
+                && noise.scale == *scale
+                && match seed {
+                    Some(seed) => {
+                        *seed
+                            == crate::manual_deck::resolved_transient_noise_seed(
+                                noise,
+                                deck.options.seed,
+                            )
+                    }
+                    None => noise.seed.is_none(),
+                }
+        })
+    {
+        return Err(SimulationError::InvalidConfig(
+            "Transient noise checkpoint settings disagree with the deck's NOISEFMAX, NOISEFMIN, NOISESCALE or NOISESEED".into(),
+        ));
+    }
+    Ok(())
+}
+
 impl EngineBridge {
     /// Validate source/environment identity using the same materialization as execution.
     pub(crate) fn validate_transient_checkpoint(
         &self,
-        config: &rspice_simulation_contract::config::AnalysisConfig,
+        spec: &AnalysisSpec,
         source: &str,
         environment: Option<crate::runner::AnalysisExecutionEnvironment>,
         checkpoint: Option<&rspice_core::engine::TransientCheckpoint>,
         times: &[f64],
         abort: &dyn AbortSignal,
     ) -> Result<(), SimulationError> {
+        let config = crate::runner::analysis_config_from_spec(spec).ok_or_else(|| {
+            SimulationError::InvalidConfig("Checkpoint requires a transient task".into())
+        })?;
         let input = super::SimulationInput {
-            config,
+            config: &config,
             netlist_str: source,
             source_path: None,
             environment,
             supply_corner: None,
         };
         let materialized = self.materialize_input(&input, abort)?;
-        let rspice_simulation_contract::config::AnalysisConfig::Transient(config) = config else {
+        check_checkpoint_noise(spec, &materialized)?;
+        let rspice_simulation_contract::config::AnalysisConfig::Transient(config) = &config else {
             return Err(SimulationError::InvalidConfig(
                 "Checkpoint requires a transient task".into(),
             ));
@@ -152,6 +194,7 @@ impl EngineBridge {
             use rspice_core::engine::{
                 TransientCheckpointEncoding, TransientCheckpointStart, TransientCheckpointStream,
             };
+            check_checkpoint_noise(execution.spec, netlist)?;
             execution.request.validate_schedule(config.stop_time)?;
             let resume = execution
                 .request

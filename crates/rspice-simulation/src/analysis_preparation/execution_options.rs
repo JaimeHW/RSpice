@@ -12,7 +12,8 @@ pub fn analysis_spec_execution_options(
     use rspice_simulation_contract::analysis_draft::AnalysisDraft;
 
     match spec {
-        AnalysisSpec::Transient { stop_time, .. } => {
+        AnalysisSpec::Transient { stop_time, .. }
+        | AnalysisSpec::TransientNoise { stop_time, .. } => {
             let AnalysisDraft::Transient(draft) = draft else {
                 return Err("Transient specification requires its authored draft".into());
             };

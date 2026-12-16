@@ -21,6 +21,7 @@ use rspice_simulation_contract::analysis_spec::AnalysisSpec;
 type CheckpointObserver<'a> = dyn Fn(&[u8]) -> Result<(), SimulationError> + Sync + 'a;
 
 mod config;
+pub(crate) use config::analysis_config_from_spec;
 mod device;
 mod frequency;
 mod periodic;
@@ -110,10 +111,13 @@ pub(super) fn run_spec_request_in_context(
     });
     if options.tran_checkpoint.is_some()
         && state_checkpoint.is_none()
-        && !matches!(spec, AnalysisSpec::Transient { .. })
+        && !matches!(
+            spec,
+            AnalysisSpec::Transient { .. } | AnalysisSpec::TransientNoise { .. }
+        )
     {
         return Err(SimulationError::InvalidConfig(
-            "Transient checkpoint requires an ordinary transient request".into(),
+            "Transient checkpoint requires a transient request".into(),
         ));
     }
     let validation = spec.validate();
@@ -172,6 +176,7 @@ pub(super) fn run_spec_request_in_context(
                 source_path,
                 environment,
                 crate::transient_checkpoint::CheckpointExecution {
+                    spec: &spec,
                     request: &request,
                     observer: &no_publication,
                 },
@@ -219,7 +224,11 @@ pub(super) fn run_spec_request_in_context(
                 netlist,
                 source_path,
                 environment,
-                crate::transient_checkpoint::CheckpointExecution { request, observer },
+                crate::transient_checkpoint::CheckpointExecution {
+                    spec: &spec,
+                    request,
+                    observer,
+                },
                 abort_flag,
             );
         }

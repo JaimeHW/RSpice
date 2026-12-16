@@ -45,7 +45,7 @@ mod device_e2e_tests;
 #[cfg(test)]
 pub(crate) mod pvt_point_evidence;
 mod spec;
-pub(crate) use spec::{hb_run_config, spliced_run_temperature};
+pub(crate) use spec::{analysis_config_from_spec, hb_run_config, spliced_run_temperature};
 #[cfg(any(target_arch = "wasm32", test))]
 mod wasm_worker;
 // Test tooling that drives the worker from outside a browser compiles the
