@@ -1356,6 +1356,94 @@ endmodule
     );
 }
 
+#[test]
+fn selected_assignments_and_forces_reach_ams_after_the_event_step_only_in_extension_mode() {
+    use rspice_core::xspice::event_scheduler::SchedulerLimits;
+    use rspice_core::xspice::verilog::MixedSignalHost;
+    use rspice_veriloga::vm::IntegrationCoefficients;
+    use rspice_veriloga::{CompilerOptions, NoPipelineControl, VerilogACompiler};
+
+    let source = r#"`timescale 1ps/1ps
+module partial(p);
+ inout p; electrical p;
+ reg [3:0] bits = 0;
+ reg [1:0] stimulus = 1;
+ initial begin
+    #10 assign bits[3:2] = stimulus;
+    #10 force bits[2:1] = 3;
+    #10 stimulus = 2;
+    #10 release bits[2:1];
+    #10 deassign bits[3:2];
+    bits = 1;
+ end
+ analog I(p) <+ V(p)-bits;
+endmodule"#;
+    let compile = |icarus_extensions| {
+        VerilogACompiler::new(CompilerOptions {
+            enable_ams: true,
+            icarus_extensions,
+            ..Default::default()
+        })
+        .compile_runtime(source, None)
+    };
+    let error = compile(false).unwrap_err().to_string();
+    assert!(
+        error.contains("bit- or part-select of the variable"),
+        "{error}"
+    );
+    let runtime = compile(true).unwrap();
+    let mut host = MixedSignalHost::from_compiled(
+        "partial",
+        std::sync::Arc::new(runtime.model),
+        &runtime.canonical_ir,
+        &[1],
+        SchedulerLimits::default(),
+        &NoPipelineControl,
+    )
+    .unwrap();
+    host.begin_analog_analysis_in_phase(2, rspice_veriloga_runtime::AnalogAnalysisPhase::Point)
+        .unwrap();
+    host.start_digital_execution().unwrap();
+    let mut previous = 0.;
+    for (ps, expected, accept) in [
+        (0, 0., true),
+        (10, 0., true),
+        (11, 4., true),
+        (20, 4., false),
+        (19, 4., true),
+        (20, 4., true),
+        (21, 6., true),
+        (30, 6., true),
+        (31, 14., true),
+        (40, 14., true),
+        // Release exposes the active assign on bit 2 and retains bit 1.
+        (41, 10., true),
+        (50, 10., true),
+        (51, 1., true),
+    ] {
+        let time = f64::from(ps) * 1e-12;
+        host.begin_trial(
+            time,
+            time - previous,
+            IntegrationCoefficients::inactive(),
+            ps == 0,
+            false,
+        )
+        .unwrap();
+        settle_standalone_observer(&mut host, &[0.]);
+        let mut rhs = 0.;
+        host.stamp(&[0.], |_, _, _| {}, |_, value| rhs += value)
+            .unwrap();
+        assert!((rhs - expected).abs() < 1e-9, "{ps}ps: {rhs} != {expected}");
+        if accept {
+            host.accept_trial().unwrap();
+            previous = time;
+        } else {
+            host.reject_trial().unwrap();
+        }
+    }
+}
+
 fn settle_standalone_observer(
     host: &mut rspice_core::xspice::verilog::MixedSignalHost,
     solution: &[f64],
