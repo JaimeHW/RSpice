@@ -241,3 +241,57 @@ endmodule
         );
     }
 }
+
+#[test]
+fn indexed_and_compound_events_match_digital_processes_in_a_child() {
+    let source = Source::new(
+        r#"`timescale 1ns/1ps
+module observe(p,q);
+ inout p,q; electrical p,q;
+ reg [0:1] data=0;
+ reg pick=0;
+ integer ref_changes=0, ref_pos=0, ref_neg=0, ref_both=0, ref_list=0;
+ real changes=0, pos=0, neg=0, both=0, list=0;
+ initial begin
+   #1 data<=2'b01; #1 pick<=1; #1 data<=2'b0x; #1 data<=2'b0z;
+   #1 data<=2'b10; #1 pick<=0; #1 data<=2'b11; #1 data<=2'b10;
+ end
+ always @(data[pick]) ref_changes=ref_changes+1;
+ always @(posedge data[pick]) ref_pos=ref_pos+1;
+ always @(negedge data[pick]) ref_neg=ref_neg+1;
+ always @(posedge (data[0] && data[1])) ref_both=ref_both+1;
+ always @(posedge data[pick] or negedge data[1]) ref_list=ref_list+1;
+ analog begin
+    @(data[pick]) changes=changes+1;
+    @(posedge data[pick]) pos=pos+1;
+    @(negedge data[pick]) neg=neg+1;
+    @(posedge (data[0] && data[1])) both=both+1;
+    @(posedge data[pick] or negedge data[1]) list=list+1;
+    V(p)<+changes*10000+pos*1000+neg*100+both*10+list;
+    V(q)<+ref_changes*10000+ref_pos*1000+ref_neg*100+ref_both*10+ref_list;
+ end
+endmodule
+module wrapper(p,q);
+ inout p,q; electrical p,q;
+ observe child(p,q);
+endmodule"#,
+    );
+    let netlist=Netlist::parse(&format!("* expression events\nX1 p q wrapper\nRp p 0 1k\nRq q 0 1k\n.va \"{}\" wrapper module=wrapper\n.end\n",source.path())).unwrap();
+    let result = Engine::default().run_tran(&netlist, 9e-9, 0.1e-9).unwrap();
+    // Selected values 0,0,1,x,z,0,1,1,1. A change x -> z has no edge.
+    // The index alone changes at 2 and 6 ns. The compound rises at 7 ns.
+    for (tick, expected) in [
+        0., 0., 11001., 21102., 31102., 41203., 52204., 52214., 52215.,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for node in ["p", "q"] {
+            let actual = voltage(&result, node, (tick as f64 + 0.5) * 1e-9);
+            assert!(
+                (actual - expected).abs() < 1e-7,
+                "{node} at {tick}.5 ns: {actual} != {expected}"
+            );
+        }
+    }
+}

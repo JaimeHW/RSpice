@@ -254,3 +254,26 @@ fn a_resumed_mixed_run_takes_the_steps_of_the_run_it_continues() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+#[test]
+fn computed_event_baselines_survive_packed_checkpoint_while_selected_bit_is_high() {
+    let fixture = Fixture::new("expression_resume");
+    let netlist = deck(
+        &fixture,
+        "computed.vams",
+        r#"`timescale 1ns/1ps
+module computed(p);
+ inout p; electrical p;
+ reg [1:0] clk=0;
+ real n=0;
+ always #1 clk<=clk+1;
+ analog begin
+   @(negedge clk[1]) n=n+1;
+   @(posedge (clk[0] && clk[1])) n=n+10;
+   V(p)<+n;
+ end
+endmodule"#,
+        "* expression checkpoint\n.hdl \"{source}\"\nX1 p computed\nRp p 0 1k\n.tran .1n 9n\n.end\n",
+    );
+    resumes_exactly(&netlist, 9e-9, 0.1e-9, 3.5e-9).unwrap();
+}

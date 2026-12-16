@@ -2353,13 +2353,17 @@ endmodule"#
     )).unwrap();
     let result = Engine::default().run_tran(&netlist, 6e-9, 0.1e-9).unwrap();
     for (tick, hits) in [0., 1., 1., 2., 2., 3.].into_iter().enumerate() {
-        assert!(
-            result
-                .time
-                .iter()
-                .any(|t| (*t - tick as f64 * 1e-9).abs() < 1e-20),
-            "{event}: missing tick {tick}"
-        );
+        // Only a rising edge requires an analog landing. Lookahead may
+        // correctly skip unrelated falling-edge ticks.
+        if tick % 2 == 1 {
+            assert!(
+                result
+                    .time
+                    .iter()
+                    .any(|t| (*t - tick as f64 * 1e-9).abs() < 1e-20),
+                "{event}: missing rising edge {tick}"
+            );
+        }
         let actual = voltage(&result, "p", (tick as f64 + 0.5) * 1e-9);
         assert!(
             (actual - hits).abs() < 1e-8,
@@ -2376,4 +2380,55 @@ fn audit_clock_bit() {
 #[test]
 fn audit_clock_alias() {
     audit_clock("low");
+}
+
+#[test]
+fn computed_edges_survive_same_tick_pulses_and_rejected_trials() {
+    use rspice_core::xspice::event_scheduler::SchedulerLimits;
+    use rspice_core::xspice::verilog::MixedSignalHost;
+    use rspice_veriloga::vm::IntegrationCoefficients;
+    let source = r#"`timescale 1ps/1ps
+module pulses(p);
+ inout p; electrical p;
+ reg [1:0] clk=0;
+ real pos=0, neg=0, changes=0;
+ initial begin #100 clk=1; clk=0; clk=1; #50 clk=3; #50 clk=0; end
+ analog begin
+    @(posedge clk[0]) pos=pos+1;
+    @(negedge clk[0]) neg=neg+1;
+    @(clk[0]) changes=changes+1;
+    I(p)<+V(p)-(100*pos+10*neg+changes);
+ end
+endmodule"#;
+    let mut host =
+        MixedSignalHost::compile(source, None, "pulses", &[1], SchedulerLimits::default()).unwrap();
+    let evaluate = |host: &mut MixedSignalHost, time: f64, step: f64, expected: f64| {
+        host.begin_trial(
+            time,
+            step,
+            IntegrationCoefficients::inactive(),
+            time == 0.,
+            false,
+        )
+        .unwrap();
+        settle_standalone_observer(host, &[0.]);
+        let mut rhs = 0.;
+        host.stamp(&[0.], |_, _, _| {}, |_, value| rhs += value)
+            .unwrap();
+        assert!((rhs - expected).abs() < 1e-9, "{time}: {rhs} != {expected}");
+    };
+    evaluate(&mut host, 0., 0., 0.);
+    host.accept_trial().unwrap();
+    evaluate(&mut host, 100e-12, 100e-12, 111.);
+    host.reject_trial().unwrap();
+    evaluate(&mut host, 50e-12, 50e-12, 0.);
+    host.accept_trial().unwrap();
+    // Both polarities occurred. Each guard runs once at the coupled point,
+    // and the selection finishes high despite the first pulse.
+    evaluate(&mut host, 100e-12, 50e-12, 111.);
+    host.accept_trial().unwrap();
+    evaluate(&mut host, 150e-12, 50e-12, 111.);
+    host.accept_trial().unwrap();
+    evaluate(&mut host, 200e-12, 50e-12, 122.);
+    host.accept_trial().unwrap();
 }
