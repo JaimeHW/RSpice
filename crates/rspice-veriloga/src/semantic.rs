@@ -2711,7 +2711,7 @@ impl SemanticAnalyzer {
             // prologue computes it for analog code.
             self.lowering_declaration_constant = true;
             let expression =
-                self.lower_expression_with_side_effects(default, &mut analyzed, &mut statements);
+                self.lower_typed_expression(default, value_type, &mut analyzed, &mut statements);
             self.lowering_declaration_constant = false;
             let (expression, expr_type) =
                 self.coerce_assignment_expression(expression?, value_type)?;
@@ -2792,8 +2792,9 @@ impl SemanticAnalyzer {
                     .iter()
                     .position(|v| v.name == item.name)
                     .expect("variable registered above");
-                let expression = self.lower_expression_with_side_effects(
+                let expression = self.lower_typed_expression(
                     init,
+                    analyzed.variables[var_index].value_type,
                     &mut analyzed,
                     &mut declaration_statements,
                 )?;
@@ -3723,8 +3724,8 @@ impl SemanticAnalyzer {
                                     {
                                         let target =
                                             module.variables[layout.base + offset].name.clone();
-                                        let value = self.lower_expression_with_side_effects(
-                                            expression, module, sink,
+                                        let value = self.lower_typed_expression(
+                                            expression, value_type, module, sink,
                                         )?;
                                         let (value, _) =
                                             self.coerce_assignment_expression(value, value_type)?;
@@ -3782,7 +3783,7 @@ impl SemanticAnalyzer {
 
                         if let Some(init) = &item.init {
                             let written =
-                                self.lower_expression_with_side_effects(init, module, sink)?;
+                                self.lower_typed_expression(init, value_type, module, sink)?;
                             let (written, _) =
                                 self.coerce_assignment_expression(written, value_type)?;
                             let expression_guard = self.active_site_guard();
@@ -5773,7 +5774,8 @@ impl SemanticAnalyzer {
 
         self.validate_direct_zi_contribution(&contrib.value, contrib.span)?;
 
-        let expression = self.lower_expression_with_side_effects(&contrib.value, module, sink)?;
+        let expression =
+            self.lower_typed_expression(&contrib.value, ValueType::Real, module, sink)?;
         let expr_type = self.infer_type(&expression)?;
         if !expr_type.is_numeric() && expr_type != ValueType::Unknown {
             self.record_error_at(
@@ -6803,7 +6805,7 @@ impl SemanticAnalyzer {
             .then(|| self.string_variable_value(&assign.value))
             .transpose()?;
         let assigned = held_string.as_ref().unwrap_or(&assign.value);
-        let expression = self.lower_expression_with_side_effects(assigned, module, sink)?;
+        let expression = self.lower_typed_expression(assigned, target_type, module, sink)?;
         let (expression, value_type) =
             self.coerce_assignment_expression(expression, target_type)?;
 
@@ -7281,6 +7283,18 @@ impl SemanticAnalyzer {
         module: &mut AnalyzedModule,
         sink: &mut Vec<AnalyzedStatement>,
     ) -> CompileResult<Expression> {
+        self.lower_typed_expression(expr, ValueType::Unknown, module, sink)
+    }
+
+    fn lower_typed_expression(
+        &mut self,
+        expr: &Expression,
+        target: ValueType,
+        module: &mut AnalyzedModule,
+        sink: &mut Vec<AnalyzedStatement>,
+    ) -> CompileResult<Expression> {
+        let sized = self.size_analog_operands(expr, target);
+        let expr = sized.as_ref().unwrap_or(expr);
         // Borrow trees that need neither function materialization nor a solver
         // equation for an integrator without an explicit initial condition.
         let materialized = if self.user_functions.is_empty()
@@ -10231,7 +10245,8 @@ impl SemanticAnalyzer {
             let value = if param.direction == ParamDirection::Output {
                 Self::function_zero(param.param_type, param.span)
             } else {
-                let value = self.lower_expression(arg)?;
+                let sized = self.size_analog_operands(arg, target_type);
+                let value = self.lower_expression(sized.as_ref().unwrap_or(arg))?;
                 self.coerce_substitution(value, target_type)?
             };
             frame.insert(param.name.clone(), value);
@@ -10284,8 +10299,10 @@ impl SemanticAnalyzer {
                         continue;
                     }
                     if let Some(initializer) = &item.init {
+                        let sized =
+                            self.size_analog_operands(initializer, variable_types[&item.name]);
                         let value = self.lower_expression_without_side_effects(
-                            initializer,
+                            sized.as_ref().unwrap_or(initializer),
                             "analog function initializer",
                         )?;
                         let value = self.coerce_substitution(value, variable_types[&item.name])?;
@@ -10399,15 +10416,16 @@ impl SemanticAnalyzer {
                         assign.span,
                     )));
                 };
-                let value = self
-                    .lower_expression_without_side_effects(&assign.value, "analog function body")?;
-                let value = self.coerce_substitution(
-                    value,
-                    variable_types
-                        .get(name)
-                        .copied()
-                        .unwrap_or(ValueType::Unknown),
+                let target = variable_types
+                    .get(name)
+                    .copied()
+                    .unwrap_or(ValueType::Unknown);
+                let sized = self.size_analog_operands(&assign.value, target);
+                let value = self.lower_expression_without_side_effects(
+                    sized.as_ref().unwrap_or(&assign.value),
+                    "analog function body",
                 )?;
+                let value = self.coerce_substitution(value, target)?;
                 let prev = self
                     .lookup_substitution(name)
                     .unwrap_or_else(|| Self::number_expr(0.0, *span));
@@ -10546,10 +10564,13 @@ impl SemanticAnalyzer {
                                 );
                             shadowed.push((item.name.clone(), previous));
                             let init = match &item.init {
-                                Some(init) => self.lower_expression_without_side_effects(
-                                    init,
-                                    "analog function body",
-                                )?,
+                                Some(init) => {
+                                    let sized = self.size_analog_operands(init, target_type);
+                                    self.lower_expression_without_side_effects(
+                                        sized.as_ref().unwrap_or(init),
+                                        "analog function body",
+                                    )?
+                                }
                                 None => Self::number_expr(0.0, item.span),
                             };
                             let init = self.coerce_substitution(init, target_type)?;

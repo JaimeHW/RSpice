@@ -1,7 +1,10 @@
 //! Shared iterative traversal of expression syntax.
 use super::*;
 
-pub(crate) fn visit_expression(expression: &Expression, visit: &mut impl FnMut(&Expression)) {
+pub(crate) fn visit_expression<'a>(
+    expression: &'a Expression,
+    visit: &mut impl FnMut(&'a Expression),
+) {
     enum Pending<'a> {
         Expression(&'a Expression),
         Element(&'a ArrayLiteralElement),

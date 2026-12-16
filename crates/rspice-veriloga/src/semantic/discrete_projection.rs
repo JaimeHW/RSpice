@@ -92,6 +92,11 @@ impl ProjectionBuilder {
         self.dimensions.get(name).map(Vec::as_slice)
     }
 
+    pub(super) fn packed_shape(&self, name: &str) -> Option<(u32, bool)> {
+        let shape = self.signals.get(name)?;
+        (!shape.real && shape.unpacked.is_none()).then(|| (shape.range.width(), shape.signed))
+    }
+
     pub(super) fn is_scalar(&self, name: &str) -> bool {
         self.signals
             .get(name)

@@ -94,6 +94,7 @@ mod constant_functions;
 mod constants;
 mod disable;
 mod expressions;
+pub(crate) use expressions::{Shape as ExpressionShape, operator_shape};
 mod local_arrays;
 mod local_storage;
 mod overrides;

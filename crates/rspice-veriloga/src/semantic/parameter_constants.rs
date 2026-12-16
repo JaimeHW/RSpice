@@ -4,6 +4,7 @@
 //! can close a default or a packed operand at a known real conversion boundary.
 
 use super::*;
+use crate::canonical_ir::digital_lower::{self, ExpressionShape as Shape};
 
 /// Only values that have no numeric parameter slot may participate here.
 /// Numeric parameters stay symbolic even if their current defaults are known.
@@ -58,9 +59,18 @@ impl ExactParameterConstants {
     }
 }
 
-enum RealShape {
-    Known(bool),
-    FromOperands(Vec<*const Expression>),
+const REAL: Shape = Shape {
+    width: 0,
+    signed: true,
+    real: true,
+};
+
+fn integral((width, signed): (u32, bool)) -> Shape {
+    Shape {
+        width,
+        signed,
+        real: false,
+    }
 }
 
 impl SemanticAnalyzer {
@@ -91,146 +101,312 @@ impl SemanticAnalyzer {
         expression: &Expression,
         module: &Module,
     ) -> Option<Expression> {
+        self.size_real_operands(
+            expression,
+            parameter.param_type == ParamType::Real && parameter.type_is_explicit,
+            Some(module),
+        )
+    }
+
+    pub(super) fn size_analog_operands(
+        &self,
+        expression: &Expression,
+        target: ValueType,
+    ) -> Option<Expression> {
+        self.size_real_operands(expression, target == ValueType::Real, None)
+    }
+
+    /// A packed sum in an integer assignment inherits the destination width.
+    /// The same sum at a real conversion is self-determined, so resolve it
+    /// before analog lowering folds the arithmetic into signed i32 values.
+    fn size_real_operands(
+        &self,
+        expression: &Expression,
+        real_target: bool,
+        module: Option<&Module>,
+    ) -> Option<Expression> {
+        if !matches!(
+            expression,
+            Expression::Binary(_)
+                | Expression::Unary(_)
+                | Expression::Conditional(_)
+                | Expression::Call(_)
+                | Expression::SystemFunction(_)
+        ) {
+            return None;
+        }
         let mut packed = false;
         flow_probes::visit_expression(expression, &mut |value| {
-            packed |= matches!(value, Expression::Identifier(value)
-                if self.exact_parameter_constants.given.contains_key(&value.name))
-                || matches!(value, Expression::Digital(_) | Expression::ArrayLiteral(_))
-                || matches!(value, Expression::Number(value) if value.raw.contains('\''));
+            packed |= self.packed_operand(value);
         });
         if !packed {
             return None;
         }
-        // Untyped parameters still require general final-value type inference.
-        // Their historical scalar Real placeholder is not evidence of a real
-        // conversion: treating it as one would erase an integer assignment's
-        // wider context. Use only types the declaration actually guarantees.
-        let real_names: HashSet<_> = module
-            .parameters
-            .iter()
-            .chain(&module.localparams)
-            .filter(|value| {
-                value.type_is_explicit
-                    && value.param_type == ParamType::Real
-                    && value.dimensions.is_empty()
-            })
-            .map(|value| &value.name)
-            .collect();
+
+        // Untyped parameter defaults may still be integral. During declaration
+        // elaboration only an explicit real type establishes a real boundary.
+        let declared_reals: Option<HashSet<_>> = module.map(|module| {
+            module
+                .parameters
+                .iter()
+                .chain(&module.localparams)
+                .filter(|value| {
+                    value.type_is_explicit
+                        && value.param_type == ParamType::Real
+                        && value.dimensions.is_empty()
+                })
+                .map(|value| &value.name)
+                .collect()
+        });
         let mut rewritten = expression.clone();
-        let mut descriptions = Vec::new();
-        let mut pending = vec![&mut rewritten];
-        while let Some(value) = pending.pop() {
-            let shape = match value {
-                Expression::Identifier(value) => RealShape::Known(real_names.contains(&value.name)),
-                Expression::Unary(value) if value.op == UnaryOp::ToReal => RealShape::Known(true),
-                Expression::Number(value) => RealShape::Known(
-                    !value.raw.contains('\'')
-                        && parse_integer_literal(&value.raw).ok().flatten().is_none(),
-                ),
-                Expression::Binary(value)
+        let mut nodes = Vec::new();
+        flow_probes::visit_expression(&rewritten, &mut |value| nodes.push(value));
+        let mut shapes = HashMap::with_capacity(nodes.len());
+        let key = |value: &Expression| value as *const Expression;
+        for value in nodes.into_iter().rev() {
+            let shape = digital_lower::operator_shape(value, |operand| shapes[&key(operand)])
+                .unwrap_or_else(|| {
+                    match value {
+                        Expression::Number(number) => {
+                            if let Some(bits) = explicit_integer_shape(value) {
+                                return integral(bits);
+                            }
+                            if !number.raw.contains('\'')
+                                && Self::integer_literal_value(number).is_none()
+                            {
+                                return REAL;
+                            }
+                        }
+                        Expression::Identifier(id) => {
+                            if let Some(names) = &declared_reals {
+                                return if names.contains(&id.name) {
+                                    REAL
+                                } else {
+                                    integral((32, true))
+                                };
+                            }
+                            if let Some(bits) = self.discrete_projection.packed_shape(&id.name)
+                                && self.substitution(&id.name).is_none()
+                            {
+                                // A discrete read wider than 31 bits is
+                                // already a real in the analog scalar ABI.
+                                return if bits.0 < 32 { integral(bits) } else { REAL };
+                            }
+                        }
+                        Expression::Digital(DigitalExpr::FourState(lit)) => {
+                            return integral((lit.value.width(), lit.value.signed));
+                        }
+                        _ => {}
+                    }
+                    let value = if let Expression::Identifier(id) = value {
+                        self.substitution(&id.name).unwrap_or(value)
+                    } else {
+                        value
+                    };
                     if matches!(
-                        value.op,
-                        BinaryOp::Add
-                            | BinaryOp::Sub
-                            | BinaryOp::Mul
-                            | BinaryOp::Div
-                            | BinaryOp::Mod
-                            | BinaryOp::Pow
-                    ) =>
-                {
-                    RealShape::FromOperands(vec![value.left.as_ref(), value.right.as_ref()])
-                }
-                Expression::Unary(value) if matches!(value.op, UnaryOp::Pos | UnaryOp::Neg) => {
-                    RealShape::FromOperands(vec![value.operand.as_ref()])
-                }
-                Expression::Conditional(value) => RealShape::FromOperands(vec![
-                    value.then_expr.as_ref(),
-                    value.else_expr.as_ref(),
-                ]),
-                // Calls and implicit parameter types need their own declared
-                // conversion rules; never infer realness from a numeric cache.
-                _ => RealShape::Known(false),
-            };
-            descriptions.push((value as *const Expression, shape));
-            flow_probes::for_child_mut(value, &mut |child| pending.push(child));
+                        self.infer_type(value),
+                        Ok(ValueType::Real | ValueType::NatureAccess)
+                    ) {
+                        REAL
+                    } else {
+                        integral((32, true))
+                    }
+                });
+            shapes.insert(key(value), shape);
         }
-        let mut real = HashMap::new();
-        for (key, shape) in descriptions.into_iter().rev() {
-            let value = match shape {
-                RealShape::Known(value) => value,
-                RealShape::FromOperands(operands) => operands.iter().any(|operand| real[operand]),
-            };
-            real.insert(key, value);
-        }
-        let is_real = |value: &Expression| real[&(value as *const Expression)];
+        let get = |value: &Expression| shapes[&key(value)];
         let mut changed = false;
-        let mut pending = vec![&mut rewritten];
-        while let Some(value) = pending.pop() {
-            match value {
-                Expression::Binary(binary)
-                    if matches!(
-                        binary.op,
-                        BinaryOp::Add
-                            | BinaryOp::Sub
-                            | BinaryOp::Mul
-                            | BinaryOp::Div
-                            | BinaryOp::Mod
-                            | BinaryOp::Pow
-                            | BinaryOp::Eq
-                            | BinaryOp::Ne
-                            | BinaryOp::Lt
-                            | BinaryOp::Le
-                            | BinaryOp::Gt
-                            | BinaryOp::Ge
-                    ) && (is_real(&binary.left) || is_real(&binary.right)) =>
-                {
-                    changed |= self.fold_closed_real_operand(parameter, &mut binary.left);
-                    changed |= self.fold_closed_real_operand(parameter, &mut binary.right);
-                }
-                Expression::Conditional(conditional)
-                    if is_real(&conditional.then_expr) || is_real(&conditional.else_expr) =>
-                {
-                    changed |= self.fold_closed_real_operand(parameter, &mut conditional.then_expr);
-                    changed |= self.fold_closed_real_operand(parameter, &mut conditional.else_expr);
-                }
-                _ => {}
+        let mut pending = vec![(&mut rewritten, real_target.then_some(REAL))];
+        while let Some((node, context)) = pending.pop() {
+            let shape = get(node);
+            let boundary = context.is_some_and(|c| c.real) && !shape.real;
+            if boundary && self.fold_closed_real_operand(node) {
+                changed = true;
+                continue;
             }
-            flow_probes::for_child_mut(value, &mut |child| pending.push(child));
+
+            // A live condition, variable or packed signal keeps the expression
+            // executable. Propagate its enclosing integral context down through
+            // every arithmetic operation, including both arms of a conditional.
+            let narrow = context
+                .filter(|_| !shape.real)
+                .map(|parent| {
+                    integral((shape.width.max(parent.width), shape.signed && parent.signed))
+                })
+                .filter(|context| (1..32).contains(&context.width));
+            let node = if let Some(bits) = narrow
+                && matches!(
+                    node,
+                    Expression::Binary(_)
+                        | Expression::Unary(_)
+                        | Expression::Number(_)
+                        | Expression::Identifier(_)
+                ) {
+                changed = true;
+                narrow_integer(node, bits)
+            } else if boundary
+                && shape.width == 32
+                && !shape.signed
+                && matches!(
+                    node,
+                    Expression::Binary(_) | Expression::Unary(_) | Expression::Conditional(_)
+                )
+            {
+                changed = true;
+                unsigned_to_real(node)
+            } else {
+                node
+            };
+            match node {
+                Expression::Binary(binary) => {
+                    let c = if get(&binary.left).real || get(&binary.right).real {
+                        Some(REAL)
+                    } else {
+                        narrow.filter(|_| {
+                            !matches!(
+                                binary.op,
+                                BinaryOp::Eq
+                                    | BinaryOp::Ne
+                                    | BinaryOp::Lt
+                                    | BinaryOp::Le
+                                    | BinaryOp::Gt
+                                    | BinaryOp::Ge
+                                    | BinaryOp::And
+                                    | BinaryOp::Or
+                            )
+                        })
+                    };
+                    pending.push((&mut *binary.left, c));
+                    pending.push((
+                        &mut *binary.right,
+                        if matches!(binary.op, BinaryOp::Shl | BinaryOp::Shr | BinaryOp::Pow) {
+                            None
+                        } else {
+                            c
+                        },
+                    ));
+                }
+                Expression::Unary(unary) => {
+                    let c = match unary.op {
+                        UnaryOp::ToReal => Some(REAL),
+                        UnaryOp::Pos | UnaryOp::Neg | UnaryOp::BitNot => narrow,
+                        _ => None,
+                    };
+                    pending.push((&mut *unary.operand, c));
+                }
+                Expression::Conditional(conditional) => {
+                    let c = if shape.real { Some(REAL) } else { narrow };
+                    pending.push((&mut *conditional.condition, None));
+                    pending.push((&mut *conditional.then_expr, c));
+                    pending.push((&mut *conditional.else_expr, c));
+                }
+                Expression::SystemFunction(function) => {
+                    let target =
+                        matches!(function.name.as_str(), "$itor" | "$rtoi").then_some(REAL);
+                    for arg in &mut function.args {
+                        pending.push((arg, target));
+                    }
+                }
+                _ => flow_probes::for_child_mut(node, &mut |child| pending.push((child, None))),
+            }
         }
         changed.then_some(rewritten)
     }
 
-    fn fold_closed_real_operand(
-        &self,
-        parameter: &ParameterDecl,
-        operand: &mut Expression,
-    ) -> bool {
-        let closed = self.parameter_operand_is_closed(operand);
-        let mut packed = false;
-        flow_probes::visit_expression(operand, &mut |value| {
-            packed |= matches!(value, Expression::Identifier(value)
-                if self.exact_parameter_constants.given.contains_key(&value.name))
-                || matches!(value, Expression::Digital(_) | Expression::ArrayLiteral(_))
-                || matches!(value, Expression::Number(value) if value.raw.contains('\''));
-        });
-        if !closed || !packed {
+    fn packed_operand(&self, value: &Expression) -> bool {
+        match value {
+            Expression::Identifier(id) => {
+                self.exact_parameter_constants.given.contains_key(&id.name)
+                    || self.discrete_projection.packed_shape(&id.name).is_some()
+            }
+            Expression::Digital(_) => true,
+            Expression::ArrayLiteral(array) => !array.assignment_pattern,
+            Expression::Number(number) => number.raw.contains('\''),
+            _ => false,
+        }
+    }
+
+    fn fold_closed_real_operand(&self, operand: &mut Expression) -> bool {
+        if !self.parameter_operand_is_closed(operand) {
             return false;
         }
-        let mut declaration = parameter.clone();
-        declaration.span = operand.span();
-        declaration.param_type = ParamType::Real;
-        declaration.type_is_explicit = true;
-        declaration.default = Some(operand.clone());
-        // Evaluate the integral operand at its own width and signedness, then
-        // perform the real conversion already required by the parent operator.
-        let Ok(value) = crate::canonical_ir::digital_lower::parameter_override_literal(
-            &declaration,
-            self.exact_parameter_constants.source(),
-            self.current_time_scale,
-        ) else {
+        // User functions and operator calls must pass through ordinary
+        // analog validation, including on the unselected side of a guard.
+        let mut executable = false;
+        let mut packed = false;
+        flow_probes::visit_expression(operand, &mut |node| {
+            packed |= self.packed_operand(node);
+            executable |= matches!(
+                node,
+                Expression::Call(_)
+                    | Expression::AnalogOperator(_)
+                    | Expression::BranchAccess(_)
+                    | Expression::NoiseSource(_)
+                    | Expression::SystemFunction(_)
+            );
+        });
+        if executable || !packed {
+            return false;
+        }
+        let Some(crate::numeric_literal::NumericLiteralValue::Integer(value)) =
+            digital_lower::elaboration_constant(
+                operand,
+                self.exact_parameter_constants.source(),
+                self.current_time_scale,
+            )
+        else {
             return false;
         };
-        *operand = value;
+        let Some(value) = crate::numeric_literal::exact_integer_as_f64(value) else {
+            return false;
+        };
+        *operand = Self::number_expr(value, operand.span());
         true
     }
+}
+
+/// The analog integer ABI is signed i32. Mask to the requested width and
+/// reconstruct a signed result by toggling and subtracting the sign bit.
+/// Return the original node so the traversal can continue into its children.
+fn narrow_integer(value: &mut Expression, bits: Shape) -> &mut Expression {
+    let span = value.span();
+    let wrap = |value: &mut Expression, op, rhs| {
+        let left = std::mem::replace(value, exact_integer_expression(0, span));
+        *value = SemanticAnalyzer::binary_expr(op, left, exact_integer_expression(rhs, span));
+    };
+    let mut inner = value;
+    if bits.signed {
+        let sign = 1_i64 << (bits.width - 1);
+        wrap(inner, BinaryOp::Sub, sign);
+        inner = left(inner);
+        wrap(inner, BinaryOp::BitXor, sign);
+        inner = left(inner);
+    }
+    wrap(inner, BinaryOp::BitAnd, (1_i64 << bits.width) - 1);
+    left(inner)
+}
+
+fn left(value: &mut Expression) -> &mut Expression {
+    let Expression::Binary(binary) = value else {
+        unreachable!()
+    };
+    &mut binary.left
+}
+
+/// Flip the high bit in the signed ABI and add its bias back in real
+/// arithmetic. The source operand is still evaluated exactly once.
+fn unsigned_to_real(value: &mut Expression) -> &mut Expression {
+    let span = value.span();
+    let original = std::mem::replace(value, exact_integer_expression(0, span));
+    let biased = SemanticAnalyzer::binary_expr(
+        BinaryOp::BitXor,
+        original,
+        exact_integer_expression(i64::from(i32::MIN), span),
+    );
+    *value = SemanticAnalyzer::binary_expr(
+        BinaryOp::Add,
+        biased,
+        SemanticAnalyzer::number_expr(-f64::from(i32::MIN), span),
+    );
+    left(left(value))
 }

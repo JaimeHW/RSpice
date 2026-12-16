@@ -8,7 +8,7 @@ use super::*;
 use crate::ast::{DigitalExpr, PackedSelect};
 
 #[derive(Clone, Copy)]
-pub(super) struct Shape {
+pub(crate) struct Shape {
     pub width: u32,
     pub signed: bool,
     pub real: bool,
@@ -157,6 +157,90 @@ impl Shapes {
     }
 }
 
+/// Compute the self-determined result before an assignment or a real
+/// conversion supplies its context. Analog scalar lowering uses the same
+/// operator widths and signs as digital processes and constant evaluation.
+pub(crate) fn operator_shape(
+    expression: &Expression,
+    get: impl Fn(&Expression) -> Shape,
+) -> Option<Shape> {
+    Some(match expression {
+        Expression::Binary(value) => {
+            let left: Shape = get(&value.left);
+            let right: Shape = get(&value.right);
+            let arithmetic = matches!(
+                value.op,
+                BinaryOp::Add
+                    | BinaryOp::Sub
+                    | BinaryOp::Mul
+                    | BinaryOp::Div
+                    | BinaryOp::Mod
+                    | BinaryOp::Pow
+            );
+            let (width, signed) = match value.op {
+                BinaryOp::CheckedValue
+                | BinaryOp::DiscreteValue
+                | BinaryOp::IntAdd
+                | BinaryOp::IntSub
+                | BinaryOp::IntMul
+                | BinaryOp::IntDiv
+                | BinaryOp::IntMod
+                | BinaryOp::IntPow => (32, true),
+                BinaryOp::And
+                | BinaryOp::Or
+                | BinaryOp::Eq
+                | BinaryOp::Ne
+                | BinaryOp::Lt
+                | BinaryOp::Le
+                | BinaryOp::Gt
+                | BinaryOp::Ge => (1, false),
+                BinaryOp::Shl | BinaryOp::Shr | BinaryOp::Pow => (left.width, left.signed),
+                _ => (left.width.max(right.width), left.signed && right.signed),
+            };
+            Shape {
+                width,
+                signed,
+                real: arithmetic && (left.real || right.real),
+            }
+        }
+        Expression::Unary(value) => {
+            let input: Shape = get(&value.operand);
+            match value.op {
+                UnaryOp::ToReal | UnaryOp::ArrayIndex { .. } => Shape {
+                    width: 0,
+                    signed: true,
+                    real: true,
+                },
+                UnaryOp::ToInteger => Shape {
+                    width: 32,
+                    signed: true,
+                    real: false,
+                },
+                UnaryOp::Not => Shape {
+                    width: 1,
+                    signed: false,
+                    real: false,
+                },
+                UnaryOp::BitNot => Shape {
+                    real: false,
+                    ..input
+                },
+                UnaryOp::Pos | UnaryOp::Neg => input,
+            }
+        }
+        Expression::Conditional(value) => {
+            let left: Shape = get(&value.then_expr);
+            let right: Shape = get(&value.else_expr);
+            Shape {
+                width: left.width.max(right.width),
+                signed: left.signed && right.signed,
+                real: left.real || right.real,
+            }
+        }
+        _ => return None,
+    })
+}
+
 fn shapes(lowerer: &ProcessLowerer<'_>, root: &Expression) -> Shapes {
     let mut result = Shapes::default();
     let mut pending = vec![(root, false)];
@@ -189,79 +273,11 @@ fn shapes(lowerer: &ProcessLowerer<'_>, root: &Expression) -> Shapes {
             _ => {}
         }
         let get = |expression: &Expression| result[&key(expression)];
+        if let Some(shape) = operator_shape(expression, get) {
+            result.values.insert(key(expression), shape);
+            continue;
+        }
         let shape = match expression {
-            Expression::Binary(value) => {
-                let left: Shape = get(&value.left);
-                let right: Shape = get(&value.right);
-                let arithmetic = matches!(
-                    value.op,
-                    BinaryOp::Add
-                        | BinaryOp::Sub
-                        | BinaryOp::Mul
-                        | BinaryOp::Div
-                        | BinaryOp::Mod
-                        | BinaryOp::Pow
-                );
-                let (width, signed) = match value.op {
-                    BinaryOp::CheckedValue
-                    | BinaryOp::DiscreteValue
-                    | BinaryOp::IntAdd
-                    | BinaryOp::IntSub
-                    | BinaryOp::IntMul
-                    | BinaryOp::IntDiv
-                    | BinaryOp::IntMod
-                    | BinaryOp::IntPow => (32, true),
-                    BinaryOp::And
-                    | BinaryOp::Or
-                    | BinaryOp::Eq
-                    | BinaryOp::Ne
-                    | BinaryOp::Lt
-                    | BinaryOp::Le
-                    | BinaryOp::Gt
-                    | BinaryOp::Ge => (1, false),
-                    BinaryOp::Shl | BinaryOp::Shr | BinaryOp::Pow => (left.width, left.signed),
-                    _ => (left.width.max(right.width), left.signed && right.signed),
-                };
-                Shape {
-                    width,
-                    signed,
-                    real: arithmetic && (left.real || right.real),
-                }
-            }
-            Expression::Unary(value) => {
-                let input: Shape = get(&value.operand);
-                match value.op {
-                    UnaryOp::ToReal | UnaryOp::ArrayIndex { .. } => Shape {
-                        width: 0,
-                        signed: true,
-                        real: true,
-                    },
-                    UnaryOp::ToInteger => Shape {
-                        width: 32,
-                        signed: true,
-                        real: false,
-                    },
-                    UnaryOp::Not => Shape {
-                        width: 1,
-                        signed: false,
-                        real: false,
-                    },
-                    UnaryOp::BitNot => Shape {
-                        real: false,
-                        ..input
-                    },
-                    UnaryOp::Pos | UnaryOp::Neg => input,
-                }
-            }
-            Expression::Conditional(value) => {
-                let left: Shape = get(&value.then_expr);
-                let right: Shape = get(&value.else_expr);
-                Shape {
-                    width: left.width.max(right.width),
-                    signed: left.signed && right.signed,
-                    real: left.real || right.real,
-                }
-            }
             Expression::Digital(DigitalExpr::Xnor(value)) => {
                 let left: Shape = get(&value.left);
                 let right: Shape = get(&value.right);

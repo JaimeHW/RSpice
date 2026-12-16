@@ -329,3 +329,49 @@ fn packed_values_survive_runtime_parameter_changes_and_dynamic_selection() {
         check(&mut device, -1., offset + 2., 0.);
     }
 }
+
+#[test]
+fn arithmetic_on_live_packed_inputs_obeys_intermediate_widths() {
+    for (sign, operand, expected) in [
+        ("", "data+8'd2", [1., 130.]),
+        ("", "(data+8'd2)/8'd2", [0., 65.]),
+        ("", "(data+8'd2)+9'd0", [257., 130.]),
+        ("signed", "-data", [1., -128.]),
+        ("signed", "data+8'd2", [1., 130.]),
+        ("signed", "data+8'sd2", [1., -126.]),
+    ] {
+        let f = DeviceFixture::compile_with(
+            &format!(
+                "module dut(u,p); inout u,p; electrical u,p;
+                reg {sign} [7:0] data;
+                analog I(p)<+V(u)+({operand}); endmodule"
+            ),
+            rspice_veriloga::CompilerOptions {
+                enable_ams: true,
+                ..Default::default()
+            },
+        );
+        let mut device = f.device("X", &[1, 2]);
+        let [[numeric, valid]] = *f.canonical_ir.hir.discrete_inputs.as_slice() else {
+            panic!("expected one sampled value")
+        };
+        for (input, result) in [255., 128.].into_iter().zip(expected) {
+            device
+                .sample_discrete_state(usize::from(numeric), input)
+                .unwrap();
+            device
+                .sample_discrete_state(usize::from(valid), 1.)
+                .unwrap();
+            check(&mut device, 2.5, 2.5 + result, 1.);
+        }
+    }
+}
+
+#[test]
+fn mixed_signs_recover_unsigned_32_bit_results_at_real_conversion() {
+    let f = model("integer i; real y;", "i=V(u); y=i+8'd1; I(p)<+y;");
+    let mut device = f.device("X", &[1, 2]);
+    for (input, expected) in [(-2., 4_294_967_295.), (-1., 0.), (256., 257.)] {
+        check(&mut device, input, expected, 0.);
+    }
+}
