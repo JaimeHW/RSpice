@@ -1491,7 +1491,7 @@ fn malformed_four_state_literals_fail_closed_at_the_lexer() {
     for (source, needle) in [
         ("4'd1x", "must be exactly one x or z digit"),
         ("0'bx", "has a zero width"),
-        ("70000'bx", "materializes at most"),
+        ("131073'bx", "materializes at most"),
     ] {
         let message = parse_error(&digital_module(&format!(
             "    wire clk;\n\

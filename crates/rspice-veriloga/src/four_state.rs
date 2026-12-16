@@ -538,10 +538,12 @@ mod tests {
 
     #[test]
     fn rejects_unrepresentable_forms() {
-        for raw in ["0'bx", "4'qx", "8'b", "4'bx2", "70000'bx"] {
+        assert_eq!(decode("70000'bx").unwrap().width(), 70000);
+        assert_eq!(decode("131072'bx").unwrap().width(), 131072);
+        for raw in ["0'bx", "4'qx", "8'b", "4'bx2", "131073'bx"] {
             assert!(decode(raw).is_err(), "{raw}");
         }
-        let error = decode("70000'bx").expect_err("over-wide literal must fail");
+        let error = decode("131073'bx").expect_err("over-wide literal must fail");
         assert!(error.contains("materializes at most"), "{error}");
     }
 

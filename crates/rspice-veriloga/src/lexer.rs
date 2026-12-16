@@ -1663,7 +1663,15 @@ mod tests {
     #[test]
     fn malformed_based_literals_fail_closed() {
         for src in [
-            "0'h0", "70000'h1", "8'", "8's", "8'q1", "8'h", "8'b102", "8'o8", "8'dA",
+            "0'h0",
+            "131073'h1",
+            "8'",
+            "8's",
+            "8'q1",
+            "8'h",
+            "8'b102",
+            "8'o8",
+            "8'dA",
         ] {
             let error = Lexer::new(src, SourceId::new(0))
                 .collect_tokens()
@@ -1699,7 +1707,7 @@ mod tests {
         }
 
         // Malformed four-state literals still stop at the lexer.
-        for src in ["0'bx", "8'qx", "70000'bx", "4'd1x"] {
+        for src in ["0'bx", "8'qx", "131073'bx", "4'd1x"] {
             let error = Lexer::new(src, SourceId::new(0))
                 .collect_tokens()
                 .expect_err("malformed four-state literal must be rejected");
