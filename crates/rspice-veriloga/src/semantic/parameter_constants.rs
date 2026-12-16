@@ -73,6 +73,12 @@ fn integral((width, signed): (u32, bool)) -> Shape {
     }
 }
 
+type ShapeTable = HashMap<*const Expression, Shape>;
+
+fn key(value: &Expression) -> *const Expression {
+    value
+}
+
 impl SemanticAnalyzer {
     /// A default may close over immutable elaboration parameters, but must not
     /// capture a numeric parameter whose runtime value can still be changed.
@@ -135,14 +141,58 @@ impl SemanticAnalyzer {
         ) {
             return None;
         }
+        if !self.has_packed_operand(expression) {
+            return None;
+        }
+        let mut rewritten = expression.clone();
+        let shapes = self.analog_shapes([&rewritten], module);
+        self.apply_operand_sizes(&mut rewritten, real_target.then_some(REAL), &shapes)
+            .then_some(rewritten)
+    }
+
+    fn has_packed_operand(&self, expression: &Expression) -> bool {
         let mut packed = false;
         flow_probes::visit_expression(expression, &mut |value| {
             packed |= self.packed_operand(value);
         });
-        if !packed {
+        packed
+    }
+
+    /// In a numeric case there is one comparison context for the selector
+    /// and all labels. Determine it before capturing the selector or lowering
+    /// the first guard. This walk does not execute any label effects.
+    pub(super) fn size_case_operands(
+        &self,
+        case: &CaseStmt,
+    ) -> Option<std::vec::IntoIter<Expression>> {
+        let operands =
+            std::iter::once(&case.expr).chain(case.items.iter().flat_map(|item| &item.matches));
+        if !operands.clone().any(|e| self.has_packed_operand(e)) {
             return None;
         }
+        let mut values: Vec<_> = operands.cloned().collect();
+        let shapes = self.analog_shapes(&values, None);
+        let mut context = integral((0, true));
+        for value in &values {
+            let shape = shapes[&key(value)];
+            if shape.real {
+                context = REAL;
+                break;
+            }
+            context.width = context.width.max(shape.width);
+            context.signed &= shape.signed;
+        }
+        for value in &mut values {
+            self.apply_operand_sizes(value, Some(context), &shapes);
+        }
+        Some(values.into_iter())
+    }
 
+    fn analog_shapes<'a>(
+        &self,
+        operands: impl IntoIterator<Item = &'a Expression>,
+        module: Option<&Module>,
+    ) -> ShapeTable {
         // Untyped parameter defaults may still be integral. During declaration
         // elaboration only an explicit real type establishes a real boundary.
         let declared_reals: Option<HashSet<_>> = module.map(|module| {
@@ -158,11 +208,11 @@ impl SemanticAnalyzer {
                 .map(|value| &value.name)
                 .collect()
         });
-        let mut rewritten = expression.clone();
         let mut nodes = Vec::new();
-        flow_probes::visit_expression(&rewritten, &mut |value| nodes.push(value));
+        for operand in operands {
+            flow_probes::visit_expression(operand, &mut |value| nodes.push(value));
+        }
         let mut shapes = HashMap::with_capacity(nodes.len());
-        let key = |value: &Expression| value as *const Expression;
         for value in nodes.into_iter().rev() {
             let shape = digital_lower::operator_shape(value, |operand| shapes[&key(operand)])
                 .unwrap_or_else(|| {
@@ -210,9 +260,18 @@ impl SemanticAnalyzer {
                 });
             shapes.insert(key(value), shape);
         }
+        shapes
+    }
+
+    fn apply_operand_sizes(
+        &self,
+        root: &mut Expression,
+        target: Option<Shape>,
+        shapes: &ShapeTable,
+    ) -> bool {
         let get = |value: &Expression| shapes[&key(value)];
         let mut changed = false;
-        let mut pending = vec![(&mut rewritten, real_target.then_some(REAL))];
+        let mut pending = vec![(root, target)];
         while let Some((node, context)) = pending.pop() {
             let shape = get(node);
             let boundary = context.is_some_and(|c| c.real) && !shape.real;
@@ -230,14 +289,26 @@ impl SemanticAnalyzer {
                     integral((shape.width.max(parent.width), shape.signed && parent.signed))
                 })
                 .filter(|context| (1..32).contains(&context.width));
-            let node = if let Some(bits) = narrow
+            let node = if matches!(node, Expression::Number(_))
+                && shape.signed
+                && !shape.real
+                && (1..32).contains(&shape.width)
+                && context.is_some_and(|c| !c.signed && !c.real)
+            {
+                // A negative based literal is stored sign extended. Its
+                // original width, not the wider context, selects its bits
+                // before extension in an unsigned comparison or operation.
+                changed = true;
+                narrow_integer(node, integral((shape.width, false)))
+            } else if let Some(bits) = narrow
                 && matches!(
                     node,
                     Expression::Binary(_)
                         | Expression::Unary(_)
                         | Expression::Number(_)
                         | Expression::Identifier(_)
-                ) {
+                )
+            {
                 changed = true;
                 narrow_integer(node, bits)
             } else if boundary
@@ -306,7 +377,7 @@ impl SemanticAnalyzer {
                 _ => flow_probes::for_child_mut(node, &mut |child| pending.push((child, None))),
             }
         }
-        changed.then_some(rewritten)
+        changed
     }
 
     fn packed_operand(&self, value: &Expression) -> bool {

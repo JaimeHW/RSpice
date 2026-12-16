@@ -3929,6 +3929,11 @@ impl SemanticAnalyzer {
                 let mut bit_labels = self.lower_analog_case_labels(case_stmt)?;
                 let compares_bits = bit_labels.is_some();
                 let compares_strings = !compares_bits && self.is_string_operand(&case_stmt.expr);
+                let mut numeric = if compares_bits || compares_strings {
+                    None
+                } else {
+                    self.size_case_operands(case_stmt)
+                };
                 let (selector, mut dynamic_case) = if compares_bits {
                     // Analog code cannot write discrete storage.
                     (None, true)
@@ -3936,7 +3941,12 @@ impl SemanticAnalyzer {
                     let selector = if compares_strings {
                         self.string_comparison_operand(&case_stmt.expr)?
                     } else {
-                        self.lower_expression_with_side_effects(&case_stmt.expr, module, sink)?
+                        let sized = numeric.as_mut().and_then(Iterator::next);
+                        self.lower_expression_with_side_effects(
+                            sized.as_ref().unwrap_or(&case_stmt.expr),
+                            module,
+                            sink,
+                        )?
                     };
                     let dynamic = !self.expression_is_simulation_invariant(&selector);
                     let selector = if !dynamic
@@ -3978,7 +3988,10 @@ impl SemanticAnalyzer {
                                 }
                                 self.string_comparison_operand(label)?
                             } else {
-                                label.clone()
+                                numeric
+                                    .as_mut()
+                                    .and_then(Iterator::next)
+                                    .unwrap_or_else(|| label.clone())
                             };
                             Self::binary_expr(BinaryOp::Eq, selector.clone(), operand)
                         } else {
