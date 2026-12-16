@@ -5,6 +5,73 @@ mod support;
 use support::DeviceFixture;
 
 #[test]
+fn scratch_writes_do_not_differentiate_an_earlier_constant_sqrt() {
+    // A model computes a geometry factor during initial_step, then reuses
+    // scratch storage for a bias. Its zero geometry parameter is valid.
+    for (body, gain) in [
+        (
+            "@(initial_step) begin t=1; w=t; y=sqrt(z/w); end
+             t=V(p); I(p)<+y+t;",
+            1.0,
+        ),
+        ("t=1; w=t; y=sqrt(z/w)+V(p); t=V(p); w=t; I(p)<+y+w;", 2.0),
+        ("t=V(p); w=t; t=1; y=sqrt(t-1)+V(p); I(p)<+y+w;", 2.0),
+    ] {
+        let fixture = DeviceFixture::compile(&format!(
+            "module m(p); inout p; electrical p; parameter real z=0;
+             real t,w,y; analog begin {body} end endmodule"
+        ));
+        let mut device = fixture.device("X", &[1]);
+        device.begin_analysis(0);
+        device.set_analysis_step(true, false);
+        for voltage in [0.0, 2.0, -1.0] {
+            device.update_voltages(&[voltage]);
+            assert_eq!(device.try_evaluate().unwrap(), [gain * voltage]);
+            let mut slope = 0.0;
+            device
+                .try_stamp(&[voltage], |_, _, g| slope += g, |_, _| {})
+                .unwrap();
+            assert_eq!(slope, gain, "{body}");
+        }
+    }
+
+    let singular = DeviceFixture::compile(
+        "module m(p); inout p; electrical p; analog I(p)<+sqrt(V(p)); endmodule",
+    );
+    let mut device = singular.device("X", &[1]);
+    assert!(device.try_stamp(&[0.0], |_, _, _| {}, |_, _| {}).is_err());
+}
+
+#[test]
+fn nested_runtime_loops_and_indexed_writes_keep_reaching_slopes() {
+    let fixture = DeviceFixture::compile(
+        "module m(p,q); inout p,q; electrical p,q; parameter integer n=2;
+         real t,w,y,x,a[0:1]; integer i,j;
+         analog begin
+           t=0; w=0; y=0;
+           for(i=0;i<n;i=i+1) begin
+             y=y+w;
+             for(j=0;j<n;j=j+1) begin w=w+t; t=V(p); end
+           end
+           a[n-1]=V(p)*V(p); x=a[1]; y=y+x+V(q);
+           a[n-1]=3*V(q); I(p)<+y+w+a[n-1];
+         end endmodule",
+    );
+    let mut device = fixture.device("X", &[1, 2]);
+    for (p, q) in [(-2.0, 1.0), (0.5, -2.0), (2.0, 0.25)] {
+        // The loops leave y=p and w=3p. The first array read depends
+        // only on p, although the same element later depends on q.
+        device.update_voltages(&[p, q]);
+        assert_eq!(device.try_evaluate().unwrap(), [4.0 * (p + q) + p * p]);
+        let mut slopes = [0.0; 2];
+        device
+            .try_stamp(&[p, q], |_, c, g| slopes[c] += g, |_, _| {})
+            .unwrap();
+        assert_eq!(slopes, [4.0 + 2.0 * p, 4.0]);
+    }
+}
+
+#[test]
 fn inverse_hyperbolic_gain_matches_dc_slope() {
     // p18, d18, p19 and d19 from the expression probes. The analytic
     // reference factors out the gain before taking any powers.

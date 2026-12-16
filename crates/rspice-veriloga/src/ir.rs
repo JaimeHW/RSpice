@@ -2789,8 +2789,11 @@ pub mod autodiff {
         derivative_axes(arena, expr, &shadows.shadowed, num_nodes)
     }
 
-    /// Accumulate per-variable dependency axes over an item tree
-    /// (fixpoint helper for [`build_shadow_assignments`]).
+    /// Accumulate per-variable dependency axes in execution order. Only a
+    /// loop can feed a later write back into an earlier read. Retained inputs
+    /// begin each evaluation with zero slope. Treating the whole model as a
+    /// loop would, for example, differentiate an initial parameter expression
+    /// through a scratch variable reused for a voltage later in the model.
     ///
     /// A voltage-dependent write into any array element shadows the whole
     /// array: a runtime index may route the value to any slot, so every
@@ -2803,8 +2806,10 @@ pub mod autodiff {
         arrays: &[ArrayDef],
         num_nodes: usize,
         deps: &mut HashMap<SmolStr, AxisMask>,
-        changed: &mut bool,
-    ) {
+        passes: &mut usize,
+    ) -> bool {
+        *passes += 1;
+        let mut changed = false;
         for item in items {
             match item {
                 IrAssignmentItem::Initialization { .. } => {}
@@ -2825,22 +2830,25 @@ pub mod autodiff {
                             for variable in &variables[array.base..array.base + array.len] {
                                 deps.insert(variable.name.clone(), merged);
                             }
-                            *changed = true;
+                            changed = true;
                         }
                     } else {
                         let name = &variables[assign.var_index].name;
                         let current = deps.get(name).copied().unwrap_or(0);
                         if current | mask != current {
                             deps.insert(name.clone(), current | mask);
-                            *changed = true;
+                            changed = true;
                         }
                     }
                 }
                 IrAssignmentItem::Loop { body, .. } => {
-                    scan_shadowed(arena, body, variables, arrays, num_nodes, deps, changed);
+                    while scan_shadowed(arena, body, variables, arrays, num_nodes, deps, passes) {
+                        changed = true;
+                    }
                 }
             }
         }
+        changed
     }
 
     /// The read edges shadow liveness closes over, extracted once.
@@ -3234,6 +3242,30 @@ pub mod autodiff {
         arena.push(Node::Var(name))
     }
 
+    /// A loop may leave its incoming value intact or carry any of its writes
+    /// around the back edge. Keep those slots live on entry and after exit.
+    fn include_loop_writes(
+        items: &[IrAssignmentItem],
+        variables: &[VarDef],
+        layout: &ShadowContext,
+        reads: &mut ShadowContext,
+    ) {
+        for item in items {
+            match item {
+                IrAssignmentItem::Assign(assign) => {
+                    let target = &variables[assign.var_index].name;
+                    if let Some(&mask) = layout.shadowed.get(target) {
+                        reads.shadowed.insert(target.clone(), mask);
+                    }
+                }
+                IrAssignmentItem::Loop { body, .. } => {
+                    include_loop_writes(body, variables, layout, reads);
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Emit higher orders first so ordinary self-updates read the previous jet.
     /// A ddx self-update also reads higher orders: stage that small group before
     /// writing any shadow, preserving simultaneous-assignment semantics.
@@ -3244,6 +3276,7 @@ pub mod autodiff {
         variables: &mut Vec<VarDef>,
         shadow_index: &HashMap<SmolStr, usize>,
         ctx: &ShadowContext,
+        mut reads: Option<&mut ShadowContext>,
         families: &HashMap<SmolStr, SmolStr>,
         num_nodes: usize,
         num_branches: usize,
@@ -3280,7 +3313,12 @@ pub mod autodiff {
                                 if !ctx.is_shadowed_on(&name, &wrt) {
                                     continue;
                                 }
-                                let derivative = differentiate_with_shadows(arena, expr, &wrt, ctx);
+                                let derivative = differentiate_with_shadows(
+                                    arena,
+                                    expr,
+                                    &wrt,
+                                    reads.as_deref().unwrap_or(ctx),
+                                );
                                 let shadow = ShadowContext::shadow_name(&name, &wrt);
                                 let (var_index, index) = match &assign.index {
                                     Some(target) => (
@@ -3305,6 +3343,19 @@ pub mod autodiff {
                         updates.push(group);
                         layer = next;
                     }
+                    // The slot layout spans all writes to this variable. A
+                    // scalar read sees only the latest reaching assignment.
+                    // A conditional write already carries its untaken value
+                    // in the expression, and an array write may alias any slot.
+                    if let Some(reads) = reads.as_deref_mut()
+                        && let Some(&allocated) = ctx.shadowed.get(&target)
+                        && !families.contains_key(&target)
+                    {
+                        let mask = derivative_axes(arena, assign.expr, &reads.shadowed, num_nodes);
+                        // Loop and array inputs may conservatively carry more
+                        // axes than reach this particular scalar destination.
+                        reads.shadowed.insert(target, mask & allocated);
+                    }
                     if stage {
                         // The primal itself reads the old derivative shadows.
                         assign.expr =
@@ -3328,6 +3379,9 @@ pub mod autodiff {
                     rewritten.push(IrAssignmentItem::Assign(assign));
                 }
                 IrAssignmentItem::Loop { condition, body } => {
+                    if let Some(reads) = reads.as_deref_mut() {
+                        include_loop_writes(&body, variables, ctx, reads);
+                    }
                     let body = interleave_shadows(
                         arena,
                         body,
@@ -3335,6 +3389,7 @@ pub mod autodiff {
                         variables,
                         shadow_index,
                         ctx,
+                        None,
                         families,
                         num_nodes,
                         num_branches,
@@ -3367,22 +3422,15 @@ pub mod autodiff {
         let span = crate::metrics::FineSpan::new("ir.shadow_axis_fixpoint");
         let mut deps = HashMap::new();
         let mut axis_passes = 0;
-        loop {
-            let mut changed = false;
-            axis_passes += 1;
-            scan_shadowed(
-                exprs,
-                assignments,
-                variables,
-                arrays,
-                num_nodes,
-                &mut deps,
-                &mut changed,
-            );
-            if !changed {
-                break;
-            }
-        }
+        scan_shadowed(
+            exprs,
+            assignments,
+            variables,
+            arrays,
+            num_nodes,
+            &mut deps,
+            &mut axis_passes,
+        );
         span.finish(&format!("passes={axis_passes} shadowed={}", deps.len()));
         let span = crate::metrics::FineSpan::new("ir.shadow_liveness");
         let families: HashMap<_, _> = arrays
@@ -3519,6 +3567,18 @@ pub mod autodiff {
         span.finish(&format!("shadow_slots={}", shadow_index.len()));
         let span = crate::metrics::FineSpan::new("ir.shadow_interleave");
         let originals = std::mem::take(assignments);
+        // Original scalars begin with no current-iterate dependence. Higher
+        // derivative slots and aliased array members keep their full layout.
+        let mut reads = ShadowContext {
+            num_nodes,
+            array_shadow_base: ctx.array_shadow_base.clone(),
+            ..Default::default()
+        };
+        for (name, &mask) in &ctx.shadowed {
+            if !deps.contains_key(name) || families.contains_key(name) {
+                reads.shadowed.insert(name.clone(), mask);
+            }
+        }
         *assignments = interleave_shadows(
             exprs,
             originals,
@@ -3526,6 +3586,7 @@ pub mod autodiff {
             variables,
             &shadow_index,
             &ctx,
+            Some(&mut reads),
             &families,
             num_nodes,
             num_branches,
