@@ -130,7 +130,7 @@ fn lower(
 /// interpreter reads for one in this function (`cfg_eval`): noise is measured
 /// at the converged operating point, where limiting has nothing left to damp.
 /// The limiter body each site carried is then dead and is pruned with the rest.
-fn read_limited_values_as_proposed(function: &mut CfgFunction) {
+pub(crate) fn read_limited_values_as_proposed(function: &mut CfgFunction) {
     for value in &mut function.values {
         let proposed = match &value.kind {
             CfgValueKind::Limit { proposed, .. } | CfgValueKind::LimitPrevious { proposed, .. } => {

@@ -24,7 +24,7 @@ mod error;
 pub(crate) mod expr;
 #[path = "../native/model_plan.rs"]
 pub(crate) mod model_plan;
-mod noise_metadata;
+pub(crate) mod noise_metadata;
 pub(crate) mod plan_builder;
 #[path = "../native/plan_program.rs"]
 pub(crate) mod plan_program;

@@ -29,14 +29,15 @@ use crate::canonical_ir::cfg_lower::{CfgModel, CfgNoiseProcess};
 use crate::canonical_ir::charge::stored_charges;
 use crate::canonical_ir::{
     AdFunction, AdSeed, CanonicalNoiseSourceKind, CanonicalStateFamily, CanonicalStateLayout,
-    CfgEvalInputs, CfgEvalSnapshot, CfgFunction, CfgScalar, CfgStateAllocation, ComplexStep,
-    EmissionCensus, ValueId, differentiate, evaluate_cfg, prune_cfg_to_outputs,
+    CfgEvalInputs, CfgEvalSnapshot, CfgFunction, CfgScalar, CfgStateAllocation, CfgValueKind,
+    ComplexStep, EmissionCensus, ValueId, differentiate, evaluate_cfg, prune_cfg_to_outputs,
 };
 use crate::codegen::{AssignmentStep, BytecodeProgram, CompiledModel, Instruction};
 use crate::jit::cfg_lanes::{ScalarLanes, scalarize_lanes};
 use crate::jit::cfg_plan_builder::{ShippedColumnLanes, derivative_seeds};
 use crate::jit::cfg_program::{CfgRuntimeBindings, lower_cfg_function};
 use crate::jit::expr::BranchUnknownRuntimeMapping;
+use crate::jit::noise_metadata::read_limited_values_as_proposed;
 use crate::jit::plan_builder::canonical_branch_unknown_runtime_map;
 use crate::native::abi::EvalContext;
 use crate::native::model::NativeRequiredStorage;
@@ -448,6 +449,7 @@ struct Tally {
     refused_outputs: usize,
     executed_outputs: usize,
     comparisons: usize,
+    nonfinite_references: usize,
     /// Evaluations the block program refused at run time — a bounds-checked
     /// read or a domain error at a randomly chosen operating point. Counted
     /// rather than compared: the interpreter reports such a failure as a
@@ -469,8 +471,27 @@ pub(super) fn deviation(expected: f64, actual: f64) -> Option<f64> {
     if expected == actual {
         return None;
     }
+    // A mismatched infinity or NaN must increase the measured maximum.
+    // Dividing by an infinite scale here would produce a silent NaN.
+    if !expected.is_finite() || !actual.is_finite() {
+        return Some(f64::INFINITY);
+    }
     let scale = expected.abs().max(actual.abs()).max(f64::MIN_POSITIVE);
     Some((expected - actual).abs() / scale)
+}
+
+#[test]
+fn only_matching_nonfinite_results_agree() {
+    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(deviation(value, value), None);
+        assert_eq!(deviation(value, 0.0), Some(f64::INFINITY));
+        assert_eq!(deviation(0.0, value), Some(f64::INFINITY));
+    }
+    assert_eq!(
+        deviation(f64::INFINITY, f64::NEG_INFINITY),
+        Some(f64::INFINITY)
+    );
+    assert_eq!(deviation(f64::NAN, f64::INFINITY), Some(f64::INFINITY));
 }
 
 /// What the two routes each say exists.
@@ -648,6 +669,7 @@ fn the_cfg_block_lowering_agrees_with_the_reference_interpreter() {
                         state_len,
                         cfg.event_state_candidates.len(),
                     )
+                    .with_initial_step()
                 })
                 .collect();
 
@@ -709,8 +731,10 @@ fn the_cfg_block_lowering_agrees_with_the_reference_interpreter() {
                     }
                 };
                 let Some(reference) = snapshot.value(output) else {
+                    tally.oracle_refusals += 1;
                     continue;
                 };
+                tally.nonfinite_references += usize::from(!reference.is_finite());
                 let context = point.context();
                 context.clear_runtime_error();
                 let actual = function(&context, variables.as_ptr());
@@ -758,7 +782,7 @@ fn the_cfg_block_lowering_agrees_with_the_reference_interpreter() {
         "cfg-census total_compile_seconds={total_compile_seconds:.1} total_census_seconds={total_census_seconds:.1}"
     );
     println!(
-        "cfg-census models={} lowered_outputs={} refused_outputs={} executed_outputs={} comparisons={} runtime_errors={} oracle_refusals={} max_relative_deviation={worst_overall:.3e}",
+        "cfg-census models={} lowered_outputs={} refused_outputs={} executed_outputs={} comparisons={} runtime_errors={} oracle_refusals={} nonfinite_references={} max_relative_deviation={worst_overall:.3e}",
         tally.models,
         tally.lowered_outputs,
         tally.refused_outputs,
@@ -766,12 +790,18 @@ fn the_cfg_block_lowering_agrees_with_the_reference_interpreter() {
         tally.comparisons,
         tally.runtime_errors,
         tally.oracle_refusals,
+        tally.nonfinite_references,
+    );
+    assert_eq!(tally.runtime_errors, 0, "a compiled residual failed");
+    assert_eq!(
+        tally.comparisons + tally.oracle_refusals,
+        3 * tally.executed_outputs
     );
     if filter.is_none() {
         assert_eq!(tally.models, SHIPPED_CENSUS_MODELS);
         assert!(
-            tally.comparisons > 0,
-            "the census must actually execute the lowered programs"
+            tally.comparisons > tally.nonfinite_references,
+            "the census must compare finite residuals"
         );
     } else if tally.comparisons == 0 {
         // A slice narrowed to one module that refuses every output has nothing
@@ -865,6 +895,8 @@ struct JacobianTally {
     lowered_instructions: usize,
     executed: usize,
     comparisons: usize,
+    oracle_refusals: usize,
+    nonfinite_references: usize,
     runtime_errors: usize,
     oracle_comparisons: usize,
     sparsity: SparsityTally,
@@ -982,6 +1014,7 @@ fn the_cfg_jacobian_route_agrees_with_the_interpreter_and_the_oracles() {
                         state_len,
                         cfg.event_state_candidates.len(),
                     )
+                    .with_initial_step()
                 })
                 .collect();
         let variables = vec![0.0_f64; runtime.model.num_variables + 8];
@@ -1169,11 +1202,14 @@ fn the_cfg_jacobian_route_agrees_with_the_interpreter_and_the_oracles() {
                     let interpreter_inputs = point
                         .interpreter_inputs(artifact.mir.nodes.len(), artifact.mir.branches.len());
                     let Ok(snapshot) = evaluate_cfg(&pruned, &interpreter_inputs) else {
+                        tally.oracle_refusals += 1;
                         continue;
                     };
                     let Some(reference) = snapshot.value(pruned_outputs[0]) else {
+                        tally.oracle_refusals += 1;
                         continue;
                     };
+                    tally.nonfinite_references += usize::from(!reference.is_finite());
                     let context = point.context();
                     context.clear_runtime_error();
                     let actual = function(&context, variables.as_ptr());
@@ -1259,7 +1295,7 @@ fn the_cfg_jacobian_route_agrees_with_the_interpreter_and_the_oracles() {
     println!(
         "cfg-jacobian models={} differentiation_refusals={} residual_programs={} jacobian_programs={} \
          refused_programs={} lowered_instructions={} executed={} comparisons={} runtime_errors={} \
-         oracle_comparisons={} sparsity[shared={} cfg_only={} shipped_only={} \
+         oracle_refusals={} nonfinite_references={} oracle_comparisons={} sparsity[shared={} cfg_only={} shipped_only={} \
          shipped_only_nonzero={} shipped_only_unmapped={} unpaired_models={}] \
          max_relative_deviation={worst_overall:.3e} max_oracle_deviation={worst_oracle_overall:.3e}",
         tally.models,
@@ -1271,6 +1307,8 @@ fn the_cfg_jacobian_route_agrees_with_the_interpreter_and_the_oracles() {
         tally.executed,
         tally.comparisons,
         tally.runtime_errors,
+        tally.oracle_refusals,
+        tally.nonfinite_references,
         tally.oracle_comparisons,
         tally.sparsity.shared,
         tally.sparsity.cfg_only,
@@ -1288,8 +1326,17 @@ fn the_cfg_jacobian_route_agrees_with_the_interpreter_and_the_oracles() {
         assert_eq!(tally.models, SHIPPED_CENSUS_MODELS);
     }
     assert!(
-        tally.comparisons > 0,
-        "the census must actually execute the lowered Jacobian programs"
+        tally.comparisons > tally.nonfinite_references,
+        "the census must compare finite Jacobian entries"
+    );
+    assert_eq!(tally.runtime_errors, 0, "a compiled Jacobian entry failed");
+    assert_eq!(
+        tally.comparisons + tally.oracle_refusals,
+        3 * tally.executed
+    );
+    assert_eq!(
+        worst_overall, 0.0,
+        "native Jacobian differs from the CFG interpreter"
     );
 }
 
@@ -1787,6 +1834,8 @@ struct ReactiveTally {
     lowered_instructions: usize,
     executed: usize,
     comparisons: usize,
+    oracle_refusals: usize,
+    nonfinite_references: usize,
     runtime_errors: usize,
     oracle_comparisons: usize,
     sparsity: SparsityTally,
@@ -1925,6 +1974,7 @@ fn the_cfg_reactive_jacobian_route_agrees_with_the_interpreter_and_the_oracles()
                         state_len,
                         cfg.event_state_candidates.len(),
                     )
+                    .with_initial_step()
                 })
                 .collect();
         let variables = vec![0.0_f64; runtime.model.num_variables + 8];
@@ -2081,11 +2131,14 @@ fn the_cfg_reactive_jacobian_route_agrees_with_the_interpreter_and_the_oracles()
                     let interpreter_inputs = point
                         .interpreter_inputs(artifact.mir.nodes.len(), artifact.mir.branches.len());
                     let Ok(snapshot) = evaluate_cfg(&pruned, &interpreter_inputs) else {
+                        tally.oracle_refusals += 1;
                         continue;
                     };
                     let Some(reference) = snapshot.value(pruned_outputs[0]) else {
+                        tally.oracle_refusals += 1;
                         continue;
                     };
+                    tally.nonfinite_references += usize::from(!reference.is_finite());
                     let context = point.context();
                     context.clear_runtime_error();
                     let actual = function(&context, variables.as_ptr());
@@ -2180,7 +2233,7 @@ fn the_cfg_reactive_jacobian_route_agrees_with_the_interpreter_and_the_oracles()
     println!(
         "cfg-reactive models={} resistive_models={} charged_equations={} reactive_programs={} \
          refused_programs={} lowered_instructions={} executed={} comparisons={} runtime_errors={} \
-         oracle_comparisons={} sparsity[shared={} cfg_only={} shipped_only={} \
+         oracle_refusals={} nonfinite_references={} oracle_comparisons={} sparsity[shared={} cfg_only={} shipped_only={} \
          cfg_only_nonzero={} shipped_only_nonzero={} shipped_only_unmapped={} \
          unpaired_models={}] \
          max_relative_deviation={worst_overall:.3e} max_oracle_deviation={worst_oracle_overall:.3e}",
@@ -2193,6 +2246,8 @@ fn the_cfg_reactive_jacobian_route_agrees_with_the_interpreter_and_the_oracles()
         tally.executed,
         tally.comparisons,
         tally.runtime_errors,
+        tally.oracle_refusals,
+        tally.nonfinite_references,
         tally.oracle_comparisons,
         tally.sparsity.shared,
         tally.sparsity.cfg_only,
@@ -2211,8 +2266,20 @@ fn the_cfg_reactive_jacobian_route_agrees_with_the_interpreter_and_the_oracles()
         assert_eq!(tally.models, SHIPPED_CENSUS_MODELS);
     }
     assert!(
-        tally.comparisons > 0,
-        "the census must actually execute the lowered reactive Jacobian programs"
+        tally.comparisons > tally.nonfinite_references,
+        "the census must compare finite reactive Jacobian entries"
+    );
+    assert_eq!(
+        tally.runtime_errors, 0,
+        "a compiled reactive Jacobian entry failed"
+    );
+    assert_eq!(
+        tally.comparisons + tally.oracle_refusals,
+        3 * tally.executed
+    );
+    assert_eq!(
+        worst_overall, 0.0,
+        "native reactive Jacobian differs from the CFG interpreter"
     );
 }
 
@@ -2227,6 +2294,7 @@ const EXECUTED_NOISE_VALUES_PER_MODEL: usize = 6;
 #[derive(Default)]
 struct NoiseTally {
     models: usize,
+    refused_models: usize,
     /// Models the body lowers no noise process for. A silent model is not a
     /// refusal: most compact models declare no noise at all.
     silent_models: usize,
@@ -2244,6 +2312,8 @@ struct NoiseTally {
     lowered_instructions: usize,
     executed: usize,
     comparisons: usize,
+    oracle_refusals: usize,
+    nonfinite_references: usize,
     runtime_errors: usize,
     /// Models whose noise slice the generated backend declines, so the flat
     /// HIR-driven emitter carries them.
@@ -2263,6 +2333,72 @@ fn noise_process_values(process: &CfgNoiseProcess) -> Vec<(String, ValueId)> {
         values.push((format!("table[{index}]"), *entry));
     }
     values
+}
+
+/// Use the shipped noise entry's converged-bias semantics only for the native
+/// magnitude. Keep the original slice as an independent interpreter oracle.
+fn lower_noise_magnitude(
+    function: &CfgFunction,
+    output: ValueId,
+    state: &CfgStateAllocation,
+    bindings: &CfgRuntimeBindings,
+) -> crate::jit::JitResult<crate::jit::ssa::Program> {
+    if !function.values.iter().any(|value| {
+        matches!(
+            value.kind,
+            CfgValueKind::Limit { .. } | CfgValueKind::LimitPrevious { .. }
+        )
+    }) {
+        return lower_cfg_function(function, output, state, bindings);
+    }
+    let mut noise = function.clone();
+    read_limited_values_as_proposed(&mut noise);
+    let (noise, outputs) = prune_cfg_to_outputs(&noise, &[output]);
+    lower_cfg_function(&noise, outputs[0], state, bindings)
+}
+
+#[test]
+fn noise_reads_the_operating_point_without_applying_a_newton_step() {
+    let artifact = crate::VerilogACompiler::default()
+        .compile_canonical_ir(
+            r#"module limited_noise(p,n);
+                inout p,n; electrical p,n; real v;
+                analog function real step_limit;
+                    input candidate, previous; real candidate, previous;
+                    step_limit = previous + 0.125;
+                endfunction
+                analog begin
+                    v = $limit(V(p,n), step_limit);
+                    I(p,n) <+ v + white_noise(v*v, "shot");
+                end
+            endmodule"#,
+        )
+        .unwrap();
+    let cfg = CfgModel::from_hir(&artifact.hir, &artifact.mir).unwrap();
+    let state = CfgStateAllocation::build(&artifact.hir, &cfg.function).unwrap();
+    let bindings = CfgRuntimeBindings::from_mir("limited_noise", &artifact.mir, vec![], vec![]);
+    let (source, outputs) = prune_cfg_to_outputs(&cfg.function, &[cfg.noise_processes[0].psd]);
+    assert!(
+        source
+            .values
+            .iter()
+            .any(|value| matches!(value.kind, CfgValueKind::LimitPrevious { .. }))
+    );
+    let program = lower_noise_magnitude(&source, outputs[0], &state, &bindings).unwrap();
+    let image = compile_value_function_artifact_from_ssa(&program).unwrap();
+    let memory = ExecutableMemory::allocate(image.bytes()).unwrap();
+    let entry = memory.ptr_at(0).unwrap();
+    // SAFETY: this is the value ABI and the published image stays alive through the call.
+    let function: extern "C" fn(*const EvalContext, *const f64) -> f64 =
+        unsafe { std::mem::transmute(entry) };
+    let mut point = OperatingPoint::new(1, 3, &[], 2, 0, &[], 8, 0);
+    point.terminal_voltages.copy_from_slice(&[0.75, 0.25]);
+    let inputs = point.interpreter_inputs(artifact.mir.nodes.len(), artifact.mir.branches.len());
+    assert_eq!(
+        evaluate_cfg(&source, &inputs).unwrap().value(outputs[0]),
+        Some(0.25)
+    );
+    assert_eq!(function(&point.context(), [0.0; 8].as_ptr()), 0.25);
 }
 
 /// Noise magnitudes lowered on the block route and checked against the
@@ -2313,10 +2449,12 @@ fn the_cfg_noise_route_agrees_with_the_interpreter_and_the_shipped_plan() {
         tally.models += 1;
         let Ok(cfg) = CfgModel::from_hir(&artifact.hir, &artifact.mir) else {
             println!("cfg-noise model={module} refused=cfg-lowering");
+            tally.refused_models += 1;
             continue;
         };
         let Ok(state) = CfgStateAllocation::build(&artifact.hir, &cfg.function) else {
             println!("cfg-noise model={module} refused=state-allocation");
+            tally.refused_models += 1;
             continue;
         };
 
@@ -2455,7 +2593,8 @@ fn the_cfg_noise_route_agrees_with_the_interpreter_and_the_shipped_plan() {
             .collect();
         // Noise first, because that is the analysis these magnitudes are
         // evaluated in; a DC point alongside it so a `$analysis` guard
-        // inside a power is exercised both ways.
+        // inside a power is exercised both ways. These are fresh points with
+        // no accepted event state, so initialize temperature maps first.
         let mut points: Vec<OperatingPoint> = [(0x0000_5E15_u64, 3_u8), (0x0005_EED1, 0)]
             .into_iter()
             .map(|(seed, analysis)| {
@@ -2469,6 +2608,7 @@ fn the_cfg_noise_route_agrees_with_the_interpreter_and_the_shipped_plan() {
                     state_len,
                     cfg.event_state_candidates.len(),
                 )
+                .with_initial_step()
             })
             .collect();
         let variables = vec![0.0_f64; runtime.model.num_variables + 8];
@@ -2492,8 +2632,9 @@ fn the_cfg_noise_route_agrees_with_the_interpreter_and_the_shipped_plan() {
             for (name, value) in noise_process_values(process) {
                 tally.values += 1;
                 let (pruned, pruned_outputs) = prune_cfg_to_outputs(&cfg.function, &[value]);
-                let mut program = lower_cfg_function(&pruned, pruned_outputs[0], &state, &bindings)
-                    .map(|program| (program, pruned, pruned_outputs[0], false));
+                let mut program =
+                    lower_noise_magnitude(&pruned, pruned_outputs[0], &state, &bindings)
+                        .map(|program| (program, pruned, pruned_outputs[0], false));
                 if program.is_err() {
                     if resolved.is_none() {
                         if differentiated.is_none() {
@@ -2511,7 +2652,7 @@ fn the_cfg_noise_route_agrees_with_the_interpreter_and_the_shipped_plan() {
                     {
                         let (pruned, outputs) =
                             prune_cfg_to_outputs(&scalarized.function, &[scalar]);
-                        program = lower_cfg_function(&pruned, outputs[0], &state, &bindings)
+                        program = lower_noise_magnitude(&pruned, outputs[0], &state, &bindings)
                             .map(|program| (program, pruned, outputs[0], true));
                     }
                 }
@@ -2553,11 +2694,14 @@ fn the_cfg_noise_route_agrees_with_the_interpreter_and_the_shipped_plan() {
                     let interpreter_inputs = point
                         .interpreter_inputs(artifact.mir.nodes.len(), artifact.mir.branches.len());
                     let Ok(snapshot) = evaluate_cfg(&pruned, &interpreter_inputs) else {
+                        tally.oracle_refusals += 1;
                         continue;
                     };
                     let Some(reference) = snapshot.value(output) else {
+                        tally.oracle_refusals += 1;
                         continue;
                     };
+                    tally.nonfinite_references += usize::from(!reference.is_finite());
                     let context = point.context();
                     context.clear_runtime_error();
                     let actual = function(&context, variables.as_ptr());
@@ -2606,6 +2750,7 @@ fn the_cfg_noise_route_agrees_with_the_interpreter_and_the_shipped_plan() {
         "cfg-noise models={} silent_models={} processes={} shipped_sources={} paired={} \
          unpaired={} values={} lowered_primal={} lowered_differentiated={} refused={} \
          lowered_instructions={} executed={} comparisons={} runtime_errors={} \
+         oracle_refusals={} nonfinite_references={} refused_models={} \
          flat_fallback_models={} max_relative_deviation={worst_overall:.3e}",
         tally.models,
         tally.silent_models,
@@ -2621,7 +2766,23 @@ fn the_cfg_noise_route_agrees_with_the_interpreter_and_the_shipped_plan() {
         tally.executed,
         tally.comparisons,
         tally.runtime_errors,
+        tally.oracle_refusals,
+        tally.nonfinite_references,
+        tally.refused_models,
         tally.flat_fallback_models,
+    );
+    assert_eq!(
+        tally.refused_models, 0,
+        "a model failed before noise lowering"
+    );
+    assert_eq!(tally.runtime_errors, 0, "a compiled noise program failed");
+    assert_eq!(
+        tally.comparisons + tally.oracle_refusals,
+        2 * tally.executed
+    );
+    assert_eq!(
+        worst_overall, 0.0,
+        "native noise differs from the CFG interpreter"
     );
     assert_eq!(
         tally.unpaired, 0,
@@ -2659,7 +2820,7 @@ fn the_cfg_noise_route_agrees_with_the_interpreter_and_the_shipped_plan() {
         );
     }
     assert!(
-        tally.comparisons > 0,
-        "the census must actually execute the lowered noise programs"
+        tally.comparisons > tally.nonfinite_references,
+        "the census must compare finite noise readings"
     );
 }
