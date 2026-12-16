@@ -2634,3 +2634,45 @@ fn positional_ports_bind_disjoint_ranges_preserve_undriven_bits_and_join_inouts(
         "01zz10 101zz1 0\n1\n"
     );
 }
+
+#[test]
+fn standalone_structural_ports_share_selected_and_concatenated_net_bits() {
+    let source = r#"
+      module cell1(inout [2:0] w, input d);
+        assign w={d,1'bz,1'b0};
+      endmodule
+      module netlist(a,b);
+        inout [0:1] a;
+        inout [2:1] b;
+        cell1 c({a[1],b},1'b1);
+      endmodule
+      module leaf(input d, output y); assign y=!d; endmodule
+      module tie(input x); pulldown(x); endmodule
+      module top;
+        wire [0:1] a;
+        wire [2:1] b;
+        wire [2:0] y;
+        netlist n(a,b);
+        tie t({b[2]});
+        leaf l[1:3](3'b110,y);
+        initial #1 $display("%b %b %b",a,b,y);
+      endmodule
+    "#;
+    let options = HdlTestbenchOptions {
+        verilog_mode: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        stdout(&testbench(&[("unit.v", source)], &options)),
+        "z1 00 001\n"
+    );
+    for invalid in [
+        source.replace("3'b110", "2'b10"),
+        source.replace("wire [0:1] a;", "reg [0:1] a;"),
+    ] {
+        assert!(
+            run_digital_testbench(&[(std::path::PathBuf::from("bad.v"), invalid)], &options)
+                .is_err()
+        );
+    }
+}
