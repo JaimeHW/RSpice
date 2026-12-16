@@ -942,6 +942,18 @@ impl Unroller<'_> {
         // with the block's names and the loop's genvar bound in its body.
         for routine in &items.digital_routines {
             let mut copy = routine.clone();
+            if !self.scope_path.is_empty() {
+                let segments = self
+                    .scope_path
+                    .iter()
+                    .map(|key| match key.index {
+                        Some(index) => format!("{}[{index}]", key.name).into(),
+                        None => key.name.clone(),
+                    })
+                    .chain([copy.name.clone()])
+                    .collect();
+                copy.generated_path = Some(segments);
+            }
             self.rename(&mut copy.name);
             self.substitute_routine(&mut copy);
             out.digital_routines.push(copy);

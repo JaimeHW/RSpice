@@ -658,6 +658,22 @@ endmodule"#;
     }
 }
 
+/// IEEE 1364-2005 sections 3.7.1 and 12.5. Icarus 13 aliases the two
+/// calls in this case, whereas only the escaped spelling names the root task.
+#[test]
+fn escaped_identifiers_do_not_shadow_an_instances_task() {
+    let source = r#"module leaf;
+        task work; $display("child"); endtask
+    endmodule
+    module root;
+        leaf u();
+        task \u.work ; $display("own"); endtask
+        initial begin u.work; \u.work ; end
+    endmodule"#;
+    let report = testbench(&[("tb.v", source)], &HdlTestbenchOptions::default());
+    assert_eq!(stdout(&report), "child\nown\n");
+}
+
 #[test]
 fn hierarchical_task_calls_preserve_the_enclosing_instances_storage() {
     let source = r#"module main;

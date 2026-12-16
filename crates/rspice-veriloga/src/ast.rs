@@ -3451,6 +3451,9 @@ pub struct DigitalRoutineArgument {
 #[derive(Debug, Clone)]
 pub struct DigitalRoutine {
     pub kind: DigitalRoutineKind,
+    /// The actual generate scope segments and terminal identifier,
+    /// retained separately from the display name (which may contain dots).
+    pub generated_path: Option<std::sync::Arc<[SmolStr]>>,
     /// `automatic`: arguments and locals live in a per-activation frame.
     pub automatic: bool,
     pub name: SmolStr,

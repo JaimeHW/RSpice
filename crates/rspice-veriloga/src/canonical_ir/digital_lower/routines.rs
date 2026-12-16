@@ -45,6 +45,7 @@ impl RoutineShape {
 /// What a call site needs of a routine.
 #[derive(Debug, Clone)]
 pub(super) struct RoutineSignature {
+    generated_path: Option<std::sync::Arc<[SmolStr]>>,
     pub id: DigitalRoutineId,
     pub kind: DigitalRoutineKind,
     pub params: Vec<(PortDirection, RoutineShape)>,
@@ -164,6 +165,7 @@ pub(super) fn signatures(
         table.insert(
             routine.name.clone(),
             RoutineSignature {
+                generated_path: routine.generated_path.clone(),
                 id,
                 kind: if routine.is_function() {
                     DigitalRoutineKind::Function
@@ -176,6 +178,21 @@ pub(super) fn signatures(
         );
     }
     table
+}
+
+/// A dot inside an escaped name is data, not a scope separator. Only a
+/// genuinely generated routine may match more than one path component.
+fn routine_at<'a>(table: &'a RoutineTable, parts: &[SmolStr]) -> Option<&'a RoutineSignature> {
+    let signature = match parts {
+        [] => return None,
+        [name] => table.get(name)?,
+        _ => table.get(parts.join(".").as_str())?,
+    };
+    match signature.generated_path.as_deref() {
+        None if parts.len() == 1 => Some(signature),
+        Some(path) if parts == path => Some(signature),
+        _ => None,
+    }
 }
 
 /// Resolve downward calls and upward references (IEEE 1364-2005 sections
@@ -211,7 +228,7 @@ pub(super) fn bind_hierarchical_names(
             let qualifies = head == module
                 || !scope.is_empty() && scope.rsplit('.').next() == Some(head.as_str());
             for parts in std::iter::once(segments).chain(qualifies.then_some(tail)) {
-                if let Some(signature) = table.get(parts.join(".").as_str()) {
+                if let Some(signature) = routine_at(table, parts) {
                     return Some(signature);
                 }
                 let mut path = scope.to_owned();
@@ -221,8 +238,7 @@ pub(super) fn bind_hierarchical_names(
                     }
                     path.push_str(part);
                     if let Some(target) = path_index.get(path.as_str())
-                        && let Some(signature) =
-                            instances[*target].get(parts[i + 1..].join(".").as_str())
+                        && let Some(signature) = routine_at(&instances[*target], &parts[i + 1..])
                     {
                         return Some(signature);
                     }
