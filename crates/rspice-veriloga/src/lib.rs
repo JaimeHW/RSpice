@@ -113,7 +113,7 @@ pub mod source_reading;
 pub mod specialist;
 pub mod stdlib;
 pub mod time_scale;
-mod timing_contract;
+use rspice_veriloga_runtime::timing_contract;
 pub mod types;
 pub mod virtual_source;
 

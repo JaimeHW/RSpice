@@ -7,14 +7,14 @@
 
 /// Positive rate magnitudes consumed by the runtime slew implementation.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct SlewRateMagnitudes {
-    pub(crate) rise: f64,
-    pub(crate) fall: f64,
+pub struct SlewRateMagnitudes {
+    pub rise: f64,
+    pub fall: f64,
 }
 
 /// Normalized behavior for an authored `slew` call.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum NormalizedSlewRates {
+pub enum NormalizedSlewRates {
     /// Neither optional rate was authored, so `slew` is an explicit
     /// passthrough rather than an arbitrarily limited signal.
     Passthrough,
@@ -24,7 +24,7 @@ pub(crate) enum NormalizedSlewRates {
 
 /// Invalid authored optional-rate combinations for `slew`.
 #[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
-pub(crate) enum SlewRateError {
+pub enum SlewRateError {
     #[error("slew negative rate requires an authored positive rate")]
     MissingPositive,
     #[error("slew positive rate must be finite, got {rate}")]
@@ -42,7 +42,7 @@ pub(crate) enum SlewRateError {
 /// Omitting both rates is an explicit passthrough. When only the positive
 /// rate is present, the negative rate inherits its opposite, yielding equal
 /// positive rise and fall magnitudes internally.
-pub(crate) fn normalize_slew_rates(
+pub fn normalize_slew_rates(
     positive_rate: Option<f64>,
     negative_rate: Option<f64>,
 ) -> Result<NormalizedSlewRates, SlewRateError> {

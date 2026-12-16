@@ -122,7 +122,6 @@ const GENERATOR_SOURCE_DIGEST_INPUTS: &[&str] = &[
     "src/source_reading.rs",
     "src/specialist.rs",
     "src/stdlib.rs",
-    "src/timing_contract.rs",
     "src/time_scale.rs",
     "src/types.rs",
     "src/virtual_source.rs",
