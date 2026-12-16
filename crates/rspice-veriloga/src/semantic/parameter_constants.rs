@@ -76,7 +76,10 @@ impl SemanticAnalyzer {
                 _ => None,
             };
             if let Some(name) = name {
-                closed &= self.exact_parameter_constants.given.contains_key(name);
+                // A same-named argument or block variable shadows the module
+                // constant. Its value is known only after substitution.
+                closed &= self.exact_parameter_constants.given.contains_key(name)
+                    && self.substitution(name).is_none();
             }
         });
         closed

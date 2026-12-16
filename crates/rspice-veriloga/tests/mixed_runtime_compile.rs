@@ -923,3 +923,39 @@ fn packed_clog2_projects_the_whole_signal_once_at_any_width() {
         assert_eq!(known_clog2(&value), None);
     }
 }
+
+#[test]
+fn analog_conversions_respect_local_and_function_argument_shadowing() {
+    let compiler = VerilogACompiler::new(CompilerOptions {
+        enable_ams: true,
+        ..Default::default()
+    });
+    for declaration in ["reg signed [7:0] data;", "localparam integer data=16;"] {
+        let source = format!(
+            "module m(p); inout p; electrical p; {declaration}
+            analog function real f;
+                input data; integer data;
+                begin f=$itor(data)+10*$clog2(data)+100*$clog2(data+1); end
+            endfunction
+            analog begin : scope
+                integer data; data=9;
+                I(p)<+f(4)+1000*$clog2(data)+f(-3);
+            end endmodule"
+        );
+        let report = compiler.compile_runtime(&source, None).unwrap();
+        assert!(report.canonical_ir.hir.discrete_selections.is_empty());
+        let mut device = rspice_veriloga::device::VerilogADevice::try_new_with_canonical_ir(
+            "X",
+            report.model,
+            &report.canonical_ir,
+            &[1],
+        )
+        .unwrap();
+        device.update_voltages(&[1.]);
+        assert_eq!(
+            device.try_evaluate().unwrap()[0],
+            4. + 20. + 300. + 4000. - 3. + 320. + 3200.,
+            "{declaration}"
+        );
+    }
+}

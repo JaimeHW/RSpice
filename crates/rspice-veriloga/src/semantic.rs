@@ -8947,6 +8947,7 @@ impl SemanticAnalyzer {
                         return Ok(value);
                     }
                     if let Expression::Identifier(id) = &f.args[0]
+                        && self.substitution(&id.name).is_none()
                         && let Some(value) = self.packed_clog2(&id.name, f.span)?
                     {
                         return Ok(value);
@@ -8993,6 +8994,7 @@ impl SemanticAnalyzer {
                     .collect::<CompileResult<Vec<_>>>()?;
                 if f.name == "$itor"
                     && let [Expression::Identifier(id)] = f.args.as_slice()
+                    && self.substitution(&id.name).is_none()
                     && let Some(value) = self.packed_itor(&id.name, &args[0], f.span)
                 {
                     return Ok(value);
