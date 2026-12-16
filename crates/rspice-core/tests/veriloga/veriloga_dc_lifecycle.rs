@@ -774,6 +774,133 @@ endmodule"#,
     let _ = std::fs::remove_file(model);
 }
 
+#[test]
+fn laplace_origin_pole_feedback_matches_idt_and_the_reduced_transfer() {
+    for expr in [
+        "laplace_nd(V(a)-V(y),'{1},'{0,1})",
+        "laplace_np(V(a,y),'{1},'{0,0})",
+        "laplace_zp(V(a,y),,'{0,0})",
+        "laplace_zd(V(a,y),,'{0,1})",
+        "idt(V(a,y))",
+        "laplace_nd(V(a),'{1},'{1,1})",
+    ] {
+        let model = write_model(
+            "pole",
+            &format!("module pole(a,y); inout a,y; electrical a,y; analog V(y)<+{expr}; endmodule"),
+        );
+        let deck = |drive: &str| {
+            Netlist::parse(&format!(
+            "* H = 1/(1+s)\nV1 in 0 {drive}\nX1 in out pole\nR1 out 0 1k\n.va \"{}\" pole\n.end\n",
+            deck_path(&model),
+        )).unwrap()
+        };
+        let engine = Engine::default();
+        let bias = deck("DC 2 AC 1");
+        let op = engine.run_dc_op(&bias).unwrap();
+        assert!((node_voltage(&op, "out") - 2.0).abs() < 1e-9, "{expr}");
+        let frequencies = [0.0, 1.0, 2.0];
+        let ac = engine.run_ac(&bias, &frequencies).unwrap();
+        assert_eq!(ac.len(), frequencies.len());
+        for (f, point) in frequencies.into_iter().zip(ac) {
+            let index = point
+                .node_names
+                .iter()
+                .position(|n| n.eq_ignore_ascii_case("out"))
+                .unwrap();
+            let response = point.voltages[index];
+            let w = std::f64::consts::TAU * f;
+            let real = 1.0 / (1.0 + w * w);
+            assert!(
+                (response.re - real).abs() < 1e-10 && (response.im + w * real).abs() < 1e-10,
+                "{expr} at {f} Hz: {response}"
+            );
+        }
+        let step = deck("PWL(0 2 0.1 2 0.100001 3)");
+        let tran = engine.run_tran(&step, 2.0, 0.01).unwrap();
+        let index = tran
+            .node_names
+            .iter()
+            .position(|n| n.eq_ignore_ascii_case("out"))
+            .unwrap();
+        assert!(tran.time.last().is_some_and(|&t| t > 1.99));
+        for (time, value) in tran.time.iter().zip(&tran.voltages[index]) {
+            let expected = 3.0 - (-(time - 0.1000005).max(0.0)).exp();
+            assert!(
+                (value - expected).abs() < 2e-3,
+                "{expr} t={time}: {value} vs {expected}"
+            );
+        }
+        let _ = std::fs::remove_file(model);
+    }
+}
+
+#[test]
+fn laplace_origin_pole_respects_specialization_guards_and_external_feedback() {
+    // x(t) has no local feedback. The controlled source subtracts y from
+    // the drive. N/D = (1 + 2s + 3s²)/(2s + s²), including feedthrough.
+    let model = write_model(
+        "pole_external",
+        r#"
+module pole_external(a,y);
+inout a,y; electrical a,y;
+parameter real dc=1;
+parameter integer active=1;
+real u;
+analog begin
+    u=V(a);
+    V(y)<+(active ? laplace_nd(u,'{1,2,3},'{dc,2,1}) : 0.25);
+    u=7;
+end
+endmodule"#,
+    );
+    let deck = Netlist::parse(&format!(
+        "* external feedback\nV1 in 0 DC 2 AC 1\nE1 err 0 in out 1\nX1 err out pole_external dc=0\nX2 in finite pole_external\nX3 in off pole_external dc=0 active=0\n.va \"{}\" pole_external\n.end\n",
+        deck_path(&model),
+    )).unwrap();
+    let engine = Engine::default();
+    let op = engine.run_dc_op(&deck).unwrap();
+    for (node, expected) in [("out", 2.0), ("finite", 2.0), ("off", 0.25)] {
+        assert!((node_voltage(&op, node) - expected).abs() < 1e-9, "{node}");
+    }
+    // H/(1+H) at s = j is (-2+2j)/(-3+4j).
+    let ac = engine
+        .run_ac(&deck, &[1.0 / std::f64::consts::TAU])
+        .unwrap();
+    let index = ac[0]
+        .node_names
+        .iter()
+        .position(|n| n.eq_ignore_ascii_case("out"))
+        .unwrap();
+    let response = ac[0].voltages[index];
+    assert!(
+        (response.re - 0.56).abs() < 1e-10 && (response.im - 0.08).abs() < 1e-10,
+        "{response}"
+    );
+    let _ = std::fs::remove_file(model);
+}
+
+#[test]
+fn laplace_origin_pole_without_feedback_fails_dc_even_at_zero_input() {
+    let model = write_model(
+        "pole_open",
+        "module pole_open(a,y); inout a,y; electrical a,y; analog V(y)<+laplace_nd(V(a),'{1},'{0,1}); endmodule",
+    );
+    for bias in [0.0, 2.0] {
+        let deck = Netlist::parse(&format!(
+            "* no feedback\nV1 in 0 {bias}\nX1 in out pole_open\nR1 out 0 1k\n.va \"{}\" pole_open\n.end\n",
+            deck_path(&model),
+        )).unwrap();
+        let error = Engine::default().run_dc_op(&deck).unwrap_err().to_string();
+        assert!(
+            error.to_ascii_lowercase().contains("singular")
+                && error.contains("feedback")
+                && error.contains("Laplace"),
+            "bias={bias}: {error}"
+        );
+    }
+    let _ = std::fs::remove_file(model);
+}
+
 const REBUILT_LIFECYCLE_MODEL: &str = r#"
 `include "disciplines.vams"
 module va_dc_rebuild_lifecycle(p, n);

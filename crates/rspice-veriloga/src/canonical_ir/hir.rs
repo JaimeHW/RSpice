@@ -544,8 +544,11 @@ pub struct HirBranch {
     pub discipline: SmolStr,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HirInternalNode {
+    /// Explicit tolerance for a coupled Laplace dynamic output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub laplace_abstol: Option<f64>,
     /// Private mathematical state rather than an electrical node.
     pub is_state: bool,
     pub id: NodeId,
@@ -1587,6 +1590,7 @@ impl HirModel {
                 .iter()
                 .map(|node| HirInternalNode {
                     is_state: node.is_state,
+                    laplace_abstol: node.laplace_abstol,
                     id: NodeId::from(node.index),
                     name: node.name.clone(),
                     discipline: node.discipline.clone(),
@@ -3509,6 +3513,16 @@ fn validate_dense_internal_node_ids(
                     "HIR internal node IDs must be dense: expected NodeId({}) at index {}, found {}",
                     expected, expected, internal_node.id
                 ),
+            ));
+        }
+
+        if internal_node
+            .laplace_abstol
+            .is_some_and(|tol| !internal_node.is_state || !tol.is_finite() || tol <= 0.0)
+        {
+            diagnostics.push(IrDiagnostic::global_error(
+                CompilerPhase::HirValidation,
+                format!("Invalid Laplace tolerance on node {}", internal_node.name),
             ));
         }
 

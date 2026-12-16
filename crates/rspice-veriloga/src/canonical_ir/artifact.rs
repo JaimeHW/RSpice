@@ -1220,6 +1220,9 @@ fn write_hir_internal_node(out: &mut String, node: &HirInternalNode) {
         node.is_state
     )
     .expect("write to string");
+    if let Some(tol) = node.laplace_abstol {
+        writeln!(out, "laplace_abstol={:016x}", tol.to_bits()).expect("write to string");
+    }
 }
 
 fn write_hir_external_leaf(out: &mut String, leaf: &super::HirExternalLeaf) {

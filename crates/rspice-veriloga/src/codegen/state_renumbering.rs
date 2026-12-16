@@ -1187,6 +1187,7 @@ pub(crate) fn for_each_program_mut(
         branch_sources,
         shorting_switches: _,
         transition_tolerances: _,
+        coupled_laplace_tolerances: _,
         laplace_filters: _,
         zi_filters: _,
         zi_filter_definitions,

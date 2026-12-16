@@ -432,6 +432,7 @@ impl HierarchyElaborator<'_> {
             name: node.clone(),
             discipline: port.discipline.clone(),
             is_state: false,
+            laplace_abstol: None,
             index,
         });
         // A port of a module below the root that carries supply attributes

@@ -5,6 +5,7 @@
 //! parameter lookup, and mathematical operations.
 
 mod context;
+pub(crate) use context::INTEGRATION_CANDIDATE_VALID;
 mod error;
 mod executor;
 mod filters;

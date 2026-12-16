@@ -7,12 +7,21 @@ use super::*;
 use crate::device::veriloga::RuntimeDynamicCharge;
 use crate::numerics::integration::{LtePrefixWindow, integrated_charge_current};
 
+#[cfg(feature = "veriloga")]
+use rspice_veriloga::device::LaplaceControlSlot;
+
 /// Only explicitly controlled Laplace sites enter the transient walk.
 /// The topology is fixed and candidate storage stays on each instance.
 #[cfg(feature = "veriloga")]
 pub(super) enum LaplaceControl {
-    Analog { device: usize, slot: usize },
-    Mixed { host: usize, slot: usize },
+    Analog {
+        device: usize,
+        slot: LaplaceControlSlot,
+    },
+    Mixed {
+        host: usize,
+        slot: LaplaceControlSlot,
+    },
 }
 
 #[cfg(feature = "veriloga")]

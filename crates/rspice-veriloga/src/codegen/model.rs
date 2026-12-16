@@ -177,6 +177,9 @@ pub struct CompiledModel {
     /// exact corners. An empty vector means every site uses the default.
     #[serde(default)]
     pub transition_tolerances: Vec<Option<f64>>,
+    /// Coupled Laplace output tolerance by internal state node, in node order.
+    #[serde(default)]
+    pub coupled_laplace_tolerances: Vec<(usize, f64)>,
     /// Laplace state-space filters
     pub laplace_filters: Vec<StateSpaceFilter>,
     /// Z-domain (sampled-data) filters

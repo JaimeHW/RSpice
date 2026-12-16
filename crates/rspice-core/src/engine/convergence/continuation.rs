@@ -591,7 +591,7 @@ impl Engine {
                 return Err(SimulationError::Aborted);
             }
             let nodal_gmin = (gmin * 10.0_f64.powi(decade)).max(floor);
-            let (candidate, converged, used_iterations) = self
+            let (candidate, status, used_iterations) = self
                 .solve_scaled_nonlinear_corrector_at_nodal_gmin(
                     circuit,
                     matrix,
@@ -606,7 +606,7 @@ impl Engine {
                     super::fallback::CorrectorSeedMode::Limited,
                 )?;
             *total_iterations = total_iterations.saturating_add(used_iterations);
-            if !converged {
+            if !status.converged() {
                 return Ok(None);
             }
             solution = candidate;
@@ -828,16 +828,22 @@ impl Engine {
             }
         }
 
-        match self.warm_restart_after_fallback(circuit, matrix, &solution, abort)? {
-            Some(closed) => Ok(closed),
-            None => Err(ContinuationFailure {
-                aid: ContinuationAid::PseudoTransient,
-                reached: accepted_dt,
-                unsolved: ContinuationStage::UnmodifiedCircuit,
-                iterations: total_iterations.max(1),
-                cause: None,
+        let (closed, status) = self.warm_restart_with_status(circuit, matrix, &solution, abort)?;
+        let failure = ContinuationFailure {
+            aid: ContinuationAid::PseudoTransient,
+            reached: accepted_dt,
+            unsolved: ContinuationStage::UnmodifiedCircuit,
+            iterations: total_iterations.max(1),
+            cause: None,
+        };
+        // A pseudo-capacitor can constrain an otherwise free state. Report
+        // the unmodified system's own solver failure, with its row names.
+        match status {
+            super::fallback::CorrectorStatus::Converged => Ok(closed),
+            super::fallback::CorrectorStatus::NotConverged => Err(failure.into()),
+            super::fallback::CorrectorStatus::SolverFailed(error) => {
+                Err(self.linear_continuation_failure(circuit, matrix, failure, error))
             }
-            .into()),
         }
     }
 

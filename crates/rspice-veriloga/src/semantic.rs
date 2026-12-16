@@ -496,6 +496,7 @@ pub(crate) fn visit_expression(expression: &Expression, visit: &mut impl FnMut(&
 }
 mod function_effects;
 mod implicit_integrator;
+mod implicit_laplace;
 mod instance_parameters;
 mod packed_parameters;
 mod parameter_assignments;
@@ -1690,6 +1691,7 @@ impl SemanticAnalyzer {
                 // Add to analyzed internal nodes
                 analyzed.internal_nodes.push(AnalyzedInternalNode {
                     is_state: false,
+                    laplace_abstol: None,
                     name: name.clone(),
                     discipline: discipline.clone(),
                     index: internal_node_idx,
@@ -7652,6 +7654,11 @@ impl SemanticAnalyzer {
                 })?
             }
             Expression::Call(call) => {
+                if self.may_have_origin_pole(call)
+                    && let Some(output) = self.materialize_implicit_laplace(call, module, sink)?
+                {
+                    return Ok(output);
+                }
                 if call.name == "idt"
                     && call.args.len() == 1
                     && !matches!(call.args[0], Expression::NullArgument(_))
@@ -7931,6 +7938,7 @@ impl SemanticAnalyzer {
             Expression::Call(call) => {
                 (call.name == "idt" && call.args.len() == 1)
                     || self.is_resettable_integral(call)
+                    || self.may_have_origin_pole(call)
                     || self
                         .user_function_for_call(call)
                         .is_some_and(|func| self.function_needs_materialization(func))

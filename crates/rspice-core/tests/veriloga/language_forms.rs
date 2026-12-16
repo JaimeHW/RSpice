@@ -196,19 +196,19 @@ endmodule
     }
 }
 
-/// A 1 us low-pass driven by a unit step. Give voltage LTE a loose floor
-/// so the filter's own output error determines the accepted grid.
+/// A 1 us low-pass driven by a unit step. Leave room for epsilon to
+/// refine both the voltage LTE grid and the implicit ddt charge grid.
 #[test]
 fn laplace_tolerance_controls_transient_accuracy_and_preserves_ac_gain() {
     use rspice_core::engine::SimulationConfig;
     use rspice_core::numerics::integration::IntegrationMethod;
 
-    let run = |operand: &str, settings: &str| {
+    let run = |transfer: &str, operand: &str, settings: &str| {
         let model = Model::new(&format!(
-            r#"nature FineOutput; units="V"; access=VF; abstol=1e-5; endnature
+            r#"nature FineOutput; units="V"; access=VF; abstol=1e-6; endnature
 module lp(a,y); inout a,y; electrical a,y;
     parameter real eps = 1e-2;
-    analog V(y) <+ laplace_nd(V(a), '{{1}}, '{{1,1u}}{operand});
+    analog V(y) <+ laplace_nd({transfer}{operand});
 endmodule"#
         ));
         let deck = netlist(
@@ -225,8 +225,8 @@ endmodule"#
         }
         let result = Engine::new(SimulationConfig {
             integration_method: IntegrationMethod::BackwardEuler,
-            transient_lte_abstol: Some(1.0),
-            transient_lte_reltol: Some(1e-8),
+            transient_lte_abstol: Some(1e-3),
+            transient_lte_reltol: Some(1e-4),
             ..Default::default()
         })
         .run_tran(&deck, 4.1e-6, 0.2e-6)
@@ -244,20 +244,30 @@ endmodule"#
         }
         (result.time, max_error, gain)
     };
-    let (default_times, _, reference) = run("", "");
-    let (loose, loose_error, loose_gain) = run(", eps", "");
-    let (tight, tight_error, tight_gain) = run(", eps", "eps=1e-5");
-    let (nature, nature_error, nature_gain) = run(", FineOutput", "");
-    assert_eq!(nature, tight);
-    assert_eq!(nature_error, tight_error);
-    for gains in [loose_gain, tight_gain, nature_gain] {
-        assert_eq!(gains, reference);
+    // The second form has its integration constant and dynamic output
+    // determined by feedback through the circuit equations.
+    for transfer in ["V(a), '{1}, '{1,1u}", "V(a,y), '{1}, '{0,1u}"] {
+        let (default_times, _, reference) = run(transfer, "", "");
+        let (loose, loose_error, loose_gain) = run(transfer, ", eps", "");
+        let (tight, tight_error, tight_gain) = run(transfer, ", eps", "eps=1e-6");
+        let (nature, nature_error, nature_gain) = run(transfer, ", FineOutput", "");
+        assert_eq!(nature, tight);
+        assert_eq!(nature_error, tight_error);
+        for gains in [loose_gain, tight_gain, nature_gain] {
+            assert_eq!(gains, reference);
+        }
+        assert!(
+            tight.len() > loose.len() && tight.len() > default_times.len(),
+            "{transfer}: default {}, loose {}, tight {}",
+            default_times.len(),
+            loose.len(),
+            tight.len()
+        );
+        assert!(
+            tight_error < 0.003 && tight_error < loose_error * 0.5,
+            "{transfer}: loose {loose_error:e}, tight {tight_error:e}"
+        );
     }
-    assert!(tight.len() > loose.len() && tight.len() > default_times.len());
-    assert!(
-        tight_error < 0.003 && tight_error < loose_error * 0.5,
-        "loose {loose_error:e}, tight {tight_error:e}"
-    );
 }
 
 /// Filter coefficients written the way pre-2.3 libraries write them: brace

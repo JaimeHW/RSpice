@@ -922,6 +922,7 @@ impl<'a> HierarchyElaborator<'a> {
                         name: name.clone(),
                         discipline: port.discipline.clone(),
                         is_state: false,
+                        laplace_abstol: None,
                         index,
                     });
                     (
@@ -957,6 +958,7 @@ impl<'a> HierarchyElaborator<'a> {
                 name: name.clone(),
                 discipline: node.discipline.clone(),
                 is_state: node.is_state,
+                laplace_abstol: node.laplace_abstol,
                 index,
             });
             scope.nodes.insert(

@@ -238,6 +238,16 @@ struct TransferFunctionCoefficients {
     denominator: Vec<f64>,
 }
 
+/// A state’s contribution to the dynamic output over one candidate step.
+pub(crate) struct LaplaceOutputState {
+    pub weight: f64,
+    pub current: f64,
+    pub previous: f64,
+    pub older: f64,
+    pub slope: f64,
+    pub previous_slope: f64,
+}
+
 impl StateSpaceFilter {
     /// Create a new state-space filter from coefficients
     pub fn new(a: Vec<Vec<f64>>, b: Vec<f64>, c: Vec<f64>, d: f64) -> Result<Self, LaplaceError> {
@@ -787,20 +797,44 @@ impl StateSpaceFilter {
         if !self.candidate_valid || self.candidate_seeds_history || !rule.active {
             return None;
         }
+        let states = self
+            .c
+            .iter()
+            .enumerate()
+            .map(|(i, &weight)| LaplaceOutputState {
+                weight,
+                current: self.state[i],
+                previous: self.state_prev[i],
+                older: self.state_older[i],
+                slope: self.state_derivative[i],
+                previous_slope: self.derivative_prev[i],
+            });
+        Self::output_truncation_limit(rule, dt, previous_dt, reltol, abstol, states)
+    }
+
+    /// Both the local realization and a solver-coupled output use the
+    /// error of Cx, independent of feedthrough or state coordinates.
+    pub(crate) fn output_truncation_limit(
+        rule: IntegrationCoefficients,
+        dt: f64,
+        previous_dt: f64,
+        reltol: f64,
+        abstol: f64,
+        states: impl Iterator<Item = LaplaceOutputState>,
+    ) -> Option<f64> {
         let trap = rule.previous_derivative_scale != 0.0;
         let second_order = (trap || rule.older_value_scale != 0.0) && previous_dt > 0.0;
         let mut current = 0.0;
         let mut previous = 0.0;
         let mut slope_change = 0.0;
         let mut old_defect = 0.0;
-        for (i, &c) in self.c.iter().enumerate() {
-            current += c * self.state[i];
-            previous += c * self.state_prev[i];
-            slope_change += c * (dt * (self.state_derivative[i] - self.derivative_prev[i]));
+        for state in states {
+            current += state.weight * state.current;
+            previous += state.weight * state.previous;
+            slope_change += state.weight * (dt * (state.slope - state.previous_slope));
             if second_order {
-                old_defect += c
-                    * (previous_dt * self.derivative_prev[i]
-                        - (self.state_prev[i] - self.state_older[i]));
+                old_defect += state.weight
+                    * (previous_dt * state.previous_slope - (state.previous - state.older));
             }
         }
         let tolerance = abstol + reltol * current.abs().max(previous.abs());
@@ -2610,29 +2644,39 @@ endmodule"#;
         assert_eq!(*gain, 2.0);
     }
 
+    #[test]
+    fn origin_poles_allocate_only_uncancelled_solver_states() {
+        for (numerator, denominator, unknowns) in [
+            ("1", "0,1", 1),
+            ("1", "0,0,1", 2),
+            ("0,1", "0,0,1", 1),
+            ("0,1", "0,1", 0),
+            ("0", "0,1", 0),
+            ("1", "1e-15,1", 0),
+        ] {
+            let model = compile_filter(&format!(
+                "laplace_nd(V(p,n),'{{{numerator}}},'{{{denominator}}})"
+            ))
+            .unwrap();
+            assert_eq!(
+                model.internal_state_nodes.len(),
+                unknowns,
+                "{numerator} / {denominator}"
+            );
+        }
+    }
+
     #[cfg(not(feature = "native"))]
     #[test]
-    fn singular_dc_filter_reaches_typed_interpreter_error_boundary() {
-        let model = compile_filter("laplace_nd(V(p, n), '{1.0}, '{0.0, 1.0})")
-            .expect("ideal integrator remains available for transient analysis");
-        let mut device = crate::device::VerilogADevice::try_new(
-            "L_SINGULAR_DC",
-            std::sync::Arc::new(model),
-            &[1, 0],
-        )
-        .expect("device construction");
-        device.update_voltages(&[1.0]);
-        let error = device
-            .try_evaluate()
-            .expect_err("DC integrator evaluation must fail closed");
-        // An integrator's DC equilibrium is singular at every iterate, so
-        // `LaplaceError::is_iterate_dependent` classifies it as a runtime
-        // operation rather than a value the solver could step away from.
-        assert!(
-            matches!(error, crate::vm::VmError::InvalidRuntimeOperation(_)),
-            "{error:?}"
-        );
-        assert!(error.to_string().contains("DC equilibrium"));
+    fn interpreter_returns_the_output_and_dc_constraint_for_a_coupled_pole() {
+        let model = compile_filter("laplace_nd(V(p,n),'{2},'{0,1})").unwrap();
+        let mut device =
+            crate::device::VerilogADevice::try_new("coupled", std::sync::Arc::new(model), &[1, 0])
+                .unwrap();
+        device.try_set_internal_node_indices(&[2]).unwrap();
+        device.update_voltages(&[3.0, 4.0]);
+        // I(p,n) = x, and x' - 2 V(p,n) = 0 is a separate solver row.
+        assert_eq!(device.try_evaluate().unwrap(), [4.0, -6.0]);
     }
 
     #[test]

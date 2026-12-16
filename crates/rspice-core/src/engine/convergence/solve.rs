@@ -73,12 +73,25 @@ fn singular_system_failure(
     matrix: &StaticMatrix,
 ) -> (String, Option<ConvergenceDiagnostic>) {
     let rows = matrix.deficient_rows();
+    #[cfg(feature = "veriloga")]
+    let feedback_hint = if circuit
+        .veriloga_instance_modules
+        .values()
+        .any(|module| module.hir.internal_nodes.iter().any(|node| node.is_state))
+    {
+        ". Check that feedback fixes the DC state of each implicit integrator and Laplace pole at zero"
+    } else {
+        ""
+    };
+    #[cfg(not(feature = "veriloga"))]
+    let feedback_hint = "";
     if rows.is_empty() {
         return (
-            "matrix is singular with no structurally empty rows; the usual causes are \
+            format!(
+                "matrix is singular with no structurally empty rows; the usual causes are \
              loops of ideal voltage sources/inductors or duplicate constraints on one \
-             node pair (run `rspice check` for a topology report)"
-                .to_string(),
+             node pair (run `rspice check` for a topology report){feedback_hint}"
+            ),
             None,
         );
     }
@@ -132,7 +145,7 @@ fn singular_system_failure(
     }
     let message = format!(
         "matrix is singular: no equation constrains {} — the node(s) are floating or the \
-         element wiring is inconsistent",
+         element wiring is inconsistent{feedback_hint}",
         shown.join(", ")
     );
     let diagnostic = ConvergenceDiagnostic {

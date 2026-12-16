@@ -19,10 +19,37 @@ impl SemanticAnalyzer {
         // Check the authored operator before replacing it with ordinary node
         // accesses. In particular, this must not legalize dynamic guards.
         self.validate_stateful_analog_operator_placement("idt", call.span)?;
+        let (output, input_name) = self.implicit_state("idt", call.span, module, sink)?;
+        // Snapshot at the call site: a subsequent source assignment must not
+        // change the input read by the equation appended after the analog body.
+        self.analyze_assignment(
+            &AssignmentStmt {
+                target: LValue::Variable {
+                    name: input_name,
+                    span: call.span,
+                },
+                value: call.args[0].clone(),
+                span: call.span,
+            },
+            module,
+            sink,
+        )?;
+        Ok(output)
+    }
+
+    /// Allocate the unknown and capture the active guard before evaluating
+    /// its input. A coupled state equation can then reference its own output.
+    pub(super) fn implicit_state(
+        &mut self,
+        operator: &str,
+        span: Span,
+        module: &mut AnalyzedModule,
+        sink: &[AnalyzedStatement],
+    ) -> CompileResult<(Expression, SmolStr)> {
         let (node, input_name) = loop {
             self.local_counter += 1;
             let names = ["out", "input"]
-                .map(|role| SmolStr::from(format!("__idt_{role}{}", self.local_counter)));
+                .map(|role| SmolStr::from(format!("__{operator}_{role}{}", self.local_counter)));
             if names.iter().all(|name| {
                 self.symbols.lookup(name).is_none()
                     && !module
@@ -41,7 +68,7 @@ impl SemanticAnalyzer {
             name: node.clone(),
             kind: SymbolKind::Node,
             value_type: ValueType::NatureAccess,
-            span: call.span,
+            span,
             attrs: SymbolAttrs {
                 discipline: Some("electrical".into()),
                 is_internal: true,
@@ -50,26 +77,13 @@ impl SemanticAnalyzer {
         })?;
         module.internal_nodes.push(AnalyzedInternalNode {
             is_state: true,
+            laplace_abstol: None,
             name: node.clone(),
             discipline: "electrical".into(),
             index,
         });
         let input = module.variables.len();
-        self.register_function_temp(module, input_name.clone(), VarType::Real, call.span)?;
-        // Snapshot at the call site: a subsequent source assignment must not
-        // change the input read by the equation appended after the analog body.
-        self.analyze_assignment(
-            &AssignmentStmt {
-                target: LValue::Variable {
-                    name: input_name,
-                    span: call.span,
-                },
-                value: call.args[0].clone(),
-                span: call.span,
-            },
-            module,
-            sink,
-        )?;
+        self.register_function_temp(module, input_name.clone(), VarType::Real, span)?;
         let guard = self
             .current_guard()
             .as_ref()
@@ -79,9 +93,9 @@ impl SemanticAnalyzer {
             node: node.clone(),
             input,
             guard,
-            span: call.span,
+            span,
         });
-        Ok(integrator_output(node, call.span))
+        Ok((integrator_output(node, span), input_name))
     }
 
     pub(super) fn finish_implicit_integrators(&mut self, module: &mut AnalyzedModule) {

@@ -10,6 +10,23 @@ use crate::codegen::{CompiledModel, StampIndex, StampProgram};
 
 const GROUND_ENDPOINT: usize = crate::expr_converter::GROUND_NODE;
 
+/// Runtime reports and executable backends must agree on the same private
+/// state layout and the control attached to each coupled output.
+pub(crate) fn internal_states_match(model: &CompiledModel, artifact: &CanonicalIrArtifact) -> bool {
+    let nodes = &artifact.hir.internal_nodes;
+    nodes.len() == model.internal_nodes
+        && nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, node)| node.is_state.then_some(index))
+            .eq(model.internal_state_nodes.iter().copied())
+        && nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, node)| node.laplace_abstol.map(|tol| (index, tol)))
+            .eq(model.coupled_laplace_tolerances.iter().copied())
+}
+
 pub(crate) fn validate_canonical_artifact_identity_for_model(
     model: &CompiledModel,
     artifact: &CanonicalIrArtifact,
@@ -58,15 +75,7 @@ pub(crate) fn validate_canonical_artifact_layout_for_model(
         ));
     }
 
-    if artifact.hir.internal_nodes.len() != model.internal_nodes
-        || !artifact
-            .hir
-            .internal_nodes
-            .iter()
-            .enumerate()
-            .filter_map(|(index, node)| node.is_state.then_some(index))
-            .eq(model.internal_state_nodes.iter().copied())
-    {
+    if !internal_states_match(model, artifact) {
         return Err("canonical internal state layout does not match compiled model".into());
     }
     validate_source_digest(model, artifact)?;

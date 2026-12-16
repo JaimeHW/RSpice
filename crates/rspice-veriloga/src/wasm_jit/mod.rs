@@ -5433,12 +5433,20 @@ endmodule
 
     #[test]
     fn wasm_implicit_integrator_uses_its_solver_unknown_in_both_plans() {
+        for expression in ["idt(V(p,n))", "laplace_nd(V(p,n),'{1},'{0,1})"] {
+            let source = format!(
+                "module implicit_integrator(p,n); inout p,n; electrical p,n; parameter integer enabled=1; analog I(p)<+(enabled ? {expression} : 0.25); endmodule"
+            );
+            verify_implicit_integrator(&source);
+        }
+    }
+
+    fn verify_implicit_integrator(source: &str) {
         use super::abi::{
             FRAME_INTERNAL_VOLTAGES_LEN_OFFSET, FRAME_INTERNAL_VOLTAGES_PTR_OFFSET,
             FRAME_RESULT_OFFSET,
         };
         use crate::codegen::ColumnAxis;
-        let source = "module implicit_integrator(p,n); inout p,n; electrical p,n; parameter integer enabled=1; analog I(p)<+(enabled ? idt(V(p,n)) : 0.25); endmodule";
         let report = VerilogACompiler::default()
             .compile_runtime(source, Some("implicit_integrator"))
             .unwrap();

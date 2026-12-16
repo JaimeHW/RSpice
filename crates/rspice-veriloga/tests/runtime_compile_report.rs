@@ -196,6 +196,32 @@ leaf first(p,mid); leaf second(mid,n); endmodule
 }
 
 #[test]
+fn coupled_laplace_controls_survive_hierarchy_and_reject_mismatched_replay() {
+    let source = r#"
+module integrate(p,n); inout p,n; electrical p,n;
+parameter real eps=1e-4;
+analog V(n)<+laplace_nd(V(p,n),'{1},'{0,1},eps); endmodule
+module parent(p,n); inout p,n; electrical p,n,mid;
+integrate first(p,mid);
+integrate #(.eps(2e-5)) second(mid,n);
+endmodule
+"#;
+    let mut report = compiler().compile_runtime(source, Some("parent")).unwrap();
+    let encoded = serde_json::to_vec(&report.model).unwrap();
+    report.model = serde_json::from_slice(&encoded).unwrap();
+    report.validate_integrity().unwrap();
+    assert_eq!(
+        report.model.coupled_laplace_tolerances,
+        [(1, 1e-4), (2, 2e-5)]
+    );
+    report.model.coupled_laplace_tolerances[0].1 *= 10.0;
+    assert!(matches!(
+        report.validate_integrity(),
+        Err(RuntimeArtifactIntegrityError::AbiSurfaceMismatch)
+    ));
+}
+
+#[test]
 fn runtime_integrity_rejects_modified_digital_control_flow() {
     let mut report = VerilogACompiler::new(CompilerOptions {
         enable_ams: true,

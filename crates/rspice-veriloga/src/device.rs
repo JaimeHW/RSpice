@@ -1211,6 +1211,15 @@ struct DynamicChargeRotation {
     warned: bool,
 }
 
+/// The history used to estimate the error of one dynamic Laplace output.
+#[derive(Debug, Clone, Copy)]
+pub enum LaplaceControlSlot {
+    /// Local state-space filter.
+    Filter(usize),
+    /// Solver-integrated dynamic output and its explicit absolute tolerance.
+    Coupled { index: usize, abstol: f64 },
+}
+
 /// One `ddt` operand's charge at a probed solution, with the accepted history
 /// a charge-truncation walk differences it against.
 ///
@@ -5443,30 +5452,85 @@ impl VerilogADevice {
         self.context.laplace_filters.get(filter)
     }
 
-    /// Enumerate only dynamic filters with explicit error control. The
-    /// transient solver records these slots once, outside the Newton loop.
-    pub fn laplace_error_control_slots(&self) -> impl Iterator<Item = usize> + '_ {
-        self.context
-            .laplace_filters
-            .iter()
-            .enumerate()
-            .filter_map(|(i, filter)| filter.output_abstol().map(|_| i))
+    /// Resolve each explicit control once, after state renumbering and
+    /// row-charge integration. A coupled output owns one private row and
+    /// its only derivative is the derivative of the last state.
+    pub fn laplace_error_control_slots(&self) -> impl Iterator<Item = LaplaceControlSlot> + '_ {
+        let local =
+            self.context
+                .laplace_filters
+                .iter()
+                .enumerate()
+                .filter_map(|(index, filter)| {
+                    filter
+                        .output_abstol()
+                        .map(|_| LaplaceControlSlot::Filter(index))
+                });
+        let coupled =
+            self.model
+                .coupled_laplace_tolerances
+                .iter()
+                .filter_map(|&(node, abstol)| {
+                    let row = self.model.stamp_programs.iter().find(|stamp| {
+                        matches!(stamp.stamp_locations.first().map(|entry| &entry.row),
+                    Some(StampIndex::Internal(index)) if *index == node)
+                    })?;
+                    row.value_program.instructions.iter().find_map(
+                        |instruction| match instruction {
+                            Instruction::DdtState(index) => Some(LaplaceControlSlot::Coupled {
+                                index: *index,
+                                abstol,
+                            }),
+                            _ => None,
+                        },
+                    )
+                });
+        local.chain(coupled)
     }
 
-    /// Step bound from the same companion rule that produced the candidate.
+    /// Step bound from the companion rule that produced the candidate.
     pub fn laplace_truncation_limit(
         &self,
-        slot: usize,
+        slot: LaplaceControlSlot,
         dt: f64,
         previous_dt: f64,
         reltol: f64,
     ) -> Option<f64> {
-        self.laplace_filter(slot)?.truncation_limit(
-            self.context.state_integration_coefficients(),
-            dt,
-            previous_dt,
-            reltol,
-        )
+        let ctx = &self.context;
+        match slot {
+            LaplaceControlSlot::Filter(index) => self.laplace_filter(index)?.truncation_limit(
+                ctx.state_integration_coefficients(),
+                dt,
+                previous_dt,
+                reltol,
+            ),
+            LaplaceControlSlot::Coupled { index, abstol } => {
+                let rule = ctx.integration_coefficients();
+                if !rule.active
+                    || !*ctx.state_initialized.get(index)?
+                    || *ctx.state_candidate_valid.get(index)?
+                        != crate::vm::INTEGRATION_CANDIDATE_VALID
+                {
+                    return None;
+                }
+                let output = crate::laplace::LaplaceOutputState {
+                    weight: 1.0,
+                    current: *ctx.state_values.get(index)?,
+                    previous: *ctx.state_values_prev.get(index)?,
+                    older: *ctx.state_values_older.get(index)?,
+                    slope: *ctx.state_derivatives.get(index)?,
+                    previous_slope: *ctx.state_derivatives_prev.get(index)?,
+                };
+                crate::laplace::StateSpaceFilter::output_truncation_limit(
+                    rule,
+                    dt,
+                    previous_dt,
+                    reltol,
+                    abstol,
+                    std::iter::once(output),
+                )
+            }
+        }
     }
 
     /// Which of `operators` the analog body's bytecode uses.

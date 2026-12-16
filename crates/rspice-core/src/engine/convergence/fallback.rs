@@ -11,6 +11,20 @@ pub(in crate::engine::convergence) enum CorrectorSeedMode {
     StaticProbeEveryIteration,
 }
 
+/// A failed intermediate stage only shortens the continuation step. The
+/// closing solve must retain the reason the original system could not solve.
+pub(in crate::engine::convergence) enum CorrectorStatus {
+    Converged,
+    NotConverged,
+    SolverFailed(SolverError),
+}
+
+impl CorrectorStatus {
+    pub(super) fn converged(&self) -> bool {
+        matches!(self, Self::Converged)
+    }
+}
+
 impl Engine {
     pub(in crate::engine::convergence) fn normalize_initial_guess(
         initial_guess: &[Value],
@@ -220,7 +234,7 @@ impl Engine {
         seed_mode: CorrectorSeedMode,
     ) -> Result<(Vec<Value>, bool, usize), SimulationError> {
         let floor = self.dc_nodal_gmin_floor(circuit);
-        self.solve_scaled_nonlinear_corrector_at_nodal_gmin(
+        let (solution, status, iterations) = self.solve_scaled_nonlinear_corrector_at_nodal_gmin(
             circuit,
             matrix,
             source_scale,
@@ -228,7 +242,8 @@ impl Engine {
             run,
             abort,
             seed_mode,
-        )
+        )?;
+        Ok((solution, status.converged(), iterations))
     }
 
     /// The source-scaled corrector with a nodal GMIN stage `nodal_gmin`, at
@@ -245,7 +260,7 @@ impl Engine {
         run: CorrectorRun<'_>,
         abort: &dyn AbortSignal,
         seed_mode: CorrectorSeedMode,
-    ) -> Result<(Vec<Value>, bool, usize), SimulationError> {
+    ) -> Result<(Vec<Value>, CorrectorStatus, usize), SimulationError> {
         let CorrectorRun {
             initial_solution,
             damping_state,
@@ -315,7 +330,7 @@ impl Engine {
                 if error.nonfinite_trial_detail().is_none() {
                     return Err(error);
                 }
-                return Ok((solution, false, used_iterations));
+                return Ok((solution, CorrectorStatus::NotConverged, used_iterations));
             }
             if nodal_gmin <= gmin_floor {
                 Self::settle_compact_model_private_nodes(circuit, matrix, &rhs, gmin_floor)?;
@@ -335,7 +350,14 @@ impl Engine {
             };
             match solve_result {
                 Ok(()) => {}
-                Err(_) => return Ok((solution, false, used_iterations)),
+                Err(SimulationError::Solver(error)) => {
+                    return Ok((
+                        solution,
+                        CorrectorStatus::SolverFailed(error),
+                        used_iterations,
+                    ));
+                }
+                Err(_) => return Ok((solution, CorrectorStatus::NotConverged, used_iterations)),
             }
 
             let junction_owns_steps = Self::junction_limiting_owns_newton_steps(circuit)
@@ -403,7 +425,7 @@ impl Engine {
             solution = new_solution;
 
             if voltage_converged && device_converged && nonlinear_residual_converged {
-                return Ok((solution, true, used_iterations));
+                return Ok((solution, CorrectorStatus::Converged, used_iterations));
             }
 
             if voltage_converged && device_converged && !nonlinear_residual_converged {
@@ -416,7 +438,7 @@ impl Engine {
             }
         }
 
-        Ok((solution, false, used_iterations))
+        Ok((solution, CorrectorStatus::NotConverged, used_iterations))
     }
 
     pub(in crate::engine::convergence) fn evaluate_fallback_candidate(
@@ -494,12 +516,26 @@ impl Engine {
         restart_seed: &[Value],
         abort: &dyn AbortSignal,
     ) -> Result<Option<Vec<Value>>, SimulationError> {
+        let (solution, status) =
+            self.warm_restart_with_status(circuit, matrix, restart_seed, abort)?;
+        Ok(status.converged().then_some(solution))
+    }
+
+    pub(in crate::engine::convergence) fn warm_restart_with_status(
+        &self,
+        circuit: &mut CircuitData,
+        matrix: &mut StaticMatrix,
+        restart_seed: &[Value],
+        abort: &dyn AbortSignal,
+    ) -> Result<(Vec<Value>, CorrectorStatus), SimulationError> {
         let mut damping_state = NewtonDampingState::default();
         let restart_iterations = self.nonlinear_iteration_budget(10);
-        let (restarted, converged, _) = self.solve_scaled_nonlinear_corrector_with_seed_mode(
+        let floor = self.dc_nodal_gmin_floor(circuit);
+        let (restarted, status, _) = self.solve_scaled_nonlinear_corrector_at_nodal_gmin(
             circuit,
             matrix,
             1.0,
+            floor,
             CorrectorRun {
                 initial_solution: restart_seed,
                 damping_state: &mut damping_state,
@@ -509,11 +545,14 @@ impl Engine {
             CorrectorSeedMode::StaticJfet,
         )?;
         let validated = self.validate_nonlinear_solution(circuit, matrix, &restarted);
-        if converged || validated {
-            Ok(Some(restarted))
-        } else {
-            Ok(None)
-        }
+        Ok((
+            restarted,
+            if validated {
+                CorrectorStatus::Converged
+            } else {
+                status
+            },
+        ))
     }
 
     pub(in crate::engine::convergence) fn static_probe_restart_after_fallback(

@@ -80,7 +80,8 @@ use crate::{CompilerOptions, VerilogACompiler};
 /// Version 3 carries multiaxis lookup tables in CompiledModel.
 /// Version 4 adds per-site transition tolerances to CompiledModel.
 /// Version 5 retains the Laplace filter output tolerance in CompiledModel.
-const CACHE_SCHEMA_VERSION: u32 = 5;
+/// Version 6 tracks the dynamic output of coupled Laplace states.
+const CACHE_SCHEMA_VERSION: u32 = 6;
 
 const CACHE_DIR_NAME: &str = "veriloga-census-cache";
 

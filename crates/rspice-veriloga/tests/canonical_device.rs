@@ -4108,6 +4108,7 @@ fn generated_implicit_integrator_stamps_preserve_guards_and_noise() {
         "if(enabled) y=idt(e); else y=0.25;",
         "y=enabled ? idt(e) : 0.25;",
         "case(enabled) 0:y=0.25; default:y=idt(e); endcase",
+        "y=enabled ? laplace_nd(e,'{1},'{0,1}) : 0.25;",
     ]
     .into_iter()
     .enumerate()

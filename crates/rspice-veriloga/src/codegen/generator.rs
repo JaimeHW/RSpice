@@ -572,6 +572,11 @@ impl CodeGenerator {
                 })
                 .collect(),
             transition_tolerances: Vec::new(),
+            coupled_laplace_tolerances: ir
+                .internal_nodes
+                .iter()
+                .filter_map(|node| node.laplace_abstol.map(|tol| (node.index, tol)))
+                .collect(),
             laplace_filters: Vec::new(),
             zi_filters: Vec::new(),
             zi_filter_definitions: Vec::new(),

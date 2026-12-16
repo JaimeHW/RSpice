@@ -538,6 +538,7 @@ pub(crate) fn lower<'a>(
         let index = target.internal_nodes.len();
         target.internal_nodes.push(AnalyzedInternalNode {
             is_state: true,
+            laplace_abstol: None,
             name: branch.state.clone(),
             discipline: "electrical".into(),
             index,
