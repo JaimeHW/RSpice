@@ -1206,7 +1206,8 @@ impl Preprocessor {
         // trailing comments never leak into directive arguments or macro
         // bodies. Newlines are preserved to keep line numbers stable.
         let mut runs = self.recorder.as_ref().map(|_| Vec::new());
-        let source = self.strip_comments(source, runs.as_mut())?;
+        let mut continued_comments = Vec::new();
+        let source = self.strip_comments(source, runs.as_mut(), &mut continued_comments)?;
         if let (Some(recorder), Some(runs)) = (self.recorder.as_deref_mut(), runs) {
             recorder.begin(
                 self.current_file
@@ -1286,6 +1287,19 @@ impl Preprocessor {
                         let current_include_index = include_index;
                         include_index = include_index.saturating_add(1);
                         if include_line {
+                            // Expand the operand before recording the dependency
+                            // or asking the source provider to resolve it.
+                            let expanded;
+                            let rest = if rest.starts_with('`') {
+                                expanded = self.expand_macros_at(
+                                    rest,
+                                    line_num + 1,
+                                    provider.limits().max_expanded_bytes,
+                                )?;
+                                expanded.as_str()
+                            } else {
+                                rest
+                            };
                             let included = self.handle_include(
                                 provider,
                                 rest,
@@ -1307,51 +1321,37 @@ impl Preprocessor {
                         output.push_source("\n", &current_path, line_num + 1);
                     }
                     "define" => {
-                        if include_line {
-                            // Handle multi-line defines with backslash continuation
-                            let mut full_define = rest.to_string();
-                            output.push_source("\n", &current_path, line_num + 1);
-
-                            // Check if this define continues on next lines (ends with backslash)
-                            while full_define.trim_end().ends_with('\\') {
-                                // Remove trailing backslash
-                                let trimmed = full_define.trim_end();
-                                full_define = trimmed[..trimmed.len() - 1].to_string();
-                                full_define.push(' ');
-
-                                // Consume next line
-                                if let Some((_, next_line)) = lines.next() {
-                                    full_define.push_str(next_line);
-                                    output.push_source("\n", &current_path, line_num + 2);
-                                } else {
-                                    break;
-                                }
+                        let mut full_define = String::new();
+                        let mut part = rest;
+                        let mut index = line_num;
+                        loop {
+                            let visible = part.trim_end().strip_suffix('\\');
+                            let continued = visible.is_some()
+                                || continued_comments.binary_search(&index).is_ok();
+                            if include_line {
+                                full_define.push_str(visible.unwrap_or(part));
+                            } else if let Some(recorder) = self.recorder.as_deref_mut() {
+                                recorder.inactive(index);
                             }
-
+                            output.push_source("\n", &current_path, index + 1);
+                            if !continued {
+                                break;
+                            }
+                            let Some(next) = lines.next() else {
+                                break;
+                            };
+                            (index, part) = next;
+                            if include_line {
+                                full_define.push(' ');
+                            }
+                        }
+                        if include_line {
                             match self.handle_define(&full_define, line_num + 1) {
                                 Ok(()) => self.record_define(line, rest, line_num),
                                 // A reading reads on past a definition
                                 // still being written.
                                 Err(_) if self.recorder.is_some() => {}
                                 Err(error) => return Err(error),
-                            }
-                        } else {
-                            output.push_source("\n", &current_path, line_num + 1);
-                            if let Some(recorder) = self.recorder.as_deref_mut() {
-                                recorder.inactive(line_num);
-                            }
-                            // Still need to skip continuation lines even when not including
-                            let mut current_line = rest;
-                            while current_line.trim_end().ends_with('\\') {
-                                if let Some((skipped, next_line)) = lines.next() {
-                                    current_line = next_line;
-                                    output.push_source("\n", &current_path, line_num + 2);
-                                    if let Some(recorder) = self.recorder.as_deref_mut() {
-                                        recorder.inactive(skipped);
-                                    }
-                                } else {
-                                    break;
-                                }
                             }
                         }
                     }
@@ -1914,11 +1914,22 @@ impl Preprocessor {
         &self,
         source: &str,
         mut runs: Option<&mut Vec<reading::CopiedRun>>,
+        continued_comments: &mut Vec<usize>,
     ) -> Result<String, PreprocessorError> {
         let mut out = String::with_capacity(source.len());
         let mut chars = source.char_indices().peekable();
         let mut line = 1usize;
         let mut in_string = false;
+        // A backslash inside a comment can still continue a macro definition.
+        // Record those line ends without leaking a backslash into ordinary code.
+        let mut comment_end = |line: usize, at: usize| {
+            if source[..at]
+                .trim_end_matches([' ', '\t', '\r'])
+                .ends_with('\\')
+            {
+                continued_comments.push(line - 1);
+            }
+        };
         let mut copy = |out: &mut String, at: usize, ch: char| {
             if let Some(runs) = runs.as_deref_mut() {
                 reading::note_copy(runs, out.len(), at, ch.len_utf8());
@@ -1958,8 +1969,9 @@ impl Preprocessor {
                 '/' => match chars.peek().map(|&(_, next)| next) {
                     Some('/') => {
                         // Line comment: drop to end of line (newline kept by outer loop)
-                        while let Some(&(_, next)) = chars.peek() {
+                        while let Some(&(next_at, next)) = chars.peek() {
                             if next == '\n' {
+                                comment_end(line, next_at);
                                 break;
                             }
                             chars.next();
@@ -1972,6 +1984,7 @@ impl Preprocessor {
                         let mut closed = false;
                         for (next_at, next) in chars.by_ref() {
                             if next == '\n' {
+                                comment_end(line, next_at);
                                 line += 1;
                                 copy(&mut out, next_at, '\n');
                             }
@@ -3281,6 +3294,67 @@ value = `KEEP("a, \"quoted\", {braces}, [brackets], (parentheses)");
         let out = pp(src);
         assert!(out.contains("first = 10;"), "got: {out}");
         assert!(out.contains("second = 20;"), "got: {out}");
+    }
+
+    #[test]
+    fn macro_continuation_survives_both_comment_forms() {
+        let source = r#"`define SUM(a,b) a + // line \
+    b + /* wrapped \
+    comment \
+    ends */ 3
+`ifdef MISSING
+`define UNUSED // continued \
+`define WRONG 1
+`endif
+`ifdef WRONG
+bad
+`endif
+result = `SUM(5,7);
+"#;
+        for input in [source.to_owned(), source.replace('\n', "\r\n")] {
+            let output = pp(&input);
+            assert_eq!(output.lines().count(), input.lines().count());
+            assert_eq!(
+                output.split_whitespace().collect::<String>(),
+                "result=5+7+3;"
+            );
+        }
+    }
+
+    #[test]
+    fn include_operands_expand_before_resolution_in_a_sealed_bundle() {
+        let bundle = crate::VirtualSourceBundle::from_sources(
+            "root.va",
+            [
+                (
+                    "root.va",
+                    r#"`define NAME "a.vh"
+`define FILE(dir,name) `"dir/name`"
+`include `NAME
+`include `FILE(sub,b.vh)
+"#,
+                ),
+                ("a.vh", "a=1;"),
+                ("sub/b.vh", "b=2;"),
+            ],
+        )
+        .unwrap();
+        let provider = crate::virtual_source::VirtualBundleProvider::new(
+            &bundle,
+            crate::VirtualCompileLimits::default(),
+        );
+        let mut preprocessor = Preprocessor::new();
+        let output = preprocessor
+            .preprocess_provider_root_mapped(&provider, Path::new("root.va"))
+            .unwrap();
+        assert_eq!(
+            output.source.split_whitespace().collect::<String>(),
+            "a=1;b=2;"
+        );
+        let includes = preprocessor.take_include_graph();
+        assert_eq!(includes.len(), 2);
+        assert_eq!(includes[0].requested_path, "a.vh");
+        assert_eq!(includes[1].requested_path, "sub/b.vh");
     }
 
     #[test]
