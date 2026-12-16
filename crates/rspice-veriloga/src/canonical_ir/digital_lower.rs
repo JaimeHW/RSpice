@@ -2052,8 +2052,7 @@ fn delay_value_ticks(
         Some(_) => return Err(refuse("a negative delay")),
         None => {
             return Err(refuse(
-                "a delay that is not a constant expression; a driver's, a net's or a module \
-                 path's delay is fixed at elaboration",
+                "a delay that is not a constant expression; module paths and timing checks require elaboration constants",
             ));
         }
     };

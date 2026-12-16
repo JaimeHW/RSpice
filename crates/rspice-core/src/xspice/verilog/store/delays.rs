@@ -333,7 +333,7 @@ impl DigitalSignalStore {
                     self.delayed_output(slot, to),
                 )
             }
-            DelayRequest::Net { signal, .. } => (
+            DelayRequest::Net { .. } => (
                 bits_of(from).map(StrengthBit::strong).collect(),
                 bits_of(to).map(StrengthBit::strong).collect(),
             ),
