@@ -10,6 +10,9 @@ use std::collections::VecDeque;
 
 use crate::arithmetic::{product_div, product_sum_div, sum_products_ratio};
 
+mod generated;
+pub(crate) use generated::DelayTrial;
+pub use generated::GeneratedDelay;
 mod slope;
 pub use slope::DelayTimeSide;
 mod event;

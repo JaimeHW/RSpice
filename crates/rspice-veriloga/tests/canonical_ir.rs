@@ -1803,7 +1803,7 @@ endmodule
     // `idt` is written with its initial condition: the one-argument form is
     // given a solver equation by semantic lowering rather than an integrator
     // node, so it never reaches the kind this row is about.
-    let emitted: [EmittedCase; 6] = [
+    let emitted: [EmittedCase; 7] = [
         ("idt", "1.0e-3 * idt(V(p, n), 0.0)", |kind| {
             matches!(kind, CfgValueKind::Idt { .. })
         }),
@@ -1832,6 +1832,9 @@ endmodule
             "1.0e-3 * zi_zp(V(p, n), '{0.0, 0.0}, '{0.5, 0.0}, 1.0e-9)",
             |kind| matches!(kind, CfgValueKind::Zi { .. }),
         ),
+        ("absdelay", "1.0e-3 * absdelay(V(p, n), 1.0e-9)", |kind| {
+            matches!(kind, CfgValueKind::AbsDelay { .. })
+        }),
     ];
     for (name, expression, kind) in emitted {
         let artifact = artifact_of(name, expression);
@@ -1846,20 +1849,12 @@ endmodule
     // What is still refused, in the spelling the refusal reports. A filter is
     // named by the spelling the source wrote rather than by the form it
     // reduces to, so both spellings of each filter family are pinned.
-    let refused: [RefusedCase; 2] = [
-        (
-            "absdelay",
-            "1.0e-3 * absdelay(V(p, n), 1.0e-9)",
-            "stateful absdelay",
-            |kind| matches!(kind, CfgValueKind::AbsDelay { .. }),
-        ),
-        (
-            "slew",
-            "1.0e-3 * slew(V(p, n), 1.0e6)",
-            "rate-limited slew",
-            |kind| matches!(kind, CfgValueKind::Slew { .. }),
-        ),
-    ];
+    let refused: [RefusedCase; 1] = [(
+        "slew",
+        "1.0e-3 * slew(V(p, n), 1.0e6)",
+        "rate-limited slew",
+        |kind| matches!(kind, CfgValueKind::Slew { .. }),
+    )];
     for (name, expression, expected, kind) in refused {
         let artifact = artifact_of(name, expression);
         assert_reaches_kind(name, &artifact, kind);

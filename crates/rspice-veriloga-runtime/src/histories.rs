@@ -5,6 +5,7 @@
 //! Persistent lanes are cold and self-describing. Their order is fixed by the
 //! generated layout and exact 64-bit values never pass through a lossy cast.
 
+use crate::transport_delay::{DelayTrial, GeneratedDelay};
 use crate::zfilter::{GeneratedZi, ZiRuntimeLayout, ZiTrial};
 
 const VERSION: f64 = 1.;
@@ -13,11 +14,13 @@ const VERSION: f64 = 1.;
 pub struct GeneratedHistories {
     identity: [u32; 8],
     pub zi: Box<[GeneratedZi]>,
+    pub delay: Box<[GeneratedDelay]>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct GeneratedHistoryTrial {
     zi: Box<[ZiTrial]>,
+    delay: Box<[DelayTrial]>,
 }
 
 impl GeneratedHistories {
@@ -27,16 +30,36 @@ impl GeneratedHistories {
             .copied()
             .map(GeneratedZi::new)
             .collect::<Result<_, _>>()?;
-        Ok(Self { identity, zi })
+        Ok(Self {
+            identity,
+            zi,
+            delay: Box::default(),
+        })
+    }
+
+    pub fn with_delay(mut self, bounded: &[bool]) -> Self {
+        self.delay = bounded
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(slot, bounded)| GeneratedDelay::new(slot, bounded))
+            .collect();
+        self
     }
 
     pub fn reset(&mut self) {
+        for f in &mut self.delay {
+            f.reset();
+        }
         for f in &mut self.zi {
             f.reset();
         }
     }
 
     pub fn begin_evaluation(&mut self) {
+        for f in &mut self.delay {
+            f.begin_evaluation();
+        }
         for f in &mut self.zi {
             f.begin_evaluation();
         }
@@ -44,11 +67,20 @@ impl GeneratedHistories {
 
     pub fn capture_trial(&self) -> Box<GeneratedHistoryTrial> {
         Box::new(GeneratedHistoryTrial {
+            delay: self
+                .delay
+                .iter()
+                .map(GeneratedDelay::capture_trial)
+                .collect(),
             zi: self.zi.iter().map(GeneratedZi::capture_trial).collect(),
         })
     }
 
     pub fn restore_trial(&mut self, trial: &GeneratedHistoryTrial) {
+        assert_eq!(self.delay.len(), trial.delay.len());
+        for (f, t) in self.delay.iter_mut().zip(&trial.delay) {
+            f.restore_trial(t);
+        }
         assert_eq!(self.zi.len(), trial.zi.len());
         for (f, t) in self.zi.iter_mut().zip(&trial.zi) {
             f.restore_trial(t);
@@ -56,6 +88,9 @@ impl GeneratedHistories {
     }
 
     pub fn validate_commit(&self, time: f64) -> Result<(), String> {
+        for f in &self.delay {
+            f.validate_commit(time)?;
+        }
         for f in &self.zi {
             f.validate_commit(time)?;
         }
@@ -63,6 +98,9 @@ impl GeneratedHistories {
     }
 
     pub fn commit(&mut self, time: f64) {
+        for f in &mut self.delay {
+            f.commit();
+        }
         for f in &mut self.zi {
             f.commit(time);
         }
@@ -71,6 +109,11 @@ impl GeneratedHistories {
     /// The host lands on sample edges and visible transition corners.
     pub fn next_event_time(&self, time: f64) -> Result<Option<f64>, String> {
         let mut bound = f64::INFINITY;
+        for f in &self.delay {
+            if let Some(edge) = f.next_event_time(time)? {
+                bound = bound.min(edge);
+            }
+        }
         for f in &self.zi {
             if let Some(edge) = f.next_event_time(time)? {
                 bound = bound.min(edge);
@@ -80,6 +123,9 @@ impl GeneratedHistories {
     }
 
     pub fn validate_checkpoint_ready(&self) -> Result<(), String> {
+        for f in &self.delay {
+            f.validate_checkpoint_ready()?;
+        }
         for f in &self.zi {
             f.validate_checkpoint_ready()?;
         }
@@ -97,6 +143,10 @@ impl GeneratedHistories {
         }
         out.push(self.zi.len() as f64);
         for f in &self.zi {
+            f.write_accepted(out);
+        }
+        out.push(self.delay.len() as f64);
+        for f in &self.delay {
             f.write_accepted(out);
         }
         write_u64(out, checksum(&out[start..]));
@@ -127,6 +177,12 @@ impl GeneratedHistories {
             .iter()
             .map(|f| f.read_accepted(&mut r))
             .collect::<Result<_, _>>()?;
+        r.expect(self.delay.len() as f64, "delay site count")?;
+        let delay = self
+            .delay
+            .iter()
+            .map(|f| f.read_accepted(&mut r))
+            .collect::<Result<_, _>>()?;
         let used = lanes.len() - r.0.len();
         if r.u64()? != checksum(&lanes[..used]) {
             return Err("corrupt generated filter history checksum".into());
@@ -137,6 +193,7 @@ impl GeneratedHistories {
         Ok(Self {
             identity: self.identity,
             zi,
+            delay,
         })
     }
 }
@@ -183,16 +240,26 @@ impl Lanes<'_> {
         }
         Ok(())
     }
+    pub(crate) fn bounded_count(&mut self, limit: usize, stride: usize) -> Result<usize, String> {
+        let count = self.word()? as usize;
+        if count > limit || count > self.0.len() / stride {
+            return Err(
+                "generated filter history count exceeds the model or remaining payload".into(),
+            );
+        }
+        Ok(count)
+    }
+    pub(crate) fn word(&mut self) -> Result<u32, String> {
+        let value = self.value()?;
+        let word = value as u32;
+        if f64::from(word).to_bits() != value.to_bits() {
+            return Err("invalid generated filter history integer lane".to_string());
+        }
+        Ok(word)
+    }
+
     pub(crate) fn u64(&mut self) -> Result<u64, String> {
-        let mut word = || {
-            let value = self.value()?;
-            let word = value as u32;
-            if f64::from(word).to_bits() != value.to_bits() {
-                return Err("invalid generated filter history integer lane".to_string());
-            }
-            Ok(u64::from(word))
-        };
-        Ok((word()? << 32) | word()?)
+        Ok((u64::from(self.word()?) << 32) | u64::from(self.word()?))
     }
 }
 

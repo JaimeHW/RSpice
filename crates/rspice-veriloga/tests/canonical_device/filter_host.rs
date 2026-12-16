@@ -220,7 +220,70 @@ fn sampled_filters() {
     assert!(j.validate_advance_state().is_err());
 }
 
+fn transport() {
+    let be = |dt| GeneratedDdtCoefficients::backward_euler(dt).unwrap();
+    let mut d = fixed::Instance::new(&[1, 2]);
+    check(sample!(d, 1., 0., 0., be(0.), false).0, 1.);
+    d.validate_advance_state().unwrap();
+    d.apply_validated_advance_state();
+    let (y, g, ..) = sample!(d, 3., 1., 1., be(1.), false);
+    check(y, 2.5);
+    check(g, 0.75);
+    let trial = d.capture_rollback_state();
+    sample!(d, 30., 1., 1., be(1.), false);
+    d.restore_rollback_state(&trial);
+    assert_eq!(d.delay_sites()[0].candidate_value(), Some(3.));
+    d.delay_sites()[0].declare_step(7.).unwrap();
+    d.validate_advance_state().unwrap();
+    d.apply_validated_advance_state();
+    d.validate_checkpoint_ready().unwrap();
+    let cp = d.capture_persistent_state();
+    let mut r = fixed::Instance::new(&[1, 2]);
+    r.restore_persistent_state(&cp).unwrap();
+    for i in [&mut d, &mut r] {
+        assert_eq!(i.next_filter_event_time(1.).unwrap(), Some(1.25));
+        assert!(i.delay_sites()[0].event_arrives_at(1.25).unwrap());
+        let (y, g, ..) = sample!(i, 7., 1.25, 0.25, be(0.25), false);
+        check(y, 3.);
+        check(g, 0.);
+        i.validate_advance_state().unwrap();
+        i.apply_validated_advance_state();
+        check(sample!(i, 7., 1.5, 0.25, be(0.25), false).0, 7.);
+        let (_, _, re, im) = sample!(i, 4., 0., 0., be(0.), true);
+        check(re, 0.25_f64.cos());
+        check(im, -0.25_f64.sin());
+    }
+    let mut w = moving::Instance::new(&[1, 2]);
+    assert!(w.restore_persistent_state(&cp).is_err());
+    sample!(w, 1., 0., 0., be(0.), false);
+    w.validate_advance_state().unwrap();
+    w.apply_validated_advance_state();
+    // Interpolation through x and a moving tap gives
+    // y = 1 + (x-1)*(1-x/8). The maximum clamps td for x > 4.
+    let (y, g, ..) = sample!(w, 3., 1., 1., be(1.), false);
+    check(y, 2.25);
+    check(g, 0.375);
+    let (y, g, ..) = sample!(w, 5., 1., 1., be(1.), false);
+    check(y, 3.);
+    check(g, 0.5);
+    let (_, _, re, im) = sample!(w, 3., 0., 0., be(0.), true);
+    check(re, 0.375_f64.cos());
+    check(im, -0.375_f64.sin());
+    let mut m = mixed_delay::Instance::new(&[1, 2]);
+    sample!(m, 1., 0., 0., be(0.), false);
+    m.validate_advance_state().unwrap();
+    m.apply_validated_advance_state();
+    let (y, g, ..) = sample!(m, 3., 1., 1., be(1.), false);
+    check(y, 0.375);
+    check(g, -0.25);
+    let mut c = delay_cap::Instance::new(&[1, 2]);
+    let (_, _, re, im) = sample!(c, 4., 0., 0., be(0.), true);
+    check(re, 0.25_f64.sin());
+    check(im, 0.25_f64.cos());
+}
+
 fn main() {
+    transport();
     sampled_filters();
     let be = |dt| GeneratedDdtCoefficients::backward_euler(dt).unwrap();
     let trap =

@@ -2556,11 +2556,49 @@ impl<'a> Emitter<'a> {
                 self.numeric_operand(*proposed)
             ),
             CfgValueKind::Ddx { .. } => return Err(EmitError::UnresolvedDdx(value)),
-            CfgValueKind::AbsDelay { .. } | CfgValueKind::AbsDelayDerivative { .. } => {
-                return Err(EmitError::UnsupportedStatefulOperator {
-                    value,
-                    operator: "absdelay",
-                });
+            CfgValueKind::AbsDelay {
+                operator,
+                input,
+                delay,
+                max_delay,
+            }
+            | CfgValueKind::AbsDelayDerivative {
+                operator,
+                input,
+                delay,
+                max_delay,
+                ..
+            } => {
+                let slot = bindings.filter_slots.get(operator).ok_or(
+                    EmitError::UnsupportedStatefulOperator {
+                        value,
+                        operator: "absdelay",
+                    },
+                )?;
+                let action = if bindings.frozen_filters {
+                    "observe"
+                } else {
+                    "evaluate"
+                };
+                let point = format!(
+                    "[{},{}]",
+                    self.numeric_operand(*input),
+                    self.numeric_operand(*delay)
+                );
+                let max = max_delay.map_or_else(
+                    || "None".to_owned(),
+                    |id| format!("Some({})", self.numeric_operand(id)),
+                );
+                let (mixed, direction) = match &self.function.values[usize::from(value)].kind {
+                    CfgValueKind::AbsDelayDerivative {
+                        input_derivative,
+                        delay_derivative,
+                        order,
+                        ..
+                    } => (*order == 2, Some([*input_derivative, *delay_derivative])),
+                    _ => (false, None),
+                };
+                self.history_action(value,direction,|d|format!("self.histories.delay[{slot}].{action}::<{mixed}>(ctx,self.time,{point},{max},{d})"))
             }
             CfgValueKind::Slew { .. } | CfgValueKind::SlewDerivative { .. } => {
                 return Err(EmitError::UnsupportedStatefulOperator {
@@ -2968,6 +3006,35 @@ impl<'a> Emitter<'a> {
                 return Err(EmitError::DigitalValueInAnalogEmitter(value));
             }
         })
+    }
+
+    /// A scalar operand can be broadcast into any derivative column.
+    fn history_action<const N: usize>(
+        &self,
+        value: ValueId,
+        direction: Option<[ValueId; N]>,
+        emit: impl FnOnce(&str) -> String,
+    ) -> String {
+        let Some(direction) = direction else {
+            return emit("None");
+        };
+        let width = self.function.lanes_of(value).map_or(1, <[u32]>::len);
+        let components = direction.map(|id| {
+            if width == 1 || self.function.lanes_of(id).is_none_or(|s| s.len() <= 1) {
+                self.lane_element(id, 0)
+            } else {
+                format!("({})[i]", self.operand(id))
+            }
+        });
+        let action = emit(&format!("Some([{}])", components.join(",")));
+        if width == 1 {
+            action
+        } else {
+            format!(
+                "{}(std::array::from_fn(|i|{action}))",
+                lane_type_name(width)
+            )
+        }
     }
 
     fn lane_element(&self, value: ValueId, position: usize) -> String {

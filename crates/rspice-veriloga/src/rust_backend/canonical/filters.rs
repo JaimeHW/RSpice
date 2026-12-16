@@ -24,6 +24,7 @@ pub(super) struct LaplaceSite {
 pub(super) struct FilterPlan {
     pub(super) laplace: Vec<LaplaceSite>,
     pub(super) zi: Vec<(ExprId, ZiRuntimeLayout)>,
+    pub(super) delay: Vec<(ExprId, bool)>,
     history_fields: HashMap<ExprId, &'static str>,
     pub(super) coupled_tolerances: Vec<(usize, f64)>,
     pub(super) slots: HashMap<ExprId, usize>,
@@ -36,6 +37,17 @@ impl FilterPlan {
     ) -> Result<Self, RustBackendError> {
         let mut plan = Self::default();
         for value in &function.values {
+            if let CfgValueKind::AbsDelay {
+                operator,
+                max_delay,
+                ..
+            } = &value.kind
+                && !plan.slots.contains_key(operator)
+            {
+                plan.slots.insert(*operator, plan.delay.len());
+                plan.history_fields.insert(*operator, "delay");
+                plan.delay.push((*operator, max_delay.is_some()));
+            }
             if let CfgValueKind::Zi {
                 operator,
                 numerator,
@@ -259,7 +271,14 @@ impl FilterPlan {
         for (_, layout) in &self.zi {
             writeln!(ext.new_initializers,"                {runtime}::zfilter::ZiRuntimeLayout {{ filter_id:{}, numerator:{},denominator:{},direct_assignment:{} }},",layout.filter_id,polynomial(layout.numerator),polynomial(layout.denominator),layout.direct_assignment).unwrap();
         }
-        ext.new_initializers.push_str("            ])?,\n");
+        ext.new_initializers.push_str("            ])?");
+        if !self.delay.is_empty() {
+            let bounded = self.delay.iter().map(|(_, flag)| *flag).collect::<Vec<_>>();
+            write!(ext.new_initializers, ".with_delay(&{bounded:?})").unwrap();
+            writeln!(ext.impl_methods,r#"    /// Accepted-event hooks in canonical transport site order.
+    pub fn delay_sites(&mut self)->&mut [{runtime}::transport_delay::GeneratedDelay] {{ &mut self.histories.delay }}"#).unwrap();
+        }
+        ext.new_initializers.push_str(",\n");
         ext.set_parameter_hook.push_str("self.histories.reset();\n");
         ext.set_multiplicity_hook
             .push_str("self.histories.reset();\n");

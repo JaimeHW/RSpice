@@ -417,6 +417,7 @@ fn append_activity(
                     | CfgValueKind::DdtDerivative { .. }
                     | CfgValueKind::LaplaceDerivative { .. }
                     | CfgValueKind::ZiDerivative { .. }
+                    | CfgValueKind::AbsDelayDerivative { order: 1, .. }
                     | CfgValueKind::IntegralDerivative { .. }
                     | CfgValueKind::Select { .. }
                     | CfgValueKind::SumProductsDiv { .. }
@@ -516,6 +517,12 @@ fn append_activity(
                     CfgValueKind::LaplaceDerivative {
                         operator,
                         input_derivative,
+                        ..
+                    }
+                    | CfgValueKind::AbsDelayDerivative {
+                        operator,
+                        input_derivative,
+                        order: 1,
                         ..
                     }
                     | CfgValueKind::ZiDerivative {
@@ -697,7 +704,16 @@ fn value_powers(
     let at = |value: &ValueId| &powers[usize::from(*value)];
     Ok(match kind {
         CfgValueKind::IdtScale => Powers::from([DynamicPower::default().integrated()]),
-        CfgValueKind::LaplaceDerivative {
+        // The small-signal action of a timing perturbation is zero at
+        // equilibrium, including mixed input/delay actions.
+        CfgValueKind::AbsDelayDerivative { order: 2, .. } => Powers::new(),
+        CfgValueKind::AbsDelayDerivative {
+            operator,
+            input_derivative,
+            order: 1,
+            ..
+        }
+        | CfgValueKind::LaplaceDerivative {
             operator,
             input_derivative,
             ..
@@ -945,11 +961,19 @@ impl Expansion<'_> {
             | CfgValueKind::LaplaceDerivative {
                 input_derivative, ..
             }
+            | CfgValueKind::AbsDelayDerivative {
+                input_derivative,
+                order: 1,
+                ..
+            }
             | CfgValueKind::ZiDerivative {
                 input_derivative, ..
             } => {
                 let input_power = match value.kind {
                     CfgValueKind::LaplaceDerivative { operator, .. }
+                    | CfgValueKind::AbsDelayDerivative {
+                        operator, order: 1, ..
+                    }
                     | CfgValueKind::ZiDerivative { operator, .. } => {
                         self.products.without_site(power, operator)
                     }

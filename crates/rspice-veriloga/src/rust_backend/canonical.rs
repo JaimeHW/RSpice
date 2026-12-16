@@ -2205,6 +2205,19 @@ impl ModelPlan {
             }
         }
 
+        if !self.filters.delay.is_empty() {
+            shape.section("absdelay-v1", self.filters.delay.len());
+            for (slot, &(operator, bounded)) in self.filters.delay.iter().enumerate() {
+                shape.operator(
+                    "absdelay",
+                    slot,
+                    expression(operator)?.span,
+                    None,
+                    &["definition", "samples", "left-limits", "event-orders"],
+                );
+                shape.u64(u64::from(bounded));
+            }
+        }
         if !self.filters.zi.is_empty() {
             shape.section("zi-v1", self.filters.zi.len());
             for &(operator, layout) in &self.filters.zi {
@@ -6684,18 +6697,6 @@ fn reject_unsupported_kinds(
                         "the {} system task in the direct generated-Rust backend; use the VM, native JIT, or WebAssembly JIT runtime, which run it",
                         analog_task_spelling(task.kind)
                     ),
-                ));
-            }
-            // The canonical level represents these; this backend does not run
-            // them. Each owns accepted history — a transport queue or a
-            // rate-limiter state — that
-            // the VM, the native JIT and the WebAssembly JIT keep and this one
-            // has no place for. Refusing sends the model to a runtime that
-            // does.
-            CfgValueKind::AbsDelay { .. } | CfgValueKind::AbsDelayDerivative { .. } => {
-                return Err(unsupported(
-                    artifact,
-                    "stateful absdelay in the direct generated-Rust backend; use the VM, native JIT, or WebAssembly JIT runtime so the transport history is preserved",
                 ));
             }
             CfgValueKind::Slew { .. } | CfgValueKind::SlewDerivative { .. } => {
