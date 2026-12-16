@@ -202,7 +202,7 @@ pub(crate) fn execute_zi_state_derivative(
         })?;
     }
     if let Some(tape) = context.small_signal_tape.as_deref_mut() {
-        return Ok(tape.cut(Cut::Zi(filter_id), derivative));
+        return Ok(tape.zi_cut(filter_id, derivative, transition, layout.direct_assignment));
     }
     let time = context.time;
     let transient = context.analysis_type == 2;
@@ -1021,7 +1021,16 @@ impl<'a> Vm<'a> {
                         .as_deref_mut()
                         .expect("checked above");
                     let output = match modulus_term {
-                        Ok(term) => tape.cut(Cut::Integral(Some(*idx)), input_derivative) + term,
+                        Ok(term) => {
+                            tape.integral_cut(
+                                *idx,
+                                input_derivative,
+                                wrapped,
+                                value,
+                                modulus,
+                                offset,
+                            ) + term
+                        }
                         Err(error) => tape.fail(error),
                     };
                     self.stack.push(output);

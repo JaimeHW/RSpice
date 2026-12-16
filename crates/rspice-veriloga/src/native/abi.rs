@@ -2366,7 +2366,7 @@ pub unsafe extern "C" fn rspice_zi_derivative_native(
     let derivative = operands[operands.len() - 2];
     let transition = operands[operands.len() - 1];
     if let Some(tape) = unsafe { small_signal_tape(ctx.small_signal_tape) } {
-        return tape.cut(crate::small_signal::Cut::Zi(filter_id), derivative);
+        return tape.zi_cut(filter_id, derivative, transition, layout.direct_assignment);
     }
     match filters[filter_id].eval_derivative_with_constraint(
         derivative,
@@ -2850,9 +2850,13 @@ unsafe fn rspice_integral_derivative_native(
             modulus_derivative,
         ) {
             Ok(term) => {
-                tape.cut(
-                    crate::small_signal::Cut::Integral(Some(state_id)),
+                tape.integral_cut(
+                    state_id,
                     input_derivative,
+                    wrapped,
+                    operands[0],
+                    modulus,
+                    offset,
                 ) + term
             }
             Err(error) => tape.fail(error),

@@ -202,6 +202,11 @@ pub struct SmallSignalTape {
     /// branch. Keep the witness on this run, separate from the accepted
     /// history and from AC/noise, which have their own evaluation policy.
     circular_blocker: Option<&'static str>,
+    /// Call index, transition width and direct-assignment constraint of
+    /// each sampled cut. These do not affect the AC transfer itself.
+    pub(crate) zi_timing: Vec<(usize, f64, bool)>,
+    /// Call index, initial phase, modulus and offset of each circular cut.
+    pub(crate) circular: Vec<(usize, f64, f64, f64)>,
 }
 
 impl SmallSignalTape {
@@ -212,6 +217,8 @@ impl SmallSignalTape {
             error: None,
             origins: Vec::new(),
             circular_blocker: None,
+            zi_timing: Vec::new(),
+            circular: Vec::new(),
         }
     }
 
@@ -259,6 +266,34 @@ impl SmallSignalTape {
             .iter()
             .find(|(kept, _)| *kept == slot)
             .map(|(_, origin)| origin)
+    }
+
+    pub(crate) fn zi_cut(
+        &mut self,
+        filter: usize,
+        derivative: f64,
+        transition: f64,
+        direct_assignment: bool,
+    ) -> f64 {
+        self.zi_timing
+            .push((self.cuts.len(), transition, direct_assignment));
+        self.cut(Cut::Zi(filter), derivative)
+    }
+
+    pub(crate) fn integral_cut(
+        &mut self,
+        slot: usize,
+        derivative: f64,
+        wrapped: bool,
+        phase: f64,
+        modulus: f64,
+        offset: f64,
+    ) -> f64 {
+        if wrapped {
+            self.circular
+                .push((self.cuts.len(), phase, modulus, offset));
+        }
+        self.cut(Cut::Integral(Some(slot)), derivative)
     }
 
     /// Record a cut and return its seeded output.
