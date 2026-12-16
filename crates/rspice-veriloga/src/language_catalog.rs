@@ -35,6 +35,8 @@ const ANALOG_SYSTEM_TASKS: &[&str] = &[
     "$display",
     "$write",
     "$monitor",
+    "$monitoron",
+    "$monitoroff",
     "$info",
     "$warning",
     "$error",
@@ -333,14 +335,9 @@ mod tests {
     /// name.
     #[test]
     fn analog_code_accepts_exactly_the_listed_system_tasks() {
-        let names = crate::analog_tasks::STANDARD_SYSTEM_NAMES
-            .iter()
-            .chain(ANALOG_SYSTEM_TASKS)
-            .copied()
-            .collect::<BTreeSet<_>>();
-        for name in names {
+        fn analyze(call: &str) -> crate::CompileResult<()> {
             let source = format!(
-                "module dut(p, n);\ninout p, n;\nelectrical p, n;\nanalog begin\n{name}(1);\nI(p, n) <+ V(p, n);\nend\nendmodule\n"
+                "module dut(p, n);\ninout p, n;\nelectrical p, n;\nanalog begin\n{call};\nI(p, n) <+ V(p, n);\nend\nendmodule\n"
             );
             let tokens = crate::Lexer::new(&source, crate::SourceId::new(0))
                 .collect_tokens()
@@ -348,7 +345,24 @@ mod tests {
             let file = crate::Parser::new(&tokens)
                 .parse()
                 .expect("the module parses");
-            let refused = match crate::SemanticAnalyzer::new().analyze(&file) {
+            crate::SemanticAnalyzer::new().analyze(&file).map(|_| ())
+        }
+
+        let names = crate::analog_tasks::STANDARD_SYSTEM_NAMES
+            .iter()
+            .chain(ANALOG_SYSTEM_TASKS)
+            .copied()
+            .collect::<BTreeSet<_>>();
+        for name in names {
+            let call = format!("{name}(1)");
+            if matches!(name, "$monitoron" | "$monitoroff") {
+                assert!(ANALOG_SYSTEM_TASKS.contains(&name));
+                analyze(name).expect("monitor controls accept a bare call");
+                let error = analyze(&call).expect_err("monitor controls take no arguments");
+                assert_eq!(error.diagnostic_code(), "VA-SEM-ARGUMENT-COUNT", "{name}");
+                continue;
+            }
+            let refused = match analyze(&call) {
                 Ok(_) => false,
                 Err(error) => {
                     // Unknown, unsupported here, or (`$stop`, `$fatal`)
