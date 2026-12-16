@@ -6776,6 +6776,7 @@ endmodule
             internal_state_nodes: Vec::new(),
             branch_sources: Vec::new(),
             shorting_switches: Vec::new(),
+            transition_tolerances: Vec::new(),
             laplace_filters: Vec::new(),
             zi_filters: Vec::new(),
             zi_filter_definitions: Vec::new(),

@@ -2340,7 +2340,7 @@ endmodule
 
 #[cfg(target_arch = "x86_64")]
 #[test]
-fn transition_time_tolerance_is_rejected_before_native_lowering() {
+fn native_transition_refines_a_discrete_edge_to_its_delayed_corner() {
     let source = r#"
 `include "disciplines.vams"
 module native_canonical_transition_tol(p, n);
@@ -2350,16 +2350,25 @@ module native_canonical_transition_tol(p, n);
 endmodule
 "#;
     let compiler = VerilogACompiler::new(CompilerOptions::default());
-    let error = compiler
-        .compile(source)
-        .expect_err("unsupported transition time_tol must fail before native lowering");
-    let diagnostic = error.to_string();
-    assert!(
-        diagnostic.contains(
-            "transition time_tol is parsed but exact tolerance-controlled corner placement is not implemented; omit the fifth operand instead of silently discarding it"
-        ),
-        "unexpected diagnostic: {diagnostic}"
-    );
+    let report = compiler.compile_runtime(source, None).unwrap();
+    let mut device = VerilogADevice::try_new_with_canonical_ir(
+        "XTOL",
+        report.model,
+        &report.canonical_ir,
+        &[1, 0],
+    )
+    .unwrap();
+    assert!(device.is_using_native());
+    device.set_analysis_type(2);
+    device.set_time(0.0);
+    device.update_voltages(&[0.0]);
+    device.try_evaluate().unwrap();
+    device.advance_state();
+    device.set_transition_input_step_origin(Some(0.0));
+    device.set_time(0.4);
+    device.update_voltages(&[1.0]);
+    assert!((device.try_evaluate().unwrap()[0] - 0.5).abs() < 1e-12);
+    assert_eq!(device.transition_corner_refinement_time(), Some(0.2));
 }
 
 #[cfg(target_arch = "x86_64")]

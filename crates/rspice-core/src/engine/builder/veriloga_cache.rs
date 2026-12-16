@@ -608,7 +608,8 @@ use super::*;
 // SDF task sites and elaborated timing endpoints.
 // Version 199 stores nested table isolines and mixed derivative opcodes.
 // Version 200 adds four-state real net resolution and explicit X/Z images.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 200;
+// Version 201 stores per-site transition corner tolerances.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 201;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

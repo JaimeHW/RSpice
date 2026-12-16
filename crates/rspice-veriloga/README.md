@@ -133,8 +133,15 @@ supply. For strong logic levels `d2a` drives ground or the supply through 20 Ω.
 The [engine defaults](../rspice-core-base/src/constants.rs) are `RELTOL=1e-3`,
 `VNTOL=1e-6` V, current tolerance `1e-12` A and `CHGTOL=1e-14` C. These are
 solver settings. The [transition and Laplace examples](tests/route_parity.rs)
-use the default time-step controls. This compiler rejects an explicit fifth
-`transition` operand or fourth `laplace_*` operand.
+use the default time-step controls. An optional fifth `transition` argument
+sets a [corner tolerance in seconds](tests/transition_tolerance.rs). It must
+be a finite nonnegative constant and may depend on parameters. Future
+corners are scheduled exactly. If a discrete change reveals a corner inside
+the first trial after its tick, an explicit tolerance requests a retry when
+that trial overshoots by more than the tolerance. Zero requests exact
+placement. Omitting it keeps the default step controls. Digital ticks keep
+their original times. This compiler rejects an explicit fourth `laplace_*`
+operand.
 
 ### SDF annotation
 

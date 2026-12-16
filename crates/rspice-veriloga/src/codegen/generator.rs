@@ -195,7 +195,7 @@ impl CodeGenerator {
             named_limiter_slots: std::cell::RefCell::new(Vec::new()),
             delay_buffer_count: std::cell::Cell::new(0),
             absdelay_sites: std::cell::RefCell::new(HashMap::new()),
-            transition_filter_count: std::cell::Cell::new(0),
+            transition_tolerances: std::cell::RefCell::new(Vec::new()),
             transition_sites: std::cell::RefCell::new(HashMap::new()),
             slew_filter_count: std::cell::Cell::new(0),
             slew_sites: std::cell::RefCell::new(HashMap::new()),
@@ -394,7 +394,7 @@ impl CodeGenerator {
         self.limit_state_count.set(0);
         self.delay_buffer_count.set(0);
         self.absdelay_sites.borrow_mut().clear();
-        self.transition_filter_count.set(0);
+        self.transition_tolerances.borrow_mut().clear();
         self.transition_sites.borrow_mut().clear();
         self.slew_filter_count.set(0);
         self.slew_sites.borrow_mut().clear();
@@ -571,6 +571,7 @@ impl CodeGenerator {
                     neg: Self::node_stamp_index(num_terminals, switch.neg),
                 })
                 .collect(),
+            transition_tolerances: Vec::new(),
             laplace_filters: Vec::new(),
             zi_filters: Vec::new(),
             zi_filter_definitions: Vec::new(),
@@ -707,6 +708,10 @@ impl CodeGenerator {
             );
         }
 
+        let tolerances = self.transition_tolerances.take();
+        if tolerances.iter().any(Option::is_some) {
+            model.transition_tolerances = tolerances;
+        }
         model.laplace_filters = self.laplace_filters.take();
         model.lookup_tables = self.lookup_tables.take();
         self.lookup_table_sites.borrow_mut().clear();
@@ -1065,11 +1070,17 @@ impl CodeGenerator {
         slot
     }
 
-    fn transition_site_slot(&self, site: crate::ir::TransitionSiteId) -> usize {
+    fn transition_site_slot(
+        &self,
+        site: crate::ir::TransitionSiteId,
+        time_tol: Option<f64>,
+    ) -> usize {
         if let Some(slot) = self.transition_sites.borrow().get(&site).copied() {
             return slot;
         }
-        let slot = Self::allocate_slot(&self.transition_filter_count);
+        let mut tolerances = self.transition_tolerances.borrow_mut();
+        let slot = tolerances.len();
+        tolerances.push(time_tol);
         self.transition_sites.borrow_mut().insert(site, slot);
         slot
     }
@@ -1827,6 +1838,7 @@ impl CodeGenerator {
             }
             Heavy::Transition {
                 site,
+                time_tol,
                 expr,
                 delay,
                 rise_time,
@@ -1856,13 +1868,14 @@ impl CodeGenerator {
                 } else {
                     program.instructions.push(Instruction::PushConst(0.0));
                 }
-                let filter_id = self.transition_site_slot(*site);
+                let filter_id = self.transition_site_slot(*site, *time_tol);
                 program
                     .instructions
                     .push(Instruction::TransitionState(filter_id));
             }
             Heavy::TransitionDerivative {
                 site,
+                time_tol,
                 input,
                 input_derivative,
                 delay,
@@ -1888,7 +1901,7 @@ impl CodeGenerator {
                 } else {
                     program.instructions.push(Instruction::PushConst(0.0));
                 }
-                let filter_id = self.transition_site_slot(*site);
+                let filter_id = self.transition_site_slot(*site, *time_tol);
                 program
                     .instructions
                     .push(Instruction::TransitionStateDerivative(filter_id));
@@ -2447,6 +2460,7 @@ mod transition_derivative_tests {
             let input_derivative = arena.push(Node::Const(1.0));
             Heavy::TransitionDerivative {
                 site,
+                time_tol: Some(1e-12),
                 input,
                 input_derivative,
                 delay,
@@ -2456,6 +2470,7 @@ mod transition_derivative_tests {
         } else {
             Heavy::Transition {
                 site,
+                time_tol: Some(1e-12),
                 expr: input,
                 delay,
                 rise_time,
@@ -2489,7 +2504,7 @@ mod transition_derivative_tests {
             primal.instructions.last(),
             Some(Instruction::TransitionState(0))
         ));
-        assert_eq!(generator.transition_filter_count.get(), 1);
+        assert_eq!(*generator.transition_tolerances.borrow(), [Some(1e-12)]);
         assert_eq!(generator.transition_sites.borrow().get(&site), Some(&0));
 
         // An omitted fall time re-emits the rise expression, so the slots

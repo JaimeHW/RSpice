@@ -172,6 +172,17 @@ fn validate_laplace_coefficients(
         .map_err(|error| laplace_error(operator, error))
 }
 
+fn transition_tolerance(args: &[Expression]) -> CompileResult<Option<f64>> {
+    match args.get(4) {
+        None => Ok(None),
+        Some(Expression::Number(n)) if n.value.is_finite() && n.value >= 0.0 => Ok(Some(n.value)),
+        Some(_) => Err(CodeGenError::new(CodeGenErrorKind::InvalidExpression(
+            "unresolved transition time_tol".into(),
+        ))
+        .into()),
+    }
+}
+
 fn validate_arg_range(
     name: &str,
     actual: usize,
@@ -1105,6 +1116,7 @@ impl<'a> ExprConverter<'a> {
                 };
                 Ok(arena.push_heavy(Heavy::Transition {
                     site: crate::ir::TransitionSiteId::from_span(func.span),
+                    time_tol: transition_tolerance(&func.args)?,
                     expr,
                     delay,
                     rise_time,
@@ -1467,6 +1479,7 @@ impl<'a> ExprConverter<'a> {
                 let fall_time = opt(arena, 3)?;
                 Ok(arena.push_heavy(Heavy::Transition {
                     site: crate::ir::TransitionSiteId::from_span(call.span),
+                    time_tol: transition_tolerance(&call.args)?,
                     expr,
                     delay,
                     rise_time,

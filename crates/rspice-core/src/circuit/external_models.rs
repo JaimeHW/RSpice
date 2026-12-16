@@ -5097,32 +5097,24 @@ impl CircuitData {
         )
     }
 
-    /// Earliest interior `cross`/`above` root requested by the latest final
-    /// Verilog-A evaluation. The transient engine must reject the current
-    /// endpoint before any device or integration history is committed.
-    pub(crate) fn veriloga_event_refinement_time(&self) -> Result<Option<Value>, String> {
+    /// Earliest interior root or transition corner requested by the final
+    /// evaluation, and whether a crossing body will run at that time.
+    pub(crate) fn veriloga_event_refinement_time(&self) -> Result<(Option<Value>, bool), String> {
         #[cfg(not(feature = "veriloga"))]
-        return Ok(None);
+        return Ok((None, false));
 
         #[cfg(feature = "veriloga")]
         {
-            let mut earliest: Option<Value> = None;
+            let mut refinement = super::mixed_signal::AnalogRefinement::default();
             for device in self.veriloga_devices.iter() {
-                let instance = &device.name;
-                let Some(target) =
-                    device
-                        .try_transient_event_refinement_time()
-                        .map_err(|error| {
-                            format!(
-                                "Verilog-A device '{instance}' event refinement failed: {error}"
-                            )
-                        })?
-                else {
-                    continue;
-                };
-                earliest = Some(earliest.map_or(target, |current| current.min(target)));
+                refinement.inspect(device).map_err(|error| {
+                    format!(
+                        "Verilog-A device '{}' event refinement failed: {error}",
+                        device.name
+                    )
+                })?;
             }
-            Ok(earliest)
+            Ok((refinement.time, refinement.crossing))
         }
     }
 

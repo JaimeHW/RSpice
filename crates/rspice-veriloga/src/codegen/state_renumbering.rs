@@ -52,11 +52,11 @@
 //!
 //! # Compile-time arrays
 //!
-//! Three families are addressed by the same slot mechanism but read
-//! *compile-time* data rather than accepted state: `laplace` reads
+//! Four families read compile-time data by slot: `laplace` reads
 //! [`CompiledModel::laplace_filters`], `zi` reads
 //! [`CompiledModel::zi_filters`] and its definitions, and `$table_model` reads
-//! [`CompiledModel::lookup_tables`]. Renumbering an instruction of one of those
+//! [`CompiledModel::lookup_tables`]. The `transition` corner policy comes from
+//! [`CompiledModel::transition_tolerances`]. Renumbering an instruction of one of those
 //! families without moving the datum it names would point it at the wrong
 //! filter, so the pass permutes those arrays alongside the instructions. In
 //! practice the generator allocates those families through a site map or by
@@ -1073,6 +1073,12 @@ fn permute_backed_arrays(
         &mut model.lookup_tables,
     )?;
     permute(
+        CanonicalStateFamily::TransitionFilter,
+        mapping,
+        module,
+        &mut model.transition_tolerances,
+    )?;
+    permute(
         CanonicalStateFamily::LaplaceFilter,
         mapping,
         module,
@@ -1180,6 +1186,7 @@ pub(crate) fn for_each_program_mut(
         internal_state_nodes: _,
         branch_sources,
         shorting_switches: _,
+        transition_tolerances: _,
         laplace_filters: _,
         zi_filters: _,
         zi_filter_definitions,

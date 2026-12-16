@@ -5503,6 +5503,7 @@ pub mod autodiff {
                     }
                     Heavy::Transition {
                         site,
+                        time_tol,
                         expr,
                         delay,
                         rise_time,
@@ -5511,6 +5512,7 @@ pub mod autodiff {
                         let input_derivative = differentiate!(expr);
                         arena.push_heavy(Heavy::TransitionDerivative {
                             site,
+                            time_tol,
                             input: expr,
                             input_derivative,
                             delay,
@@ -5520,6 +5522,7 @@ pub mod autodiff {
                     }
                     Heavy::TransitionDerivative {
                         site,
+                        time_tol,
                         input,
                         input_derivative,
                         delay,
@@ -5529,6 +5532,7 @@ pub mod autodiff {
                         let second = differentiate!(input_derivative);
                         arena.push_heavy(Heavy::TransitionDerivative {
                             site,
+                            time_tol,
                             input,
                             input_derivative: second,
                             delay,
@@ -6336,6 +6340,7 @@ pub mod autodiff {
             let rise_time = noise(arena, 2);
             let fall_time = noise(arena, 3);
             let transition = arena.push_heavy(Heavy::Transition {
+                time_tol: None,
                 site: TransitionSiteId {
                     source: 0,
                     start: 0,

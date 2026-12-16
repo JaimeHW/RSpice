@@ -34,8 +34,8 @@ pub struct CodeGenerator {
     /// Stable logical absdelay site to transactional delay-buffer slot.
     pub(super) absdelay_sites:
         std::cell::RefCell<std::collections::HashMap<crate::ir::AbsDelaySiteId, usize>>,
-    /// Stateful slot allocator for `transition`.
-    pub(super) transition_filter_count: std::cell::Cell<usize>,
+    /// Per-slot transition timing controls in bytecode emission order.
+    pub(super) transition_tolerances: std::cell::RefCell<Vec<Option<f64>>>,
     /// Stable logical transition site to transactional filter slot.
     pub(super) transition_sites:
         std::cell::RefCell<std::collections::HashMap<crate::ir::TransitionSiteId, usize>>,
@@ -173,6 +173,10 @@ pub struct CompiledModel {
     pub branch_sources: Vec<CompiledBranchSource>,
     /// The private switch branches whose potential arm is a short.
     pub shorting_switches: Vec<CompiledShortingSwitch>,
+    /// Per-slot transition corner tolerance in seconds. Explicit zero requires
+    /// exact corners. An empty vector means every site uses the default.
+    #[serde(default)]
+    pub transition_tolerances: Vec<Option<f64>>,
     /// Laplace state-space filters
     pub laplace_filters: Vec<StateSpaceFilter>,
     /// Z-domain (sampled-data) filters

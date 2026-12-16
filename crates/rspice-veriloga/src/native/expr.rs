@@ -6151,7 +6151,8 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         args: &[ExprId],
         derivative: Option<&[CanonicalDerivativeAxis]>,
     ) -> JitResult<()> {
-        // The fifth operand is `time_tol`, which this lowering does not honour.
+        // The fifth operand is `time_tol`, bound to the filter's canonical slot
+        // at device construction. Only the four live operands enter the hot path.
         let (expr, delay, rise, fall) = match args {
             [expr] => (*expr, None, None, None),
             [expr, delay] => (*expr, Some(*delay), None, None),

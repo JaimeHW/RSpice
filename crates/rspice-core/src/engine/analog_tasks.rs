@@ -624,7 +624,7 @@ impl Engine {
         recorded: Option<crate::circuit::MixedInspectionRecord>,
     ) -> Result<TransientModelCandidate, SimulationError> {
         let point = ModelFinishPoint::Transient { time };
-        let refinement_time = circuit
+        let (refinement_time, analog_crossing) = circuit
             .veriloga_event_refinement_time()
             .map_err(SimulationError::Circuit)?;
         let mut candidate = None;
@@ -688,7 +688,7 @@ impl Engine {
             .reduce(f64::min);
         // On a tie the analog event's body runs at the landing all the same.
         let analog_event_root = refinement_time.is_some_and(|root| {
-            analog_refinement_time == Some(root)
+            (analog_crossing && analog_refinement_time == Some(root))
                 || (mixed_event_root && mixed_refinement_time == Some(root))
         });
         if candidate.is_some() && refinement_time.is_none() {

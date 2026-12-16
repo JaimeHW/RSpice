@@ -8061,7 +8061,7 @@ impl SemanticAnalyzer {
         args: &mut Vec<Expression>,
         span: Span,
     ) -> CompileResult<()> {
-        if !(1..=4).contains(&args.len()) {
+        if !(1..=5).contains(&args.len()) {
             return Err(Self::argument_count_error(name, 1, 5, args.len(), span));
         }
         if args.len() == 1 {
@@ -8868,16 +8868,26 @@ impl SemanticAnalyzer {
                         max_delay.span(),
                     )));
                 }
-                if call.name.eq_ignore_ascii_case("transition") && call.args.len() == 5 {
-                    return Err(CompileError::Semantic(SemanticError::new(
-                        SemanticErrorKind::UnsupportedFeature(
-                            "transition time_tol is parsed but exact tolerance-controlled corner placement is not implemented; omit the fifth operand instead of silently discarding it"
-                                .into(),
-                        ),
-                        call.args[4].span(),
-                    )));
+                let mut call = self.materialize_filter_call_replication(call)?;
+                if call.name.eq_ignore_ascii_case("transition")
+                    && let Some(argument) = call.args.get_mut(4)
+                {
+                    let Some((parameters, value)) = self
+                        .parameter_only_value(argument)
+                        .filter(|(_, value)| *value >= 0.0)
+                    else {
+                        return Err(CompileError::Semantic(SemanticError::new(
+                            SemanticErrorKind::InvalidAnalogOperator(
+                                "transition time_tol must be a finite nonnegative constant in seconds".into(),
+                            ),
+                            argument.span(),
+                        )));
+                    };
+                    // Rebuild the per-site corner policy when specialization
+                    // changes any parameter the tolerance depends on.
+                    self.physical_selectors.borrow_mut().push(parameters);
+                    *argument = Self::number_expr(value, argument.span());
                 }
-                let call = self.materialize_filter_call_replication(call)?;
                 let call = self.freeze_laplace_coefficients(call)?;
                 if is_zi_operator_name(&call.name) {
                     self.validate_zi_operand_budget(&call)?;

@@ -127,6 +127,38 @@ impl MixedInspectionRecord {
     }
 }
 
+/// Running minimum over a trial. A transition corner must be landed on,
+/// but does not run a crossing body or start a root chase. On a tie the
+/// crossing still runs.
+#[derive(Default)]
+pub(super) struct AnalogRefinement {
+    pub time: Option<Value>,
+    pub crossing: bool,
+}
+
+impl AnalogRefinement {
+    pub fn inspect(
+        &mut self,
+        device: &rspice_veriloga::device::VerilogADevice,
+    ) -> Result<bool, rspice_veriloga::vm::VmError> {
+        let root = device.try_transient_event_refinement_time()?;
+        let corner = device.transition_corner_refinement_time();
+        if let Some(time) = root
+            && self.time.is_none_or(|previous| time <= previous)
+        {
+            self.time = Some(time);
+            self.crossing = true;
+        }
+        if let Some(time) = corner
+            && self.time.is_none_or(|previous| time < previous)
+        {
+            self.time = Some(time);
+            self.crossing = false;
+        }
+        Ok(root.is_some() || corner.is_some())
+    }
+}
+
 /// The candidate inspection's answer, read off a probe trial settled and
 /// stamped at the candidate exactly as the inspection reads it off its own:
 /// an A/D root inside the interval first; otherwise each instance's
@@ -148,28 +180,23 @@ fn record_inspection(
     if finishing {
         return None;
     }
-    let mut refinement: Option<Value> = None;
+    let mut refinement = AnalogRefinement::default();
     let mut discontinuity = false;
     for host in hosts {
         discontinuity |= host.candidate_discontinuity();
         let device = host.analog_device();
-        match device.try_transient_event_refinement_time().ok()? {
-            Some(target) => {
-                refinement = Some(refinement.map_or(target, |current| current.min(target)));
-            }
-            None => {
-                let task = device
-                    .first_candidate_analog_task(rspice_veriloga_runtime::AnalogTaskKind::Finish)
-                    .ok()?;
-                if task.is_some() {
-                    return None;
-                }
-            }
+        if !refinement.inspect(device).ok()?
+            && device
+                .first_candidate_analog_task(rspice_veriloga_runtime::AnalogTaskKind::Finish)
+                .ok()?
+                .is_some()
+        {
+            return None;
         }
     }
     Some(MixedCandidateInspection {
-        refinement,
-        analog_event_root: refinement.is_some(),
+        refinement: refinement.time,
+        analog_event_root: refinement.crossing,
         discontinuity,
     })
 }
@@ -1731,7 +1758,7 @@ impl CircuitData {
             trial.settle(abort, voltages)?;
             // An A/D crossing this settled trial placed strictly inside its
             // own interval is a root the solver is asked to land on.
-            let mut refinement = trial.interior_root(minimum_timestep, converter_stepped)?;
+            let refinement = trial.interior_root(minimum_timestep, converter_stepped)?;
             if refinement.is_some() {
                 return Ok(MixedCandidateInspection {
                     refinement,
@@ -1753,19 +1780,20 @@ impl CircuitData {
             {
                 consume(finish.analog_task_event(time));
             }
+            let mut refinement = AnalogRefinement::default();
             for host in trial.hosts_mut() {
                 let inspected = (|| {
                     host.stamp(voltages, |_, _, _| {}, |_, _| {})?;
                     discontinuity |= host.candidate_discontinuity();
-                    let target = host
-                        .analog_device()
-                        .try_transient_event_refinement_time()
-                        .map_err(|error| crate::xspice::verilog::MixedSignalError::Analog {
+                    let requested = refinement.inspect(host.analog_device()).map_err(|error| {
+                        crate::xspice::verilog::MixedSignalError::Analog {
                             detail: error.to_string(),
-                        })?;
-                    if let Some(target) = target {
-                        refinement = Some(refinement.map_or(target, |current| current.min(target)));
-                    } else if validate_acceptance {
+                        }
+                    })?;
+                    if requested {
+                        return Ok(());
+                    }
+                    if validate_acceptance {
                         let mut accepted = host.clone();
                         accepted.accept_trial()?;
                     } else if let Some(event) = host
@@ -1781,10 +1809,9 @@ impl CircuitData {
                 })();
                 named(host, inspected)?;
             }
-            // No A/D root returned above, so any root left is an analog block's.
             Ok(MixedCandidateInspection {
-                refinement,
-                analog_event_root: refinement.is_some(),
+                refinement: refinement.time,
+                analog_event_root: refinement.crossing,
                 discontinuity,
             })
         })();

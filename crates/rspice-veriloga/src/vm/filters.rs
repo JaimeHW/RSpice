@@ -962,7 +962,10 @@ impl Default for TransitionState {
 pub struct TransitionFilter {
     committed: TransitionState,
     candidate: TransitionState,
-    candidate_time: f64,
+    /// Immutable per-site timing policy, restored with the compiled model.
+    time_tol: Option<f64>,
+    /// Earliest corner missed by this trial. Never part of accepted history.
+    candidate_refinement: Option<f64>,
     candidate_valid: bool,
     /// The accepted time a discrete value the analog block reads stepped at,
     /// while the interval leaving it is solved; see
@@ -974,6 +977,14 @@ pub struct TransitionFilter {
 impl TransitionFilter {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn set_time_tolerance(&mut self, seconds: Option<f64>) {
+        self.time_tol = seconds;
+    }
+
+    pub(crate) fn candidate_refinement_time(&self) -> Option<f64> {
+        self.candidate_refinement.filter(|_| self.candidate_valid)
     }
 
     /// State that the discrete values the analog block reads stepped at the
@@ -1018,10 +1029,10 @@ impl TransitionFilter {
         rise_time: f64,
         fall_time: f64,
     ) -> Result<StatefulEvaluation, String> {
-        let (state, evaluation) =
+        let (state, evaluation, refinement) =
             self.candidate_evaluation(input, time, delay, rise_time, fall_time)?;
         self.candidate = state;
-        self.candidate_time = time;
+        self.candidate_refinement = refinement;
         self.candidate_valid = true;
         Ok(evaluation)
     }
@@ -1106,7 +1117,7 @@ impl TransitionFilter {
         match analysis_type {
             2 => self
                 .candidate_evaluation(input, time, delay, rise_time, fall_time)
-                .map(|(_, evaluation)| evaluation.input_coefficient * input_derivative),
+                .map(|(_, evaluation, _)| evaluation.input_coefficient * input_derivative),
             0 | 1 | 3 | 4 => {
                 Self::validate_operands(input, time, delay, rise_time, fall_time)?;
                 Ok(input_derivative)
@@ -1124,7 +1135,7 @@ impl TransitionFilter {
         delay: f64,
         rise_time: f64,
         fall_time: f64,
-    ) -> Result<(TransitionState, StatefulEvaluation), String> {
+    ) -> Result<(TransitionState, StatefulEvaluation, Option<f64>), String> {
         Self::validate_operands(input, time, delay, rise_time, fall_time)?;
         let mut state = self.committed.clone();
         if !state.initialized {
@@ -1142,6 +1153,7 @@ impl TransitionFilter {
                     output: input,
                     input_coefficient: 1.0,
                 },
+                None,
             ));
         }
         if time < state.time {
@@ -1195,7 +1207,16 @@ impl TransitionFilter {
                 pending.push_back(event);
             }
         }
-        if dated.is_some() {
+        let mut refinement = None;
+        if let Some(origin) = dated {
+            // A discrete step becomes visible one trial after its timestamp.
+            // Its newly scheduled corner may already be inside that trial.
+            // Check before advance_to consumes the delayed event or finishes
+            // the segment. Known future corners always land exactly.
+            if let Some(tolerance) = self.time_tol {
+                refinement =
+                    Self::next_corner(&state, origin).filter(|corner| time - corner > tolerance);
+            }
             Self::advance_to(&mut state, time)?;
             // The output now lies part-way along the dated segment: it moves
             // with its destination by the fraction of the segment elapsed.
@@ -1215,6 +1236,7 @@ impl TransitionFilter {
                 output: state.output,
                 input_coefficient,
             },
+            refinement,
         ))
     }
 
@@ -1376,7 +1398,7 @@ impl TransitionFilter {
             pending: Arc::new(VecDeque::new()),
             initialized: true,
         };
-        self.candidate_time = time;
+        self.candidate_refinement = None;
         self.candidate_valid = true;
         Ok(input)
     }
@@ -1407,10 +1429,10 @@ impl TransitionFilter {
             return Ok(());
         }
         Self::validate_checkpoint(&Self::checkpoint_from_state(&self.candidate))?;
-        if self.candidate_time != accepted_time {
+        if self.candidate.time != accepted_time {
             return Err(format!(
                 "transition candidate time {} does not equal accepted time {accepted_time}",
-                self.candidate_time
+                self.candidate.time
             ));
         }
         Ok(())
@@ -1418,7 +1440,10 @@ impl TransitionFilter {
 
     /// Clear accepted and speculative transition history for a new analysis.
     pub(crate) fn reset_analysis(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            time_tol: self.time_tol,
+            ..Self::default()
+        };
     }
 
     pub(crate) fn checkpoint(&self) -> TransitionCheckpoint {
@@ -1438,14 +1463,16 @@ impl TransitionFilter {
 
     /// Exact accepted leading/trailing corner strictly after `time`.
     pub(crate) fn next_event_time(&self, time: f64) -> Option<f64> {
-        let pending = self
-            .committed
+        Self::next_corner(&self.committed, time)
+    }
+
+    fn next_corner(state: &TransitionState, time: f64) -> Option<f64> {
+        let pending = state
             .pending
             .front()
             .map(|event| event.start_time)
             .filter(|event| *event > time);
-        let active = self
-            .committed
+        let active = state
             .active
             .map(|segment| segment.end_time)
             .filter(|event| *event > time);
@@ -1520,7 +1547,7 @@ impl TransitionFilter {
             initialized: checkpoint.initialized,
         };
         self.candidate = self.committed.clone();
-        self.candidate_time = 0.0;
+        self.candidate_refinement = None;
         self.candidate_valid = false;
     }
 }

@@ -138,17 +138,18 @@ fn transition_materializes_default_times_and_omitted_fall_from_rise() {
 }
 
 #[test]
-fn transition_time_tolerance_fails_closed_instead_of_being_discarded() {
-    let error = analyze(&module_src(
-        "analog I(p, n) <+ transition(1.0, 0.0, 1.0, 1.0, 1.0e-12);",
-    ))
-    .expect_err("unsupported transition time_tol must fail compilation");
-    let diagnostic = error.to_string();
-    assert!(diagnostic.contains("transition time_tol"), "{diagnostic}");
-    assert!(
-        diagnostic.contains("omit the fifth operand"),
-        "{diagnostic}"
-    );
+fn transition_time_tolerance_must_be_constant_nonnegative_and_finite() {
+    for argument in ["-1p", "1e300 * 1e300", "V(p,n)", "$abstime"] {
+        let error = analyze(&module_src(&format!(
+            "analog I(p, n) <+ transition(1.0, 0.0, 1.0, 1.0, {argument});",
+        )))
+        .expect_err(argument);
+        let diagnostic = error.to_string();
+        assert!(
+            diagnostic.contains("transition time_tol must be a finite nonnegative constant"),
+            "{argument}: {diagnostic}"
+        );
+    }
 }
 
 /// Flatten the statement tree into the assignments it contains

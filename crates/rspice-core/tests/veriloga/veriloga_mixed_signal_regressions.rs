@@ -1391,6 +1391,61 @@ fn a_checkpoint_beside_a_coincident_edge_resumes_bit_identical() {
     }
 }
 
+/// A 2 ns requested step exceeds the duration of both edges. The second
+/// digital output toggles at the two midpoints and the end of the rising
+/// ramp, providing independent samples and a coincident mandatory tick.
+#[test]
+fn transition_tolerance_resolves_delayed_corners_without_moving_hdl_ticks() {
+    let source = AmsFile::new(
+        r#"`include "disciplines.vams"
+           `timescale 1ns/1ps
+           module drive(a, marker);
+             output a; electrical a;
+             output marker; reg marker; reg b;
+             parameter real tt=1p;
+             initial begin b=0; #5 b=1; #3 b=0; end
+             initial begin marker=0; #5.75 marker=1; #0.5 marker=0; #2.5 marker=1; end
+             analog V(a) <+ transition(b ? 1.0 : 0.0, 250p, 1n, 1n, tt);
+           endmodule"#,
+    );
+    let deck = Netlist::parse(&format!(
+        "* transition corners\n.hdl \"{}\"\nxd a marker drive\nra a 0 1k\n.tran 2n 12n\n.end\n",
+        source.path()
+    ))
+    .unwrap();
+    let result = Engine::default().run_tran(&deck, 12e-9, 2e-9).unwrap();
+    let output = result
+        .node_names
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case("a"))
+        .unwrap();
+    for tick in [5_000, 5_750, 6_250, 8_000, 8_750] {
+        assert!(
+            result.time.contains(&picosecond(tick)),
+            "missing tick {tick}: {:?}",
+            result.time
+        );
+    }
+    for tick in [5_250, 6_250, 8_250, 9_250] {
+        assert!(
+            result
+                .time
+                .iter()
+                .any(|time| (time - picosecond(tick)).abs() <= 1e-12),
+            "missing corner {tick}: {:?}",
+            result.time
+        );
+    }
+    for (&time, &voltage) in result.time.iter().zip(&result.voltages[output]) {
+        let expected =
+            ((time - 5.25e-9) / 1e-9).clamp(0., 1.) - ((time - 8.25e-9) / 1e-9).clamp(0., 1.);
+        assert!(
+            (voltage - expected).abs() < 1e-6,
+            "at {time:e}: {voltage} vs {expected}"
+        );
+    }
+}
+
 /// An HDL edge on a tick that drives both a `transition()` output and a code
 /// model's `dac_bridge` is one breakpoint: one accepted point within a
 /// femtosecond of the tick, the tick's own bits, and no step after it shorter

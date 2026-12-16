@@ -532,6 +532,8 @@ pub enum Heavy {
     Transition {
         /// Site identity shared with the derivative.
         site: TransitionSiteId,
+        /// Maximum permitted distance to a requested corner, in seconds.
+        time_tol: Option<f64>,
         /// Smoothed expression.
         expr: NodeId,
         /// Optional delay.
@@ -545,6 +547,8 @@ pub enum Heavy {
     TransitionDerivative {
         /// Site identity shared with the primal.
         site: TransitionSiteId,
+        /// Maximum permitted distance to a requested corner, in seconds.
+        time_tol: Option<f64>,
         /// Smoothed expression.
         input: NodeId,
         /// Derivative of the smoothed expression.
@@ -1816,12 +1820,14 @@ fn rebuild_heavy(
         },
         Heavy::Transition {
             site,
+            time_tol,
             expr,
             delay,
             rise_time,
             fall_time,
         } => Heavy::Transition {
             site: *site,
+            time_tol: *time_tol,
             expr: descend(arena, *expr),
             delay: rebuild_optional(arena, *delay, descend),
             rise_time: rebuild_optional(arena, *rise_time, descend),
@@ -1829,6 +1835,7 @@ fn rebuild_heavy(
         },
         Heavy::TransitionDerivative {
             site,
+            time_tol,
             input,
             input_derivative,
             delay,
@@ -1836,6 +1843,7 @@ fn rebuild_heavy(
             fall_time,
         } => Heavy::TransitionDerivative {
             site: *site,
+            time_tol: *time_tol,
             input: descend(arena, *input),
             input_derivative: descend(arena, *input_derivative),
             delay: rebuild_optional(arena, *delay, descend),
@@ -2140,6 +2148,7 @@ mod tests {
         out.push(arena.push_call(IrFunction::Min, &[one, two]));
         out.push(arena.push_call(IrFunction::Min, &[one, two, one]));
         out.push(arena.push_heavy(Heavy::Transition {
+            time_tol: None,
             site,
             expr: one,
             delay: Some(two),
@@ -2209,6 +2218,7 @@ mod tests {
         let mut arena = ExprArena::new();
         let inner = marker(&mut arena, "x");
         let shared = arena.push_heavy(Heavy::Transition {
+            time_tol: None,
             site: TransitionSiteId {
                 source: 0,
                 start: 0,

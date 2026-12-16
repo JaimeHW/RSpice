@@ -3561,6 +3561,19 @@ impl VerilogADevice {
         if let Some(max_idx) = max_transition_filter {
             context.allocate_transition_filters(required_slot_count("transition-filter", max_idx)?);
         }
+        for (slot, &tolerance) in model.transition_tolerances.iter().enumerate() {
+            let filter = context.transition_filters.get_mut(slot).ok_or_else(|| {
+                VmError::InvalidRuntimeOperation(format!(
+                    "missing transition filter {slot} for time_tol"
+                ))
+            })?;
+            if tolerance.is_some_and(|seconds| !seconds.is_finite() || seconds < 0.0) {
+                return Err(VmError::InvalidRuntimeOperation(format!(
+                    "invalid transition time_tol at slot {slot}"
+                )));
+            }
+            filter.set_time_tolerance(tolerance);
+        }
         if let Some(max_idx) = max_slew_filter {
             context.allocate_slew_filters(required_slot_count("slew-filter", max_idx)?);
         }
@@ -3825,6 +3838,19 @@ impl VerilogADevice {
             return Ok(None);
         }
         self.context.cross_event_refinement_time()
+    }
+
+    /// Interior transition corner that a newly observed discrete step
+    /// requires us to resolve. Landing here runs no crossing event body.
+    pub fn transition_corner_refinement_time(&self) -> Option<f64> {
+        if self.model.transition_tolerances.is_empty() || self.context.analysis_type != 2 {
+            return None;
+        }
+        self.context
+            .transition_filters
+            .iter()
+            .filter_map(|filter| filter.candidate_refinement_time())
+            .reduce(f64::min)
     }
 
     #[inline]
