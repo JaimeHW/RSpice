@@ -137,6 +137,7 @@ fn lower_one(
     let routine = lower_routine(
         &analyzed,
         RoutineScope {
+            declared_arrays: &mut Vec::new(),
             signals: &mut signals,
             arrays: &arrays,
             index: &index,

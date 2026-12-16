@@ -1823,13 +1823,13 @@ impl<'p> Lowering<'p> {
                     u64::from(leaving),
                 )))
             }),
-            CfgValueKind::FrameSlotRead { slot } => self.node(id, move |cx| {
-                cx.slots
-                    .get(slot as usize)
-                    .cloned()
-                    .ok_or(DigitalEvalError::UndefinedValue(id))
+            CfgValueKind::FrameSlotRead { slot, index } => self.node(id, move |cx| {
+                operands::frame_read(&cx.ops(), &cx.slots, id, slot, index)
             }),
-            CfgValueKind::FrameSlotWrite { slot, value } => self.node(id, move |cx| {
+            CfgValueKind::FrameSlotWrite { slot, index, value } => self.node(id, move |cx| {
+                let Some(slot) = operands::frame_slot(&cx.ops(), slot, index)? else {
+                    return Ok(DigitalScalar::Effect);
+                };
                 let value = cx.ops().operand(value)?.into_owned();
                 if cx.depth == 0 {
                     cx.environment.write_fork_slot(slot, &value)?;

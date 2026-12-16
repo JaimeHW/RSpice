@@ -13,6 +13,22 @@ fn error(message: impl Into<String>) -> Vec<IrDiagnostic> {
 }
 
 /// Validate source bounds independently from normalized linked storage.
+fn valid_frame_slots(
+    slots: &[CfgValueType],
+    slot: u32,
+    index: Option<super::cfg::DigitalSlotIndex>,
+    ty: CfgValueType,
+) -> bool {
+    let len = index.map_or(1, |at| at.len);
+    let Some(end) = slot.checked_add(len) else {
+        return false;
+    };
+    len != 0
+        && slots
+            .get(slot as usize..end as usize)
+            .is_some_and(|declarations| declarations.iter().all(|t| *t == ty))
+}
+
 fn packed_write_type(
     function: &super::CfgFunction,
     signal: &DigitalSignal,
@@ -950,8 +966,13 @@ impl CanonicalDigitalPlan {
                                 .map_err(|detail| error(format!("event expression: {detail}")))?;
                             expression_dependencies(expression, *result).map_err(error)?;
                             for operand in &expression.values {
-                                if let CfgValueKind::FrameSlotRead { slot } = operand.kind
-                                    && frame_slots.get(slot as usize) != Some(&operand.value_type)
+                                if let CfgValueKind::FrameSlotRead { slot, index } = operand.kind
+                                    && !valid_frame_slots(
+                                        frame_slots,
+                                        slot,
+                                        index,
+                                        operand.value_type,
+                                    )
                                 {
                                     return Err(error(
                                         "event expression reads an invalid activation slot",
@@ -1513,17 +1534,24 @@ impl CanonicalDigitalPlan {
                                 ));
                             }
                         }
-                        CfgValueKind::FrameSlotRead { slot } => {
-                            if frame_slots.get(*slot as usize) != Some(&value.value_type) {
+                        CfgValueKind::FrameSlotRead { slot, index } => {
+                            if !valid_frame_slots(frame_slots, *slot, *index, value.value_type) {
                                 return Err(error(
                                     "digital frame slot read names no slot of its type",
                                 ));
                             }
                         }
-                        CfgValueKind::FrameSlotWrite { slot, value: rhs } => {
-                            if frame_slots.get(*slot as usize)
-                                != Some(&function.value(*rhs).value_type)
-                                || value.value_type != CfgValueType::Effect
+                        CfgValueKind::FrameSlotWrite {
+                            slot,
+                            index,
+                            value: rhs,
+                        } => {
+                            if !valid_frame_slots(
+                                frame_slots,
+                                *slot,
+                                *index,
+                                function.value(*rhs).value_type,
+                            ) || value.value_type != CfgValueType::Effect
                             {
                                 return Err(error(
                                     "digital frame slot write names no slot of its type",

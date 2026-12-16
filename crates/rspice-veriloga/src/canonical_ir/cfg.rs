@@ -303,6 +303,16 @@ impl CfgZiPolynomial {
     }
 }
 
+/// Dynamic element selection in a contiguous run of automatic slots.
+/// An unrepresentable, unknown or out-of-range coordinate selects no slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DigitalSlotIndex {
+    pub value: ValueId,
+    pub signed: bool,
+    pub lower: i64,
+    pub len: u32,
+}
+
 /// What an SSA value is.
 ///
 /// Source conditionals use a [`CfgTerminator::Branch`] and block parameters;
@@ -1416,11 +1426,13 @@ pub enum CfgValueKind {
     /// Read slot `slot` of the running automatic activation's frame.
     FrameSlotRead {
         slot: u32,
+        index: Option<DigitalSlotIndex>,
     },
     /// Write slot `slot` of the running automatic activation's frame, ordered
     /// like a blocking write.
     FrameSlotWrite {
         slot: u32,
+        index: Option<DigitalSlotIndex>,
         value: ValueId,
     },
     /// Ordered analog system-task invocation. It has no numerical result and
@@ -1945,7 +1957,10 @@ impl CfgValueKind {
             | Self::DigitalPure { args, .. }
             | Self::DigitalCall { args, .. } => args.clone(),
             Self::DigitalCallOutput { call, .. } => vec![*call],
-            Self::FrameSlotWrite { value, .. } => vec![*value],
+            Self::FrameSlotRead { index, .. } => index.iter().map(|at| at.value).collect(),
+            Self::FrameSlotWrite { value, index, .. } => {
+                index.iter().map(|at| at.value).chain([*value]).collect()
+            }
 
             _ => Vec::new(),
         }
@@ -2363,7 +2378,17 @@ impl CfgValueKind {
                 }
             }
             Self::DigitalCallOutput { call, .. } => *call = map(*call),
-            Self::FrameSlotWrite { value, .. } => *value = map(*value),
+            Self::FrameSlotRead { index, .. } => {
+                if let Some(at) = index {
+                    at.value = map(at.value);
+                }
+            }
+            Self::FrameSlotWrite { value, index, .. } => {
+                if let Some(at) = index {
+                    at.value = map(at.value);
+                }
+                *value = map(*value);
+            }
 
             _ => {}
         }

@@ -3,6 +3,14 @@ use super::super::digital::{DigitalArray, DigitalArrayRef, DigitalLocalStorage};
 use super::*;
 use crate::array_values::initializer_elements;
 
+/// Shape retained until routine storage is chosen. Static arrays become
+/// digital signals once. Automatic arrays occupy contiguous activation slots.
+pub(super) struct RoutineArray {
+    pub layout: crate::array_index::UnpackedArrayLayout,
+    pub dimensions: Vec<(i64, i64)>,
+    pub bounds: VectorBounds,
+}
+
 impl ProcessLowerer<'_> {
     pub(super) fn array_value_type(&self, name: &str) -> Option<crate::array_values::ArrayType> {
         use crate::array_values::{ArrayType, ElementType};
@@ -96,13 +104,6 @@ impl ProcessLowerer<'_> {
             return;
         }
         let span = dimensions[0].span;
-        if self.process.is_none() {
-            self.error(
-                "an array declared inside a task or function has no executable form yet",
-                span,
-            );
-            return;
-        }
         let mut axes = Vec::with_capacity(dimensions.len());
         for dimension in dimensions {
             let mut reads = BTreeSet::new();
@@ -137,6 +138,14 @@ impl ProcessLowerer<'_> {
             (0, i64::from(len) - 1)
         };
         let dimensions = if axes.len() > 1 { axes } else { Vec::new() };
+        if self.process.is_none() {
+            self.locals[usize::from(local)].frame_array = Some(Box::new(RoutineArray {
+                layout,
+                dimensions,
+                bounds: VectorBounds { msb, lsb },
+            }));
+            return;
+        }
         if let Some(signal) = self.analog_local_signal(local) {
             let Some(declared) = self.arrays.get(&signal) else {
                 self.invariant("analog local array has no shared layout", span);
@@ -169,6 +178,33 @@ impl ProcessLowerer<'_> {
             self.locals[usize::from(local)].shared = Some(array.base);
             return;
         }
+        let initial = self.read_local(block, local);
+        self.store_array(
+            local,
+            RoutineArray {
+                layout,
+                dimensions,
+                bounds: VectorBounds { msb, lsb },
+            },
+            Some((block, initial)),
+            "",
+        );
+    }
+
+    pub(super) fn store_array(
+        &mut self,
+        local: DigitalLocalId,
+        shape: RoutineArray,
+        initial: Option<(BlockId, ValueId)>,
+        path: &str,
+    ) {
+        let RoutineArray {
+            layout,
+            dimensions,
+            bounds: VectorBounds { msb, lsb },
+        } = shape;
+        let span = self.locals[usize::from(local)].span;
+        let len = layout.len() as u32;
         let Some(base) = u32::try_from(self.signals.len()).ok() else {
             self.error(
                 "process-local array signal IDs exceed supported storage",
@@ -188,13 +224,12 @@ impl ProcessLowerer<'_> {
             );
             return;
         }
-        let initial = self.read_local(block, local);
         let declaration = &self.locals[usize::from(local)];
         let name = declaration.name.clone().expect("source local array");
-        let process = self
-            .process
-            .expect("array declarations belong to a process");
-        let mut storage_name = format!("$local:{process}:{local}:{name}");
+        let mut storage_name = match self.process {
+            Some(process) => format!("$local:{process}:{local}:{name}"),
+            None => format!("{path}.{name}"),
+        };
         loop {
             let prefix = format!("{storage_name}[");
             if !self
@@ -217,7 +252,7 @@ impl ProcessLowerer<'_> {
             let signal = DigitalSignalId::new(base + offset);
             self.signals.push(DigitalSignal {
                 synthetic: true,
-                local: Some(DigitalLocalStorage {
+                local: self.process.map(|process| DigitalLocalStorage {
                     process,
                     declaration: local,
                     name: name.clone(),
@@ -245,17 +280,19 @@ impl ProcessLowerer<'_> {
                 span: declaration.span.into(),
                 origin: None,
             });
-            self.builder.push(
-                block,
-                CfgValueType::Effect,
-                CfgValueKind::DigitalBlockingWrite {
-                    target: DigitalWriteTarget {
-                        signal,
-                        select: DigitalWriteSelect::Whole,
+            if let Some((block, value)) = initial {
+                self.builder.push(
+                    block,
+                    CfgValueType::Effect,
+                    CfgValueKind::DigitalBlockingWrite {
+                        target: DigitalWriteTarget {
+                            signal,
+                            select: DigitalWriteSelect::Whole,
+                        },
+                        value,
                     },
-                    value: initial,
-                },
-            );
+                );
+            }
         }
         let bounds = VectorBounds { msb, lsb };
         self.local_arrays.push(metadata);
@@ -320,6 +357,182 @@ impl ProcessLowerer<'_> {
                 },
             );
         }
+    }
+
+    pub(super) fn frame_array(&self, name: &str) -> Option<DigitalLocalId> {
+        self.lookup_local(name)
+            .filter(|id| self.locals[usize::from(*id)].frame_array.is_some())
+    }
+
+    fn frame_element(
+        &self,
+        id: DigitalLocalId,
+        index: ValueId,
+        signed: bool,
+    ) -> (u32, super::super::cfg::DigitalSlotIndex) {
+        let local = &self.locals[usize::from(id)];
+        let shape = local.frame_array.as_ref().expect("automatic array");
+        (
+            local.slot.expect("routine storage"),
+            super::super::cfg::DigitalSlotIndex {
+                value: index,
+                signed,
+                lower: shape.bounds.msb.min(shape.bounds.lsb),
+                len: shape.layout.len() as u32,
+            },
+        )
+    }
+
+    pub(super) fn read_frame_array(
+        &mut self,
+        block: BlockId,
+        id: DigitalLocalId,
+        index: ValueId,
+        signed: bool,
+    ) -> ValueId {
+        let (slot, index) = self.frame_element(id, index, signed);
+        let ty = if self.local_is_real(id) {
+            CfgValueType::Real
+        } else {
+            CfgValueType::FourState {
+                width: self.local_width(id),
+            }
+        };
+        self.builder.push(
+            block,
+            ty,
+            CfgValueKind::FrameSlotRead {
+                slot,
+                index: Some(index),
+            },
+        )
+    }
+
+    /// Return true when this write names an automatic array. Capture the
+    /// coordinate once, including for a packed read-modify-write.
+    pub(super) fn write_frame_array(
+        &mut self,
+        block: BlockId,
+        target: &DigitalLValue,
+        value: ValueId,
+        nonblocking: bool,
+    ) -> bool {
+        use super::super::digital::DigitalArrayWriteSelect as Select;
+        let name = match target {
+            DigitalLValue::BitSelect { name, .. } => name,
+            DigitalLValue::ArraySelect(access) => &access.name,
+            DigitalLValue::IndexedPartSelect(select) => &select.name,
+            _ => return false,
+        };
+        let Some(local) = self.frame_array(name) else {
+            return false;
+        };
+        if nonblocking {
+            self.error(
+                "a nonblocking assignment cannot write an automatic array",
+                target.span(),
+            );
+            return true;
+        }
+        let range = self.locals[usize::from(local)].bounds;
+        let ((coordinate, signed), select) = match target {
+            DigitalLValue::BitSelect { index, .. } => (
+                (
+                    self.array_index_value(block, index),
+                    self.self_signed(index),
+                ),
+                Select::Whole,
+            ),
+            DigitalLValue::ArraySelect(access) => {
+                let Some((indices, packed)) = access.split(self.array_rank(name)) else {
+                    self.error(
+                        "array subscript count does not match its declaration",
+                        access.span,
+                    );
+                    return true;
+                };
+                let coordinate = self.array_element_index(block, name, &indices);
+                let select = match packed {
+                    None => Select::Whole,
+                    Some(crate::ast::PackedSelect::Bit(bit)) => Select::Bit {
+                        signed: self.self_signed(bit),
+                        index: self.array_index_value(block, bit),
+                    },
+                    Some(crate::ast::PackedSelect::Part { msb, lsb }) => {
+                        let Some(selected) = self.part_select_bounds(msb, lsb, range, access.span)
+                        else {
+                            return true;
+                        };
+                        Select::Part {
+                            msb: selected.msb,
+                            lsb: selected.lsb,
+                        }
+                    }
+                };
+                (coordinate, select)
+            }
+            DigitalLValue::IndexedPartSelect(select) => {
+                if self.array_rank(name) != select.indices.len() {
+                    self.error(
+                        "an indexed part-select requires every unpacked coordinate",
+                        select.span,
+                    );
+                    return true;
+                }
+                let Some(width) = self.indexed_part_width(select) else {
+                    return true;
+                };
+                let indices: Vec<_> = select.indices.iter().collect();
+                (
+                    self.array_element_index(block, name, &indices),
+                    Select::Indexed {
+                        signed: self.self_signed(&select.base),
+                        base: self.array_index_value(block, &select.base),
+                        width,
+                        ascending: select.ascending,
+                    },
+                )
+            }
+            _ => unreachable!(),
+        };
+        let (slot, index) = self.frame_element(local, coordinate, signed);
+        let value = if self.local_is_real(local) {
+            if !matches!(select, Select::Whole) {
+                self.error("a real has no selectable bits", target.span());
+                return true;
+            }
+            value
+        } else {
+            let width = self.lvalue_width(target);
+            let value = self.resize(block, value, width, false);
+            if matches!(select, Select::Whole) {
+                value
+            } else {
+                let input = self.read_frame_array(block, local, coordinate, signed);
+                self.builder.push(
+                    block,
+                    CfgValueType::FourState {
+                        width: self.local_width(local),
+                    },
+                    CfgValueKind::DigitalPackedUpdate {
+                        input,
+                        bounds: (range.msb, range.lsb),
+                        select,
+                        value,
+                    },
+                )
+            }
+        };
+        self.builder.push(
+            block,
+            CfgValueType::Effect,
+            CfgValueKind::FrameSlotWrite {
+                slot,
+                index: Some(index),
+                value,
+            },
+        );
+        true
     }
 
     pub(super) fn local_read_dependencies(&self, local: DigitalLocalId) -> Vec<DigitalSignalId> {

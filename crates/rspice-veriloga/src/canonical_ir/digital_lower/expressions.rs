@@ -326,7 +326,13 @@ fn shapes(lowerer: &ProcessLowerer<'_>, root: &Expression) -> Shapes {
             },
             Expression::Digital(DigitalExpr::ArraySelect(value)) => {
                 if lowerer.selects_array_element(value) {
-                    if let Some(array) = lowerer.digital_array(&value.name) {
+                    if let Some(local) = lowerer.frame_array(&value.name) {
+                        Shape {
+                            width: lowerer.local_width(local),
+                            signed: lowerer.local_signed(local),
+                            real: lowerer.local_is_real(local),
+                        }
+                    } else if let Some(array) = lowerer.digital_array(&value.name) {
                         Shape {
                             width: lowerer.width_of(array.base),
                             signed: lowerer.signed_signal(array.base),
@@ -624,7 +630,9 @@ pub(super) fn lower_prepared(
             }
             Work::ArrayRead(block, name, span, signed) => {
                 let index = values.pop().expect("array index");
-                values.push(if lowerer.digital_array(name).is_some() {
+                values.push(if let Some(local) = lowerer.frame_array(name) {
+                    lowerer.read_frame_array(block, local, index, signed)
+                } else if lowerer.digital_array(name).is_some() {
                     lowerer.digital_array_read_value(block, name, index, signed)
                 } else {
                     lowerer.analog_array_read_value(block, name, span, index, signed)
@@ -832,7 +840,8 @@ pub(super) fn lower_prepared(
                 ));
             }
             Expression::ArrayAccess(access) => {
-                if lowerer.digital_array(&access.array).is_some()
+                if lowerer.frame_array(&access.array).is_some()
+                    || lowerer.digital_array(&access.array).is_some()
                     || lowerer.analog_array(&access.array).is_some()
                 {
                     pending.push(Work::ArrayRead(
@@ -914,7 +923,17 @@ pub(super) fn lower_prepared(
                 let array = lowerer.digital_array(&select.name).filter(|array| {
                     rank == select.indices.len() && !lowerer.real_signal(array.base)
                 });
-                let Some(array) = array else {
+                let range = array
+                    .map(|a| lowerer.signals[usize::from(a.base)].declared_range())
+                    .or_else(|| {
+                        lowerer
+                            .frame_array(&select.name)
+                            .filter(|id| {
+                                rank == select.indices.len() && !lowerer.local_is_real(*id)
+                            })
+                            .map(|_| lowerer.declared_range_of(&select.name))
+                    });
+                let Some(range) = range else {
                     lowerer.error(
                         "an indexed part-select after array coordinates requires every unpacked \
                          coordinate of an integral discrete array",
@@ -923,7 +942,6 @@ pub(super) fn lower_prepared(
                     values.push(lowerer.unknown(width));
                     continue;
                 };
-                let range = lowerer.signals[usize::from(array.base)].declared_range();
                 pending.push(Work::IndexedArraySelect(block, select, range, width));
                 pending.push(Work::ArrayRead(
                     block,
@@ -961,7 +979,17 @@ pub(super) fn lower_prepared(
                     values.push(lowerer.unknown(1));
                     continue;
                 };
-                let range = if let Some(array) = lowerer.digital_array(&access.name) {
+                let range = if let Some(id) = lowerer.frame_array(&access.name) {
+                    if packed.is_some() && lowerer.local_is_real(id) {
+                        lowerer.error(
+                            "packed selection requires integral array elements",
+                            access.span,
+                        );
+                        values.push(lowerer.unknown(1));
+                        continue;
+                    }
+                    lowerer.declared_range_of(&access.name)
+                } else if let Some(array) = lowerer.digital_array(&access.name) {
                     if packed.is_some() && lowerer.real_signal(array.base) {
                         lowerer.error(
                             "packed selection requires integral array elements",

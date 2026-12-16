@@ -131,6 +131,44 @@ pub(crate) fn declared_signal(
 // Write targets
 // ============================================================================
 
+pub(crate) fn frame_slot<O: DigitalOperands + ?Sized>(
+    ops: &O,
+    base: u32,
+    index: Option<super::super::cfg::DigitalSlotIndex>,
+) -> Result<Option<u32>, DigitalEvalError> {
+    let Some(at) = index else {
+        return Ok(Some(base));
+    };
+    Ok(ops
+        .selection_index(at.value, at.signed)?
+        .and_then(|i| i.checked_sub(at.lower))
+        .and_then(|i| u32::try_from(i).ok())
+        .filter(|i| *i < at.len)
+        .and_then(|i| base.checked_add(i)))
+}
+
+/// Invalid memory coordinates read X or the real default. Writes to the
+/// same coordinate are ignored. Both executors share the checked mapping.
+pub(crate) fn frame_read<O: DigitalOperands + ?Sized>(
+    ops: &O,
+    slots: &[DigitalScalar],
+    id: ValueId,
+    base: u32,
+    index: Option<super::super::cfg::DigitalSlotIndex>,
+) -> Result<DigitalScalar, DigitalEvalError> {
+    let missing = DigitalEvalError::UndefinedValue(id);
+    if let Some(slot) = frame_slot(ops, base, index)? {
+        return slots.get(slot as usize).cloned().ok_or(missing);
+    }
+    match slots.get(base as usize) {
+        Some(DigitalScalar::FourState(bits)) => Ok(DigitalScalar::FourState(
+            FourStateValue::splat(bits.width(), FourStateBit::Unknown),
+        )),
+        Some(DigitalScalar::Real(_)) => Ok(DigitalScalar::Real(0.0)),
+        _ => Err(missing),
+    }
+}
+
 pub(crate) fn array_element<O: DigitalOperands + ?Sized>(
     ops: &O,
     array: super::super::digital::DigitalArrayRef,

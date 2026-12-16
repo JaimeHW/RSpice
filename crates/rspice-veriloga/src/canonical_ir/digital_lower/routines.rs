@@ -431,6 +431,7 @@ fn static_signal(
 /// Everything one scope's bodies are lowered against.
 pub(super) struct RoutineScope<'a> {
     pub signals: &'a mut Vec<DigitalSignal>,
+    pub declared_arrays: &'a mut Vec<super::super::digital::DigitalArray>,
     pub arrays: &'a HashMap<DigitalSignalId, super::super::digital::DigitalArray>,
     pub index: &'a HashMap<&'a str, DigitalSignalId>,
     pub array_names: &'a HashSet<SmolStr>,
@@ -468,6 +469,7 @@ pub(super) fn lower_routine(
     };
     let RoutineScope {
         signals,
+        declared_arrays,
         arrays,
         index,
         array_names,
@@ -566,8 +568,26 @@ pub(super) fn lower_routine(
             signed: local.signed,
         };
         if routine.automatic || constant {
+            let count = local
+                .frame_array
+                .as_deref()
+                .map_or(1, |array| array.layout.len());
+            let Some(end) = frame_slots
+                .len()
+                .checked_add(count)
+                .filter(|end| u32::try_from(*end).is_ok())
+            else {
+                lowerer.error("automatic variables exceed frame slot capacity", local.span);
+                continue;
+            };
             lowerer.locals[id].slot = Some(frame_slots.len() as u32);
-            frame_slots.push(shape.value_type());
+            frame_slots.resize(end, shape.value_type());
+        } else if local.frame_array.is_some() {
+            let array = lowerer.locals[id]
+                .frame_array
+                .take()
+                .expect("declared array");
+            lowerer.store_array(DigitalLocalId::from(id), *array, None, &path);
         } else {
             let span = local.span;
             let signal = match local_storage
@@ -669,6 +689,7 @@ pub(super) fn lower_routine(
             routine.span.into(),
         )]
     })?;
+    declared_arrays.extend(lowerer.local_arrays);
     Ok(DigitalRoutine {
         id: signature.id,
         name: routine.name.clone(),

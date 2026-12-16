@@ -125,13 +125,14 @@ fn isolate(routine: &mut DigitalRoutine) -> Result<(), String> {
         match &value.kind {
             Kind::DigitalSignalRead { signal } | Kind::DigitalRealSignalRead { signal } => {
                 if let Some(&slot) = slots.get(signal) {
-                    value.kind = Kind::FrameSlotRead { slot };
+                    value.kind = Kind::FrameSlotRead { slot, index: None };
                 }
             }
             Kind::DigitalBlockingWrite { target, value: rhs }
                 if target.signal == result && target.select == DigitalWriteSelect::Whole =>
             {
                 value.kind = Kind::FrameSlotWrite {
+                    index: None,
                     slot: slots[&result],
                     value: *rhs,
                 };
@@ -153,7 +154,7 @@ fn isolate(routine: &mut DigitalRoutine) -> Result<(), String> {
         for instruction in &block.instructions {
             match function.value(instruction.result).kind {
                 Kind::FrameSlotWrite { slot, .. } if slot == output => continue 'path,
-                Kind::FrameSlotRead { slot } if slot == output => {
+                Kind::FrameSlotRead { slot, .. } if slot == output => {
                     return Err(static_state(routine));
                 }
                 _ => {}

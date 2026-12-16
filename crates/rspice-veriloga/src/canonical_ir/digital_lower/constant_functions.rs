@@ -253,6 +253,7 @@ pub(super) fn lower(
         routines.push(lower_routine(
             routine,
             RoutineScope {
+                declared_arrays: &mut Vec::new(),
                 signals: &mut signals,
                 arrays: &arrays,
                 index: &index,

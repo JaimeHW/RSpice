@@ -1179,6 +1179,7 @@ fn lower_with_analog_variables(
         match routines::lower_routine(
             routine,
             routines::RoutineScope {
+                declared_arrays: &mut arrays,
                 signals: &mut signals,
                 arrays: &array_storage,
                 index: &module_scope,
@@ -1323,6 +1324,7 @@ fn lower_with_analog_variables(
             match routines::lower_routine(
                 routine,
                 routines::RoutineScope {
+                    declared_arrays: &mut arrays,
                     signals: &mut signals,
                     arrays: &array_storage,
                     index: scope,
@@ -3045,6 +3047,7 @@ struct ProcessLocal {
     shared: Option<DigitalSignalId>,
     /// An automatic routine's frame slot; None outside one.
     slot: Option<u32>,
+    frame_array: Option<Box<local_arrays::RoutineArray>>,
     array: Option<(VectorBounds, super::digital::DigitalArrayRef)>,
     integer: bool,
     packed: bool,
@@ -3434,6 +3437,7 @@ impl ProcessLowerer<'_> {
             name,
             shared: None,
             slot: None,
+            frame_array: None,
             array: None,
             integer: false,
             packed: true,
@@ -3486,6 +3490,7 @@ impl ProcessLowerer<'_> {
             name,
             shared: None,
             slot: None,
+            frame_array: None,
             array: None,
             integer: false,
             packed: false,
@@ -3521,7 +3526,7 @@ impl ProcessLowerer<'_> {
             };
             return self
                 .builder
-                .push(block, ty, CfgValueKind::FrameSlotRead { slot });
+                .push(block, ty, CfgValueKind::FrameSlotRead { slot, index: None });
         }
         if let Some(signal) = self.locals[usize::from(id)].shared {
             let (ty, kind) = if self.local_is_real(id) {
@@ -3578,7 +3583,11 @@ impl ProcessLowerer<'_> {
             self.builder.push(
                 block,
                 CfgValueType::Effect,
-                CfgValueKind::FrameSlotWrite { slot, value },
+                CfgValueKind::FrameSlotWrite {
+                    slot,
+                    index: None,
+                    value,
+                },
             );
             return;
         }
@@ -3857,6 +3866,10 @@ impl ProcessLowerer<'_> {
         // the authored order even though the AST separates declaration kinds.
         initializers.sort_by_key(|(offset, _, _)| *offset);
         for (_, local, init) in initializers {
+            if self.locals[usize::from(local)].frame_array.is_some() {
+                self.error("an array in a routine needs element assignments instead of a declaration initializer", init.span());
+                continue;
+            }
             if self.locals[usize::from(local)].array.is_some() {
                 self.initialize_local_array(block, local, init);
                 continue;
@@ -4426,7 +4439,9 @@ impl ProcessLowerer<'_> {
         nonblocking: bool,
         wait: Option<DigitalWait>,
     ) {
-        if self.refuse_real_in_concatenation(target) {
+        if self.refuse_real_in_concatenation(target)
+            || self.write_frame_array(block, target, value, nonblocking)
+        {
             return;
         }
         match target {
@@ -4700,10 +4715,9 @@ impl ProcessLowerer<'_> {
             );
         }
         let dimensions = self
-            .array_declaration(name)
+            .array_dimensions(name)
             .expect("discrete array")
-            .dimensions
-            .clone();
+            .to_vec();
         let indices = indices
             .iter()
             .map(|index| {
@@ -5225,8 +5239,13 @@ impl ProcessLowerer<'_> {
         match target {
             DigitalLValue::ArraySelect(access) => {
                 if self.selects_array_element(access) {
-                    self.digital_array(&access.name)
-                        .map_or(1, |array| self.width_of(array.base))
+                    self.frame_array(&access.name)
+                        .map(|id| self.local_width(id))
+                        .or_else(|| {
+                            self.digital_array(&access.name)
+                                .map(|array| self.width_of(array.base))
+                        })
+                        .unwrap_or(1)
                 } else {
                     self.packed_select_width(&access.select)
                 }
@@ -5239,8 +5258,13 @@ impl ProcessLowerer<'_> {
                     .map_or(1, |signal| self.width_of(*signal)),
             },
             DigitalLValue::BitSelect { name, .. } => self
-                .digital_array(name)
-                .map_or(1, |array| self.width_of(array.base)),
+                .frame_array(name)
+                .map(|id| self.local_width(id))
+                .or_else(|| {
+                    self.digital_array(name)
+                        .map(|array| self.width_of(array.base))
+                })
+                .unwrap_or(1),
             DigitalLValue::PartSelect { msb, lsb, .. } => self.part_select_width(msb, lsb),
             DigitalLValue::IndexedPartSelect(select) => self.indexed_select_width(select),
             DigitalLValue::Concat { elements, .. } => {
@@ -5576,8 +5600,11 @@ impl ProcessLowerer<'_> {
             // `$bitstoreal` is: it is a crossing, not a computation over what
             // is on this side of it.
             Expression::ArrayAccess(access) => {
-                self.digital_array(&access.array)
-                    .is_some_and(|array| self.real_signal(array.base))
+                self.frame_array(&access.array)
+                    .is_some_and(|id| self.local_is_real(id))
+                    || self
+                        .digital_array(&access.array)
+                        .is_some_and(|array| self.real_signal(array.base))
                     || self
                         .analog_array(&access.array)
                         .is_some_and(|(quantity, _, _)| {
@@ -5609,6 +5636,14 @@ impl ProcessLowerer<'_> {
     }
 
     fn array_dimensions(&self, name: &str) -> Option<&[(i64, i64)]> {
+        if let Some(id) = self.frame_array(name) {
+            return Some(
+                &self.locals[usize::from(id)]
+                    .frame_array
+                    .as_ref()?
+                    .dimensions,
+            );
+        }
         if let Some(array) = self.array_declaration(name) {
             return Some(&array.dimensions);
         }
@@ -5915,9 +5950,12 @@ impl ProcessLowerer<'_> {
         match target {
             DigitalLValue::ArraySelect(access) => {
                 self.selects_array_element(access)
-                    && self
-                        .digital_array(&access.name)
-                        .is_some_and(|array| self.real_signal(array.base))
+                    && (self
+                        .frame_array(&access.name)
+                        .is_some_and(|id| self.local_is_real(id))
+                        || self
+                            .digital_array(&access.name)
+                            .is_some_and(|array| self.real_signal(array.base)))
             }
             DigitalLValue::Identifier { name, .. } => match self.lookup_local(name) {
                 Some(local) => self.local_is_real(local),
@@ -5926,9 +5964,13 @@ impl ProcessLowerer<'_> {
                     .get(name.as_str())
                     .is_some_and(|signal| self.real_signal(*signal)),
             },
-            DigitalLValue::BitSelect { name, .. } => self
-                .digital_array(name)
-                .is_some_and(|array| self.real_signal(array.base)),
+            DigitalLValue::BitSelect { name, .. } => {
+                self.frame_array(name)
+                    .is_some_and(|id| self.local_is_real(id))
+                    || self
+                        .digital_array(name)
+                        .is_some_and(|array| self.real_signal(array.base))
+            }
             // A select names bits, and a real has none. The refusal is the
             // analyzer's; reporting `false` here sends the target down the
             // four-state path, which is where that refusal already lives.
@@ -6251,7 +6293,9 @@ impl ProcessLowerer<'_> {
             Expression::BranchAccess(access) => self.analog_probe(block, access),
             Expression::ArrayAccess(_) => unreachable!("iterative array read lowering"),
             Expression::Identifier(identifier) => {
-                if self.digital_array(&identifier.name).is_some() {
+                if self.digital_array(&identifier.name).is_some()
+                    || self.frame_array(&identifier.name).is_some()
+                {
                     self.error(
                         format!(
                             "unpacked array `{}` requires an element index",
@@ -6831,8 +6875,11 @@ impl ProcessLowerer<'_> {
             },
             // Rules (d), (e) and (f).
             Expression::ArrayAccess(access) => {
-                self.digital_array(&access.array)
-                    .is_some_and(|array| self.signed_signal(array.base))
+                self.frame_array(&access.array)
+                    .is_some_and(|id| self.local_signed(id))
+                    || self
+                        .digital_array(&access.array)
+                        .is_some_and(|array| self.signed_signal(array.base))
                     || self
                         .analog_array(&access.array)
                         .is_some_and(|(quantity, _, _)| {
@@ -6919,7 +6966,9 @@ impl ProcessLowerer<'_> {
                 ),
             },
             Expression::ArrayAccess(access) => {
-                if let Some(array) = self.digital_array(&access.array) {
+                if let Some(local) = self.frame_array(&access.array) {
+                    self.local_width(local)
+                } else if let Some(array) = self.digital_array(&access.array) {
                     self.width_of(array.base)
                 } else if self.analog_array(&access.array).is_some() {
                     32
@@ -7045,7 +7094,7 @@ impl ProcessLowerer<'_> {
     }
 
     fn named_value(&mut self, block: BlockId, name: &str, span: Span) -> ValueId {
-        if self.digital_array(name).is_some() {
+        if self.digital_array(name).is_some() || self.frame_array(name).is_some() {
             self.error(
                 format!("unpacked array `{name}` requires an element index"),
                 span,

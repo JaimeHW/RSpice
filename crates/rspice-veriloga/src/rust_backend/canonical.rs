@@ -697,8 +697,8 @@ fn kernel_region_metrics(
                 write!(out, "digital-unwinding:{}", scope.0)
             }
             CfgValueKind::DigitalOverride { site } => write!(out, "digital-override:{}", site.0),
-            CfgValueKind::FrameSlotRead { slot } => write!(out, "frame-slot-read:{slot}"),
-            CfgValueKind::FrameSlotWrite { slot, .. } => write!(out, "frame-slot-write:{slot}"),
+            CfgValueKind::FrameSlotRead { slot, index } => write!(out, "frame-slot-read:{slot}:{index:?}"),
+            CfgValueKind::FrameSlotWrite { slot, index, .. } => write!(out, "frame-slot-write:{slot}:{index:?}"),
         }
         .expect("write value signature");
         out

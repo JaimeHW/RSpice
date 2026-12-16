@@ -2201,6 +2201,92 @@ endmodule"#;
         }
     }
 
+    #[test]
+    fn automatic_arrays_keep_independent_coordinates_and_waits_through_reentry() {
+        let source = r#"`timescale 1ns/1ns
+module memories;
+    reg [7:0] first, second;
+    integer invalid;
+    task automatic fill(input integer n, output reg [7:0] result);
+        reg [7:0] words[1:-1];
+        integer j;
+        event ready;
+        begin
+            j = -1;
+            fork
+                begin
+                    #n words[j] = n;
+                    #1 words[j][7:4] = n + 2;
+                    words[-2] = 9;
+                    words['bx] = 7;
+                    if (words[-2] !== 8'hxx || words['bz] !== 8'hxx) invalid = 1;
+                    ->ready;
+                end
+                begin
+                    @(words[j]) result = words[j];
+                    @ready result[7:4] = words[-1][7:4];
+                end
+            join
+        end
+    endtask
+    initial begin invalid = 0; fork fill(1,first); fill(2,second); join end
+endmodule"#;
+        let mut original = host(source);
+        original.start().unwrap();
+        original.advance_to(1).unwrap();
+        let saved = transport(&image(&original));
+        let mut restored = host(source);
+        restored
+            .restore_checkpoint(&saved, HostCheckpointLimits::default())
+            .unwrap();
+        for candidate in [&mut original, &mut restored] {
+            candidate.advance_to(4).unwrap();
+            for (name, expected) in [("first", 0x31), ("second", 0x42), ("invalid", 0)] {
+                assert_eq!(
+                    candidate.read(signal(candidate, name)).unwrap().to_u64(),
+                    Some(expected),
+                    "{name}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn static_routine_arrays_persist_but_constant_calls_get_fresh_elements() {
+        let source = r#"`timescale 1ns/1ns
+module memory;
+    function [7:0] swap(input [7:0] data);
+        reg [3:0] words[2:1];
+        begin
+            {words[2],words[1]} = data;
+            swap = {words[1],words[2]};
+        end
+    endfunction
+    localparam RESULT = swap(8'hb6);
+    reg [7:0] old;
+    task save(input [7:0] data);
+        begin : block
+            reg [7:0] saved[1:2];
+            old = saved[1];
+            saved[1] = data;
+        end
+    endtask
+    initial begin save(RESULT); #1 save(0); end
+endmodule"#;
+        let mut original = host(source);
+        original.start().unwrap();
+        let saved = transport(&image(&original));
+        let mut restored = host(source);
+        restored
+            .restore_checkpoint(&saved, HostCheckpointLimits::default())
+            .unwrap();
+        restored.advance_to(1).unwrap();
+        assert_eq!(
+            restored.read(signal(&restored, "old")).unwrap().to_u64(),
+            Some(0x6b)
+        );
+    }
+
     /// A forked thread whose parent, process, status or kernel target does
     /// not fit the rest of the image is refused, and the receiver is left as
     /// it was.

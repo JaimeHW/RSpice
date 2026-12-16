@@ -622,8 +622,8 @@ impl DigitalEventProgram {
             super::digital_validate::event_expression_schedule(function, root)?;
         let mut slots = Vec::new();
         let mut record = |kind: &CfgValueKind| {
-            if let CfgValueKind::FrameSlotRead { slot } = kind {
-                slots.push(*slot..slot.saturating_add(1));
+            if let CfgValueKind::FrameSlotRead { slot, index } = kind {
+                slots.push(*slot..slot.saturating_add(index.map_or(1, |i| i.len)));
             }
         };
         for id in &instructions {
@@ -3741,17 +3741,18 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
                     u64::from(leaving),
                 )))
             }
-            CfgValueKind::FrameSlotRead { slot } => self
-                .slots
-                .get(*slot as usize)
-                .cloned()
-                .ok_or(DigitalEvalError::UndefinedValue(id)),
-            CfgValueKind::FrameSlotWrite { slot, value } => {
+            CfgValueKind::FrameSlotRead { slot, index } => {
+                operands::frame_read(&self.ops(), &self.slots, id, *slot, *index)
+            }
+            CfgValueKind::FrameSlotWrite { slot, index, value } => {
+                let Some(slot) = operands::frame_slot(&self.ops(), *slot, *index)? else {
+                    return Ok(DigitalScalar::Effect);
+                };
                 let value = self.scalar(*value)?.into_owned();
                 if self.frames.is_empty() {
-                    self.environment.write_fork_slot(*slot, &value)?;
+                    self.environment.write_fork_slot(slot, &value)?;
                 }
-                match self.slots.get_mut(*slot as usize) {
+                match self.slots.get_mut(slot as usize) {
                     Some(stored) => *stored = value,
                     None => return Err(DigitalEvalError::UndefinedValue(id)),
                 }
