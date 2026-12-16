@@ -9519,3 +9519,66 @@ endmodule
         .to_string();
     assert!(error.contains("generate if condition"), "{error}");
 }
+
+#[test]
+fn real_case_converts_every_operand_and_stops_at_the_first_match() {
+    let mut h = Harness::from_source(
+        r#"
+module m;
+ real d;
+ reg [3:0] answer;
+ reg [3:0] mask;
+ reg [2:0] x;
+ initial begin
+ d=1.5; x=3'bx01;
+ case(d)
+  1, 2: answer=1;
+  1.5: answer=2;
+  default: answer=3;
+ endcase
+ case(x)
+  1.0: mask=1;
+  3'bx01: mask=2;
+  default: mask=3;
+ endcase
+ end
+endmodule
+"#,
+    );
+    expect_finished(h.start(0));
+    assert_eq!(h.get("answer"), "0010");
+    assert_eq!(h.get("mask"), "0001");
+
+    let mut h = Harness::from_source(
+        r#"
+module m;
+ integer seen;
+ real d;
+ reg matched;
+ function real read; input real x;
+  begin seen=seen+1; read=x; end
+ endfunction
+ initial begin
+  seen=0; d=1.5;
+  case(read(d))
+    1,1.5,read(3.0): matched=1;
+    read(4.0): matched=0;
+    default: matched=0;
+  endcase
+ end
+endmodule
+"#,
+    );
+    expect_finished(h.start(0));
+    assert_eq!(h.get("seen"), format!("{:032b}", 1));
+    assert_eq!(h.get("matched"), "1");
+
+    // Skipping an unreachable comparison must not suppress diagnostics.
+    let error = VerilogACompiler::default()
+        .compile_canonical_ir(
+            "module m; reg q; initial case(1.5) 1.5,unknown_label: q=1; endcase endmodule",
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("unknown_label"), "{error}");
+}
