@@ -2092,7 +2092,7 @@ pub(crate) fn kind_name(kind: &CfgValueKind) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{CfgRuntimeBindings, lower_cfg_function, speculation_hazard};
     use crate::canonical_ir::hir::HirModel;
     use crate::canonical_ir::{
@@ -2505,6 +2505,41 @@ mod tests {
             program.block_parameter_count() >= 1,
             "the counter is carried around the loop as a block parameter"
         );
+    }
+
+    /// Compile the source behind a split loop header. The same lowered
+    /// program also runs in Wasmi, including the conditional array access.
+    pub(crate) fn guarded_loop(condition: &str) -> crate::jit::ssa::Program {
+        let source = format!(
+            "module guarded(a);inout a;electrical a;
+            parameter real start=0; integer n;real v,limit[0:2];
+            analog begin v=start;n=0;limit[0]=5;limit[1]=5;limit[2]=5;
+            while({condition}) begin v=v+1;n=n+1;end I(a)<+v; end endmodule"
+        );
+        let report = crate::VerilogACompiler::default()
+            .compile_runtime(&source, None)
+            .unwrap();
+        let ir = &report.canonical_ir;
+        let cfg = crate::canonical_ir::cfg_lower::CfgModel::from_hir(&ir.hir, &ir.mir).unwrap();
+        let (function, values) =
+            crate::canonical_ir::prune_cfg_to_outputs(&cfg.function, &cfg.residuals);
+        let bindings = bindings(1);
+        let state = empty_state();
+        super::lower_cfg_function_to_prelude_slots(&function, &[(values[0], 0)], &state, &bindings)
+            .expect("guarded loop in prelude");
+        lower_cfg_function(&function, values[0], &state, &bindings)
+            .expect("guarded loop in value program")
+    }
+
+    #[test]
+    fn guarded_loop_exits_at_the_join_of_its_condition() {
+        for condition in ["n<3 && v<5", "n<3 || v<5", "n<3 ? v<5 : 0"] {
+            let program = guarded_loop(condition);
+            let ranges = program.loop_ranges().unwrap();
+            assert_eq!(ranges.len(), 1);
+            assert!(ranges[0].test() > ranges[0].header());
+            assert!(ranges[0].test() < ranges[0].latch());
+        }
     }
 
     /// The pinned refusal for the discrete-domain half.

@@ -537,12 +537,12 @@ enum WasmLabel {
 ///
 /// A loop is the one shape that is not a reconverging diamond, and it gets the
 /// only other structure WebAssembly has. A natural loop headed by `H` and
-/// exited on one of `H`'s two edges becomes
+/// exited by a single test (at `H` or after a guard region) becomes
 ///
 /// ```text
 /// loop
-///   <H's instructions>
-///   <condition>
+///   <guard region starting at H>
+///   <exit test>
 ///   if
 ///     <body region, ending in `br` back to this loop>
 ///   end          ;; falling out of the `if` leaves the loop
@@ -587,30 +587,19 @@ fn emit_block_region(
             return Ok(());
         }
         let block = ssa.block(current).map_err(verifier)?;
-        let header_of = loops
-            .iter()
-            .find(|range| range.header() == current)
-            .copied();
-        if let Some(range) = header_of {
-            emit_loop(body, ssa, block, range, loops, labels, scratch_base)?;
-            let Terminator::Branch {
-                then_edge,
-                else_edge,
-                ..
-            } = block.terminator()
-            else {
-                return Err(WasmJitError::Encoding(format!(
-                    "SSA loop header {} does not end in a two-way branch",
-                    current.index()
-                )));
-            };
-            let exit = if range.contains_layout(then_edge.target()) {
-                else_edge
-            } else {
-                then_edge
-            };
-            emit_edge_arguments(body, ssa, exit, scratch_base)?;
-            current = exit.target();
+        if heads_a_loop(loops, current) {
+            // Open the loop before *any* guard computation. A short-
+            // circuit expression then uses the ordinary if/else emitter
+            // below until its arms join at the actual continuation test.
+            body.instruction(&WasmInstruction::Loop(BlockType::Empty));
+            labels.push(WasmLabel::Loop(current));
+        }
+        if let Some(&WasmLabel::Loop(header)) = labels.last()
+            && let Some(&range) = loops
+                .iter()
+                .find(|range| range.header() == header && range.test() == current)
+        {
+            current = emit_loop_test(body, ssa, block, range, loops, labels, scratch_base)?;
             continue;
         }
         for instruction in &ssa.instructions()[block.instruction_start()..block.instruction_end()] {
@@ -673,51 +662,44 @@ fn emit_block_region(
     }
 }
 
-/// Emit one natural loop's `loop ... end`, leaving the exit edge to the caller.
+/// Emit the continuation test and body, then close the loop. Apply the exit
+/// arguments once, after leaving the loop.
 ///
 /// Control reaches this point once per entry into the loop from outside it
 /// and repeats through the back edge's `br`, never through here.
 #[allow(clippy::too_many_arguments)]
-fn emit_loop(
+fn emit_loop_test(
     body: &mut WasmBody,
     ssa: &Program,
-    header: &crate::jit::ssa::BasicBlock,
+    test: &crate::jit::ssa::BasicBlock,
     range: crate::jit::ssa::LoopRange,
     loops: &[crate::jit::ssa::LoopRange],
     labels: &mut Vec<WasmLabel>,
     scratch_base: usize,
-) -> WasmJitResult<()> {
+) -> WasmJitResult<crate::jit::ssa::BlockId> {
     let Terminator::Branch {
         condition,
         then_edge,
         else_edge,
-    } = header.terminator()
+    } = test.terminator()
     else {
         return Err(WasmJitError::Encoding(format!(
-            "SSA loop header {} does not end in a two-way branch",
-            header.id().index()
+            "SSA loop test {} does not end in a two-way branch",
+            test.id().index()
         )));
     };
-    let (into_body, continues_when_true) = if range.contains_layout(then_edge.target()) {
-        (then_edge, true)
+    let (into_body, exit, continues_when_true) = if range.contains_layout(then_edge.target()) {
+        (then_edge, else_edge, true)
     } else if range.contains_layout(else_edge.target()) {
-        (else_edge, false)
+        (else_edge, then_edge, false)
     } else {
         return Err(WasmJitError::Encoding(format!(
-            "SSA loop headed by block {} has no edge into its own body",
-            header.id().index()
+            "SSA loop test in block {} has no edge into its own body",
+            test.id().index()
         )));
     };
 
-    if !heads_a_loop(loops, header.id()) {
-        return Err(WasmJitError::Encoding(format!(
-            "SSA block {} heads a loop the range list does not name",
-            header.id().index()
-        )));
-    }
-    body.instruction(&WasmInstruction::Loop(BlockType::Empty));
-    labels.push(WasmLabel::Loop(header.id()));
-    for instruction in &ssa.instructions()[header.instruction_start()..header.instruction_end()] {
+    for instruction in &ssa.instructions()[test.instruction_start()..test.instruction_end()] {
         emit_instruction(body, instruction)?;
         body.instruction(&WasmInstruction::LocalSet(value_local(
             instruction.result().index(),
@@ -746,7 +728,8 @@ fn emit_loop(
     labels.pop();
     body.instruction(&WasmInstruction::End);
     labels.pop();
-    Ok(())
+    emit_edge_arguments(body, ssa, exit, scratch_base)?;
+    Ok(exit.target())
 }
 
 /// How many labels out the still-open `loop` for `header` sits, or `None` when
@@ -4559,6 +4542,29 @@ endmodule
                 expected.to_bits(),
                 "loop with limit={limit} scale={scale} first={first} second={second}"
             );
+        }
+    }
+
+    #[test]
+    fn guarded_loop_recomputes_the_whole_condition_on_each_trip() {
+        let engine = Engine::default();
+        for (condition, expected) in [
+            ("n<3 && v<5", [3.0, 5.5, 5.0]),
+            // Evaluating the right arm at n=3 would fault.
+            ("n<3 && v<limit[n]", [3.0, 5.5, 5.0]),
+            ("n<3 || v<5", [5.0, 7.5, 8.0]),
+            ("n<3 ? v<5 : 0", [3.0, 5.5, 5.0]),
+        ] {
+            let ssa = crate::jit::cfg_program::tests::guarded_loop(condition);
+            let bytes = loop_module(&ssa);
+            let (mut store, memory, instance) = instantiate_value_module(&engine, &bytes);
+            for (start, value) in [0.0, 4.5, 5.0].into_iter().zip(expected) {
+                assert_eq!(
+                    call_value_entry(&mut store, &memory, &instance, &[start]),
+                    value,
+                    "{condition} start={start}"
+                );
+            }
         }
     }
 

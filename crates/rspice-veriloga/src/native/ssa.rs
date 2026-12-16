@@ -1174,7 +1174,7 @@ impl Program {
         let loops = self.natural_loops(&dominance, &predecessors)?;
         self.validate_reaches_exit(&predecessors)?;
         self.validate_dominance(&dominance)?;
-        self.validate_structured_regions(&dominance)?;
+        self.validate_structured_regions(&dominance, &loops)?;
         self.validate_effect_discipline(&dominance, &loops)
     }
 
@@ -1234,8 +1234,35 @@ impl Program {
                         block.id.index()
                     )));
                 }
+                // A lazy condition (e.g. while (a && b)) starts at the
+                // header but branches to the body or exit only after its
+                // own diamonds join. Locate that decision by the unique
+                // outgoing edge. A second exit or a path bypassing the test
+                // cannot be emitted by the structured loop encoder.
+                let mut exits = self.blocks[range.clone()].iter().filter(|candidate| {
+                    candidate
+                        .terminator
+                        .edges()
+                        .any(|out| !range.contains(&out.target.index()))
+                });
+                let Some(test) = exits.next() else {
+                    return Err(verifier(format!(
+                        "SSA loop headed by block {} has no exit",
+                        edge.target.index()
+                    )));
+                };
+                if exits.next().is_some()
+                    || !matches!(test.terminator, Terminator::Branch { .. })
+                    || !dominance.dominates(test.id, block.id)
+                {
+                    return Err(verifier(format!(
+                        "SSA loop headed by block {} requires a single exit test dominating its latch",
+                        edge.target.index()
+                    )));
+                }
                 loops.push(LoopRange {
                     header: edge.target,
+                    test: test.id,
                     latch: block.id,
                 });
             }
@@ -1361,7 +1388,11 @@ impl Program {
     /// the branch reaches before its join is dominated by the branch: a block
     /// with a predecessor outside the region could not be dominated by the
     /// block the region starts at.
-    fn validate_structured_regions(&self, dominance: &DominatorTree) -> JitResult<()> {
+    fn validate_structured_regions(
+        &self,
+        dominance: &DominatorTree,
+        loops: &[LoopRange],
+    ) -> JitResult<()> {
         // The region is what the branch *reaches* before its join, not what
         // the layout happens to place between the two. The distinction is
         // real: the CFG level splices out empty blocks, which collapses an
@@ -1380,10 +1411,18 @@ impl Program {
                 detail: "SSA block count exceeds the region-walk stamp space".into(),
             })?;
             let join = self.branch_join(block)?;
+            // The loop test dominates the body through the latch. Its
+            // validated back edge starts the *next* evaluation of the
+            // condition, which can contain blocks before that test.
+            // All other branches still have only their join as a boundary.
+            let repeat = loops
+                .iter()
+                .find(|range| range.test == block.id)
+                .map(|range| range.header);
             stack.clear();
             stack.extend(block.terminator.edges().map(|edge| edge.target));
             while let Some(inside) = stack.pop() {
-                if inside == join || visited[inside.index()] == stamp {
+                if inside == join || Some(inside) == repeat || visited[inside.index()] == stamp {
                     continue;
                 }
                 visited[inside.index()] = stamp;
@@ -1743,12 +1782,20 @@ impl Program {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LoopRange {
     header: BlockId,
+    test: BlockId,
     latch: BlockId,
 }
 
 impl LoopRange {
     pub(crate) fn header(self) -> BlockId {
         self.header
+    }
+
+    /// The branch choosing between the body and exit, after evaluating
+    /// any conditional expressions in the loop guard.
+    #[cfg(any(test, feature = "wasm-jit"))]
+    pub(crate) fn test(self) -> BlockId {
+        self.test
     }
 
     /// The block whose back edge closes the loop.
@@ -5284,6 +5331,34 @@ mod tests {
         assert_eq!(loops.len(), 1);
         assert_eq!(loops[0].header(), BlockId::new(1).expect("header"));
         assert_eq!(loops[0].latch(), BlockId::new(2).expect("latch"));
+    }
+
+    #[test]
+    fn guarded_loop_rejects_an_extra_exit_from_the_body() {
+        let mut program = Program::loop_fixture_for_test(20.0, 3.0).unwrap();
+        let Terminator::Branch {
+            condition,
+            else_edge,
+            ..
+        } = program.blocks[1].terminator.clone()
+        else {
+            panic!("guard")
+        };
+        let Terminator::Jump(back) = program.blocks[2].terminator.clone() else {
+            panic!("latch")
+        };
+        program.blocks[2].terminator = Terminator::Branch {
+            condition,
+            then_edge: back,
+            else_edge,
+        };
+        assert!(
+            program
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("single exit test")
+        );
     }
 
     #[test]
