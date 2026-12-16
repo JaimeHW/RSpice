@@ -129,29 +129,29 @@ impl Instance {
 		}else{
 		KX
 		};
-		let CU=CT*C;let BK=CU.cosh();let IB=BX* CV;let IC=((D* CT)* (CU.sinh()))* BK;
+		let CU=CT*C;let BK=CU.va_cosh();let IB=BX* CV;let IC=((D* CT)* (CU.va_sinh()))* BK;
 		let CX=1e-12f64+(BK*BK);let CY=parameters[18]/CX;let CZ=CW*(B+CY);let AR=T.abs();
 		let BY=BB* ((2f64*((T>=0f64) as u8 as f64))-E);let DB=B+(DA*AR);let O=CZ*DB;
 		let ID=((((IC+ IC)).product_div((-CY),CX))* CW)* DB;
 		let AN=L3([0.0,ID[0],ID[1]])+ L3([((BY* DA)* CZ),0.0,0.0]);let P=DC*(B+(DD*AR));
 		let AO=(BY* DD)* DC;let DE=F*C;
-		let IE=E/((if !((DE.abs())).is_nan()&&((DE.abs())<=H||(H).is_nan()){(DE.abs())}else{H}).cosh());
+		let IE=E/((if !((DE.abs())).is_nan()&&((DE.abs())<=H||(H).is_nan()){(DE.abs())}else{H}).va_cosh());
 		let IF=((D* F)* (IE*IE))* BL;let IG=L3([PF,0.0,0.0])+ L3([0.0,IF[0],IF[1]]);
 		let IH=L4([IG[0],0.0,IG[1],IG[2]])- L4([0.0,IB[0],0.0,IB[1]]);let AA=BG-AS;
 		let BC=L3([0.0,HZ[0],HZ[1]])- L3([BA,0.0,0.0]);let DG=DF*AA;let II=((BC* DF)* AA)+ (BC* DG);
-		let DH=(((KY-BL)+(BL*(DE.tanh())))-(CV*AP))-(DG*AA);let DI=B+(AQ*AR);let BM=DH*DI;
+		let DH=(((KY-BL)+(BL*(DE.va_tanh())))-(CV*AP))-(DG*AA);let DI=B+(AQ*AR);let BM=DH*DI;
 		let BD=((L5([IH[0],IH[1],IH[2],IH[3],0.0])- L5([II[0],0.0,II[1],0.0,II[2]]))* DI)+ L5([((BY* AQ)* DH),0.0,0.0,0.0,0.0]);
 		let I=KI-BM;let Y=L6([0.0,0.0,0.0,HY[0],0.0,HY[1]])- L6([BD[0],BD[1],BD[2],BD[3],BD[4],0.0]);
 		let V=I*I;let IJ=Y* I;let BE=IJ+ IJ;let IK=AN* I;let BN=AB*V;let BZ=BE* AB;let DJ=P*I;
 		let AG=((O*I)+BN)+(DJ*V);
 		let CA=((L6([IK[0],0.0,IK[1],IK[2],0.0,0.0])+ (Y* O))+ BZ)+ (((L6([(AO* I),0.0,0.0,0.0,0.0,0.0])+ (Y* P))* V)+ (BE* DJ));
-		let IL=E/((if !((AG.abs())).is_nan()&&((AG.abs())<=H||(H).is_nan()){(AG.abs())}else{H}).cosh());
-		let AF=CA* (IL*IL);let N=B+(AG.tanh());let DK=-AG;
+		let IL=E/((if !((AG.abs())).is_nan()&&((AG.abs())<=H||(H).is_nan()){(AG.abs())}else{H}).va_cosh());
+		let AF=CA* (IL*IL);let N=B+(AG.va_tanh());let DK=-AG;
 		let DL=K*((rspice_limexp(AG))-(rspice_limexp(DK)));
-		let IM=E/((if !((DL.abs())).is_nan()&&((DL.abs())<=H||(H).is_nan()){(DL.abs())}else{H}).cosh());
+		let IM=E/((if !((DL.abs())).is_nan()&&((DL.abs())<=H||(H).is_nan()){(DL.abs())}else{H}).va_cosh());
 		let PQ=(((CA* (rspice_limexp((if !(AG).is_nan()&&(AG<=J||(J).is_nan()){AG}else{J}))))- ((CA* S)* (rspice_limexp((if !(DK).is_nan()&&(DK<=J||(J).is_nan()){DK}else{J})))))* K)* (IM*IM);
-		let AT=B+(DL.tanh());let DM=AC+(F*N);let DN=DM*C;let IN=D* DM;let AU=DN.tanh();
-		let IO=E/((if !((DN.abs())).is_nan()&&((DN.abs())<=H||(H).is_nan()){(DN.abs())}else{H}).cosh());
+		let AT=B+(DL.va_tanh());let DM=AC+(F*N);let DN=DM*C;let IN=D* DM;let AU=DN.va_tanh();
+		let IO=E/((if !((DN.abs())).is_nan()&&((DN.abs())<=H||(H).is_nan()){(DN.abs())}else{H}).va_cosh());
 		let IP=(((AF* F)* C)+ L6([0.0,0.0,IN[0],IN[1],0.0,0.0]))* (IO*IO);
 		let LN;
 		let MK;
@@ -170,14 +170,14 @@ impl Instance {
 		if LB{
 		let W=Z-BM;let CF=L5([0.0,0.0,AL[0],0.0,AL[1]])- BD;let BO=W*W;let JV=CF* W;let JW=JV+ JV;
 		let DS=BO*W;let JX=AN* W;let DT=((O*W)+(AB*BO))+(P*DS);
-		let JY=E/((if !((DT.abs())).is_nan()&&((DT.abs())<=H||(H).is_nan()){(DT.abs())}else{H}).cosh());
+		let JY=E/((if !((DT.abs())).is_nan()&&((DT.abs())<=H||(H).is_nan()){(DT.abs())}else{H}).va_cosh());
 		let CG=(((L5([JX[0],0.0,JX[1],JX[2],0.0])+ (CF* O))+ (JW* AB))+ (L5([(AO* DS),0.0,0.0,0.0,0.0])+ (((JW* W)+ (CF* BO))* P)))* (JY*JY);
-		let AV=B+(DT.tanh());let DU=AC+(F*AV);let DV=R+(L*N);let DW=G*N;let DX=B+AU;let DY=DW*DX;
+		let AV=B+(DT.va_tanh());let DU=AC+(F*AV);let DV=R+(L*N);let DW=G*N;let DX=B+AU;let DY=DW*DX;
 		let JZ=D* DV;let DZ=U*(C-AS);let EA=rspice_limexp(DZ);
 		let KA=L3([(AK* EA),0.0,0.0])+ ((((L3([0.0,D[0],D[1]])- L3([BA,0.0,0.0]))* U)* (rspice_limexp((if !(DZ).is_nan()&&(DZ<=J||(J).is_nan()){DZ}else{J}))))* Q);
 		let EB=(B+(DV*C))+(Q*EA);let EC=R+(L*AV);let ED=DU*C;let KB=D* DU;
-		let KC=E/((if !((ED.abs())).is_nan()&&((ED.abs())<=H||(H).is_nan()){(ED.abs())}else{H}).cosh());
-		let EE=G*AV;let EF=B-(ED.tanh());let EG=EE*EF;let KD=D* EC;let EH=B-(EC*C);
+		let KC=E/((if !((ED.abs())).is_nan()&&((ED.abs())<=H||(H).is_nan()){(ED.abs())}else{H}).va_cosh());
+		let EE=G*AV;let EF=B-(ED.va_tanh());let EG=EE*EF;let KD=D* EC;let EH=B-(EC*C);
 		let KE=((((L5([(X* AV),0.0,0.0,0.0,0.0])+ (CG* G))* EF)+ ((((((CG* F)* C)+ L5([0.0,0.0,KB[0],KB[1],0.0]))* (KC*KC))* S)* EE))* EH)+ (((((CG* L)* C)+ L5([0.0,0.0,KD[0],KD[1],0.0]))* S)* EG);
 		let PX=(((((L6([(X* N),0.0,0.0,0.0,0.0,0.0])+ (AF* G))* DX)+ (IP* DW))* EB)+ (((((AF* L)* C)+ L6([0.0,0.0,JZ[0],JZ[1],0.0,0.0]))+ L6([KA[0],0.0,KA[1],KA[2],0.0,0.0]))* DY))- L6([KE[0],KE[1],KE[2],KE[3],KE[4],0.0]);
 		let LC=K*((DY*EB)-(EG*EH));let PY=PX* K;
@@ -190,10 +190,10 @@ impl Instance {
 		let EI=P*V;let EJ=(I+BN)+(EI*I);let BP=O*EJ;let JO=AN* EJ;
 		let JP=L6([JO[0],0.0,JO[1],JO[2],0.0,0.0])+ (((Y+ BZ)+ (((L6([(AO* V),0.0,0.0,0.0,0.0,0.0])+ (BE* P))* I)+ (Y* EI)))* O);
 		let EK=-BP;let EL=K*((rspice_limexp(BP))-(rspice_limexp(EK)));
-		let JQ=E/((if !((EL.abs())).is_nan()&&((EL.abs())<=H||(H).is_nan()){(EL.abs())}else{H}).cosh());
+		let JQ=E/((if !((EL.abs())).is_nan()&&((EL.abs())<=H||(H).is_nan()){(EL.abs())}else{H}).va_cosh());
 		let CE=(((JP* (rspice_limexp((if !(BP).is_nan()&&(BP<=J||(J).is_nan()){BP}else{J}))))- ((JP* S)* (rspice_limexp((if !(EK).is_nan()&&(EK<=J||(J).is_nan()){EK}else{J})))))* K)* (JQ*JQ);
-		let AH=B+(EL.tanh());let EM=AC+(F*AH);let EN=EM*C;let JR=D* EM;let EO=EN.tanh();
-		let JS=E/((if !((EN.abs())).is_nan()&&((EN.abs())<=H||(H).is_nan()){(EN.abs())}else{H}).cosh());
+		let AH=B+(EL.va_tanh());let EM=AC+(F*AH);let EN=EM*C;let JR=D* EM;let EO=EN.va_tanh();
+		let JS=E/((if !((EN.abs())).is_nan()&&((EN.abs())<=H||(H).is_nan()){(EN.abs())}else{H}).va_cosh());
 		let EP=R+(L*AH);let EQ=G*AH;let ER=EQ*EO;let JT=D* EP;let ES=U*AA;let ET=rspice_limexp(ES);
 		let JU=L3([(AK* ET),0.0,0.0])+ (((BC* U)* (rspice_limexp((if !(ES).is_nan()&&(ES<=J||(J).is_nan()){ES}else{J}))))* Q);
 		let EU=(B+(EP*C))+(Q*ET);let LF=ER*EU;
@@ -210,21 +210,21 @@ impl Instance {
 		let EX=P*AD;let EY=(AD+(AB*BR))+(EX*BR);let BS=O*EY;let JC=AN* EY;
 		let JD=L5([JC[0],0.0,JC[1],JC[2],0.0])+ (((CB+ (JB* AB))+ (((L5([(AO* AD),0.0,0.0,0.0,0.0])+ (CB* P))* BR)+ (JB* EX)))* O);
 		let EZ=-BQ;let FA=K*((rspice_limexp(BQ))-(rspice_limexp(EZ)));
-		let JE=E/((if !((FA.abs())).is_nan()&&((FA.abs())<=H||(H).is_nan()){(FA.abs())}else{H}).cosh());
+		let JE=E/((if !((FA.abs())).is_nan()&&((FA.abs())<=H||(H).is_nan()){(FA.abs())}else{H}).va_cosh());
 		let CC=(((IZ* (rspice_limexp((if !(BQ).is_nan()&&(BQ<=J||(J).is_nan()){BQ}else{J}))))- ((IZ* S)* (rspice_limexp((if !(EZ).is_nan()&&(EZ<=J||(J).is_nan()){EZ}else{J})))))* K)* (JE*JE);
-		let AI=B+(FA.tanh());let FB=-BS;let FC=K*((rspice_limexp(BS))-(rspice_limexp(FB)));
-		let JF=E/((if !((FC.abs())).is_nan()&&((FC.abs())<=H||(H).is_nan()){(FC.abs())}else{H}).cosh());
+		let AI=B+(FA.va_tanh());let FB=-BS;let FC=K*((rspice_limexp(BS))-(rspice_limexp(FB)));
+		let JF=E/((if !((FC.abs())).is_nan()&&((FC.abs())<=H||(H).is_nan()){(FC.abs())}else{H}).va_cosh());
 		let CD=(((JD* (rspice_limexp((if !(BS).is_nan()&&(BS<=J||(J).is_nan()){BS}else{J}))))- ((JD* S)* (rspice_limexp((if !(FB).is_nan()&&(FB<=J||(J).is_nan()){FB}else{J})))))* K)* (JF*JF);
-		let AW=B+(FC.tanh());let FD=AC+(F*AI);let FE=AC+(F*AW);let FF=FD*C;let JG=D* FD;
-		let JH=E/((if !((FF.abs())).is_nan()&&((FF.abs())<=H||(H).is_nan()){(FF.abs())}else{H}).cosh());
+		let AW=B+(FC.va_tanh());let FD=AC+(F*AI);let FE=AC+(F*AW);let FF=FD*C;let JG=D* FD;
+		let JH=E/((if !((FF.abs())).is_nan()&&((FF.abs())<=H||(H).is_nan()){(FF.abs())}else{H}).va_cosh());
 		let FG=FE*C;let JI=D* FE;
-		let JJ=E/((if !((FG.abs())).is_nan()&&((FG.abs())<=H||(H).is_nan()){(FG.abs())}else{H}).cosh());
-		let FH=R+(L*AW);let FI=R+(L*AI);let FJ=G*AI;let FK=B+(FF.tanh());let FL=FJ*FK;let JK=D* FI;
+		let JJ=E/((if !((FG.abs())).is_nan()&&((FG.abs())<=H||(H).is_nan()){(FG.abs())}else{H}).va_cosh());
+		let FH=R+(L*AW);let FI=R+(L*AI);let FJ=G*AI;let FK=B+(FF.va_tanh());let FL=FJ*FK;let JK=D* FI;
 		let FM=U*(C-AS);let FN=rspice_limexp(FM);
 		let JL=L3([(AK* FN),0.0,0.0])+ ((((L3([0.0,D[0],D[1]])- L3([BA,0.0,0.0]))* U)* (rspice_limexp((if !(FM).is_nan()&&(FM<=J||(J).is_nan()){FM}else{J}))))* Q);
 		let FO=(B+(FI*C))+(Q*FN);
 		let PU=((((L6([(X* AI),0.0,0.0,0.0,0.0,0.0])+ (CC* G))* FK)+ (((((CC* F)* C)+ L6([0.0,0.0,JG[0],JG[1],0.0,0.0]))* (JH*JH))* FJ))* FO)+ (((((CC* L)* C)+ L6([0.0,0.0,JK[0],JK[1],0.0,0.0]))+ L6([JL[0],0.0,JL[1],JL[2],0.0,0.0]))* FL);
-		let FP=G*AW;let FQ=B-(FG.tanh());let FR=FP*FQ;let JM=D* FH;let FS=B-(FH*C);
+		let FP=G*AW;let FQ=B-(FG.va_tanh());let FR=FP*FQ;let JM=D* FH;let FS=B-(FH*C);
 		let JN=((((L5([(X* AW),0.0,0.0,0.0,0.0])+ (CD* G))* FQ)+ ((((((CD* F)* C)+ L5([0.0,0.0,JI[0],JI[1],0.0]))* (JJ*JJ))* S)* FP))* FS)+ (((((CD* L)* C)+ L5([0.0,0.0,JM[0],JM[1],0.0]))* S)* FR);
 		let LH=K*((FL*FO)-(FR*FS));let PV=(PU- L6([JN[0],JN[1],JN[2],JN[3],JN[4],0.0]))* K;
 		LQ=AI;MN=LH;PJ=PV;
@@ -233,10 +233,10 @@ impl Instance {
 		let PK;
 		if LI{
 		let FT=R+(L*N);let IQ=PQ* F;let AX=AC+(F*AT);let FU=AX*C;let IR=D* AX;
-		let IS=E/((if !((FU.abs())).is_nan()&&((FU.abs())<=H||(H).is_nan()){(FU.abs())}else{H}).cosh());
+		let IS=E/((if !((FU.abs())).is_nan()&&((FU.abs())<=H||(H).is_nan()){(FU.abs())}else{H}).va_cosh());
 		let FV=AX*AP;let IT=BX* AX;
-		let IU=E/((if !((FV.abs())).is_nan()&&((FV.abs())<=H||(H).is_nan()){(FV.abs())}else{H}).cosh());
-		let FW=G*N;let FX=(FU.tanh())+(AY*(FV.tanh()));let FY=FW*FX;
+		let IU=E/((if !((FV.abs())).is_nan()&&((FV.abs())<=H||(H).is_nan()){(FV.abs())}else{H}).va_cosh());
+		let FW=G*N;let FX=(FU.va_tanh())+(AY*(FV.va_tanh()));let FY=FW*FX;
 		let PS=((L6([(X* N),0.0,0.0,0.0,0.0,0.0])+ (AF* G))* FX)+ (((((IQ* C)+ L6([0.0,0.0,IR[0],IR[1],0.0,0.0]))* (IS*IS))+ ((((IQ* AP)+ L6([0.0,IT[0],0.0,IT[1],0.0,0.0]))* (IU*IU))* AY))* FW);
 		let IV=BX* AY;let FZ=C+(AY*AP);let IW=(L3([0.0,D[0],D[1]])+ L3([IV[0],0.0,IV[1]]))* FT;
 		let GA=U*(C-AS);let GB=rspice_limexp(GA);
@@ -269,12 +269,12 @@ impl Instance {
 		let MH;
 		let MI;
 		if LX{
-		let LY=rspice_limexp((BU*((-1f64*AJ).tanh())));let LZ=Z-AJ;let MA=BG-GI;
+		let LY=rspice_limexp((BU*((-1f64*AJ).va_tanh())));let LZ=Z-AJ;let MA=BG-GI;
 		MG=LY;MH=MA;MI=LZ;
 		}else{
 		let MB=rspice_limexp(((-BU)*AJ));
 		let MJ=if MC{
-		let MD=(Z-AJ).tanh();
+		let MD=(Z-AJ).va_tanh();
 		MD
 		}else{
 		let ME=Z-AJ;
@@ -413,7 +413,7 @@ impl Instance {
 		let OX;
 		let PA;
 		if NE{
-		let NF=GP*(CI.powf(GQ));
+		let NF=GP*(CI.va_powf(GQ));
 		OU=B;OX=NF;PA=GR;
 		}else{
 		OU=A;OX=A;PA=A;
@@ -445,7 +445,7 @@ impl Instance {
 		let PC;
 		let PD;
 		if NH{
-		let NI=GP*(GS.powf(GQ));
+		let NI=GP*(GS.va_powf(GQ));
 		PB=B;PC=NI;PD=GR;
 		}else{
 		PB=A;PC=A;PD=A;
@@ -798,19 +798,19 @@ impl Instance {
 		}else{
 		PN
 		};
-		let ES=(parameters[19]*C).cosh();let AQ=O.abs();
+		let ES=(parameters[19]*C).va_cosh();let AQ=O.abs();
 		let X=(parameters[11]*(B+(parameters[18]/(BA+(ES*ES)))))*(B+(parameters[69]*AQ));
 		let AI=parameters[13]*(B+(parameters[70]*AQ));let BC=CD-BB;
-		let CI=((((PO-ET)+(ET*((K*C).tanh())))-(parameters[64]*AW))-((parameters[22]*BC)*BC))*(B+(EL*AQ));
+		let CI=((((PO-ET)+(ET*((K*C).va_tanh())))-(parameters[64]*AW))-((parameters[22]*BC)*BC))*(B+(EL*AQ));
 		let I=DZ-CI;let CJ=I*I;let BY=I+I;let CK=BD*CJ;let DQ=BY*BD;let EU=AI*I;let AV=AI*CJ;
 		let AR=((X*I)+CK)+(EU*CJ);let DR=(X+DQ)+(AV+(BY*EU));
-		let MI=B/((if !((AR.abs())).is_nan()&&((AR.abs())<=U||(U).is_nan()){(AR.abs())}else{U}).cosh());
-		let AN=DR*(MI*MI);let Q=B+(AR.tanh());let EV=-AR;
+		let MI=B/((if !((AR.abs())).is_nan()&&((AR.abs())<=U||(U).is_nan()){(AR.abs())}else{U}).va_cosh());
+		let AN=DR*(MI*MI);let Q=B+(AR.va_tanh());let EV=-AR;
 		let EW=H*((rspice_limexp(AR))-(rspice_limexp(EV)));
-		let MJ=B/((if !((EW.abs())).is_nan()&&((EW.abs())<=U||(U).is_nan()){(EW.abs())}else{U}).cosh());
+		let MJ=B/((if !((EW.abs())).is_nan()&&((EW.abs())<=U||(U).is_nan()){(EW.abs())}else{U}).va_cosh());
 		let ABU=(((DR*(rspice_limexp((if !(AR).is_nan()&&(AR<=AO||(AO).is_nan()){AR}else{AO}))))-((DR*AK)*(rspice_limexp((if !(EV).is_nan()&&(EV<=AO||(AO).is_nan()){EV}else{AO})))))*H)*(MJ*MJ);
-		let BE=B+(EW.tanh());let EX=(AJ+(K*Q))*C;let BF=EX.tanh();
-		let MK=B/((if !((EX.abs())).is_nan()&&((EX.abs())<=U||(U).is_nan()){(EX.abs())}else{U}).cosh());
+		let BE=B+(EW.va_tanh());let EX=(AJ+(K*Q))*C;let BF=EX.va_tanh();
+		let MK=B/((if !((EX.abs())).is_nan()&&((EX.abs())<=U||(U).is_nan()){(EX.abs())}else{U}).va_cosh());
 		let ML=((AN*K)*C)*(MK*MK);let EY=P==A;
 		let GH;
 		let DD;
@@ -825,9 +825,9 @@ impl Instance {
 		let SE;
 		let ABQ;
 		if PQ{
-		let BG=F-CI;let FB=BG*BG;let CL=B+((((X*BG)+(BD*FB))+(AI*(FB*BG))).tanh());let FC=J*Q;
+		let BG=F-CI;let FB=BG*BG;let CL=B+((((X*BG)+(BD*FB))+(AI*(FB*BG))).va_tanh());let FC=J*Q;
 		let FD=B+BF;let FE=FC*FD;let FF=(B+((Y+(L*Q))*C))+(AS*(rspice_limexp((BH*(C-BB)))));
-		let PR=H*((FE*FF)-(((J*CL)*(B-(((AJ+(K*CL))*C).tanh())))*(B-((Y+(L*CL))*C))));
+		let PR=H*((FE*FF)-(((J*CL)*(B-(((AJ+(K*CL))*C).va_tanh())))*(B-((Y+(L*CL))*C))));
 		let ABY=(((((AN*J)*FD)+(ML*FC))*FF)+(((AN*L)*C)*FE))*H;
 		QH=BE;SE=PR;ABQ=ABY;
 		}else{
@@ -838,10 +838,10 @@ impl Instance {
 		if PS{
 		let PT=AV*I;let CM=X*((I+CK)+PT);let MS=((B+DQ)+(((BY*AI)*I)+AV))*X;let FG=-CM;
 		let FH=H*((rspice_limexp(CM))-(rspice_limexp(FG)));
-		let MT=B/((if !((FH.abs())).is_nan()&&((FH.abs())<=U||(U).is_nan()){(FH.abs())}else{U}).cosh());
+		let MT=B/((if !((FH.abs())).is_nan()&&((FH.abs())<=U||(U).is_nan()){(FH.abs())}else{U}).va_cosh());
 		let DT=(((MS*(rspice_limexp((if !(CM).is_nan()&&(CM<=AO||(AO).is_nan()){CM}else{AO}))))-((MS*AK)*(rspice_limexp((if !(FG).is_nan()&&(FG<=AO||(AO).is_nan()){FG}else{AO})))))*H)*(MT*MT);
-		let BI=B+(FH.tanh());let FI=(AJ+(K*BI))*C;let FJ=FI.tanh();
-		let MU=B/((if !((FI.abs())).is_nan()&&((FI.abs())<=U||(U).is_nan()){(FI.abs())}else{U}).cosh());
+		let BI=B+(FH.va_tanh());let FI=(AJ+(K*BI))*C;let FJ=FI.va_tanh();
+		let MU=B/((if !((FI.abs())).is_nan()&&((FI.abs())<=U||(U).is_nan()){(FI.abs())}else{U}).va_cosh());
 		let FK=J*BI;let FL=FK*FJ;let FM=(B+((Y+(L*BI))*C))+(AS*(rspice_limexp((BH*BC))));let PU=FL*FM;
 		let ABX=((((DT*J)*FJ)+((((DT*K)*C)*(MU*MU))*FK))*FM)+(((DT*L)*C)*FL);
 		QI=BI;SF=PU;ABR=ABX;
@@ -854,14 +854,14 @@ impl Instance {
 		let PW=AV*I;let CN=X*((I+CK)+PW);let MP=((B+DQ)+(((BY*AI)*I)+AV))*X;let BJ=F-CI;let FN=BJ*BJ;
 		let FO=X*((BJ+(BD*FN))+((AI*BJ)*FN));let FP=-CN;
 		let FQ=H*((rspice_limexp(CN))-(rspice_limexp(FP)));
-		let MQ=B/((if !((FQ.abs())).is_nan()&&((FQ.abs())<=U||(U).is_nan()){(FQ.abs())}else{U}).cosh());
+		let MQ=B/((if !((FQ.abs())).is_nan()&&((FQ.abs())<=U||(U).is_nan()){(FQ.abs())}else{U}).va_cosh());
 		let DS=(((MP*(rspice_limexp((if !(CN).is_nan()&&(CN<=AO||(AO).is_nan()){CN}else{AO}))))-((MP*AK)*(rspice_limexp((if !(FP).is_nan()&&(FP<=AO||(AO).is_nan()){FP}else{AO})))))*H)*(MQ*MQ);
-		let BK=B+(FQ.tanh());let CO=B+((H*((rspice_limexp(FO))-(rspice_limexp((-FO))))).tanh());
+		let BK=B+(FQ.va_tanh());let CO=B+((H*((rspice_limexp(FO))-(rspice_limexp((-FO))))).va_tanh());
 		let FR=(AJ+(K*BK))*C;
-		let MR=B/((if !((FR.abs())).is_nan()&&((FR.abs())<=U||(U).is_nan()){(FR.abs())}else{U}).cosh());
-		let FS=J*BK;let FT=B+(FR.tanh());let FU=FS*FT;
+		let MR=B/((if !((FR.abs())).is_nan()&&((FR.abs())<=U||(U).is_nan()){(FR.abs())}else{U}).va_cosh());
+		let FS=J*BK;let FT=B+(FR.va_tanh());let FU=FS*FT;
 		let FV=(B+((Y+(L*BK))*C))+(AS*(rspice_limexp((BH*(C-BB)))));
-		let PX=H*((FU*FV)-(((J*CO)*(B-(((AJ+(K*CO))*C).tanh())))*(B-((Y+(L*CO))*C))));
+		let PX=H*((FU*FV)-(((J*CO)*(B-(((AJ+(K*CO))*C).va_tanh())))*(B-((Y+(L*CO))*C))));
 		let ABW=(((((DS*J)*FT)+((((DS*K)*C)*(MR*MR))*FS))*FV)+(((DS*L)*C)*FU))*H;
 		QJ=BK;SG=PX;ABS=ABW;
 		}else{
@@ -870,10 +870,10 @@ impl Instance {
 		let ABT;
 		if PY{
 		let MM=ABU*K;let FW=AJ+(K*BE);let FX=FW*C;
-		let MN=B/((if !((FX.abs())).is_nan()&&((FX.abs())<=U||(U).is_nan()){(FX.abs())}else{U}).cosh());
+		let MN=B/((if !((FX.abs())).is_nan()&&((FX.abs())<=U||(U).is_nan()){(FX.abs())}else{U}).va_cosh());
 		let FY=FW*AW;
-		let MO=B/((if !((FY.abs())).is_nan()&&((FY.abs())<=U||(U).is_nan()){(FY.abs())}else{U}).cosh());
-		let FZ=J*Q;let GA=(FX.tanh())+(CP*(FY.tanh()));let GB=FZ*GA;let GC=C+(CP*AW);
+		let MO=B/((if !((FY.abs())).is_nan()&&((FY.abs())<=U||(U).is_nan()){(FY.abs())}else{U}).va_cosh());
+		let FZ=J*Q;let GA=(FX.va_tanh())+(CP*(FY.va_tanh()));let GB=FZ*GA;let GC=C+(CP*AW);
 		let GD=(B+((Y+(L*Q))*GC))+(AS*(rspice_limexp((BH*(C-BB)))));let PZ=GB*GD;
 		let ABV=((((AN*J)*GA)+((((MM*C)*(MN*MN))+(((MM*AW)*(MO*MO))*CP))*FZ))*GD)+(((AN*L)*GC)*GB);
 		SH=PZ;ABT=ABV;
@@ -921,7 +921,7 @@ impl Instance {
 		let RL;
 		let RM;
 		if QQ{
-		let QR=rspice_limexp((BM*((AK*Z).tanh())));let QS=D-Z;let QT=(-D)-CS;let QU=F-Z;let QV=CD-CT;
+		let QR=rspice_limexp((BM*((AK*Z).va_tanh())));let QS=D-Z;let QT=(-D)-CS;let QU=F-Z;let QV=CD-CT;
 		RG=QT;RH=A;RI=QS;GQ=QR;RK=QV;RL=A;RM=QU;
 		}else{
 		let QW=rspice_limexp(((-BM)*Z));let GN=-CU;let QX=rspice_limexp((GN*CS));
@@ -929,7 +929,7 @@ impl Instance {
 		let RJ;
 		let RN;
 		if QZ{
-		let RA=(D-Z).tanh();let RB=(F-Z).tanh();
+		let RA=(D-Z).va_tanh();let RB=(F-Z).va_tanh();
 		RJ=RA;RN=RB;
 		}else{
 		let RC=D-Z;let RD=F-Z;
@@ -941,9 +941,10 @@ impl Instance {
 		let GP=1e-3f64*parameters[82];
 		let CV=GO*(((rspice_limexp((BM*RI)))-(GP*((rspice_limexp((CU*RG)))-RH)))-GQ);
 		let CW=GO*(((rspice_limexp((BM*RM)))-(GP*((rspice_limexp((CU*RK)))-RL)))-GQ);let AA=S*C;
-		let AB=(BN+(M*D))+AA;let RO=B+(AB.tanh());let GR=(parameters[32]+(parameters[33]*C)).tanh();
-		let CX=B+GR;let CY=(parameters[34]-(parameters[35]*C)).tanh();let CZ=(B+CY)-S;
-		let AC=(BO+(N*F))-AA;let RP=B+(AC.tanh());let RQ=W==A;
+		let AB=(BN+(M*D))+AA;let RO=B+(AB.va_tanh());
+		let GR=(parameters[32]+(parameters[33]*C)).va_tanh();let CX=B+GR;
+		let CY=(parameters[34]-(parameters[35]*C)).va_tanh();let CZ=(B+CY)-S;let AC=(BO+(N*F))-AA;
+		let RP=B+(AC.va_tanh());let RQ=W==A;
 		let SN;
 		let SW;
 		let TD;
@@ -966,11 +967,12 @@ impl Instance {
 		let TF;
 		let TO;
 		if RU{
-		let GS=CX-S;let GT=BN+AA;let GU=AB.cosh();let BP=R*S;
-		let GV=(T*(((((AB+(GU.ln()))-(GT+((GT.cosh()).ln())))*GS)/M)+(BP*D)))+(AD*D);let GW=BO-AA;
-		let GX=AC.cosh();let GY=(AL*(((((AC+(GX.ln()))-(GW+((GW.cosh()).ln())))*CZ)/N)+(BP*F)))+(AE*F);
-		let RV=ctx.checked_derivative_value(GV, ((((((M+((M*(AB.sinh()))/GU))*GS)/M)+BP)*T)+AD));
-		let RW=ctx.checked_derivative_value(GY, ((((((N+((N*(AC.sinh()))/GX))*CZ)/N)+BP)*AL)+AE));
+		let GS=CX-S;let GT=BN+AA;let GU=AB.va_cosh();let BP=R*S;
+		let GV=(T*(((((AB+(GU.va_ln()))-(GT+((GT.va_cosh()).va_ln())))*GS)/M)+(BP*D)))+(AD*D);
+		let GW=BO-AA;let GX=AC.va_cosh();
+		let GY=(AL*(((((AC+(GX.va_ln()))-(GW+((GW.va_cosh()).va_ln())))*CZ)/N)+(BP*F)))+(AE*F);
+		let RV=ctx.checked_derivative_value(GV, ((((((M+((M*(AB.va_sinh()))/GU))*GS)/M)+BP)*T)+AD));
+		let RW=ctx.checked_derivative_value(GY, ((((((N+((N*(AC.va_sinh()))/GX))*CZ)/N)+BP)*AL)+AE));
 		SP=GY;SY=GV;TF=RW;TO=RV;
 		}else{
 		let RX=W==3f64;
@@ -980,8 +982,8 @@ impl Instance {
 		let TP;
 		if RX{
 		let GZ=(D/AT)-B;let HA=GZ*GZ;let HB=B-S;
-		let RY=((T*((B+((BN+(M*(D+AA))).tanh()))+(BR*(((BQ+HA).powf(-1.5f64))*(BQ+(0f64*HA))))))*CX)+AD;
-		let RZ=(AL*(((HB+CY)*(B+((BO+(N*(F+(C*HB)))).tanh())))+(R*S)))+AE;
+		let RY=((T*((B+((BN+(M*(D+AA))).va_tanh()))+(BR*(((BQ+HA).va_powf(-1.5f64))*(BQ+(0f64*HA))))))*CX)+AD;
+		let RZ=(AL*(((HB+CY)*(B+((BO+(N*(F+(C*HB)))).va_tanh())))+(R*S)))+AE;
 		SQ=A;SZ=A;TG=RZ;TP=RY;
 		}else{
 		let SA=W==V;
@@ -990,16 +992,16 @@ impl Instance {
 		let TH;
 		let TQ;
 		if SA{
-		let HC=BN+AA;let HD=AB.cosh();let HE=BR*(AT+D);let DA=AK+(D/AT);let DB=BQ+(DA*DA);
-		let HF=DB.powf(DC);
+		let HC=BN+AA;let HD=AB.va_cosh();let HE=BR*(AT+D);let DA=AK+(D/AT);let DB=BQ+(DA*DA);
+		let HF=DB.va_powf(DC);
 		let MV=DB+(if (DB==A){(if true{(if false{2.2250738585072014e-308f64}else{B})}else{A})}else{A});
-		let ACA=(M+((M*(AB.sinh()))/HD))+((BR*HF)+((product_div(((B/AT)*(R*DA)),(DC*(MV.powf((if true{DC}else{-1.5f64})))),(if true{MV}else{B})))*HE));
+		let ACA=(M+((M*(AB.va_sinh()))/HD))+((BR*HF)+((product_div(((B/AT)*(R*DA)),(DC*(MV.va_powf((if true{DC}else{-1.5f64})))),(if true{MV}else{B})))*HE));
 		let HG=B-S;let HH=HG+GR;let BS=R*S;
-		let SB=T*(((((((AB+(HD.ln()))-(HC+((HC.cosh()).ln())))+(HE*HF))-((BR*AT)*((BQ+B).powf(-0.5f64))))*HH)/M)+(BS*D));
-		let HI=SB+(AD*D);let HJ=BO-AA;let HK=AC.cosh();let HL=HG+CY;
-		let HM=(AL*(((((AC+(HK.ln()))-(HJ+((HJ.cosh()).ln())))*HL)/N)+(BS*F)))+(AE*F);
+		let SB=T*(((((((AB+(HD.va_ln()))-(HC+((HC.va_cosh()).va_ln())))+(HE*HF))-((BR*AT)*((BQ+B).va_powf(-0.5f64))))*HH)/M)+(BS*D));
+		let HI=SB+(AD*D);let HJ=BO-AA;let HK=AC.va_cosh();let HL=HG+CY;
+		let HM=(AL*(((((AC+(HK.va_ln()))-(HJ+((HJ.va_cosh()).va_ln())))*HL)/N)+(BS*F)))+(AE*F);
 		let SC=ctx.checked_derivative_value(HI, (((((ACA*HH)/M)+BS)*T)+AD));
-		let SD=ctx.checked_derivative_value(HM, ((((((N+((N*(AC.sinh()))/HK))*HL)/N)+BS)*AL)+AE));
+		let SD=ctx.checked_derivative_value(HM, ((((((N+((N*(AC.va_sinh()))/HK))*HL)/N)+BS)*AL)+AE));
 		SR=HM;TA=HI;TH=SD;TQ=SC;
 		}else{
 		SR=A;TA=A;TH=A;TQ=A;
@@ -1358,7 +1360,7 @@ impl Instance {
 		let ABI;
 		let ADQ;
 		if XC{
-		let XD=AU*(CE.powf(DM));let XF=A+XE;
+		let XD=AU*(CE.va_powf(DM));let XF=A+XE;
 		ZP=XF;ABC=B;ABF=XD;ABI=DN;ADQ=ACL;
 		}else{
 		ZP=A;ABC=A;ABF=A;ABI=A;ADQ=BZ;
@@ -1435,8 +1437,8 @@ impl Instance {
 		}else{
 		XP=A;ADV=AEA;
 		}
-		let XQ=AU*(IS.powf(DM));let XS=(ctx.checked_derivative_value(DP, XP))+XR;
-		let AEB=L2([ADV,0.0])+ L2([0.0,1f64]);let XT=AU*(IT.powf(DM));let XV=A+XU;
+		let XQ=AU*(IS.va_powf(DM));let XS=(ctx.checked_derivative_value(DP, XP))+XR;
+		let AEB=L2([ADV,0.0])+ L2([0.0,1f64]);let XT=AU*(IT.va_powf(DM));let XV=A+XU;
 		YL=XS;ZQ=XV;ABJ=B;ABK=XQ;ABL=DN;ABM=B;ABN=XT;ABO=DN;
 		ADT=AEB;ADU=ACN;
 		}else{
@@ -1753,3 +1755,4 @@ impl Instance {
 		Ok(())
 	}
 }
+use rspice_veriloga_runtime::PortableMath as _;

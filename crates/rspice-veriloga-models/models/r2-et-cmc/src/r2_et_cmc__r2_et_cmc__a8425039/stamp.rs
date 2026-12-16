@@ -629,14 +629,14 @@ impl Instance {
 		let IA;
 		let CT;
 		if HW{
-		let CS=((U-CR)-B).exp();let HX=AZ* CS;let HY=CR+CS;
+		let CS=((U-CR)-B).va_exp();let HX=AZ* CS;let HY=CR+CS;
 		IA=HY;CT=HX;
 		}else{
 		let HZ=U>(BA-B);
 		let IE;
 		let IF;
 		if HZ{
-		let CW=((BA-U)-B).exp();let IC=BA-CW;let ID=((AZ* -1f64)* CW)* -1f64;
+		let CW=((BA-U)-B).va_exp();let IC=BA-CW;let ID=((AZ* -1f64)* CW)* -1f64;
 		IE=IC;IF=ID;
 		}else{
 		IE=U;IF=AZ;
@@ -648,7 +648,7 @@ impl Instance {
 		let BD;
 		let BE;
 		if IB{
-		let CX=((10f64*(BC-AN))-B).exp();let IG=((CV* 10f64)* CX)* 0.1f64;let IH=AN+(0.1f64*CX);
+		let CX=((10f64*(BC-AN))-B).va_exp();let IG=((CV* 10f64)* CX)* 0.1f64;let IH=AN+(0.1f64*CX);
 		BD=IH;BE=IG;
 		}else{
 		BD=BC;BE=CV;
@@ -675,8 +675,8 @@ impl Instance {
 		if IK!=0.0{
 		let BG=V/AW;let CZ=AI/ AW;let BH=DA*BG;let DB=(CZ* DA)* BH;let DC=(B+(BH*BH)).sqrt();
 		let W=DD*(BG.abs());let DE=(CZ* ((2f64*((BG>=0f64) as u8 as f64))-1f64))* DD;let DF=W*W;
-		let DG=DE* W;let BI=B+(DF*W);let IO=(((B-S)-T)+(S*DC))+(T*(BI.powf(DH)));
-		let IP=(((DB+ DB)/ (2f64*DC))* S)+ (((((DG+ DG)* W)+ (DE* DF))* (DH*((BI+(((BI==0f64) as u8 as f64)*2.2250738585072014e-308f64)).powf(-0.6666666666666667f64))))* T);
+		let DG=DE* W;let BI=B+(DF*W);let IO=(((B-S)-T)+(S*DC))+(T*(BI.va_powf(DH)));
+		let IP=(((DB+ DB)/ (2f64*DC))* S)+ (((((DG+ DG)* W)+ (DE* DF))* (DH*((BI+(((BI==0f64) as u8 as f64)*2.2250738585072014e-308f64)).va_powf(-0.6666666666666667f64))))* T);
 		AJ=IO;IR=IP;
 		}else{
 		AJ=B;IR=IQ;
@@ -985,3 +985,4 @@ impl Instance {
         0
     }
 }
+use rspice_veriloga_runtime::PortableMath as _;

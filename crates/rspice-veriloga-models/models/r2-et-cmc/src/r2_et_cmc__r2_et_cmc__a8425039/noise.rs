@@ -275,12 +275,12 @@ impl Instance {
 		let L=staged[1]+(parameters[7]*node_potentials[2]);let FG=L<staged[2];
 		let FK;
 		if FG{
-		let FH=BA+(((L-BA)-B).exp());
+		let FH=BA+(((L-BA)-B).va_exp());
 		FK=FH;
 		}else{
 		let FI=L>(Y-B);
 		let FL=if FI{
-		let FJ=Y-(((Y-L)-B).exp());
+		let FJ=Y-(((Y-L)-B).va_exp());
 		FJ
 		}else{
 		L
@@ -289,7 +289,7 @@ impl Instance {
 		}
 		let BB=FK+273.15f64;let Z=BB-staged[3];let AA=B+(Z*(FM+(Z*FN)));let FO=AA<0.11f64;
 		let BC=if FO{
-		let FP=O+(0.1f64*(((10f64*(AA-O))-B).exp()));
+		let FP=O+(0.1f64*(((10f64*(AA-O))-B).va_exp()));
 		FP
 		}else{
 		AA
@@ -317,7 +317,7 @@ impl Instance {
 		}
 		let BJ=if GH!=0.0{
 		let BH=BF/EA;let BI=parameters[28]*BH;let AB=parameters[26]*(BH.abs());
-		let GI=(((B-W)-X)+(W*((B+(BI*BI)).sqrt())))+(X*((B+((AB*AB)*AB)).powf(0.3333333333333333f64)));
+		let GI=(((B-W)-X)+(W*((B+(BI*BI)).sqrt())))+(X*((B+((AB*AB)*AB)).va_powf(0.3333333333333333f64)));
 		GI
 		}else{
 		B
@@ -354,7 +354,7 @@ impl Instance {
 		}
 		let BM;
 		if GS!=0.0{
-		let GT=((BK*(((AC/K).abs()).powf(BL)))*K)/F;
+		let GT=((BK*(((AC/K).abs()).va_powf(BL)))*K)/F;
 		BM=GT;
 		}else{
 		let GU=!((U>A));
@@ -365,7 +365,7 @@ impl Instance {
 		(GV as u8 as f64)
 		};
 		let GZ=if GW!=0.0{
-		let GX=((BK*(((AC/V).abs()).powf(BL)))*V)/U;
+		let GX=((BK*(((AC/V).abs()).va_powf(BL)))*V)/U;
 		GX
 		}else{
 		A
@@ -712,13 +712,13 @@ impl Instance {
 		let L=CO+(BI*node_potentials[2]);let GD=L<(AC+B);
 		let GH;
 		if GD{
-		let GE=AC+(((L-AC)-B).exp());
+		let GE=AC+(((L-AC)-B).va_exp());
 		GH=GE;
 		}else{
 		let GF=L>(AD-B);
 		let GI;
 		if GF{
-		let GG=AD-(((AD-L)-B).exp());
+		let GG=AD-(((AD-L)-B).va_exp());
 		GI=GG;
 		}else{
 		GI=L;
@@ -728,7 +728,7 @@ impl Instance {
 		let BJ=GH+Q;let AE=BJ-CN;let AF=B+(AE*(GJ+(AE*GK)));let GL=AF<0.11f64;
 		let BK;
 		if GL{
-		let GM=M+(0.1f64*(((10f64*(AF-M))-B).exp()));
+		let GM=M+(0.1f64*(((10f64*(AF-M))-B).va_exp()));
 		BK=GM;
 		}else{
 		BK=AF;
@@ -756,7 +756,7 @@ impl Instance {
 		}
 		let BR=if HE!=0.0{
 		let BP=BN/EX;let BQ=parameters[28]*BP;let AG=parameters[26]*(BP.abs());
-		let HF=(((B-AA)-AB)+(AA*((B+(BQ*BQ)).sqrt())))+(AB*((B+((AG*AG)*AG)).powf(0.3333333333333333f64)));
+		let HF=(((B-AA)-AB)+(AA*((B+(BQ*BQ)).sqrt())))+(AB*((B+((AG*AG)*AG)).va_powf(0.3333333333333333f64)));
 		HF
 		}else{
 		B
@@ -794,7 +794,7 @@ impl Instance {
 		}
 		let BU;
 		if HP!=0.0{
-		let HQ=((BS*(((AH/K).abs()).powf(BT)))*K)/I;
+		let HQ=((BS*(((AH/K).abs()).va_powf(BT)))*K)/I;
 		BU=HQ;
 		}else{
 		let HR=!((Y>A));
@@ -805,7 +805,7 @@ impl Instance {
 		(HS as u8 as f64)
 		};
 		let HW=if HT!=0.0{
-		let HU=((BS*(((AH/Z).abs()).powf(BT)))*Z)/Y;
+		let HU=((BS*(((AH/Z).abs()).va_powf(BT)))*Z)/Y;
 		HU
 		}else{
 		A
@@ -848,3 +848,4 @@ impl Instance {
 		Ok(())
 	}
 }
+use rspice_veriloga_runtime::PortableMath as _;

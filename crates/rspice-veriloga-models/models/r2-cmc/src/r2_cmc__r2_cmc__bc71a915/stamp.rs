@@ -152,13 +152,13 @@ pub(super) fn canonical_temperature_preprocess(
 	let B=A<staged[0];
 	let G;
 	if B{
-	let D=C+(((A-C)-1f64).exp());
+	let D=C+(((A-C)-1f64).va_exp());
 	G=D;
 	}else{
 	let F=A>(E-1f64);
 	oF=F;
 	let J=if F{
-	let I=E-(((E-A)-1f64).exp());
+	let I=E-(((E-A)-1f64).va_exp());
 	I
 	}else{
 	A
@@ -560,7 +560,7 @@ impl Instance {
 		}
 		let AJ=B+(BK*(FO+(BK*FP)));let FQ=AJ<0.11f64;
 		let FS=if FQ{
-		let FR=Z+(0.1f64*(((10f64*(AJ-Z))-B).exp()));
+		let FR=Z+(0.1f64*(((10f64*(AJ-Z))-B).va_exp()));
 		FR
 		}else{
 		AJ
@@ -586,8 +586,8 @@ impl Instance {
 		if FU!=0.0{
 		let AL=V/AG;let BN=BM/ AG;let AM=BO*AL;let BP=(BN* BO)* AM;let BQ=(B+(AM*AM)).sqrt();
 		let N=BR*(AL.abs());let BS=(BN* ((2f64*((AL>=0f64) as u8 as f64))-1f64))* BR;let BT=N*N;
-		let BU=BS* N;let AN=B+(BT*N);let FY=(((B-L)-M)+(L*BQ))+(M*(AN.powf(BV)));
-		let FZ=(((BP+ BP)/ (2f64*BQ))* L)+ (((((BU+ BU)* N)+ (BS* BT))* (BV*((AN+(((AN==0f64) as u8 as f64)*2.2250738585072014e-308f64)).powf(-0.6666666666666667f64))))* M);
+		let BU=BS* N;let AN=B+(BT*N);let FY=(((B-L)-M)+(L*BQ))+(M*(AN.va_powf(BV)));
+		let FZ=(((BP+ BP)/ (2f64*BQ))* L)+ (((((BU+ BU)* N)+ (BS* BT))* (BV*((AN+(((AN==0f64) as u8 as f64)*2.2250738585072014e-308f64)).va_powf(-0.6666666666666667f64))))* M);
 		GB=FY;GC=FZ;
 		}else{
 		GB=B;GC=GA;
@@ -785,3 +785,4 @@ impl Instance {
         0
     }
 }
+use rspice_veriloga_runtime::PortableMath as _;
