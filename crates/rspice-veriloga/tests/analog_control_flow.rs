@@ -389,6 +389,8 @@ fn live_comparisons_size_their_arms_before_comparing() {
         ("+32'd255", 510., 256.),
         ("-32'd255", 0., 4_294_967_042.),
         ("*32'd255", 65_025., 255.),
+        (">>1", 127., 0.),
+        (">>16", 0., 0.),
     ] {
         let f = model(
             "real x;",
