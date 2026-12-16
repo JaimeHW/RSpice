@@ -3356,7 +3356,7 @@ pub mod autodiff {
                     }
                     let mut layer = vec![(target.clone(), assign.expr)];
                     let mut updates = Vec::new();
-                    for _ in 0..plan.order {
+                    for level in 0..plan.order {
                         let mut next = Vec::new();
                         let mut group = Vec::new();
                         for (name, expr) in layer {
@@ -3364,11 +3364,12 @@ pub mod autodiff {
                                 if !ctx.is_shadowed_on(&name, &wrt) {
                                     continue;
                                 }
-                                let derivative = differentiate_with_shadows(
+                                let derivative = derivative_for_order(
                                     arena,
                                     expr,
                                     &wrt,
                                     reads.as_deref().unwrap_or(ctx),
+                                    level + 1 < plan.order,
                                 );
                                 let shadow = ShadowContext::shadow_name(&name, &wrt);
                                 let (var_index, index) = match &assign.index {
@@ -4483,23 +4484,19 @@ pub mod autodiff {
             };
             let axis = arena.ddx_axis(axis);
             let inner = resolve_ddx(arena, expr, shadows);
+            let differentiate = |arena: &mut ExprArena, wrt: &DerivativeWrt| {
+                derivative_for_order(arena, inner, wrt, shadows, true)
+            };
             let resolved = match axis {
                 DdxAxis::Potential {
                     pos: Some(pos),
                     neg: None,
-                } => {
-                    differentiate_with_shadows(arena, inner, &DerivativeWrt::Voltage(pos), shadows)
-                }
+                } => differentiate(arena, &DerivativeWrt::Voltage(pos)),
                 DdxAxis::Potential {
                     pos: None,
                     neg: Some(neg),
                 } => {
-                    let derivative = differentiate_with_shadows(
-                        arena,
-                        inner,
-                        &DerivativeWrt::Voltage(neg),
-                        shadows,
-                    );
+                    let derivative = differentiate(arena, &DerivativeWrt::Voltage(neg));
                     let negated = arena.push(Node::Unary(IrUnaryOp::Neg, derivative));
                     simplify(arena, negated)
                 }
@@ -4510,18 +4507,8 @@ pub mod autodiff {
                     pos: Some(pos),
                     neg: Some(neg),
                 } => {
-                    let d_pos = differentiate_with_shadows(
-                        arena,
-                        inner,
-                        &DerivativeWrt::Voltage(pos),
-                        shadows,
-                    );
-                    let d_neg = differentiate_with_shadows(
-                        arena,
-                        inner,
-                        &DerivativeWrt::Voltage(neg),
-                        shadows,
-                    );
+                    let d_pos = differentiate(arena, &DerivativeWrt::Voltage(pos));
+                    let d_neg = differentiate(arena, &DerivativeWrt::Voltage(neg));
                     let half = arena.push(Node::Const(0.5));
                     let difference = arena.push(Node::Binary(BinaryOp::Sub, d_pos, d_neg));
                     let scaled = arena.push(Node::Binary(BinaryOp::Mul, half, difference));
@@ -4532,12 +4519,7 @@ pub mod autodiff {
                     neg: None,
                 } => arena.push(Node::Const(0.0)),
                 DdxAxis::BranchCurrent { ordinal, reversed } => {
-                    let derivative = differentiate_with_shadows(
-                        arena,
-                        inner,
-                        &DerivativeWrt::BranchCurrent(ordinal),
-                        shadows,
-                    );
+                    let derivative = differentiate(arena, &DerivativeWrt::BranchCurrent(ordinal));
                     if reversed {
                         let negated = arena.push(Node::Unary(IrUnaryOp::Neg, derivative));
                         simplify(arena, negated)
@@ -4901,8 +4883,18 @@ pub mod autodiff {
         wrt: &DerivativeWrt,
         shadows: &ShadowContext,
     ) -> NodeId {
+        derivative_for_order(arena, expr, wrt, shadows, false)
+    }
+
+    fn derivative_for_order(
+        arena: &mut ExprArena,
+        expr: NodeId,
+        wrt: &DerivativeWrt,
+        shadows: &ShadowContext,
+        higher_order: bool,
+    ) -> NodeId {
         let primal_len = arena.len();
-        let derivative = differentiate_raw(arena, expr, wrt, shadows, None);
+        let derivative = differentiate_raw(arena, expr, wrt, shadows, None, higher_order);
         simplify_from(arena, derivative, Some(primal_len))
     }
 
@@ -4923,6 +4915,7 @@ pub mod autodiff {
             &DerivativeWrt::Voltage(0),
             &ShadowContext::empty(),
             Some(derivatives),
+            true,
         );
         simplify_from(arena, derivative, Some(primal_len))
     }
@@ -5095,6 +5088,7 @@ pub mod autodiff {
         wrt: &DerivativeWrt,
         shadows: &ShadowContext,
         variable_derivatives: Option<&HashMap<crate::ir::arena::NameId, NodeId>>,
+        higher_order: bool,
     ) -> NodeId {
         let primal_len = arena.len();
         macro_rules! constant {
@@ -5109,7 +5103,14 @@ pub mod autodiff {
         }
         macro_rules! differentiate {
             ($child:expr) => {
-                differentiate_raw(arena, $child, wrt, shadows, variable_derivatives)
+                differentiate_raw(
+                    arena,
+                    $child,
+                    wrt,
+                    shadows,
+                    variable_derivatives,
+                    higher_order,
+                )
             };
         }
 
@@ -5237,6 +5238,12 @@ pub mod autodiff {
                                 let scaled = binary!(BinaryOp::Mul, two, root);
                                 binary!(BinaryOp::Div, dl, scaled)
                             }
+                            Node::Const(c) if higher_order && c > 0.0 && c < 1.0 => {
+                                let base = power_rule_base_term_base(arena, left, right);
+                                let power = binary!(BinaryOp::Pow, base, right);
+                                let factor = binary!(BinaryOp::Mul, right, power);
+                                arena.push_call(IrFunction::SumProductsDiv, &[dl, factor, base])
+                            }
                             Node::Const(c) => {
                                 let base = power_rule_base_term_base(arena, left, right);
                                 let reduced_exponent = constant!(c - 1.0);
@@ -5248,10 +5255,35 @@ pub mod autodiff {
                             _ => {
                                 let base = power_rule_base_term_base(arena, left, right);
                                 let one = constant!(1.0);
-                                let reduced_exponent = binary!(BinaryOp::Sub, right, one);
-                                let reduced = binary!(BinaryOp::Pow, base, reduced_exponent);
-                                let scaled = binary!(BinaryOp::Mul, right, reduced);
-                                let from_base = binary!(BinaryOp::Mul, dl, scaled);
+                                let from_base = if higher_order {
+                                    let reduced_exponent = binary!(BinaryOp::Sub, right, one);
+                                    // For b<1 form b*u^b*du/u with a scaled
+                                    // product. Its derivative needs u^(b-1),
+                                    // never u^(b-2). For b>=1 keep u^(b-1)
+                                    // with divisor 1, including at u=0.
+                                    let below = binary!(BinaryOp::Lt, right, one);
+                                    let exponent = arena.push(Node::Conditional(
+                                        below,
+                                        right,
+                                        reduced_exponent,
+                                    ));
+                                    let divisor = arena.push(Node::Conditional(below, base, one));
+                                    let power = binary!(BinaryOp::Pow, base, exponent);
+                                    let factor = binary!(BinaryOp::Mul, right, power);
+                                    arena.push_call(
+                                        IrFunction::SumProductsDiv,
+                                        &[dl, factor, divisor],
+                                    )
+                                } else {
+                                    // At b=0 the coefficient vanishes. Avoid
+                                    // overflowing 1/u before multiplication by zero.
+                                    let zero = constant!(0.0);
+                                    let nonzero = binary!(BinaryOp::Ne, right, zero);
+                                    let reduced_exponent = binary!(BinaryOp::Sub, right, nonzero);
+                                    let reduced = binary!(BinaryOp::Pow, base, reduced_exponent);
+                                    let scaled = binary!(BinaryOp::Mul, right, reduced);
+                                    binary!(BinaryOp::Mul, dl, scaled)
+                                };
                                 let power = binary!(BinaryOp::Pow, left, right);
                                 let log = power_rule_guarded_log(arena, left);
                                 let logged = binary!(BinaryOp::Mul, power, log);

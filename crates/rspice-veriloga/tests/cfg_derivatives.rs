@@ -1284,9 +1284,15 @@ fn derivative_domains_share_scalar_and_packed_cfg_rules() {
             0.4472135954999579,
             -0.17888543819998318,
         ),
+        (
+            "ddx(pow((1.25+V(p,n))*1e307,fraction)/pow(1e307,fraction),V(p,n))",
+            0.0,
+            0.21147425268811282,
+            -0.1268845516128677,
+        ),
     ] {
         let artifact = artifact(&format!(
-            "module domains(p,n); inout p,n; electrical p,n; parameter real exponent=1.001; analog I(p,n)<+{expr}; endmodule"
+            "module domains(p,n); inout p,n; electrical p,n; parameter real exponent=1.001; parameter real fraction=0.25; analog I(p,n)<+{expr}; endmodule"
         ));
         let cfg = CfgModel::from_hir(&artifact.hir, &artifact.mir).unwrap();
         let lanes = [

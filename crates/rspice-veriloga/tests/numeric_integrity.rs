@@ -1079,6 +1079,43 @@ mod derivative_domains {
     }
 
     #[test]
+    fn fractional_power_curvature_tracks_runtime_overrides_and_scale() {
+        for scale in [1e-309_f64, 1e-307, 1.0, 1e307] {
+            for exponent in ["0.25", "p"] {
+                let expr = format!(
+                    "ddx(pow((1.25+V(a))*{scale:e},{exponent})/pow({scale:e},{exponent}),V(a))"
+                );
+                let mut dev = model(&expr);
+                for p in [0.25_f64, 0.5, 1.0, 0.0, 0.25] {
+                    if exponent != "p" && p != 0.25 {
+                        continue;
+                    }
+                    dev.try_set_parameter("p", p).unwrap();
+                    check(
+                        &mut dev,
+                        0.0,
+                        p * 1.25_f64.powf(p - 1.0),
+                        p * (p - 1.0) * 1.25_f64.powf(p - 2.0),
+                        &expr,
+                    );
+                }
+            }
+        }
+        let mut dev = model("ddx(pow(V(a),p),V(a))");
+        for p in [-2.0_f64, 0.0, 1.0, 2.0, 3.0] {
+            dev.try_set_parameter("p", p).unwrap();
+            let x = -1.25_f64;
+            check(
+                &mut dev,
+                x,
+                p * x.powf(p - 1.0),
+                p * (p - 1.0) * x.powf(p - 2.0),
+                "integral power curvature",
+            );
+        }
+    }
+
+    #[test]
     fn logarithms_and_roots_preserve_finite_scaled_ratios() {
         // Here dx/x or dx/sqrt(x) would overflow before division
         // by the change-of-base constant or by two.

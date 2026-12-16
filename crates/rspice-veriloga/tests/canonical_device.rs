@@ -1793,9 +1793,16 @@ fn generated_derivative_domains() {
             0.4472135954999579,
             -0.17888543819998318,
         ),
+        (
+            "fractional power",
+            "ddx(pow((1.25+V(p,n))*1e307,fraction)/pow(1e307,fraction),V(p,n))",
+            0.0,
+            0.21147425268811282,
+            -0.1268845516128677,
+        ),
     ] {
         let source = format!(
-            "module gain(p,n); inout p,n; electrical p,n; parameter real exponent=1.001; analog I(p,n)<+{expression}; endmodule"
+            "module gain(p,n); inout p,n; electrical p,n; parameter real exponent=1.001; parameter real fraction=0.25; analog I(p,n)<+{expression}; endmodule"
         );
         let (state, stamp, noise) = generated_parts(&source, label);
         let main = format!(

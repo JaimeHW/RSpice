@@ -6632,6 +6632,22 @@ endmodule
     }
 
     #[test]
+    fn wasm_scaled_runtime_power_curvature() {
+        for scale in [1e-309_f64, 1e-307, 1e307] {
+            for p in [0.25_f64, 0.5, 1.0, 0.0] {
+                let expr = format!("ddx(pow((1.25+V(a))*{scale:e},p)/pow({scale:e},p),V(a))");
+                check_derivative_domain(
+                    &expr,
+                    0.0,
+                    p,
+                    p * 1.25_f64.powf(p - 1.0),
+                    p * (p - 1.0) * 1.25_f64.powf(p - 2.0),
+                );
+            }
+        }
+    }
+
+    #[test]
     fn wasm_scaled_logarithms_and_half_powers() {
         for scale in [1e-309_f64, 1e307, 1e308] {
             for (op, change) in [("ln", 1.0), ("log", std::f64::consts::LN_10)] {

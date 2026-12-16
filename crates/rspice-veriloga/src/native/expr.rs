@@ -4188,6 +4188,16 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         Ok(())
     }
 
+    // b - (b != 0) preserves the ordinary power rule and avoids
+    // evaluating a potentially overflowing reciprocal when b=0.
+    fn lower_reduced_exponent(&mut self, right: ExprId) -> JitResult<()> {
+        self.lower(right)?;
+        self.lower(right)?;
+        self.push(NativeOp::Const(0.0))?;
+        self.append_compare("Ne")?;
+        self.append_arithmetic("Sub")
+    }
+
     fn lower_pow_derivative(
         &mut self,
         left: ExprId,
@@ -4195,6 +4205,9 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         wrt: CanonicalDerivativeAxis,
     ) -> JitResult<()> {
         if let Some(exponent) = self.constant_number(right) {
+            if exponent == 0.0 {
+                return self.push(NativeOp::Const(0.0));
+            }
             if exponent == 0.5 {
                 return self.lower_root_derivative(left, Some(right), wrt, None);
             }
@@ -4218,9 +4231,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         if !left_zero {
             self.lower(right)?;
             self.lower_power_rule_base(left, right, 1.0)?;
-            self.lower(right)?;
-            self.push(NativeOp::Const(1.0))?;
-            self.append_arithmetic("Sub")?;
+            self.lower_reduced_exponent(right)?;
             self.append_binary_math("Pow")?;
             self.append_arithmetic("Mul")?;
             self.lower_derivative(left, wrt)?;
@@ -4295,6 +4306,60 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         self.append_unary(NativeOp::UnaryMath(UnaryMathOp::Log))
     }
 
+    /// The base curvature is b*(b-1)*u^(b-2)*u1*u2. For b<1
+    /// retain u^(b-1), apply one tangent, then use a scaled product
+    /// with the other tangent and divide by u. One power in either case.
+    fn lower_base_curvature(
+        &mut self,
+        left: ExprId,
+        right: ExprId,
+        first: CanonicalDerivativeAxis,
+        second: CanonicalDerivativeAxis,
+    ) -> JitResult<()> {
+        let literal = self.constant_number(right);
+        self.lower_power_rule_base(left, right, 2.0)?;
+        if let Some(b) = literal {
+            self.push(NativeOp::Const(if b > 0.0 && b < 1.0 {
+                b - 1.0
+            } else {
+                b - 2.0
+            }))?;
+            self.append_binary_math("Pow")?;
+            self.push(NativeOp::Const(b * (b - 1.0)))?;
+        } else {
+            // At b=0 and b=1 the coefficient vanishes. At both
+            // endpoints the exponent below is zero, avoiding 0*infinity.
+            self.lower_reduced_exponent(right)?;
+            self.lower(right)?;
+            self.push(NativeOp::Const(1.0))?;
+            self.append_compare("Gt")?;
+            self.append_arithmetic("Sub")?;
+            self.append_binary_math("Pow")?;
+            self.lower(right)?;
+            self.lower(right)?;
+            self.push(NativeOp::Const(1.0))?;
+            self.append_arithmetic("Sub")?;
+            self.append_arithmetic("Mul")?;
+        }
+        self.append_arithmetic("Mul")?;
+        self.lower_derivative(left, first)?;
+        self.append_arithmetic("Mul")?;
+        self.lower_derivative(left, second)?;
+        match literal {
+            Some(b) if b > 0.0 && b < 1.0 => self.lower_power_rule_base(left, right, 2.0)?,
+            Some(_) => return self.append_arithmetic("Mul"),
+            None => {
+                self.lower(right)?;
+                self.push(NativeOp::Const(1.0))?;
+                self.append_compare("Lt")?;
+                self.lower_power_rule_base(left, right, 2.0)?;
+                self.push(NativeOp::Const(1.0))?;
+                self.append_ifelse()?;
+            }
+        }
+        self.append_sum_products_div(1)
+    }
+
     fn lower_pow_second_derivative(
         &mut self,
         left: ExprId,
@@ -4319,18 +4384,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
 
         let first_coefficient = exponent * (exponent - 1.0);
         if first_coefficient.to_bits() != 0.0_f64.to_bits() && !(left_a_zero || left_b_zero) {
-            self.lower_derivative(left, first)?;
-            self.lower_derivative(left, second)?;
-            self.append_arithmetic("Mul")?;
-            self.push(NativeOp::Const(first_coefficient))?;
-            // `a^(b−2)`: one power lower than the first-order rule's, so the
-            // guard is asked about `b − 1` and skips the nudge for `b ≥ 2`,
-            // which is where this factor stops being singular.
-            self.lower_power_rule_base(left, right, 2.0)?;
-            self.push(NativeOp::Const(exponent - 2.0))?;
-            self.append_binary_math("Pow")?;
-            self.append_arithmetic("Mul")?;
-            self.append_arithmetic("Mul")?;
+            self.lower_base_curvature(left, right, first, second)?;
             emitted = true;
         }
 
@@ -4376,23 +4430,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         if right_a_zero && right_b_zero && right_ab_zero {
             let mut emitted = false;
             if !(left_a_zero || left_b_zero) {
-                self.lower_derivative(left, first)?;
-                self.lower_derivative(left, second)?;
-                self.append_arithmetic("Mul")?;
-                self.lower(right)?;
-                self.lower(right)?;
-                self.push(NativeOp::Const(1.0))?;
-                self.append_arithmetic("Sub")?;
-                self.append_arithmetic("Mul")?;
-                // Nothing here can read the exponent as a constant, so both
-                // factors take the guard unconditionally.
-                self.lower_power_rule_base(left, right, 2.0)?;
-                self.lower(right)?;
-                self.push(NativeOp::Const(2.0))?;
-                self.append_arithmetic("Sub")?;
-                self.append_binary_math("Pow")?;
-                self.append_arithmetic("Mul")?;
-                self.append_arithmetic("Mul")?;
+                self.lower_base_curvature(left, right, first, second)?;
                 emitted = true;
             }
             if !left_ab_zero {
@@ -4505,21 +4543,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
 
         // (iii) a^(b−2)·b·(b−1)·a_x·a_y
         if !(left_a_zero || left_b_zero) {
-            self.lower_power_rule_base(left, right, 2.0)?;
-            self.lower(right)?;
-            self.push(NativeOp::Const(2.0))?;
-            self.append_arithmetic("Sub")?;
-            self.append_binary_math("Pow")?;
-            self.lower(right)?;
-            self.append_arithmetic("Mul")?;
-            self.lower(right)?;
-            self.push(NativeOp::Const(1.0))?;
-            self.append_arithmetic("Sub")?;
-            self.append_arithmetic("Mul")?;
-            self.lower_derivative(left, first)?;
-            self.append_arithmetic("Mul")?;
-            self.lower_derivative(left, second)?;
-            self.append_arithmetic("Mul")?;
+            self.lower_base_curvature(left, right, first, second)?;
             if emitted {
                 self.append_arithmetic("Add")?;
             }

@@ -1741,10 +1741,54 @@ impl<'a> ScalarDdxBuilder<'a> {
                         let scaled = self.push_binary(CfgBinaryOp::Mul, two, root);
                         return self.push_binary(CfgBinaryOp::Div, derivative, scaled);
                     }
-                    let exponent = self.push_binary(CfgBinaryOp::Sub, right, self.one);
-                    let reduced = self.push_binary(CfgBinaryOp::Pow, base, exponent);
-                    let factor = self.push_binary(CfgBinaryOp::Mul, right, reduced);
-                    self.push_binary(CfgBinaryOp::Mul, derivative, factor)
+                    // This scalar result will itself be differentiated.
+                    // For b<1, form b*u^b*du/u rather than differentiating
+                    // u^(b-1) into u^(b-2). The latter loses finite curvature
+                    // at extreme biases. Keep the ordinary packed rule cheap.
+                    let (exponent, divisor) = match self.values[usize::from(right)].kind {
+                        CfgValueKind::RealConstant(b) if b > 0.0 && b < 1.0 => (right, base),
+                        CfgValueKind::RealConstant(_) => {
+                            let exponent = self.push_binary(CfgBinaryOp::Sub, right, self.one);
+                            let reduced = self.push_binary(CfgBinaryOp::Pow, base, exponent);
+                            let factor = self.push_binary(CfgBinaryOp::Mul, right, reduced);
+                            return self.push_binary(CfgBinaryOp::Mul, derivative, factor);
+                        }
+                        _ => {
+                            let below = self.push_typed(
+                                CfgValueType::Boolean,
+                                CfgBinaryOp::Lt,
+                                right,
+                                self.one,
+                            );
+                            let reduced = self.push_binary(CfgBinaryOp::Sub, right, self.one);
+                            let exponent = self.push(
+                                CfgValueType::Real,
+                                CfgValueKind::Select {
+                                    condition: below,
+                                    then_value: right,
+                                    else_value: reduced,
+                                },
+                            );
+                            let divisor = self.push(
+                                CfgValueType::Real,
+                                CfgValueKind::Select {
+                                    condition: below,
+                                    then_value: base,
+                                    else_value: self.one,
+                                },
+                            );
+                            (exponent, divisor)
+                        }
+                    };
+                    let power = self.push_binary(CfgBinaryOp::Pow, base, exponent);
+                    let factor = self.push_binary(CfgBinaryOp::Mul, right, power);
+                    self.push(
+                        CfgValueType::Real,
+                        CfgValueKind::SumProductsDiv {
+                            terms: vec![(derivative, factor)],
+                            divisor,
+                        },
+                    )
                 });
                 // `a^b · ln(a)` is defined only for `a > 0`. At `a = 0` the
                 // power is 0 and the logarithm −∞, and IEEE makes their
@@ -3144,7 +3188,24 @@ impl<'a> AdBuilder<'a> {
                         let scaled = self.push_binary(CfgBinaryOp::Mul, two, root);
                         return self.lane_scalar(CfgBinaryOp::Div, d_left, scaled);
                     }
-                    let exponent = self.push_binary(CfgBinaryOp::Sub, right, self.one);
+                    // b=0 gives a zero coefficient. Do not evaluate 1/u
+                    // in that case: u may be nonzero but subnormal.
+                    let exponent = match self.values[usize::from(right)].kind {
+                        CfgValueKind::RealConstant(0.0) => right,
+                        CfgValueKind::RealConstant(_) => {
+                            self.push_binary(CfgBinaryOp::Sub, right, self.one)
+                        }
+                        _ => {
+                            let zero = self.constant(0.0);
+                            let nonzero = self.push_typed(
+                                CfgValueType::Boolean,
+                                CfgBinaryOp::Ne,
+                                right,
+                                zero,
+                            );
+                            self.push_binary(CfgBinaryOp::Sub, right, nonzero)
+                        }
+                    };
                     let reduced = self.push_binary(CfgBinaryOp::Pow, base, exponent);
                     let scaled = self.push_binary(CfgBinaryOp::Mul, right, reduced);
                     self.scale(d_left, scaled)
