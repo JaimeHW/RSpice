@@ -8,6 +8,7 @@
 //! simply leaves the original (conservative) derivative in place.
 pub(crate) const PROOF_BUDGET: usize = 64;
 
+#[derive(Clone, Copy)]
 pub(crate) enum Relation {
     Less,
     Greater,
@@ -19,9 +20,12 @@ pub(crate) enum Relation {
 pub(crate) enum Flat<T> {
     Never,
     Always,
+    /// A predicate already computed along the incoming path.
+    Predicate(T),
     Less(T, T),
     Unequal(T, T),
     Both(Box<Self>, Box<Self>),
+    Select(T, Box<Self>, Box<Self>),
 }
 
 impl<T> Flat<T> {
@@ -34,6 +38,23 @@ impl<T> Flat<T> {
             (Self::Never, _) | (_, Self::Never) => Self::Never,
             (Self::Always, x) | (x, Self::Always) => x,
             (x, y) => Self::Both(Box::new(x), Box::new(y)),
+        }
+    }
+
+    /// Preserve the guard when either arm has its own local predicate.
+    /// A predicate for an untaken arm must never be evaluated.
+    pub(crate) fn branch(
+        op: Relation,
+        condition: T,
+        left: T,
+        right: T,
+        yes: Self,
+        no: Self,
+    ) -> Self {
+        if matches!(yes, Self::Always | Self::Never) && matches!(no, Self::Always | Self::Never) {
+            Self::choice(op, left, right, yes.unconditional(), no.unconditional())
+        } else {
+            Self::Unequal(left, right).both(Self::Select(condition, Box::new(yes), Box::new(no)))
         }
     }
 

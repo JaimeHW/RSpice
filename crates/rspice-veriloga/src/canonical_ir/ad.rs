@@ -1333,6 +1333,18 @@ impl<'a> ScalarDdxBuilder<'a> {
             .collect()
     }
 
+    fn flat_path(&mut self, input: ValueId, lane: usize) -> crate::derivative_rules::Flat<ValueId> {
+        activity::Proof {
+            choices: &mut self.choices,
+            source: self.source,
+            values: &mut self.values,
+            blocks: &mut self.blocks,
+            emitted: &mut self.emitted,
+            lane,
+        }
+        .path(input, |value| self.live.contains(value, lane))
+    }
+
     fn scalar_rule(
         &mut self,
         result: ValueId,
@@ -1343,9 +1355,7 @@ impl<'a> ScalarDdxBuilder<'a> {
             CfgValueKind::Unary { op, input } => {
                 let derivative = self.derivative(*input, lane)?;
                 let argument = if let Some(safe) = activity::regular_argument(*op) {
-                    let flat = self
-                        .choices
-                        .path(self.source, *input, |value| self.live.contains(value, lane));
+                    let flat = self.flat_path(*input, lane);
                     let safe = self.constant(safe);
                     activity::protect(*input, safe, flat, |ty, kind| self.push(ty, kind))
                 } else {
@@ -1848,11 +1858,7 @@ impl<'a> ScalarDdxBuilder<'a> {
                 if d_left.is_none() && d_right.is_none() {
                     return None;
                 }
-                let live = |value| self.live.contains(value, lane);
-                let flat = self
-                    .choices
-                    .path(self.source, left, live)
-                    .both(self.choices.path(self.source, right, live));
+                let flat = self.flat_path(left, lane).both(self.flat_path(right, lane));
                 let left = activity::protect(left, self.one, flat, |ty, kind| self.push(ty, kind));
                 let (_, left, right) =
                     normalized_coordinates(left, right, |kind| self.push(CfgValueType::Real, kind));
@@ -2728,6 +2734,20 @@ impl<'a> AdBuilder<'a> {
 
     // ---- the rules ---------------------------------------------------------
 
+    fn flat_path(&mut self, input: ValueId) -> crate::derivative_rules::Flat<ValueId> {
+        let flat = activity::Proof {
+            choices: &mut self.choices,
+            source: self.source,
+            values: &mut self.values,
+            blocks: &mut self.blocks,
+            emitted: &mut self.emitted,
+            lane: 0,
+        }
+        .path(input, |value| self.target[usize::from(value)].is_some());
+        self.derivatives.resize(self.values.len(), None);
+        flat
+    }
+
     /// The packed derivative of `result`, laid out over the shape liveness
     /// proved it needs.
     fn rule(&mut self, result: ValueId) -> Option<ValueId> {
@@ -2751,9 +2771,7 @@ impl<'a> AdBuilder<'a> {
             CfgValueKind::Unary { op, input } => {
                 let derivative = self.derivatives[usize::from(*input)]?;
                 let argument = if let Some(safe) = activity::regular_argument(*op) {
-                    let flat = self.choices.path(self.source, *input, |value| {
-                        self.target[usize::from(value)].is_some()
-                    });
+                    let flat = self.flat_path(*input);
                     let safe = self.constant(safe);
                     activity::protect(*input, safe, flat, |ty, kind| self.push(ty, kind))
                 } else {
@@ -3262,11 +3280,7 @@ impl<'a> AdBuilder<'a> {
                 if d_left.is_none() && d_right.is_none() {
                     return None;
                 }
-                let live = |value| self.target[usize::from(value)].is_some();
-                let flat = self
-                    .choices
-                    .path(self.source, left, live)
-                    .both(self.choices.path(self.source, right, live));
+                let flat = self.flat_path(left).both(self.flat_path(right));
                 let left = activity::protect(left, self.one, flat, |ty, kind| self.push(ty, kind));
                 let (_, left, right) =
                     normalized_coordinates(left, right, |kind| self.push(CfgValueType::Real, kind));

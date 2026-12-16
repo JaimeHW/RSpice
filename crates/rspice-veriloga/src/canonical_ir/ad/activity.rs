@@ -1,20 +1,30 @@
 //! Prove local constancy before taking a potentially singular partial.
 //! Keep inactive inputs out of the factor, without changing the primal.
 use super::{
-    CfgBinaryOp, CfgFunction, CfgTerminator, CfgUnaryOp, CfgValueKind, CfgValueType, ValueId,
+    BlockId, CfgBinaryOp, CfgBlock, CfgFunction, CfgInstruction, CfgTerminator, CfgUnaryOp,
+    CfgValue, CfgValueKind, CfgValueType, ValueId, reverse_postorder,
 };
 use crate::derivative_rules::{Flat, Relation};
 use std::cell::OnceCell;
 use std::collections::HashMap;
 
-type Diamond = (ValueId, ValueId, ValueId);
-#[derive(Default)]
-pub(super) struct Choices(OnceCell<HashMap<ValueId, Diamond>>);
+#[derive(Clone, Copy)]
+struct Diamond {
+    condition: ValueId,
+    join: BlockId,
+    arms: [(BlockId, ValueId); 2],
+}
 
-/// A simple SSA diamond has one dominating condition, two disjoint arms
-/// and a two-way join. Carry only the condition into the proof at the join.
-/// Arm-local values do not dominate it. Leave loop headers and other joins
-/// conservative. Build the index only when a singular input has a merge.
+#[derive(Default)]
+pub(super) struct Choices {
+    diamonds: OnceCell<HashMap<ValueId, Diamond>>,
+    // One Boolean per reached join and scalar axis (or packed row).
+    gates: HashMap<(ValueId, usize), ValueId>,
+}
+
+/// A structured SSA diamond has one dominating condition and two disjoint
+/// arms. Process inner diamonds first so an arm containing a ternary still
+/// has one known exit. Loops and irregular joins remain conservative.
 fn diamonds(source: &CfgFunction) -> HashMap<ValueId, Diamond> {
     let mut incoming = vec![0usize; source.blocks.len()];
     for block in &source.blocks {
@@ -33,59 +43,114 @@ fn diamonds(source: &CfgFunction) -> HashMap<ValueId, Diamond> {
             _ => {}
         }
     }
+    let mut exits = vec![None; source.blocks.len()];
     let mut choices = HashMap::new();
-    for block in &source.blocks {
-        let CfgTerminator::Branch {
-            condition,
-            then_target,
-            else_target,
-            ..
-        } = block.terminator
-        else {
-            continue;
+    for id in reverse_postorder(source).into_iter().rev() {
+        let block = source.block(id);
+        let (condition, yes, no) = match block.terminator {
+            CfgTerminator::Jump { .. } => {
+                exits[usize::from(id)] = Some(id);
+                continue;
+            }
+            CfgTerminator::Branch {
+                condition,
+                then_target,
+                else_target,
+                ..
+            } => (condition, then_target, else_target),
+            _ => continue,
         };
-        if incoming[usize::from(then_target)] != 1 || incoming[usize::from(else_target)] != 1 {
+        if incoming[usize::from(yes)] != 1 || incoming[usize::from(no)] != 1 {
             continue;
         }
-        let CfgTerminator::Jump { target, args: a } = &source.block(then_target).terminator else {
+        let (Some(a), Some(b)) = (exits[usize::from(yes)], exits[usize::from(no)]) else {
+            continue;
+        };
+        let CfgTerminator::Jump {
+            target: join,
+            args: left,
+        } = &source.block(a).terminator
+        else {
             continue;
         };
         let CfgTerminator::Jump {
             target: other,
-            args: b,
-        } = &source.block(else_target).terminator
+            args: right,
+        } = &source.block(b).terminator
         else {
             continue;
         };
-        if target != other || incoming[usize::from(*target)] != 2 {
+        if a == b || join != other || incoming[usize::from(*join)] != 2 {
             continue;
         }
-        for ((&param, &x), &y) in source.block(*target).params.iter().zip(a).zip(b) {
-            choices.insert(param, (condition, x, y));
+        exits[usize::from(id)] = exits[usize::from(*join)];
+        for ((&param, &x), &y) in source.block(*join).params.iter().zip(left).zip(right) {
+            choices.insert(
+                param,
+                Diamond {
+                    condition,
+                    join: *join,
+                    arms: [(a, x), (b, y)],
+                },
+            );
         }
     }
     choices
 }
 
-impl Choices {
-    pub(super) fn path(
-        &self,
-        source: &CfgFunction,
-        input: ValueId,
-        live: impl Fn(ValueId) -> bool,
-    ) -> Flat<ValueId> {
-        // SSA expressions can share operands. Bound the proof search for
-        // this factor even when its dependency DAG is very deep or wide.
-        let mut remaining = crate::derivative_rules::PROOF_BUDGET;
-        self.visit(source, input, &live, &mut remaining)
+/// The two AD builders have different derivative layouts. The scalar
+/// predicates use only the original SSA values and the same block graph.
+pub(super) struct Proof<'a> {
+    pub choices: &'a mut Choices,
+    pub source: &'a CfgFunction,
+    pub values: &'a mut Vec<CfgValue>,
+    pub blocks: &'a mut [CfgBlock],
+    pub emitted: &'a mut Vec<CfgInstruction>,
+    pub lane: usize,
+}
+
+impl Proof<'_> {
+    pub(super) fn path(&mut self, input: ValueId, live: impl Fn(ValueId) -> bool) -> Flat<ValueId> {
+        // SSA expressions can share operands. Bound the search even on
+        // deep or very wide DAGs, including traversal across merges.
+        let mut budget = crate::derivative_rules::PROOF_BUDGET;
+        self.visit(input, &live, &mut budget, None)
+    }
+
+    fn value(&mut self, kind: CfgValueKind) -> ValueId {
+        let id = ValueId::from(self.values.len());
+        self.values.push(CfgValue {
+            id,
+            value_type: CfgValueType::Boolean,
+            kind,
+        });
+        id
+    }
+
+    fn emit(&mut self, at: Option<BlockId>, kind: CfgValueKind) -> ValueId {
+        let result = self.value(kind);
+        let instructions = match at {
+            Some(block) => &mut self.blocks[usize::from(block)].instructions,
+            None => self.emitted,
+        };
+        instructions.push(CfgInstruction { result });
+        result
+    }
+
+    fn flag(&mut self, flat: Flat<ValueId>, at: Option<BlockId>) -> ValueId {
+        match flat {
+            Flat::Always => self.value(CfgValueKind::BooleanConstant(true)),
+            Flat::Never => self.value(CfgValueKind::BooleanConstant(false)),
+            _ => predicate(flat, &mut |_, kind| self.emit(at, kind)),
+        }
     }
 
     fn visit(
-        &self,
-        source: &CfgFunction,
+        &mut self,
         id: ValueId,
         live: &impl Fn(ValueId) -> bool,
         budget: &mut usize,
+        at: Option<BlockId>,
     ) -> Flat<ValueId> {
         if !live(id) {
             return Flat::Always;
@@ -94,18 +159,24 @@ impl Choices {
             return Flat::Never;
         }
         *budget -= 1;
-        let (condition, a, b) = match source.value(id).kind {
+        let source = self.source;
+        let (condition, a, b, diamond) = match source.value(id).kind {
             CfgValueKind::BlockParameter => {
-                let Some(&choice) = self.0.get_or_init(|| diamonds(source)).get(&id) else {
+                let Some(&d) = self
+                    .choices
+                    .diamonds
+                    .get_or_init(|| diamonds(source))
+                    .get(&id)
+                else {
                     return Flat::Never;
                 };
-                choice
+                (d.condition, d.arms[0].1, d.arms[1].1, Some(d))
             }
             CfgValueKind::Select {
                 condition,
                 then_value,
                 else_value,
-            } => (condition, then_value, else_value),
+            } => (condition, then_value, else_value, None),
             CfgValueKind::Binary {
                 op: op @ (CfgBinaryOp::Max | CfgBinaryOp::Min),
                 left,
@@ -128,16 +199,16 @@ impl Choices {
                 left,
                 right,
             } => {
-                let a = self.visit(source, left, live, budget);
+                let a = self.visit(left, live, budget, at);
                 if matches!(a, Flat::Never) {
                     return Flat::Never;
                 }
-                return a.both(self.visit(source, right, live, budget));
+                return a.both(self.visit(right, live, budget, at));
             }
             CfgValueKind::Unary {
                 op: CfgUnaryOp::Neg,
                 input,
-            } => return self.visit(source, input, live, budget),
+            } => return self.visit(input, live, budget, at),
             _ => return Flat::Never,
         };
         let CfgValueKind::Binary { op, left, right } = source.value(condition).kind else {
@@ -150,8 +221,90 @@ impl Choices {
             CfgBinaryOp::Eq => Relation::Equal,
             _ => return Flat::Never,
         };
-        Flat::choice(cmp, left, right, !live(a), !live(b))
+        // A literal index chooses a slot even on exact equality. Use the
+        // runtime bounds/rounding operation, without suppressing a bad index.
+        if diamond.is_none()
+            && op == CfgBinaryOp::Eq
+            && let CfgValueKind::ArrayIndex { input, lower, len } = source.value(left).kind
+            && let CfgValueKind::RealConstant(index) = source.value(input).kind
+            && let CfgValueKind::RealConstant(member) = source.value(right).kind
+            && let Ok(offset) =
+                crate::array_index::checked_array_slot(index, 0, len as usize, lower)
+        {
+            return self.visit(
+                if offset as f64 == member { a } else { b },
+                live,
+                budget,
+                at,
+            );
+        }
+        let stable = Flat::Unequal(left, right);
+        if let Some(&gate) = self.choices.gates.get(&(id, self.lane)) {
+            return stable.both(Flat::Predicate(gate));
+        }
+        let yes = self.visit(a, live, budget, diamond.map(|d| d.arms[0].0).or(at));
+        let no = self.visit(b, live, budget, diamond.map(|d| d.arms[1].0).or(at));
+        if matches!(yes, Flat::Always | Flat::Never) && matches!(no, Flat::Always | Flat::Never) {
+            return Flat::choice(cmp, left, right, yes.unconditional(), no.unconditional());
+        }
+        let gate = if let Some(d) = diamond {
+            // Neither arm's values dominate the join. Emit each witness
+            // where its operands are available and pass just its Boolean
+            // along the edge. No arithmetic moves across a branch.
+            let gate = self.value(CfgValueKind::BlockParameter);
+            self.blocks[usize::from(d.join)].params.push(gate);
+            for ((pred, _), proof) in d.arms.into_iter().zip([yes, no]) {
+                let flag = self.flag(proof, Some(pred));
+                let CfgTerminator::Jump { args, .. } =
+                    &mut self.blocks[usize::from(pred)].terminator
+                else {
+                    unreachable!()
+                };
+                args.push(flag);
+            }
+            self.choices.gates.insert((id, self.lane), gate);
+            gate
+        } else {
+            // Select operands are already available here. The IR admits
+            // numerical selects only, so compose strict Boolean predicates.
+            let taken = Flat::choice(cmp, left, right, true, false).both(yes);
+            let skipped = Flat::choice(cmp, left, right, false, true).both(no);
+            if matches!(taken, Flat::Never) {
+                return skipped;
+            }
+            if matches!(skipped, Flat::Never) {
+                return taken;
+            }
+            let left = self.flag(taken, at);
+            let right = self.flag(skipped, at);
+            return Flat::Predicate(self.emit(
+                at,
+                CfgValueKind::Binary {
+                    op: CfgBinaryOp::Or,
+                    left,
+                    right,
+                },
+            ));
+        };
+        stable.both(Flat::Predicate(gate))
     }
+}
+
+fn predicate(
+    flat: Flat<ValueId>,
+    emit: &mut impl FnMut(CfgValueType, CfgValueKind) -> ValueId,
+) -> ValueId {
+    let (op, left, right) = match flat {
+        Flat::Predicate(id) => return id,
+        Flat::Less(a, b) => (CfgBinaryOp::Lt, a, b),
+        Flat::Unequal(a, b) => (CfgBinaryOp::Ne, a, b),
+        Flat::Both(a, b) => (CfgBinaryOp::And, predicate(*a, emit), predicate(*b, emit)),
+        _ => unreachable!(),
+    };
+    emit(
+        CfgValueType::Boolean,
+        CfgValueKind::Binary { op, left, right },
+    )
 }
 
 pub(super) fn regular_argument(op: CfgUnaryOp) -> Option<f64> {
@@ -169,21 +322,6 @@ pub(super) fn protect(
     flat: Flat<ValueId>,
     mut emit: impl FnMut(CfgValueType, CfgValueKind) -> ValueId,
 ) -> ValueId {
-    fn predicate(
-        flat: Flat<ValueId>,
-        emit: &mut impl FnMut(CfgValueType, CfgValueKind) -> ValueId,
-    ) -> ValueId {
-        let (op, left, right) = match flat {
-            Flat::Less(a, b) => (CfgBinaryOp::Lt, a, b),
-            Flat::Unequal(a, b) => (CfgBinaryOp::Ne, a, b),
-            Flat::Both(a, b) => (CfgBinaryOp::And, predicate(*a, emit), predicate(*b, emit)),
-            _ => unreachable!(),
-        };
-        emit(
-            CfgValueType::Boolean,
-            CfgValueKind::Binary { op, left, right },
-        )
-    }
     match flat {
         Flat::Never => input,
         Flat::Always => safe,

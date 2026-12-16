@@ -1269,6 +1269,19 @@ fn derivative_domains_share_scalar_and_packed_cfg_rules() {
         ),
         ("pow(abs(V(p,n)),exponent)", 0.0, 0.0, 0.0),
         ("sqrt(V(p,n)>1.0?V(p,n)-1.0:0.0)", 0.0, 0.0, 0.0),
+        ("sqrt(V(p,n)<2.0?max(0,V(p,n)-1.0):1.0)", 0.0, 0.0, 0.0),
+        (
+            "ddx(sqrt(V(p,n)<2.0?max(0,V(p,n)-1.0):1.0),V(p,n))",
+            0.0,
+            0.0,
+            0.0,
+        ),
+        (
+            "ddx(sqrt(V(p,n)<2.0?max(0,V(p,n)-1.0):1.0),V(p,n))",
+            1.25,
+            1.0,
+            -2.0,
+        ),
         ("ddx(sqrt(max(V(p,n)-1.0,0.0)),V(p,n))", 0.0, 0.0, 0.0),
         ("ddx(sqrt(max(V(p,n)-1.0,0.0)),V(p,n))", 1.25, 1.0, -2.0),
         (

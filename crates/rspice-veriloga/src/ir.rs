@@ -3303,10 +3303,12 @@ pub mod autodiff {
         for item in items {
             match item {
                 IrAssignmentItem::Assign(assign) => {
-                    let target = &variables[assign.var_index].name;
-                    if let Some(&mask) = layout.shadowed.get(target) {
-                        reads.shadowed.insert(target.clone(), mask);
-                        reads.selections.remove(target);
+                    let len = assign.index.as_ref().map_or(1, |index| index.len);
+                    for var in &variables[assign.var_index..assign.var_index + len] {
+                        reads.selections.remove(&var.name);
+                        if let Some(&mask) = layout.shadowed.get(&var.name) {
+                            reads.shadowed.insert(var.name.clone(), mask);
+                        }
                     }
                 }
                 IrAssignmentItem::Loop { body, .. } => {
@@ -3314,6 +3316,83 @@ pub mod autodiff {
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// Resolve literal indices and integer locals whose reaching definition
+    /// is a literal. A write with any other index invalidates every possible
+    /// member. Never re-evaluate the index or a mutable operand at a later read.
+    fn record_selection(
+        arena: &mut ExprArena,
+        assign: &VarAssignment,
+        variables: &[VarDef],
+        reads: &mut ShadowContext,
+    ) {
+        let mut slot = assign.var_index;
+        if let Some(indexed) = &assign.index {
+            let index = match *arena.node(indexed.index) {
+                Node::Var(name) => reads.selections.get(arena.name(name)).copied(),
+                _ => Some(indexed.index),
+            };
+            let known = index.and_then(|id| match *arena.node(id) {
+                Node::Const(value) => {
+                    crate::array_index::checked_array_slot(value, slot, indexed.len, indexed.lower)
+                        .ok()
+                }
+                _ => None,
+            });
+            let Some(resolved) = known else {
+                for var in &variables[slot..slot + indexed.len] {
+                    reads.selections.remove(&var.name);
+                }
+                return;
+            };
+            slot = resolved;
+        }
+        let target = &variables[slot].name;
+        let mut selection = assign.expr;
+        // Guard folding produces "condition ? written : previous".
+        // Bind the retained arm now, before overwriting the old definition.
+        if let Node::Conditional(condition, yes, no) = *arena.node(selection)
+            && let Node::Var(name) = *arena.node(no)
+            && arena.name(name) == target
+            && let Some(&previous) = reads.selections.get(target)
+        {
+            let condition = match *arena.node(condition) {
+                Node::Var(guard) => reads
+                    .selections
+                    .get(arena.name(guard))
+                    .copied()
+                    .unwrap_or(condition),
+                _ => condition,
+            };
+            selection = arena.push(Node::Conditional(condition, yes, previous));
+        }
+        let mut budget = crate::derivative_rules::PROOF_BUDGET;
+        if matches!(
+            arena.node(selection),
+            Node::Const(_)
+                | Node::Param(_)
+                | Node::Conditional(..)
+                | Node::Binary(
+                    BinaryOp::Lt
+                        | BinaryOp::Gt
+                        | BinaryOp::Le
+                        | BinaryOp::Ge
+                        | BinaryOp::Eq
+                        | BinaryOp::Ne,
+                    ..
+                )
+                | Node::Call {
+                    func: IrFunction::Min | IrFunction::Max,
+                    ..
+                }
+                | Node::Unary(IrUnaryOp::Neg | IrUnaryOp::Pos | IrUnaryOp::ToReal, _)
+        ) && stable_selector(arena, selection, &mut budget)
+        {
+            reads.selections.insert(target.clone(), selection);
+        } else {
+            reads.selections.remove(target);
         }
     }
 
@@ -3399,27 +3478,15 @@ pub mod autodiff {
                     // scalar read sees only the latest reaching assignment.
                     // A conditional write already carries its untaken value
                     // in the expression, and an array write may alias any slot.
-                    if let Some(reads) = reads.as_deref_mut()
-                        && let Some(&allocated) = ctx.shadowed.get(&target)
-                        && !families.contains_key(&target)
-                    {
-                        let mask = derivative_axes(arena, assign.expr, &reads.shadowed, num_nodes);
-                        // Loop and array inputs may conservatively carry more
-                        // axes than reach this particular scalar destination.
-                        let mut budget = crate::derivative_rules::PROOF_BUDGET;
-                        if matches!(
-                            arena.node(assign.expr),
-                            Node::Call {
-                                func: IrFunction::Min | IrFunction::Max,
-                                ..
-                            } | Node::Conditional(..)
-                        ) && stable_selector(arena, assign.expr, &mut budget)
+                    if let Some(reads) = reads.as_deref_mut() {
+                        record_selection(arena, &assign, variables, reads);
+                        if let Some(&allocated) = ctx.shadowed.get(&target)
+                            && !families.contains_key(&target)
                         {
-                            reads.selections.insert(target.clone(), assign.expr);
-                        } else {
-                            reads.selections.remove(&target);
+                            let mask =
+                                derivative_axes(arena, assign.expr, &reads.shadowed, num_nodes);
+                            reads.shadowed.insert(target, mask & allocated);
                         }
-                        reads.shadowed.insert(target, mask & allocated);
                     }
                     if stage {
                         // The primal itself reads the old derivative shadows.
@@ -4944,8 +5011,7 @@ pub mod autodiff {
     }
 
     /// Recognize strict selections through arithmetic such as 1 - max(x,0).
-    /// Do not replay a discarded arm to decide activity. For a conditional
-    /// we need only the selector and the two static dependency masks.
+    /// Only inspect a nested predicate on the path that supplied the primal.
     fn flat_path(
         arena: &ExprArena,
         expr: NodeId,
@@ -5008,13 +5074,7 @@ pub mod autodiff {
                     BinaryOp::Ne => Relation::Unequal,
                     _ => return Flat::Never,
                 };
-                Flat::choice(
-                    comparison,
-                    l,
-                    r,
-                    visit(a).unconditional(),
-                    visit(b).unconditional(),
-                )
+                Flat::branch(comparison, cond, l, r, visit(a), visit(b))
             }
             Node::Binary(BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div, a, b) => {
                 let l = visit(a);
@@ -5068,7 +5128,14 @@ pub mod autodiff {
                     let b = emit(arena, *r);
                     arena.push(Node::Binary(BinaryOp::And, a, b))
                 }
-                Flat::Always | Flat::Never => unreachable!(),
+                Flat::Predicate(id) => id,
+                Flat::Select(condition, yes, no) => {
+                    let a = emit(arena, *yes);
+                    let b = emit(arena, *no);
+                    arena.push(Node::Conditional(condition, a, b))
+                }
+                Flat::Always => arena.push(Node::Const(1.0)),
+                Flat::Never => arena.push(Node::Const(0.0)),
             }
         }
         match flat {

@@ -488,6 +488,12 @@ fn is_derivative_shadow_suffix(suffix: &str) -> bool {
     })
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum EquationSelection {
+    Value(ExprId),
+    Branch(ExprId, ExprId, ExprId),
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct NativeLoweringLimits<'a> {
     terminal_count: usize,
@@ -496,7 +502,7 @@ pub(crate) struct NativeLoweringLimits<'a> {
     variable_count: usize,
     variable_names: &'a [SmolStr],
     identifier_index: Option<&'a NativeIdentifierIndex>,
-    selections: Option<&'a HashMap<usize, ExprId>>,
+    selections: Option<&'a HashMap<usize, EquationSelection>>,
     branch_unknown_count: usize,
     canonical_branch_unknown_map: &'a [BranchUnknownRuntimeMapping],
     lookup_table_count: usize,
@@ -619,41 +625,101 @@ impl<'a> NativeLoweringLimits<'a> {
     pub(crate) fn equation_selections(
         self,
         hir: &crate::canonical_ir::HirModel,
-    ) -> HashMap<usize, ExprId> {
+    ) -> HashMap<usize, EquationSelection> {
         let mut selections = HashMap::new();
         let Some(index) = self.identifier_index else {
             return selections;
+        };
+        let variable = |name: &str| match index.get(name) {
+            Some(NativeIdentifierSlot::Variable(slot)) => Some(slot),
+            _ => None,
+        };
+        let kind = |id: ExprId| {
+            hir.expressions
+                .get(usize::from(id))
+                .map(|expression| &expression.kind)
         };
         for statement in &hir.statements {
             let crate::canonical_ir::HirStatement::Assignment(write) = statement else {
                 selections.clear();
                 continue;
             };
-            let Some(NativeIdentifierSlot::Variable(slot)) = index.get(&write.target_name) else {
+            let previous = |id: ExprId| match kind(id) {
+                Some(HirExprKind::Identifier { name }) => match selections.get(&variable(name)?) {
+                    Some(EquationSelection::Value(value)) => Some(*value),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let slot = if let Some(subscript) = &write.index {
+                // Resolve an indexed assignment only if that particular
+                // write has a known constant subscript, including idx=0.
+                let Some(array) = hir.arrays.iter().find(|a| a.name == write.target_name) else {
+                    selections.clear();
+                    continue;
+                };
+                let base = usize::from(array.base);
+                let len = array.len as usize;
+                let slot = |member: usize| variable(&hir.variables.get(member)?.name);
+                let id = previous(subscript.id).unwrap_or(subscript.id);
+                let hit = match kind(id) {
+                    Some(HirExprKind::Number { value, .. }) => {
+                        checked_array_slot(*value, base, len, array.lower)
+                            .ok()
+                            .and_then(slot)
+                    }
+                    _ => None,
+                };
+                let Some(hit) = hit else {
+                    for candidate in (base..base + len).filter_map(slot) {
+                        selections.remove(&candidate);
+                    }
+                    continue;
+                };
+                hit
+            } else if let Some(slot) = variable(&write.target_name) {
+                slot
+            } else {
                 continue;
             };
             let id = write.expr.id;
-            if write.index.is_none()
-                && write.unfiltered_initial_step_guard.is_none()
-                && let Some(expr) = hir.expressions.get(usize::from(id))
-                && matches!(
-                    &expr.kind,
-                    HirExprKind::Number { .. }
-                        | HirExprKind::Conditional { .. }
-                        | HirExprKind::Call { .. }
-                )
-            {
-                selections.insert(slot, id);
-            } else {
+            if write.unfiltered_initial_step_guard.is_some() {
                 selections.remove(&slot);
+                continue;
             }
+            let selected = match kind(id) {
+                Some(HirExprKind::Conditional {
+                    condition,
+                    then_expr,
+                    else_expr,
+                }) => {
+                    // Capture the guard and retained value now. Neither
+                    // lookup may follow a later assignment to its name.
+                    EquationSelection::Branch(
+                        previous(*condition).unwrap_or(*condition),
+                        *then_expr,
+                        previous(*else_expr).unwrap_or(*else_expr),
+                    )
+                }
+                Some(
+                    HirExprKind::Number { .. }
+                    | HirExprKind::Call { .. }
+                    | HirExprKind::Unary { .. }
+                    | HirExprKind::Binary { .. },
+                ) => EquationSelection::Value(id),
+                _ => {
+                    selections.remove(&slot);
+                    continue;
+                }
+            };
+            selections.insert(slot, selected);
         }
         selections
     }
 
     pub(crate) fn with_equation_selections<'b>(
         self,
-        selections: &'b HashMap<usize, ExprId>,
+        selections: &'b HashMap<usize, EquationSelection>,
     ) -> NativeLoweringLimits<'b>
     where
         'a: 'b,
@@ -4655,26 +4721,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                 condition,
                 then_expr,
                 else_expr,
-            } => {
-                let HirExprKind::Binary { op, left, right } = &self.expression(*condition)?.kind
-                else {
-                    return Ok(Flat::Never);
-                };
-                let comparison = match op.as_str() {
-                    "Lt" | "Le" => Relation::Less,
-                    "Gt" | "Ge" => Relation::Greater,
-                    "Eq" => Relation::Equal,
-                    "Ne" => Relation::Unequal,
-                    _ => return Ok(Flat::Never),
-                };
-                Ok(Flat::choice(
-                    comparison,
-                    *left,
-                    *right,
-                    visit(*then_expr)?.unconditional(),
-                    visit(*else_expr)?.unconditional(),
-                ))
-            }
+            } => self.visit_guarded_path(*condition, *then_expr, *else_expr, axis, budget),
             HirExprKind::Binary { op, left, right }
                 if matches!(op.as_str(), "Add" | "Sub" | "Mul" | "Div") =>
             {
@@ -4696,18 +4743,55 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                 Ok(Flat::Always)
             }
             HirExprKind::Identifier { name } => {
-                if let Some(NativeIdentifierSlot::Variable(slot)) =
+                let Some(NativeIdentifierSlot::Variable(slot)) =
                     self.limits.identifier_slot(self.mir, name)
-                    && let Some(&selection) = self.limits.selections.and_then(|s| s.get(&slot))
-                    && self.stable_selector(selection, budget)?
-                {
-                    self.visit_flat_path(selection, axis, budget)
-                } else {
-                    Ok(Flat::Never)
+                else {
+                    return Ok(Flat::Never);
+                };
+                match self.limits.selections.and_then(|s| s.get(&slot)).copied() {
+                    Some(EquationSelection::Value(v)) if self.stable_selector(v, budget)? => {
+                        self.visit_flat_path(v, axis, budget)
+                    }
+                    Some(EquationSelection::Branch(c, y, n))
+                        if self.stable_selector(c, budget)?
+                            && self.stable_selector(y, budget)?
+                            && self.stable_selector(n, budget)? =>
+                    {
+                        self.visit_guarded_path(c, y, n, axis, budget)
+                    }
+                    _ => Ok(Flat::Never),
                 }
             }
             _ => Ok(Flat::Never),
         }
+    }
+
+    fn visit_guarded_path(
+        &self,
+        condition: ExprId,
+        yes: ExprId,
+        no: ExprId,
+        axis: CanonicalDerivativeAxis,
+        budget: &mut usize,
+    ) -> JitResult<Flat<ExprId>> {
+        let HirExprKind::Binary { op, left, right } = &self.expression(condition)?.kind else {
+            return Ok(Flat::Never);
+        };
+        let relation = match op.as_str() {
+            "Lt" | "Le" => Relation::Less,
+            "Gt" | "Ge" => Relation::Greater,
+            "Eq" => Relation::Equal,
+            "Ne" => Relation::Unequal,
+            _ => return Ok(Flat::Never),
+        };
+        Ok(Flat::branch(
+            relation,
+            condition,
+            *left,
+            *right,
+            self.visit_flat_path(yes, axis, budget)?,
+            self.visit_flat_path(no, axis, budget)?,
+        ))
     }
 
     fn lower_flat_predicate(&mut self, flat: &Flat<ExprId>) -> JitResult<()> {
@@ -4728,7 +4812,14 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                 self.append_arithmetic("Mul")
             }
             Flat::Always => self.push(NativeOp::Const(1.0)),
-            Flat::Never => unreachable!(),
+            Flat::Never => self.push(NativeOp::Const(0.0)),
+            Flat::Predicate(id) => self.lower(*id),
+            Flat::Select(condition, yes, no) => {
+                self.lower(*condition)?;
+                self.lower_flat_predicate(yes)?;
+                self.lower_flat_predicate(no)?;
+                self.append_ifelse()
+            }
         }
     }
 

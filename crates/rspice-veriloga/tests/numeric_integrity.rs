@@ -1032,6 +1032,78 @@ mod derivative_domains {
     }
 
     #[test]
+    fn guarded_and_indexed_flat_writes_preserve_selected_slopes() {
+        for (expression, kink) in [
+            ("max(0,V(a)-2.0)", 2.0),
+            ("-min(0,2.0-V(a))", 2.0),
+            ("V(a)>1.0?V(a)-1.0:0.0", 1.0),
+            ("max(max(-2.0,V(a)-2.0),0.0)", 2.0),
+        ] {
+            for (declaration, setup, read) in [
+                ("real t;", "t=1.0; if(V(a)<0.5) t=", "t"),
+                (
+                    "real t[0:1]; integer idx;",
+                    "t[0]=V(a);t[1]=1;idx=0;t[idx]=",
+                    "t[0]",
+                ),
+            ] {
+                for explicit in [false, true] {
+                    let output = if explicit {
+                        format!("ddx(sqrt({read}),V(a))")
+                    } else {
+                        format!("sqrt({read})")
+                    };
+                    let source = format!(
+                        "module dut(a,y); inout a,y; electrical a,y; {declaration}
+                    analog begin {setup}{expression}; I(y)<+V(a)+{output}; end endmodule"
+                    );
+                    let mut dev =
+                        DeviceFixture::compile_per_statement(&source).device("X", &[1, 2]);
+                    check(&mut dev, 0.0, 0.0, 1.0, &source);
+                    let x = kink + 0.25;
+                    let (value, gain) = match (read, explicit) {
+                        ("t", true) => (0.0, 0.0),
+                        ("t", false) => (1.0, 0.0),
+                        (_, true) => (1.0, -2.0),
+                        (_, false) => (0.5, 1.0),
+                    };
+                    check(&mut dev, x, x + value, 1.0 + gain, &source);
+                    check(&mut dev, 0.0, 0.0, 1.0, &source);
+                    if read == "t[0]" && !explicit {
+                        dev.set_analysis_type(0);
+                        assert!(
+                            dev.try_stamp(&[kink, 0.0], |_, _, _| {}, |_, _| {})
+                                .is_err(),
+                            "masked singular tie: {source}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn later_array_writes_do_not_reuse_a_flat_proof() {
+        for setup in [
+            "idx=0; t[idx]=V(a)*V(a);",
+            "idx=V(a)>1?1:0; t[idx]=V(a)*V(a);",
+        ] {
+            let source = format!(
+                "module dut(a,y); inout a,y; electrical a,y;
+            real t[0:1];integer idx;
+            analog begin t[0]=max(0,V(a)-2.0);t[1]=1;{setup} I(y)<+sqrt(t[0]); end endmodule"
+            );
+            let mut dev = DeviceFixture::compile_per_statement(&source).device("X", &[1, 2]);
+            check(&mut dev, -0.5, 0.5, -1.0, &source);
+            dev.set_analysis_type(0);
+            assert!(
+                dev.try_stamp(&[0.0, 0.0], |_, _, _| {}, |_, _| {}).is_err(),
+                "masked cusp: {source}"
+            );
+        }
+    }
+
+    #[test]
     fn guarding_derivatives_keeps_primal_domain_checks() {
         for expr in [
             "sqrt(max(V(a)-2.0,-1.0))",

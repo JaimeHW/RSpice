@@ -6681,6 +6681,33 @@ endmodule
     }
 
     #[test]
+    fn wasm_guarded_and_indexed_flat_writes() {
+        for (expr, kink) in [
+            ("max(0,V(a)-2.0)", 2.0),
+            ("-min(0,2.0-V(a))", 2.0),
+            ("V(a)>1.0?V(a)-1.0:0.0", 1.0),
+            ("max(max(-2.0,V(a)-2.0),0.0)", 2.0),
+        ] {
+            for (declaration, setup, read, value, gain) in [
+                ("real t;", "t=1.0; if(V(a)<0.5) t=", "t", 1.0, 0.0),
+                (
+                    "real t[0:1]; integer idx;",
+                    "t[0]=V(a);t[1]=1;idx=0;t[idx]=",
+                    "t[0]",
+                    0.5,
+                    1.0,
+                ),
+            ] {
+                let source=format!("module domains(a,y); inout a,y; electrical a,y;parameter real p=1.001;{declaration}
+                    analog begin {setup}{expr}; I(y)<+V(a)+sqrt({read}); end endmodule");
+                check_source_domain(&source, &source, 0.0, 1.001, 0.0, 1.0);
+                let x = kink + 0.25;
+                check_source_domain(&source, &source, x, 1.001, x + value, 1.0 + gain);
+            }
+        }
+    }
+
+    #[test]
     fn wasm_tanh_slope_and_curvature_survive_saturation() {
         for x in [20.0_f64, -20.0] {
             let slope = 0.16993417021166356;
