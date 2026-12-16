@@ -5464,10 +5464,8 @@ endmodule
     ///
     /// The base carries `V(t)` linearly, so `a = 0` while `da/dV(t) = 1` — the
     /// exact shape the quotient form cannot survive — and the exponent carries
-    /// it too, which is what selects the general arm. `ex = 3` keeps every
-    /// nudged factor finite: `MIN_POSITIVE^(b−2)` is `MIN_POSITIVE` itself and
-    /// `MIN_POSITIVE^(b−1)` underflows to zero, so the whole answer is the
-    /// cross term's `6·MIN_POSITIVE` residue against an analytic value of 0.
+    /// it too, selecting the general arm. With b=3 both b−1 and b−2 are
+    /// positive. Every surviving base factor must therefore be exactly zero.
     const POW_SECOND_GENERAL_ZERO_BASE_SOURCE: &str = r#"
 module native_pow_second_general_zero_base(p, n, t);
   inout p, n, t;
@@ -5476,16 +5474,6 @@ module native_pow_second_general_zero_base(p, n, t);
   analog I(p, n) <+ pow(V(p, n) + V(t) + V(t) * V(t), ex + V(t));
 endmodule
 "#;
-
-    /// What both routes must return for [`POW_SECOND_GENERAL_ZERO_BASE_SOURCE`].
-    ///
-    /// The analytic second derivative is 0, and only the cross term survives
-    /// the guard: `MIN_POSITIVE^(b−2)` is `MIN_POSITIVE` itself at `b = 3`,
-    /// times `b·(b−1)·a_x·a_y = 6`. The other three emitted terms carry
-    /// `MIN_POSITIVE^(b−1)`, which underflows to zero. The wasmi twin pins this
-    /// same number by identity, which is what "the two machines agree on the
-    /// shared lowering" means for this program.
-    const POW_SECOND_GENERAL_ZERO_BASE_RESIDUE: f64 = 6.0 * f64::MIN_POSITIVE;
 
     #[test]
     fn second_derivative_power_rule_is_finite_at_a_zero_base_with_a_moving_exponent() {
@@ -5519,12 +5507,7 @@ endmodule
             "d²(a^b)/dV(t)² at a = 0 with an axis-dependent exponent is {value}; the general \
              arm's `b·a_x/a` is `∞` there and `a^b · ∞` is NaN"
         );
-        assert_eq!(
-            value.to_bits(),
-            POW_SECOND_GENERAL_ZERO_BASE_RESIDUE.to_bits(),
-            "the analytic second derivative is 0 and the nudge's own residue is \
-             {POW_SECOND_GENERAL_ZERO_BASE_RESIDUE:e}; this route returned {value:e}"
-        );
+        assert_eq!(value.to_bits(), 0.0_f64.to_bits(), "exact zero curvature");
     }
 
     fn run_shipped_model_device_probe(name: &str, path: &Path, module: Option<&str>) {

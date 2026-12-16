@@ -935,6 +935,40 @@ fn normalized_coordinates(
     (scale, left, right)
 }
 
+/// The scalar ddx and packed Jacobian use the same base for b*a^(b-1).
+/// For a=0 keep zero when b>=1, even for live exponents. Retain the
+/// finite one-sided regularization for singular fractional powers, and
+/// give the vanishing coefficient at b=0 a harmless factor of one.
+/// See also ir::autodiff::power_rule_base_term_base.
+fn power_derivative_base(
+    base: ValueId,
+    exponent: ValueId,
+    zero: ValueId,
+    one: ValueId,
+    floor: ValueId,
+    mut emit: impl FnMut(CfgValueType, CfgValueKind) -> ValueId,
+) -> ValueId {
+    let binary = |op, left, right| CfgValueKind::Binary { op, left, right };
+    let select = |condition, then_value, else_value| CfgValueKind::Select {
+        condition,
+        then_value,
+        else_value,
+    };
+    let positive = emit(
+        CfgValueType::Boolean,
+        binary(CfgBinaryOp::Gt, exponent, zero),
+    );
+    let safe = emit(CfgValueType::Real, select(positive, floor, one));
+    let singular = emit(
+        CfgValueType::Boolean,
+        binary(CfgBinaryOp::Lt, exponent, one),
+    );
+    let adjustment = emit(CfgValueType::Real, select(singular, safe, zero));
+    let is_zero = emit(CfgValueType::Boolean, binary(CfgBinaryOp::Eq, base, zero));
+    let nudge = emit(CfgValueType::Real, select(is_zero, adjustment, zero));
+    emit(CfgValueType::Real, binary(CfgBinaryOp::Add, base, nudge))
+}
+
 /// Divide the incoming derivative by this denominator directly. Multiplying
 /// by its reciprocal first can lose the entire slope on a second AD pass.
 fn inverse_hyperbolic_denominator(
@@ -1683,19 +1717,22 @@ impl<'a> ScalarDdxBuilder<'a> {
                 // structural (a merge whose other arm carries it; BSIM-IMG's
                 // `pow(vds / Vdsat, MEXP_t)` at `vds = 0` with `MEXP_t`
                 // reaching the thermal node through a self-heating branch
-                // that is off). Clamp the logarithm's argument away from 0
-                // and mask the term by `a > 0`, so the term is exactly the
-                // textbook one where it exists and exactly 0 where it does
-                // not, with no NaN at the boundary.
+                // that is off). Use ln(1) at nonpositive bases to keep
+                // the inactive term zero.
                 let from_exponent = d_right.map(|derivative| {
                     let power = self.push_binary(CfgBinaryOp::Pow, left, right);
-                    let floor = self.constant(f64::MIN_POSITIVE);
-                    let clamped = self.push_binary(CfgBinaryOp::Max, left, floor);
-                    let logarithm = self.push_unary(CfgUnaryOp::Ln, clamped);
                     let zero = self.constant(0.0);
                     let positive =
                         self.push_typed(CfgValueType::Boolean, CfgBinaryOp::Gt, left, zero);
-                    let masked = self.push_binary(CfgBinaryOp::Mul, logarithm, positive);
+                    let argument = self.push(
+                        CfgValueType::Real,
+                        CfgValueKind::Select {
+                            condition: positive,
+                            then_value: left,
+                            else_value: self.one,
+                        },
+                    );
+                    let masked = self.push_unary(CfgUnaryOp::Ln, argument);
                     let factor = self.push_binary(CfgBinaryOp::Mul, power, masked);
                     self.push_binary(CfgBinaryOp::Mul, derivative, factor)
                 });
@@ -1922,34 +1959,22 @@ impl<'a> ScalarDdxBuilder<'a> {
         id
     }
 
-    /// The base the power rule's `a^(b−1)` factor is raised from: `a` itself
-    /// wherever that factor is finite, and `a` nudged off exactly zero
-    /// wherever it is not.
-    ///
-    /// `b · a^(b−1) · da` is `∞ · 0 = NaN` at `a = 0` for every `b < 1`, and
-    /// `da` is numerically 0 exactly where this matters — a lane the merge
-    /// keeps live whose taken arm does not carry the axis. The nudge is
-    /// `a + (a == 0) · MIN_POSITIVE`, which adds nothing at all to any other
-    /// `a` (so the term stays bit-exact, including for a negative base under
-    /// an integral exponent, where clamping with `max` would silently return
-    /// the wrong derivative) and makes the factor a large finite number at
-    /// `a = 0`, so a zero lane multiplies to exactly zero.
-    ///
-    /// A constant exponent of 1 or more has no singularity to guard, and
-    /// those are almost all of them, so the rule is left alone there — which
-    /// also keeps the bytecode route, whose own power rule reads the same
-    /// constant, emitting exactly what it emitted before.
     fn power_rule_base_term_base(&mut self, base: ValueId, exponent: ValueId) -> ValueId {
-        if let CfgValueKind::RealConstant(value) = self.values[usize::from(exponent)].kind
-            && value >= 1.0
-        {
-            return base;
+        if let CfgValueKind::RealConstant(value) = self.values[usize::from(exponent)].kind {
+            if value >= 1.0 {
+                return base;
+            }
+            let zero = self.constant(0.0);
+            let is_zero = self.push_typed(CfgValueType::Boolean, CfgBinaryOp::Eq, base, zero);
+            let floor = self.constant(if value > 0.0 { f64::MIN_POSITIVE } else { 1.0 });
+            let nudge = self.push_binary(CfgBinaryOp::Mul, is_zero, floor);
+            return self.push_binary(CfgBinaryOp::Add, base, nudge);
         }
         let zero = self.constant(0.0);
-        let is_zero = self.push_typed(CfgValueType::Boolean, CfgBinaryOp::Eq, base, zero);
         let floor = self.constant(f64::MIN_POSITIVE);
-        let nudge = self.push_binary(CfgBinaryOp::Mul, is_zero, floor);
-        self.push_binary(CfgBinaryOp::Add, base, nudge)
+        power_derivative_base(base, exponent, zero, self.one, floor, |ty, kind| {
+            self.push(ty, kind)
+        })
     }
 
     fn new_value(&mut self, value_type: CfgValueType, kind: CfgValueKind) -> ValueId {
@@ -3062,13 +3087,18 @@ impl<'a> AdBuilder<'a> {
                 // `0 · −∞ = NaN` even for a lane whose `db` is 0.
                 let from_exponent = d_right.map(|d_right| {
                     let power = self.push_binary(CfgBinaryOp::Pow, left, right);
-                    let floor = self.constant(f64::MIN_POSITIVE);
-                    let clamped = self.push_binary(CfgBinaryOp::Max, left, floor);
-                    let logarithm = self.push_unary(CfgUnaryOp::Ln, clamped);
                     let zero = self.constant(0.0);
                     let positive =
                         self.push_typed(CfgValueType::Boolean, CfgBinaryOp::Gt, left, zero);
-                    let masked = self.push_binary(CfgBinaryOp::Mul, logarithm, positive);
+                    let argument = self.push(
+                        CfgValueType::Real,
+                        CfgValueKind::Select {
+                            condition: positive,
+                            then_value: left,
+                            else_value: self.one,
+                        },
+                    );
+                    let masked = self.push_unary(CfgUnaryOp::Ln, argument);
                     let scaled = self.push_binary(CfgBinaryOp::Mul, power, masked);
                     self.scale(d_right, scaled)
                 });
@@ -3392,18 +3422,22 @@ impl<'a> AdBuilder<'a> {
         id
     }
 
-    /// [`ScalarDdxBuilder::power_rule_base_term_base`], for the lane rule set.
     fn power_rule_base_term_base(&mut self, base: ValueId, exponent: ValueId) -> ValueId {
-        if let CfgValueKind::RealConstant(value) = self.values[usize::from(exponent)].kind
-            && value >= 1.0
-        {
-            return base;
+        if let CfgValueKind::RealConstant(value) = self.values[usize::from(exponent)].kind {
+            if value >= 1.0 {
+                return base;
+            }
+            let zero = self.constant(0.0);
+            let is_zero = self.push_typed(CfgValueType::Boolean, CfgBinaryOp::Eq, base, zero);
+            let floor = self.constant(if value > 0.0 { f64::MIN_POSITIVE } else { 1.0 });
+            let nudge = self.push_binary(CfgBinaryOp::Mul, is_zero, floor);
+            return self.push_binary(CfgBinaryOp::Add, base, nudge);
         }
         let zero = self.constant(0.0);
-        let is_zero = self.push_typed(CfgValueType::Boolean, CfgBinaryOp::Eq, base, zero);
         let floor = self.constant(f64::MIN_POSITIVE);
-        let nudge = self.push_binary(CfgBinaryOp::Mul, is_zero, floor);
-        self.push_binary(CfgBinaryOp::Add, base, nudge)
+        power_derivative_base(base, exponent, zero, self.one, floor, |ty, kind| {
+            self.push(ty, kind)
+        })
     }
 
     fn new_value(&mut self, value_type: CfgValueType, kind: CfgValueKind) -> ValueId {

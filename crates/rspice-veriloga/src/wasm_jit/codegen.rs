@@ -3806,7 +3806,7 @@ endmodule
     /// axis-dependent — is lowered by `native::expr` once and encoded for both
     /// machines, so the two routes must agree that it is finite at a zero base.
     /// See the x64 fixture for why this module's base and exponent are shaped
-    /// the way they are, and for where the `6·MIN_POSITIVE` residue comes from.
+    /// the way they are. The analytic second derivative is exactly zero.
     #[test]
     fn the_general_second_derivative_power_rule_is_finite_at_a_zero_base_under_wasm() {
         use crate::canonical_ir::{EquationId, NodeId};
@@ -3891,17 +3891,7 @@ endmodule
             "d²(a^b)/dV(t)² at a = 0 with an axis-dependent exponent is {value} under wasm; the \
              general arm's `b·a_x/a` is `∞` there and `a^b · ∞` is NaN"
         );
-        // The analytic second derivative is 0; only the cross term survives the
-        // guard, as `MIN_POSITIVE^(b−2)·b·(b−1)·a_x·a_y` with `b = 3`. This is
-        // the same number `native::x64::tests`'
-        // `POW_SECOND_GENERAL_ZERO_BASE_RESIDUE` pins, spelled again here
-        // because that module is not compiled without the `native` feature —
-        // the two spellings agreeing is the point of the fixture.
-        assert_eq!(
-            value.to_bits(),
-            (6.0 * f64::MIN_POSITIVE).to_bits(),
-            "the two machines must return the same residue; wasm returned {value:e}"
-        );
+        assert_eq!(value.to_bits(), 0.0_f64.to_bits(), "exact zero curvature");
     }
 
     fn instantiate_value_module(

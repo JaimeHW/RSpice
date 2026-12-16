@@ -6531,6 +6531,42 @@ endmodule
         }
     }
 
+    fn check_derivative_domain(rhs: &str, x: f64, p: f64, value: f64, gain: f64) {
+        use super::abi::FRAME_RESULT_OFFSET;
+        let source = format!(
+            "module domains(a,y);inout a,y; electrical a,y;parameter real p=1.001;analog I(y)<+{rhs}; endmodule"
+        );
+        for postfix in [false, true] {
+            let mut h = FusedKernelHarness::for_source_with_plan(&source, "domains", postfix);
+            h.reset();
+            h.write_f64(FusedKernelHarness::VOLTAGES as usize, x);
+            h.write_f64(FusedKernelHarness::PARAMETERS as usize, p);
+            h.call_assignments();
+            h.call_prelude();
+            for (entry, expected) in [
+                (h.stamp_value_export(0), value),
+                (h.jacobian_export(0, 0), gain),
+            ] {
+                assert_eq!(h.call(&entry), 0, "{rhs}, {entry}, postfix={postfix}");
+                let actual = h.read_f64(FRAME_RESULT_OFFSET as usize);
+                assert!(
+                    (actual - expected).abs() < 1e-9,
+                    "{rhs}, {entry}, postfix={postfix}: {actual} != {expected}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn wasm_power_preserves_exact_zero_for_runtime_exponents() {
+        for exponent in ["1.001", "p", "1.001+V(a)"] {
+            check_derivative_domain(&format!("pow(abs(V(a)),{exponent})"), 0.0, 1.001, 0.0, 0.0);
+        }
+        check_derivative_domain("pow(V(a),p)", 0.0, 1.0, 0.0, 1.0);
+        check_derivative_domain("pow(V(a),p)", -2.0, 3.0, -8.0, 12.0);
+        check_derivative_domain("ddx(pow(V(a),p),V(a))", 0.0, 2.001, 0.0, 0.0);
+    }
+
     /// The power rule's exponent term at a zero base, under wasmi.
     ///
     /// The WebAssembly route lowers the same canonical plan as x64 and AArch64

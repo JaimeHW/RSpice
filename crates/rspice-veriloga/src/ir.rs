@@ -5022,7 +5022,7 @@ pub mod autodiff {
                         // them instead of skipping a non-finite reference.
                         match *arena.node(right) {
                             Node::Const(c) => {
-                                let base = power_rule_base_term_base(arena, left, Some(c));
+                                let base = power_rule_base_term_base(arena, left, right);
                                 let reduced_exponent = constant!(c - 1.0);
                                 let u_pow = binary!(BinaryOp::Pow, base, reduced_exponent);
                                 let scale = constant!(c);
@@ -5030,7 +5030,7 @@ pub mod autodiff {
                                 binary!(BinaryOp::Mul, scale, term)
                             }
                             _ => {
-                                let base = power_rule_base_term_base(arena, left, None);
+                                let base = power_rule_base_term_base(arena, left, right);
                                 let one = constant!(1.0);
                                 let reduced_exponent = binary!(BinaryOp::Sub, right, one);
                                 let reduced = binary!(BinaryOp::Pow, base, reduced_exponent);
@@ -5817,58 +5817,42 @@ pub mod autodiff {
         (scale, left, right)
     }
 
-    /// The base the power rule's `u^(v−1)` factor is raised from: `u` itself
-    /// wherever that factor is finite, and `u` nudged off exactly zero
-    /// wherever it is not.
-    ///
-    /// `v · u^(v−1) · u'` is `∞ · 0 = NaN` at `u = 0` for every `v < 1`, and
-    /// `u'` is numerically 0 exactly where this matters — an axis a merge
-    /// keeps live whose taken arm does not carry it. Adding
-    /// `(u == 0) · MIN_POSITIVE` adds nothing at all to any other `u`, so the
-    /// term stays bit-exact — including for a negative base under an integral
-    /// exponent, where clamping with `max` would silently return the wrong
-    /// derivative — and the factor becomes a large finite number at `u = 0`,
-    /// so a zero derivative multiplies to exactly zero.
-    ///
-    /// `exponent` is the constant exponent when the rule knows one: a
-    /// constant of 1 or more has no singularity to guard, and those are
-    /// almost all of them, so their derivative programs are left exactly as
-    /// they were. The canonical CFG pass reads the same constant and makes
-    /// the same choice (`canonical_ir/ad.rs`).
-    fn power_rule_base_term_base(
-        arena: &mut ExprArena,
-        base: NodeId,
-        exponent: Option<f64>,
-    ) -> NodeId {
-        if exponent.is_some_and(|value| value >= 1.0) {
-            return base;
-        }
+    /// Keep the true base for all finite factors, including zero when
+    /// v >= 1. For a singular fractional slope at exactly zero we retain
+    /// the compact-model convention of evaluating at the smallest normal
+    /// positive base, so structurally present but inactive lanes stay zero.
+    /// At v=0 the factor is immaterial. Use one to avoid a pole in further
+    /// derivatives. Negative powers at zero still fail primal validation.
+    fn power_rule_base_term_base(arena: &mut ExprArena, base: NodeId, exponent: NodeId) -> NodeId {
         let zero = arena.push(Node::Const(0.0));
+        let guard = match *arena.node(exponent) {
+            Node::Const(c) if c >= 1.0 => return base,
+            Node::Const(c) => {
+                arena.push(Node::Const(if c > 0.0 { f64::MIN_POSITIVE } else { 1.0 }))
+            }
+            _ => {
+                let one = arena.push(Node::Const(1.0));
+                let floor = arena.push(Node::Const(f64::MIN_POSITIVE));
+                let positive = arena.push(Node::Binary(BinaryOp::Gt, exponent, zero));
+                let safe = arena.push(Node::Conditional(positive, floor, one));
+                let singular = arena.push(Node::Binary(BinaryOp::Lt, exponent, one));
+                let adjustment = arena.push(Node::Conditional(singular, safe, zero));
+                arena.push(Node::FreezeDerivative(adjustment))
+            }
+        };
         let is_zero = arena.push(Node::Binary(BinaryOp::Eq, base, zero));
-        let smallest = arena.push(Node::Const(f64::MIN_POSITIVE));
-        let nudge = arena.push(Node::Binary(BinaryOp::Mul, is_zero, smallest));
+        let nudge = arena.push(Node::Binary(BinaryOp::Mul, is_zero, guard));
         arena.push(Node::Binary(BinaryOp::Add, base, nudge))
     }
 
-    /// `ln(u)` as the power rule's exponent term needs it: the logarithm where
-    /// it exists, and exactly zero where it does not.
-    ///
-    /// `u^v · ln(u) · v'` is defined only for `u > 0`. At `u = 0` the power is
-    /// 0 and the logarithm −∞, and IEEE makes their product NaN even when `v'`
-    /// is 0 — which it numerically is wherever the exponent's dependence on the
-    /// differentiation axis is only structural. Clamping the logarithm's
-    /// argument to the smallest positive normal and masking the result by
-    /// `u > 0` leaves the term exactly the textbook one wherever it exists and
-    /// makes it exactly 0 at the boundary. This is the same guard, in the same
-    /// shape, that the canonical CFG pass emits (`canonical_ir/ad.rs`), so the
-    /// bytecode and native routes agree term by term.
+    /// The exponent term is zero outside the positive real logarithm's
+    /// domain. Selecting the argument also preserves positive subnormals.
     fn power_rule_guarded_log(arena: &mut ExprArena, base: NodeId) -> NodeId {
-        let smallest = arena.push(Node::Const(f64::MIN_POSITIVE));
-        let clamped = arena.push_call(IrFunction::Max, &[base, smallest]);
         let zero = arena.push(Node::Const(0.0));
+        let one = arena.push(Node::Const(1.0));
         let positive = arena.push(Node::Binary(BinaryOp::Gt, base, zero));
-        let log = arena.push_call(IrFunction::Log, &[clamped]);
-        arena.push(Node::Binary(BinaryOp::Mul, log, positive))
+        let argument = arena.push(Node::Conditional(positive, base, one));
+        arena.push_call(IrFunction::Log, &[argument])
     }
 
     fn limited_exp_derivative_scale(arena: &mut ExprArena, inner: NodeId) -> NodeId {

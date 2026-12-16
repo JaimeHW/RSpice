@@ -4093,7 +4093,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
     ) -> JitResult<()> {
         if let Some(exponent) = self.constant_number(right) {
             self.push(NativeOp::Const(exponent))?;
-            self.lower_power_rule_base(left, Some(exponent))?;
+            self.lower_power_rule_base(left, right, 1.0)?;
             self.push(NativeOp::Const(exponent - 1.0))?;
             self.append_binary_math("Pow")?;
             self.append_arithmetic("Mul")?;
@@ -4111,7 +4111,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         // d(a^b)/da * da = b * a^(b-1) * da
         if !left_zero {
             self.lower(right)?;
-            self.lower_power_rule_base(left, None)?;
+            self.lower_power_rule_base(left, right, 1.0)?;
             self.lower(right)?;
             self.push(NativeOp::Const(1.0))?;
             self.append_arithmetic("Sub")?;
@@ -4138,76 +4138,57 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         Ok(())
     }
 
-    /// The base the power rule's `a^(b−1)` factor is raised from: `a` itself
-    /// wherever that factor is finite, and `a` nudged off exactly zero
-    /// wherever it is not — `canonical_ir/ad.rs`'s `power_rule_base_term_base`
-    /// and `ir.rs`'s, for the third rule set.
-    ///
-    /// `b · a^(b−1) · da` is `∞ · 0 = NaN` at `a = 0` for every `b < 1`, and
-    /// `da` is numerically 0 exactly where this matters: a shadow along an axis
-    /// a merge keeps live whose taken arm does not carry it. The nudge `a + (a == 0) · MIN_POSITIVE` adds nothing to any
-    /// other `a`, so the term stays bit-exact — including for a negative base
-    /// under an integral exponent, where a `max` clamp would return the wrong
-    /// derivative — and at `a = 0` the factor is a large finite number that a
-    /// zero lane multiplies to exactly zero.
-    ///
-    /// A constant exponent of 1 or more has no singularity to guard, and those
-    /// are almost all of them, so that case emits exactly what it emitted
-    /// before; the other two rule sets read the same constant and make the
-    /// same choice.
-    fn lower_power_rule_base(&mut self, base: ExprId, exponent: Option<f64>) -> JitResult<()> {
-        if exponent.is_some_and(|value| value >= 1.0) {
+    /// Select the base *before* evaluating a^(b-order). Exactly zero
+    /// needs the finite fractional-power convention only for b<order.
+    /// At a vanishing prefactor choose one, avoiding 0*infinity. Keep the
+    /// ordinary literal case free of comparisons.
+    fn lower_power_rule_base(
+        &mut self,
+        base: ExprId,
+        exponent: ExprId,
+        order: f64,
+    ) -> JitResult<()> {
+        let literal = self.constant_number(exponent);
+        if literal.is_some_and(|value| value >= order) {
             return self.lower(base);
         }
         self.lower(base)?;
         self.push(NativeOp::Const(0.0))?;
         self.append_compare("Eq")?;
-        self.lower(base)?;
-        self.push(NativeOp::Const(f64::MIN_POSITIVE))?;
-        self.append_arithmetic("Add")?;
+        if let Some(value) = literal {
+            self.push(NativeOp::Const(if value > order - 1.0 {
+                f64::MIN_POSITIVE
+            } else {
+                1.0
+            }))?;
+        } else {
+            self.lower(exponent)?;
+            self.push(NativeOp::Const(order))?;
+            self.append_compare("Lt")?;
+            self.lower(exponent)?;
+            self.push(NativeOp::Const(order - 1.0))?;
+            self.append_compare("Gt")?;
+            self.push(NativeOp::Const(f64::MIN_POSITIVE))?;
+            self.push(NativeOp::Const(1.0))?;
+            self.append_ifelse()?;
+            self.push(NativeOp::Const(0.0))?;
+            self.append_ifelse()?;
+        }
         self.lower(base)?;
         self.append_ifelse()
     }
 
-    /// `ln(a)` as the power rule's exponent term needs it: the logarithm where
-    /// it exists and exactly zero where it does not — `ir.rs`'s
-    /// `power_rule_guarded_log`, as a select. `a^b · ln(a) · db` at `a = 0` is
-    /// `0 · −∞ · db`, NaN however small `db` is — and `db` is exactly 0 for the
-    /// runtime-parameter exponents compact models use, which is what made it
-    /// invisible everywhere but here. bsimcmg's `T0 = pow(dqi / EsatCVL,
-    /// PSATCV_i)` (`bsimcmg_body.include:2376`) differentiated by this pass at
-    /// `dqi = 0` was that NaN; it reached `DvsatCV@dN` through the base term of
-    /// `pow(DELTAVSATCV_i + T0, T1)` (:2380) and `cggi = ddx(qgi, V(gi))` read
-    /// it, where the bytecode's guarded rule gave 3.3e-24.
+    /// Select ln(1) outside the exponent derivative's real domain.
     fn lower_power_rule_guarded_log(&mut self, base: ExprId) -> JitResult<()> {
         self.lower(base)?;
         self.push(NativeOp::Const(0.0))?;
         self.append_compare("Gt")?;
         self.lower(base)?;
-        self.push(NativeOp::Const(f64::MIN_POSITIVE))?;
-        self.append_compare("Ge")?;
-        self.lower(base)?;
-        self.push(NativeOp::Const(f64::MIN_POSITIVE))?;
+        self.push(NativeOp::Const(1.0))?;
         self.append_ifelse()?;
-        self.append_unary(NativeOp::UnaryMath(UnaryMathOp::Log))?;
-        self.push(NativeOp::Const(0.0))?;
-        self.append_ifelse()
+        self.append_unary(NativeOp::UnaryMath(UnaryMathOp::Log))
     }
 
-    /// The second-derivative power rule, guarded at a zero base like the
-    /// first-order one above.
-    ///
-    /// `@dN@dM` of `a^b` carries the same singular factors the first-order
-    /// rule does — `a^(b−1)` and, one power lower, `a^(b−2)` — multiplied by
-    /// derivative lanes that are numerically 0 exactly where the base is 0, so
-    /// the unguarded product is `∞ · 0 = NaN` there for the same reason and is
-    /// nudged off zero by the same [`Self::lower_power_rule_base`]. The nudge
-    /// is a denormal floor, so it rescues `a^(b−2)` while `b > 1`; a shadow
-    /// through a base raised below that stays non-finite, as it does on the
-    /// first-order rule for `b < 0`.
-    ///
-    /// No shipped model was found reaching this, unlike the first-order rule's
-    /// bsimcmg instance; it is guarded because the shape is the same one.
     fn lower_pow_second_derivative(
         &mut self,
         left: ExprId,
@@ -4236,7 +4217,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
             // `a^(b−2)`: one power lower than the first-order rule's, so the
             // guard is asked about `b − 1` and skips the nudge for `b ≥ 2`,
             // which is where this factor stops being singular.
-            self.lower_power_rule_base(left, Some(exponent - 1.0))?;
+            self.lower_power_rule_base(left, right, 2.0)?;
             self.push(NativeOp::Const(exponent - 2.0))?;
             self.append_binary_math("Pow")?;
             self.append_arithmetic("Mul")?;
@@ -4248,7 +4229,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
             self.lower_second_derivative(left, first, second)?;
             self.push(NativeOp::Const(exponent))?;
             // The first-order rule's own factor, guarded the way it guards it.
-            self.lower_power_rule_base(left, Some(exponent))?;
+            self.lower_power_rule_base(left, right, 1.0)?;
             self.push(NativeOp::Const(exponent - 1.0))?;
             self.append_binary_math("Pow")?;
             self.append_arithmetic("Mul")?;
@@ -4296,7 +4277,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                 self.append_arithmetic("Mul")?;
                 // Nothing here can read the exponent as a constant, so both
                 // factors take the guard unconditionally.
-                self.lower_power_rule_base(left, None)?;
+                self.lower_power_rule_base(left, right, 2.0)?;
                 self.lower(right)?;
                 self.push(NativeOp::Const(2.0))?;
                 self.append_arithmetic("Sub")?;
@@ -4308,7 +4289,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
             if !left_ab_zero {
                 self.lower_second_derivative(left, first, second)?;
                 self.lower(right)?;
-                self.lower_power_rule_base(left, None)?;
+                self.lower_power_rule_base(left, right, 1.0)?;
                 self.lower(right)?;
                 self.push(NativeOp::Const(1.0))?;
                 self.append_arithmetic("Sub")?;
@@ -4380,7 +4361,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
 
         // (ii) a^(b−1)·(b·ln(a) + 1)·(b_x·a_y + b_y·a_x)
         if cross_first || cross_second {
-            self.lower_power_rule_base(left, None)?;
+            self.lower_power_rule_base(left, right, 1.0)?;
             self.lower(right)?;
             self.push(NativeOp::Const(1.0))?;
             self.append_arithmetic("Sub")?;
@@ -4415,7 +4396,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
 
         // (iii) a^(b−2)·b·(b−1)·a_x·a_y
         if !(left_a_zero || left_b_zero) {
-            self.lower_power_rule_base(left, None)?;
+            self.lower_power_rule_base(left, right, 2.0)?;
             self.lower(right)?;
             self.push(NativeOp::Const(2.0))?;
             self.append_arithmetic("Sub")?;
@@ -4453,7 +4434,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
 
         // (v) a^(b−1)·b·a_xy
         if !left_ab_zero {
-            self.lower_power_rule_base(left, None)?;
+            self.lower_power_rule_base(left, right, 1.0)?;
             self.lower(right)?;
             self.push(NativeOp::Const(1.0))?;
             self.append_arithmetic("Sub")?;

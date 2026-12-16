@@ -805,3 +805,125 @@ endmodule
         .expect_err("NaN noise exponent must be a runtime diagnostic");
     assert_numeric_error(error, "exponent");
 }
+
+mod derivative_domains {
+    //! Analytic checks of compiled currents, explicit ddx, Newton and AC slopes.
+    //! Run unchanged on the interpreter and on the canonical native backend.
+
+    use super::DeviceFixture;
+    use rspice_veriloga::device::VerilogADevice;
+
+    fn model(rhs: &str) -> VerilogADevice {
+        DeviceFixture::compile_per_statement(&format!(
+            "module dut(a,y); inout a,y; electrical a,y;
+         parameter real p=1.001;
+         analog I(y)<+{rhs}; endmodule"
+        ))
+        .device("X", &[1, 2])
+    }
+
+    fn close(actual: f64, expected: f64, label: &str) {
+        assert!(
+            (actual - expected).abs() < 1e-9,
+            "{label}: got {actual}, expected {expected}"
+        );
+    }
+
+    fn check(dev: &mut VerilogADevice, x: f64, value: f64, gain: f64, label: &str) {
+        let bias = [x, 0.0];
+        dev.set_analysis_type(0);
+        dev.update_voltages(&bias);
+        close(dev.try_evaluate().unwrap()[0], value, label);
+        let mut slope = 0.0;
+        dev.try_stamp(
+            &bias,
+            |r, c, g| {
+                if (r, c) == (1, 0) {
+                    slope += g;
+                }
+            },
+            |_, _| {},
+        )
+        .unwrap();
+        close(slope, gain, label);
+        dev.set_analysis_type(1);
+        for hz in [1.0, 10.0] {
+            let mut ac = [0.0; 2];
+            dev.try_stamp_small_signal_complex(&bias, hz, |r, c, g, b| {
+                if (r, c) == (1, 0) {
+                    ac[0] += g;
+                    ac[1] += b;
+                }
+            })
+            .unwrap();
+            close(ac[0], gain, label);
+            close(ac[1], 0.0, label);
+        }
+    }
+
+    #[test]
+    fn zero_bias_power_matches_its_literal_control() {
+        // |x|^p has derivative 0 at x=0 for p>1. Its second derivative can
+        // be singular there, so only check the value of the explicit ddx.
+        for p in ["1.001", "p", "1.001+V(a)"] {
+            let rhs = format!("pow(abs(V(a)),{p})");
+            check(&mut model(&rhs), 0.0, 0.0, 0.0, &rhs);
+            let mut explicit = model(&format!("ddx({rhs},V(a))"));
+            explicit.update_voltages(&[0.0, 0.0]);
+            close(explicit.try_evaluate().unwrap()[0], 0.0, &rhs);
+        }
+    }
+
+    #[test]
+    fn power_zero_guards_follow_runtime_exponent_and_preserve_integral_powers() {
+        for arg in ["V(a)", "abs(V(a))"] {
+            let mut dev = model(&format!("pow({arg},p)"));
+            // At the kink abs(x) takes the right derivative. A zero
+            // exponent is the constant 1, including the 0^0 convention.
+            for (p, value, gain) in [
+                (0.0, 1.0, 0.0),
+                (1.0, 0.0, 1.0),
+                (1.001, 0.0, 0.0),
+                (2.0, 0.0, 0.0),
+                (1.0, 0.0, 1.0),
+            ] {
+                dev.try_set_parameter("p", p).unwrap();
+                check(&mut dev, 0.0, value, gain, arg);
+            }
+        }
+        let mut dev = model("pow(V(a),p)");
+        for p in [-3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0] {
+            dev.try_set_parameter("p", p).unwrap();
+            for x in [-1.25_f64, 1.25] {
+                check(
+                    &mut dev,
+                    x,
+                    x.powf(p),
+                    p * x.powf(p - 1.0),
+                    "integral exponent",
+                );
+            }
+        }
+        for (x, p) in [(0.0, -2.0), (-1.0, 0.5)] {
+            dev.set_analysis_type(0);
+            dev.try_set_parameter("p", p).unwrap();
+            dev.update_voltages(&[x, 0.0]);
+            assert!(dev.try_evaluate().is_err(), "{x}^{p}");
+        }
+        let mut dev = model("ddx(pow(V(a),p),V(a))");
+        for (p, curvature) in [(2.0, 2.0), (2.001, 0.0), (3.0, 0.0)] {
+            dev.try_set_parameter("p", p).unwrap();
+            check(&mut dev, 0.0, 0.0, curvature, "power curvature");
+        }
+        let mut dev = model("pow(abs(V(a)),p)");
+        for x in [-0.25_f64, 0.25] {
+            check(
+                &mut dev,
+                x,
+                x.abs().powf(1.001),
+                x.signum() * 1.001 * x.abs().powf(0.001),
+                "either side of zero",
+            );
+        }
+    }
+}

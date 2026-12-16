@@ -1754,6 +1754,31 @@ for v in [-3.0_f64,-0.75,0.5,1.25] {{
 }
 
 #[test]
+fn generated_derivative_domains() {
+    for (label, expression, x, current, gain) in
+        [("zero power", "pow(abs(V(p,n)),exponent)", 0.0, 0.0, 0.0)]
+    {
+        let source = format!(
+            "module gain(p,n); inout p,n; electrical p,n; parameter real exponent=1.001; analog I(p,n)<+{expression}; endmodule"
+        );
+        let (state, stamp, noise) = generated_parts(&source, label);
+        let main = format!(
+            r#"
+let mut instance=device::state::Instance::new(&[0,1]);
+instance.finalize_parameters().unwrap();
+let ctx=runtime::GeneratedEvalContext {{voltages:&[{x:?},0.0],temperature:300.0}};
+let mut sink=[0.0;12];
+instance.stamp(&ctx,&mut runtime::GeneratedStamper {{sink:Some(&mut sink)}});
+assert!((sink[9]-({current:?})).abs()<1e-9 && (sink[10]-({gain:?})).abs()<1e-9, "{{sink:?}}");
+assert!(!ctx.evaluation_failed());
+"#
+        );
+        run_generated_main(label, &state, &stamp, &noise, &main)
+            .unwrap_or_else(|report| panic!("{label}: {report}"));
+    }
+}
+
+#[test]
 fn generated_inverse_hyperbolic_gain_keeps_finite_curvature() {
     for op in ["asinh", "acosh"] {
         let source = format!(
