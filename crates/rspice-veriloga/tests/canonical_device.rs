@@ -4326,6 +4326,52 @@ for enabled in [1.0,0.0,1.0] {
 }
 
 #[test]
+fn generated_inline_noise_preserves_separate_signed_gains() {
+    let (state, stamp, noise) = generated_parts(
+        r#"module nonlinear(p,n); inout p,n; electrical p,n;
+           analog I(p,n)<+(1+white_noise(1,"$rspice$ac_stim$re$0"))*(1+white_noise(1,"$rspice$ac_stim$re$0"))
+                         +2/(1+white_noise(1,"denominator"));
+           endmodule"#,
+        "inline nonlinear noise",
+    );
+    run_generated_main("inline nonlinear noise", &state, &stamp, &noise, r#"
+struct Capture(Vec<f64>);
+impl runtime::GeneratedNoiseProcessVisitor for Capture {
+    fn visit_process(&mut self, _:usize, process:runtime::GeneratedNoiseProcessEvaluationRef<'_>)->bool {
+        assert!(process.active);
+        assert_eq!(process.psd,1.0);
+        assert_eq!(process.injections.len(),1);
+        assert_eq!(process.injections[0].gain.im,0.0);
+        self.0.push(process.injections[0].gain.re);
+        true
+    }
+}
+let mut instance=device::state::Instance::new(&[0,1]);
+instance.finalize_parameters().unwrap();
+let ctx=runtime::GeneratedEvalContext {voltages:&[2.0,0.0],temperature:300.15};
+for frequency in [1.0,10.0] {
+    let mut capture=Capture(Vec::new());
+    instance.evaluate_noise_processes_at_frequency(&ctx,frequency,&mut capture).unwrap();
+    assert_eq!(capture.0,[-1.0,-1.0,2.0]);
+    assert!(!ctx.evaluation_failed());
+}
+"#).unwrap_or_else(|report| panic!("{report}"));
+}
+
+#[test]
+fn generated_inline_noise_reports_the_offline_table_limit() {
+    // Runtime table gains are exercised numerically by noise_spectra.
+    let source = r#"module tab(p); inout p; electrical p;
+        analog I(p)<+$table_model(1+white_noise(1,"table"),"0 0;2 8"); endmodule"#;
+    let artifact = VerilogACompiler::default()
+        .compile_canonical_ir(source)
+        .unwrap();
+    let error = RustTranspiler::default().transpile(&artifact).unwrap_err();
+    assert_eq!(error.kind, RustBackendErrorKind::Unsupported);
+    assert!(error.message.contains("$table_model"), "{error}");
+}
+
+#[test]
 fn generated_noise_integrator_activity_is_specific_to_each_packed_lane() {
     let source = "module lane_integrator_noise(p,n); inout p,n; electrical p,n; real a,b; analog begin a=white_noise(1.0,\"a\"); b=white_noise(1.0,\"b\"); I(p,n)<+a+idt(b,0.0); end endmodule";
     let (state, stamp, noise) = generated_parts(source, "lane integrator noise");
