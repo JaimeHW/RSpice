@@ -106,26 +106,24 @@ impl HbSolver {
         Ok(solution)
     }
 
-    /// Refuse an orbit on which a generated model's carried `idt` input has
-    /// a mean, as harmonic balance does after its solve: its initial
-    /// condition fixes the output's DC term, so a mean is a ramp.
+    /// An initial condition fixes the DC output of an integral. A mean
+    /// on its input would imply a ramp, even on a converged lattice.
     fn check_quasi_periodic_integrals(
         &self,
         solution: &QuasiPeriodicSolution,
         config: &QuasiPeriodicSolveConfig,
     ) -> Result<(), Error> {
-        #[cfg(feature = "veriloga-builtins-base")]
-        for device in &self.generated_nonlinear_devices {
-            device
-                .check_quasi_periodic_integrals(
-                    solution.spectra(),
-                    solution.grid().dc_index(),
-                    config.relative_tolerance,
-                    config.voltage_absolute_tolerance,
-                )
-                .map_err(device_error)?;
-        }
-        #[cfg(not(feature = "veriloga-builtins-base"))]
+        #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
+        self.check_veriloga_integrals(
+            veriloga_integrals::Orbit::QuasiPeriodic {
+                spectra: solution.spectra(),
+                dc: solution.grid().dc_index(),
+            },
+            config.relative_tolerance,
+            config.voltage_absolute_tolerance,
+        )
+        .map_err(device_error)?;
+        #[cfg(not(any(feature = "veriloga", feature = "veriloga-builtins-base")))]
         let _ = (solution, config);
         Ok(())
     }
@@ -659,10 +657,15 @@ impl HbSolver {
             ));
         }
         #[cfg(feature = "veriloga")]
-        if !self.veriloga_nonlinear_devices.is_empty() {
-            return Err(Error::InvalidCircuit(
-                "QPSS Verilog-A F/Q sampling is not connected".into(),
-            ));
+        if let Some(device) = self
+            .veriloga_nonlinear_devices
+            .iter()
+            .find(|device| device.requires_single_period())
+        {
+            return Err(Error::InvalidCircuit(format!(
+                "QPSS Verilog-A device '{}' requires a single time axis, unavailable on a lattice of independent phases",
+                device.name()
+            )));
         }
         if self.periodic_mna_branches.len() != self.periodic_mna_branch_names.len() {
             return Err(Error::InvalidCircuit(

@@ -58,7 +58,6 @@
 //! derivative programs are linear in their tangents, so the difference is
 //! algebraically exact.
 
-use super::HbSolverState;
 use super::native_bjt::NativeStamp;
 use crate::Value;
 use crate::analysis::harmonic_balance::{HbError, HbForcingStep};
@@ -388,49 +387,17 @@ impl HbVerilogADevice {
         Ok(networks)
     }
 
-    /// Refuse an orbit in which an `idt` input has a mean over the period.
-    ///
-    /// Its initial condition fixes the output's DC term, so the input's own
-    /// DC term is free in the harmonic-balance system; a nonzero one is a
-    /// ramp no periodic output carries, which transient analysis would show
-    /// as the integral running away.
-    pub(super) fn check_periodic_integrals(
-        &self,
-        state: &HbSolverState,
-        num_nodes: usize,
-        reltol: Value,
-        abstol: Value,
-    ) -> Result<(), HbError> {
-        for ports in &self.operators {
-            if ports.site.kind != PeriodicOperatorKind::Integral {
-                continue;
-            }
-            let Some(spectrum) = ports
-                .input
-                .checked_sub(num_nodes)
-                .and_then(|branch| state.mna_branch_currents.get(branch))
-            else {
-                continue;
-            };
-            let Some((mean, harmonics)) = spectrum.split_first() else {
-                continue;
-            };
-            let scale = harmonics
-                .iter()
-                .map(|value| value.norm())
-                .fold(0.0, Value::max);
-            if mean.norm() > reltol * scale + abstol {
-                return Err(HbError::InvalidCircuit(format!(
-                    "harmonic balance cannot carry {} of Verilog-A device '{}': its input has \
-                     mean {:e} over the period, so its output ramps and has no periodic \
-                     steady state",
-                    ports.label,
-                    self.name(),
-                    mean.re
-                )));
-            }
-        }
-        Ok(())
+    /// An elapsed-time observation does not have a unique value on a
+    /// lattice of independent phases.
+    pub(super) fn requires_single_period(&self) -> bool {
+        self.reads_time
+    }
+
+    pub(super) fn integral_inputs(&self) -> impl Iterator<Item = (usize, &str)> {
+        self.operators
+            .iter()
+            .filter(|ports| ports.site.kind == PeriodicOperatorKind::Integral)
+            .map(|ports| (ports.input, ports.label.as_str()))
     }
 
     /// What the static probe's last evaluation saw.

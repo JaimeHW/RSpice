@@ -426,6 +426,18 @@ const fn hb_admissible_generated() -> CellSupport {
     }
 }
 
+const fn qpss_admissible_veriloga() -> CellSupport {
+    CellSupport::Restricted {
+        gate: InstanceGate::HbAdmissibleVerilogA,
+        token: HB_VERILOGA_OPERATOR,
+        condition: "runtime Verilog-A equations accepted by harmonic balance without `$abstime`. The solver samples F and Q on the independent tone phases, applies derivatives, integrals, fixed delays and rational filters at each signed frequency, and rejects a nonzero mean on an integral input",
+        evidence: &[
+            "tests/veriloga/veriloga_hb/quasi_periodic.rs::runtime_filters_and_charges_follow_the_signed_two_tone_lattice",
+            "tests/veriloga/veriloga_hb/quasi_periodic.rs::runtime_quasi_periodic_refuses_clock_reads_and_ramps",
+        ],
+    }
+}
+
 const QPSS_GENERATED_EVIDENCE: &[&str] = &[
     "tests/generated/generated_hb.rs::a_generated_vbic_gives_the_same_quasi_periodic_spectrum_in_both_dialects",
     "tests/generated/generated_hb.rs::a_generated_vbic_on_its_bare_card_gives_the_same_quasi_periodic_spectrum_in_both_dialects",
@@ -770,6 +782,9 @@ pub const fn capability_cell(
                 token: DISCRETE_STATE,
                 reason: DISCRETE_STATE_REASON,
             },
+            F::VerilogARuntime if matches!(analysis, A::QuasiPeriodic) => {
+                qpss_admissible_veriloga()
+            }
             F::VerilogARuntime => CellSupport::Refused {
                 token: PERIODIC_VERILOGA,
                 reason: periodic_veriloga_reason(analysis, false),
@@ -997,7 +1012,7 @@ fn rational_descriptor_refusal(
 
 /// Why harmonic balance cannot carry an operator, or `None` when it can.
 #[cfg(feature = "veriloga")]
-fn hb_operator_reason(operator: &str) -> Option<&'static str> {
+fn hb_operator_reason(operator: &str, analysis: CapabilityAnalysis) -> Option<&'static str> {
     Some(match operator {
         // `ddt` becomes jω or an unknown of its own; `idt`, `laplace_*` and
         // `absdelay` become unknowns of their own tied by 1/(jω), H(jω) and
@@ -1013,6 +1028,9 @@ fn hb_operator_reason(operator: &str) -> Option<&'static str> {
         "zi_*" => "a sampled-data filter whose discrete state the spectrum does not carry",
         // Each sample reads its own instant; the sampler refuses a read that
         // is not periodic over the analysis period before solving.
+        "$abstime" if matches!(analysis, CapabilityAnalysis::QuasiPeriodic) => {
+            "whose absolute time is undefined on a lattice of independent tone phases"
+        }
         "$abstime" => return None,
         _ => {
             "whose state lies outside the F(x) + dQ(x)/dt residual harmonic balance evaluates \
@@ -1111,7 +1129,7 @@ fn hb_veriloga_operator_refusal(
             }
         } else if let Some((operator, why)) = inventory
             .iter()
-            .find_map(|&operator| hb_operator_reason(operator).map(|why| (operator, why)))
+            .find_map(|&operator| hb_operator_reason(operator, analysis).map(|why| (operator, why)))
         {
             format!("it uses {}, {why}", written_operator(device, operator))
         } else if let Some(written) = laplace_pole_at_origin(device) {

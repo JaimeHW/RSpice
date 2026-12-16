@@ -32,6 +32,8 @@ mod quasi_periodic;
 mod result_builder;
 #[cfg(feature = "veriloga")]
 mod veriloga;
+#[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
+mod veriloga_integrals;
 
 /// The transfer a Verilog-A operator site carried as unknowns of its own
 /// applies at each harmonic.
