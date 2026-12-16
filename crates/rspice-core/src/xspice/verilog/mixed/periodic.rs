@@ -82,6 +82,12 @@ impl MixedSignalHost {
             .collect();
         pending.extend(plan.routines.iter().map(|routine| &routine.function));
         pending.extend(
+            plan.delays
+                .expressions
+                .iter()
+                .map(|expr| &expr.evaluator.function),
+        );
+        pending.extend(
             plan.overrides
                 .iter()
                 .filter_map(|site| site.value.as_ref().map(|value| &value.evaluator.function)),

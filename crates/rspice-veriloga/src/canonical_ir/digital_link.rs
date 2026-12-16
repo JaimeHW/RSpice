@@ -231,6 +231,14 @@ pub fn link_digital_plans(
             .chain(instance.plan.real_resolvers.iter().flat_map(|item| {
                 std::iter::once(item.span).chain(item.routines.iter().map(|routine| routine.span))
             }))
+            .chain(
+                instance
+                    .plan
+                    .delays
+                    .expressions
+                    .iter()
+                    .map(|site| site.evaluator.span),
+            )
             .chain(instance.plan.overrides.iter().flat_map(|item| {
                 std::iter::once(item.span)
                     .chain(item.value.as_ref().map(|value| value.evaluator.span))
@@ -641,18 +649,38 @@ pub fn link_digital_plans(
             }
             plan.strength.gates.push(linked);
         }
+        let delay_base = index(plan.delays.expressions.len(), "delay expression")?;
+        for expression in &source.delays.expressions {
+            check_cancel(control)?;
+            let mut expression = expression.clone();
+            let evaluator = &mut expression.evaluator;
+            relocate_span(&mut evaluator.span, &layout.map);
+            relocate_function(
+                &mut evaluator.function,
+                source,
+                &layout.map,
+                &drivers,
+                (layout.tables, routines),
+                control,
+            )?;
+            plan.delays.expressions.push(expression);
+        }
+        let relocate_delay = |mut delay: super::digital::DigitalTransitionDelay| {
+            delay.expression = delay.expression.map(|index| delay_base + index);
+            delay
+        };
         for delayed in &source.delays.drivers {
             plan.delays
                 .drivers
                 .push(super::digital::DigitalDriverDelay {
                     driver: drivers[&delayed.driver],
-                    delay: delayed.delay,
+                    delay: relocate_delay(delayed.delay),
                 });
         }
         for delayed in &source.delays.nets {
             plan.delays.nets.push(super::digital::DigitalNetDelay {
                 signal: layout.map.signals[usize::from(delayed.signal)],
-                delay: delayed.delay,
+                delay: relocate_delay(delayed.delay),
             });
         }
         for site in &source.delays.sites {

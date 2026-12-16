@@ -1174,6 +1174,19 @@ pub struct DigitalTransitionDelay {
     pub fall: u64,
     pub turn_off: u64,
     pub exponent: i8,
+    /// When present, evaluate this plan-local expression at the input
+    /// transition in place of the fixed delays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expression: Option<u32>,
+}
+
+/// One gate, continuous assignment or net delay. All components are read
+/// together at the transition and converted using the declaring module's
+/// time scale, including after hierarchy linking.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DigitalDelayExpression {
+    pub evaluator: CfgDigitalProcess,
+    pub components: Vec<ValueId>,
 }
 
 impl DigitalTransitionDelay {
@@ -1350,6 +1363,8 @@ pub struct DigitalDelayPlan {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nets: Vec<DigitalNetDelay>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expressions: Vec<DigitalDelayExpression>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<DigitalModulePath>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<DigitalTimingCheck>,
@@ -1367,7 +1382,7 @@ impl DigitalDelayPlan {
     /// Whether a written plan may leave this table out. A table of timing
     /// checks alone delays nothing, but it still has its checks to keep.
     fn holds_nothing(&self) -> bool {
-        self.is_empty() && self.checks.is_empty()
+        self.is_empty() && self.checks.is_empty() && self.expressions.is_empty()
     }
 }
 

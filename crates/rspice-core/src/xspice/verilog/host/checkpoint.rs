@@ -1749,6 +1749,59 @@ endmodule
         assert_eq!(host.read(signal(&host, "y")).unwrap().spelling(), "1");
     }
 
+    #[test]
+    fn variable_delay_samples_each_stage_once_and_resumes_pending_edges() {
+        const SOURCE: &str = r#"`timescale 1ns/1ns
+module variable_delay;
+    reg a = 0;
+    reg [3:0] period = 8;
+    wire y;
+    wire #(period/2.0) n;
+    assign #(period,2) y = a;
+    assign n = y;
+endmodule"#;
+        let mut original = host(SOURCE);
+        original.start().unwrap();
+        original.advance_to(9).unwrap();
+        force(&mut original, "a", 1, 1, 10);
+        assert_eq!(original.next_tick(), Some(18));
+        // The driver's pending rise keeps eight ticks. The downstream
+        // net sees the new period and rounds 2.5 up to three.
+        force(&mut original, "period", 4, 5, 11);
+        assert_eq!(original.next_tick(), Some(18));
+        let saved = transport(&image(&original));
+        let mut restored = host(SOURCE);
+        restored
+            .restore_checkpoint(&saved, HostCheckpointLimits::default())
+            .unwrap();
+
+        let mut trial = original.clone();
+        force(&mut trial, "a", 1, 0, 12);
+        assert_eq!(
+            trial.next_tick(),
+            None,
+            "short pulse cancels the pending rise"
+        );
+        for host in [&mut original, &mut restored] {
+            let read = |host: &DigitalHost| {
+                ["y", "n"]
+                    .map(|name| host.read(signal(host, name)).unwrap().spelling())
+                    .concat()
+            };
+            for (tick, expected) in [(17, "00"), (18, "10"), (20, "10"), (21, "11")] {
+                host.advance_to(tick).unwrap();
+                assert_eq!(read(host), expected, "t={tick}");
+            }
+            force(host, "a", 1, 0, 22);
+            assert_eq!(host.next_tick(), Some(24));
+            host.advance_to(24).unwrap();
+            assert_eq!(read(host), "01");
+            assert_eq!(host.next_tick(), Some(27));
+            host.advance_to(27).unwrap();
+            assert_eq!(read(host), "00");
+        }
+    }
+
     /// A version 1 image (per-process slots, no
     /// sections) restores as the version 2 image of the same state.
     #[test]

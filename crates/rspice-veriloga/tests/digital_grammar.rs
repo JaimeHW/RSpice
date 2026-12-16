@@ -1636,8 +1636,8 @@ mod canonical_ir_boundary {
     /// A delay on a driver (IEEE 1364-2005 sections 6.1.3 and 7.14) lowers to
     /// the plan's delay table, one delay per transition in design ticks: one
     /// value is every transition's, and with two, turning off takes the
-    /// lesser. A net's own delay lowers beside it. A delay that reads a
-    /// variable is refused, naming section 6.1.3.
+    /// lesser. A net's own delay lowers beside it. A variable delay gets
+    /// a separate executable expression in the delay table.
     #[test]
     fn canonical_ir_construction_lowers_delayed_drivers_and_nets() {
         use rspice_veriloga::canonical_ir::digital::DigitalTransitionDelay;
@@ -1658,6 +1658,7 @@ mod canonical_ir_boundary {
             fall,
             turn_off,
             exponent: plan.timing.precision_exponent,
+            expression: None,
         };
         let delays: Vec<_> = plan
             .delays
@@ -1692,14 +1693,22 @@ mod canonical_ir_boundary {
              \x20   wire y;\n\
              \x20   assign #(d) y = a;",
         );
-        let error = VerilogACompiler::new(CompilerOptions::default())
+        let artifact = VerilogACompiler::new(CompilerOptions::default())
             .compile_canonical_ir(&source)
-            .expect_err("a delay read from a variable is refused")
+            .expect("sample the variable delay on each input transition");
+        let mut plan = artifact.digital.clone();
+        assert_eq!(plan.delays.drivers[0].delay.expression, Some(0));
+        assert_eq!(plan.delays.expressions[0].components.len(), 1);
+        plan.validate().unwrap();
+        plan.delays.drivers[0].delay.expression = Some(1);
+        assert!(plan.validate().is_err());
+
+        let negative = digital_module("wire y; reg d; assign #(d,-1) y = d;");
+        let error = VerilogACompiler::default()
+            .compile_canonical_ir(&negative)
+            .expect_err("negative constant in a variable delay list")
             .to_string();
-        assert!(
-            error.contains("not a constant expression") && error.contains("6.1.3"),
-            "{error}"
-        );
+        assert!(error.contains("negative delay"), "{error}");
     }
 
     /// VAMS-2023 8.2 initializes module variables before process startup.

@@ -454,16 +454,23 @@ impl DigitalHost {
                 }
                 continue;
             }
+            let delays = self
+                .store
+                .transition_delays(&self.plan, &request, &mut self.scratch)
+                .map_err(|error| evaluation_error(self.owner_name(owner), error))?;
             if let Some((_, waiting)) = pending.last(owner)
                 && self
                     .store
-                    .transition_ticks(&request, waiting, value)
+                    .transition_ticks(&request, waiting, value, delays)
                     .is_none()
             {
                 continue;
             }
             pending.cancel(owner);
-            match self.store.transition_ticks(&request, &current, value) {
+            match self
+                .store
+                .transition_ticks(&request, &current, value, delays)
+            {
                 None => {}
                 Some(0) => apply(&mut self.store, request),
                 Some(delay) => {

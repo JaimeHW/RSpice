@@ -281,6 +281,12 @@ impl CanonicalDigitalPlan {
                     .iter()
                     .map(|expr| &expr.value.evaluator.function),
             )
+            .chain(
+                self.delays
+                    .expressions
+                    .iter()
+                    .map(|site| &site.evaluator.function),
+            )
             .chain(self.routines.iter().map(|routine| &routine.function))
             .chain(self.real_resolvers.iter().flat_map(|resolver| {
                 std::iter::once(&resolver.function)
@@ -788,6 +794,12 @@ impl CanonicalDigitalPlan {
                 self.analog_event_expressions
                     .iter()
                     .map(|e| (None, &e.value.evaluator.function)),
+            )
+            .chain(
+                self.delays
+                    .expressions
+                    .iter()
+                    .map(|site| (None, &site.evaluator.function)),
             );
         for (index, (process, root)) in owners.enumerate() {
             if let Some(process) = process
@@ -2063,6 +2075,29 @@ impl CanonicalDigitalPlan {
             }
         }
         let precision = self.timing.precision_exponent;
+        for expression in &self.delays.expressions {
+            expression.evaluator.time_scale.validate().map_err(error)?;
+            let function = &expression.evaluator.function;
+            if !(1..=3).contains(&expression.components.len()) {
+                return Err(error("a transition delay requires one to three components"));
+            }
+            for &result in &expression.components {
+                expression_dependencies(function, result).map_err(error)?;
+                if !matches!(
+                    function.value(result).kind,
+                    CfgValueKind::DigitalDelayTicks { .. }
+                ) {
+                    return Err(error("a transition delay must return ticks"));
+                }
+            }
+        }
+        let valid = |delay: super::digital::DigitalTransitionDelay| {
+            delay.ticks_at(precision).is_some()
+                && delay.expression.is_none_or(|id| {
+                    (id as usize) < self.delays.expressions.len()
+                        && (delay.rise, delay.fall, delay.turn_off) == (0, 0, 0)
+                })
+        };
         let mut drivers = HashSet::new();
         for delayed in &self.delays.drivers {
             let declared = self
@@ -2077,8 +2112,10 @@ impl CanonicalDigitalPlan {
                     "digital driver delay names an undeclared, real or twice-delayed driver",
                 ));
             }
-            if delayed.delay.ticks_at(precision).is_none() {
-                return Err(error("digital driver delay is off the design's time grid"));
+            if !valid(delayed.delay) {
+                return Err(error(
+                    "digital driver delay has an invalid expression or time grid",
+                ));
             }
         }
         let mut nets = HashSet::new();
@@ -2091,8 +2128,10 @@ impl CanonicalDigitalPlan {
                     "digital net delay names an undeclared, real or twice-delayed net",
                 ));
             }
-            if delayed.delay.ticks_at(precision).is_none() {
-                return Err(error("digital net delay is off the design's time grid"));
+            if !valid(delayed.delay) {
+                return Err(error(
+                    "digital net delay has an invalid expression or time grid",
+                ));
             }
         }
         for path in &self.delays.paths {

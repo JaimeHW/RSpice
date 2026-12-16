@@ -248,6 +248,15 @@ needs feedback to determine its DC output. An open-loop integrator can
 fail the operating point even with zero input. [Harmonic balance](../rspice-core/tests/veriloga/veriloga_hb.rs)
 excludes filters with a pole at the origin.
 
+### Digital delays
+
+A continuous assignment, gate or individual logic net may use variable
+delays. For example, `assign #(rise, fall) y = d;` reads the delay operands
+when the drive changes. A change to `rise` alone leaves the pending edge at
+its original time. A net's own delay is a second inertial stage and samples
+its delay when the resolved input changes. Each stage rounds to the declaring
+module's precision. A checkpoint preserves the already selected arrival tick.
+
 ### SDF annotation
 
 `initial $sdf_annotate("cell.sdf", u1, , "binding.log", "MAXIMUM");`

@@ -15,13 +15,19 @@ use rspice_veriloga::canonical_ir::digital::{DigitalDriveStrength, DigitalWriteS
 /// Rise, fall and turn-off delays in the plan's ticks.
 pub(crate) type TransitionTicks = [u64; 3];
 
+#[derive(Debug, Clone, Copy)]
+enum TransitionDelay {
+    Fixed(TransitionTicks),
+    Expression(u32),
+}
+
 /// The delays by contribution slot and by net, and the destinations of module
 /// paths (IEEE 1364-2005 section 14), whose delays the host chooses. Empty
 /// for a plan with none.
 #[derive(Debug, Default, Clone)]
 pub(super) struct DelayTables {
-    drivers: Vec<Option<TransitionTicks>>,
-    nets: Vec<Option<TransitionTicks>>,
+    drivers: Vec<Option<TransitionDelay>>,
+    nets: Vec<Option<TransitionDelay>>,
     paths: Vec<bool>,
 }
 
@@ -62,9 +68,13 @@ impl StoreDelays {
             return Self::default();
         }
         let precision = plan.timing.precision_exponent;
-        let ticks = |delay: rspice_veriloga::canonical_ir::digital::DigitalTransitionDelay| {
-            delay.ticks_at(precision).unwrap_or([u64::MAX; 3])
-        };
+        let ticks =
+            |delay: rspice_veriloga::canonical_ir::digital::DigitalTransitionDelay| match delay
+                .expression
+            {
+                Some(id) => TransitionDelay::Expression(id),
+                None => TransitionDelay::Fixed(delay.ticks_at(precision).unwrap_or([u64::MAX; 3])),
+            };
         let mut tables = DelayTables {
             drivers: vec![None; spans.last().map_or(0, |span| span.start + span.count)],
             nets: vec![None; plan.signals.len()],
@@ -94,11 +104,11 @@ impl StoreDelays {
         }
     }
 
-    fn driver(&self, slot: usize) -> Option<TransitionTicks> {
+    fn driver(&self, slot: usize) -> Option<TransitionDelay> {
         self.tables.drivers.get(slot).copied().flatten()
     }
 
-    fn net(&self, signal: DigitalSignalId) -> Option<TransitionTicks> {
+    fn net(&self, signal: DigitalSignalId) -> Option<TransitionDelay> {
         self.tables.nets.get(usize::from(signal)).copied().flatten()
     }
 
@@ -250,6 +260,31 @@ impl DigitalSignalStore {
         }
     }
 
+    /// The input value and delay belong to the same transition. Resolve
+    /// once, even when inertial cancellation compares two candidate edges.
+    pub(crate) fn transition_delays(
+        &mut self,
+        plan: &CanonicalDigitalPlan,
+        request: &DelayRequest,
+        scratch: &mut DigitalEvalScratch,
+    ) -> Result<TransitionTicks, DigitalEvalError> {
+        let stage = match request {
+            DelayRequest::Drive { driver, .. } => self
+                .contribution_slot(*driver)
+                .and_then(|slot| self.delays.driver(slot)),
+            DelayRequest::Net { signal, .. } => self.delays.net(*signal),
+        };
+        match stage {
+            Some(TransitionDelay::Expression(id)) => {
+                rspice_veriloga::canonical_ir::digital_eval::evaluate_transition_delay(
+                    plan, id, self, scratch,
+                )
+            }
+            Some(TransitionDelay::Fixed(ticks)) => Ok(ticks),
+            None => Ok([0; 3]),
+        }
+    }
+
     /// How long `request`'s driver or net takes to go from `from` to `to`
     /// (section 7.14), or `None` when the two drive the same thing, which is
     /// no transition at all.
@@ -262,18 +297,17 @@ impl DigitalSignalStore {
         request: &DelayRequest,
         from: &FourStateValue,
         to: &FourStateValue,
+        delays: TransitionTicks,
     ) -> Option<u64> {
-        let (delays, from, to) = match request {
+        let (from, to) = match request {
             DelayRequest::Drive { driver, .. } => {
                 let slot = self.contribution_slot(*driver)?;
                 (
-                    self.delays.driver(slot)?,
                     self.delayed_output(slot, from),
                     self.delayed_output(slot, to),
                 )
             }
             DelayRequest::Net { signal, .. } => (
-                self.delays.net(*signal)?,
                 bits_of(from).map(StrengthBit::strong).collect(),
                 bits_of(to).map(StrengthBit::strong).collect(),
             ),

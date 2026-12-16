@@ -2126,6 +2126,58 @@ pub fn evaluate_override<E: DigitalEnvironment + ?Sized>(
     })
 }
 
+/// Read a distributed delay only on an input transition. Its result is a
+/// snapshot. Subsequent edits of the operands cannot retime a pending edge.
+pub fn evaluate_transition_delay<E: DigitalEnvironment + ?Sized>(
+    plan: &CanonicalDigitalPlan,
+    index: u32,
+    environment: &mut E,
+    scratch: &mut DigitalEvalScratch,
+) -> Result<[u64; 3], DigitalEvalError> {
+    if plan.content_identity == [0; 32] {
+        return Err(DigitalEvalError::UnsealedPlan);
+    }
+    let site = plan.delays.expressions.get(index as usize).ok_or_else(|| {
+        DigitalEvalError::InvalidDelay {
+            value: ValueId::from(0usize),
+            delay: index.to_string(),
+            detail: "undeclared transition delay",
+        }
+    })?;
+    let process = &site.evaluator;
+    let function = &process.function;
+    scratch.arguments.clear();
+    if !matches!(
+        Interpreter::new(plan, process, environment, scratch).run(function.entry, None)?,
+        DigitalProcessOutcome::Finished
+    ) {
+        return Err(DigitalEvalError::InvalidDelay {
+            value: site.components[0],
+            delay: index.to_string(),
+            detail: "transition delay evaluation suspended",
+        });
+    }
+    let mut ticks = [0; 3];
+    for (&id, slot) in site.components.iter().zip(&mut ticks) {
+        let value = four_state_in(function, &scratch.table, id)?;
+        *slot = value
+            .to_u64()
+            .filter(|n| *n < crate::time_scale::DELAY_BEYOND_HORIZON as u64)
+            .ok_or_else(|| DigitalEvalError::InvalidDelay {
+                value: id,
+                delay: value.spelling(),
+                detail: "transition delay exceeds the scheduler time range",
+            })?;
+    }
+    if site.components.len() == 1 {
+        ticks[1] = ticks[0];
+    }
+    if site.components.len() < 3 {
+        ticks[2] = ticks[0].min(ticks[1]);
+    }
+    Ok(ticks)
+}
+
 /// Evaluate a plan's pure analog event operand without running any process.
 pub fn evaluate_analog_event<E: DigitalEnvironment + ?Sized>(
     plan: &CanonicalDigitalPlan,

@@ -779,14 +779,6 @@ fn lower_with_analog_variables(
             digital.time_scale,
             &mut signals,
         )?;
-        net_delay(
-            declared,
-            *id,
-            (&module_constants, digital.time_scale),
-            timing.precision_exponent,
-            &mut net_delays,
-        )
-        .map_err(|diagnostic| vec![diagnostic])?;
     }
     for ((instance, ids), constants) in digital
         .instances
@@ -803,16 +795,6 @@ fn lower_with_analog_variables(
                     instance.time_scale,
                     &mut signals,
                 )?;
-            }
-            if declared.declared.element_alias.is_none() {
-                net_delay(
-                    &declared.declared,
-                    *id,
-                    (constants, instance.time_scale),
-                    timing.precision_exponent,
-                    &mut net_delays,
-                )
-                .map_err(|diagnostic| vec![diagnostic])?;
             }
         }
     }
@@ -1016,6 +998,7 @@ fn lower_with_analog_variables(
     let mut driver_delays = DriverDelays {
         precision: timing.precision_exponent,
         delays: Vec::new(),
+        expressions: Vec::new(),
     };
     // One probe table for the whole plan, in first-appearance order over the
     // same fixed traversal the process and driver numbering follows, so a
@@ -1214,7 +1197,27 @@ fn lower_with_analog_variables(
         }
     }
     let mut analog_event_expressions = Vec::new();
-    for signal in &digital.signals {
+    for (signal, &id) in digital.signals.iter().zip(&root_signal_ids) {
+        if signal.delay.is_some() && !references::is_reference(root_references, &signal.name) {
+            net_delay(
+                signal,
+                id,
+                observation_lowerer(
+                    &mut signals,
+                    &array_storage,
+                    &module_scope,
+                    &module_array_names,
+                    &module_constants,
+                    analog_variables,
+                    &mut probes,
+                    digital.time_scale,
+                    &root_routines,
+                ),
+                &mut driver_delays,
+                &mut net_delays,
+                &mut diagnostics,
+            );
+        }
         if let Some((operand, event)) = &signal.event_expression {
             lower_analog_event(
                 observation_lowerer(
@@ -1337,7 +1340,27 @@ fn lower_with_analog_variables(
                 Err(mut errors) => diagnostics.append(&mut errors),
             }
         }
-        for signal in &instance.signals {
+        for (signal, &id) in instance.signals.iter().zip(&frame_signal_ids[frame]) {
+            if signal.declared.delay.is_some() && signal.declared.element_alias.is_none() {
+                net_delay(
+                    &signal.declared,
+                    id,
+                    observation_lowerer(
+                        &mut signals,
+                        &array_storage,
+                        scope,
+                        &frame_array_names,
+                        constants,
+                        &frame_variables,
+                        &mut probes,
+                        instance.time_scale,
+                        frame_routines,
+                    ),
+                    &mut driver_delays,
+                    &mut net_delays,
+                    &mut diagnostics,
+                );
+            }
             if let Some((operand, event)) = &signal.declared.event_expression {
                 lower_analog_event(
                     observation_lowerer(
@@ -1876,6 +1899,7 @@ fn lower_with_analog_variables(
         delays: super::digital::DigitalDelayPlan {
             drivers: driver_delays.delays,
             nets: net_delays,
+            expressions: driver_delays.expressions,
             paths,
             checks: timing_checks,
             sites: timing_sites,
@@ -1985,28 +2009,23 @@ fn reject_overdriven_real_nets(
 fn net_delay(
     declared: &AnalyzedDigitalSignal,
     signal: DigitalSignalId,
-    (constants, time_scale): (&ResolvedConstants, crate::time_scale::ModuleTimeScale),
-    precision: i8,
+    mut lowerer: ProcessLowerer<'_>,
+    table: &mut DriverDelays,
     delays: &mut Vec<super::digital::DigitalNetDelay>,
-) -> Result<(), DigitalLoweringDiagnostic> {
+    diagnostics: &mut Vec<DigitalLoweringDiagnostic>,
+) {
     let Some(delay) = &declared.delay else {
-        return Ok(());
+        return;
     };
     if declared.class.is_real() || declared.unpacked.is_some() {
-        return Err(DigitalLoweringDiagnostic::refusal(
-            format!(
-                "`{}` is a real net or an array of nets with a net delay; IEEE 1364-2005 \
-                 section 7.14 gives transition delays to four-state values, and a net \
-                 delay here belongs to a single net",
-                declared.name
-            ),
-            delay.span.into(),
-        ));
-    }
-    if let Some(delay) = transition_delay(delay, constants, time_scale, precision)? {
+        lowerer.error(
+            format!("a delay on a real net or an array of nets `{}` requires a single four-state net (IEEE 1364-2005 section 7.14)", declared.name),
+            delay.span,
+        );
+    } else if let Some(delay) = transition_delay(delay, &mut lowerer, table) {
         delays.push(super::digital::DigitalNetDelay { signal, delay });
     }
-    Ok(())
+    diagnostics.append(&mut lowerer.diagnostics);
 }
 
 /// One delay value in ticks of `precision`: an elaboration constant in its
@@ -2209,40 +2228,109 @@ fn lower_paths(
 struct DriverDelays {
     precision: i8,
     delays: Vec<super::digital::DigitalDriverDelay>,
+    expressions: Vec<super::digital::DigitalDelayExpression>,
 }
 
-/// A gate's, a continuous assignment's or a net's delay as one delay per
-/// transition (IEEE 1364-2005 sections 6.1.3 and 7.14), or `None` for one
-/// that is zero for every transition, which delays nothing.
-///
-/// Each value is an elaboration constant in its module's time units, rounded
-/// to the module's precision like any delay. One value is every transition's;
-/// with two, turning off takes the lesser.
+/// A transition's delay belongs to the inertial stage and does not
+/// contribute to its driver's sensitivity. Store constants in ticks. For
+/// variable operands, lower the whole delay list to a separate function so
+/// every component sees the same inputs at the start of the transition.
 fn transition_delay(
     delay: &crate::ast::Delay3,
-    constants: &ResolvedConstants,
-    time_scale: crate::time_scale::ModuleTimeScale,
-    precision: i8,
-) -> Result<Option<super::digital::DigitalTransitionDelay>, DigitalLoweringDiagnostic> {
-    let ticks = delay
-        .values
-        .iter()
-        .map(|value| delay_value_ticks(value, (constants, time_scale), precision, "6.1.3"))
-        .collect::<Result<Vec<_>, _>>()?;
-    let (rise, fall) = match ticks.as_slice() {
-        [delay] => (*delay, *delay),
-        [rise, fall, ..] => (*rise, *fall),
-        [] => return Ok(None),
-    };
-    let turn_off = ticks.get(2).copied().unwrap_or(rise.min(fall));
-    Ok(
-        ((rise, fall, turn_off) != (0, 0, 0)).then_some(super::digital::DigitalTransitionDelay {
+    lowerer: &mut ProcessLowerer<'_>,
+    delays: &mut DriverDelays,
+) -> Option<super::digital::DigitalTransitionDelay> {
+    use super::digital::{DigitalDelayExpression, DigitalTransitionDelay};
+    let mut fixed = [0; 3];
+    let mut variable = false;
+    for (target, value) in fixed.iter_mut().zip(&delay.values) {
+        if constants::scalar(value, lowerer.constants, lowerer.time_scale).is_none() {
+            variable = true;
+        } else {
+            match delay_value_ticks(
+                value,
+                (lowerer.constants, lowerer.time_scale),
+                delays.precision,
+                "6.1.3",
+            ) {
+                Ok(ticks) => *target = ticks,
+                Err(diagnostic) => {
+                    lowerer.diagnostics.push(diagnostic);
+                    return None;
+                }
+            }
+        }
+    }
+    let exponent = delays.precision;
+    if !variable {
+        let rise = fixed[0];
+        let fall = if delay.values.len() == 1 {
+            rise
+        } else {
+            fixed[1]
+        };
+        let turn_off = if delay.values.len() < 3 {
+            rise.min(fall)
+        } else {
+            fixed[2]
+        };
+        return ((rise, fall, turn_off) != (0, 0, 0)).then_some(DigitalTransitionDelay {
             rise,
             fall,
             turn_off,
-            exponent: precision,
-        }),
-    )
+            exponent,
+            expression: None,
+        });
+    }
+
+    let entry = lowerer.builder.create_block();
+    lowerer.builder.seal_block(entry);
+    let outputs: Vec<_> = delay
+        .values
+        .iter()
+        .map(|value| lowerer.delay(entry, value))
+        .collect();
+    lowerer.builder.set_terminator(entry, CfgTerminator::Return);
+    lowerer.builder.seal_all_blocks();
+    let builder = std::mem::replace(&mut lowerer.builder, ProcessBuilder::new());
+    if !lowerer.diagnostics.is_empty() {
+        return None;
+    }
+    let (function, components) = match builder.finish_with_outputs(entry, &outputs) {
+        Ok(finished) => finished,
+        Err(detail) => {
+            lowerer.invariant(format!("invalid transition delay: {detail}"), delay.span);
+            return None;
+        }
+    };
+    if let Err(detail) = super::digital_validate::expression_dependencies(&function, components[0])
+    {
+        lowerer.error(
+            format!("a driver or net delay must be a pure expression: {detail}"),
+            delay.span,
+        );
+        return None;
+    }
+    let id = delays.expressions.len() as u32;
+    delays.expressions.push(DigitalDelayExpression {
+        evaluator: CfgDigitalProcess {
+            time_scale: lowerer.time_scale,
+            id: DigitalProcessId::new(0),
+            kind: DigitalProcessKind::ContinuousAssign,
+            function,
+            static_sensitivity: None,
+            span: SourceSpanRef::from(delay.span),
+            origin: None,
+        },
+        components,
+    });
+    Some(DigitalTransitionDelay {
+        rise: 0,
+        fall: 0,
+        turn_off: 0,
+        exponent,
+        expression: Some(id),
+    })
 }
 
 /// Continuous assignments and analog event expressions both run outside a
@@ -2372,13 +2460,7 @@ fn lower_continuous_assign(
             );
             None
         }
-        Some(delay) => match transition_delay(delay, constants, time_scale, delays.precision) {
-            Ok(delay) => delay,
-            Err(diagnostic) => {
-                lowerer.diagnostics.push(diagnostic);
-                None
-            }
-        },
+        Some(delay) => transition_delay(delay, &mut lowerer, delays),
         None => None,
     };
 

@@ -162,6 +162,23 @@ fn clock_read_nested_inside_a_wait_cannot_certify_an_orbit() {
     assert_absolute_time(error);
 }
 
+#[test]
+fn absolute_time_hidden_in_a_distributed_delay_blocks_periodic_replay() {
+    let wave = driver(
+        "reg q = 0; always #5 q = ~q;
+         wire delayed; assign #(1 + ($time > 1000)) delayed = q;
+         analog I(y) <+ (V(y) - q)/1000;",
+        false,
+    );
+    let engine = Engine::default();
+    assert_absolute_time(engine.run_pss(&wave.deck, config(100e6)).unwrap_err());
+    assert_absolute_time(
+        engine
+            .run_hb(&wave.deck, rspice_core::analysis::HbConfig::new(100e6))
+            .unwrap_err(),
+    );
+}
+
 fn assert_absolute_time(error: SimulationError) {
     let SimulationError::UnsupportedCapability(refusal) = &error else {
         panic!("{error}")
