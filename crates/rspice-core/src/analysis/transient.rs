@@ -2379,6 +2379,15 @@ impl TransientResult {
             };
 
             let trace = &mut self.real_traces[trace_idx];
+            // A four-state real has a separate logic history. Retain the
+            // real trace's identity across restart even when it begins in Z,
+            // but never serialize its internal tag as a numeric sample.
+            if rspice_veriloga_runtime::real_net::RealSlot::from_abi(value)
+                .state()
+                .is_some()
+            {
+                continue;
+            }
             if trace
                 .points
                 .last()
@@ -2459,6 +2468,12 @@ impl TransientResult {
                     });
                     self.real_traces.len() - 1
                 });
+                if rspice_veriloga_runtime::real_net::RealSlot::from_abi(value)
+                    .state()
+                    .is_some()
+                {
+                    return 0;
+                }
                 settle(
                     &mut self.real_traces[index].points,
                     time,

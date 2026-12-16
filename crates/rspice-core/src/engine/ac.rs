@@ -1519,6 +1519,10 @@ impl Engine {
                         };
                         let br = circuit.get_branch_matrix_index(branch_ordinal);
                         let br_idx = br - 1;
+                        if instance.voltage_output_released(&port.name) {
+                            ac_matrix.add_real(br_idx, br_idx, 1.0);
+                            continue;
+                        }
 
                         match connection {
                             crate::xspice::PortConnection::Analog(node) => {

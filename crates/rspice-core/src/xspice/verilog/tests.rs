@@ -1620,6 +1620,7 @@ mod time_zero;
 mod trireg;
 mod udps;
 mod values;
+mod wreal4state;
 
 fn testbench(files: &[(&str, &str)], options: &HdlTestbenchOptions) -> HdlTestbenchReport {
     let sources: Vec<_> = files

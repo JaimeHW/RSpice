@@ -2582,6 +2582,7 @@ fn lower_signal(
                 WrealResolution::Average => DigitalRealResolution::Average,
                 WrealResolution::Minimum => DigitalRealResolution::Minimum,
                 WrealResolution::Maximum => DigitalRealResolution::Maximum,
+                WrealResolution::FourState => DigitalRealResolution::FourState,
             }),
             // A real *variable*: no net-type keyword and so no resolution. It
             // carries [`DigitalRealResolution::Single`] because that is the

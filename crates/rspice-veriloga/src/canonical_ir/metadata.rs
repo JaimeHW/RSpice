@@ -313,7 +313,8 @@ use smol_str::SmolStr;
 /// Version 204 preserves unions and excluded intervals in numeric parameter ranges.
 /// Version 205 binds instance names and retains dynamic string task operands.
 /// Version 206 adds SDF task sites and their elaborated timing endpoints.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 206;
+/// Version 207 adds the four-state real net domain.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 207;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

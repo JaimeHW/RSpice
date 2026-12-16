@@ -709,7 +709,10 @@ impl DigitalSignalStore {
             .connected
             .as_ref()
             .map(|connected| ConnectedBits::fresh(Arc::clone(&connected.topology)));
-        self.external_reals = source.external_reals.as_ref().map(ExternalReals::fresh);
+        self.external_reals = source
+            .external_reals
+            .as_ref()
+            .map(|reals| reals.fresh(&self.kinds));
     }
 
     /// What the design drives onto bit `bit` (a storage position) of

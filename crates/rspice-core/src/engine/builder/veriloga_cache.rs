@@ -607,7 +607,8 @@ use super::*;
 // Version 197 stores instance string tables and dynamic output operands.
 // SDF task sites and elaborated timing endpoints.
 // Version 199 stores nested table isolines and mixed derivative opcodes.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 199;
+// Version 200 adds four-state real net resolution and explicit X/Z images.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 200;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
@@ -2914,7 +2915,9 @@ fn registered_at_default_resolution(
     // spellings, so a nettype's own resolution function never stands here
     // and no option of the deck's can disagree with it.
     let option = match canonical.wreal_resolution {
-        DigitalRealResolution::Single | DigitalRealResolution::Function(_) => {
+        DigitalRealResolution::Single
+        | DigitalRealResolution::Function(_)
+        | DigitalRealResolution::FourState => {
             return Ok(Some(entry));
         }
         DigitalRealResolution::Sum => "sum",

@@ -514,6 +514,28 @@ pub struct RealToVoltage;
 #[derive(Debug, Default)]
 pub struct RealToVoltageAlias;
 
+/// Real-valued event inputs can carry a released or unknown drive. Do not
+/// let either sentinel enter a voltage equation or the saved ramp history.
+pub(super) fn voltage_drive(ctx: &CmContext) -> CmResult<Option<Value>> {
+    use rspice_veriloga_runtime::real_net::{RealNetValue, RealSlot};
+    match RealSlot::from_abi(ctx.input_real("in").unwrap_or(0.0)).decode() {
+        RealNetValue::Number(value) if value.is_finite() => Ok(Some(value)),
+        RealNetValue::Number(value) => Err(CmError::EvaluationError(
+            format!("cannot drive an electrical node from non-finite real value {value}"),
+        )),
+        RealNetValue::HighImpedance => Ok(None),
+        RealNetValue::Unknown => Err(CmError::EvaluationError(
+            "cannot drive an electrical node from wreal4state X; resolve the unknown driver or conflict".into(),
+        )),
+    }
+}
+
+pub(super) fn released(ctx: &CmContext) -> bool {
+    use rspice_veriloga_runtime::real_net::RealSlot;
+    ctx.input_real("in")
+        .is_some_and(|value| RealSlot::from_abi(value) == RealSlot::Z)
+}
+
 fn real_to_v_parameters() -> &'static [ParamSpec] {
     use std::sync::OnceLock;
     static PARAMS: OnceLock<Vec<ParamSpec>> = OnceLock::new();
@@ -527,6 +549,10 @@ fn real_to_v_parameters() -> &'static [ParamSpec] {
 }
 
 impl CodeModel for RealToVoltage {
+    fn voltage_output_released(&self, ctx: &CmContext, _output_port: &str) -> bool {
+        released(ctx)
+    }
+
     fn name(&self) -> &str {
         "real_to_v"
     }
@@ -549,7 +575,9 @@ impl CodeModel for RealToVoltage {
 
     fn init(&self, ctx: &mut CmContext) -> CmResult<()> {
         ctx.allocate_states(RealToVRamp::STATES);
-        RealToVRamp::settled(ctx.input_real("in").unwrap_or(0.0)).store(ctx);
+        if let Some(input) = voltage_drive(ctx)? {
+            RealToVRamp::settled(input).store(ctx);
+        }
         Ok(())
     }
 
@@ -573,7 +601,9 @@ impl CodeModel for RealToVoltage {
     fn evaluate(&self, ctx: &mut CmContext) -> CmResult<()> {
         let gain = finite_event_param(ctx, "real_to_v", "gain", 1.0)?;
         let transition_time = limited_event_delay(ctx, "real_to_v", "transition_time", 1.0e-9)?;
-        let input = ctx.input_real("in").unwrap_or(0.0);
+        let Some(input) = voltage_drive(ctx)? else {
+            return Ok(());
+        };
 
         if !ctx.is_transient() || ctx.time == 0.0 {
             if commit_event_outputs(ctx) {
@@ -636,6 +666,10 @@ impl CodeModel for RealToVoltage {
 pub(crate) struct RealBoundaryToVoltage;
 
 impl CodeModel for RealBoundaryToVoltage {
+    fn voltage_output_released(&self, ctx: &CmContext, _output_port: &str) -> bool {
+        released(ctx)
+    }
+
     fn name(&self) -> &str {
         "__rspice_real_to_v"
     }
@@ -673,7 +707,9 @@ impl CodeModel for RealBoundaryToVoltage {
     }
 
     fn evaluate(&self, ctx: &mut CmContext) -> CmResult<()> {
-        let target = ctx.input_real("in").unwrap_or(0.0);
+        let Some(target) = voltage_drive(ctx)? else {
+            return Ok(());
+        };
 
         if !ctx.is_transient() {
             ctx.set_initial_state(0, target);
@@ -747,6 +783,10 @@ impl CodeModel for RealBoundaryToVoltage {
 }
 
 impl CodeModel for RealToVoltageAlias {
+    fn voltage_output_released(&self, ctx: &CmContext, _output_port: &str) -> bool {
+        released(ctx)
+    }
+
     fn name(&self) -> &str {
         "r_to_v"
     }

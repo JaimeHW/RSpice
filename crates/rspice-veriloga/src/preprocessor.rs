@@ -709,6 +709,13 @@ impl Preprocessor {
         for name in VAMS_MACROS {
             pp.define(name, MacroDef::simple("1"));
         }
+        use rspice_veriloga_runtime::real_net::RealSlot;
+        for (name, state) in [("wrealXState", RealSlot::X), ("wrealZState", RealSlot::Z)] {
+            pp.define(
+                name,
+                MacroDef::simple(format!("$bitstoreal(64'h{:016x})", state.to_bits())),
+            );
+        }
 
         pp
     }

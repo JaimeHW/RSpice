@@ -201,6 +201,34 @@ endmodule
     assert_eq!(restarted.read_real(id(&plan, "b")), Some(2.0));
 }
 
+#[test]
+fn wreal4state_external_banks_publish_once_and_release_the_receiver() {
+    let plan = compiled("module top; wreal4state p; assign p=1.2; endmodule");
+    let p = id(&plan, "p");
+    let mut store = DigitalSignalStore::new(&plan);
+    let receiver = store
+        .attach_external_reals_with_fallbacks(&[p], &[(p, target("sense"))], &[0])
+        .unwrap()[0];
+    store.publish_external_bank(&[], &[(receiver, 1.2)]);
+    drive(&mut store, p, 0.0);
+    assert_eq!(store.real_fallback_driven(receiver), Some(true));
+    assert_eq!(store.real_value(p), Some(0.0));
+    drive(&mut store, p, RealSlot::Z.to_abi());
+    assert_eq!(store.real_fallback_driven(receiver), Some(false));
+    assert_eq!(store.real_value(p), Some(1.2));
+
+    let mut store = DigitalSignalStore::new(&plan);
+    let bank = store
+        .attach_external_reals(&[p], &[(p, target("a")), (p, target("b"))])
+        .unwrap();
+    let z = RealSlot::Z.to_abi();
+    store.publish_external_bank(&[], &[(bank[0], 1.0), (bank[1], z)]);
+    store.take_external_changes();
+    store.publish_external_bank(&[], &[(bank[1], 2.0), (bank[0], z)]);
+    assert_eq!(store.real_value(p), Some(2.0));
+    assert_eq!(store.take_external_changes().len(), 1);
+}
+
 /// A receiving driver is the net's value until the net's own driver
 /// produces one, even the same value; from then on it does not count; and a
 /// rolled-back trial restores the undriven net.

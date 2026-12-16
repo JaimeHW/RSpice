@@ -2716,6 +2716,8 @@ pub enum WrealResolution {
     Minimum,
     /// `wrealmax`: the greatest contribution.
     Maximum,
+    /// `wreal4state`: numbers, unknown and high impedance.
+    FourState,
 }
 
 impl WrealResolution {
@@ -2727,6 +2729,7 @@ impl WrealResolution {
             Self::Average => "wrealavg",
             Self::Minimum => "wrealmin",
             Self::Maximum => "wrealmax",
+            Self::FourState => "wreal4state",
         }
     }
 
@@ -2738,6 +2741,7 @@ impl WrealResolution {
             "wrealavg" => Self::Average,
             "wrealmin" => Self::Minimum,
             "wrealmax" => Self::Maximum,
+            "wreal4state" => Self::FourState,
             _ => return None,
         })
     }

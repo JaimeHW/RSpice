@@ -467,7 +467,7 @@ enum Work<'a> {
     LogicalRight(LogicalFrame),
     Conditional(BlockId, &'a crate::ast::ConditionalExpr, ConditionalDomain),
     Then(ConditionalFrame, &'a Expression),
-    Else(ConditionalFrame, ValueId, Option<ValueId>),
+    Else(ConditionalFrame, ValueId, ValueId),
 }
 
 fn push_unary<'a>(
@@ -1682,7 +1682,6 @@ fn apply(
 struct ConditionalFrame {
     block: BlockId,
     condition: ValueId,
-    is_false: ValueId,
     is_true: ValueId,
     then_block: BlockId,
     else_block: BlockId,
@@ -1750,7 +1749,6 @@ impl ConditionalFrame {
         Self {
             block,
             condition,
-            is_false,
             is_true,
             then_block,
             else_block,
@@ -1759,11 +1757,7 @@ impl ConditionalFrame {
         }
     }
 
-    fn finish_then(
-        &self,
-        lowerer: &mut ProcessLowerer<'_>,
-        then_value: ValueId,
-    ) -> Option<ValueId> {
+    fn finish_then(&self, lowerer: &mut ProcessLowerer<'_>, then_value: ValueId) -> ValueId {
         lowerer.builder.set_terminator(
             self.then_block,
             CfgTerminator::Branch {
@@ -1775,17 +1769,17 @@ impl ConditionalFrame {
             },
         );
         // A false condition skips the first arm. Only an ambiguous condition
-        // carries its actual value to the second arm for the bitwise merge.
-        let then_at_else = match self.domain {
-            ConditionalDomain::Real => None,
-            ConditionalDomain::FourState(context) => {
-                let placeholder = lowerer.unknown(context.width);
-                Some(lowerer.builder.merge_values(
-                    self.else_block,
-                    &[(self.block, placeholder), (self.then_block, then_value)],
-                ))
-            }
+        // carries its actual value to the second arm. A real merge also
+        // needs both operands to distinguish matching Z from conflicting
+        // real-net states. Ordinary ambiguous numeric reals still yield zero.
+        let placeholder = match self.domain {
+            ConditionalDomain::Real => lowerer.real_constant(0.0),
+            ConditionalDomain::FourState(context) => lowerer.unknown(context.width),
         };
+        let then_at_else = lowerer.builder.merge_values(
+            self.else_block,
+            &[(self.block, placeholder), (self.then_block, then_value)],
+        );
         lowerer.builder.seal_block(self.else_block);
         then_at_else
     }
@@ -1794,28 +1788,25 @@ impl ConditionalFrame {
         self,
         lowerer: &mut ProcessLowerer<'_>,
         then_value: ValueId,
-        then_at_else: Option<ValueId>,
+        then_at_else: ValueId,
         else_value: ValueId,
     ) -> ValueId {
         let (ty, kind) = match self.domain {
-            ConditionalDomain::Real => {
-                let zero = lowerer.real_constant(0.0);
-                (
-                    CfgValueType::Real,
-                    CfgValueKind::DigitalRealSelect {
-                        condition: self.is_false,
-                        then_value: else_value,
-                        else_value: zero,
-                    },
-                )
-            }
+            ConditionalDomain::Real => (
+                CfgValueType::Real,
+                CfgValueKind::DigitalRealSelect {
+                    condition: self.condition,
+                    then_value: then_at_else,
+                    else_value,
+                },
+            ),
             ConditionalDomain::FourState(context) => (
                 CfgValueType::FourState {
                     width: context.width,
                 },
                 CfgValueKind::DigitalSelect {
                     condition: self.condition,
-                    then_value: then_at_else.expect("four-state merge"),
+                    then_value: then_at_else,
                     else_value,
                 },
             ),

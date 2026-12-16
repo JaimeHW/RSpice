@@ -403,6 +403,8 @@ pub enum DigitalRealResolution {
     /// The resolution function of the net's nettype (IEEE 1800-2017 section
     /// 6.6.7), by its entry in [`CanonicalDigitalPlan::real_resolvers`].
     Function(DigitalRealResolverId),
+    /// `wreal4state` starts at Z and resolves disagreement to X.
+    FourState,
 }
 
 impl DigitalRealResolution {
@@ -418,6 +420,7 @@ impl DigitalRealResolution {
             Self::Average => "wrealavg",
             Self::Minimum => "wrealmin",
             Self::Maximum => "wrealmax",
+            Self::FourState => "wreal4state",
             Self::Function(_) => "nettype",
         }
     }

@@ -561,13 +561,18 @@ impl CompiledDigitalDesign {
                     name,
                 } = port;
                 if *width == 0 {
-                    let value: f64 =
-                        spelling
+                    use rspice_veriloga_runtime::real_net::RealSlot;
+                    let tagged=self.plan.signal(*signal).is_some_and(|s|s.kind.resolution()==Some(rspice_veriloga::canonical_ir::digital::DigitalRealResolution::FourState));
+                    let value = match spelling.as_str() {
+                        "x" | "X" if tagged => RealSlot::X.to_abi(),
+                        "z" | "Z" if tagged => RealSlot::Z.to_abi(),
+                        _ => spelling
                             .parse()
                             .map_err(|_| DigitalRunError::RealSpelling {
                                 port: name.clone(),
                                 spelling: spelling.clone(),
-                            })?;
+                            })?,
+                    };
                     host.force_real(*signal, value, apply_at)?;
                     continue;
                 }
@@ -712,7 +717,10 @@ fn resolve_port(
 /// and only the debug form keeps the decimal point that says the column is a
 /// real. `1.0` printing as `1` would be indistinguishable from a one-bit port.
 fn render_real(value: f64) -> String {
-    format!("{value:?}")
+    match rspice_veriloga_runtime::real_net::RealSlot::from_abi(value).state() {
+        Some(state) => state.to_string(),
+        None => format!("{value:?}"),
+    }
 }
 
 fn invert(bit: FourStateBit) -> FourStateBit {

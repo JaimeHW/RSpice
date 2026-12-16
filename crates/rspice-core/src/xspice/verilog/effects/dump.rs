@@ -265,6 +265,37 @@ impl Default for Dump {
 }
 
 impl Dump {
+    // VCD real records have no X/Z spelling. The companion uses the same
+    // ordinal as the real, after the last ordinary identifier. Aliases and
+    // restored checkpoints therefore share the original pair of codes.
+    fn state_identifier(&self, plan: &CanonicalDigitalPlan, index: usize) -> Option<String> {
+        use rspice_veriloga::canonical_ir::digital::DigitalRealResolution;
+        let var = &self.vars[index];
+        if !var.real || var.parameter.is_some() {
+            return None;
+        }
+        let signal = plan.signals.get(var.signal as usize)?;
+        (signal.kind.resolution() == Some(DigitalRealResolution::FourState))
+            .then(|| crate::io::vcd::canonical_identifier(self.vars.len() + index))
+    }
+
+    fn change(&self, plan: &CanonicalDigitalPlan, index: usize, value: &Dumped) -> String {
+        let identifier = crate::io::vcd::canonical_identifier(index);
+        if let Dumped::Real(bits) = value
+            && let Some(code) = self.state_identifier(plan, index)
+        {
+            use rspice_veriloga_runtime::real_net::RealSlot;
+            return match RealSlot::from_abi(f64::from_bits(*bits)).state() {
+                Some(state) => format!("{state}{code}\n"),
+                // Non-finite numeric failures are neither X nor Z. A VCD
+                // reader cannot accept them in a real value record.
+                None if !f64::from_bits(*bits).is_finite() => format!("0{code}\n"),
+                None => format!("1{code}\n{}", change_line(value, &identifier)),
+            };
+        }
+        change_line(value, &identifier)
+    }
+
     /// Rebuild the change index after a restore.
     pub(crate) fn reindex(&mut self) {
         self.by_signal = Arc::new(
@@ -1270,10 +1301,7 @@ impl HdlEffects {
             if !var.event && self.dump.last[index].as_ref() == Some(&value) {
                 continue;
             }
-            text.push_str(&change_line(
-                &value,
-                &crate::io::vcd::canonical_identifier(index),
-            ));
+            text.push_str(&self.dump.change(plan, index, &value));
             self.dump.last[index] = Some(value);
         }
         if !text.is_empty() {
@@ -1306,7 +1334,9 @@ impl HdlEffects {
             if block == "dumpoff" {
                 // Section 18.1.3: every variable is dumped as `x`; a real has
                 // no unknown, and keeps its value, and an event has no value.
-                if !var.real && !var.event {
+                if let Some(code) = self.dump.state_identifier(plan, index) {
+                    text.push_str(&format!("x{code}\n"));
+                } else if !var.real && !var.event {
                     let vector = var.width > 1 || var.range.is_some();
                     text.push_str(&if vector {
                         format!("bx {identifier}\n")
@@ -1317,7 +1347,7 @@ impl HdlEffects {
                 continue;
             }
             if let Some(value) = current(store, var) {
-                text.push_str(&change_line(&value, &identifier));
+                text.push_str(&self.dump.change(plan, index, &value));
                 self.dump.last[index] = Some(value);
             }
         }
@@ -1398,13 +1428,16 @@ impl HdlEffects {
             crate::io::vcd::VCD_WRITER_VERSION,
             super::format::time_unit_name(plan.timing.precision_exponent)
         );
-        for line in std::mem::take(&mut self.dump.header) {
+        let lines = std::mem::take(&mut self.dump.header);
+        let mut used_names = None;
+        for line in &lines {
             match line {
                 HeaderLine::Scope { kind, name } => {
                     header.push_str(&format!("$scope {kind} {name} $end\n"));
                 }
                 HeaderLine::Upscope => header.push_str("$upscope $end\n"),
                 HeaderLine::Var { var, kind, name } => {
+                    let var = *var;
                     let width = self.dump.vars[var].width;
                     let range = self.dump.vars[var]
                         .range
@@ -1414,6 +1447,22 @@ impl HdlEffects {
                         "$var {kind} {width} {} {name}{range} $end\n",
                         crate::io::vcd::canonical_identifier(var),
                     ));
+                    if let Some(code) = self.dump.state_identifier(plan, var) {
+                        let used = used_names.get_or_insert_with(|| {
+                            lines
+                                .iter()
+                                .filter_map(|line| match line {
+                                    HeaderLine::Var { name, .. } => Some(name.as_str()),
+                                    _ => None,
+                                })
+                                .collect::<BTreeSet<_>>()
+                        });
+                        let mut state = format!("{name}$state");
+                        while used.contains(state.as_str()) {
+                            state.push('$');
+                        }
+                        header.push_str(&format!("$var wire 1 {code} {state} $end\n"));
+                    }
                 }
             }
         }

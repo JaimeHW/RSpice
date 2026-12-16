@@ -99,7 +99,7 @@ impl DigitalSignalStore {
             .enumerate()
             .map(|(index, signal)| {
                 DigitalScalarCheckpoint::capture(&if signal.kind.is_real() {
-                    DigitalScalar::Real(self.reals[index])
+                    DigitalScalar::Real(self.reals[index].to_abi())
                 } else {
                     DigitalScalar::FourState(self.values[index].clone())
                 })
@@ -113,7 +113,9 @@ impl DigitalSignalStore {
                     ContributionValue::FourState(value) => value
                         .as_ref()
                         .map(|value| DigitalScalar::FourState(value.clone())),
-                    ContributionValue::Real(value) => value.map(DigitalScalar::Real),
+                    ContributionValue::Real(value) => {
+                        value.map(|slot| DigitalScalar::Real(slot.to_abi()))
+                    }
                 };
                 value.as_ref().map(DigitalScalarCheckpoint::capture)
             })
@@ -204,7 +206,7 @@ impl DigitalSignalStore {
                     restored.values[index] = value
                 }
                 DigitalScalar::Real(value) if signal.kind.is_real() => {
-                    restored.reals[index] = value
+                    restored.reals[index] = RealSlot::from_abi(value)
                 }
                 _ => return Err("digital store value domain or width differs".into()),
             }
@@ -220,7 +222,7 @@ impl DigitalSignalStore {
                         .map_err(|error| error.to_string())?;
                     restored.contributions[slot].value = match value {
                         DigitalScalar::Real(value) if signal.kind.is_real() => {
-                            ContributionValue::Real(Some(value))
+                            ContributionValue::Real(Some(RealSlot::from_abi(value)))
                         }
                         // A gated driver's enable rides above its data.
                         DigitalScalar::FourState(value)
@@ -305,7 +307,9 @@ impl DigitalSignalStore {
                 let expected = self
                     .forced_real(signal.id)
                     .unwrap_or_else(|| self.resolve_real(signal.id));
-                if driven && expected.to_bits() != self.reals[index].to_bits() {
+                if (driven || signal.kind.resolution() == Some(DigitalRealResolution::FourState))
+                    && expected.to_bits() != self.reals[index].to_bits()
+                {
                     return Err("real net value differs from its driver resolution".into());
                 }
             } else if self.spans[index].count != 0 && !self.delays_net(signal.id) {

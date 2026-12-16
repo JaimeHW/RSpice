@@ -3495,6 +3495,11 @@ impl Engine {
             );
             settle_trace_points(points);
             for point in points.drain(..) {
+                if let EventValue::Real(value) = point.value {
+                    retained_result_values = retained_result_values.saturating_add(
+                        hdl_variables.record_net_state(result, point.time, point.node, value),
+                    );
+                }
                 let added = match point.value {
                     EventValue::Digital(value) => result.record_digital_snapshot(
                         point.time,
@@ -3528,6 +3533,11 @@ impl Engine {
             }
             retained_result_values =
                 retained_result_values.saturating_add(hdl_variables.record(result, circuit, time));
+            real_snapshot.retain(|&(_, value)| {
+                rspice_veriloga_runtime::real_net::RealSlot::from_abi(value)
+                    .state()
+                    .is_none()
+            });
         }
         self.ensure_transient_result_limits(retained_result_values)?;
         abort.observe_transient_sample(result.observable_sample(
@@ -6975,8 +6985,16 @@ impl Engine {
         // `.ESAVE` list is what names them, so a run with event tracing off
         // has none.
         #[cfg(feature = "veriloga")]
-        let mut hdl_variables =
-            hdl_variables::HdlVariableCapture::configure(&mut circuit, &esave_variables)?;
+        let mut hdl_variables = hdl_variables::HdlVariableCapture::configure(
+            &mut circuit,
+            &esave_variables,
+            &result.node_names,
+            if record_xspice_event_traces {
+                &capture_plan.event_nodes
+            } else {
+                &[]
+            },
+        )?;
         #[cfg(not(feature = "veriloga"))]
         let mut hdl_variables = {
             let _ = esave_variables;
@@ -7479,6 +7497,9 @@ impl Engine {
                 &capture_plan.event_nodes,
             );
             circuit.fill_xspice_real_snapshot(&mut real_snapshot);
+            for &(node, value) in &real_snapshot {
+                hdl_variables.record_net_state(&mut result, resume_time, node, value);
+            }
             result.record_real_snapshot(
                 resume_time,
                 &real_snapshot,
@@ -7486,6 +7507,11 @@ impl Engine {
                 &capture_plan.event_nodes,
             );
             hdl_variables.record(&mut result, &mut circuit, resume_time);
+            real_snapshot.retain(|&(_, value)| {
+                rspice_veriloga_runtime::real_net::RealSlot::from_abi(value)
+                    .state()
+                    .is_none()
+            });
         }
         // Initial values use the same retained-node contract as later changes.
         for &(node, value) in &digital_snapshot {

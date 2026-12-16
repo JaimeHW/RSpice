@@ -18,6 +18,35 @@ use crate::SimulationError;
 use crate::Value;
 use crate::analysis::transient::{DigitalBusDeclaration, TransientResult};
 use crate::xspice::event_trace::{EventTracePoint, settle_trace_points};
+use std::collections::BTreeMap;
+
+/// VCD, result stores and streamed JSON use finite reals. A companion
+/// logic trace says when the last numeric observation is valid.
+#[derive(Debug)]
+struct RealState {
+    name: String,
+    trace: Option<usize>,
+}
+
+impl RealState {
+    fn record(&mut self, result: &mut TransientResult, time: Value, value: Value) -> usize {
+        use crate::xspice::{DigitalState, DigitalStrength, DigitalValue, EventValue};
+        use rspice_veriloga_runtime::real_net::{RealNetValue, RealSlot};
+        let state = match RealSlot::from_abi(value).decode() {
+            RealNetValue::Number(_) => DigitalValue::one(),
+            RealNetValue::Unknown => DigitalValue::unknown(),
+            RealNetValue::HighImpedance => {
+                DigitalValue::new(DigitalState::HighZ, DigitalStrength::Strong)
+            }
+        };
+        result.record_named_event_value(
+            time,
+            &self.name,
+            EventValue::Digital(state),
+            &mut self.trace,
+        )
+    }
+}
 
 /// A run's traced HDL variables and the traces they publish to.
 #[derive(Debug, Default)]
@@ -34,6 +63,8 @@ pub(super) struct HdlVariableCapture {
     points: Vec<EventTracePoint>,
     /// One bus over the bits of each vector variable.
     buses: Vec<DigitalBusDeclaration>,
+    net_states: BTreeMap<usize, RealState>,
+    slot_states: BTreeMap<usize, RealState>,
 }
 
 impl HdlVariableCapture {
@@ -43,12 +74,52 @@ impl HdlVariableCapture {
     pub(super) fn configure(
         circuit: &mut crate::circuit::CircuitData,
         variables: &[(usize, String, crate::xspice::verilog::HdlVariable)],
+        nodes: &[String],
+        retained: &[bool],
     ) -> Result<Self, SimulationError> {
+        use rspice_veriloga::canonical_ir::digital::DigitalRealResolution;
         let mut capture = Self::default();
+        let mut used_names = None;
+        let mut state = |name: &str| {
+            let used = used_names.get_or_insert_with(|| {
+                nodes
+                    .iter()
+                    .map(String::as_str)
+                    .chain(variables.iter().map(|(_, name, _)| name.as_str()))
+                    .collect::<std::collections::HashSet<_>>()
+            });
+            let mut name = format!("{name}$state");
+            while used.contains(name.as_str()) {
+                name.push('$');
+            }
+            RealState { name, trace: None }
+        };
+        for host in &circuit.mixed_signal_hosts {
+            for node in host.four_state_real_nodes() {
+                if let Some(index) = node.checked_sub(1)
+                    && retained.get(index) == Some(&true)
+                    && let Some(name) = nodes.get(index)
+                {
+                    capture
+                        .net_states
+                        .entry(node)
+                        .or_insert_with(|| state(name));
+                }
+            }
+        }
         let mut wiring = Vec::with_capacity(variables.len());
         for (host, name, variable) in variables {
             wiring.push((*host, variable, capture.slots.len()));
             let Some((msb, lsb)) = variable.range else {
+                if variable.real
+                    && circuit.mixed_signal_hosts[*host]
+                        .digital_plan()
+                        .signal(variable.signal)
+                        .and_then(|signal| signal.kind.resolution())
+                        == Some(DigitalRealResolution::FourState)
+                {
+                    capture.slot_states.insert(capture.slots.len(), state(name));
+                }
                 capture.slots.push(name.clone());
                 continue;
             };
@@ -147,7 +218,28 @@ impl HdlVariableCapture {
         });
         #[cfg(not(feature = "veriloga"))]
         let reals = std::iter::empty();
-        self.slots.iter().map(String::as_str).zip(reals).collect()
+        self.slots
+            .iter()
+            .map(String::as_str)
+            .zip(reals)
+            .chain(self.states().map(|state| (state.name.as_str(), false)))
+            .collect()
+    }
+
+    fn states(&self) -> impl Iterator<Item = &RealState> {
+        self.net_states.values().chain(self.slot_states.values())
+    }
+
+    pub(super) fn record_net_state(
+        &mut self,
+        result: &mut TransientResult,
+        time: Value,
+        node: usize,
+        value: Value,
+    ) -> usize {
+        self.net_states
+            .get_mut(&node)
+            .map_or(0, |state| state.record(result, time, value))
     }
 
     pub(super) fn buses(&self) -> &[DigitalBusDeclaration] {
@@ -173,6 +265,11 @@ impl HdlVariableCapture {
         settle_trace_points(&mut self.points);
         let mut added = 0usize;
         for point in &self.points {
+            if let crate::xspice::EventValue::Real(value) = point.value
+                && let Some(state) = self.slot_states.get_mut(&point.node)
+            {
+                added = added.saturating_add(state.record(result, point.time, value));
+            }
             let (Some(name), Some(trace)) =
                 (self.slots.get(point.node), self.traces.get_mut(point.node))
             else {
@@ -197,6 +294,11 @@ impl HdlVariableCapture {
         let Some(precision) = precision else {
             return;
         };
+        for state in self.states() {
+            if let Some(index) = state.trace {
+                result.digital_traces[index].hdl_time_precision = Some(precision);
+            }
+        }
         for (name, trace) in self.slots.iter().zip(&self.traces) {
             if let Some(trace) = trace
                 .and_then(|index| result.digital_traces.get_mut(index))

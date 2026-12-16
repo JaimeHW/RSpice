@@ -683,6 +683,9 @@ impl DigitalExpressionWait {
                     DigitalScalar::FourState(next),
                     Some(edge),
                 ) => classify_edge(previous.bit(0), next.bit(0)) == Some(edge),
+                (DigitalScalar::Real(a), DigitalScalar::Real(b), None) => {
+                    !rspice_veriloga_runtime::real_net::RealSlot::same_value(*a, *b)
+                }
                 (_, _, None) => state.previous != next,
                 _ => {
                     return Err(DigitalEvalError::InvalidEventExpression {
@@ -1367,11 +1370,9 @@ pub fn term_is_satisfied(
 /// **Exact inequality, with no tolerance.** The event is a change of value, not
 /// a change large enough to matter: a model that ramps by 1e-18 per step has
 /// changed, and an epsilon here would silently stop waking the processes that
-/// said they wanted to know. Which also means a NaN never wakes anything by
-/// staying NaN, and always wakes on the transition into or out of one, both of
-/// which are what `!=` says.
+/// said they wanted to know. Repeating a real X or Z leaves the state unchanged.
 pub fn real_term_is_satisfied(term: &DigitalSensitivityTerm, previous: f64, next: f64) -> bool {
-    term.edge.is_none() && previous != next
+    term.edge.is_none() && !rspice_veriloga_runtime::real_net::RealSlot::same_value(previous, next)
 }
 
 /// Whether a change of one real net satisfies any term of a sensitivity list.
@@ -3435,9 +3436,9 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
             CfgValueKind::DigitalAnalogPotential { probe } => {
                 operands::analog_potential(self.plan, &*self.environment, *probe)
             }
-            CfgValueKind::DigitalRealNegate { input } => {
-                Ok(DigitalScalar::Real(-self.real(*input)?))
-            }
+            CfgValueKind::DigitalRealNegate { input } => Ok(DigitalScalar::Real(
+                digital_value::real_negate(self.real(*input)?),
+            )),
             CfgValueKind::DigitalRealArithmetic { op, left, right } => {
                 let (op, left, right) = (*op, *left, *right);
                 let left = self.real(left)?;

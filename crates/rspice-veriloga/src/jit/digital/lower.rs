@@ -53,13 +53,18 @@ pub(crate) struct LoweredKernel {
 }
 
 /// Lower `function`.
-pub(crate) fn lower(plan: &CanonicalDigitalPlan, function: &CfgFunction) -> LoweredKernel {
-    let mut lowering = Lowering::new(plan, function);
+pub(crate) fn lower(
+    plan: &CanonicalDigitalPlan,
+    function: &CfgFunction,
+    fourstate_reals: bool,
+) -> LoweredKernel {
+    let mut lowering = Lowering::new(plan, function, fourstate_reals);
     lowering.run();
     lowering.finish()
 }
 
 struct Lowering<'p> {
+    fourstate_reals: bool,
     plan: &'p CanonicalDigitalPlan,
     function: &'p CfgFunction,
     layout: Layout,
@@ -80,7 +85,11 @@ struct Lowering<'p> {
 }
 
 impl<'p> Lowering<'p> {
-    fn new(plan: &'p CanonicalDigitalPlan, function: &'p CfgFunction) -> Self {
+    fn new(
+        plan: &'p CanonicalDigitalPlan,
+        function: &'p CfgFunction,
+        fourstate_reals: bool,
+    ) -> Self {
         let mut wide = Vec::new();
         let slots = function
             .values
@@ -144,6 +153,7 @@ impl<'p> Lowering<'p> {
             flag_count,
         };
         Self {
+            fourstate_reals,
             plan,
             function,
             layout,
@@ -546,7 +556,7 @@ impl<'p> Lowering<'p> {
         else {
             unreachable!("an expression node")
         };
-        let lowered = lower(self.plan, function);
+        let lowered = lower(self.plan, function, self.fourstate_reals);
         let index = self.nested.len();
         self.nested.push(lowered);
         let result = *result;
@@ -906,6 +916,15 @@ impl<'p> Lowering<'p> {
                 self.part_select(id, *input, *msb, *lsb)
             }
             CfgValueKind::DigitalConcat { parts } => self.concat(id, parts),
+            // The tagged real domain needs the shared value helpers. Keep
+            // ordinary designs on their direct floating-point operations.
+            CfgValueKind::DigitalRealArithmetic { .. }
+            | CfgValueKind::DigitalRealCompare { .. }
+            | CfgValueKind::DigitalRealNegate { .. }
+                if self.fourstate_reals =>
+            {
+                false
+            }
             CfgValueKind::DigitalRealArithmetic { op, left, right } => {
                 self.real_arithmetic(id, *op, *left, *right)
             }
@@ -1724,7 +1743,9 @@ impl<'p> Lowering<'p> {
                 operands::analog_potential(cx.plan, &*cx.environment, probe)
             }),
             CfgValueKind::DigitalRealNegate { input } => self.node(id, move |cx| {
-                Ok(DigitalScalar::Real(-cx.ops().real(input)?))
+                Ok(DigitalScalar::Real(digital_value::real_negate(
+                    cx.ops().real(input)?,
+                )))
             }),
             CfgValueKind::DigitalRealArithmetic { op, left, right } => self.node(id, move |cx| {
                 let ops = cx.ops();

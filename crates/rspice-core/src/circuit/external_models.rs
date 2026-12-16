@@ -3542,6 +3542,12 @@ impl CircuitData {
                                     );
                                     continue;
                                 }
+                                if instance.voltage_output_released(&port.name) {
+                                    // The switch opens. Keep the branch unknown
+                                    // and enforce zero current instead of V(out).
+                                    add_matrix_if_present(matrix, br, br, 1.0);
+                                    continue;
+                                }
                                 let mut branch_rhs = current;
                                 for (control_port, partial) in
                                     instance.output_input_partials(&port.name)
@@ -3981,7 +3987,9 @@ impl CircuitData {
                     continue;
                 }
 
-                if instance.branch_ordinal_at(port_idx).is_none() {
+                if instance.branch_ordinal_at(port_idx).is_none()
+                    || instance.voltage_output_released(&port.name)
+                {
                     continue;
                 }
                 let Some((_, value)) = instance.get_analog_contribution(port_idx) else {

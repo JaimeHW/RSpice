@@ -560,9 +560,9 @@ pub(in crate::netlist::parser) fn parse_options_command(
                         "4state" => {
                             return Err(ParseError::Syntax {
                                 line: line_num,
-                                message: "WREAL_RESOLUTION=4state resolves real nets with X and \
-                                          Z states, which real-valued nets here do not carry; \
-                                          choose single, sum, avg, min or max"
+                                message: "WREAL_RESOLUTION=4state is not a numeric wreal policy. \
+                                          Declare wreal4state nets to carry X and Z states, or \
+                                          choose single, sum, avg, min or max for plain wreal"
                                     .to_owned(),
                             });
                         }

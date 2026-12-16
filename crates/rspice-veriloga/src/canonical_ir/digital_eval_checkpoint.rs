@@ -56,12 +56,26 @@ impl DigitalEventCountCheckpoint {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DigitalScalarCheckpoint(ScalarImage);
 
+use rspice_veriloga_runtime::real_net::RealSlot;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 enum ScalarImage {
     FourState(PackedValue),
     Integer(i32),
     Real(u64),
     Effect,
+    RealUnknown,
+    RealHighImpedance,
+}
+
+impl ScalarImage {
+    fn real(value: f64) -> Self {
+        match RealSlot::from_abi(value) {
+            RealSlot::X => Self::RealUnknown,
+            RealSlot::Z => Self::RealHighImpedance,
+            value => Self::Real(value.to_bits()),
+        }
+    }
 }
 
 impl DigitalScalarCheckpoint {
@@ -69,7 +83,7 @@ impl DigitalScalarCheckpoint {
         Self(match value {
             DigitalScalar::FourState(value) => ScalarImage::FourState(value.into()),
             DigitalScalar::Integer(value) => ScalarImage::Integer(*value),
-            DigitalScalar::Real(value) => ScalarImage::Real(value.to_bits()),
+            DigitalScalar::Real(value) => ScalarImage::real(*value),
             DigitalScalar::Effect => ScalarImage::Effect,
         })
     }
@@ -233,7 +247,7 @@ impl DigitalDeferredCheckpoint {
     pub fn capture(plan: &CanonicalDigitalPlan, update: &DigitalDeferredUpdate) -> Self {
         let value = match &update.value {
             DigitalUpdate::FourState(value) => ScalarImage::FourState(value.into()),
-            DigitalUpdate::Real(value) => ScalarImage::Real(value.to_bits()),
+            DigitalUpdate::Real(value) => ScalarImage::real(*value),
         };
         Self {
             header: Header {
@@ -388,6 +402,8 @@ impl<'a> DigitalCheckpointReader<'a> {
             ScalarImage::FourState(value) => DigitalScalar::FourState(self.packed(value)?),
             ScalarImage::Integer(value) => DigitalScalar::Integer(*value),
             ScalarImage::Real(bits) => DigitalScalar::Real(f64::from_bits(*bits)),
+            ScalarImage::RealUnknown => DigitalScalar::Real(RealSlot::X.to_abi()),
+            ScalarImage::RealHighImpedance => DigitalScalar::Real(RealSlot::Z.to_abi()),
             ScalarImage::Effect => DigitalScalar::Effect,
         })
     }

@@ -129,7 +129,7 @@ impl RealTopology {
 }
 pub(super) struct ExternalReals {
     pub(super) topology: Arc<RealTopology>,
-    values: Vec<f64>,
+    values: Vec<RealSlot>,
 }
 /// Written out so a trial image refills the bank in place; see
 /// `host/image.rs`. Both methods destructure, so a new field must be placed.
@@ -181,17 +181,33 @@ impl ExternalReals {
             values: image
                 .values
                 .iter()
-                .map(|bits| f64::from_bits(*bits))
+                .map(|bits| RealSlot::from_abi(f64::from_bits(*bits)))
                 .collect(),
         })
     }
 
-    pub(super) fn fresh(&self) -> Self {
+    pub(super) fn fresh(&self, kinds: &[DigitalSignalKind]) -> Self {
         Self {
             topology: Arc::clone(&self.topology),
-            values: vec![0.0; self.values.len()],
+            values: initial_values(kinds, &self.topology.sources),
         }
     }
+}
+
+fn initial_values(
+    kinds: &[DigitalSignalKind],
+    sources: &[(DigitalSignalId, EventTarget)],
+) -> Vec<RealSlot> {
+    sources
+        .iter()
+        .map(|(signal, _)| {
+            if kinds[usize::from(*signal)].resolution() == Some(DigitalRealResolution::FourState) {
+                RealSlot::Z
+            } else {
+                RealSlot::default()
+            }
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -293,7 +309,7 @@ impl DigitalSignalStore {
                 by_signal,
                 fallbacks,
             }),
-            values: vec![0.0; drivers.len()],
+            values: initial_values(&self.kinds, drivers),
         });
         Ok((0..drivers.len()).map(ExternalRealDriverId).collect())
     }
@@ -313,7 +329,7 @@ impl DigitalSignalStore {
                 .sources
                 .iter()
                 .zip(&reals.values)
-                .map(|((_, target), value)| (target, *value))
+                .map(|((_, target), value)| (target, value.to_abi()))
         })
     }
     pub(super) fn external_real_values(
@@ -323,7 +339,7 @@ impl DigitalSignalStore {
         self.external_reals.iter().flat_map(move |reals| {
             reals.topology.by_signal[usize::from(signal)]
                 .iter()
-                .map(|&slot| reals.values[slot])
+                .map(|&slot| reals.values[slot].to_abi())
         })
     }
 
@@ -333,7 +349,7 @@ impl DigitalSignalStore {
         &self,
         signal: DigitalSignalId,
         receiving: bool,
-    ) -> impl Iterator<Item = f64> + '_ {
+    ) -> impl Iterator<Item = RealSlot> + '_ {
         self.external_reals.iter().flat_map(move |reals| {
             reals.topology.by_signal[usize::from(signal)]
                 .iter()
@@ -365,12 +381,13 @@ impl DigitalSignalStore {
                 self.contributions[span.start..span.start + span.count]
                     .iter()
                     .any(|contribution| {
-                        matches!(contribution.value, ContributionValue::Real(Some(_)))
+                        matches!(contribution.value, ContributionValue::Real(Some(value)) if value!=RealSlot::Z)
                     })
             })
         };
         slots().any(|&slot| topology.is_fallback(slot))
-            && !slots().any(|&slot| !topology.is_fallback(slot))
+            && !slots()
+                .any(|&slot| !topology.is_fallback(slot) && reals.values[slot] != RealSlot::Z)
             && !ran()
     }
 
@@ -385,10 +402,10 @@ impl DigitalSignalStore {
         Some(!self.receives_fallback(self.real_members(signal)))
     }
 
-    /// Tell each receiving driver of `signal`'s net that its net is now
-    /// driven by its own drivers, after `was_receiving` said it was not.
+    /// Notify receiving converters on both acquisition and release.
     pub(super) fn note_real_drive(&mut self, signal: DigitalSignalId, was_receiving: bool) {
-        if !was_receiving || self.receives_fallback(self.real_members(&signal)) {
+        let receiving = self.receives_fallback(self.real_members(&signal));
+        if was_receiving == receiving {
             return;
         }
         let Some(reals) = self.external_reals.as_ref() else {
@@ -405,7 +422,7 @@ impl DigitalSignalStore {
         for slot in receivers {
             self.external_changes.push(ExternalNetChange::RealDrive {
                 driver: ExternalRealDriverId(slot),
-                driven: true,
+                driven: !receiving,
                 starts_publication: true,
             });
         }
@@ -439,7 +456,8 @@ impl DigitalSignalStore {
         &mut self,
         bits: &[(ExternalBitDriverId, DigitalValue)],
         reals: &[(ExternalRealDriverId, f64)],
-    ) {
+    ) -> Vec<DigitalSignalId> {
+        let mut contention = Vec::new();
         assert!(self.external_batch.is_none());
         self.external_writes = self.external_writes.wrapping_add(1);
         self.external_batch = Some(Vec::new());
@@ -452,11 +470,14 @@ impl DigitalSignalStore {
                 .expect("validated external real drivers");
             let mut signals = BTreeSet::new();
             for (driver, value) in reals {
-                external.values[driver.0] = *value;
+                external.values[driver.0] = RealSlot::from_abi(*value);
                 signals.insert(external.topology.sources[driver.0].0);
             }
             for signal in signals {
-                let value = self.resolve_real(signal);
+                let (value, multiple) = self.resolve_real_and_contention(signal);
+                if multiple {
+                    contention.push(signal);
+                }
                 self.publish_real(signal, value);
             }
         }
@@ -466,5 +487,6 @@ impl DigitalSignalStore {
         for (signal, values) in self.external_batch.take().unwrap() {
             self.record_transition(signal, values);
         }
+        contention
     }
 }

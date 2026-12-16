@@ -649,6 +649,9 @@ fn render_bits(spec: &Spec, bits: &FourStateValue, signed: bool, out: &mut Strin
 
 /// C's `%e`/`%f`/`%g`, which section 17.1.1 names for real values.
 fn format_real(value: f64, spec: &Spec) -> String {
+    if let Some(state) = rspice_veriloga_runtime::real_net::RealSlot::from_abi(value).state() {
+        return state.to_string();
+    }
     if value.is_nan() {
         return "nan".into();
     }

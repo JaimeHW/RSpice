@@ -98,6 +98,7 @@ pub use strength::BitDrive;
 #[cfg(test)]
 mod real_alias_tests;
 mod real_bindings;
+use rspice_veriloga_runtime::real_net::RealSlot;
 mod repetition;
 #[doc(hidden)]
 pub use real_bindings::{ExternalNetChange, ExternalRealDriverId};
@@ -318,10 +319,8 @@ enum ContributionValue {
     /// covers; the distinction is kept because a `None` is evidence about the
     /// schedule and a stored `z` is evidence about the design.
     FourState(Option<FourStateValue>),
-    /// The same for a real net, where `None` and a stored `0.0` likewise read
-    /// alike — Verilog-AMS LRM 2.4 section 3.7 makes an undriven real net zero
-    /// — and are kept apart for the same reason.
-    Real(Option<f64>),
+    /// A driver that has not run contributes the net type's initial value.
+    Real(Option<RealSlot>),
 }
 
 /// A captured write registered at one point in the ordered execution stream.
@@ -380,7 +379,7 @@ pub(crate) struct DigitalSignalStore {
     values: Vec<FourStateValue>,
     /// Current value of every real net (Verilog-AMS LRM 2.4 section 3.7), in
     /// the same signal space and read only for a signal the plan calls real.
-    reals: Vec<f64>,
+    reals: Vec<RealSlot>,
     /// What each signal carries, cached from the plan.
     kinds: Vec<DigitalSignalKind>,
     /// Declared width per signal, cached so a hot path does not walk the plan.
@@ -790,16 +789,19 @@ impl DigitalSignalStore {
         // digital nets which have an initial value of `z`, wreal nets shall
         // have an initial value of zero". So it is written here, where the
         // four-state initial values are, rather than left to the fold.
-        let mut reals = vec![0.0; count];
+        let mut reals = vec![RealSlot::default(); count];
         // Declaration values are part of the initial accepted store. They do
         // not create drivers, events, or assignments to replay after rejection.
         for (index, signal) in plan.signals.iter().enumerate() {
+            if signal.kind.resolution() == Some(DigitalRealResolution::FourState) {
+                reals[index] = RealSlot::Z;
+            }
             match &signal.initial_value {
                 Some(rspice_veriloga::canonical_ir::digital::DigitalInitialValue::FourState(
                     value,
                 )) => values[index] = value.clone(),
                 Some(rspice_veriloga::canonical_ir::digital::DigitalInitialValue::Real(value)) => {
-                    reals[index] = *value
+                    reals[index] = RealSlot::from_abi(*value)
                 }
                 None => {}
             }
@@ -1216,7 +1218,10 @@ impl DigitalSignalStore {
 
     /// The value a real net holds right now.
     pub(crate) fn real_value(&self, signal: DigitalSignalId) -> Option<f64> {
-        self.reals.get(usize::from(signal)).copied()
+        self.reals
+            .get(usize::from(signal))
+            .copied()
+            .map(RealSlot::to_abi)
     }
 
     /// Whether the plan calls this signal real.
@@ -1330,7 +1335,8 @@ impl DigitalSignalStore {
         if self.reals[index].to_bits() == value.to_bits() {
             return;
         }
-        let previous = std::mem::replace(&mut self.reals[index], value);
+        let previous =
+            std::mem::replace(&mut self.reals[index], RealSlot::from_abi(value)).to_abi();
         if self
             .external_reals
             .as_ref()
@@ -1383,7 +1389,7 @@ impl DigitalSignalStore {
                 continue;
             }
             let value = self.resolve_real(DigitalSignalId::from(index));
-            self.reals[index] = value;
+            self.reals[index] = RealSlot::from_abi(value);
         }
     }
 
@@ -1680,12 +1686,24 @@ impl DigitalSignalStore {
     /// `debug_assert`: the first driver's contribution, which is what one
     /// driver means.
     fn resolve_real(&self, signal: DigitalSignalId) -> f64 {
+        self.resolve_real_and_contention(signal).0
+    }
+
+    fn resolve_real_and_contention(&self, signal: DigitalSignalId) -> (f64, bool) {
         let index = usize::from(signal);
+        let Some(resolution) = self.kinds[index].resolution() else {
+            return (0.0, false);
+        };
+        let initial = if resolution == DigitalRealResolution::FourState {
+            RealSlot::Z
+        } else {
+            RealSlot::default()
+        };
         let members = self.real_members(&signal);
         // A receiving converter's sample of the node is the net's value while
         // none of the net's own drivers has produced one, and nothing after.
         let receiving = self.receives_fallback(members);
-        let mut contributions = members
+        let contributions = members
             .iter()
             .filter(|_| !receiving)
             .flat_map(|member| {
@@ -1693,24 +1711,19 @@ impl DigitalSignalStore {
                 self.contributions[span.start..span.start + span.count].iter()
             })
             .map(|contribution| match contribution.value {
-                // A driver that has not run has produced nothing, and section
-                // 3.7 makes the value of a real net with nothing driving it
-                // zero. Both readings of "not driving" agree on 0.0, which is
-                // why the fold does not have to distinguish them.
-                ContributionValue::Real(value) => value.unwrap_or(0.0),
-                ContributionValue::FourState(_) => 0.0,
+                ContributionValue::Real(value) => value.unwrap_or(initial),
+                ContributionValue::FourState(_) => initial,
             })
             .chain(
                 members
                     .iter()
                     .flat_map(|member| self.resolving_external_reals(*member, receiving)),
-            )
-            .peekable();
-
-        let resolution = match self.kinds[index] {
-            DigitalSignalKind::Real(resolution) => resolution,
-            DigitalSignalKind::FourState => return 0.0,
-        };
+            );
+        if resolution == DigitalRealResolution::FourState {
+            let (resolved, multiple) = RealSlot::resolve(contributions);
+            return (resolved.to_abi(), multiple);
+        }
+        let mut contributions = contributions.map(RealSlot::to_abi).peekable();
 
         // Verilog-AMS LRM 2.4 section 3.7: "If no driver is connected to a
         // wreal net, its value shall be zero (0.0)." Answered from the clause
@@ -1728,10 +1741,11 @@ impl DigitalSignalStore {
         // real-number-modelling library gives an undriven node a defined
         // one, so the call is made and its answer taken.
         if contributions.peek().is_none() && !resolution.is_user_function() {
-            return 0.0;
+            return (0.0, false);
         }
 
-        match resolution {
+        let value = match resolution {
+            DigitalRealResolution::FourState => unreachable!("four-state real handled above"),
             DigitalRealResolution::Single => contributions.next().unwrap_or(0.0),
             DigitalRealResolution::Sum => contributions.sum(),
             DigitalRealResolution::Average => {
@@ -1762,7 +1776,25 @@ impl DigitalSignalStore {
                 let drivers: Vec<f64> = contributions.collect();
                 self.call_resolver(resolver, &drivers)
             }
-        }
+        };
+        (value, false)
+    }
+
+    /// Install one contribution and report contention even if the resolved
+    /// numeric value did not change.
+    pub(crate) fn drive_real_and_check(&mut self, drive: DigitalRealDrive) -> bool {
+        let Some(slot) = self.contribution_slot(drive.driver) else {
+            debug_assert!(false, "drive from a driver the plan does not declare");
+            return false;
+        };
+        let signal = drive.driver.signal;
+        let was_receiving = self.receives_fallback(self.real_members(&signal));
+        self.contributions[slot].value =
+            ContributionValue::Real(Some(RealSlot::from_abi(drive.value)));
+        let (resolved, multiple) = self.resolve_real_and_contention(signal);
+        self.publish_real(signal, resolved);
+        self.note_real_drive(signal, was_receiving);
+        multiple
     }
 
     /// Call a real nettype's resolution function over the values of one net's
@@ -1976,7 +2008,7 @@ impl DigitalEnvironment for DigitalSignalStore {
     }
 
     fn read_real_signal(&self, signal: DigitalSignalId) -> Option<f64> {
-        self.reals.get(usize::from(signal)).copied()
+        self.real_value(signal)
     }
 
     fn read_analog_flow(&self, probe: DigitalAnalogProbeId) -> Option<f64> {
@@ -1999,15 +2031,7 @@ impl DigitalEnvironment for DigitalSignalStore {
     }
 
     fn drive_real_signal(&mut self, drive: DigitalRealDrive) {
-        let Some(slot) = self.contribution_slot(drive.driver) else {
-            debug_assert!(false, "drive from a driver the plan does not declare");
-            return;
-        };
-        let was_receiving = self.receives_fallback(self.real_members(&drive.driver.signal));
-        self.contributions[slot].value = ContributionValue::Real(Some(drive.value));
-        let resolved = self.resolve_real(drive.driver.signal);
-        self.publish_real(drive.driver.signal, resolved);
-        self.note_real_drive(drive.driver.signal, was_receiving);
+        self.drive_real_and_check(drive);
     }
 
     fn procedural_override(

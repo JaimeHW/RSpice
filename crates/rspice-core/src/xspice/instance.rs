@@ -3417,6 +3417,11 @@ impl XspiceInstance {
         self.model.output_input_partials(&self.context, output_port)
     }
 
+    pub(crate) fn voltage_output_released(&self, output_port: &str) -> bool {
+        self.model
+            .voltage_output_released(&self.context, output_port)
+    }
+
     /// Complete model equations for continuous-time natural-pole extraction.
     pub fn small_signal_descriptor(&self) -> CmResult<super::XspiceSmallSignalDescriptor> {
         self.model.small_signal_descriptor(&self.context)
@@ -3650,6 +3655,14 @@ impl XspiceInstance {
             let Some((conductance, value)) = self.get_analog_contribution(i) else {
                 continue;
             };
+            if let Some(branch) = self.branch_ordinal_at(i)
+                && self.solution_num_nodes > 0
+                && self.voltage_output_released(&port.name)
+            {
+                let row = self.solution_num_nodes + branch - 1;
+                matrix_add(row, row, 1.0);
+                continue;
+            }
 
             match (
                 self.connections[i].output_type(port.default_type),

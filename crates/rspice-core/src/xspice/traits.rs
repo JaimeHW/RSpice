@@ -1041,6 +1041,12 @@ pub trait CodeModel: Send + Sync {
         false
     }
 
+    /// An open ideal voltage output keeps its branch unknown, but its
+    /// equation fixes the current to zero and leaves the node unconstrained.
+    fn voltage_output_released(&self, _ctx: &super::CmContext, _output_port: &str) -> bool {
+        false
+    }
+
     /// Linearized control partials for a voltage output branch equation.
     ///
     /// Each tuple is `(input_port_name, d(output)/d(input_port))`. The circuit

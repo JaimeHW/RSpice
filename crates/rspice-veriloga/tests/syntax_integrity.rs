@@ -190,11 +190,6 @@ fn module_with_statement(statement: &str) -> String {
 fn verilog_ams_digital_constructs_are_refused_by_name() {
     // Declarations, in module-item position.
     for (keyword, item) in [
-        // `wreal` itself has a production now (Verilog-AMS LRM 2.4 section
-        // 3.7) and is pinned by `tests/digital_grammar.rs`. `wreal4state` does
-        // not: a real net that can also hold `x` and `z` is a different type
-        // with no Accellera definition, so it stays refused by name.
-        ("wreal4state", "wreal4state w;"),
         // The IEEE 1364-2005 section 4.6 net types, `trireg` among them, have
         // productions now, pinned by `tests/digital_grammar.rs`.
         // `time`, `realtime`, `event` and `task` have productions now (IEEE

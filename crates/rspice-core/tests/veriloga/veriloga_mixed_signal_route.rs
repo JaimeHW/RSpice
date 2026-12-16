@@ -4666,6 +4666,137 @@ endmodule
 }
 
 #[test]
+fn wreal4state_electrical_output_releases_to_the_load_and_refuses_unknown_voltage() {
+    let model = ModelFile::new(
+        "four_state_electrical",
+        r#"
+`timescale 1ns/1ps
+module source4(q);
+ output q; wreal4state q;
+ parameter real LEVEL=1.0;
+ reg drive=0;
+ assign q=drive ? LEVEL : `wrealZState;
+ initial begin #1 drive=1; #3 drive=0; #1 drive=1; end
+endmodule
+"#,
+    );
+    for reverse in [false, true] {
+        let mut cards = ["Xa out source4 LEVEL=1", "Xb out source4 LEVEL=1"];
+        if reverse {
+            cards.reverse();
+        }
+        let deck = format!(
+            "* four-state output with a pull-up\n{}\nV1 bias 0 3\nR1 bias out 1k\n\
+             .va \"{}\" source4\n.end\n",
+            cards.join("\n"),
+            model.deck_path()
+        );
+        assert!((operating_point_at(&deck, "out").unwrap() - 3.0).abs() < 1e-8);
+        let result = run(&deck, 7e-9, 0.1e-9);
+        for (&time, value) in result.time.iter().zip(waveform(&result, "out")) {
+            let ns = time * 1e9;
+            let level = if (0.0..0.9).contains(&ns) || (4.1..4.9).contains(&ns) {
+                3.0
+            } else if (2.1..3.9).contains(&ns) || ns > 6.1 {
+                1.0
+            } else {
+                continue;
+            };
+            assert!(
+                (value - level).abs() < 1e-8,
+                "t={time}: {value}, expected {level}"
+            );
+        }
+        let conflict = deck.replace("Xb out source4 LEVEL=1", "Xb out source4 LEVEL=2");
+        let error = error_for(&conflict, 3e-9, 0.1e-9);
+        assert!(error.contains("wreal4state X"), "{error}");
+    }
+}
+
+#[test]
+fn wreal4state_esave_preserves_states_and_finite_numbers_for_ports_and_internal_nets() {
+    let model = ModelFile::new(
+        "four_state_trace",
+        r#"
+`timescale 1ns/1ps
+module state_source(q);
+ output q; wreal4state q, sense;
+ reg drive, fault, sense$state;
+ assign sense=fault ? `wrealXState : (drive ? 2.5 : `wrealZState);
+ assign q=sense;
+ initial begin
+   drive=0; fault=0; sense$state=0;
+   #1 drive=1; #1 drive=0; #1 drive=1; #1 fault=1; #1 sense$state=1;
+ end
+endmodule
+module state_sink(q);
+ input q; wreal4state q;
+ reg saw_unknown;
+ initial saw_unknown=0;
+ always @(q) saw_unknown=(q == `wrealXState);
+endmodule
+"#,
+    );
+    // A lone output is an electrical node even without a load. Its
+    // converter must diagnose X. An HDL reader makes data event-only.
+    let open = format!(
+        "* open output\nX1 data state_source\nR1 idle 0 1k\n\
+         .va \"{}\" state_source module=state_source\n.end\n",
+        model.deck_path()
+    );
+    let error = error_for(&open, 6e-9, 0.1e-9);
+    assert!(error.contains("wreal4state X"), "{error}");
+    let deck = format!(
+        "* real state trace\nX1 data state_source\nX2 data state_sink\nR1 idle 0 1k\n\
+         .va \"{0}\" state_source module=state_source\n.va \"{0}\" state_sink module=state_sink\n\
+         .esave data x1.sense x1.sense$state x2.saw_unknown\n.end\n",
+        model.deck_path()
+    );
+    let result = run(&deck, 6e-9, 0.1e-9);
+    assert_eq!(
+        result.event_only_node_kind("data"),
+        Some(rspice_core::analysis::transient::EventOnlyNetKind::Real)
+    );
+    let seen = result.digital_trace_named("x2.saw_unknown").unwrap();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0].value.state, Logic::Zero);
+    assert_eq!(seen[1].value.state, Logic::One);
+    assert!((seen[1].time - 4e-9).abs() < 1e-15);
+    for (real, state) in [("data", "data$state"), ("x1.sense", "x1.sense$state$")] {
+        let values = result.real_trace_named(real).unwrap();
+        assert_eq!(values.len(), 1, "{real}: {values:?}");
+        assert!((values[0].time - 1e-9).abs() < 1e-15);
+        assert_eq!(values[0].value, 2.5);
+        let states = result.digital_trace_named(state).unwrap();
+        let expected = [
+            Logic::HighZ,
+            Logic::One,
+            Logic::HighZ,
+            Logic::One,
+            Logic::Unknown,
+        ];
+        assert_eq!(states.len(), expected.len(), "{state}: {states:?}");
+        for (tick, (point, level)) in states.iter().zip(expected).enumerate() {
+            assert_eq!(point.value.state, level);
+            assert!((point.time - tick as f64 * 1e-9).abs() < 1e-15);
+        }
+    }
+    assert_eq!(
+        result.digital_trace_named("x1.sense$state").unwrap()[0]
+            .value
+            .state,
+        Logic::Zero
+    );
+    rspice_core::execution::event_vcd_document(
+        "tran",
+        &result.digital_traces,
+        &result.real_traces,
+        &[],
+    )
+    .unwrap();
+}
+
+#[test]
 fn typed_event_boundaries_resolve_real_drivers_and_feed_loaded_analog_instances() {
     let model = ModelFile::new(
         "linked_real_ports",
@@ -4906,7 +5037,9 @@ fn wreal_resolution_option_resolves_plain_wreal_drivers() {
         .map(|error| error.to_string())
         .unwrap_or_else(|| panic!("wreal_resolution={value} parses"));
         assert!(
-            error.contains("WREAL_RESOLUTION=4state") && error.contains("X and Z"),
+            error.contains("WREAL_RESOLUTION=4state")
+                && error.contains("X and Z")
+                && error.contains("wreal4state"),
             "{error}"
         );
     }

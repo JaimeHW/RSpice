@@ -306,7 +306,7 @@ impl DigitalSignalStore {
                 }
             };
             let current = if real {
-                OverrideValue::Real(self.reals[index])
+                OverrideValue::Real(self.reals[index].to_abi())
             } else {
                 OverrideValue::FourState(self.values[index].clone())
             };
@@ -365,7 +365,7 @@ impl DigitalSignalStore {
             let real = self.is_real(signal);
             let width = self.widths[index];
             let current = if real {
-                OverrideValue::Real(self.reals[index])
+                OverrideValue::Real(self.reals[index].to_abi())
             } else {
                 OverrideValue::FourState(self.values[index].clone())
             };
@@ -490,7 +490,7 @@ impl DigitalSignalStore {
             return value;
         };
         if variable {
-            return self.reals[index];
+            return self.reals[index].to_abi();
         }
         record.base = OverrideValue::Real(value);
         match record.effective() {

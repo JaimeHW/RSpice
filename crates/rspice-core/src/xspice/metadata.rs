@@ -122,6 +122,10 @@ impl CodeModel for MetadataOverlayModel {
             .excludes_output_from_transient_voltage_lte(output_port)
     }
 
+    fn voltage_output_released(&self, ctx: &CmContext, output_port: &str) -> bool {
+        self.inner.voltage_output_released(ctx, output_port)
+    }
+
     fn output_input_partials(&self, ctx: &CmContext, output_port: &str) -> Vec<(String, Value)> {
         self.inner.output_input_partials(ctx, output_port)
     }

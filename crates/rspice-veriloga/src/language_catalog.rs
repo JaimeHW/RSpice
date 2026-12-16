@@ -198,6 +198,7 @@ const RESERVED_WORDS: &[&str] = &[
     "wire",
     "wor",
     "wreal",
+    "wreal4state",
     "wrealavg",
     "wrealmax",
     "wrealmin",

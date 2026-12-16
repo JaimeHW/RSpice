@@ -878,6 +878,11 @@ pub(crate) fn pure<O: DigitalOperands + ?Sized>(
             let mut operands = [0.0f64; 2];
             for (slot, argument) in operands.iter_mut().zip(args) {
                 *slot = ops.real(*argument)?;
+                if digital_value::real_state(*slot).is_some() {
+                    return Ok(DigitalScalar::Real(
+                        rspice_veriloga_runtime::real_net::RealSlot::X.to_abi(),
+                    ));
+                }
             }
             Ok(DigitalScalar::Real(math.apply(&operands[..args.len()])))
         }
@@ -916,9 +921,20 @@ pub(crate) fn real_select<O: DigitalOperands + ?Sized>(
     let condition = truth(&*ops.four_state(condition)?);
     let then_value = ops.real(then_value)?;
     let else_value = ops.real(else_value)?;
+    use rspice_veriloga_runtime::real_net::RealSlot;
     Ok(DigitalScalar::Real(match condition {
         FourStateBit::One => then_value,
         FourStateBit::Zero => else_value,
+        FourStateBit::Unknown | FourStateBit::HighImpedance
+            if digital_value::real_state(then_value).is_some()
+                || digital_value::real_state(else_value).is_some() =>
+        {
+            if RealSlot::same_value(then_value, else_value) {
+                then_value
+            } else {
+                RealSlot::X.to_abi()
+            }
+        }
         FourStateBit::Unknown | FourStateBit::HighImpedance => 0.0,
     }))
 }

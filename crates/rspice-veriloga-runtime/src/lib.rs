@@ -38,6 +38,7 @@ mod noise_frequency;
 mod periodic;
 pub mod polynomial;
 pub mod random;
+pub mod real_net;
 mod simparam;
 pub mod transport_delay;
 

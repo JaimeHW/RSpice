@@ -25,6 +25,7 @@
 //! nothing. Noise analyses add `4kT/rout` across a Thevenin `r2e`.
 
 use super::bridges::held_converter_descriptor;
+use super::xtraevt::{released, voltage_drive};
 use crate::Value;
 use crate::xspice::{
     CmContext, CmError, CmResult, CodeModel, EvaluationPhase, ParamSpec, PortSpec, PortType,
@@ -225,6 +226,10 @@ pub struct ConnectR2e {
 }
 
 impl CodeModel for ConnectR2e {
+    fn voltage_output_released(&self, ctx: &CmContext, _output_port: &str) -> bool {
+        self.ideal && released(ctx)
+    }
+
     fn checkpoint_support(&self, _ctx: &CmContext) -> XspiceCheckpointSupport {
         XspiceCheckpointSupport::Serializable
     }
@@ -282,6 +287,13 @@ impl CodeModel for ConnectR2e {
         } else {
             rout_conductance(ctx, self.name())?
         };
+        if voltage_drive(ctx)?.is_none() {
+            return if self.ideal {
+                Ok(())
+            } else {
+                ctx.set_output_vector_element_with_partial("out", 0, 0.0, 0.0)
+            };
+        }
         let ramp = drive_ramp(ctx, law, "in", 0);
         commit_ramp(ctx, ramp, law, 0);
         let level = ramp.at(ctx.time, law);
@@ -298,7 +310,7 @@ impl CodeModel for ConnectR2e {
     }
 
     fn converter_noise_conductances(&self, ctx: &CmContext) -> Vec<(usize, Value)> {
-        if self.ideal {
+        if self.ideal || released(ctx) {
             return Vec::new();
         }
         rout_conductance(ctx, self.name())
@@ -460,8 +472,8 @@ const RBIDIR_SAMPLE: usize = RAMP_STATES + 1;
 /// the net's only value and `out` drives nothing. From then on the net
 /// resolves its own drivers, `d` no longer counts, and `out` seizes the node
 /// from its present voltage and drives the resolved value behind `rout`,
-/// which is finite because the node has other sources. A driver cannot
-/// release a real net, so the drive half stays active.
+/// which is finite because the node has other sources. A four-state real net
+/// returns to sampling when all its drivers release it.
 #[derive(Debug, Default)]
 #[doc(hidden)]
 pub struct ConnectRbidir;
@@ -476,21 +488,25 @@ impl ConnectRbidir {
 
     /// The drive half's ramp and whether it drives: a pure read of the
     /// context, so the noise analysis can ask for it without committing.
-    fn drive(ctx: &CmContext, law: RampLaw) -> Option<Ramp> {
-        let since = Self::driven(ctx)?;
-        let target = ctx.input_real("in").unwrap_or(0.0);
+    fn drive(ctx: &CmContext, law: RampLaw) -> CmResult<Option<Ramp>> {
+        let Some(since) = Self::driven(ctx) else {
+            return Ok(None);
+        };
+        let Some(target) = voltage_drive(ctx)? else {
+            return Ok(None);
+        };
         if !ctx.is_transient() || ctx.time == 0.0 {
-            return Some(Ramp::settled(ctx.time, target));
+            return Ok(Some(Ramp::settled(ctx.time, target)));
         }
         if ctx.state_prev(RBIDIR_ACTIVE) > 0.5 {
-            return Some(drive_ramp(ctx, law, "in", 0));
+            return Ok(Some(drive_ramp(ctx, law, "in", 0)));
         }
         // Seizing the node: from its voltage, where the port took it over.
-        Some(Ramp {
+        Ok(Some(Ramp {
             start: since.min(ctx.time),
             from: ctx.input("sense"),
             target,
-        })
+        }))
     }
 }
 
@@ -541,7 +557,7 @@ impl CodeModel for ConnectRbidir {
         let law = RampLaw::from_params(ctx, self.name())?;
         let sampling = SampleLaw::from_params(ctx, self.name())?;
         let conductance = rout_conductance(ctx, self.name())?;
-        let drive = Self::drive(ctx, law);
+        let drive = Self::drive(ctx, law)?;
         let ramp = drive.unwrap_or_else(|| Ramp::settled(ctx.time, 0.0));
         commit_ramp(ctx, ramp, law, 0);
         let active = if drive.is_some() { 1.0 } else { 0.0 };
@@ -580,7 +596,7 @@ impl CodeModel for ConnectRbidir {
             return Vec::new();
         };
         match (Self::drive(ctx, law), rout_conductance(ctx, self.name())) {
-            (Some(_), Ok(conductance)) => vec![(0, conductance)],
+            (Ok(Some(_)), Ok(conductance)) => vec![(0, conductance)],
             _ => Vec::new(),
         }
     }

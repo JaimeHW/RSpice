@@ -72,14 +72,18 @@ fn build(plan: &CanonicalDigitalPlan) -> JitResult<DigitalProgram> {
             });
         }
     }
+    let fourstate_reals = plan.signals.iter().any(|signal| {
+        signal.kind.resolution()
+            == Some(crate::canonical_ir::digital::DigitalRealResolution::FourState)
+    });
     let lowered: Vec<LoweredKernel> = plan
         .processes
         .iter()
-        .map(|process| lower::lower(plan, &process.function))
+        .map(|process| lower::lower(plan, &process.function, fourstate_reals))
         .chain(
             plan.routines
                 .iter()
-                .map(|routine| lower::lower(plan, &routine.function)),
+                .map(|routine| lower::lower(plan, &routine.function, fourstate_reals)),
         )
         .collect();
     let routine_base = plan.processes.len();

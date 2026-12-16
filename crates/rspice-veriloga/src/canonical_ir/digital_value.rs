@@ -1443,6 +1443,9 @@ impl RealArithmeticOp {
 /// produce. A real model that divides by zero gets an infinity it can see
 /// rather than a zero it cannot.
 pub fn real_arithmetic(op: RealArithmeticOp, left: f64, right: f64) -> f64 {
+    if real_state(left).is_some() || real_state(right).is_some() {
+        return RealSlot::X.to_abi();
+    }
     match op {
         RealArithmeticOp::Add => left + right,
         RealArithmeticOp::Sub => left - right,
@@ -1453,11 +1456,22 @@ pub fn real_arithmetic(op: RealArithmeticOp, left: f64, right: f64) -> f64 {
     }
 }
 
+use rspice_veriloga_runtime::real_net::RealSlot;
+
+#[inline]
+pub(crate) fn real_state(value: f64) -> Option<char> {
+    RealSlot::from_abi(value).state()
+}
+
+pub(crate) fn real_negate(value: f64) -> f64 {
+    if real_state(value).is_some() {
+        RealSlot::X.to_abi()
+    } else {
+        -value
+    }
+}
+
 /// A comparison between two real values.
-///
-/// Equality is here rather than beside [`equality`] because the four-state one
-/// is a different operator: section 5.1.8's `==` can answer `x`, and this one
-/// cannot — two reals are equal or they are not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum RealCompareOp {
     Lt,
@@ -1484,17 +1498,21 @@ impl RealCompareOp {
 /// Compare two reals, yielding IEEE 1364-2005 section 5.4.2 rule (g)'s one
 /// unsigned bit.
 ///
-/// Never `x`. The four-state comparisons answer `x` when an operand holds one,
-/// and a real cannot hold one, so the two-valued answer here is the complete
-/// one rather than a simplification of it.
+/// Equality can test the two real-net state macros. A relational comparison
+/// against an indeterminate real has no numeric ordering.
 pub fn real_compare(op: RealCompareOp, left: f64, right: f64) -> FourStateValue {
+    if !matches!(op, RealCompareOp::Eq | RealCompareOp::Ne)
+        && (real_state(left).is_some() || real_state(right).is_some())
+    {
+        return one_bit(FourStateBit::Unknown);
+    }
     let outcome = match op {
         RealCompareOp::Lt => left < right,
         RealCompareOp::Le => left <= right,
         RealCompareOp::Gt => left > right,
         RealCompareOp::Ge => left >= right,
-        RealCompareOp::Eq => left == right,
-        RealCompareOp::Ne => left != right,
+        RealCompareOp::Eq => RealSlot::same_value(left, right),
+        RealCompareOp::Ne => !RealSlot::same_value(left, right),
     };
     one_bit(if outcome {
         FourStateBit::One

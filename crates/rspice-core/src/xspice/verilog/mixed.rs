@@ -3346,6 +3346,23 @@ impl MixedSignalHost {
             .map(|port| port.node)
     }
 
+    /// Both a converted endpoint and the deck net it is traced under carry
+    /// the four-state net's validity alongside its numeric history.
+    pub(crate) fn four_state_real_nodes(&self) -> impl Iterator<Item = usize> + '_ {
+        use rspice_veriloga::canonical_ir::digital::DigitalRealResolution;
+        let plan = self.digital_plan();
+        self.event_ports
+            .iter()
+            .filter(move |port| {
+                port.bit.is_none()
+                    && plan
+                        .signal(port.signal)
+                        .and_then(|signal| signal.kind.resolution())
+                        == Some(DigitalRealResolution::FourState)
+            })
+            .flat_map(|port| std::iter::once(port.node).chain(port.trace_node))
+    }
+
     #[doc(hidden)]
     pub fn direct_event_ports(&self) -> impl Iterator<Item = (&EventPort, &str)> {
         self.event_ports.iter().map(|port| {

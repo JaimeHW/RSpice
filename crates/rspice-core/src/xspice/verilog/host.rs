@@ -681,6 +681,19 @@ struct HostEnvironment<'a> {
     origin: CallOrigin,
 }
 
+fn warn_real_contention(
+    plan: &CanonicalDigitalPlan,
+    store: &DigitalSignalStore,
+    effects: &mut HdlEffects,
+    signal: DigitalSignalId,
+) {
+    let name = &plan.signals[usize::from(signal)].name;
+    effects.warn_unsited(
+        store.read_clock(),
+        &format!("wreal4state '{name}' has multiple non-Z drivers"),
+    );
+}
+
 impl DigitalEnvironment for HostEnvironment<'_> {
     fn read_clock(&self) -> Option<rspice_veriloga::canonical_ir::DigitalClock> {
         self.store.read_clock()
@@ -718,7 +731,10 @@ impl DigitalEnvironment for HostEnvironment<'_> {
         self.store.read_analog_variable(probe)
     }
     fn drive_real_signal(&mut self, drive: DigitalRealDrive) {
-        self.store.drive_real_signal(drive);
+        let signal = drive.driver.signal;
+        if self.store.drive_real_and_check(drive) {
+            warn_real_contention(self.plan, self.store, self.effects, signal);
+        }
     }
     fn drive_signal(&mut self, drive: DigitalDrive) {
         self.store.drive_signal(drive);

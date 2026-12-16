@@ -123,9 +123,7 @@ impl Contribution {
                 (ContributionValue::FourState(now), ContributionValue::FourState(then)) => {
                     now == then
                 }
-                (ContributionValue::Real(now), ContributionValue::Real(then)) => {
-                    now.map(f64::to_bits) == then.map(f64::to_bits)
-                }
+                (ContributionValue::Real(now), ContributionValue::Real(then)) => now == then,
                 _ => false,
             }
     }

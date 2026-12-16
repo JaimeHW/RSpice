@@ -339,7 +339,9 @@ impl DigitalActiveExchange<'_> {
                 .note_external_activation(at, host.external_real_targets[driver.index()])
                 .map_err(|error| super::name_oscillating_tick(resolution, error))?;
         }
-        host.store.publish_external_bank(drives, reals);
+        for signal in host.store.publish_external_bank(drives, reals) {
+            warn_real_contention(&host.plan, &host.store, &mut host.effects, signal);
+        }
         Ok(())
     }
 }

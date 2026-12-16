@@ -111,8 +111,8 @@ let device = VerilogADevice::try_new("R1", report.model, &[1, 0])?;
 | Backends | Desktop builds can use the interpreter or native JIT. The browser JIT requires a compatible worker. Pre-generated Rust devices carry the model equations chosen at generation. | [Runtime reports](../rspice-core/tests/veriloga/execution_backends.rs), [browser gate](../../tools/ci/check_wasm_jit_browser.py), [generated models](tests/canonical_device.rs) |
 | Mixed analyses | `.op` solves a coupled time-zero point. `.tran` advances events. `.dc` carries the held state. AC, noise, sensitivity, transfer function and pole-zero analyses linearize about the held equilibrium. A running discrete state precludes periodic analysis. | [Analysis and refusal tests](../rspice-core/tests/veriloga/capability_refusals.rs) |
 | Electrical boundaries | Basic discipline resolution supports merged and split boundaries. Detail resolution is rejected. | [Resolution](src/connect/tests.rs) and [boundary levels](../rspice-core/tests/veriloga/boundary_supply_derivation.rs) |
-| Digital timing | `specify` supports conditional and edge-sensitive paths and pulse limits. External `$sdf_annotate` is rejected. | [Path timing](../rspice-core/src/xspice/verilog/tests/specify.rs) and [task diagnostics](tests/digital_grammar.rs) |
-| Real nets | Plain `wreal` permits one driver by default. `wrealsum`, `wrealavg`, `wrealmin` and `wrealmax` resolve multiple numeric drivers. The compiler rejects `wreal4state`. | [Resolution](tests/digital_process_execution.rs) and [syntax diagnostics](tests/syntax_integrity.rs) |
+| Digital timing | `specify` supports conditional and edge-sensitive paths and pulse limits. [SDF annotation](#sdf-annotation) applies external delays and timing checks. | [Path timing](../rspice-core/src/xspice/verilog/tests/specify.rs) and [SDF tests](../rspice-core/src/xspice/verilog/tests/sdf.rs) |
+| Real nets | Plain `wreal` permits one driver by default. `wrealsum`, `wrealavg`, `wrealmin` and `wrealmax` combine numeric drivers. [Four-state real nets](#four-state-real-nets) can also carry X and Z. | [Numeric resolution](tests/digital_process_execution.rs) and [four-state resolution](../rspice-core/src/xspice/verilog/tests/wreal4state.rs) |
 
 For an HDL header, the compiler searches beside the including file first,
 then `-I` directories in command order relative to the working directory,
@@ -135,6 +135,64 @@ The [engine defaults](../rspice-core-base/src/constants.rs) are `RELTOL=1e-3`,
 solver settings. The [transition and Laplace examples](tests/route_parity.rs)
 use the default time-step controls. This compiler rejects an explicit fifth
 `transition` operand or fourth `laplace_*` operand.
+
+### SDF annotation
+
+`initial $sdf_annotate("cell.sdf", u1, , "binding.log", "MAXIMUM");`
+applies delays relative to instance `u1`. Omitting the instance selects
+the calling scope. The optional log records matched instances and file
+locations. A missing file, invalid header, unsupported record or unmatched
+target fails the call before it changes any timing. Later calls build on
+earlier calls. Events already scheduled keep their delivery times. Restart
+checks the annotated scope, file contents and selection controls.
+
+The [reader](../rspice-core/src/xspice/verilog/host/sdf/reader.rs) accepts a
+subset of SDF 2.1, 3.0 and 4.0 with `/` or `.` hierarchy separators.
+
+- `ABSOLUTE` and `INCREMENT` apply to `IOPATH`, `PORT` and `INTERCONNECT`.
+  Paths support edge qualifiers, `COND` on a scalar pin or `PIN == 1'b1`,
+  `CONDELSE` and `PATHPULSE` limits. Nested conditions are unsupported.
+  Decimal delays round to the design clock after scaling.
+- `TIMINGCHECK` binds to existing `specify` checks and their notifiers.
+  Supported records are `SETUP`, `HOLD`, `SETUPHOLD`, `RECOVERY`, `REMOVAL`,
+  `RECREM`, `SKEW`, `WIDTH`, `PERIOD` and `NOCHANGE`. Use scalar event pins
+  without SDF check conditions.
+- Arguments five through seven override `MTM_SPEC`, `SCALE_FACTORS` and
+  `SCALE_TYPE` in the optional third-argument configuration file. Use
+  assignments such as `MTM_SPEC = TYPICAL;` and `SCALE_FACTORS = 1:1:0.5;`.
+  The default uses the run's delay corner and `FROM_MTM`. A fixed source
+  such as `FROM_MAXIMUM` takes that column with the selected corner's factor.
+
+Relative filenames use the HDL run directory. Prepared projects and browser
+workers need literal SDF and configuration filenames so the input files
+travel with the run. A dynamic filename requires a direct HDL run.
+
+### Four-state real nets
+
+Declare `wreal4state bus;` to select the
+[Xcelium 22.09 fourstate resolution rules, p. 206](https://wyz569.github.io/virtuoso/doc/ams_dms_simug/ams_dms_simug.pdf#page=206).
+Use `` `wrealZState `` to release a driver and `` `wrealXState `` to drive an
+unknown. Plain `wreal` retains its zero initial value.
+
+| Active drivers after ignoring Z | Resolved state |
+| --- | --- |
+| None, including an undriven net | Z |
+| One number or several equal numbers, including signed zeros | The number |
+| Distinct numbers or any X | X |
+
+More than one active driver emits a warning even when the values agree.
+The built-in electrical converters open the output for Z and diagnose X.
+A non-finite numerical result remains a numerical failure, including during
+contention. An electrical converter reports it separately from X.
+An executed numeric read from an analog expression needs a driven number.
+
+`.esave` and `$dumpvars` pair the real trace with a logic trace named
+`bus$state`. An extra `$` is appended until the name is free. The numeric
+trace is valid only when the companion is `1`. While the companion reads
+`x` or `z`, a viewer may still show the last number. Keep both traces when
+exporting or importing waveforms. A real column alone cannot recover X/Z.
+The `$dumpvars` companion uses `0` for a numerical failure because VCD
+cannot store NaN or infinity. This code does not retain their bit patterns.
 
 ## Language support
 
