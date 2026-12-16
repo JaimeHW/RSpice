@@ -611,7 +611,8 @@ use super::*;
 // Version 201 stores per-site transition corner tolerances.
 // Version 202 stores explicit Laplace output tolerances on dynamic filters.
 // Version 203 couples origin poles into the DAE and retains their output tolerances.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 203;
+// Version 204 stores the digital evaluators and subscriptions of analog event expressions.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 204;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

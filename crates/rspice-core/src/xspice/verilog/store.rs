@@ -116,7 +116,7 @@ use rspice_veriloga::canonical_ir::digital::{
 use rspice_veriloga::canonical_ir::digital_eval::{
     DigitalClock, DigitalDeferredUpdate, DigitalDrive, DigitalEnvironment, DigitalEvalError,
     DigitalEvalScratch, DigitalExpressionWait, DigitalRealDrive, DigitalWaitRequest,
-    RealResolverRuntime,
+    RealResolverRuntime, evaluate_analog_event,
 };
 use rspice_veriloga::canonical_ir::digital_value::DigitalEventCount;
 use rspice_veriloga::canonical_ir::digital_value::FourStateValue;
@@ -751,6 +751,25 @@ impl DigitalSignalStore {
                 self.values[index] = FourStateValue::splat(width, FourStateBit::Unknown);
             }
         }
+        self.rebase_analog_events();
+    }
+
+    /// Establish baselines exactly when the effective inputs are populated
+    /// without transitions (startup, staged initialization or restart).
+    fn rebase_analog_events(&mut self) {
+        if self.plan.analog_event_expressions.is_empty() {
+            return;
+        }
+        let plan = Arc::clone(&self.plan);
+        let mut scratch = std::mem::take(&mut self.expression_scratch);
+        let values = (0..plan.analog_event_expressions.len())
+            .map(|index| evaluate_analog_event(&plan, index, self, &mut scratch))
+            .collect::<Result<Vec<_>, _>>();
+        self.expression_scratch = scratch;
+        match values {
+            Ok(previous) => self.analog_edges.rebase(&plan, previous),
+            Err(error) => self.expression_error = Some((0, error)),
+        }
     }
 
     /// Build a store for one plan.
@@ -905,6 +924,7 @@ impl DigitalSignalStore {
         }
         store.initialize_delays();
         store.activate_nettype_resolutions();
+        store.rebase_analog_events();
         store
     }
 
@@ -1273,7 +1293,18 @@ impl DigitalSignalStore {
             return;
         }
         self.trace_transition(signal, &values);
-        self.analog_edges.observe(signal, &values);
+        if self.analog_edges.observe(signal, &values) && self.expression_error.is_none() {
+            let mut edges = std::mem::take(&mut self.analog_edges);
+            let plan = Arc::clone(&self.plan);
+            let mut scratch = std::mem::take(&mut self.expression_scratch);
+            if let Err(error) = edges.observe_computed(&plan, signal, |index| {
+                evaluate_analog_event(&plan, index, self, &mut scratch)
+            }) {
+                self.expression_error = Some((0, error));
+            }
+            self.expression_scratch = scratch;
+            self.analog_edges = edges;
+        }
         self.invalidate_analog_variables(signal);
         self.note_override_input(signal);
         let sequence = self.next_sequence();

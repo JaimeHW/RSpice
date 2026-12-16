@@ -56,7 +56,8 @@ impl ProcessLowerer<'_> {
                     return;
                 }
                 let width: u32 = targets.iter().map(|target| target.width).sum();
-                let Some(value) = self.override_value(rhs, width, real, statement.span) else {
+                let Some(value) = self.observed_value(rhs, Some(width), real, statement.span)
+                else {
                     return;
                 };
                 Some(value)
@@ -78,10 +79,11 @@ impl ProcessLowerer<'_> {
     }
 
     /// Lower a right-hand side into its own function.
-    fn override_value(
+    /// Event controls are self-determined. An override imposes its target width.
+    pub(super) fn observed_value(
         &mut self,
         rhs: &Expression,
-        width: u32,
+        width: Option<u32>,
         real: bool,
         span: Span,
     ) -> Option<DigitalOverrideValue> {
@@ -90,9 +92,11 @@ impl ProcessLowerer<'_> {
         self.builder.seal_block(entry);
         let result = if real {
             self.real_expression(entry, rhs)
-        } else {
+        } else if let Some(width) = width {
             let value = self.assigned_value(entry, rhs, width);
             self.resize(entry, value, width, false)
+        } else {
+            self.expression(entry, rhs)
         };
         self.builder.set_terminator(entry, CfgTerminator::Return);
         self.builder.seal_all_blocks();
@@ -101,7 +105,7 @@ impl ProcessLowerer<'_> {
             Ok(finished) => finished,
             Err(error) => {
                 self.invariant(
-                    format!("procedural continuous assignment function is invalid: {error}"),
+                    format!("digital observation function is invalid: {error}"),
                     span,
                 );
                 return None;

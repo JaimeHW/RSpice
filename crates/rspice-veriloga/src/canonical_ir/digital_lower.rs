@@ -1181,6 +1181,29 @@ fn lower_with_analog_variables(
             Err(mut errors) => diagnostics.append(&mut errors),
         }
     }
+    let mut analog_event_expressions = Vec::new();
+    for signal in &digital.signals {
+        if let Some((operand, event)) = &signal.event_expression {
+            lower_analog_event(
+                observation_lowerer(
+                    &mut signals,
+                    &array_storage,
+                    &module_scope,
+                    &module_array_names,
+                    &module_constants,
+                    analog_variables,
+                    &mut probes,
+                    digital.time_scale,
+                    &root_routines,
+                ),
+                module_scope[signal.name.as_str()],
+                operand,
+                *event,
+                &mut analog_event_expressions,
+                &mut diagnostics,
+            );
+        }
+    }
     let root_start = processes.len();
     for process in locals.processes(0, &digital.processes).iter() {
         match lower_process(
@@ -1279,6 +1302,28 @@ fn lower_with_analog_variables(
             ) {
                 Ok(lowered) => plan_routines.push(lowered),
                 Err(mut errors) => diagnostics.append(&mut errors),
+            }
+        }
+        for signal in &instance.signals {
+            if let Some((operand, event)) = &signal.declared.event_expression {
+                lower_analog_event(
+                    observation_lowerer(
+                        &mut signals,
+                        &array_storage,
+                        scope,
+                        &frame_array_names,
+                        constants,
+                        &frame_variables,
+                        &mut probes,
+                        instance.time_scale,
+                        frame_routines,
+                    ),
+                    scope[signal.declared.name.as_str()],
+                    operand,
+                    *event,
+                    &mut analog_event_expressions,
+                    &mut diagnostics,
+                );
             }
         }
         for process in locals.processes(frame + 1, &instance.processes).iter() {
@@ -1774,6 +1819,7 @@ fn lower_with_analog_variables(
         observers: calls.observers,
         routines: plan_routines,
         overrides: calls.overrides,
+        analog_event_expressions,
         strength: super::digital::DigitalStrengthPlan {
             nets: typed_nets,
             ..driver_strengths
@@ -2150,6 +2196,79 @@ fn transition_delay(
     )
 }
 
+/// Continuous assignments and analog event expressions both run outside a
+/// procedural scope, in the declaring instance's constant and signal maps.
+fn observation_lowerer<'a>(
+    signals: &'a mut Vec<DigitalSignal>,
+    arrays: &'a HashMap<DigitalSignalId, super::digital::DigitalArray>,
+    index: &'a HashMap<&'a str, DigitalSignalId>,
+    array_names: &'a HashSet<SmolStr>,
+    constants: &'a ResolvedConstants,
+    analog_variables: &'a HashMap<SmolStr, AnalogVariable>,
+    probes: &'a mut Vec<DigitalAnalogProbe>,
+    time_scale: crate::time_scale::ModuleTimeScale,
+    routines: &'a routines::RoutineTable,
+) -> ProcessLowerer<'a> {
+    ProcessLowerer {
+        calls: Default::default(),
+        analog_local_inputs: HashMap::new(),
+        process: None,
+        routines,
+        local_arrays: Vec::new(),
+        constant_expression: false,
+        time_scale,
+        signals,
+        arrays,
+        index,
+        array_names,
+        constants,
+        analog_variables,
+        probes,
+        builder: ProcessBuilder::new(),
+        diagnostics: Vec::new(),
+        locals: Vec::new(),
+        scopes: Vec::new(),
+        static_scopes: HashMap::new(),
+        static_local_count: 0,
+        block_path: Vec::new(),
+        named_locals: Vec::new(),
+        driver_array: None,
+    }
+}
+
+fn lower_analog_event(
+    mut lowerer: ProcessLowerer<'_>,
+    slot: DigitalSignalId,
+    expression: &Expression,
+    event: super::digital::AnalogDigitalEvent,
+    expressions: &mut Vec<super::digital::AnalogEventExpression>,
+    diagnostics: &mut Vec<DigitalLoweringDiagnostic>,
+) {
+    let span = expression.span();
+    let real = lowerer.is_real_expression(expression);
+    if real && event.edge().is_some() {
+        lowerer.error("posedge/negedge require a bit-valued event expression; use value-change control for a real expression", span);
+    } else if let Some(value) = lowerer.observed_value(expression, None, real, span) {
+        let function = &value.evaluator.function;
+        if let Err(detail) =
+            super::digital_validate::analog_event_dependencies(function, value.result)
+        {
+            lowerer.error(detail, span);
+        } else if let Some(existing) = expressions
+            .iter_mut()
+            .find(|e| e.value.result == value.result && e.value.evaluator.function == *function)
+        {
+            existing.slots.push(slot);
+        } else {
+            expressions.push(super::digital::AnalogEventExpression {
+                slots: vec![slot],
+                value,
+            });
+        }
+    }
+    diagnostics.append(&mut lowerer.diagnostics);
+}
+
 /// Lower one continuous assignment into a driver process.
 ///
 /// The shape is the design of a driver, so it is worth reading as one. The
@@ -2188,14 +2307,7 @@ fn lower_continuous_assign(
     time_scale: crate::time_scale::ModuleTimeScale,
     routines: &routines::RoutineTable,
 ) -> Result<CfgDigitalProcess, Vec<DigitalLoweringDiagnostic>> {
-    let mut lowerer = ProcessLowerer {
-        calls: Default::default(),
-        analog_local_inputs: HashMap::new(),
-        process: None,
-        routines,
-        local_arrays: Vec::new(),
-        constant_expression: false,
-        time_scale,
+    let mut lowerer = observation_lowerer(
         signals,
         arrays,
         index,
@@ -2203,17 +2315,9 @@ fn lower_continuous_assign(
         constants,
         analog_variables,
         probes,
-        builder: ProcessBuilder::new(),
-        diagnostics: Vec::new(),
-        locals: Vec::new(),
-        scopes: Vec::new(),
-        static_scopes: HashMap::new(),
-        static_local_count: 0,
-        block_path: Vec::new(),
-        named_locals: Vec::new(),
-        driver_array: None,
-    };
-
+        time_scale,
+        routines,
+    );
     let delay = match &assignment.assignment.delay {
         Some(delay) if lowerer.lvalue_is_real(&assignment.assignment.target) => {
             lowerer.error(

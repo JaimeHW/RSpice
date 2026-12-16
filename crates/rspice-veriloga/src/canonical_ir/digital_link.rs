@@ -843,6 +843,30 @@ pub fn link_digital_plans(
             observer.dependencies.dedup();
             plan.observers.push(observer);
         }
+        for expression in &source.analog_event_expressions {
+            check_cancel(control)?;
+            let mut expression = expression.clone();
+            for signal in expression
+                .slots
+                .iter_mut()
+                .chain(&mut expression.value.dependencies)
+            {
+                *signal = layout.map.signals[usize::from(*signal)];
+            }
+            expression.value.dependencies.sort_unstable();
+            expression.value.dependencies.dedup();
+            let evaluator = &mut expression.value.evaluator;
+            relocate_span(&mut evaluator.span, &layout.map);
+            relocate_function(
+                &mut evaluator.function,
+                source,
+                &layout.map,
+                &drivers,
+                (layout.tables, routines),
+                control,
+            )?;
+            plan.analog_event_expressions.push(expression);
+        }
         for site in &source.overrides {
             check_cancel(control)?;
             let mut site = site.clone();

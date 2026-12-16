@@ -580,6 +580,11 @@ pub struct DigitalElementAlias {
 /// A declared discrete-domain net or variable.
 #[derive(Debug, Clone)]
 pub struct AnalyzedDigitalSignal {
+    /// Private latch address of an analog control on a computed digital value.
+    pub event_expression: Option<(
+        Box<Expression>,
+        crate::canonical_ir::digital::AnalogDigitalEvent,
+    )>,
     /// Storage introduced during preparation, carried across hierarchy.
     pub synthetic: bool,
     pub element_alias: Option<DigitalElementAlias>,
@@ -623,6 +628,11 @@ impl AnalyzedDigitalSignal {
         self.initializer
             .iter()
             .chain(self.delay.iter().flat_map(|delay| &delay.values))
+            .chain(
+                self.event_expression
+                    .iter()
+                    .map(|(expression, _)| expression.as_ref()),
+            )
     }
 }
 
@@ -1803,6 +1813,7 @@ impl SemanticAnalyzer {
                 }
                 seen.insert(item.name.clone(), item.span);
                 signals.push(AnalyzedDigitalSignal {
+                    event_expression: None,
                     synthetic: false,
                     element_alias: None,
                     delay: None,
@@ -2303,6 +2314,7 @@ impl SemanticAnalyzer {
                 }
                 seen.insert(name.clone(), declaration.span);
                 signals.push(AnalyzedDigitalSignal {
+                    event_expression: None,
                     synthetic: false,
                     element_alias: None,
                     delay: None,
@@ -2429,6 +2441,7 @@ impl SemanticAnalyzer {
 
         seen.insert(item.name.clone(), item.span);
         signals.push(AnalyzedDigitalSignal {
+            event_expression: None,
             synthetic: false,
             element_alias: None,
             delay: None,

@@ -261,6 +261,7 @@ impl CanonicalDigitalPlan {
                 // below because a tuple is serialized up to sixteen wide.
                 (
                     &self.overrides,
+                    &self.analog_event_expressions,
                     &self.strength,
                     &self.delays,
                     &self.real_resolvers,
@@ -275,6 +276,11 @@ impl CanonicalDigitalPlan {
             .iter()
             .map(|process| &process.function)
             .chain(self.observers.iter().map(|observer| &observer.function))
+            .chain(
+                self.analog_event_expressions
+                    .iter()
+                    .map(|expr| &expr.value.evaluator.function),
+            )
             .chain(self.routines.iter().map(|routine| &routine.function))
             .chain(self.real_resolvers.iter().flat_map(|resolver| {
                 std::iter::once(&resolver.function)
@@ -744,6 +750,30 @@ impl CanonicalDigitalPlan {
         {
             return Err(error("a digital port alias names an undeclared signal"));
         }
+        let mut slots = HashSet::new();
+        for site in &self.analog_event_expressions {
+            let value = &site.value;
+            let function = &value.evaluator.function;
+            function.validate().map_err(|e| error(e.to_string()))?;
+            if site.slots.is_empty()
+                || site.slots.iter().any(|id| {
+                    !slots.insert(*id)
+                        || self
+                            .signal(*id)
+                            .is_none_or(|s| !s.synthetic || s.width != 1)
+                })
+                || analog_event_dependencies(function, value.result).map_err(error)?
+                    != value.dependencies
+                || value
+                    .dependencies
+                    .iter()
+                    .any(|id| self.signal(*id).is_none())
+            {
+                return Err(error(
+                    "invalid analog event expression slots or dependencies",
+                ));
+            }
+        }
         let owners = self
             .processes
             .iter()
@@ -752,6 +782,11 @@ impl CanonicalDigitalPlan {
                 self.routines
                     .iter()
                     .map(|routine| (None, &routine.function)),
+            )
+            .chain(
+                self.analog_event_expressions
+                    .iter()
+                    .map(|e| (None, &e.value.evaluator.function)),
             );
         for (index, (process, root)) in owners.enumerate() {
             if let Some(process) = process
@@ -761,7 +796,10 @@ impl CanonicalDigitalPlan {
             }
             let frame_slots = match process {
                 Some(_) => &[][..],
-                None => &self.routines[index - self.processes.len()].frame_slots[..],
+                None => self
+                    .routines
+                    .get(index - self.processes.len())
+                    .map_or(&[][..], |r| r.frame_slots.as_slice()),
             };
             for function in process_functions(root) {
                 function
@@ -2429,6 +2467,29 @@ fn process_functions(function: &super::CfgFunction) -> impl Iterator<Item = &sup
                 _ => None,
             }),
     )
+}
+
+/// An observation during a store write cannot itself write back to the
+/// store, even via a static function's argument or result variables.
+pub(super) fn analog_event_dependencies(
+    function: &super::CfgFunction,
+    result: super::ids::ValueId,
+) -> Result<Vec<super::ids::DigitalSignalId>, String> {
+    if function.values.iter().any(|value| {
+        matches!(
+            value.kind,
+            CfgValueKind::DigitalCall { .. }
+                | CfgValueKind::FrameSlotRead { .. }
+                | CfgValueKind::FrameSlotWrite { .. }
+                | CfgValueKind::DigitalOverride { .. }
+        )
+    }) {
+        return Err(
+            "analog event expressions require pure digital operands without user function calls"
+                .into(),
+        );
+    }
+    expression_dependencies(function, result)
 }
 
 /// Validate pure, acyclic observation and collect every possible signal input,

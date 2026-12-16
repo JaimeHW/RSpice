@@ -2118,6 +2118,40 @@ pub fn evaluate_override<E: DigitalEnvironment + ?Sized>(
             site,
             detail: "the plan declares no right-hand side for it".into(),
         })?;
+    evaluate_observation(plan, value, environment, scratch, || {
+        DigitalEvalError::OverrideUnavailable {
+            site,
+            detail: "its right-hand side suspended".into(),
+        }
+    })
+}
+
+/// Evaluate a plan's pure analog event operand without running any process.
+pub fn evaluate_analog_event<E: DigitalEnvironment + ?Sized>(
+    plan: &CanonicalDigitalPlan,
+    index: usize,
+    environment: &mut E,
+    scratch: &mut DigitalEvalScratch,
+) -> Result<DigitalScalar, DigitalEvalError> {
+    if plan.content_identity == [0; 32] {
+        return Err(DigitalEvalError::UnsealedPlan);
+    }
+    let value = &plan.analog_event_expressions[index].value;
+    evaluate_observation(plan, value, environment, scratch, || {
+        DigitalEvalError::InvalidEventExpression {
+            value: value.result,
+            detail: "analog event operand suspended".into(),
+        }
+    })
+}
+
+fn evaluate_observation<E: DigitalEnvironment + ?Sized>(
+    plan: &CanonicalDigitalPlan,
+    value: &super::digital::DigitalOverrideValue,
+    environment: &mut E,
+    scratch: &mut DigitalEvalScratch,
+    suspended: impl FnOnce() -> DigitalEvalError,
+) -> Result<DigitalScalar, DigitalEvalError> {
     let process = &value.evaluator;
     let function = &process.function;
     if !function.block(function.entry).params.is_empty() {
@@ -2129,10 +2163,7 @@ pub fn evaluate_override<E: DigitalEnvironment + ?Sized>(
             .table
             .get(function, value.result)
             .map(ScalarRef::into_owned),
-        _ => Err(DigitalEvalError::OverrideUnavailable {
-            site,
-            detail: "its right-hand side suspended".into(),
-        }),
+        _ => Err(suspended()),
     }
 }
 

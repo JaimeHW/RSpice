@@ -1653,6 +1653,9 @@ pub struct CanonicalDigitalPlan {
     /// node names its entry here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overrides: Vec<DigitalOverride>,
+    /// Pure digital operands of analog event controls, evaluated at the write.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub analog_event_expressions: Vec<AnalogEventExpression>,
     /// Net types and drive strengths (IEEE 1364-2005 sections 4.6 and 7.9).
     #[serde(default, skip_serializing_if = "DigitalStrengthPlan::is_empty")]
     pub strength: DigitalStrengthPlan,
@@ -1686,6 +1689,14 @@ pub struct DigitalOverrideTarget {
     pub target: DigitalWriteTarget,
     /// Bits the target covers; zero for a real variable or net.
     pub width: u32,
+}
+
+/// A computed value shared across every analog guard observing it.
+/// Each slot is a private address in the existing digital edge latch.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AnalogEventExpression {
+    pub slots: Vec<DigitalSignalId>,
+    pub value: DigitalOverrideValue,
 }
 
 /// The right-hand side of a `force` or procedural `assign`.
@@ -2483,6 +2494,7 @@ impl CanonicalDigitalPlan {
             || !self.analog_probes.is_empty()
             || !self.absdelta.is_empty()
             || !self.driver_updates.is_empty()
+            || !self.analog_event_expressions.is_empty()
     }
 
     /// Stable representatives for real-net views, including transitive and

@@ -284,6 +284,10 @@ impl DigitalSignalStore {
         restored.rederive_passed_strengths();
         restored.rederive_holding();
         restored.validate_checkpoint_resolution()?;
+        restored.rebase_analog_events();
+        if let Some((_, error)) = restored.take_expression_error() {
+            return Err(format!("restoring analog event expressions: {error}"));
+        }
         Ok(restored)
     }
 

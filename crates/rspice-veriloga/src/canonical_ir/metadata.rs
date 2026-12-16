@@ -314,7 +314,8 @@ use smol_str::SmolStr;
 /// Version 205 binds instance names and retains dynamic string task operands.
 /// Version 206 adds SDF task sites and their elaborated timing endpoints.
 /// Version 207 adds the four-state real net domain.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 207;
+/// Version 208 binds computed digital event expressions to analog event flags.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 208;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

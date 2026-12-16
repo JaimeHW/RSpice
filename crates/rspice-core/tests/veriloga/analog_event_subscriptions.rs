@@ -2338,3 +2338,42 @@ endmodule
         );
     }
 }
+
+fn audit_clock(event: &str) {
+    let source = Source::new(&format!(
+        r#"`timescale 1ns/1ps
+module dut(p);inout p; electrical p;reg [1:0] clk=0;wire low;
+ real s=0; assign low=clk[0];always #1 clk=clk+1;
+ analog begin @(posedge {event}) s=s+1; V(p)<+s; end
+endmodule"#
+    ));
+    let netlist = Netlist::parse(&format!(
+        "* selected clock\nX1 p dut\nRp p 0 1k\n.va \"{}\" dut module=dut\n.tran .1n 6n 0 .1n\n.end\n",
+        source.path()
+    )).unwrap();
+    let result = Engine::default().run_tran(&netlist, 6e-9, 0.1e-9).unwrap();
+    for (tick, hits) in [0., 1., 1., 2., 2., 3.].into_iter().enumerate() {
+        assert!(
+            result
+                .time
+                .iter()
+                .any(|t| (*t - tick as f64 * 1e-9).abs() < 1e-20),
+            "{event}: missing tick {tick}"
+        );
+        let actual = voltage(&result, "p", (tick as f64 + 0.5) * 1e-9);
+        assert!(
+            (actual - hits).abs() < 1e-8,
+            "{event} t={tick}.5 ns: {actual} != {hits}"
+        );
+    }
+}
+
+#[test]
+fn audit_clock_bit() {
+    audit_clock("clk[0]");
+}
+
+#[test]
+fn audit_clock_alias() {
+    audit_clock("low");
+}

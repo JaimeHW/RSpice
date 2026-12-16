@@ -5528,16 +5528,14 @@ impl SemanticAnalyzer {
     /// bit), which the engine lands on the edge's tick. Returns that guard, or
     /// `None` when the operand is continuous and the `cross` reading applies.
     ///
-    /// Refused instead: an edge on a real-valued discrete signal, which has
-    /// none; a discrete-discipline net with no digital storage here; and an
-    /// operand that computes over a discrete signal rather than naming one,
-    /// which `cross` would otherwise turn into a detector that never fires.
+    /// A computed operand is observed in the digital domain. Only a bit
+    /// result has edges, a restriction checked after digital expression sizing.
     fn qualify_edge_event_operand(
         &mut self,
         edge: DigitalEdge,
         signal: &Expression,
         span: Span,
-        module: &AnalyzedModule,
+        module: &mut AnalyzedModule,
     ) -> CompileResult<Option<Expression>> {
         let keyword = edge.keyword();
         let refuse = |detail: String| {
@@ -5575,27 +5573,10 @@ impl SemanticAnalyzer {
                      analog `cross` operator on a continuous quantity"
                 ));
             }
-        } else {
-            let mut named = None;
-            visit_expression(signal, &mut |expression| {
-                let name = match expression {
-                    Expression::Identifier(identifier) => &identifier.name,
-                    Expression::ArrayAccess(access) => &access.array,
-                    _ => return,
-                };
-                if named.is_none() && (declared(name).is_some() || self.is_discrete_net(name)) {
-                    named = Some(name.clone());
-                }
-            });
-            if let Some(name) = named {
-                return refuse(format!(
-                    "`{keyword}` in an analog event control takes a discrete signal by name, and \
-                     this operand computes over the discrete signal `{name}`; IEEE 1364-2005 \
-                     section 9.7.2 detects an edge on one signal's least significant bit, and \
-                     the analog `cross` operator is not a substitute — a discrete value has no \
-                     continuous value to cross"
-                ));
-            }
+        } else if self.has_discrete_operand(signal, module) {
+            return self
+                .expression_event_flag(edge.into(), signal, span, module)
+                .map(Some);
         }
         self.warn(
             EDGE_EVENT_AS_CROSS_CODE,
@@ -5622,14 +5603,12 @@ impl SemanticAnalyzer {
     /// Refused: a continuous operand, which none of section 5.10's analog
     /// events (global, monitored, named) or section 5.10.5's digital ones
     /// describes — a continuous quantity is watched through `cross`, `above` or
-    /// `timer`; a discrete-discipline net with no digital storage here; and an
-    /// operand that selects from or computes over a discrete signal rather than
-    /// naming one.
+    /// `timer`, and a discrete-discipline net with no digital storage here.
     fn change_event_flag(
         &mut self,
         signal: &Expression,
         span: Span,
-        module: &AnalyzedModule,
+        module: &mut AnalyzedModule,
     ) -> CompileResult<Expression> {
         let refuse = |detail: String| {
             Err(CompileError::Semantic(SemanticError::new(
@@ -5656,24 +5635,8 @@ impl SemanticAnalyzer {
                 ));
             }
         }
-        let mut named = None;
-        visit_expression(signal, &mut |expression| {
-            let name = match expression {
-                Expression::Identifier(identifier) => &identifier.name,
-                Expression::ArrayAccess(access) => &access.array,
-                Expression::Digital(DigitalExpr::PartSelect(select)) => &select.name,
-                _ => return,
-            };
-            if named.is_none() && (declared(name) || self.is_discrete_net(name)) {
-                named = Some(name.clone());
-            }
-        });
-        if let Some(name) = named {
-            return refuse(format!(
-                "`@(...)` in an analog event control waits on a change of a discrete signal \
-                 named whole, and this operand selects from or computes over the discrete \
-                 signal `{name}`; wait on `@({name})` and compare inside the body"
-            ));
+        if self.has_discrete_operand(signal, module) {
+            return self.expression_event_flag(AnalogDigitalEvent::Change, signal, span, module);
         }
         refuse(
             "`@(...)` in an analog event control with a bare operand waits on a change of a \
@@ -5684,6 +5647,66 @@ impl SemanticAnalyzer {
              `timer`"
                 .into(),
         )
+    }
+
+    fn has_discrete_operand(&self, signal: &Expression, module: &AnalyzedModule) -> bool {
+        let mut found = false;
+        visit_expression(signal, &mut |expression| {
+            let name = match expression {
+                Expression::Identifier(identifier) => &identifier.name,
+                Expression::ArrayAccess(access) => &access.array,
+                Expression::Digital(DigitalExpr::PartSelect(select)) => &select.name,
+                Expression::Digital(DigitalExpr::IndexedPartSelect(select)) => &select.name,
+                Expression::Digital(DigitalExpr::ArraySelect(select)) => &select.name,
+                _ => return,
+            };
+            found |= module
+                .digital
+                .signals
+                .iter()
+                .any(|declared| declared.name == *name)
+                || self.is_discrete_net(name);
+        });
+        found
+    }
+
+    /// Give the latch a private address in the ordinary signal map. No process
+    /// drives this slot. Lower the operand in its instance's digital scope, so
+    /// selects use the declared bit order and every index is a dependency.
+    fn expression_event_flag(
+        &mut self,
+        event: AnalogDigitalEvent,
+        operand: &Expression,
+        span: Span,
+        module: &mut AnalyzedModule,
+    ) -> CompileResult<Expression> {
+        let mut suffix = module.digital.signals.len();
+        let name: SmolStr = loop {
+            let candidate = format!("__rspice_event_expression_{suffix}");
+            if self.symbols.lookup(&candidate).is_none()
+                && !module.digital.signals.iter().any(|s| s.name == candidate)
+            {
+                break candidate.into();
+            }
+            suffix += 1;
+        };
+        module.digital.signals.push(AnalyzedDigitalSignal {
+            synthetic: true,
+            event_expression: Some((Box::new(operand.clone()), event)),
+            name: name.clone(),
+            class: DigitalSignalClass::Variable(DigitalVariableKind::Reg),
+            width: 1,
+            range: None,
+            signedness: Signedness::Unsigned,
+            element_alias: None,
+            initializer: None,
+            delay: None,
+            unpacked: None,
+            dimensions: Vec::new(),
+            redeclares_port: false,
+            span,
+        });
+        self.digital_edge_flag(event, &name, span)
     }
 
     /// The flag an analog event control on `edge` of `signal` reads, shared by

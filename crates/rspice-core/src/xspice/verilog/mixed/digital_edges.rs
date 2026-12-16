@@ -35,9 +35,22 @@
 
 use super::super::store::TransitionValues;
 use super::*;
+use rspice_veriloga::canonical_ir::digital::CanonicalDigitalPlan;
 use rspice_veriloga::canonical_ir::digital::{AnalogDigitalEvent, DigitalSensitivityTerm};
+use rspice_veriloga::canonical_ir::digital_eval::DigitalScalar;
 use rspice_veriloga::canonical_ir::digital_eval::{real_term_is_satisfied, term_is_satisfied};
 use rspice_veriloga::canonical_ir::digital_link::DigitalLinkedInstance;
+use std::collections::BTreeMap;
+
+/// Other bits mark the directly watched events. Keep the single load in the
+/// write path even for plans without expression observers.
+const COMPUTED: u8 = 8;
+
+#[derive(Clone)]
+struct ComputedEvents {
+    inputs: Arc<BTreeMap<DigitalSignalId, Vec<usize>>>,
+    previous: Vec<DigitalScalar>,
+}
 
 /// The latch bit for one event.
 const fn edge_bit(event: AnalogDigitalEvent) -> u8 {
@@ -57,18 +70,26 @@ pub(crate) struct AnalogEdgeLatch {
     watched: Arc<[u8]>,
     /// Per signal, the watched edges seen. Empty until one is.
     seen: Vec<u8>,
+    /// Part of the trial image. On restart these pure baselines are rebuilt
+    /// from the restored signal values, so checkpoints carry no extra state.
+    computed: Option<Box<ComputedEvents>>,
 }
 
 impl AnalogEdgeLatch {
     /// Whether this is, for the rest of the time step being settled, the
     /// state `saved` was; see `DigitalHost::repeats`.
     pub(crate) fn same_step_state(&self, saved: &Self) -> bool {
-        let Self { watched, seen } = self;
-        *watched == saved.watched && *seen == saved.seen
+        // The store's signal comparison already covers the pure baselines.
+        self.watched == saved.watched && self.seen == saved.seen
     }
 
     /// Install the watch list, indexed by this store's signal ids.
-    pub(crate) fn watch(&mut self, watched: Vec<u8>) {
+    pub(crate) fn watch(&mut self, mut watched: Vec<u8>) {
+        if let Some(computed) = &self.computed {
+            for signal in computed.inputs.keys() {
+                watched[usize::from(*signal)] |= COMPUTED;
+            }
+        }
         self.watched = if watched.iter().any(|edges| *edges != 0) {
             watched.into()
         } else {
@@ -83,11 +104,25 @@ impl AnalogEdgeLatch {
         self.seen.clear();
     }
 
-    /// Classify one value change of the store.
-    pub(crate) fn observe(&mut self, signal: DigitalSignalId, values: &TransitionValues) {
+    pub(crate) fn rebase(&mut self, plan: &CanonicalDigitalPlan, previous: Vec<DigitalScalar>) {
+        let mut inputs = BTreeMap::new();
+        for (index, expression) in plan.analog_event_expressions.iter().enumerate() {
+            for &signal in &expression.value.dependencies {
+                inputs.entry(signal).or_insert_with(Vec::new).push(index);
+            }
+        }
+        self.computed = Some(Box::new(ComputedEvents {
+            inputs: Arc::new(inputs),
+            previous,
+        }));
+    }
+
+    /// Classify one value change of the store. Report whether it feeds a
+    /// computed expression as well.
+    pub(crate) fn observe(&mut self, signal: DigitalSignalId, values: &TransitionValues) -> bool {
         let index = usize::from(signal);
         let Some(&watched) = self.watched.get(index) else {
-            return;
+            return false;
         };
         let mut edges = 0;
         for event in [
@@ -118,6 +153,38 @@ impl AnalogEdgeLatch {
             self.seen.resize(self.watched.len(), 0);
             self.seen[index] |= edges;
         }
+        watched & COMPUTED != 0
+    }
+
+    /// Observe every intermediate write, even after a flag is already high.
+    /// The next transition (including a second edge at this tick) must start
+    /// at the value this one left.
+    pub(crate) fn observe_computed<E>(
+        &mut self,
+        plan: &CanonicalDigitalPlan,
+        input: DigitalSignalId,
+        mut evaluate: impl FnMut(usize) -> Result<DigitalScalar, E>,
+    ) -> Result<(), E> {
+        let mut computed = self.computed.take().expect("indexed expression");
+        let observed = computed.inputs[&input].iter().try_for_each(|&index| {
+            let next = evaluate(index)?;
+            let previous = std::mem::replace(&mut computed.previous[index], next.clone());
+            let values = match (previous, next) {
+                (DigitalScalar::FourState(previous), DigitalScalar::FourState(next)) => {
+                    TransitionValues::FourState { previous, next }
+                }
+                (DigitalScalar::Real(previous), DigitalScalar::Real(next)) => {
+                    TransitionValues::Real { previous, next }
+                }
+                _ => unreachable!("validated digital event operand"),
+            };
+            for &slot in &plan.analog_event_expressions[index].slots {
+                self.observe(slot, &values);
+            }
+            Ok(())
+        });
+        self.computed = Some(computed);
+        observed
     }
 
     /// The watched edges seen on one signal.

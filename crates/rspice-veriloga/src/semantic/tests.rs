@@ -3101,32 +3101,48 @@ fn an_analog_edge_on_a_discrete_signal_lowers_to_a_digital_edge_flag() {
     }
 }
 
-/// What an analog edge event cannot be: an edge of a real-valued discrete
-/// signal, and an edge of an expression computed over a discrete one. Both
-/// are refused by name rather than compiled into a `cross` that never fires.
 #[test]
-fn analog_edges_of_reals_and_of_discrete_expressions_are_refused() {
-    for (declaration, event, expected) in [
-        ("real r; initial r = 1.0;", "posedge r", "has no edges"),
-        (
-            "reg [3:0] bus; initial bus = 0;",
-            "posedge bus[1]",
-            "takes a discrete signal by name",
-        ),
-        (
-            "reg a, b; initial begin a = 0; b = 0; end",
-            "negedge (a & b)",
-            "takes a discrete signal by name",
-        ),
-    ] {
-        let error = analyze(&module_src(&format!(
-            "{declaration} real x; analog begin @({event}) x = 1; I(p, n) <+ x * V(p, n); end"
-        )))
-        .map(|_| ())
-        .expect_err(event)
-        .to_string();
-        assert!(error.contains(expected), "{event}: {error}");
+fn analog_edges_of_real_signals_are_refused() {
+    let error = analyze(&module_src(
+        "real r; initial r = 1.0; real x; analog begin @(posedge r) x = 1; I(p, n) <+ x * V(p, n); end",
+    )).unwrap_err();
+    assert!(error.to_string().contains("has no edges"), "{error}");
+}
+
+#[test]
+fn analog_event_expressions_share_a_pure_observation_across_edges_and_cache_roundtrips() {
+    let file = analyze(&module_src(
+        "reg [0:3] bus; reg idx; real hits;
+         initial begin bus = 0; idx = 0; end
+         analog begin
+           @(posedge bus[idx] or negedge bus[idx]) hits = hits + 1;
+           @(bus[idx]) hits = hits + 1;
+           @(posedge (bus[0] && bus[1])) hits = hits + 1;
+           I(p,n) <+ hits * V(p,n);
+         end",
+    ))
+    .unwrap();
+    assert!(
+        file.warnings
+            .iter()
+            .all(|w| w.code != EDGE_EVENT_AS_CROSS_CODE)
+    );
+    let module = file.modules.into_values().next().unwrap();
+    let plan = crate::canonical_ir::digital_lower::lower(&module.digital).unwrap();
+    assert_eq!(plan.processes.len(), 1);
+    assert_eq!(plan.analog_event_expressions.len(), 2);
+    let indexed = &plan.analog_event_expressions[0];
+    assert_eq!(indexed.slots.len(), 3);
+    assert_eq!(indexed.value.dependencies.len(), 2);
+    for slot in &indexed.slots {
+        assert!(plan.signal(*slot).unwrap().synthetic);
     }
+    let mut copy: crate::canonical_ir::digital::CanonicalDigitalPlan =
+        serde_json::from_slice(&serde_json::to_vec(&plan).unwrap()).unwrap();
+    assert_eq!(copy, plan);
+    copy.validate().unwrap();
+    copy.analog_event_expressions[0].value.dependencies.pop();
+    assert!(copy.validate().is_err());
 }
 
 /// Verilog-AMS LRM 2.4 sections 5.10.5 and 7.3.4: a bare `@(d)` in an analog
@@ -3181,24 +3197,11 @@ fn an_analog_change_event_on_a_discrete_signal_lowers_to_a_change_flag() {
     }
 }
 
-/// What a bare analog event operand cannot be: a continuous quantity, which
-/// no analog event of LRM 2.4 section 5.10 describes, and a select of or an
-/// expression over a discrete signal, which is not a signal named whole.
 #[test]
-fn analog_change_events_on_continuous_or_computed_operands_are_refused() {
+fn analog_change_events_on_continuous_operands_are_refused() {
     for (declaration, event, expected) in [
         ("", "V(p, n)", "this operand is continuous"),
         ("real r;", "r", "this operand is continuous"),
-        (
-            "reg [3:0] bus; initial bus = 0;",
-            "bus[1]",
-            "selects from or computes over the discrete signal `bus`",
-        ),
-        (
-            "reg a, b; initial begin a = 0; b = 0; end",
-            "a & b",
-            "selects from or computes over the discrete signal `",
-        ),
     ] {
         let error = analyze(&module_src(&format!(
             "{declaration} real x; analog begin @({event}) x = 1; I(p, n) <+ x * V(p, n); end"
