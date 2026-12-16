@@ -104,11 +104,28 @@ let device = VerilogADevice::try_new("R1", report.model, &[1, 0])?;
 
 ## Compilation and execution
 
+### Reproducible math
+
+Verilog real arithmetic uses binary64. Constant evaluation, the analog
+interpreter, digital real intrinsics, native and browser JITs and generated
+Rust share the [portable transcendental kernels](../rspice-veriloga-runtime/src/math.rs).
+The runtime pins `fpmath` 0.2.0. Basic IEEE operations, including square
+root, keep their native implementation. The kernels preserve signed zero
+and avoid selecting a different approximation when hardware FMA is present.
+Reproducibility is a separate property from correct rounding. For example,
+a power can differ by one ulp from a high precision reference.
+
+When changing the kernels, update the canonical numeric profile and the
+browser emitter version, then regenerate the catalog. The simulator's disk
+cache also fingerprints the runtime and compiler sources. The direct
+`rustc` emitter prelude needs `--extern fpmath=<rlib>` from the pinned
+package. Cargo consumers of the generated models get it via the runtime.
+
 ### Capability matrix
 
 This snapshot covers RSpice 0.1.0 as of 2026-12-16 with
 [canonical IR 211](src/canonical_ir/metadata.rs) and
-[browser JIT ABI 22, emitter 71](src/wasm_jit/mod.rs). For a particular run, record the
+[browser JIT ABI 22, emitter 72](src/wasm_jit/mod.rs). For a particular run, record the
 target, build features and [reported backend](../rspice-core/tests/veriloga/execution_backends.rs).
 
 | Source or backend | What it can establish | Checks and limits |

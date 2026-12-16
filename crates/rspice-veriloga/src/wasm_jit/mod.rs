@@ -184,7 +184,9 @@ pub const WASM_JIT_ABI_VERSION: u32 = 22;
 /// Version 70 rebuilds AC and noise entries with typed source routing.
 /// Version 71 reevaluates split loop guards and carries derivative activity
 /// through nested selections and checked indexed assignments.
-pub const WASM_JIT_EMITTER_VERSION: u32 = 71;
+/// Version 72 rebuilds constants and math imports for the portable binary64
+/// kernels. The calling convention and frame layout are unchanged.
+pub const WASM_JIT_EMITTER_VERSION: u32 = 72;
 
 /// The largest module the browsers compile: the WebAssembly JavaScript API's
 /// implementation limit (<https://webassembly.github.io/spec/js-api/#limits>),

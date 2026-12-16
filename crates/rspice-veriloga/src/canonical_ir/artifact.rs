@@ -935,6 +935,11 @@ fn digest_text(text: &str) -> SmolStr {
     StableDigest::from_text(text).as_hex().into()
 }
 
+// A serialized artifact can carry folded values in either phase. Its
+// source identity and wire layout alone cannot distinguish older kernels.
+// Bump this independently of layout revisions when math semantics change.
+const NUMERIC_PROFILE: &str = "fpmath-0.2.0-v1";
+
 fn phase_digests(hir: &HirModel, mir: &MirModel) -> (SmolStr, SmolStr) {
     (
         digest_text(&hir_summary(hir)),
@@ -945,6 +950,7 @@ fn phase_digests(hir: &HirModel, mir: &MirModel) -> (SmolStr, SmolStr) {
 fn hir_summary(hir: &HirModel) -> String {
     let mut out = String::new();
     writeln!(out, "hir").expect("write to string");
+    writeln!(out, "numeric_profile={NUMERIC_PROFILE}").expect("write to string");
     writeln!(out, "module_id={}", hir.module_id.index()).expect("write to string");
     writeln!(out, "module_name={}", enc_str(&hir.module_name)).expect("write to string");
     writeln!(out, "schema_version={}", hir.schema_version).expect("write to string");
@@ -1031,6 +1037,7 @@ fn hir_summary(hir: &HirModel) -> String {
 fn mir_summary(mir: &MirModel) -> String {
     let mut out = String::new();
     writeln!(out, "mir").expect("write to string");
+    writeln!(out, "numeric_profile={NUMERIC_PROFILE}").expect("write to string");
     writeln!(out, "module_name={}", enc_str(&mir.module_name)).expect("write to string");
     writeln!(
         out,
@@ -1785,5 +1792,25 @@ fn equation_kind_label(kind: MirEquationKind) -> &'static str {
         MirEquationKind::Current => "current",
         MirEquationKind::Potential => "potential",
         MirEquationKind::Indirect => "indirect",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{NUMERIC_PROFILE, digest_text, hir_summary, mir_summary};
+
+    #[test]
+    fn phase_digests_reject_artifacts_folded_before_portable_math() {
+        let artifact = crate::VerilogACompiler::default()
+            .compile_canonical_ir("module m(p); inout p; electrical p; analog I(p)<+exp(46.191164527571246); endmodule")
+            .unwrap();
+        artifact.validate().unwrap();
+        let profile = format!("numeric_profile={NUMERIC_PROFILE}\n");
+        let mut old = artifact.clone();
+        old.hir_digest = digest_text(&hir_summary(&old.hir).replace(&profile, ""));
+        assert!(old.validate().is_err());
+        let mut old = artifact;
+        old.mir_digest = digest_text(&mir_summary(&old.mir).replace(&profile, ""));
+        assert!(old.validate().is_err());
     }
 }
