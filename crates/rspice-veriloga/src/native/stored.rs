@@ -29,7 +29,8 @@ use std::sync::OnceLock;
 /// replay, the injection gains and the grouped-noise metadata as entries. 8
 /// records why a noise measurement could not be compiled, where a 7 has no
 /// image for such a module at all.
-const STORED_IMAGE_FORMAT: u32 = 8;
+/// 9 adds a call target for the multiaxis lookup table helper.
+const STORED_IMAGE_FORMAT: u32 = 9;
 
 /// A compiled native image another process can install.
 ///

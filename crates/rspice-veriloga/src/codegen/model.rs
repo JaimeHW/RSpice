@@ -544,7 +544,7 @@ fn default_noise_rhs_sign() -> f64 {
 /// - The control string's interpolation degree and per-end extrapolation
 /// - Proper handling of edge cases (empty, single point, duplicate x)
 /// - Optional derivative computation for Jacobian calculation
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LookupTable {
     /// X (input) values - must be sorted in ascending order
     pub x_data: Vec<f64>,
@@ -559,6 +559,9 @@ pub struct LookupTable {
     /// knot second derivatives of a cubic one. Empty for the other degrees.
     #[serde(default)]
     pub knots: Vec<f64>,
+    /// Multi-input calls use nested isolines. Single-input calls stay flat.
+    #[serde(default)]
+    pub(crate) grid: Option<std::sync::Arc<grid::TableGrid>>,
 }
 
 /// How `$table_model` interpolates between its data points (Verilog-AMS LRM
@@ -572,7 +575,7 @@ pub enum TableInterpolation {
     Linear,
     /// `2`: C1 quadratic spline with knots at the data points.
     Quadratic,
-    /// `3`: natural cubic spline (zero curvature at both ends).
+    /// `3`: cubic spline, zero slope at clamped ends and natural otherwise.
     Cubic,
 }
 
@@ -1170,6 +1173,13 @@ pub enum Instruction {
     /// Same two operands and site as `TableDerivativeApply`, with an explicit
     /// polynomial derivative. Appended to keep existing bytecode discriminants.
     TableHigherDerivativeApply(usize, TableDerivative),
+    /// Inputs in outer-to-inner order. Two bits per axis give the partial
+    /// derivative order, with all zeros selecting the value.
+    TableGrid {
+        slot: usize,
+        dimensions: u8,
+        orders: u32,
+    },
 }
 
 impl CompiledModel {

@@ -115,7 +115,13 @@ fn spline_curvature_uses_the_active_knot_side_and_extrapolation_rule() {
                 );
                 continue;
             }
-            let expected = if control == "D" { (0.0, 0.0) } else { (d2, d3) };
+            // Zero endpoint slopes instead give curvatures 0, 6, -9.
+            let expected = match control {
+                "D" => (0.0, 0.0),
+                "3C" if (0.0..1.0).contains(&v) => (6.0 * v, 6.0),
+                "3C" if (1.0..=3.0).contains(&v) => (6.0 - 7.5 * (v - 1.0), -7.5),
+                _ => (d2, d3),
+            };
             assert_eq!(actual.unwrap(), [expected.0], "{control} at {v}");
             let (matrix, _) = support::collect_stamps(&mut device, &[v]);
             assert_eq!(
@@ -123,6 +129,51 @@ fn spline_curvature_uses_the_active_knot_side_and_extrapolation_rule() {
                 expected.1,
                 "{control} at {v}"
             );
+        }
+    }
+}
+
+#[test]
+fn a_cubic_clamp_constrains_only_the_specified_endpoint_slope() {
+    // With unit spacings the interior equation is m0+4*m1+m2=-6.
+    // A clamped end replaces the corresponding m=0 boundary by
+    // 2*m0+m1=12 or m1+2*m2=-6.
+    for (mode, curvatures, slopes) in [
+        ("3CL", [54. / 7., -24. / 7., 0.], [0., 3. / 7.]),
+        ("3LC", [0., -6. / 7., -18. / 7.], [15. / 7., 0.]),
+        ("3C", [7.5, -3., -1.5], [0., 0.]),
+    ] {
+        let fixture = DeviceFixture::compile(&format!(
+            r#"module ends(x,y); inout x,y;electrical x,y; real t;
+            analog begin t=$table_model(V(x),"0 0;1 2;2 3","{mode}");
+            I(x)<+t; I(y)<+ddx(t,V(x)); end endmodule"#
+        ));
+        let mut device = fixture.device("X", &[1, 2]);
+        for (x, y, slope, curvature) in [
+            (-1., -slopes[0], slopes[0], 0.),
+            (0., 0., slopes[0], curvatures[0]),
+            (
+                1.,
+                2.,
+                1. - (2. * curvatures[1] + curvatures[2]) / 6.,
+                curvatures[1],
+            ),
+            (2., 3., slopes[1], curvatures[2]),
+            (3., 3. + slopes[1], slopes[1], 0.),
+        ] {
+            let bias = [x, 0.0];
+            device.update_voltages(&bias);
+            let values = device.try_evaluate().unwrap();
+            let (m, _) = support::collect_stamps(&mut device, &bias);
+            assert!(
+                (values[0] - y).abs() < 1e-13 && (values[1] - slope).abs() < 1e-13,
+                "{mode} {x}: {values:?}"
+            );
+            if slope == 0.0 {
+                assert_eq!(values[1], 0.0);
+            }
+            let actual = m.get(&(1, 0)).copied().unwrap_or(0.);
+            assert!((actual - curvature).abs() < 1e-13, "{mode} {x}: {actual}");
         }
     }
 }

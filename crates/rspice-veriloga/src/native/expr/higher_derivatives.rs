@@ -174,6 +174,22 @@ impl Algebra {
                     .ok_or_else(|| {
                         lowerer.unsupported(format!("table_model mixed derivative slot {id}"))
                     })?;
+                if let Some(grid) = lowerer.table_grid(slot) {
+                    let Some(inputs) = args.get(..grid.controls.len()) else {
+                        return Err(lowerer.unsupported("table_model without all inputs"));
+                    };
+                    let inputs = inputs
+                        .iter()
+                        .map(|&input| self.import(lowerer, input))
+                        .collect::<JitResult<Vec<_>>>()?;
+                    let mut data = crate::ir::arena::TableData::linear(Vec::new(), Vec::new());
+                    data.grid = Some(grid.clone());
+                    let table = self.arena.push_table(data);
+                    self.table_slots.push(slot);
+                    let result = self.arena.push_grid(table, inputs, 0);
+                    self.imported.insert(id, result);
+                    return Ok(result);
+                }
                 let Some(control) = lowerer.spline_control(slot) else {
                     return self.leaf(lowerer, id, &[]);
                 };
@@ -260,6 +276,21 @@ impl Algebra {
                 lowerer.lower_opaque_mixed_derivative(leaf.expression, &leaf.axes)
             }
             Node::FreezeDerivative(inner) => self.emit(lowerer, inner),
+            Node::TableGrid {
+                table,
+                args,
+                orders,
+            } => {
+                let inputs = self.arena.call_args(args);
+                for &input in inputs {
+                    self.emit(lowerer, input)?;
+                }
+                lowerer.append_grid(
+                    self.table_slots[table.index() as usize],
+                    inputs.len(),
+                    orders,
+                )
+            }
             Node::TableLookup { input, table } => {
                 self.emit(lowerer, input)?;
                 lowerer.append_unary(NativeOp::TableLookup(

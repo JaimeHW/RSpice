@@ -1221,6 +1221,28 @@ impl<'a> Vm<'a> {
                 self.stack
                     .push(self.context.system_function_output(*site, *index, fallback));
             }
+            Instruction::TableGrid {
+                slot,
+                dimensions,
+                orders,
+            } => {
+                let start = self
+                    .stack
+                    .len()
+                    .checked_sub(usize::from(*dimensions))
+                    .ok_or(VmError::StackUnderflow("table grid"))?;
+                let grid = self
+                    .context
+                    .lookup_tables
+                    .get(*slot)
+                    .and_then(|t| t.grid.as_ref())
+                    .ok_or(VmError::InvalidInstruction("missing table grid"))?;
+                let value = grid
+                    .evaluate(&self.stack[start..], *orders)
+                    .map_err(VmError::InvalidNumericResult)?;
+                self.stack.truncate(start);
+                self.stack.push(value);
+            }
             Instruction::TableLookup(table_id) => {
                 let input = self.pop()?;
                 let table = self

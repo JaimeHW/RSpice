@@ -229,6 +229,11 @@ pub(crate) enum NativeOp {
     IntegerShiftConst(IntegerBinaryOp, u8),
     IntegerBinaryConst(IntegerBinaryOp, i64),
     TableLookup(usize),
+    TableGrid {
+        slot: usize,
+        dimensions: u8,
+        orders: u32,
+    },
     TableDerivativeApply(usize, TableDerivative),
     LimitState(usize),
     LimiterPrevious(usize),
@@ -1514,6 +1519,39 @@ impl NativeProgram {
                     ops.push(NativeOp::SystemOutput {
                         site: *site,
                         index: *index,
+                    });
+                }
+                Instruction::TableGrid {
+                    slot,
+                    dimensions,
+                    orders,
+                } => {
+                    let n = usize::from(*dimensions);
+                    if !(2..=crate::codegen::grid::MAX_DIMENSIONS).contains(&n)
+                        || limits
+                            .lookup_tables
+                            .get(*slot)
+                            .and_then(|t| t.grid.as_ref())
+                            .is_none_or(|grid| grid.controls.len() != n)
+                        || (u64::from(*orders) >> (2 * n)) != 0
+                    {
+                        return Err(JitError::Encoding {
+                            model: model.clone(),
+                            detail: "invalid grid slot, arity or derivative descriptor".into(),
+                        });
+                    }
+                    require_stack(
+                        model.clone(),
+                        entry_kind,
+                        instruction_name(instruction),
+                        depth,
+                        n,
+                    )?;
+                    depth -= n - 1;
+                    ops.push(NativeOp::TableGrid {
+                        slot: *slot,
+                        dimensions: *dimensions,
+                        orders: *orders,
                     });
                 }
                 Instruction::TableLookup(table_id) => {
@@ -5666,7 +5704,9 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         )?;
         // A spline's own higher derivatives contribute alongside those of
         // its input. Share the product rule with bytecode's algebra AD.
-        if axes.len() > 1 && self.spline_control(table_id).is_some() {
+        if self.table_grid(table_id).is_some()
+            || (axes.len() > 1 && self.spline_control(table_id).is_some())
+        {
             return self.lower_algebra_derivative(expr_id, axes);
         }
         self.lower(args[0])?;
@@ -5676,6 +5716,30 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
             table_id,
             TableDerivative::First,
         ));
+        Ok(())
+    }
+
+    fn table_grid(&self, slot: usize) -> Option<&std::sync::Arc<crate::codegen::grid::TableGrid>> {
+        self.limits.lookup_tables.get(slot)?.grid.as_ref()
+    }
+
+    fn append_grid(&mut self, slot: usize, n: usize, orders: u32) -> JitResult<()> {
+        if !(2..=crate::codegen::grid::MAX_DIMENSIONS).contains(&n) {
+            return Err(self.unsupported("$table_model grid input count"));
+        }
+        require_stack(
+            self.model.clone(),
+            self.entry_kind,
+            "$table_model",
+            self.depth,
+            n,
+        )?;
+        self.depth -= n - 1;
+        self.ops.push(NativeOp::TableGrid {
+            slot,
+            dimensions: n as u8,
+            orders,
+        });
         Ok(())
     }
 
@@ -5940,6 +6004,16 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
             table_id,
             self.limits.lookup_table_count,
         )?;
+        if let Some(grid) = self.table_grid(table_id) {
+            let n = grid.controls.len();
+            let Some(inputs) = args.get(..n) else {
+                return Err(self.unsupported("$table_model missing inputs"));
+            };
+            for &input in inputs {
+                self.lower(input)?;
+            }
+            return self.append_grid(table_id, n, 0);
+        }
         self.lower(args[0])?;
         self.ops.push(NativeOp::TableLookup(table_id));
         Ok(())
@@ -8331,6 +8405,7 @@ pub(crate) fn native_op_name(op: &NativeOp) -> &'static str {
         NativeOp::IntegerShiftConst(_, _) => "IntegerShiftConst",
         NativeOp::IntegerBinaryConst(_, _) => "IntegerBinaryConst",
         NativeOp::TableLookup(_) => "TableLookup",
+        NativeOp::TableGrid { .. } => "TableGrid",
         NativeOp::TableDerivativeApply(..) => "TableDerivativeApply",
         NativeOp::LimitState(_) => "LimitState",
         NativeOp::LimiterPrevious(_) => "LimiterPrevious",
@@ -9281,6 +9356,7 @@ pub(crate) fn native_op_stack_effect(op: &NativeOp) -> (usize, usize) {
     match op {
         NativeOp::RecordAnalogCounter => (4, 1),
         NativeOp::SystemCall { operands, .. } => (usize::from(*operands), 1),
+        NativeOp::TableGrid { dimensions, .. } => (usize::from(*dimensions), 1),
         NativeOp::SystemOutput { .. } => (1, 1),
         NativeOp::AnalogTasksEnabled => (0, 1),
         NativeOp::AnalogTaskGuard | NativeOp::AnalogFinish(_) => (1, 1),
@@ -9594,6 +9670,7 @@ fn instruction_name(instruction: &Instruction) -> &'static str {
         Instruction::NamedLimiterPrevious(_) => "NamedLimiterPrevious",
         Instruction::NamedLimiterStore(_) => "NamedLimiterStore",
         Instruction::TableLookup(_) => "TableLookup",
+        Instruction::TableGrid { .. } => "TableGrid",
         Instruction::AbsDelayState(_) => "AbsDelayState",
         Instruction::AbsDelayStateMax(_) => "AbsDelayStateMax",
         Instruction::AbsDelayStateDerivative(_) => "AbsDelayStateDerivative",
@@ -9902,6 +9979,7 @@ mod tests {
             default_discipline: None,
             noise_process_count: 0,
             noise_file_error: None,
+            table_resources: None,
             noise_branches: Default::default(),
             ports: vec![
                 AnalyzedPort {

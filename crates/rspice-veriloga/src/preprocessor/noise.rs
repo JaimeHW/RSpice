@@ -1,4 +1,4 @@
-//! Provider-backed files used by noise operators. Resolve after conditional
+//! Provider-backed noise and interpolation files. Resolve after conditional
 //! expansion (and across the complete unit), before sealing the dependencies.
 //! A retained parameter source is re-parsed without a provider on the worker.
 //! Carry the exact bytes there, once per file, as data rather than HDL text.
@@ -94,7 +94,9 @@ impl Preprocessor {
         input: &mut PreprocessedSource,
         provider: &dyn SourceProvider,
     ) -> Result<(), PreprocessorError> {
-        if !input.source.contains("noise_table") || self.recorder.is_some() {
+        if self.recorder.is_some()
+            || !(input.source.contains("noise_table") || input.source.contains("$table_model"))
+        {
             return Ok(());
         }
         let source = input.source.as_str();
@@ -182,23 +184,38 @@ fn requests(
     let mut result = Vec::new();
     let mut syntax = None;
     let mut selected = Vec::new();
-    for call in tokens.windows(4) {
+    for (start, call) in tokens.windows(4).enumerate() {
         if !matches!(
             call[0].kind,
             TokenKind::Identifier | TokenKind::SystemIdentifier
         ) || !matches!(
             call[0].text.as_deref(),
-            Some("noise_table" | "noise_table_log" | "$noise_table" | "$noise_table_log")
+            Some(
+                "noise_table"
+                    | "noise_table_log"
+                    | "$noise_table"
+                    | "$noise_table_log"
+                    | "$table_model"
+            )
         ) || call[1].kind != TokenKind::LParen
-            || !matches!(call[3].kind, TokenKind::Comma | TokenKind::RParen)
         {
             continue;
         }
-        let Some(value) = call[2].text.as_deref() else {
+        let argument = if call[0].text.as_deref() == Some("$table_model") {
+            let Some(arg) = table_filename(&tokens[start + 2..]) else {
+                continue;
+            };
+            arg
+        } else if matches!(call[3].kind, TokenKind::Comma | TokenKind::RParen) {
+            &call[2]
+        } else {
+            continue;
+        };
+        let Some(value) = argument.text.as_deref() else {
             continue;
         };
         let offset = call[0].span.start;
-        match call[2].kind {
+        match argument.kind {
             TokenKind::StringLiteral => result.push((offset, value.to_owned())),
             TokenKind::Identifier => {
                 // A declaration, alias or child override can be in another
@@ -233,6 +250,89 @@ fn requests(
         }
     }
     Ok((result, selected.into()))
+}
+
+/// The data source is the last argument, or the penultimate one when a
+/// literal control follows. Skip nested expressions and array sources.
+fn table_filename(args: &[crate::lexer::Token]) -> Option<&crate::lexer::Token> {
+    use TokenKind::*;
+    let (mut depth, mut start, mut count) = (0usize, 0usize, 0usize);
+    let mut previous: &[crate::lexer::Token] = &[];
+    let mut pairs = true;
+    for (i, t) in args.iter().enumerate() {
+        match t.kind {
+            Comma | RParen if depth == 0 => {
+                let arg = &args[start..i];
+                if t.kind == RParen {
+                    if count == 0 {
+                        return None;
+                    }
+                    let [last] = arg else {
+                        return None;
+                    };
+                    if last.kind == StringLiteral
+                        && last
+                            .text
+                            .as_deref()
+                            .is_some_and(crate::expr_converter::table::is_control)
+                    {
+                        if let [candidate] = previous
+                            && count >= 2
+                            && matches!(candidate.kind, Identifier | StringLiteral)
+                        {
+                            if candidate.kind == StringLiteral
+                                && candidate
+                                    .text
+                                    .as_deref()
+                                    .is_some_and(crate::expr_converter::table::looks_inline)
+                            {
+                                return None;
+                            }
+                            return Some(candidate);
+                        }
+                        if previous.last().is_some_and(|t| t.kind == RBrace) {
+                            return None;
+                        }
+                    }
+                    if pairs
+                        && count >= 5
+                        && count % 2 == 1
+                        && last.kind == StringLiteral
+                        && last
+                            .text
+                            .as_deref()
+                            .is_some_and(crate::expr_converter::table::is_control)
+                    {
+                        return None;
+                    }
+                    return match last.kind {
+                        StringLiteral
+                            if last
+                                .text
+                                .as_deref()
+                                .is_some_and(crate::expr_converter::table::looks_inline) =>
+                        {
+                            None
+                        }
+                        Identifier | StringLiteral => Some(last),
+                        _ => None,
+                    };
+                }
+                previous = arg;
+                if count > 0
+                    && !matches!(arg,[value] if matches!(value.kind,IntegerLiteral|RealLiteral))
+                {
+                    pairs = false;
+                }
+                start = i + 1;
+                count += 1;
+            }
+            LBrace | LBracket | LParen => depth += 1,
+            RBrace | RBracket | RParen => depth = depth.checked_sub(1)?,
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Follow only scalar string parameters that feed this call. Never probe

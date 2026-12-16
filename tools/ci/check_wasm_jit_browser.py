@@ -39,8 +39,9 @@ EXPECTED_STAMPS = 20000
 # values. Frame layout and helper signatures remain unchanged.
 # ABI 21 adds second and third spline derivative actions (403 and 404).
 # Both use the two operands of 402 and require a runtime session.
-EXPECTED_WASM_JIT_ABI_VERSION = 21
-EXPECTED_ABI_CHECKS = 58
+# ABI 22 adds the table grid slice (405), with its dimension and order.
+EXPECTED_WASM_JIT_ABI_VERSION = 22
+EXPECTED_ABI_CHECKS = 60
 
 # The page runs on a real clock, so the runner cannot bound it with
 # --virtual-time-budget and read the DOM afterwards: a virtual clock reports a

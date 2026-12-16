@@ -15,6 +15,7 @@ use smol_str::SmolStr;
 pub(crate) mod assignment_liveness;
 pub(crate) mod cfg_bytecode;
 mod generator;
+pub(crate) mod grid;
 mod lookup_table;
 mod model;
 pub(crate) mod state_renumbering;

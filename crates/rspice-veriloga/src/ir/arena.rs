@@ -145,6 +145,7 @@ pub struct TableData {
     pub x: Vec<f64>,
     pub y: Vec<f64>,
     pub control: crate::codegen::TableControl,
+    pub(crate) grid: Option<std::sync::Arc<crate::codegen::grid::TableGrid>>,
     /// The call's source span `(source, start, end)`. Every conversion of one
     /// call shares one compiled table; two calls never do, because the
     /// canonical layout numbers each call as its own site.
@@ -163,6 +164,7 @@ impl TableData {
             x,
             y,
             control,
+            grid: None,
             site: (0, 0, 0),
         }
     }
@@ -370,6 +372,12 @@ pub enum Node {
     /// proposal this operand is, seeded from that proposal before the limiter
     /// has published a candidate.
     LimiterPrevious(NodeId),
+    /// Multidimensional lookup, with an order per axis (two bits each).
+    TableGrid {
+        table: TableId,
+        args: u32,
+        orders: u32,
+    },
     /// `$table_model` lookup.
     TableLookup {
         /// Input expression.
@@ -890,6 +898,16 @@ impl ExprArena {
         self.push(node)
     }
 
+    pub(crate) fn push_grid(&mut self, table: TableId, inputs: Vec<NodeId>, orders: u32) -> NodeId {
+        let args = u32::try_from(self.call_args.len()).expect("grid input list fits a u32");
+        self.call_args.push(inputs);
+        self.push(Node::TableGrid {
+            table,
+            args,
+            orders,
+        })
+    }
+
     /// Append a system-function call of `site` with `args`.
     pub fn push_system_call(&mut self, site: u32, args: &[NodeId]) -> NodeId {
         let index =
@@ -1107,7 +1125,7 @@ pub fn for_each_child<F: FnMut(NodeId)>(arena: &ExprArena, node: &Node, f: &mut 
             optional(*a, f);
             optional(*b, f);
         }
-        Node::SystemCall { args, .. } => {
+        Node::SystemCall { args, .. } | Node::TableGrid { args, .. } => {
             for arg in arena.call_args(*args) {
                 f(*arg);
             }
@@ -1536,6 +1554,21 @@ pub fn rebuild_children(
                 return id;
             }
             arena.push_call(func, &new)
+        }
+        Node::TableGrid {
+            table,
+            args,
+            orders,
+        } => {
+            let old = arena.call_args(args).to_vec();
+            let new = old
+                .iter()
+                .map(|arg| descend(arena, *arg))
+                .collect::<Vec<_>>();
+            if old == new {
+                return id;
+            }
+            arena.push_grid(table, new, orders)
         }
         Node::SystemCall { site, args } => {
             let old = arena.call_args(args).to_vec();

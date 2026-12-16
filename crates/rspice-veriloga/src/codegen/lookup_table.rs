@@ -1,7 +1,7 @@
 //! Interpolation behind `$table_model`.
 //!
 //! Binary search into sorted x data, then the control string's interpolation
-//! (closest point, linear, C1 quadratic spline or natural cubic spline) and
+//! (closest point, linear, C1 quadratic spline or cubic spline) and
 //! per-end extrapolation (clamp, linear along the end slope, or a refusal),
 //! plus the matching slope so the Jacobian stays consistent with the value.
 //! Degenerate tables — empty, single point, duplicate abscissae — are handled
@@ -54,6 +54,7 @@ impl LookupTable {
             name: None,
             control: TableControl::default(),
             knots: Vec::new(),
+            grid: None,
         }
     }
 
@@ -61,11 +62,20 @@ impl LookupTable {
     /// spline knot data the degree needs.
     pub fn with_control(mut self, control: TableControl) -> Self {
         self.control = control;
-        self.knots = match control.interpolation {
-            TableInterpolation::Quadratic => quadratic_knot_slopes(&self.x_data, &self.y_data),
-            TableInterpolation::Cubic => natural_cubic_curvatures(&self.x_data, &self.y_data),
-            TableInterpolation::Discrete | TableInterpolation::Linear => Vec::new(),
-        };
+        self.knots.clear();
+        if matches!(
+            control.interpolation,
+            TableInterpolation::Quadratic | TableInterpolation::Cubic
+        ) {
+            self.knots.resize(self.len(), 0.0);
+            spline_knots(
+                control,
+                &self.x_data,
+                &self.y_data,
+                &mut self.knots,
+                &mut vec![0.0; self.x_data.len()],
+            );
+        }
         self
     }
 
@@ -85,6 +95,7 @@ impl LookupTable {
             name: None,
             control: TableControl::default(),
             knots: Vec::new(),
+            grid: None,
         }
     }
 
@@ -115,6 +126,58 @@ impl LookupTable {
     /// The table's value at `x`, or the refusal an `E` end makes of an input
     /// beyond it.
     pub fn evaluate(&self, x: f64) -> Result<f64, TableRangeError> {
+        self.view().evaluate(x)
+    }
+
+    pub fn derivative(&self, x: f64) -> f64 {
+        self.view().derivative(x)
+    }
+
+    pub fn apply_derivative(&self, x: f64, payload: f64) -> f64 {
+        self.view().apply_derivative(x, payload)
+    }
+
+    pub(crate) fn apply_table_derivative(
+        &self,
+        x: f64,
+        payload: f64,
+        order: TableDerivative,
+    ) -> Result<f64, TableRangeError> {
+        self.view().apply_table_derivative(x, payload, order)
+    }
+
+    pub(super) fn view(&self) -> TableView<'_> {
+        TableView {
+            x_data: &self.x_data,
+            y_data: &self.y_data,
+            control: self.control,
+            knots: &self.knots,
+        }
+    }
+}
+
+/// Borrow either a precomputed leaf or the intermediate samples of an
+/// outer isoline, using the same interpolation and derivatives for both.
+pub(super) struct TableView<'a> {
+    pub x_data: &'a [f64],
+    pub y_data: &'a [f64],
+    pub control: TableControl,
+    pub knots: &'a [f64],
+}
+
+/// LRM §9.21.4 breaks nearest-neighbour ties away from zero.
+pub(super) fn nearer_lower(x: f64, low: f64, high: f64) -> bool {
+    let a = x - low;
+    let b = high - x;
+    a < b || (a == b && x < 0.0)
+}
+
+impl TableView<'_> {
+    fn len(&self) -> usize {
+        self.x_data.len()
+    }
+
+    pub(super) fn evaluate(&self, x: f64) -> Result<f64, TableRangeError> {
         let n = self.x_data.len();
         if n == 0 {
             return Ok(0.0);
@@ -145,7 +208,7 @@ impl LookupTable {
                 TableInterpolation::Discrete => {
                     if x.is_nan() {
                         x
-                    } else if x - self.x_data[i] < self.x_data[i + 1] - x {
+                    } else if nearer_lower(x, self.x_data[i], self.x_data[i + 1]) {
                         self.y_data[i]
                     } else {
                         self.y_data[i + 1]
@@ -181,6 +244,14 @@ impl LookupTable {
         let n = self.x_data.len();
 
         if n < 2 {
+            return 0.0;
+        }
+        // At the knot itself use the exact boundary condition instead of
+        // subtracting the solved curvature terms from the endpoint secant.
+        if self.control.interpolation == TableInterpolation::Cubic
+            && ((x == self.x_data[0] && self.control.below == TableExtrapolation::Clamp)
+                || (x == self.x_data[n - 1] && self.control.above == TableExtrapolation::Clamp))
+        {
             return 0.0;
         }
         let linear = self.control.interpolation == TableInterpolation::Linear;
@@ -469,7 +540,9 @@ impl LookupTable {
         )
         .unwrap_or(f64::NAN)
     }
+}
 
+impl LookupTable {
     /// Validate the table data (sorted, no NaN, etc.)
     pub fn validate(&self) -> Result<(), String> {
         if self.x_data.len() != self.y_data.len() {
@@ -503,68 +576,76 @@ impl LookupTable {
     }
 }
 
-/// Knot slopes of the C1 quadratic spline through the data.
-///
-/// A quadratic spline with knots at the data points leaves one slope free.
-/// Started from the parabola through the first three points and propagated
-/// forward (`d[i+1] = 2 s[i] - d[i]`), it reproduces any quadratic exactly;
-/// started from the last three points and propagated backward it does too.
-/// Their mean is again an interpolating C1 quadratic spline, and the only
-/// one of the family that does not depend on which end the data is read from.
-fn quadratic_knot_slopes(x: &[f64], y: &[f64]) -> Vec<f64> {
+/// Compute the same knot coefficients for fixed leaves and dynamic outer
+/// isolines. Reuse two length-n work slices even for the tridiagonal solve.
+pub(super) fn spline_knots(
+    control: TableControl,
+    x: &[f64],
+    y: &[f64],
+    knots: &mut [f64],
+    scratch: &mut [f64],
+) {
     let n = x.len();
+    knots.fill(0.0);
     if n < 2 {
-        return vec![0.0; n];
+        return;
     }
-    let h: Vec<f64> = x.windows(2).map(|w| w[1] - w[0]).collect();
-    let s: Vec<f64> = (0..n - 1).map(|i| (y[i + 1] - y[i]) / h[i]).collect();
-    if n == 2 {
-        return vec![s[0], s[0]];
-    }
-    let mut forward = vec![0.0; n];
-    forward[0] = s[0] - h[0] * (s[1] - s[0]) / (h[0] + h[1]);
-    for i in 0..n - 1 {
-        forward[i + 1] = 2.0 * s[i] - forward[i];
-    }
-    let mut backward = vec![0.0; n];
-    backward[n - 1] = s[n - 2] + h[n - 2] * (s[n - 2] - s[n - 3]) / (h[n - 3] + h[n - 2]);
-    for i in (0..n - 1).rev() {
-        backward[i] = 2.0 * s[i] - backward[i + 1];
-    }
-    forward
-        .iter()
-        .zip(&backward)
-        .map(|(f, b)| 0.5 * (f + b))
-        .collect()
-}
-
-/// Knot second derivatives of the natural cubic spline through the data
-/// (zero curvature at both ends), by the tridiagonal (Thomas) solve.
-fn natural_cubic_curvatures(x: &[f64], y: &[f64]) -> Vec<f64> {
-    let n = x.len();
-    let mut m = vec![0.0; n];
-    if n < 3 {
-        return m;
-    }
-    let h: Vec<f64> = x.windows(2).map(|w| w[1] - w[0]).collect();
-    let s: Vec<f64> = (0..n - 1).map(|i| (y[i + 1] - y[i]) / h[i]).collect();
-    // Row i (1..n-1): h[i-1] m[i-1] + 2 (h[i-1] + h[i]) m[i] + h[i] m[i+1]
-    //                 = 6 (s[i] - s[i-1]).
-    let mut diagonal = vec![0.0; n];
-    let mut rhs = vec![0.0; n];
-    for i in 1..n - 1 {
-        diagonal[i] = 2.0 * (h[i - 1] + h[i]);
-        rhs[i] = 6.0 * (s[i] - s[i - 1]);
-        if i > 1 {
-            let factor = h[i - 1] / diagonal[i - 1];
-            diagonal[i] -= factor * h[i - 1];
-            rhs[i] -= factor * rhs[i - 1];
+    let h = |i: usize| x[i + 1] - x[i];
+    let slope = |i: usize| (y[i + 1] - y[i]) / h(i);
+    if control.interpolation == TableInterpolation::Quadratic {
+        // Average the forward and backward C1 recurrences. Each starts
+        // from the parabola through the three samples at the chosen end.
+        if n == 2 {
+            knots.fill(slope(0));
+            return;
+        }
+        knots[0] = slope(0) - h(0) * (slope(1) - slope(0)) / (h(0) + h(1));
+        for i in 0..n - 1 {
+            scratch[i] = slope(i);
+            knots[i + 1] = 2.0 * scratch[i] - knots[i];
+        }
+        let mut backward =
+            slope(n - 2) + h(n - 2) * (slope(n - 2) - slope(n - 3)) / (h(n - 3) + h(n - 2));
+        knots[n - 1] = 0.5 * (knots[n - 1] + backward);
+        for i in (0..n - 1).rev() {
+            backward = 2.0 * scratch[i] - backward;
+            knots[i] = 0.5 * (knots[i] + backward);
+        }
+    } else {
+        // LRM §9.21.4. Natural ends have known zero curvature. A
+        // clamped end instead adds a row enforcing zero first derivative:
+        // h * (2*m_end + m_neighbor) = ±6 * slope. Solve only the
+        // unknown curvatures, using scratch as the reduced diagonal.
+        let start = usize::from(control.below != TableExtrapolation::Clamp);
+        let end = n - usize::from(control.above != TableExtrapolation::Clamp);
+        let mut previous = slope(0);
+        if start == 0 {
+            scratch[0] = 2.0 * h(0);
+            knots[0] = 6.0 * previous;
+        }
+        for i in 1..end {
+            if i == n - 1 {
+                scratch[i] = 2.0 * h(i - 1);
+                knots[i] = -6.0 * previous;
+            } else {
+                let next = slope(i);
+                scratch[i] = 2.0 * (h(i - 1) + h(i));
+                knots[i] = 6.0 * (next - previous);
+                previous = next;
+            }
+            if i > start {
+                let factor = h(i - 1) / scratch[i - 1];
+                scratch[i] -= factor * h(i - 1);
+                knots[i] -= factor * knots[i - 1];
+            }
+        }
+        for i in (start..end).rev() {
+            if i + 1 < n {
+                knots[i] -= h(i) * knots[i + 1];
+            }
+            knots[i] /= scratch[i];
         }
     }
-    for i in (1..n - 1).rev() {
-        m[i] = (rhs[i] - h[i] * m[i + 1]) / diagonal[i];
-    }
-    m
 }
 
 #[cfg(test)]

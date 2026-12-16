@@ -43,6 +43,30 @@ pub(crate) fn operand_array_call(
         model: "native".into(),
         detail: detail.into(),
     };
+    if let NativeOp::TableGrid {
+        slot,
+        dimensions,
+        orders,
+    } = op
+    {
+        let count = usize::from(dimensions);
+        if slot >= 1 << 27
+            || !(2..=crate::codegen::grid::MAX_DIMENSIONS).contains(&count)
+            || (u64::from(orders) >> (2 * count)) != 0
+        {
+            return Err(invalid("invalid grid slot or derivative descriptor".into()));
+        }
+        // 27 slot bits, 5 count bits and 16 two-bit derivative orders.
+        // The helper obtains its operand count from this same descriptor.
+        let packed = (u64::from(orders) << 32) | (u64::from(dimensions) << 27) | (slot as u64);
+        let descriptor = usize::try_from(packed)
+            .map_err(|_| invalid("grid requires a 64-bit native descriptor".into()))?;
+        return Ok(Some(OperandArrayCall {
+            count,
+            descriptor,
+            helper: table_grid_native,
+        }));
+    }
     if matches!(op, NativeOp::RecordAnalogCounter) {
         return Ok(Some(OperandArrayCall {
             count: 4,
@@ -1596,6 +1620,45 @@ pub unsafe extern "C" fn rspice_table_lookup_native(
         Ok(value) => value,
         Err(refusal) => {
             ctx.record_invalid_numeric_result(refusal.to_string());
+            0.0
+        }
+    }
+}
+
+/// The marshaller writes exactly the count encoded by operand_array_call.
+unsafe extern "C" fn table_grid_native(
+    operands: *const f64,
+    ctx: *const EvalContext,
+    descriptor: usize,
+) -> f64 {
+    if ctx.is_null() || operands.is_null() {
+        set_native_context_error_ptr(ctx, "missing table grid operands or context");
+        return 0.0;
+    }
+    let ctx = unsafe { &*ctx };
+    let slot = descriptor & ((1 << 27) - 1);
+    let count = (descriptor >> 27) & 31;
+    let orders = ((descriptor as u64) >> 32) as u32;
+    if ctx.lookup_tables.is_null() || slot >= ctx.lookup_tables_len {
+        set_native_context_error(ctx, "missing table grid storage");
+        return 0.0;
+    }
+    let table = unsafe { &*ctx.lookup_tables.add(slot) };
+    let Some(grid) = table
+        .grid
+        .as_ref()
+        .filter(|grid| grid.controls.len() == count)
+    else {
+        set_native_context_error(ctx, "inconsistent table grid dimensions");
+        return 0.0;
+    };
+    match grid.evaluate(
+        unsafe { std::slice::from_raw_parts(operands, count) },
+        orders,
+    ) {
+        Ok(value) => value,
+        Err(err) => {
+            ctx.record_invalid_numeric_result(err);
             0.0
         }
     }
@@ -4176,6 +4239,7 @@ call_helpers!(
     rspice_checked_array_index_native,
     table_second_derivative_native,
     table_third_derivative_native,
+    table_grid_native,
 );
 
 #[cfg(all(test, feature = "native", target_arch = "x86_64"))]

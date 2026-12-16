@@ -1663,6 +1663,22 @@ impl CodeGenerator {
                         .instructions
                         .push(Instruction::NamedLimiterPrevious(state_id));
                 }
+                Node::TableGrid {
+                    args,
+                    table,
+                    orders,
+                } => {
+                    let inputs = arena.call_args(args);
+                    for &input in inputs {
+                        self.emit_expr(arena, input, emit_ctx, program)?;
+                    }
+                    let slot = self.register_lookup_table(arena.table(table))?;
+                    program.instructions.push(Instruction::TableGrid {
+                        slot,
+                        dimensions: inputs.len() as u8,
+                        orders,
+                    });
+                }
                 Node::TableLookup { input, table } => {
                     // $table_model lookup with the call's control string
                     // Emit input expression, then TableLookup instruction referencing the table
@@ -2255,7 +2271,7 @@ impl CodeGenerator {
             ))
             .into());
         }
-        if x_data.len() < 2 {
+        if x_data.len() < 2 && data.grid.is_none() {
             return Err(CodeGenError::new(CodeGenErrorKind::InvalidExpression(
                 "$table_model requires at least two table points".into(),
             ))
@@ -2270,6 +2286,7 @@ impl CodeGenerator {
         let mut tables = self.lookup_tables.borrow_mut();
         if let Some(existing_idx) = tables.iter().zip(sites.iter()).position(|(table, site)| {
             *site == data.site
+                && table.grid == data.grid
                 && table.x_data == *x_data
                 && table.y_data == *y_data
                 && table.control == data.control
@@ -2277,8 +2294,9 @@ impl CodeGenerator {
             return Ok(existing_idx);
         }
 
-        let table =
+        let mut table =
             LookupTable::from_data(x_data.to_vec(), y_data.to_vec()).with_control(data.control);
+        table.grid = data.grid.clone();
         tables.push(table);
         sites.push(data.site);
         Ok(tables.len() - 1)

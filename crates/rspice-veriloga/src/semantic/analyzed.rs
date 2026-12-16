@@ -95,6 +95,8 @@ pub struct AnalyzedModule {
     /// A child can override an unavailable file parameter. Report a failure
     /// only if this version of the module enters the executable hierarchy.
     pub(crate) noise_file_error: Option<Box<(String, Span)>>,
+    /// Files captured under the same source profile as the call sites.
+    pub(crate) table_resources: Option<std::sync::Arc<crate::noise_spectrum::Resources>>,
     /// The branch a noise process's contribution is written on, as
     /// `[pos, neg]` with ground spelled `0`, for each process whose
     /// contribution flow-probe lowering moved off that branch or reversed it.

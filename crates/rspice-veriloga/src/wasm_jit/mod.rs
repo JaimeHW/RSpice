@@ -70,7 +70,8 @@ use wasmparser::{Encoding, ExternalKind, Imports, Operator, Parser, Payload, Typ
 /// Version 19 adds a table derivative payload action.
 /// Version 20 adds selected discrete-value validity helper opcode 341.
 /// Version 21 adds second and third spline derivative helpers 403 and 404.
-pub const WASM_JIT_ABI_VERSION: u32 = 21;
+/// Version 22 adds multidimensional table slice helper 405.
+pub const WASM_JIT_ABI_VERSION: u32 = 22;
 
 /// Version of the deterministic encoder. It participates in cache identity
 /// independently of the ABI because code layout may change without changing
@@ -177,7 +178,8 @@ pub const WASM_JIT_ABI_VERSION: u32 = 21;
 /// a precomputed thermal voltage.
 /// Version 67 adds the noise replay kernel, an entry per injection gain and
 /// the grouped-noise metadata entry.
-pub const WASM_JIT_EMITTER_VERSION: u32 = 67;
+/// Version 68 emits table partials in outer-to-inner axis order.
+pub const WASM_JIT_EMITTER_VERSION: u32 = 68;
 
 /// The largest module the browsers compile: the WebAssembly JavaScript API's
 /// implementation limit (<https://webassembly.github.io/spec/js-api/#limits>),
@@ -4055,6 +4057,36 @@ endmodule
             .replace("u=exp", "u=1e-310*exp")
             .replace("0.0,1.0,1.0,3.0,2.0,9.0", "0.0,1.0,1e-310,3.0,2e-310,9.0");
         check_higher_table_derivatives(&source);
+    }
+
+    #[test]
+    fn wasm_emitted_table_grid_preserves_both_axes_and_the_mixed_partial() {
+        use super::abi::FRAME_RESULT_OFFSET;
+        let source = r#"module product(x,y);inout x,y; electrical x,y;real t;
+            analog begin t=$table_model(V(x),V(y),"0 0 0;0 2 0;2 0 0;2 2 4");
+            I(x)<+t; I(y)<+ddx(t,V(x)); end endmodule"#;
+        for postfix in [false, true] {
+            let mut harness = FusedKernelHarness::for_source_with_plan(source, "product", postfix);
+            harness.reset();
+            harness.write_f64(FusedKernelHarness::VOLTAGES as usize, 1.25);
+            harness.write_f64(FusedKernelHarness::VOLTAGES as usize + 8, 1.5);
+            harness.call_assignments();
+            harness.call_prelude();
+            for (entry, expected) in [
+                (harness.stamp_value_export(0), 1.875),
+                (harness.jacobian_export(0, 0), 1.5),
+                (harness.jacobian_export(0, 1), 1.25),
+                (harness.stamp_value_export(1), 1.5),
+                (harness.jacobian_export(1, 1), 1.0),
+            ] {
+                assert_eq!(harness.call(&entry), 0);
+                assert_eq!(
+                    harness.read_f64(FRAME_RESULT_OFFSET as usize),
+                    expected,
+                    "{entry}"
+                );
+            }
+        }
     }
 
     #[test]

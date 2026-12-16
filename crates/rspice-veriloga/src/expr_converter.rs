@@ -22,7 +22,7 @@ use crate::ir::{DdxAxis, IrFunction, NodeId};
 use crate::semantic::AnalyzedModule;
 use smol_str::SmolStr;
 use std::collections::HashMap;
-use std::path::Path;
+pub(crate) mod table;
 
 /// Constant-fold an arena expression (used for filter coefficients and
 /// constant direction arguments)
@@ -170,82 +170,6 @@ fn validate_laplace_coefficients(
     crate::laplace::StateSpaceFilter::from_transfer_function(&numerator, &denominator)
         .map(|_| ())
         .map_err(|error| laplace_error(operator, error))
-}
-
-/// Parse a `$table_model` control string (Verilog-AMS LRM 2.4 section 9.21)
-/// for a one-input table: comma-separated fields, one per data column ahead of
-/// the output column. A field is an interpolation character (`1`, `2`, `3`,
-/// `D`; empty means `1`) and up to two extrapolation characters (`C`, `L`,
-/// `E`; one covers both ends, two are the lower then the upper end), or `I`,
-/// which ignores that column. Returns the control and which columns are
-/// ignored.
-fn parse_table_control(text: &str) -> Result<(TableControl, Vec<bool>), String> {
-    let mut control = TableControl::default();
-    let mut ignored = Vec::new();
-    for field in text.split(',') {
-        let mut chars = field.trim().chars();
-        let interpolation = match chars.next() {
-            None => TableInterpolation::Linear,
-            Some('I') => {
-                if let Some(extra) = chars.next() {
-                    return Err(format!(
-                        "$table_model control string \"{text}\": an ignored column (I) takes no \
-                         extrapolation, found '{extra}'"
-                    ));
-                }
-                ignored.push(true);
-                continue;
-            }
-            Some('1') => TableInterpolation::Linear,
-            Some('2') => TableInterpolation::Quadratic,
-            Some('3') => TableInterpolation::Cubic,
-            Some('D') => TableInterpolation::Discrete,
-            Some(other) => {
-                return Err(format!(
-                    "$table_model control string \"{text}\": unknown interpolation '{other}' \
-                     (expected 1, 2, 3, D or I)"
-                ));
-            }
-        };
-        let mut ends = Vec::new();
-        for code in chars {
-            let extrapolation = match code {
-                'C' => TableExtrapolation::Clamp,
-                'L' => TableExtrapolation::Linear,
-                'E' => TableExtrapolation::Error,
-                other => {
-                    return Err(format!(
-                        "$table_model control string \"{text}\": unknown extrapolation \
-                         '{other}' (expected C, L or E)"
-                    ));
-                }
-            };
-            ends.push(extrapolation);
-        }
-        if ends.len() > 2 {
-            return Err(format!(
-                "$table_model control string \"{text}\": a field takes at most two \
-                 extrapolation characters (lower then upper)"
-            ));
-        }
-        let below = ends.first().copied().unwrap_or_default();
-        control = TableControl {
-            interpolation,
-            below,
-            above: ends.get(1).copied().unwrap_or(below),
-        };
-        ignored.push(false);
-    }
-    match ignored.iter().filter(|ignored| !**ignored).count() {
-        1 => Ok((control, ignored)),
-        0 => Err(format!(
-            "$table_model control string \"{text}\" ignores every input column"
-        )),
-        usable => Err(format!(
-            "multi-dimensional $table_model is not supported: control string \"{text}\" \
-             describes {usable} input dimensions"
-        )),
-    }
 }
 
 fn validate_arg_range(
@@ -508,6 +432,7 @@ pub struct ConversionContext {
     var_map: HashMap<SmolStr, usize>,
     /// Array layouts: name -> (base, lower, len)
     arrays: HashMap<SmolStr, (usize, i64, usize)>,
+    table_resources: Option<std::sync::Arc<crate::noise_spectrum::Resources>>,
     /// Number of external terminals (ports)
     num_terminals: usize,
     /// Number of internal nodes
@@ -608,6 +533,7 @@ impl ConversionContext {
             num_terminals,
             num_internal,
             default_transition: module.default_transition,
+            table_resources: module.table_resources.clone(),
         }
     }
 
@@ -1136,17 +1062,7 @@ impl<'a> ExprConverter<'a> {
             }
             "$table_model" => {
                 validate_arg_range(&func.name, func.args.len(), 2, None)?;
-                // $table_model(input, table_spec [, control])
-                // Supports:
-                // 1) Inline numeric pairs: $table_model(x, 0,0, 1,2, 2,4)
-                // 2) Inline string table: $table_model(x, "0 0; 1 2; 2 4")
-                // 3) Table file path:    $table_model(x, "table.dat")
-                // each optionally followed by the LRM control string ("3L").
-                let mut data = self.parse_table_model_data(func)?;
-                let input = self.convert(arena, &func.args[0])?;
-                data.site = (func.span.source.raw(), func.span.start, func.span.end);
-                let table = arena.push_table(data);
-                Ok(arena.push(Node::TableLookup { input, table }))
+                self.convert_table(arena, func)
             }
             "absdelay" => {
                 validate_arg_range(&func.name, func.args.len(), 2, Some(3))?;
@@ -2537,308 +2453,6 @@ impl<'a> ExprConverter<'a> {
             }
         }
     }
-
-    fn parse_table_model_data(&self, func: &SystemFunction) -> CompileResult<TableData> {
-        let invalid = |message: String| -> crate::error::CompileError {
-            CodeGenError::new(CodeGenErrorKind::InvalidExpression(message)).into()
-        };
-        let args = &func.args;
-        let first_string = args
-            .iter()
-            .position(|arg| matches!(arg, Expression::StringLit(_)));
-        let data_end = first_string.unwrap_or(args.len());
-        let control_text = |index: usize| -> CompileResult<Option<&str>> {
-            match args.get(index) {
-                None => Ok(None),
-                Some(Expression::StringLit(text)) if index + 1 == args.len() => {
-                    Ok(Some(text.value.as_str()))
-                }
-                Some(Expression::StringLit(_)) => Err(invalid(format!(
-                    "$table_model takes nothing after its control string, found {} more \
-                     argument(s)",
-                    args.len() - index - 1
-                ))),
-                Some(_) => Err(invalid(
-                    "$table_model control string must be a string literal".into(),
-                )),
-            }
-        };
-        if first_string == Some(0) {
-            return Err(invalid(
-                "$table_model reads its table at the value of its first argument, which must \
-                 be a number, not a string"
-                    .into(),
-            ));
-        }
-        let data_args = args.get(1..data_end).unwrap_or_default();
-
-        if data_args.len() >= 2
-            && data_args
-                .iter()
-                .all(|arg| matches!(arg, Expression::Number(_)))
-        {
-            if !data_args.len().is_multiple_of(2) {
-                return Err(CodeGenError::new(CodeGenErrorKind::InvalidExpression(
-                    "$table_model numeric table data requires x/y pairs".into(),
-                ))
-                .into());
-            }
-            let (control, ignored) = match control_text(data_end)? {
-                Some(text) => parse_table_control(text).map_err(invalid)?,
-                None => (TableControl::default(), vec![false]),
-            };
-            if ignored.len() != 1 {
-                return Err(invalid(format!(
-                    "$table_model control string \"{}\" names {} columns; inline x/y pairs have \
-                     one input column",
-                    control_text(data_end)?.unwrap_or_default(),
-                    ignored.len()
-                )));
-            }
-            let mut x_data = Vec::with_capacity(data_args.len() / 2);
-            let mut y_data = Vec::with_capacity(data_args.len() / 2);
-            for pair in data_args.chunks_exact(2) {
-                let Expression::Number(x) = &pair[0] else {
-                    unreachable!()
-                };
-                let Expression::Number(y) = &pair[1] else {
-                    unreachable!()
-                };
-                x_data.push(x.value);
-                y_data.push(y.value);
-            }
-            let (x, y) = Self::validate_and_sort_table_data(x_data, y_data)?;
-            return Ok(TableData::new(x, y, control));
-        }
-
-        // An array data source (one sample array per input plus the output
-        // array) or more than one input both put non-string arguments ahead
-        // of the first string; neither has a data path behind it.
-        let array_source = data_args.iter().any(|arg| match arg {
-            Expression::ArrayLiteral(_) => true,
-            Expression::Identifier(identifier) => {
-                self.array_layout(identifier.name.as_str()).is_some()
-            }
-            _ => false,
-        });
-        if array_source {
-            return Err(invalid(
-                "$table_model array data sources are not supported; give the table as a file \
-                 or an inline string"
-                    .into(),
-            ));
-        }
-        let Some(source) = first_string else {
-            return Err(CodeGenError::new(CodeGenErrorKind::InvalidExpression(
-                "$table_model table data must be numeric pairs or a string table/file path".into(),
-            ))
-            .into());
-        };
-        if source > 1 {
-            return Err(invalid(format!(
-                "multi-dimensional $table_model is not supported: the call has {source} inputs \
-                 before its table data"
-            )));
-        }
-        let Expression::StringLit(spec) = &args[source] else {
-            unreachable!("the first string argument is a string literal")
-        };
-        let (control, ignored) = match control_text(source + 1)? {
-            Some(text) => parse_table_control(text).map_err(invalid)?,
-            None => (TableControl::default(), vec![false]),
-        };
-        let columns = ignored.len() + 1;
-        let select = |rows: Vec<Vec<f64>>| {
-            let input = ignored
-                .iter()
-                .position(|ignored| !ignored)
-                .expect("a parsed control string has one input column");
-            rows.into_iter()
-                .map(|row| (row[input], row[columns - 1]))
-                .unzip::<f64, f64, Vec<f64>, Vec<f64>>()
-        };
-
-        let raw = spec.value.as_str();
-        if let Ok(rows) = Self::parse_inline_table_spec(raw, columns) {
-            let (x, y) = select(rows);
-            let (x, y) = Self::validate_and_sort_table_data(x, y)?;
-            return Ok(TableData::new(x, y, control));
-        }
-
-        let path = Path::new(raw);
-        let table_text = std::fs::read_to_string(path).map_err(|e| {
-            CodeGenError::new(CodeGenErrorKind::InvalidExpression(format!(
-                "$table_model could not parse inline table and failed to read '{}': {}",
-                raw, e
-            )))
-        })?;
-        let rows = Self::parse_inline_table_spec(&table_text, columns).map_err(|e| {
-            CodeGenError::new(CodeGenErrorKind::InvalidExpression(format!(
-                "$table_model failed to parse table file '{}': {}",
-                raw, e
-            )))
-        })?;
-        let (x, y) = select(rows);
-        let (x, y) = Self::validate_and_sort_table_data(x, y)?;
-        Ok(TableData::new(x, y, control))
-    }
-
-    /// Rows of `columns` numbers each. Rows are lines or `;`-separated
-    /// segments, values are separated by whitespace or commas, and `#` or `!`
-    /// starts a comment. A two-column table may also be one flat run of x/y
-    /// pairs.
-    fn parse_inline_table_spec(spec: &str, columns: usize) -> Result<Vec<Vec<f64>>, String> {
-        if columns != 2 {
-            let mut rows = Vec::new();
-            for line in spec.lines() {
-                let line = line.split(['#', '!']).next().unwrap_or("");
-                for segment in line.split(';') {
-                    let segment = segment.replace(',', " ");
-                    let tokens: Vec<&str> = segment.split_whitespace().collect();
-                    if tokens.is_empty() {
-                        continue;
-                    }
-                    if tokens.len() != columns {
-                        return Err(format!(
-                            "each table row must hold {columns} values (one per control-string \
-                             field plus the output), found {}",
-                            tokens.len()
-                        ));
-                    }
-                    let row = tokens
-                        .iter()
-                        .map(|token| {
-                            token
-                                .parse::<f64>()
-                                .map_err(|_| format!("invalid table value '{token}'"))
-                        })
-                        .collect::<Result<Vec<f64>, String>>()?;
-                    rows.push(row);
-                }
-            }
-            if rows.is_empty() {
-                return Err("table data is empty".to_string());
-            }
-            return Ok(rows);
-        }
-        let (x_data, y_data) = Self::parse_pair_table_spec(spec)?;
-        Ok(x_data
-            .into_iter()
-            .zip(y_data)
-            .map(|(x, y)| vec![x, y])
-            .collect())
-    }
-
-    fn parse_pair_table_spec(spec: &str) -> Result<(Vec<f64>, Vec<f64>), String> {
-        let cleaned_lines: Vec<String> = spec
-            .lines()
-            .map(|line| {
-                line.split(['#', '!'])
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .to_string()
-            })
-            .filter(|line| !line.is_empty())
-            .collect();
-        let normalized = cleaned_lines.join(";");
-        if normalized.is_empty() {
-            return Err("table data is empty".to_string());
-        }
-
-        let mut x_data = Vec::new();
-        let mut y_data = Vec::new();
-
-        let segments: Vec<&str> = normalized
-            .split(';')
-            .map(str::trim)
-            .filter(|segment| !segment.is_empty())
-            .collect();
-        if !segments.is_empty() {
-            let mut all_pairs = true;
-            for segment in &segments {
-                let segment_normalized = segment.replace(',', " ");
-                let tokens: Vec<&str> = segment_normalized.split_whitespace().collect();
-                if tokens.len() != 2 {
-                    all_pairs = false;
-                    break;
-                }
-                let x = tokens[0]
-                    .parse::<f64>()
-                    .map_err(|_| format!("invalid x value '{}'", tokens[0]))?;
-                let y = tokens[1]
-                    .parse::<f64>()
-                    .map_err(|_| format!("invalid y value '{}'", tokens[1]))?;
-                x_data.push(x);
-                y_data.push(y);
-            }
-            if all_pairs && !x_data.is_empty() {
-                return Ok((x_data, y_data));
-            }
-            x_data.clear();
-            y_data.clear();
-        }
-
-        let normalized_commas = normalized.replace(',', " ");
-        let tokens: Vec<&str> = normalized_commas.split_whitespace().collect();
-        if tokens.len() < 4 || !tokens.len().is_multiple_of(2) {
-            return Err("table data must contain at least two x/y pairs".to_string());
-        }
-        for pair in tokens.chunks_exact(2) {
-            let x = pair[0]
-                .parse::<f64>()
-                .map_err(|_| format!("invalid x value '{}'", pair[0]))?;
-            let y = pair[1]
-                .parse::<f64>()
-                .map_err(|_| format!("invalid y value '{}'", pair[1]))?;
-            x_data.push(x);
-            y_data.push(y);
-        }
-        Ok((x_data, y_data))
-    }
-
-    fn validate_and_sort_table_data(
-        x_data: Vec<f64>,
-        y_data: Vec<f64>,
-    ) -> CompileResult<(Vec<f64>, Vec<f64>)> {
-        if x_data.len() != y_data.len() {
-            return Err(CodeGenError::new(CodeGenErrorKind::InvalidExpression(
-                "$table_model x/y data length mismatch".into(),
-            ))
-            .into());
-        }
-        if x_data.len() < 2 {
-            return Err(CodeGenError::new(CodeGenErrorKind::InvalidExpression(
-                "$table_model requires at least two table points".into(),
-            ))
-            .into());
-        }
-        if x_data.iter().any(|value| !value.is_finite())
-            || y_data.iter().any(|value| !value.is_finite())
-        {
-            return Err(CodeGenError::new(CodeGenErrorKind::InvalidExpression(
-                "$table_model table data must be finite".into(),
-            ))
-            .into());
-        }
-
-        let mut pairs: Vec<(f64, f64)> = x_data.into_iter().zip(y_data).collect();
-        pairs.sort_by(|(x_a, _), (x_b, _)| {
-            x_a.partial_cmp(x_b).unwrap_or(std::cmp::Ordering::Equal)
-        });
-
-        for idx in 1..pairs.len() {
-            if pairs[idx].0 == pairs[idx - 1].0 {
-                return Err(CodeGenError::new(CodeGenErrorKind::InvalidExpression(
-                    "$table_model x values must be strictly monotonic".into(),
-                ))
-                .into());
-            }
-        }
-
-        let (x_sorted, y_sorted): (Vec<f64>, Vec<f64>) = pairs.into_iter().unzip();
-        Ok((x_sorted, y_sorted))
-    }
 }
 
 // ============================================================================
@@ -2933,6 +2547,7 @@ mod tests {
             param_map: HashMap::new(),
             var_map: HashMap::new(),
             arrays: HashMap::new(),
+            table_resources: None,
             num_terminals: 0,
             num_internal: 0,
             default_transition: 1.0e-9,
@@ -3714,11 +3329,11 @@ mod tests {
         for (args, expected) in [
             (
                 vec![number(1.0), number(2.0), text("tbl2d.dat"), text("1L,1L")],
-                "multi-dimensional $table_model is not supported",
+                "file 'tbl2d.dat' was not supplied",
             ),
             (
                 vec![number(1.0), squares(), text("1L,1L")],
-                "multi-dimensional $table_model is not supported",
+                "2 active columns for 1 input",
             ),
             (
                 vec![number(1.0), squares(), text("4")],

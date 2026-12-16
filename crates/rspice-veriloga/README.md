@@ -191,18 +191,24 @@ the machine has memory is refused (`VA-INPUT-NESTING`) before it is read.
   `"dummy"` and their `typed` forms with a trailing polarity. Any other
   selector is refused by name. `$limit(probe)` and `$limit(probe, step)` use
   RSpice's own per-iteration step limiter.
-- **Tables**: `$table_model(x, data, control)` reads a table file, an inline
-  string table (rows of numbers; `#` or `!` starts a comment) or inline x/y
-  number pairs. The optional control string follows Verilog-AMS LRM 2.4
-  section 9.21, one field per data column ahead of the output: `1` linear (the
-  default), `2` a C1 quadratic spline, `3` the natural cubic spline or `D` the
-  closest point, then `C` (clamp), `L` (linear, the default) or `E` (an input
-  beyond the data is a run-time error naming it), one character for both ends
-  or two for the lower then the upper end; `I` skips a data column. Linear
-  extrapolation continues the interpolant's slope at the end. A table takes one
-  input: a multi-dimensional table or an array data source is refused by name.
-  Nested `ddx` uses the [curvature and higher derivatives](tests/table_higher_derivatives.rs)
-  of the active spline segment, including the chain rule for its input.
+- **Tables**. [`$table_model(x, y, "data.tbl", "1C,3L;2")`](tests/table_multidimensional.rs)
+  interpolates the second output column. Inputs run from the outermost to
+  the innermost dimension. Inner sample grids may differ between isolines.
+  Files resolve relative to the call's source through the source provider.
+  Use one row per line, with spaces or commas between numbers and `#` or
+  `!` for comments. An inline string can also separate rows with `;`.
+  Other sources include literal or parameter arrays, array variables with
+  provable first-call contents and single-input inline x/y pairs. Variable
+  arrays can be initialized by declarations, unconditional assignments or
+  `@(initial_step)`. Signal-dependent initialization is refused.
+  The limits are 16 dimensions, 1,048,576 rows and 8,388,608 numeric cells,
+  subject to source and array limits.
+  The optional controls follow Verilog-AMS 2.4 §9.21. For each input choose
+  `1` linear (default), `2` quadratic spline, `3` cubic spline or `D` nearest,
+  then `C` clamp, `L` linear extension (default) or `E` out-of-range error.
+  One extrapolation character covers both ends. Two select lower and upper
+  ends separately. `I` skips a data column. Nested `ddx` uses the same active
+  [spline segment](tests/table_higher_derivatives.rs) as the value.
 - **Noise**: `white_noise`, `flicker_noise`, `noise_table`, `noise_table_log`,
   injected into `.noise` with amplitude scaling and mode gating. Distinct
   processes are uncorrelated; reusing one process through an assigned

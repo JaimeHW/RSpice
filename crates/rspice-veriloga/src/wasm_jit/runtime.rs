@@ -263,7 +263,7 @@ fn evaluate_stateful_helper(
     operands: [f64; 5],
     session: &mut WasmJitRuntimeSession,
 ) -> Result<f64, HelperError> {
-    if matches!(opcode, 421 | 429 | 445 | 481) {
+    if matches!(opcode, 405 | 421 | 429 | 445 | 481) {
         return Err(session.fail(
             "WASM JIT variable-arity operation reached the five-operand scalar helper; the slice helper is required",
         ));
@@ -524,6 +524,32 @@ pub(super) fn evaluate_slice_helper_with_session(
     }
     if opcode == 251 {
         return evaluate_sum_products_div(aux0, aux1, aux2, operands);
+    }
+    if opcode == 405 {
+        let (Ok(slot), Ok(dimensions), Ok(orders)) = (
+            usize::try_from(aux0),
+            u8::try_from(aux1),
+            u32::try_from(aux2),
+        ) else {
+            return Err(session.fail("invalid table grid descriptor"));
+        };
+        if operands.len() != usize::from(dimensions) {
+            return Err(session.fail("mismatched table grid input count"));
+        }
+        require_slot(
+            session,
+            slot,
+            session.context.lookup_tables.len(),
+            "table grid",
+        )?;
+        return session.execute_instruction(
+            Instruction::TableGrid {
+                slot,
+                dimensions,
+                orders,
+            },
+            operands,
+        );
     }
     if opcode == 465 {
         return session
@@ -1043,7 +1069,7 @@ pub fn math2_v1(opcode: i32, left: f64, right: f64) -> f64 {
 /// — evaluate the same model. 480 and 482 were missing: an `idt` carrying an
 /// initial condition and every `ddt` tangent respectively.
 ///
-/// The variable-arity operations 421, 429, 445 and 481 are included although
+/// The variable-arity operations 405, 421, 429, 445 and 481 are included although
 /// they arrive at `eval_op_slice_v1`, which lends the session
 /// unconditionally: the scalar entry point rejects those four by name, and
 /// that rejection only reaches its diagnostic when it is given the session.
@@ -1256,7 +1282,7 @@ mod tests {
     /// interpreter and the machine backends never consult this predicate, so
     /// the same model runs everywhere else. 480 and 482 shipped that way.
     ///
-    /// The four variable-arity operations arrive at `eval_op_slice_v1`, which
+    /// Variable-arity operations arrive at `eval_op_slice_v1`, which
     /// lends the session unconditionally. They are classified here as well so
     /// that the scalar entry point's own refusal -- "the slice helper is
     /// required" -- stays reachable with its diagnostic rather than as a bare
@@ -1264,9 +1290,9 @@ mod tests {
     #[test]
     fn emitted_stateful_helpers_require_the_active_runtime_session() {
         for opcode in [
-            400, 402, 403, 404, 410, 411, 412, 420, 421, 422, 423, 424, 425, 426, 427, 428, 429,
-            432, 440, 442, 443, 444, 445, 446, 447, 448, 449, 460, 461, 462, 463, 464, 465, 466,
-            470, 471, 480, 481, 482, 483, 484,
+            400, 402, 403, 404, 405, 410, 411, 412, 420, 421, 422, 423, 424, 425, 426, 427, 428,
+            429, 432, 440, 442, 443, 444, 445, 446, 447, 448, 449, 460, 461, 462, 463, 464, 465,
+            466, 470, 471, 480, 481, 482, 483, 484,
         ] {
             assert!(
                 is_stateful_opcode(opcode),
@@ -2337,6 +2363,28 @@ mod tests {
         )
         .expect("evaluate AC transition derivative");
         assert_eq!(small_signal.to_bits(), 3.0_f64.to_bits());
+    }
+
+    #[test]
+    fn table_slice_checks_the_slot_count_and_partial_orders() {
+        let runtime=crate::VerilogACompiler::default().compile_runtime(
+            r#"module m(x,y);inout x,y;electrical x,y;analog I(x)<+$table_model(V(x),V(y),"0 0 0;0 2 0;2 0 0;2 2 4"); endmodule"#,None).unwrap();
+        let mut context = VmContext::default();
+        context.lookup_tables = runtime.model.lookup_tables;
+        let mut session = WasmJitRuntimeSession::new(context);
+        let inputs = &[1.25, 1.5];
+        for (order, value) in [(0, 1.875), (1, 1.5), (4, 1.25), (5, 1.0)] {
+            assert_eq!(
+                evaluate_slice_helper_with_session(405, 0, 2, order, inputs, &mut session),
+                Ok(value)
+            );
+        }
+        for (slot, count, order) in [(1, 2, 0), (0, 3, 0), (0, 2, 16), (0, 2, -1)] {
+            assert!(
+                evaluate_slice_helper_with_session(405, slot, count, order, inputs, &mut session)
+                    .is_err()
+            );
+        }
     }
 
     #[test]

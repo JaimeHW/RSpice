@@ -1823,6 +1823,7 @@ impl FunctionCompiler {
             | NativeOp::AnalogOutput { .. }
             | NativeOp::RecordAnalogCounter
             | NativeOp::SystemCall { .. }
+            | NativeOp::TableGrid { .. }
             | NativeOp::SystemOutput { .. } => {
                 unreachable!("operand-array helpers are emitted before register preparation")
             }

@@ -606,7 +606,8 @@ use super::*;
 // Version 196 stores interval sets and their dependent endpoint programs.
 // Version 197 stores instance string tables and dynamic output operands.
 // SDF task sites and elaborated timing endpoints.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 198;
+// Version 199 stores nested table isolines and mixed derivative opcodes.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 199;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

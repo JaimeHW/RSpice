@@ -2060,6 +2060,14 @@ fn emit_helper_call(
     }
 
     let descriptor = helper_descriptor(op)?;
+    if let NativeOp::TableGrid { dimensions, .. } = op {
+        if usize::from(dimensions) != operands.len() {
+            return Err(WasmJitError::Encoding(
+                "table grid operand count mismatch".into(),
+            ));
+        }
+        return emit_slice_helper_call(body, descriptor, operands, result);
+    }
     if let NativeOp::SystemCall {
         operands: count, ..
     } = op
@@ -2309,6 +2317,23 @@ fn helper_descriptor(op: NativeOp) -> WasmJitResult<HelperDescriptor> {
             set_index(&mut descriptor, 471, parameter as usize)?
         }
         NativeOp::TableLookup(index) => set_index(&mut descriptor, 400, index)?,
+        NativeOp::TableGrid {
+            slot,
+            dimensions,
+            orders,
+        } => {
+            let n = usize::from(dimensions);
+            if !(2..=crate::codegen::grid::MAX_DIMENSIONS).contains(&n)
+                || (u64::from(orders) >> (2 * n)) != 0
+            {
+                return Err(WasmJitError::Encoding(
+                    "invalid table grid dimensions or partial derivative order".into(),
+                ));
+            }
+            set_index(&mut descriptor, 405, slot)?;
+            descriptor.aux1 = i32::from(dimensions);
+            descriptor.aux2 = i64::from(orders);
+        }
         NativeOp::TableDerivativeApply(index, order) => {
             use crate::codegen::TableDerivative;
             let opcode = match order {
@@ -4101,6 +4126,11 @@ endmodule
             NativeOp::IfElse,
             NativeOp::IntegerCast,
             NativeOp::TableLookup(0),
+            NativeOp::TableGrid {
+                slot: 0,
+                dimensions: 2,
+                orders: 5,
+            },
             NativeOp::TableDerivativeApply(0, crate::codegen::TableDerivative::First),
             NativeOp::LimitState(0),
             NativeOp::LimiterPrevious(0),

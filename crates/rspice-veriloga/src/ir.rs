@@ -1648,7 +1648,7 @@ impl DeviceIR {
                 | Node::Limexp(inner)
                 | Node::IdtCompanion(inner)
                 | Node::LimiterPrevious(inner) => contains_ddt(arena, inner),
-                Node::SystemCall { args, .. } => arena
+                Node::SystemCall { args, .. } | Node::TableGrid { args, .. } => arena
                     .call_args(args)
                     .iter()
                     .any(|arg| contains_ddt(arena, *arg)),
@@ -2671,6 +2671,7 @@ pub mod autodiff {
                         axes | recurse(then_expr)
                     })
             }
+            Node::TableGrid { args, .. } => arena.call_args(args).iter().fold(0,|mask,&arg|mask|recurse(arg)),
             Node::TableLookup { input, .. } => recurse(input),
             Node::TableDerivativeApply {
                 input, input_derivative, table, order,
@@ -3903,6 +3904,11 @@ pub mod autodiff {
             Node::DdtDerivative {
                 input_derivative, ..
             } => collect!(input_derivative),
+            Node::TableGrid { args, .. } => {
+                for argument in arena.call_args(args).to_vec() {
+                    collect!(argument);
+                }
+            }
             Node::TableLookup { input, .. } => collect!(input),
             Node::TableDerivativeApply {
                 input,
@@ -5297,6 +5303,41 @@ pub mod autodiff {
             // The previous Newton iterate is history the solve cannot move.
             Node::LimiterPrevious(_) => arena.push(Node::Const(0.0)),
 
+            // Chain rule over all inputs. Every term reuses the original
+            // call's grid and inputs, advancing only that axis's order.
+            Node::TableGrid {
+                table,
+                args,
+                orders,
+            } => {
+                use crate::codegen::TableInterpolation::*;
+                let grid = arena.table(table).grid.clone().expect("grid data");
+                let inputs = arena.call_args(args).to_vec();
+                let mut sum = arena.push(Node::Const(0.0));
+                for (axis, &input) in inputs.iter().enumerate() {
+                    let degree = match grid.controls[axis].interpolation {
+                        Discrete | Linear => 1,
+                        Quadratic => 2,
+                        Cubic => 3,
+                    };
+                    let shift = 2 * axis;
+                    if ((orders >> shift) & 3) >= degree {
+                        continue;
+                    }
+                    let tangent = differentiate!(input);
+                    if matches!(arena.node(tangent),Node::Const(v) if *v==0.0) {
+                        continue;
+                    }
+                    let partial = arena.push(Node::TableGrid {
+                        table,
+                        args,
+                        orders: orders + (1 << shift),
+                    });
+                    let term = binary!(BinaryOp::Mul, partial, tangent);
+                    sum = binary!(BinaryOp::Add, sum, term);
+                }
+                sum
+            }
             // Table lookup: slope of the active segment times the inner
             // derivative
             Node::TableLookup { input, table } => {

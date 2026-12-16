@@ -88,6 +88,7 @@ const GENERATOR_SOURCE_DIGEST_INPUTS: &[&str] = &[
     "src/disciplines.rs",
     "src/error.rs",
     "src/expr_converter.rs",
+    "src/expr_converter",
     "src/external_cells.rs",
     "src/four_state.rs",
     "src/generated_source.rs",

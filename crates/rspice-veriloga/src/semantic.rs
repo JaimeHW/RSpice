@@ -490,6 +490,7 @@ mod node_vectors;
 pub(crate) mod packages;
 mod parameter_arrays;
 mod port_attributes;
+mod table_arrays;
 pub(crate) fn visit_expression(expression: &Expression, visit: &mut impl FnMut(&Expression)) {
     flow_probes::visit_expression(expression, visit);
 }
@@ -1351,6 +1352,7 @@ impl SemanticAnalyzer {
             default_discipline: None,
             noise_process_count: 0,
             noise_file_error: None,
+            table_resources: module.noise_resources.clone(),
             noise_branches: Default::default(),
             ports: Vec::new(),
             formal_ports: Vec::new(),
@@ -7574,6 +7576,17 @@ impl SemanticAnalyzer {
                 if let Some(value) = self.materialize_system_value_call(function, module, sink)? {
                     return Ok(value);
                 }
+                if function.name == "$table_model" {
+                    let mut function = function.clone();
+                    for arg in &mut function.args {
+                        if let Some(data) = self.initial_table_array(arg, sink)? {
+                            *arg = data;
+                        } else {
+                            *arg = self.materialize_output_function_calls(arg, module, sink)?;
+                        }
+                    }
+                    return Ok(Expression::SystemFunction(function));
+                }
                 let function = SystemFunction {
                     name: function.name.clone(),
                     args: function
@@ -7926,6 +7939,8 @@ impl SemanticAnalyzer {
             }
             Expression::SystemFunction(function) => {
                 self.is_system_value_call(function)
+                    || (function.name=="$table_model" && function.args.iter().any(|arg|
+                        matches!(arg,Expression::Identifier(id) if self.arrays.contains_key(&id.name) && !self.parameter_arrays.contains(&id.name))))
                     || function
                         .args
                         .iter()
@@ -8780,6 +8795,19 @@ impl SemanticAnalyzer {
                             && matches!(f.name.as_str(), "$noise_table" | "$noise_table_log")
                         {
                             return self.lower_noise_vector(a, f.span, f.name.ends_with("_log"));
+                        }
+                        if index > 0 && f.name == "$table_model" {
+                            if let Expression::Identifier(id) = a
+                                && self.lookup_substitution(&id.name).is_none()
+                                && let Some(value) = self.string_parameter_values.get(&id.name) {
+                                return Ok(Expression::StringLit(StringLit { value:value.clone(),span:a.span() }));
+                            }
+                            if matches!(a, Expression::ArrayLiteral(_))
+                                || matches!(a, Expression::Identifier(id) if self.parameter_arrays.contains(&id.name)) {
+                                let mut data=a.clone();
+                                self.freeze_parameter_vector(&mut data, "$table_model", MAX_PARAMETER_ARRAY_ELEMENTS as usize)?;
+                                return self.lower_expression(&data);
+                            }
                         }
                         let named = matches!(a, Expression::Identifier(_));
                         let outer = std::mem::replace(&mut self.name_argument, named);
