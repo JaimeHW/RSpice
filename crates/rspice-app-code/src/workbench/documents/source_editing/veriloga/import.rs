@@ -43,6 +43,17 @@ const VERILOGA_FILE_TYPES: (&str, &[&str]) = (
     &["v", "va", "vams", "sv", "vh", "svh", "h", "inc", "include"],
 );
 
+/// Locate can supply a table or noise spectrum with any extension. An
+/// empty list leaves HTML accept unrestricted. rfd would turn "*" into ".*".
+#[cfg(any(test, target_arch = "wasm32"))]
+fn browser_file_types(locating: bool) -> (&'static str, &'static [&'static str]) {
+    if locating {
+        (VERILOGA_FILE_TYPES.0, &[])
+    } else {
+        VERILOGA_FILE_TYPES
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 const NATIVE_ALL_FILES: (&str, &[&str]) = ("All files", &["*"]);
 
@@ -71,14 +82,14 @@ pub fn poll_veriloga_import(
     }
     code.veriloga.import_requested = false;
 
+    let locating = code
+        .veriloga
+        .import_form
+        .as_ref()
+        .and_then(|form| form.locating.as_deref());
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let locating = code
-            .veriloga
-            .import_form
-            .as_ref()
-            .and_then(|form| form.locating.clone());
-        let title = if let Some(path) = &locating {
+        let title = if let Some(path) = locating {
             format!("Locate {path}")
         } else {
             "Import Verilog/Verilog-A/AMS source".to_owned()
@@ -125,7 +136,7 @@ pub fn poll_veriloga_import(
                 return;
             }
         };
-        let (types, extensions) = VERILOGA_FILE_TYPES;
+        let (types, extensions) = browser_file_types(locating.is_some());
         crate::workbench::browser::file_import::pick_text_file(types, extensions, move |result| {
             if crate::workbench::browser::file_import::text_import_is_current(token) {
                 BROWSER_IMPORT_COMPLETION.with(|slot| {
@@ -760,6 +771,11 @@ fn hdl_picker_includes_systemverilog_sources_and_headers() {
         assert!(extensions.contains(&extension), "picker omits .{extension}");
     }
     assert!(!extensions.contains(&"*"));
+    assert_eq!(browser_file_types(false), VERILOGA_FILE_TYPES);
+    assert!(
+        browser_file_types(true).1.is_empty(),
+        "Locate must also accept .tbl, .dat, .csv, .txt and extensionless data"
+    );
     #[cfg(not(target_arch = "wasm32"))]
     {
         let (label, extensions) = NATIVE_ALL_FILES;
