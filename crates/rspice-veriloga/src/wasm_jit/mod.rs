@@ -6598,6 +6598,9 @@ endmodule
         use crate::codegen::StampIndex::Terminal;
         use serde_json::{Value, json};
         let Some(folder) = std::env::var_os("RSPICE_FOLLOWUP_PROBES") else {
+            eprintln!(
+                "RSPICE_FOLLOWUP_PROBES unset, running the automatic and forced-postfix smoke case"
+            );
             check_derivative_domain("2.0*V(a)", 1.0, 1.0, 2.0, 2.0);
             return;
         };
