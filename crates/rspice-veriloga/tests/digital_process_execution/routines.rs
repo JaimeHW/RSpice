@@ -659,3 +659,54 @@ fn analog_event_calls_refuse_recursion_side_effects_and_hidden_state() {
         );
     }
 }
+
+#[test]
+fn analog_event_calls_resolve_child_functions_after_hierarchy_binding() {
+    use rspice_veriloga::canonical_ir::digital_eval::{DigitalEvalScratch, evaluate_analog_event};
+    let mut h = Harness::from_module(
+        "module sensor;
+           reg [1:0] data;
+           function automatic live(input i); live = data[i]; endfunction
+           initial data=0;
+         endmodule
+         module top(p); inout p; electrical p;
+           sensor a(); sensor b(); real count;
+           analog begin @(a.live(1'b0)) count=count+1; V(p)<+count; end
+         endmodule",
+        Some("top"),
+    );
+    assert_eq!(
+        h.plan.analog_event_expressions[0].value.dependencies,
+        [h.signal("a.data")]
+    );
+    h.set("a.data", "01");
+    let value = evaluate_analog_event(&h.plan, 0, &mut h.store, &mut DigitalEvalScratch::default())
+        .unwrap();
+    assert_eq!(value, DigitalScalar::FourState(parse_value("1")));
+}
+
+#[test]
+fn analog_event_calls_track_discrete_real_values_and_guarded_inputs() {
+    use rspice_veriloga::canonical_ir::digital_eval::{DigitalEvalScratch, evaluate_analog_event};
+    let mut h = Harness::from_source(
+        "module top(p); inout p; electrical p;
+         reg enable; real level, count;
+         function automatic real observe(input flag);
+           if(flag) observe=level; else observe=0.5;
+         endfunction
+         initial begin enable=0; level=0; end
+         analog begin @(observe(enable)) count=count+1; V(p)<+count; end endmodule",
+    );
+    let inputs = &h.plan.analog_event_expressions[0].value.dependencies;
+    assert_eq!(inputs.len(), 2);
+    assert!(inputs.contains(&h.signal("level")) && inputs.contains(&h.signal("enable")));
+    let mut scratch = DigitalEvalScratch::default();
+    for (enable, expected) in [("0", 0.5), ("1", 1.25)] {
+        h.set("enable", enable);
+        h.set_real("level", 1.25);
+        assert_eq!(
+            evaluate_analog_event(&h.plan, 0, &mut h.store, &mut scratch).unwrap(),
+            DigitalScalar::Real(expected)
+        );
+    }
+}

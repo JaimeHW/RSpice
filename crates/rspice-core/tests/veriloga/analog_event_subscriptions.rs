@@ -2503,24 +2503,41 @@ fn audit_clock_alias() {
 
 #[test]
 fn computed_edges_survive_same_tick_pulses_and_rejected_trials() {
+    check_computed_edges("", "clk[0]");
+}
+
+#[test]
+fn pure_function_edges_survive_same_tick_pulses_and_rejected_trials() {
+    check_computed_edges(
+        "function automatic choose(input i); choose = clk[i]; endfunction
+         function watch(input i); watch = choose(i); endfunction",
+        "watch(1'b0)",
+    );
+}
+
+fn check_computed_edges(functions: &str, operand: &str) {
     use rspice_core::xspice::event_scheduler::SchedulerLimits;
     use rspice_core::xspice::verilog::MixedSignalHost;
     use rspice_veriloga::vm::IntegrationCoefficients;
-    let source = r#"`timescale 1ps/1ps
+    let source = format!(
+        r#"`timescale 1ps/1ps
 module pulses(p);
  inout p; electrical p;
  reg [1:0] clk=0;
+ {functions}
  real pos=0, neg=0, changes=0;
  initial begin #100 clk=1; clk=0; clk=1; #50 clk=3; #50 clk=0; end
  analog begin
-    @(posedge clk[0]) pos=pos+1;
-    @(negedge clk[0]) neg=neg+1;
-    @(clk[0]) changes=changes+1;
+    @(posedge {operand}) pos=pos+1;
+    @(negedge {operand}) neg=neg+1;
+    @({operand}) changes=changes+1;
     I(p)<+V(p)-(100*pos+10*neg+changes);
  end
-endmodule"#;
+endmodule"#
+    );
     let mut host =
-        MixedSignalHost::compile(source, None, "pulses", &[1], SchedulerLimits::default()).unwrap();
+        MixedSignalHost::compile(&source, None, "pulses", &[1], SchedulerLimits::default())
+            .unwrap();
     let evaluate = |host: &mut MixedSignalHost, time: f64, step: f64, expected: f64| {
         host.begin_trial(
             time,
