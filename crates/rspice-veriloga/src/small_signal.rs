@@ -1168,10 +1168,23 @@ impl Calls {
         statics: &[f64],
         place: impl Fn(usize) -> Option<Place>,
         method: PzMethod,
+        tape: &SmallSignalTape,
     ) -> Result<(SmallSignalDescriptor, Vec<PzOperator>), VmError> {
         let mut operators = BTreeMap::new();
-        for &(cut, class) in &self.cuts {
-            if let Some(operator) = method.inspect(cut, &self.transfers[class])? {
+        let mut widths = tape.zi_timing.iter();
+        for (index, &(cut, class)) in self.cuts.iter().enumerate() {
+            let width = if matches!(cut, Cut::Zi(_)) {
+                let Some(&(call, width, _)) = widths.next() else {
+                    return Err(VmError::InvalidInstruction("missing zi transition width"));
+                };
+                if call != index {
+                    return Err(VmError::InvalidInstruction("misaligned zi timing"));
+                }
+                width
+            } else {
+                0.0
+            };
+            if let Some(operator) = method.inspect(cut, &self.transfers[class], width)? {
                 let site = match operator {
                     PzOperator::Sampled { filter, .. } => filter,
                     PzOperator::DelayPade { buffer, .. } => buffer,

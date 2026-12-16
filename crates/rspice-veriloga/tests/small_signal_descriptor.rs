@@ -547,7 +547,8 @@ fn sampled_pencils_match_unit_circle_ac_and_refuse_aliases() {
             [PzOperator::Sampled {
                 filter: 0,
                 period_s: 0.001,
-                first_sample_s: 0.0
+                first_sample_s: 0.0,
+                transition_s: 1e-9
             }]
         );
         for frequency in [0.0, 7.0, 123.0, 499.0] {

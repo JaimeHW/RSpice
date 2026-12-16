@@ -37,6 +37,8 @@ pub enum PzOperator {
         period_s: f64,
         /// First sample time in seconds.
         first_sample_s: f64,
+        /// Transient output ramp width, excluded from the target sequence.
+        transition_s: f64,
     },
     /// A first-order Padé realization in the s domain.
     DelayPade {
@@ -96,10 +98,16 @@ impl PzMethod {
         self,
         cut: Cut,
         transfer: &Transfer,
+        transition_s: f64,
     ) -> Result<Option<PzOperator>, VmError> {
         match (self, cut, transfer) {
             (Self::Sampled { max_frequency_hz }, Cut::Zi(filter), Transfer::Zi(_, zi)) => {
                 let (_, _, period_s, first_sample_s) = zi.definition();
+                if !transition_s.is_finite() || transition_s < 0.0 || transition_s >= period_s {
+                    return Err(VmError::InvalidRuntimeConfiguration(format!(
+                        "zi filter {filter} needs a nonnegative transition width below its period for a settled sample target"
+                    )));
+                }
                 let nyquist_hz = 0.5 / period_s;
                 if !nyquist_hz.is_finite() || max_frequency_hz >= nyquist_hz {
                     return Err(VmError::InvalidRuntimeConfiguration(format!(
@@ -110,6 +118,7 @@ impl PzMethod {
                     filter,
                     period_s,
                     first_sample_s,
+                    transition_s,
                 }))
             }
             (Self::Sampled { .. }, _, _) => Err(VmError::NonRationalOperator(
