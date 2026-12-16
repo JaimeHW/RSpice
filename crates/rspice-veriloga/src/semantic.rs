@@ -5211,28 +5211,10 @@ impl SemanticAnalyzer {
         self.local_counter += 1;
         let idx_name: SmolStr = format!("__repeat_i{}", self.local_counter).into();
         let cnt_name: SmolStr = format!("__repeat_n{}", self.local_counter).into();
-        let mut register = |this: &mut Self, name: &SmolStr| -> CompileResult<usize> {
-            let var_index = module.variables.len();
-            module.variables.push(AnalyzedVariable {
-                name: name.clone(),
-                var_type: VarType::Real,
-                value_type: ValueType::Real,
-                is_state: false,
-                retains_input: false,
-                is_event_controlled: false,
-                output: None,
-            });
-            this.define_symbol(Symbol {
-                name: name.clone(),
-                kind: SymbolKind::Variable,
-                value_type: ValueType::Real,
-                span,
-                attrs: Default::default(),
-            })?;
-            Ok(var_index)
-        };
-        let idx_index = register(self, &idx_name)?;
-        let cnt_index = register(self, &cnt_name)?;
+        let idx_index = module.variables.len();
+        self.register_function_temp(module, idx_name.clone(), VarType::Real, span)?;
+        let cnt_index = module.variables.len();
+        self.register_function_temp(module, cnt_name.clone(), VarType::Real, span)?;
 
         let ident = |name: &SmolStr| {
             Expression::Identifier(Identifier {
@@ -5241,33 +5223,30 @@ impl SemanticAnalyzer {
             })
         };
 
-        // cnt = <count>; idx = 0;
-        let count_site = self.next_analog_site();
-        sink.push(AnalyzedStatement::Assignment(AnalyzedAssignment {
-            occurrence_source: None,
-            target: cnt_name.clone(),
-            var_index: cnt_index,
-            index: None,
-            expression: count_expr,
-            site: count_site,
-            expression_guard: AnalogSiteGuard::None,
-            expr_type: ValueType::Real,
-            span,
-            unfiltered_initial_step_guard: None,
-        }));
-        let index_site = self.next_analog_site();
-        sink.push(AnalyzedStatement::Assignment(AnalyzedAssignment {
-            occurrence_source: None,
-            target: idx_name.clone(),
-            var_index: idx_index,
-            index: None,
-            expression: Self::number_expr(0.0, span),
-            site: index_site,
-            expression_guard: AnalogSiteGuard::None,
-            expr_type: ValueType::Real,
-            span,
-            unfiltered_initial_step_guard: None,
-        }));
+        // Both lowerings enter the loop with the same count snapshot and
+        // fresh index. The region already sits inside the enclosing branch.
+        // In the flat form an untaken branch must not evaluate the count.
+        for (target, var_index, expression) in [
+            (cnt_name.clone(), cnt_index, count_expr),
+            (idx_name.clone(), idx_index, Self::number_expr(0.0, span)),
+        ] {
+            let mut assignment = AnalyzedAssignment {
+                occurrence_source: None,
+                target,
+                var_index,
+                index: None,
+                expression,
+                site: self.next_analog_site(),
+                expression_guard: self.active_site_guard(),
+                expr_type: ValueType::Real,
+                span,
+                unfiltered_initial_step_guard: None,
+            };
+            self.record_region(AnalyzedRegion::Assignment(assignment.clone()));
+            assignment.expression =
+                self.apply_guard(assignment.expression, Self::number_expr(0.0, span));
+            sink.push(AnalyzedStatement::Assignment(assignment));
+        }
 
         // while (guard && idx < cnt) { body; idx = idx + 1; }
         let unguarded = Self::binary_expr(BinaryOp::Lt, ident(&idx_name), ident(&cnt_name));
