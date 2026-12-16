@@ -4,7 +4,7 @@
 use super::*;
 use crate::array_index::{PACKED_CHUNK_BITS, PackedArrayLayout};
 use crate::canonical_ir::digital_value::{DigitalCaseMatch, FourStateValue, case_match};
-use crate::four_state::FourStateBit;
+use crate::four_state::{FourStateBit, FourStateLiteral};
 
 #[derive(Clone, Copy)]
 struct SignalShape {
@@ -634,13 +634,24 @@ impl SemanticAnalyzer {
 // chunk is ever unavailable. A comparison is a conjunction of exact integer
 // equalities, chunk by chunk, which every backend executes.
 
+/// The first encoded chunk of a selected word within a shared projection.
+#[derive(Clone, Copy)]
+struct CaseRead {
+    ordinal: usize,
+    first_chunk: u32,
+}
+
 /// One operand of a case comparison, as the bits it compares.
 enum CaseOperand {
     /// A constant, with whether it is signed (IEEE 1364-2005 section 5.4.2).
-    Constant { value: FourStateValue, signed: bool },
-    /// A selection of discrete storage, read through projection `ordinal`.
+    Constant {
+        value: FourStateValue,
+        signed: bool,
+        fill: Option<FourStateLiteral>,
+    },
+    /// A selection of discrete storage.
     Discrete {
-        ordinal: usize,
+        read: CaseRead,
         width: u32,
         signed: bool,
     },
@@ -650,6 +661,35 @@ enum CaseOperand {
 }
 
 impl CaseOperand {
+    fn literal(literal: &FourStateLiteral) -> Self {
+        Self::Constant {
+            value: FourStateValue::from_literal(literal),
+            signed: literal.signed,
+            fill: literal.is_unbased_fill().then(|| literal.clone()),
+        }
+    }
+
+    fn width(&self) -> u32 {
+        match self {
+            Self::Constant { value, .. } => value.width(),
+            Self::Discrete { width, .. } => *width,
+            Self::Integer(_) => INTEGER_BITS,
+        }
+    }
+
+    /// An unbased literal fills the entire comparison width. An explicit
+    /// one-bit literal instead keeps the usual extension rules.
+    fn resolve_fill(&mut self, width: u32) {
+        if let Self::Constant {
+            value,
+            fill: Some(literal),
+            ..
+        } = self
+        {
+            *value = FourStateValue::from_bits_msb_first(&literal.bits_at(width));
+        }
+    }
+
     const fn signed(&self) -> bool {
         match self {
             Self::Constant { signed, .. } | Self::Discrete { signed, .. } => *signed,
@@ -730,23 +770,30 @@ impl SemanticAnalyzer {
     /// value, as it always has.
     pub(super) fn analog_case_compares_bits(&self, case: &CaseStmt) -> bool {
         let mut labels = case.items.iter().flat_map(|item| &item.matches);
-        if self.four_state_case_operand(&case.expr) {
+        let contextual = |value: &Expression| {
+            matches!(
+                value, Expression::Digital(DigitalExpr::FourState(literal))
+                    if literal.value.is_unbased_fill() || literal.value.has_unknown_bits()
+            )
+        };
+        if self.four_state_case_operand(&case.expr) || contextual(&case.expr) {
             labels.all(|label| self.case_label_compares_bits(label))
         } else {
-            labels.any(|label| {
-                matches!(label, Expression::Digital(DigitalExpr::FourState(literal))
-                    if literal.value.has_unknown_bits())
-            })
+            labels.any(contextual)
         }
     }
 
-    /// Whether `expression` reads four-state discrete storage that is not an
-    /// array.
     fn four_state_case_operand(&self, expression: &Expression) -> bool {
         self.discrete_case_operand_name(expression)
             .is_some_and(|name| {
                 let shape = self.discrete_projection.signals[&name];
-                !shape.real && shape.unpacked.is_none()
+                !shape.real
+                    && (shape.unpacked.is_none()
+                        || matches!(
+                            expression,
+                            Expression::ArrayAccess(_)
+                                | Expression::Digital(DigitalExpr::ArraySelect(_))
+                        ))
             })
     }
 
@@ -782,8 +829,11 @@ impl SemanticAnalyzer {
         construct: &str,
         span: Span,
     ) -> CompileResult<Expression> {
-        let left = self.case_operand(left, construct)?;
-        let right = self.case_operand(right, construct)?;
+        let mut left = self.case_operand(left, construct)?;
+        let mut right = self.case_operand(right, construct)?;
+        let width = left.width().max(right.width());
+        left.resolve_fill(width);
+        right.resolve_fill(width);
         let signed = left.signed() && right.signed();
         let conjunction = |terms: Vec<Expression>| {
             terms
@@ -799,9 +849,8 @@ impl SemanticAnalyzer {
                 let matched = case_match(DigitalCaseMatch::Exact, &left, &right, signed);
                 integer(i64::from(matched.bit(0) == FourStateBit::One), span)
             }
-            (CaseOperand::Discrete { ordinal, width, .. }, CaseOperand::Constant { value, .. })
-            | (CaseOperand::Constant { value, .. }, CaseOperand::Discrete { ordinal, width, .. }) =>
-            {
+            (CaseOperand::Discrete { read, width, .. }, CaseOperand::Constant { value, .. })
+            | (CaseOperand::Constant { value, .. }, CaseOperand::Discrete { read, width, .. }) => {
                 // Above the selection's own bits its extension is known: zeros,
                 // or its sign bit, which the constant's bit `width - 1` must
                 // equal. A constant whose high bits differ never matches.
@@ -819,7 +868,7 @@ impl SemanticAnalyzer {
                             .map(|chunk| {
                                 Self::binary_expr(
                                     BinaryOp::Eq,
-                                    self.encoded_chunk_read(ordinal, chunk, span),
+                                    self.encoded_chunk_read(read, chunk, span),
                                     integer(encoded_chunk(&value, width, chunk), span),
                                 )
                             })
@@ -829,12 +878,12 @@ impl SemanticAnalyzer {
             }
             (
                 CaseOperand::Discrete {
-                    ordinal: left,
+                    read: left,
                     width: left_width,
                     ..
                 },
                 CaseOperand::Discrete {
-                    ordinal: right,
+                    read: right,
                     width: right_width,
                     ..
                 },
@@ -907,8 +956,8 @@ impl SemanticAnalyzer {
                     None => integer(0, span),
                 }
             }
-            (CaseOperand::Integer(known), CaseOperand::Discrete { ordinal, width, .. })
-            | (CaseOperand::Discrete { ordinal, width, .. }, CaseOperand::Integer(known)) => {
+            (CaseOperand::Integer(known), CaseOperand::Discrete { read, width, .. })
+            | (CaseOperand::Discrete { read, width, .. }, CaseOperand::Integer(known)) => {
                 if signed || width >= INTEGER_BITS {
                     return Err(CompileError::Semantic(SemanticError::new(
                         SemanticErrorKind::UnsupportedFeature(format!(
@@ -926,7 +975,7 @@ impl SemanticAnalyzer {
                 let known_bits = (0..chunks).map(|chunk| {
                     Self::binary_expr(
                         BinaryOp::Ge,
-                        self.encoded_chunk_read(ordinal, chunk, span),
+                        self.encoded_chunk_read(read, chunk, span),
                         integer(all_known(chunk_bits(width, chunk)), span),
                     )
                 });
@@ -934,7 +983,7 @@ impl SemanticAnalyzer {
                     .map(|chunk| {
                         let aval = Self::binary_expr(
                             BinaryOp::Sub,
-                            self.encoded_chunk_read(ordinal, chunk, span),
+                            self.encoded_chunk_read(read, chunk, span),
                             integer(all_known(chunk_bits(width, chunk)), span),
                         );
                         Self::binary_expr(
@@ -953,10 +1002,11 @@ impl SemanticAnalyzer {
         Ok(matched)
     }
 
-    /// Chunk `chunk` of projection `ordinal`, read as discrete input: an
+    /// Chunk `chunk` of projection `read`, read as discrete input: an
     /// encoded chunk is never unavailable, so the read never refuses.
-    fn encoded_chunk_read(&self, ordinal: usize, chunk: u32, span: Span) -> Expression {
-        let projection = &self.discrete_projection.projections[ordinal];
+    fn encoded_chunk_read(&self, read: CaseRead, chunk: u32, span: Span) -> Expression {
+        let projection = &self.discrete_projection.projections[read.ordinal];
+        let chunk = read.first_chunk + chunk;
         let identifier = |name: &SmolStr| {
             Expression::Identifier(Identifier {
                 name: format!("{name}[{chunk}]").into(),
@@ -976,6 +1026,7 @@ impl SemanticAnalyzer {
             Expression::Identifier(identifier) => &identifier.name,
             Expression::ArrayAccess(access) if access.packed.is_none() => &access.array,
             Expression::Digital(DigitalExpr::PartSelect(select)) => &select.name,
+            Expression::Digital(DigitalExpr::ArraySelect(select)) => &select.name,
             _ => return None,
         };
         let name = self.resolve_substituted_name(name);
@@ -1009,22 +1060,68 @@ impl SemanticAnalyzer {
                      `!==` illegal on a real. Use == or != for numbers or wreal4state X/Z tags"
                 )));
             }
-            if shape.unpacked.is_some() {
-                return Err(refuse(format!(
-                    "`{name}` is an array, which this compiler does not compare by case \
-                     equality in analog code"
-                )));
-            }
             let declared = shape.range.width();
-            if !shape.selectable && !matches!(expression, Expression::Identifier(_)) {
+            let mut word_offset = 0;
+            let bounds = shape.unpacked.unwrap_or(VectorBounds::SCALAR);
+            let word_lower = bounds.msb.min(bounds.lsb);
+            let select = if shape.unpacked.is_some() {
+                let (word, select) = match expression {
+                    Expression::ArrayAccess(access) if shape.unpacked_rank <= 1 => {
+                        (self.lower_packed_selector(&access.index)?, None)
+                    }
+                    Expression::Digital(DigitalExpr::ArraySelect(access)) => {
+                        let Some((indices, select)) = access.split(shape.unpacked_rank) else {
+                            return Err(refuse(format!("invalid subscripts for `{name}`")));
+                        };
+                        let index = if let Some(dimensions) = self
+                            .discrete_projection
+                            .dimensions(&name)
+                            .map(<[_]>::to_vec)
+                        {
+                            self.lower_array_coordinates(&name, &dimensions, &indices, span)?
+                        } else {
+                            self.lower_packed_selector(indices[0])?
+                        };
+                        (index, select.cloned())
+                    }
+                    _ => return Err(refuse(format!("the array `{name}` needs a word index"))),
+                };
+                let Some(index) = self.constant_array_index(&word, &name)? else {
+                    return Err(refuse(format!(
+                        "the word of `{name}` it selects is not constant"
+                    )));
+                };
+                word_offset = u32::try_from(i128::from(index) - i128::from(word_lower))
+                    .ok()
+                    .filter(|offset| *offset < bounds.width())
+                    .ok_or_else(|| {
+                        refuse(format!("it selects outside `{name}`'s declared range"))
+                    })?;
+                select
+            } else {
+                match expression {
+                    Expression::Identifier(_) => None,
+                    Expression::ArrayAccess(access) => {
+                        Some(PackedSelect::Bit(access.index.clone()))
+                    }
+                    Expression::Digital(DigitalExpr::PartSelect(access)) => {
+                        Some(PackedSelect::Part {
+                            msb: access.msb.clone(),
+                            lsb: access.lsb.clone(),
+                        })
+                    }
+                    _ => return Err(refuse(format!("invalid subscripts for `{name}`"))),
+                }
+            };
+            if !shape.selectable && select.is_some() {
                 return Err(refuse(format!(
                     "`{name}` is a scalar, which has no bits to select"
                 )));
             }
-            let (lsb, width, signed) = match expression {
-                Expression::Identifier(_) => (0, declared, shape.signed),
-                Expression::ArrayAccess(access) => {
-                    let bit = self.lower_packed_selector(&access.index)?;
+            let (lsb, width, signed) = match select {
+                None => (0, declared, shape.signed),
+                Some(PackedSelect::Bit(bit)) => {
+                    let bit = self.lower_packed_selector(&bit)?;
                     let Some(bit) = self.constant_array_index(&bit, &name)? else {
                         return Err(refuse(format!(
                             "the bit of `{name}` it selects is not constant"
@@ -1032,7 +1129,7 @@ impl SemanticAnalyzer {
                     };
                     (shape.range.position_of(bit), 1, false)
                 }
-                Expression::Digital(DigitalExpr::PartSelect(select)) => {
+                Some(PackedSelect::Part { msb, lsb }) => {
                     let bound = |analyzer: &mut Self, bound: &Expression| {
                         let bound = analyzer.lower_packed_selector(bound)?;
                         Ok::<_, CompileError>(
@@ -1041,9 +1138,7 @@ impl SemanticAnalyzer {
                                 .and_then(ConstantValue::as_exact_i64),
                         )
                     };
-                    let (Some(msb), Some(lsb)) =
-                        (bound(self, &select.msb)?, bound(self, &select.lsb)?)
-                    else {
+                    let (Some(msb), Some(lsb)) = (bound(self, &msb)?, bound(self, &lsb)?) else {
                         return Err(refuse(format!(
                             "the part of `{name}` it selects is not constant"
                         )));
@@ -1053,10 +1148,10 @@ impl SemanticAnalyzer {
                             "the part-select of `{name}` reverses its declared range"
                         )));
                     }
-                    let width = u32::try_from(msb.abs_diff(lsb) + 1).unwrap_or(u32::MAX);
+                    let width =
+                        u32::try_from(msb.abs_diff(lsb).saturating_add(1)).unwrap_or(u32::MAX);
                     (shape.range.position_of(lsb), width, false)
                 }
-                _ => unreachable!("named by discrete_case_operand_name"),
             };
             if lsb < 0 || lsb.saturating_add(i64::from(width)) > i64::from(declared) {
                 return Err(refuse(format!(
@@ -1067,15 +1162,15 @@ impl SemanticAnalyzer {
             // read of it; a narrower selection is its own word.
             let layout = if lsb == 0 && width == declared {
                 PackedArrayLayout {
-                    word_lower: 0,
-                    word_len: 1,
+                    word_lower,
+                    word_len: bounds.width(),
                     packed_msb: shape.range.msb,
                     packed_lsb: shape.range.lsb,
                 }
             } else {
                 PackedArrayLayout {
-                    word_lower: 0,
-                    word_len: 1,
+                    word_lower,
+                    word_len: bounds.width(),
                     packed_msb: i64::from(width) - 1,
                     packed_lsb: 0,
                 }
@@ -1089,24 +1184,21 @@ impl SemanticAnalyzer {
                 span,
             )?;
             return Ok(CaseOperand::Discrete {
-                ordinal,
+                read: CaseRead {
+                    ordinal,
+                    first_chunk: word_offset * width.div_ceil(PACKED_CHUNK_BITS),
+                },
                 width,
                 signed,
             });
         }
         match expression {
             Expression::Digital(DigitalExpr::FourState(literal)) => {
-                return Ok(CaseOperand::Constant {
-                    value: FourStateValue::from_literal(&literal.value),
-                    signed: literal.value.signed,
-                });
+                return Ok(CaseOperand::literal(&literal.value));
             }
             Expression::Number(number) if number.raw.contains('\'') => {
                 if let Ok(literal) = crate::four_state::decode(&number.raw) {
-                    return Ok(CaseOperand::Constant {
-                        value: FourStateValue::from_literal(&literal),
-                        signed: literal.signed,
-                    });
+                    return Ok(CaseOperand::literal(&literal));
                 }
                 // A based decimal, `4'd9`: as wide as its size says, signed
                 // only when marked (IEEE 1364-2005 section 3.5.1).
@@ -1125,6 +1217,7 @@ impl SemanticAnalyzer {
                             i128::from(value),
                         ),
                         signed: crate::four_state::has_signed_marker(&number.raw),
+                        fill: None,
                     });
                 }
             }
@@ -1138,6 +1231,7 @@ impl SemanticAnalyzer {
                     i128::from(value),
                 ),
                 signed: true,
+                fill: None,
             }),
             Some(ConstantValue::Real(_)) => Err(refuse(REAL_OPERAND.into())),
             None if self.infer_type(&lowered)? == ValueType::Integer => {

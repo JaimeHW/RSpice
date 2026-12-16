@@ -247,6 +247,20 @@ Explicit disciplines and digital behavior still define the boundary.
   The trace reports segment domains and disciplines, converter names, directions,
   insertion modes and the ports they connect.
 
+### Four-state case comparisons
+
+The shared Verilog-AMS frontend accepts SystemVerilog unbased fills
+(`'0`, `'1`, `'x`, `'z`) as an extension in `.va` and `.vams`.
+In `===`, `!==` and exact `case`, a fill repeats its bit across the comparison
+width. For example, `4'b1111 === '1` is true and `4'b1111 === 1'b1` is false.
+This extension does not enable SystemVerilog grammar in Verilog-AMS files.
+The `.sv` subset supports digital comparisons and excludes analog blocks.
+
+Analog code can compare four-state storage and constant bit or part selects,
+including constant selections of memory words. Other executed numeric reads
+of X or Z remain errors. See [the mixed comparisons](tests/analog_control_flow.rs)
+and [the digital controls](tests/digital_process_execution.rs).
+
 ### Four-state real nets
 
 Declare `wreal4state bus;` to select the

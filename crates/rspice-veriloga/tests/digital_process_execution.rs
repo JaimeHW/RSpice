@@ -9322,17 +9322,18 @@ fn case_equality_gives_unbased_literals_the_width_of_the_other_operand() {
     for bit in ['0', '1', 'x', 'z'] {
         let mut h = Harness::from_source(&format!(
             "module fills; reg [36:0] word; reg [3:0] memory[0:1];
-             reg left,right,different,selected,bit_match;
+             reg left,right,different,selected,reverse,bit_match;
              initial begin
                 word=37'b{full}; memory[0]=4'b000x;
                 left=('{bit}===word); right=(word==='{bit}); different=('{bit}!==word);
                 case(word) '{bit}: selected=1; default: selected=0; endcase
+                case('{bit}) word: reverse=1; default: reverse=0; endcase
                 bit_match=(memory[0][0]===1'bx);
              end endmodule",
             full = bit.to_string().repeat(37)
         ));
         expect_finished(h.start(0));
-        for name in ["left", "right", "selected", "bit_match"] {
+        for name in ["left", "right", "selected", "reverse", "bit_match"] {
             assert_eq!(h.get(name), "1", "{name}, fill {bit}");
         }
         assert_eq!(h.get("different"), "0");

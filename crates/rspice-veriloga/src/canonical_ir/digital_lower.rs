@@ -4013,7 +4013,30 @@ impl ProcessLowerer<'_> {
             crate::ast::CaseKind::WildcardZ => DigitalCaseMatch::WildcardZ,
             crate::ast::CaseKind::WildcardXZ => DigitalCaseMatch::WildcardXZ,
         };
-        let selector = self.expression(block, &case.selector);
+        // An unbased fill is one bit only in a self-determined position.
+        // Give it the common case width before it becomes a constant leaf.
+        // This pass reads shapes only, so the selector still executes once.
+        let operands = || {
+            std::iter::once(&case.selector).chain(case.items.iter().flat_map(|item| &item.labels))
+        };
+        let fill = |value: &Expression| {
+            matches!(value,
+            Expression::Digital(crate::ast::DigitalExpr::FourState(literal))
+                if literal.value.is_unbased_fill())
+        };
+        let width = if operands().any(fill) {
+            operands()
+                .map(|value| self.self_width(value))
+                .max()
+                .unwrap_or(1)
+        } else {
+            0
+        };
+        let context = |value: &Expression| Context {
+            width: if fill(value) { width } else { 0 },
+            ..Context::SELF_DETERMINED
+        };
+        let selector = self.sized(block, &case.selector, context(&case.selector));
         let join = self.builder.create_block();
         let mut current = block;
 
@@ -4026,7 +4049,7 @@ impl ProcessLowerer<'_> {
                 // than once for the arm, because two labels of one arm may be
                 // classified differently and each is its own comparison.
                 let signed = self.comparison_is_signed(&case.selector, label);
-                let label_value = self.expression(current, label);
+                let label_value = self.sized(current, label, context(label));
                 let test = self.builder.push(
                     current,
                     CfgValueType::FourState { width: 1 },
