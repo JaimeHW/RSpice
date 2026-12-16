@@ -176,16 +176,31 @@ impl Candidate {
 
 /// Every candidate test of the checkout at `root`, in list order.
 pub fn candidates(root: &Path) -> Result<Vec<Candidate>, String> {
+    collect_candidates(root, false)
+}
+
+const AMS_FLAG: &str = "-gverilog-ams";
+
+/// Only the judgeable tests requesting AMS. Keep the original arguments
+/// for Icarus, including the language flag, and check all other exclusions.
+pub fn ams_candidates(root: &Path) -> Result<Vec<Candidate>, String> {
+    collect_candidates(root, true)
+}
+
+fn collect_candidates(root: &Path, ams: bool) -> Result<Vec<Candidate>, String> {
     let overridden = ivl1_names(root)?;
     let mut out = Vec::new();
     for entry in read_entries(root)? {
         let class = Class::of(&entry);
+        if ams && (class.is_none() || !entry.args.iter().any(|arg| arg == AMS_FLAG)) {
+            continue;
+        }
         let mut exclusion = if entry.list == SourceList::Vlg && overridden.contains(&entry.name) {
             Some("icarus-override".to_owned())
         } else if class.is_none() {
             Some(format!("type-{}", entry.kind))
         } else {
-            excluded_flag(&entry.args)
+            excluded_flag(&entry.args, ams)
                 .map(|flag| format!("flag{flag}"))
                 .or_else(|| runtime_option(&entry).map(|flag| format!("vvp-flag{flag}")))
         };
@@ -267,7 +282,7 @@ fn runtime_option(entry: &Entry) -> Option<&str> {
 
 /// The first compiler flag that takes a test out of the selection: an
 /// Icarus generation, extension, warning, include, define or library flag.
-fn excluded_flag(args: &[String]) -> Option<&str> {
+fn excluded_flag(args: &[String], ams: bool) -> Option<&str> {
     const EXCLUDED: [&str; 31] = [
         "g2005-sv",
         "g2009",
@@ -304,6 +319,7 @@ fn excluded_flag(args: &[String]) -> Option<&str> {
     ];
     args.iter()
         .map(String::as_str)
+        .filter(|arg| !ams || *arg != AMS_FLAG)
         .filter(|arg| !arg.starts_with('+') && !arg.starts_with("-T") && *arg != "-gspecify")
         .find(|arg| {
             arg.strip_prefix('-')
@@ -1193,13 +1209,25 @@ mod tests {
     #[test]
     fn flags_outside_the_selection_are_named_and_mapped_flags_stay_in() {
         let args = |list: &[&str]| list.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
-        assert_eq!(excluded_flag(&args(&["-g2009"])), Some("-g2009"));
+        assert_eq!(excluded_flag(&args(&["-g2009"]), false), Some("-g2009"));
+        assert_eq!(excluded_flag(&args(&[AMS_FLAG]), false), Some(AMS_FLAG));
+        assert_eq!(excluded_flag(&args(&[AMS_FLAG]), true), None);
+        assert_eq!(
+            excluded_flag(&args(&[AMS_FLAG, "-Wall"]), true),
+            Some("-Wall")
+        );
         // IEEE 1364-1995, in both of Icarus's spellings.
-        assert_eq!(excluded_flag(&args(&["-g1995"])), Some("-g1995"));
-        assert_eq!(excluded_flag(&args(&["-g1"])), Some("-g1"));
-        assert_eq!(excluded_flag(&args(&["-Wall"])), Some("-Wall"));
-        assert_eq!(excluded_flag(&args(&["-Iivltests"])), Some("-Iivltests"));
-        assert_eq!(excluded_flag(&args(&["-gspecify", "-Tmax", "+plus"])), None);
+        assert_eq!(excluded_flag(&args(&["-g1995"]), false), Some("-g1995"));
+        assert_eq!(excluded_flag(&args(&["-g1"]), false), Some("-g1"));
+        assert_eq!(excluded_flag(&args(&["-Wall"]), false), Some("-Wall"));
+        assert_eq!(
+            excluded_flag(&args(&["-Iivltests"]), false),
+            Some("-Iivltests")
+        );
+        assert_eq!(
+            excluded_flag(&args(&["-gspecify", "-Tmax", "+plus"]), false),
+            None
+        );
         // A runtime option of Icarus's own goes; an extended argument stays.
         let entry = |before: &[&str], after: &[&str]| Entry {
             name: "t".to_owned(),

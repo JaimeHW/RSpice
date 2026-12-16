@@ -28,6 +28,7 @@ use super::list::SourceList;
 use super::select::{Class, Lane};
 
 pub const FILE_NAME: &str = "ivtest-manifest.tsv";
+pub const AMS_FILE_NAME: &str = "ivtest-ams-manifest.tsv";
 
 pub const HEADER: &str = "# test\tlist\tclass\tlane\toutcome\tdetail";
 
@@ -91,9 +92,22 @@ pub fn parse(text: &str) -> Result<Vec<Row>, String> {
 
 /// The table, sorted by list and then by name.
 pub fn render(rows: &[Row]) -> String {
+    render_with_heading(rows, PREAMBLE)
+}
+
+/// Separate selection. Nothing here changes the digital-only totals.
+pub fn render_ams(rows: &[Row]) -> String {
+    render_with_heading(
+        rows,
+        "# RSpice outcomes for the Icarus Verilog ivtest -gverilog-ams selection.\n\
+         # Regenerate with `rspice-ivtest run --ams --record` using the pinned RSPICE_IVTEST_DIR.\n",
+    )
+}
+
+fn render_with_heading(rows: &[Row], heading: &str) -> String {
     let mut sorted: Vec<&Row> = rows.iter().collect();
     sorted.sort_by(|a, b| (a.list, &a.name).cmp(&(b.list, &b.name)));
-    let mut out = String::from(PREAMBLE);
+    let mut out = String::from(heading);
     out.push_str(HEADER);
     out.push('\n');
     for row in sorted {

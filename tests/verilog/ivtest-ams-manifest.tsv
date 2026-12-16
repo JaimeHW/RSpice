@@ -1,0 +1,15 @@
+# RSpice outcomes for the Icarus Verilog ivtest -gverilog-ams selection.
+# Regenerate with `rspice-ivtest run --ams --record` using the pinned RSPICE_IVTEST_DIR.
+# test	list	class	lane	outcome	detail
+br_gh99c	vvp	passed	L1	pass	PASSED
+cast_int_ams	vvp	passed	L1	pass	PASSED
+constfunc4_ams	vvp	passed	L3	pass	PASSED
+scaled_real	vvp	passed	L1	pass	PASSED
+test_vams_math	vvp	gold	L3	pass	matches the gold file
+value_range1	vvp	passed	L4	pass	PASSED
+value_range2	vvp	passed	L4	pass	PASSED
+value_range3	vvp	ce	L4	pass	language error: Duplicate symbol: 'bar' already defined
+vams_abs1	vvp	passed	L1	pass	PASSED
+vams_abs2	vvp	passed	L1	pass	PASSED
+vams_abs3	vvp	passed	L3	pass	PASSED
+wreal	vvp	passed	L1	pass	PASSED

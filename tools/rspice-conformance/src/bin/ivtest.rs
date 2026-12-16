@@ -1,9 +1,9 @@
 //! `rspice-ivtest`: the Icarus Verilog ivtest suite run through RSpice.
 //!
 //! ```text
-//! rspice-ivtest run [--jobs N] [--budget-s S] [--only a,b] [--record] [--manifest PATH]
-//! rspice-ivtest oracle [--jobs N] [--budget-s S] [--only a,b]
-//! rspice-ivtest select
+//! rspice-ivtest run [--ams] [--jobs N] [--budget-s S] [--only a,b] [--record] [--manifest PATH]
+//! rspice-ivtest oracle [--ams] [--jobs N] [--budget-s S] [--only a,b]
+//! rspice-ivtest select [--ams]
 //! rspice-ivtest worker
 //! ```
 //!
@@ -33,6 +33,9 @@ use rspice_conformance::suites::verilog::oracle::oracles_required;
     about = "Run the ivtest selection through RSpice"
 )]
 struct Cli {
+    /// Use the separate -gverilog-ams selection and ivtest-ams-manifest.tsv.
+    #[arg(long, global = true)]
+    ams: bool,
     #[command(subcommand)]
     command: Commands,
 }
@@ -91,7 +94,8 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<ExitCode, String> {
-    match Cli::parse().command {
+    let Cli { command, ams } = Cli::parse();
+    match command {
         Commands::Worker => {
             runner::serve(std::io::stdin().lock(), std::io::stdout().lock())?;
             Ok(ExitCode::SUCCESS)
@@ -100,7 +104,7 @@ fn run() -> Result<ExitCode, String> {
             let Some(root) = checkout()? else {
                 return Ok(absent_exit());
             };
-            for candidate in select::candidates(&root)? {
+            for candidate in chosen(&root, &[], ams)? {
                 println!(
                     "{}\t{}\t{}\t{}\t{}",
                     candidate.entry.name,
@@ -126,7 +130,7 @@ fn run() -> Result<ExitCode, String> {
             let Some(root) = checkout()? else {
                 return Ok(absent_exit());
             };
-            run_selection(root, jobs, budget_s, &only, record, manifest)
+            run_selection(root, jobs, budget_s, &only, record, manifest, ams)
         }
         Commands::Oracle {
             jobs,
@@ -136,14 +140,22 @@ fn run() -> Result<ExitCode, String> {
             let Some(root) = checkout()? else {
                 return Ok(absent_exit());
             };
-            run_oracle(root, jobs, budget_s, &only)
+            run_oracle(root, jobs, budget_s, &only, ams)
         }
     }
 }
 
 /// The selection, or the named part of it.
-fn chosen(root: &std::path::Path, only: &[String]) -> Result<Vec<select::Candidate>, String> {
-    let mut candidates = select::candidates(root)?;
+fn chosen(
+    root: &std::path::Path,
+    only: &[String],
+    ams: bool,
+) -> Result<Vec<select::Candidate>, String> {
+    let mut candidates = if ams {
+        select::ams_candidates(root)?
+    } else {
+        select::candidates(root)?
+    };
     if !only.is_empty() {
         candidates.retain(|candidate| only.contains(&candidate.entry.name));
         let missing: Vec<&String> = only
@@ -166,6 +178,7 @@ fn run_oracle(
     jobs: Option<usize>,
     budget_s: u64,
     only: &[String],
+    ams: bool,
 ) -> Result<ExitCode, String> {
     use rspice_conformance::suites::verilog::VerilogEngine;
     use rspice_conformance::suites::verilog::oracle::{self, OracleAvailability};
@@ -178,7 +191,7 @@ fn run_oracle(
         }
     };
     let started = Instant::now();
-    let candidates = chosen(&root, only)?;
+    let candidates = chosen(&root, only, ams)?;
     let jobs = jobs.unwrap_or_else(runner::default_jobs);
     let reports = ivtest::icarus::run(
         &root,
@@ -251,9 +264,10 @@ fn run_selection(
     only: &[String],
     record: bool,
     manifest_path: Option<PathBuf>,
+    ams: bool,
 ) -> Result<ExitCode, String> {
     let started = Instant::now();
-    let candidates = chosen(&root, only)?;
+    let candidates = chosen(&root, only, ams)?;
     let complete = only.is_empty();
     let options = runner::RunOptions {
         root,
@@ -262,7 +276,13 @@ fn run_selection(
         budget: Duration::from_secs(budget_s),
         timings: Some(std::env::temp_dir().join("rspice-ivtest-timings.tsv")),
     };
-    let path = manifest_path.unwrap_or_else(ivtest::manifest_path);
+    let path = manifest_path.unwrap_or_else(|| {
+        let mut path = ivtest::manifest_path();
+        if ams {
+            path.set_file_name(manifest::AMS_FILE_NAME);
+        }
+        path
+    });
     let recorded = match std::fs::read_to_string(&path) {
         Ok(text) => manifest::parse(&text)?,
         Err(_) if record => Vec::new(),
@@ -302,7 +322,12 @@ fn run_selection(
     let observed: Vec<manifest::Row> = reports.iter().map(|report| report.row.clone()).collect();
     if record {
         let rows = manifest::record(&recorded, &observed, complete);
-        std::fs::write(&path, manifest::render(&rows))
+        let text = if ams {
+            manifest::render_ams(&rows)
+        } else {
+            manifest::render(&rows)
+        };
+        std::fs::write(&path, text)
             .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
         println!("recorded {} rows into {}", rows.len(), path.display());
         return Ok(ExitCode::SUCCESS);
