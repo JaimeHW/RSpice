@@ -415,6 +415,7 @@ jobs:
         run: |
           cargo test --locked -p rspice-core-devices --lib --features veriloga-model-diode-cmc
           cargo test --locked -p rspice-core-devices --lib --features veriloga-model-ekv-va
+          cargo test --locked -p rspice-core-devices --lib --features veriloga-model-epfl-hemt-10a
           cargo test --locked -p rspice-core-devices --lib --features veriloga-model-r2-cmc
           cargo test --locked -p rspice-core-devices --lib --features veriloga-model-vbic13
       - name: Audit complete generated Verilog-A catalog
