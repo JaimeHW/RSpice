@@ -679,6 +679,9 @@ struct HostEnvironment<'a> {
     effects: &'a mut HdlEffects,
     plan: &'a CanonicalDigitalPlan,
     origin: CallOrigin,
+    /// Only branches of a fork in an automatic activation have a shared
+    /// bottom frame. Its owner remains suspended at the join.
+    fork_frame: Option<(usize, &'a mut DigitalResumeState)>,
 }
 
 fn warn_real_contention(
@@ -695,6 +698,17 @@ fn warn_real_contention(
 }
 
 impl DigitalEnvironment for HostEnvironment<'_> {
+    fn write_fork_slot(
+        &mut self,
+        slot: u32,
+        value: &rspice_veriloga::canonical_ir::digital_eval::DigitalScalar,
+    ) -> Result<(), DigitalEvalError> {
+        if let Some((owner, frame)) = &mut self.fork_frame {
+            frame.write_fork_slot(slot, value)?;
+            self.store.observe_fork_slot(*owner, slot, value)?;
+        }
+        Ok(())
+    }
     fn read_clock(&self) -> Option<rspice_veriloga::canonical_ir::DigitalClock> {
         self.store.read_clock()
     }
@@ -1944,6 +1958,7 @@ impl DigitalHost {
                 effects: &mut self.effects,
                 plan: &self.plan,
                 origin: CallOrigin::Observer,
+                fork_frame: None,
             };
             run_observer(
                 &self.plan,
@@ -2050,6 +2065,27 @@ impl DigitalHost {
         }
     }
 
+    /// The first thread whose active frame was entered by a task call.
+    /// Nested forks outside another call share that same activation.
+    fn activation_owner(&self, mut index: usize) -> usize {
+        while let Some(parent) = self.slots[index].parent
+            && self.slots[index]
+                .resume
+                .as_ref()
+                .is_some_and(|frame| frame.callers().is_empty())
+        {
+            index = parent;
+        }
+        index
+    }
+
+    fn bind_wait_frame(&mut self, index: usize, token: u64) {
+        let owner = self.activation_owner(index);
+        if let Some(frame) = &self.slots[owner].resume {
+            self.store.bind_wait_frame(token, owner, frame.slots());
+        }
+    }
+
     fn run_activation(&mut self, index: usize, tick: u64) -> Result<(), DigitalRunError> {
         self.set_event_clock(tick, None)?;
         // The plan, the store and the scratch are three different fields, so
@@ -2067,8 +2103,22 @@ impl DigitalHost {
         // The resume state goes in **by value**: its argument list is the one
         // the previous suspension built, and handing it over is what lets the
         // same allocation carry the next suspension's arguments back out.
-        let resume = self.slots[index].resume.take();
+        let mut resume = self.slots[index].resume.take();
+        let mut fork_frame = None;
+        if let Some(parent) = self.slots[index].parent {
+            let owner = self.activation_owner(parent);
+            if let Some(frame) = self.slots[owner].resume.as_mut()
+                && !frame.slots().is_empty()
+                && let Some(state) = &mut resume
+            {
+                state
+                    .refresh_fork_frame(frame)
+                    .map_err(|error| evaluation_error(format!("fork branch {index}"), error))?;
+                fork_frame = Some((owner, frame));
+            }
+        }
         let mut environment = HostEnvironment {
+            fork_frame,
             timing: sdf::Runtime {
                 state: &mut self.annotations,
                 pending: &mut self.pending,
@@ -2239,6 +2289,7 @@ impl DigitalHost {
                     }
                     DigitalWaitRequest::Expressions(wait) => {
                         let token = self.store.register_expression_wait(wait, remaining);
+                        self.bind_wait_frame(index, token);
                         self.expression_processes.insert(token, index);
                         self.slots[index].status = ProcessStatus::AwaitingExpression(token);
                         Ok(())
@@ -2338,7 +2389,8 @@ impl DigitalHost {
             // (IEEE 1364-2005 sections 6.1.3 and 7.14).
             self.schedule_pending_drives(tick)?;
             self.store.drain_transitions_into(drained);
-            if drained.is_empty() {
+            let mut local = self.store.take_frame_wakes().into_iter().peekable();
+            if drained.is_empty() && local.peek().is_none() {
                 // Asked once more on the way out: the settling above can
                 // fail while producing no transition at all -- a resolution
                 // function that answers the value its net already holds, and
@@ -2351,7 +2403,12 @@ impl DigitalHost {
             // A timing check's events (IEEE 1364-2005 section 15).
             self.note_timing_checks(drained, tick)?;
             let observed = self.effects.observes_changes();
-            for transition in drained.iter() {
+            for (position, transition) in drained.iter().enumerate() {
+                while let Some((_, token)) = local.next_if(|(after, _)| *after == position) {
+                    if let Some(index) = self.expression_processes.remove(&token) {
+                        self.queue_ready(index, tick)?;
+                    }
+                }
                 // IEEE 1364-2005 sections 17.1.3, 17.2.2 and 18.1: a change of
                 // a `$monitor`'s or `$fmonitor`'s operand prints it at the end
                 // of the step, and a dumped variable's is recorded.
@@ -2421,6 +2478,11 @@ impl DigitalHost {
                         continue;
                     }
                     position += 1;
+                }
+            }
+            for (_, token) in local {
+                if let Some(index) = self.expression_processes.remove(&token) {
+                    self.queue_ready(index, tick)?;
                 }
             }
         }

@@ -115,6 +115,16 @@ use operands::{DigitalOperands, OperandRef};
 /// interpreter does not report the old value, because a store that cannot see
 /// its own previous contents cannot implement the trait usefully anyway.
 pub trait DigitalEnvironment {
+    /// A fork branch wrote the bottom frame that it shares with the
+    /// suspended forker. Hosts supporting automatic tasks publish this
+    /// value to the activation before the next instruction executes.
+    fn write_fork_slot(
+        &mut self,
+        _slot: u32,
+        _value: &DigitalScalar,
+    ) -> Result<(), DigitalEvalError> {
+        Ok(())
+    }
     /// Reporting tick and physical time of this activation. The containing plan
     /// supplies tick precision and the active frame supplies its module's time unit.
     /// A host must set this before starting or resuming a process.
@@ -603,6 +613,36 @@ pub(crate) struct DigitalEventProgram {
     root: ValueId,
     instructions: Vec<ValueId>,
     dependencies: Vec<DigitalSignalId>,
+    slots: Vec<std::ops::Range<u32>>,
+}
+
+impl DigitalEventProgram {
+    fn prepare(function: &CfgFunction, root: ValueId) -> Result<Self, String> {
+        let (instructions, dependencies) =
+            super::digital_validate::event_expression_schedule(function, root)?;
+        let mut slots = Vec::new();
+        let mut record = |kind: &CfgValueKind| {
+            if let CfgValueKind::FrameSlotRead { slot } = kind {
+                slots.push(*slot..slot.saturating_add(1));
+            }
+        };
+        for id in &instructions {
+            match &function.value(*id).kind {
+                CfgValueKind::DigitalExpression { function, .. } => {
+                    for value in &function.values {
+                        record(&value.kind);
+                    }
+                }
+                kind => record(kind),
+            }
+        }
+        Ok(Self {
+            root,
+            instructions,
+            dependencies,
+            slots,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -623,6 +663,15 @@ pub struct DigitalExpressionWait {
     routine: Option<DigitalRoutineId>,
     states: Vec<DigitalExpressionState>,
     dependencies: Vec<DigitalSignalId>,
+    // A cache of the suspended activation's current locals. The owner is
+    // its joining thread, never a routine ID (which recursion reuses).
+    frame: Option<(usize, Vec<DigitalScalar>)>,
+}
+
+#[derive(Clone, Copy)]
+enum EventInput {
+    Signal(DigitalSignalId),
+    Slot(u32),
 }
 
 impl DigitalExpressionWait {
@@ -631,6 +680,40 @@ impl DigitalExpressionWait {
     }
     pub fn dependencies(&self) -> &[DigitalSignalId] {
         &self.dependencies
+    }
+
+    /// Bind a wait to the values that its parent thread owns. Restore
+    /// reconstructs this cache from the checked thread lineage.
+    pub fn bind_frame(&mut self, owner: usize, slots: &[DigitalScalar]) {
+        self.frame = self
+            .states
+            .iter()
+            .any(|state| !state.program.slots.is_empty())
+            .then(|| (owner, slots.to_vec()));
+    }
+
+    /// Update a suspended observer at each local write so a pair of edges
+    /// in one active-region dispatch cannot disappear into a final value.
+    pub fn observe_slot<E: DigitalEnvironment + ?Sized>(
+        &mut self,
+        plan: &CanonicalDigitalPlan,
+        owner: usize,
+        slot: u32,
+        value: &DigitalScalar,
+        environment: &mut E,
+        scratch: &mut DigitalEvalScratch,
+    ) -> Result<bool, DigitalEvalError> {
+        let Some((bound, slots)) = &mut self.frame else {
+            return Ok(false);
+        };
+        if *bound != owner {
+            return Ok(false);
+        }
+        let target = slots
+            .get_mut(slot as usize)
+            .ok_or(DigitalEvalError::ResumePlanMismatch)?;
+        target.clone_from(value);
+        self.observe_change(plan, EventInput::Slot(slot), environment, scratch)
     }
 
     /// Observe one changed input at the instant its value is stored. The host
@@ -644,6 +727,16 @@ impl DigitalExpressionWait {
         environment: &mut E,
         scratch: &mut DigitalEvalScratch,
     ) -> Result<bool, DigitalEvalError> {
+        self.observe_change(plan, EventInput::Signal(changed), environment, scratch)
+    }
+
+    fn observe_change<E: DigitalEnvironment + ?Sized>(
+        &mut self,
+        plan: &CanonicalDigitalPlan,
+        change: EventInput,
+        environment: &mut E,
+        scratch: &mut DigitalEvalScratch,
+    ) -> Result<bool, DigitalEvalError> {
         if self.plan_identity != plan.content_identity {
             return Err(DigitalEvalError::ResumePlanMismatch);
         }
@@ -653,27 +746,52 @@ impl DigitalExpressionWait {
         let frame = frame_function(plan, process, self.routine)?;
         let mut occurred = false;
         for state in &mut self.states {
-            let assignment_change = state.assignment.is_some_and(|selection| {
-                selection
-                    .array
-                    .cell_range()
-                    .is_some_and(|range| range.contains(&changed.index()))
-            });
-            if !assignment_change && state.program.dependencies.binary_search(&changed).is_err() {
-                continue;
-            }
+            let changed = match change {
+                EventInput::Signal(signal) => {
+                    let assignment_change = state.assignment.is_some_and(|selection| {
+                        selection
+                            .array
+                            .cell_range()
+                            .is_some_and(|range| range.contains(&signal.index()))
+                    });
+                    if !assignment_change
+                        && state.program.dependencies.binary_search(&signal).is_err()
+                    {
+                        continue;
+                    }
+                    Some(signal)
+                }
+                EventInput::Slot(slot) => {
+                    if state.assignment.is_some()
+                        || !state
+                            .program
+                            .slots
+                            .iter()
+                            .any(|range| range.contains(&slot))
+                    {
+                        continue;
+                    }
+                    None
+                }
+            };
             let mut interpreter =
                 Interpreter::with_function(plan, process, frame, environment, scratch);
             interpreter.routine = self.routine;
+            if let Some((_, slots)) = &mut self.frame {
+                interpreter.slots = std::mem::take(slots);
+            }
             for id in &state.program.instructions {
                 let value = interpreter.compute(*id)?;
                 interpreter.scratch.table.define(*id, value);
+            }
+            if let Some((_, slots)) = &mut self.frame {
+                *slots = std::mem::take(&mut interpreter.slots);
             }
             if let Some(selection) = state.assignment {
                 occurred |= interpreter
                     .selection_index(state.program.root, selection.signed)?
                     .and_then(|index| selection.array.element(index))
-                    == Some(changed);
+                    == changed;
                 continue;
             }
             let next = interpreter.scalar(state.program.root)?.into_owned();
@@ -754,6 +872,35 @@ impl DigitalResumeState {
     /// The suspended frame's automatic slots.
     pub fn slots(&self) -> &[DigitalScalar] {
         &self.slots
+    }
+
+    /// Load the bottom frame of a branch from the joining activation.
+    /// A branch in a nested call has this frame below the callee.
+    pub fn refresh_fork_frame(&mut self, parent: &Self) -> Result<(), DigitalEvalError> {
+        let (routine, slots) = match self.callers.first_mut() {
+            Some(caller) => (caller.routine, &mut caller.slots),
+            None => (self.routine, &mut self.slots),
+        };
+        if routine != parent.routine || slots.len() != parent.slots.len() {
+            return Err(DigitalEvalError::ResumePlanMismatch);
+        }
+        slots.clone_from_slice(&parent.slots);
+        Ok(())
+    }
+
+    /// Retain a branch's write in the suspended parent, including when
+    /// the branch ends without producing another resume state.
+    pub fn write_fork_slot(
+        &mut self,
+        slot: u32,
+        value: &DigitalScalar,
+    ) -> Result<(), DigitalEvalError> {
+        let target = self
+            .slots
+            .get_mut(slot as usize)
+            .ok_or(DigitalEvalError::ResumePlanMismatch)?;
+        target.clone_from(value);
+        Ok(())
     }
 
     /// The task-enable frames below the suspended one, outermost first.
@@ -3347,7 +3494,9 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
                 );
                 // Validation restricts expression functions to acyclic, pure
                 // control flow. Even malformed input cannot run indefinitely.
+                interpreter.slots = std::mem::take(&mut self.slots);
                 let outcome = interpreter.run(function.entry, Some(function.blocks.len()));
+                self.slots = std::mem::take(&mut interpreter.slots);
                 let value = outcome.and_then(|outcome| match outcome {
                     DigitalProcessOutcome::Finished => storage
                         .table
@@ -3599,6 +3748,9 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
                 .ok_or(DigitalEvalError::UndefinedValue(id)),
             CfgValueKind::FrameSlotWrite { slot, value } => {
                 let value = self.scalar(*value)?.into_owned();
+                if self.frames.is_empty() {
+                    self.environment.write_fork_slot(*slot, &value)?;
+                }
                 match self.slots.get_mut(*slot as usize) {
                     Some(stored) => *stored = value,
                     None => return Err(DigitalEvalError::UndefinedValue(id)),

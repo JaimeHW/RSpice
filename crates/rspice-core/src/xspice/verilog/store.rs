@@ -355,6 +355,9 @@ pub(crate) struct DigitalSignalStore {
     external_changes: Vec<ExternalNetChange>,
     external_batch: Option<Vec<(DigitalSignalId, TransitionValues)>>,
     expression_waits: BTreeMap<u64, ExpressionSubscription>,
+    /// Satisfied automatic waits interleaved by the number of signal
+    /// transitions preceding the local write in this dispatch.
+    frame_wakes: Vec<(usize, u64)>,
     expression_inputs: Vec<BTreeSet<u64>>,
     expression_scratch: DigitalEvalScratch,
     /// Every resolution function the plan declares, made ready to run and
@@ -657,6 +660,52 @@ impl DigitalSignalStore {
             .insert(sequence, ExpressionSubscription { wait, remaining });
     }
 
+    pub(crate) fn bind_wait_frame(
+        &mut self,
+        token: u64,
+        owner: usize,
+        slots: &[rspice_veriloga::canonical_ir::digital_eval::DigitalScalar],
+    ) {
+        if let Some(subscription) = self.expression_waits.get_mut(&token) {
+            subscription.wait.bind_frame(owner, slots);
+        }
+    }
+
+    pub(crate) fn take_frame_wakes(&mut self) -> Vec<(usize, u64)> {
+        std::mem::take(&mut self.frame_wakes)
+    }
+
+    pub(crate) fn observe_fork_slot(
+        &mut self,
+        owner: usize,
+        slot: u32,
+        value: &rspice_veriloga::canonical_ir::digital_eval::DigitalScalar,
+    ) -> Result<(), DigitalEvalError> {
+        if self.expression_waits.is_empty() {
+            return Ok(());
+        }
+        let mut waits = std::mem::take(&mut self.expression_waits);
+        let mut scratch = std::mem::take(&mut self.expression_scratch);
+        let plan = Arc::clone(&self.plan);
+        let start = self.frame_wakes.len();
+        let result = waits.iter_mut().try_for_each(|(&token, subscription)| {
+            if subscription
+                .wait
+                .observe_slot(&plan, owner, slot, value, self, &mut scratch)?
+                && subscription.remaining.consume()
+            {
+                self.frame_wakes.push((self.transitions.len(), token));
+            }
+            Ok(())
+        });
+        self.expression_scratch = scratch;
+        self.expression_waits = waits;
+        for index in start..self.frame_wakes.len() {
+            self.cancel_expression_wait(self.frame_wakes[index].1);
+        }
+        result
+    }
+
     /// Drop a thread's expression subscription: a `disable` ended its wait.
     pub(crate) fn cancel_expression_wait(&mut self, token: u64) {
         if let Some(subscription) = self.expression_waits.remove(&token) {
@@ -908,6 +957,7 @@ impl DigitalSignalStore {
             external_changes: Vec::new(),
             external_batch: None,
             expression_waits: BTreeMap::new(),
+            frame_wakes: Vec::new(),
             expression_inputs: vec![BTreeSet::new(); count],
             expression_scratch: DigitalEvalScratch::new(),
             real_resolvers,
@@ -986,6 +1036,7 @@ impl DigitalSignalStore {
     pub(crate) fn dispatch_is_idle(&self) -> bool {
         self.sequence.is_some()
             && self.transitions.is_empty()
+            && self.frame_wakes.is_empty()
             && self.expression_error.is_none()
             && self.deferred.is_empty()
             && self.overrides_settled()

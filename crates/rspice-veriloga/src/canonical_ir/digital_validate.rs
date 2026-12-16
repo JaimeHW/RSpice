@@ -949,6 +949,15 @@ impl CanonicalDigitalPlan {
                                 .validate()
                                 .map_err(|detail| error(format!("event expression: {detail}")))?;
                             expression_dependencies(expression, *result).map_err(error)?;
+                            for operand in &expression.values {
+                                if let CfgValueKind::FrameSlotRead { slot } = operand.kind
+                                    && frame_slots.get(slot as usize) != Some(&operand.value_type)
+                                {
+                                    return Err(error(
+                                        "event expression reads an invalid activation slot",
+                                    ));
+                                }
+                            }
                             if value.value_type != expression.value(*result).value_type {
                                 return Err(error(
                                     "event expression result has the wrong value domain or width",

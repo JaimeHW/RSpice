@@ -427,22 +427,14 @@ fn capture_event_expressions<O: DigitalOperands + ?Sized>(
         let program = match cx.event_programs.get(&key) {
             Some(program) => Arc::clone(program),
             None => {
-                let (instructions, dependencies) =
-                    super::super::digital_validate::event_expression_schedule(
-                        cx.function,
-                        term.value,
-                    )
-                    .map_err(|detail| {
+                let program = Arc::new(
+                    DigitalEventProgram::prepare(cx.function, term.value).map_err(|detail| {
                         DigitalEvalError::InvalidEventExpression {
                             value: term.value,
                             detail,
                         }
-                    })?;
-                let program = Arc::new(DigitalEventProgram {
-                    root: term.value,
-                    instructions,
-                    dependencies,
-                });
+                    })?,
+                );
                 cx.event_programs.insert(key, Arc::clone(&program));
                 program
             }
@@ -465,6 +457,7 @@ fn capture_event_expressions<O: DigitalOperands + ?Sized>(
         });
     }
     Ok(DigitalExpressionWait {
+        frame: None,
         plan_identity: cx.plan.content_identity,
         process: cx.process,
         routine: cx.routine,

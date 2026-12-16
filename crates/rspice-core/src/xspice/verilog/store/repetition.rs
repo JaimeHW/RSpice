@@ -29,6 +29,7 @@ impl DigitalSignalStore {
             external_changes: _,
             external_batch: _,
             expression_waits: _,
+            frame_wakes: _,
             expression_inputs: _,
             expression_scratch: _,
             expression_error: _,
@@ -68,6 +69,7 @@ impl DigitalSignalStore {
             store.external_changes.is_empty()
                 && store.external_batch.is_none()
                 && store.expression_waits.is_empty()
+                && store.frame_wakes.is_empty()
                 && store.expression_inputs.iter().all(BTreeSet::is_empty)
                 && store.expression_error.is_none()
                 && store.expression_captures.is_empty()

@@ -5008,6 +5008,18 @@ fn routines_and_events_are_checked_where_they_are_used() {
         ("initial r = go;", "is a named event"),
         ("initial @(posedge go) r = 0;", "has no edges"),
         ("initial -> r;", "not a named event"),
+        (
+            "task automatic t; event done; r = done; endtask",
+            "is a named event",
+        ),
+        (
+            "initial begin : scope event done; @(posedge done) r = 0; end",
+            "has no edges",
+        ),
+        (
+            "task automatic t; reg go; -> go; endtask",
+            "not a named event",
+        ),
         ("initial disable nowhere;", "nowhere"),
         ("task t; r = 0; endtask always t;", "no timing control"),
         ("always r <= @go 1'b1;", "no timing control"),
@@ -5053,10 +5065,6 @@ fn routine_ports_and_fork_declarations_follow_ieee_1364() {
         (
             "module m(x); output [63:0] x; time x; endmodule",
             "section 12.3.3",
-        ),
-        (
-            "module m; task t; event e; endtask endmodule",
-            "a named event declared inside a task",
         ),
         (
             "module m; task t; input [7:0] x; reg [3:0] x; endtask endmodule",

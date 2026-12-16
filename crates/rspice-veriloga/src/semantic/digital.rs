@@ -831,6 +831,8 @@ pub enum ProcessLocalKind {
     Real,
     /// `string name;`
     String,
+    /// A named event in a task or named block.
+    Event,
 }
 
 impl ProcessLocalKind {
@@ -840,6 +842,7 @@ impl ProcessLocalKind {
             Self::Integer => "integer",
             Self::Real => "real",
             Self::String => "string",
+            Self::Event => "event",
         }
     }
 
@@ -2988,7 +2991,11 @@ impl SemanticAnalyzer {
                         unpacked,
                         dimensions,
                         name: item.name.clone(),
-                        kind: ProcessLocalKind::Reg,
+                        kind: if declaration.kind == DigitalVariableKind::Event {
+                            ProcessLocalKind::Event
+                        } else {
+                            ProcessLocalKind::Reg
+                        },
                         range,
                         width: range.map_or(1, VectorBounds::width),
                         span: item.span,

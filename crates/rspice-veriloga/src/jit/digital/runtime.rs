@@ -306,7 +306,7 @@ pub(crate) struct KernelContext<'r> {
     /// The function the thread started in, which a return from every frame
     /// above it lands in.
     bottom: (&'r CfgFunction, &'r Kernel, ModuleTimeScale),
-    depth: usize,
+    pub(crate) depth: usize,
     /// Step accounting, as the interpreter's block loop counts.
     steps: usize,
     next_stop: usize,
@@ -588,7 +588,7 @@ impl<'r> KernelContext<'r> {
             &mut *self.environment,
             &mut storage,
             Some(function.blocks.len()),
-            Some(result),
+            Some((result, &mut self.slots)),
         );
         self.scratch.expression = Some(storage);
         match outcome? {
@@ -874,7 +874,7 @@ fn run_thread<'r>(
     environment: &'r mut dyn DigitalEnvironment,
     scratch: &'r mut DigitalKernelScratch,
     step_limit: Option<usize>,
-    result: Option<ValueId>,
+    mut expression: Option<(ValueId, &mut Vec<DigitalScalar>)>,
 ) -> Result<(DigitalProcessOutcome, Option<DigitalScalar>), DigitalEvalError> {
     if scratch.event_identity != Some(plan.content_identity) {
         scratch.event_programs.clear();
@@ -896,7 +896,12 @@ fn run_thread<'r>(
         routine: None,
         time_scale: bottom.2,
         wide,
-        slots: Vec::new(),
+        // Read the running activation's automatic variables while the
+        // outer kernel is suspended for a pure event expression.
+        slots: expression
+            .as_mut()
+            .map(|(_, slots)| std::mem::take(*slots))
+            .unwrap_or_default(),
         frame_cells,
         bottom,
         depth: 0,
@@ -912,8 +917,9 @@ fn run_thread<'r>(
     let mut frames = Vec::new();
     let outcome = prepare(&mut context, &mut frames, start)
         .and_then(|entry| drive(&mut context, &mut frames, entry));
-    let value = match (&outcome, result) {
-        (Ok(DigitalProcessOutcome::Finished), Some(result)) => {
+    let value = match (&outcome, expression) {
+        (Ok(DigitalProcessOutcome::Finished), Some((result, slots))) => {
+            *slots = std::mem::take(&mut context.slots);
             Some(context.ops().operand(result)?.into_owned())
         }
         _ => None,

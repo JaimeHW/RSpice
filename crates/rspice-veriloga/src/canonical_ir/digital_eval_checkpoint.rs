@@ -701,19 +701,11 @@ impl<'a> DigitalCheckpointReader<'a> {
             let program = if let Some(program) = self.programs.get(&key) {
                 Arc::clone(program)
             } else {
-                let (instructions, dependencies) =
-                    super::super::digital_validate::event_expression_schedule(
-                        function,
-                        state.term.value,
-                    )
-                    .map_err(|detail| {
+                let program = Arc::new(
+                    DigitalEventProgram::prepare(function, state.term.value).map_err(|detail| {
                         DigitalCheckpointError(format!("invalid event expression: {detail}"))
-                    })?;
-                let program = Arc::new(DigitalEventProgram {
-                    root: state.term.value,
-                    instructions,
-                    dependencies,
-                });
+                    })?,
+                );
                 self.programs.insert(key, Arc::clone(&program));
                 program
             };
@@ -737,6 +729,7 @@ impl<'a> DigitalCheckpointReader<'a> {
             });
         }
         Ok(DigitalExpressionWait {
+            frame: None,
             plan_identity: image.header.plan,
             process: image.process,
             routine: image.routine,

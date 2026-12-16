@@ -72,16 +72,6 @@ impl Parser<'_> {
     ) -> Result<(), ParseError> {
         if self.digital_keyword_is("realtime") {
             variables.push(self.parse_variable_decl()?);
-        } else if self.digital_keyword_is("event") {
-            return Err(ParseError::new(
-                ParseErrorKind::UnsupportedConstruct {
-                    context: "event".to_string(),
-                    found: "a named event declared inside a task, function or block; declare \
-                            it in the module"
-                        .to_string(),
-                },
-                self.current_span(),
-            ));
         } else {
             digital_variables.push(self.parse_keyword_variable_decl()?);
         }

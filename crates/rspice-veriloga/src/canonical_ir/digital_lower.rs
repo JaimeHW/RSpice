@@ -5350,7 +5350,7 @@ impl ProcessLowerer<'_> {
         let expressions = terms.iter().map(|term| {
             let mut reads = BTreeSet::new();
             collect_expression_reads(&term.signal, &mut reads);
-            if reads.iter().any(|name| self.ssa_local(name).is_some()) {
+            if reads.iter().any(|name| self.ssa_local(name).is_some_and(|local| self.locals[usize::from(local)].slot.is_none())) {
                 self.error(
                     "event expressions reading process-local storage require shared local event bindings",
                     term.span,

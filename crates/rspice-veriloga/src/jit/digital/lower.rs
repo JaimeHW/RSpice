@@ -1831,6 +1831,9 @@ impl<'p> Lowering<'p> {
             }),
             CfgValueKind::FrameSlotWrite { slot, value } => self.node(id, move |cx| {
                 let value = cx.ops().operand(value)?.into_owned();
+                if cx.depth == 0 {
+                    cx.environment.write_fork_slot(slot, &value)?;
+                }
                 match cx.slots.get_mut(slot as usize) {
                     Some(stored) => *stored = value,
                     None => return Err(DigitalEvalError::UndefinedValue(id)),

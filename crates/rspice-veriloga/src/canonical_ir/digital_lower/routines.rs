@@ -750,14 +750,6 @@ impl ProcessLowerer<'_> {
         block: BlockId,
         fork: &crate::ast::DigitalBlock,
     ) -> BlockId {
-        if self.locals.iter().any(|local| local.slot.is_some()) {
-            self.error(
-                "`fork` inside an automatic task has no executable form yet: its branches \
-                 would share the activation's frame",
-                fork.span,
-            );
-            return block;
-        }
         let Some(scope) = self.static_scopes.get(&fork.span).cloned() else {
             self.invariant("fork block has no prepared declaration scope", fork.span);
             return block;
@@ -821,10 +813,22 @@ impl ProcessLowerer<'_> {
         };
         let current = self.expression(block, &source);
         let width = self.value_width(current);
-        let toggled = self.builder.push(
+        // Local slots start at X. Case comparison makes the first trigger
+        // observable even there, then alternates 0 and 1 on each trigger.
+        let zero = self.builder.push(
             block,
             CfgValueType::FourState { width },
-            CfgValueKind::DigitalBitwiseNot { input: current },
+            CfgValueKind::FourStateConstant(super::FourStateValue::zero(width)),
+        );
+        let toggled = self.builder.push(
+            block,
+            CfgValueType::FourState { width: 1 },
+            CfgValueKind::DigitalCaseMatch {
+                selector: current,
+                label: zero,
+                kind: super::DigitalCaseMatch::Exact,
+                signed: false,
+            },
         );
         self.write(block, &trigger.target, toggled, false);
         block

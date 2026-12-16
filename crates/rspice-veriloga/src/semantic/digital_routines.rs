@@ -412,12 +412,13 @@ impl SemanticAnalyzer {
         signals: &[AnalyzedDigitalSignal],
         index: &HashMap<SmolStr, usize>,
     ) -> bool {
-        if self
+        if let Some(local) = self
             .digital_scopes
             .iter()
-            .any(|scope| scope.iter().any(|local| local.name == *name))
+            .rev()
+            .find_map(|scope| scope.iter().find(|local| local.name == *name))
         {
-            return false;
+            return local.kind == ProcessLocalKind::Event;
         }
         index.get(name).is_some_and(|position| {
             matches!(
@@ -441,7 +442,15 @@ impl SemanticAnalyzer {
         if is_reference_symbol(name) {
             return;
         }
-        let Some(declared) = index.get(name).map(|position| signals[*position].span) else {
+        let local = self.digital_scopes.iter().rev().find_map(|scope| {
+            scope
+                .iter()
+                .find(|local| local.name == *name)
+                .map(|local| local.span)
+        });
+        let Some(declared) =
+            local.or_else(|| index.get(name).map(|position| signals[*position].span))
+        else {
             return;
         };
         if declared.source == used.source && declared.start > used.start {

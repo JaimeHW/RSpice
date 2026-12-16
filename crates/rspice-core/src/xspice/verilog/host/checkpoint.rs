@@ -842,6 +842,14 @@ impl DigitalHost {
         }
         restored.restore_annotations(annotations)?;
         restored.validate_checkpoint_links(&image.scheduler, &reader)?;
+        // Automatic expression values are cached from the owner's live
+        // slots, and are not independent checkpoint state.
+        for (&token, &index) in &restored.expression_processes {
+            let owner = restored.activation_owner(index);
+            if let Some(frame) = &restored.slots[owner].resume {
+                restored.store.bind_wait_frame(token, owner, frame.slots());
+            }
+        }
         Ok(restored)
     }
 
@@ -2096,6 +2104,101 @@ endmodule
                 .is_empty()
         };
         assert!(in_task(&threads[1]) && in_task(&threads[2]));
+    }
+
+    #[test]
+    fn automatic_fork_observers_share_only_their_own_activation_across_restore() {
+        // Covers concurrent activations, a same-delta pulse, named events,
+        // packed edges, a global array indexed by a local, and real changes.
+        let source = r#"`timescale 1ns/1ns
+module observers;
+    reg [7:0] left, right;
+    reg [1:0] bus[2:1];
+    task automatic sample(input integer n, output reg [7:0] result);
+        reg [1:0] flags;
+        real level;
+        event changed;
+        begin
+            result = 0; flags = 0; level = 0.0;
+            fork : branches
+                integer j;
+                begin
+                    #n flags[1] = 1; flags[1] = 0;
+                    #1 level = n;
+                    #1 level = n;
+                    #1 level = n+1;
+                    #1 ->changed;
+                    #1 bus[n] = n;
+                end
+                begin
+                    @(posedge flags[1]) result = n;
+                    @(level) result = result + 4;
+                    @(level) result = result + 8;
+                    @changed result = result + 16;
+                    j = n;
+                    @(bus[j]) result = result + (bus[j] << 5);
+                end
+            join
+        end
+    endtask
+    initial fork sample(1, left); sample(2, right); join
+endmodule"#;
+        let mut original = host(source);
+        original.start().unwrap();
+        for tick in [0, 1, 3, 4, 5, 6] {
+            original.advance_to(tick).unwrap();
+            let saved = transport(&image(&original));
+            let mut restored = host(source);
+            restored
+                .restore_checkpoint(&saved, HostCheckpointLimits::default())
+                .unwrap();
+            assert_eq!(image(&restored), saved);
+            restored.advance_to(8).unwrap();
+            for (name, expected) in [("left", 61), ("right", 94)] {
+                assert_eq!(
+                    restored.read(signal(&restored, name)).unwrap().to_u64(),
+                    Some(expected),
+                    "{name} at {tick}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn recursive_forks_copy_outputs_back_to_the_enabling_activation() {
+        let source = r#"`timescale 1ns/1ns
+module recurse;
+    integer left, right, observed;
+    task automatic product(input integer n, output integer result);
+        integer partial;
+        fork
+            begin
+                if (n > 1) product(n-1, partial); else partial = 1;
+                #1 result = n * partial;
+            end
+            @result observed = observed + 1;
+        join
+    endtask
+    initial begin observed = 0; fork product(3, left); product(5, right); join end
+endmodule"#;
+        let mut original = host(source);
+        original.start().unwrap();
+        original.advance_to(2).unwrap();
+        let saved = transport(&image(&original));
+        let mut restored = host(source);
+        restored
+            .restore_checkpoint(&saved, HostCheckpointLimits::default())
+            .unwrap();
+        for candidate in [&mut original, &mut restored] {
+            candidate.advance_to(7).unwrap();
+            for (name, expected) in [("left", 6), ("right", 120), ("observed", 8)] {
+                assert_eq!(
+                    candidate.read(signal(candidate, name)).unwrap().to_u64(),
+                    Some(expected),
+                    "{name}"
+                );
+            }
+        }
     }
 
     /// A forked thread whose parent, process, status or kernel target does

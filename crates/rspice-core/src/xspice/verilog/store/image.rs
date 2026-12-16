@@ -14,6 +14,7 @@ impl Clone for DigitalSignalStore {
             connected_reals,
             external_changes,
             external_batch,
+            frame_wakes,
             expression_waits,
             expression_inputs,
             expression_scratch,
@@ -61,6 +62,7 @@ impl Clone for DigitalSignalStore {
             connected_reals: connected_reals.clone(),
             external_changes: external_changes.clone(),
             external_batch: external_batch.clone(),
+            frame_wakes: frame_wakes.clone(),
             expression_waits: expression_waits.clone(),
             expression_inputs: expression_inputs.clone(),
             expression_scratch: expression_scratch.clone(),
@@ -103,6 +105,7 @@ impl Clone for DigitalSignalStore {
             connected_reals,
             external_changes,
             external_batch,
+            frame_wakes,
             expression_waits,
             expression_inputs,
             expression_scratch: _,
@@ -144,6 +147,7 @@ impl Clone for DigitalSignalStore {
             connected_reals: source_connected_reals,
             external_changes: source_external_changes,
             external_batch: source_external_batch,
+            frame_wakes: source_frame_wakes,
             expression_waits: source_expression_waits,
             expression_inputs: source_expression_inputs,
             expression_scratch: _,
@@ -195,6 +199,7 @@ impl Clone for DigitalSignalStore {
         connected_reals.clone_from(source_connected_reals);
         external_changes.clone_from(source_external_changes);
         external_batch.clone_from(source_external_batch);
+        frame_wakes.clone_from(source_frame_wakes);
         expression_waits.clone_from(source_expression_waits);
         expression_inputs.clone_from(source_expression_inputs);
         expression_error.clone_from(source_expression_error);
