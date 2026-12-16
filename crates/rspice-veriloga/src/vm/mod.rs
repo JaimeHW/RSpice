@@ -13,8 +13,8 @@ mod periodic;
 
 pub(crate) use crate::small_signal::{ABSDELAY, IDTMOD, ZI};
 pub use crate::small_signal::{
-    DescriptorEntry, DescriptorIndex, DescriptorStateKind, NoiseProcessRealization,
-    SmallSignalDescriptor,
+    DescriptorEntry, DescriptorIndex, DescriptorStateKind, NoiseHistory, NoiseProcessRealization,
+    SmallSignalDescriptor, TransientNoiseTransfer,
 };
 #[cfg(any(feature = "native", all(feature = "wasm-jit", test)))]
 pub(crate) use context::INTEGRATION_CANDIDATE_FAILED;

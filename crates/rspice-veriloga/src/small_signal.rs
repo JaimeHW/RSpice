@@ -34,6 +34,9 @@ use num_complex::Complex64;
 use rspice_veriloga_runtime::arithmetic::IdtModOrigin;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod history;
+pub use history::{NoiseHistory, TransientNoiseTransfer};
+
 /// A row or column of a [`SmallSignalDescriptor`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum DescriptorIndex {
@@ -108,12 +111,12 @@ pub struct SmallSignalDescriptor {
 /// multiplicity scaling and the RHS sign. A process with no shaping operator
 /// has no states.
 #[derive(Clone, Debug, PartialEq)]
-pub struct NoiseProcessRealization {
+pub struct NoiseProcessRealization<D = SmallSignalDescriptor> {
     /// The compiled process this realizes.
     pub process_id: usize,
     /// The shaping states and gains, with rows `Circuit(i)` for injection
     /// `i` and the single input column `NoiseInput`.
-    pub descriptor: SmallSignalDescriptor,
+    pub descriptor: D,
     /// `(node_pos, node_neg)` of each injection, as circuit node numbers with
     /// 0 for ground, in the order the per-frequency noise evaluation reports
     /// them.

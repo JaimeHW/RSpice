@@ -11239,8 +11239,42 @@ impl VerilogADevice {
         &mut self,
         circuit_voltages: &[f64],
     ) -> Result<Vec<crate::vm::NoiseProcessRealization>, VmError> {
+        self.noise_realizations(circuit_voltages, false)?
+            .into_iter()
+            .map(|realization| {
+                let crate::vm::TransientNoiseTransfer::Rational(descriptor) =
+                    realization.descriptor
+                else {
+                    return Err(VmError::NonRationalOperator(crate::vm::ABSDELAY));
+                };
+                Ok(crate::vm::NoiseProcessRealization {
+                    process_id: realization.process_id,
+                    descriptor,
+                    injections: realization.injections,
+                })
+            })
+            .collect()
+    }
+
+    /// Like [`Self::try_noise_process_realizations`], retaining non-rational
+    /// operator calls for time-domain rendering instead of reducing them to
+    /// a pole-zero descriptor.
+    pub fn try_transient_noise_process_realizations(
+        &mut self,
+        circuit_voltages: &[f64],
+    ) -> Result<Vec<crate::vm::NoiseProcessRealization<crate::vm::TransientNoiseTransfer>>, VmError>
+    {
+        self.noise_realizations(circuit_voltages, true)
+    }
+
+    fn noise_realizations(
+        &mut self,
+        circuit_voltages: &[f64],
+        transient: bool,
+    ) -> Result<Vec<crate::vm::NoiseProcessRealization<crate::vm::TransientNoiseTransfer>>, VmError>
+    {
         use crate::small_signal::{Calls, Place, SmallSignalDynamics};
-        use crate::vm::DescriptorIndex;
+        use crate::vm::{DescriptorIndex, TransientNoiseTransfer};
 
         let plan = self.noise_plan(circuit_voltages, SourceAnalysis::Noise)?;
         let (programs, entries) = plan.gain_entries();
@@ -11299,14 +11333,33 @@ impl VerilogADevice {
                 })
                 .collect::<Vec<_>>();
             let descriptor = match &measured {
-                None => Calls::default().realize(&[], place, &fixed)?,
+                None => TransientNoiseTransfer::Rational(Calls::default().realize(
+                    &[],
+                    place,
+                    &fixed,
+                )?),
                 Some((statics, dynamics, calls)) => {
                     match dynamics.capacitive(statics, place, &fixed) {
-                        Some(descriptor) => descriptor?,
-                        None => calls
-                            .as_ref()
-                            .expect("a linearization with states was measured per call")
-                            .realize(statics, place, &fixed)?,
+                        Some(descriptor) => TransientNoiseTransfer::Rational(descriptor?),
+                        None => {
+                            let calls = calls
+                                .as_ref()
+                                .expect("a linearization with states was measured per call");
+                            if transient
+                                && let Some(history) = calls.noise_history(
+                                    statics,
+                                    place,
+                                    &fixed,
+                                    evaluated.injections.len(),
+                                )?
+                            {
+                                TransientNoiseTransfer::History(history)
+                            } else {
+                                TransientNoiseTransfer::Rational(
+                                    calls.realize(statics, place, &fixed)?,
+                                )
+                            }
+                        }
                     }
                 }
             };
