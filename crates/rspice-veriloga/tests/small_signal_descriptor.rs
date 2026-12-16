@@ -13,7 +13,7 @@
 mod support;
 
 use num_complex::Complex64;
-use rspice_veriloga::device::VerilogADevice;
+use rspice_veriloga::device::{PzMethod, PzOperator, VerilogADevice};
 use rspice_veriloga::vm::{
     DescriptorEntry, DescriptorIndex, DescriptorStateKind, SmallSignalDescriptor, VmError,
 };
@@ -128,9 +128,16 @@ fn reduce(
     frequency: f64,
 ) -> BTreeMap<(DescriptorIndex, DescriptorIndex), Complex64> {
     let s = Complex64::new(0.0, std::f64::consts::TAU * frequency);
-    let states = descriptor.states.len();
+    reduce_at(&descriptor.entries, descriptor.states.len(), s)
+}
+
+fn reduce_at(
+    entries: &[DescriptorEntry],
+    states: usize,
+    s: Complex64,
+) -> BTreeMap<(DescriptorIndex, DescriptorIndex), Complex64> {
     let mut outer = BTreeSet::new();
-    for entry in &descriptor.entries {
+    for entry in entries {
         for index in [entry.row, entry.col] {
             if !matches!(index, DescriptorIndex::State(_)) {
                 outer.insert(index);
@@ -144,7 +151,7 @@ fn reduce(
     let mut cs = vec![vec![zero; states]; outer.len()];
     let mut sc = vec![vec![zero; outer.len()]; states];
     let mut ss = vec![vec![zero; states]; states];
-    for entry in &descriptor.entries {
+    for entry in entries {
         let value = Complex64::new(entry.g, 0.0) + s * entry.c;
         match (entry.row, entry.col) {
             (DescriptorIndex::State(i), DescriptorIndex::State(j)) => ss[i][j] += value,
@@ -515,6 +522,119 @@ fn circular_integrals_need_a_stationary_open_branch() {
             "{body}: {error}"
         );
         complex_admittance(&mut device, fixture.bias, 1.0);
+    }
+}
+
+#[test]
+fn sampled_pencils_match_unit_circle_ac_and_refuse_aliases() {
+    for filter in [
+        "zi_nd(V(a,b), '{0.75,-0.25}, '{1.0,-0.5}, 1e-3)",
+        "zi_nd(V(a,b), '{0.0, 1.0, -0.25}, '{2.0}, 1e-3)",
+        "zi_zp(V(a,b), '{0.25, 0.0}, '{0.5, 0.0}, 1e-3)",
+        "zi_zd(V(a,b), '{0.25, 0.0}, '{1.0, -0.5}, 1e-3)",
+        "zi_np(V(a,b), '{1.0,-0.25}, '{0.5, 0.0}, 1e-3)",
+    ] {
+        let fixture = Fixture::two_terminal(&format!("I(a,b) <+ {filter};"));
+        let mut device = fixture.device(1);
+        let method = PzMethod::Sampled {
+            max_frequency_hz: 499.0,
+        };
+        let study = device
+            .try_pz_study_descriptor(fixture.bias, method)
+            .unwrap();
+        assert_eq!(
+            study.operators,
+            [PzOperator::Sampled {
+                filter: 0,
+                period_s: 0.001,
+                first_sample_s: 0.0
+            }]
+        );
+        for frequency in [0.0, 7.0, 123.0, 499.0] {
+            let u = Complex64::from_polar(1.0, std::f64::consts::TAU * frequency * 1e-3) - 1.0;
+            let expected = complex_admittance(&mut device, fixture.bias, frequency);
+            let actual = circuit(reduce_at(&study.entries, study.state_count, u));
+            assert!(
+                worst_relative_error(&expected, &actual) < TOLERANCE,
+                "{filter} at {frequency} Hz: {expected:?} vs {actual:?}"
+            );
+        }
+        for limit in [500.0, 1001.0] {
+            let error = device
+                .try_pz_study_descriptor(
+                    fixture.bias,
+                    PzMethod::Sampled {
+                        max_frequency_hz: limit,
+                    },
+                )
+                .unwrap_err();
+            assert!(error.to_string().contains("Nyquist"), "{error}");
+        }
+        assert_eq!(
+            device
+                .try_pz_study_descriptor(fixture.bias, method)
+                .unwrap(),
+            study
+        );
+        assert_eq!(
+            device.try_small_signal_descriptor(fixture.bias),
+            Err(VmError::NonRationalOperator("zi_*"))
+        );
+    }
+}
+
+#[test]
+fn pade_pencils_are_opt_in_with_per_operator_error_bounds() {
+    let fixture = Fixture::two_terminal("I(a,b) <+ absdelay(V(a,b), 1e-3);");
+    let mut device = fixture.device(1);
+    let method = PzMethod::DelayPade {
+        max_frequency_hz: 50.0,
+        max_operator_error: 0.003,
+    };
+    let study = device
+        .try_pz_study_descriptor(fixture.bias, method)
+        .unwrap();
+    let [
+        PzOperator::DelayPade {
+            buffer: 0,
+            delay_s: 0.001,
+            operator_error_bound: bound,
+        },
+    ] = study.operators.as_slice()
+    else {
+        panic!("{study:?}")
+    };
+    assert!(*bound > 0.0025 && *bound < 0.003);
+    for frequency in FREQUENCIES {
+        let s = Complex64::new(0.0, std::f64::consts::TAU * frequency);
+        let exact = complex_admittance(&mut device, fixture.bias, frequency);
+        let approximated = circuit(reduce_at(&study.entries, study.state_count, s));
+        let formula = (1.0 - s * 0.0005) / (1.0 + s * 0.0005);
+        assert!((approximated[&(0, 0)] - formula).norm() < 1e-14);
+        assert!(worst_relative_error(&exact, &approximated) <= *bound);
+    }
+    assert_eq!(
+        device.try_small_signal_descriptor(fixture.bias),
+        Err(VmError::NonRationalOperator("absdelay"))
+    );
+    for (limit, tolerance) in [
+        (51.0, 1e-3),
+        (0.0, 1e-6),
+        (1.0, f64::NAN),
+        (f64::INFINITY, 1e-6),
+        (10.0, 0.0),
+    ] {
+        assert!(
+            device
+                .try_pz_study_descriptor(
+                    fixture.bias,
+                    PzMethod::DelayPade {
+                        max_frequency_hz: limit,
+                        max_operator_error: tolerance
+                    }
+                )
+                .is_err()
+        );
     }
 }
 

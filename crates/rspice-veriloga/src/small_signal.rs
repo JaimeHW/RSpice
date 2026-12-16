@@ -26,6 +26,7 @@
 //! system triangular.
 
 use crate::device::EvaluatedNoiseProcess;
+use crate::device::{PzMethod, PzOperator};
 use crate::laplace::StateSpaceFilter;
 use crate::vm::VmError;
 use crate::zfilter::ZiFilter;
@@ -1041,6 +1042,8 @@ enum Site {
     Laplace(usize),
     Idt(usize),
     Ddt(usize),
+    Zi(usize),
+    Delay(usize, u64),
 }
 
 /// A site's states, with the weight each one's equation gives the input,
@@ -1118,6 +1121,42 @@ impl Calls {
         place: impl Fn(usize) -> Option<Place>,
         fixed: &[(DescriptorIndex, DescriptorIndex, f64)],
     ) -> Result<SmallSignalDescriptor, VmError> {
+        self.realize_method(statics, place, fixed, None)
+    }
+
+    pub(crate) fn realize_study(
+        &self,
+        statics: &[f64],
+        place: impl Fn(usize) -> Option<Place>,
+        method: PzMethod,
+    ) -> Result<(SmallSignalDescriptor, Vec<PzOperator>), VmError> {
+        let mut operators = BTreeMap::new();
+        for &(cut, class) in &self.cuts {
+            if let Some(operator) = method.inspect(cut, &self.transfers[class])? {
+                let site = match operator {
+                    PzOperator::Sampled { filter, .. } => filter,
+                    PzOperator::DelayPade { buffer, .. } => buffer,
+                };
+                if let Some(previous) = operators.insert(site, operator)
+                    && previous != operator
+                {
+                    return Err(VmError::InconsistentDescriptor(format!(
+                        "operator {site} has inconsistent timing"
+                    )));
+                }
+            }
+        }
+        let descriptor = self.realize_method(statics, place, &[], Some(method))?;
+        Ok((descriptor, operators.into_values().collect()))
+    }
+
+    fn realize_method(
+        &self,
+        statics: &[f64],
+        place: impl Fn(usize) -> Option<Place>,
+        fixed: &[(DescriptorIndex, DescriptorIndex, f64)],
+        method: Option<PzMethod>,
+    ) -> Result<SmallSignalDescriptor, VmError> {
         // The columns each call's output reaches, directly or through later
         // calls; a call's own column is among them.
         let mut reach: Vec<Vec<DescriptorIndex>> = vec![Vec::new(); self.cuts.len()];
@@ -1145,7 +1184,7 @@ impl Calls {
 
         let mut ddt_cuts = BTreeSet::new();
         loop {
-            match self.realize_with(&reach, statics, &place, fixed, &ddt_cuts)? {
+            match self.realize_with(&reach, statics, &place, fixed, &ddt_cuts, method)? {
                 Ok(descriptor) => return Ok(descriptor),
                 Err(slot) => {
                     ddt_cuts.insert(slot);
@@ -1163,6 +1202,7 @@ impl Calls {
         place: &impl Fn(usize) -> Option<Place>,
         fixed: &[(DescriptorIndex, DescriptorIndex, f64)],
         ddt_cuts: &BTreeSet<usize>,
+        method: Option<PzMethod>,
     ) -> Result<Result<SmallSignalDescriptor, usize>, VmError> {
         // The sites that cut, in a fixed order, so every backend numbers the
         // states alike whatever order its compiled code met them in.
@@ -1176,6 +1216,14 @@ impl Calls {
                 Cut::Integral(Some(slot)) => Site::Idt(slot),
                 Cut::Laplace(filter) if !self.realization(class, filter)?.b.is_empty() => {
                     Site::Laplace(filter)
+                }
+                Cut::Zi(filter) if matches!(method, Some(PzMethod::Sampled { .. })) => {
+                    Site::Zi(filter)
+                }
+                Cut::Delay { buffer, delay }
+                    if matches!(method, Some(PzMethod::DelayPade { .. })) && delay > 0.0 =>
+                {
+                    Site::Delay(buffer, delay.to_bits())
                 }
                 _ => continue,
             };
@@ -1196,6 +1244,55 @@ impl Calls {
                     states.push(DescriptorStateKind::Idt { slot });
                     dynamics.push((state, state, Coefficient { g: 0.0, c: 1.0 }));
                     input.rows.push((state, -1.0));
+                }
+                Site::Delay(_, bits) => {
+                    // (1 + s*tau/2) q = in. The output is 2q - in.
+                    let state = states.len();
+                    states.push(DescriptorStateKind::Auxiliary);
+                    dynamics.push((
+                        state,
+                        state,
+                        Coefficient {
+                            g: 1.0,
+                            c: f64::from_bits(bits) * 0.5,
+                        },
+                    ));
+                    input.rows.push((state, -1.0));
+                }
+                Site::Zi(filter) => {
+                    // A(z^-1) w = in, y = B(z^-1) w. Use an algebraic
+                    // w[0] and q[k] = z^-k w. Keeping a0 in the pencil
+                    // avoids rounding feedback coefficients or dividing
+                    // by tiny leading terms. The variable is u=z-1.
+                    let Some(Transfer::Zi(_, zi)) = self
+                        .transfers
+                        .iter()
+                        .find(|t| matches!(t, Transfer::Zi(id, _) if *id == filter))
+                    else {
+                        return Err(VmError::InvalidInstruction(
+                            "a zi cut has no sampled transfer",
+                        ));
+                    };
+                    let (num, den, _, _) = zi.definition();
+                    let first = states.len();
+                    states.push(DescriptorStateKind::Auxiliary);
+                    input.rows.push((first, -1.0));
+                    for (k, &coefficient) in den.iter().enumerate() {
+                        dynamics.push((
+                            first,
+                            first + k,
+                            Coefficient {
+                                g: coefficient,
+                                c: 0.0,
+                            },
+                        ));
+                    }
+                    for k in 1..num.len().max(den.len()) {
+                        let row = first + k;
+                        states.push(DescriptorStateKind::Auxiliary);
+                        dynamics.push((row, row, Coefficient { g: 1.0, c: 1.0 }));
+                        dynamics.push((row, row - 1, Coefficient { g: -1.0, c: 0.0 }));
+                    }
                 }
                 Site::Laplace(filter) => {
                     let class = self
@@ -1287,6 +1384,35 @@ impl Calls {
                                 .collect(),
                         }
                         .plus(&feedthrough)
+                    }
+                }
+                Cut::Zi(filter) if matches!(method, Some(PzMethod::Sampled { .. })) => {
+                    let first = connect(&mut sites, Site::Zi(filter), &input, reach)?.rows[0].0;
+                    let Transfer::Zi(_, zi) = &self.transfers[class] else {
+                        return Err(VmError::InvalidInstruction(
+                            "a zi cut has no sampled transfer",
+                        ));
+                    };
+                    let (num, _, _, _) = zi.definition();
+                    Form {
+                        scalar: Coefficient::default(),
+                        states: num
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, b)| **b != 0.0)
+                            .map(|(i, &b)| (first + i, Coefficient { g: b, c: 0.0 }))
+                            .collect(),
+                    }
+                }
+                Cut::Delay { buffer, delay }
+                    if matches!(method, Some(PzMethod::DelayPade { .. })) =>
+                {
+                    if delay == 0.0 {
+                        input
+                    } else {
+                        let site = Site::Delay(buffer, delay.to_bits());
+                        let state = connect(&mut sites, site, &input, reach)?.rows[0].0;
+                        Form::state(state, Coefficient { g: 2.0, c: 0.0 }).plus(&input.scaled(-1.0))
                     }
                 }
                 Cut::Zi(_) => return Err(VmError::NonRationalOperator(ZI)),

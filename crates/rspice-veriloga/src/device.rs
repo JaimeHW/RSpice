@@ -33,7 +33,9 @@
 //! targeted audit before expanding that boundary.
 
 mod ddt_history;
+mod pole_zero;
 pub use ddt_history::DdtHistory;
+pub use pole_zero::{PzMethod, PzOperator, PzStudyDescriptor};
 
 use crate::canonical_ir::CanonicalIrArtifact;
 #[cfg(all(
@@ -7675,6 +7677,15 @@ impl VerilogADevice {
         &mut self,
         circuit_voltages: &[f64],
     ) -> Result<crate::vm::SmallSignalDescriptor, VmError> {
+        self.measure_pz_descriptor(circuit_voltages, None)
+            .map(|(descriptor, _)| descriptor)
+    }
+
+    fn measure_pz_descriptor(
+        &mut self,
+        circuit_voltages: &[f64],
+        method: Option<PzMethod>,
+    ) -> Result<(crate::vm::SmallSignalDescriptor, Vec<PzOperator>), VmError> {
         use crate::small_signal::{Calls, Place, SmallSignalDynamics};
         use crate::vm::DescriptorIndex;
 
@@ -7685,7 +7696,9 @@ impl VerilogADevice {
             )));
         }
         let blockers = self.small_signal_descriptor_blockers();
-        if let Some(&blocker) = blockers.iter().find(|&&op| op != crate::vm::IDTMOD) {
+        if method.is_none()
+            && let Some(&blocker) = blockers.iter().find(|&&op| op != crate::vm::IDTMOD)
+        {
             return Err(VmError::NonRationalOperator(blocker));
         }
         self.measure_small_signal(circuit_voltages, |layout, base, run, transfer| {
@@ -7700,11 +7713,18 @@ impl VerilogADevice {
                     key: layout.keys[entry],
                 })
             };
+            if let Some(method) = method {
+                let calls = Calls::measure(base, run, transfer)?;
+                return calls.realize_study(&base.entries, place, method);
+            }
             let dynamics = SmallSignalDynamics::measure(base, &mut *run, transfer)?;
             if let Some(descriptor) = dynamics.capacitive(&base.entries, place, &[]) {
-                return descriptor;
+                return Ok((descriptor?, Vec::new()));
             }
-            Calls::measure(base, run, transfer)?.realize(&base.entries, place, &[])
+            Ok((
+                Calls::measure(base, run, transfer)?.realize(&base.entries, place, &[])?,
+                Vec::new(),
+            ))
         })
     }
 
