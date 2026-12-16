@@ -274,10 +274,10 @@ if __name__ == "__main__":
     parser.add_argument("--followup", choices=runner.MODES,
                         help="separate 1,241-observation follow-up and harness self-tests")
     parser.add_argument("--followup-out", type=Path, help="new directory for fresh JSON and prior replay TSVs")
-    parser.add_argument("--followup-cli", type=Path, help="shipped binary for --followup principal")
+    parser.add_argument("--followup-cli", type=Path, help="shipped binary for --followup principal or release")
     args = parser.parse_args()
-    if args.followup_cli and args.followup != "principal":
-        parser.error("--followup-cli is only for --followup principal")
+    if args.followup_cli and args.followup not in ("principal", "release"):
+        parser.error("--followup-cli is only for --followup principal or release")
     if args.followup_out and not args.followup:
         parser.error("--followup-out requires --followup")
     check_inventory()

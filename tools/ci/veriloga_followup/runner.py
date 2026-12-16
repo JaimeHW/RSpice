@@ -40,8 +40,6 @@ def build(route, mode, target):
     if route == "cli":
         package, name = "rspice-cli", "rspice"
         command = ["build", "--bin", name]
-        if mode == "release":
-            command.append("--release")
     elif route == "wasmi":
         package, name = "rspice-veriloga", "rspice_veriloga"
         command = ["test", "--no-run", "--lib", "--features", "wasm-jit"]
@@ -49,6 +47,8 @@ def build(route, mode, target):
         package, name = "rspice-core", "veriloga"
         features = "veriloga-native" if route == "native" else "veriloga"
         command = ["test", "--no-run", "--test", name, "--features", features]
+    if mode in ("principal", "release"):
+        command.append("--release")
     command = ["cargo", *command, "--locked", "-p", package, "--message-format=json-render-diagnostics"]
     env = {**os.environ, "CARGO_TARGET_DIR": str(target)}
     raw = subprocess.check_output(command, cwd=ROOT, env=env, encoding="utf-8", timeout=3600)
@@ -59,6 +59,8 @@ def build(route, mode, target):
         and entry["target"]["name"] == name
         and entry["executable"]
     ]
+    if mode in ("release", "principal") and artifact["profile"]["opt_level"] == "0":
+        raise ValueError(f"{route}: unoptimized release artifact")
     exe = Path(artifact["executable"]).resolve(strict=True)
     return {
         "path": str(exe),
@@ -69,6 +71,12 @@ def build(route, mode, target):
         "profile": artifact["profile"],
         "fresh": artifact["fresh"],
     }
+
+
+def check_cli_version(version, target, profile, commit):
+    expected = f"({target}, {profile} build, commit {commit})"
+    if not version.startswith("rspice ") or not version.endswith(expected):
+        raise ValueError(f"CLI version {version!r} does not identify this build {expected}")
 
 
 def validate(cases, report, nonce):
@@ -129,6 +137,14 @@ def self_tests(cases):
         ("wrong postfix", [native, dynamic, dict(wasm, postfix=[0, 0, 0])]),
         ("bad Wasm status", [native, dynamic, dict(wasm, values=[1, *w.expected[1:]])]),
     ]
+    for profile, commit in [("debug", "current"), ("release", "old")]:
+        try:
+            check_cli_version(
+                f"rspice 0.1 (host, {profile} build, commit {commit})", "host", "release", "current"
+            )
+        except ValueError:
+            continue
+        raise AssertionError("accepted CLI with the wrong profile or commit")
     for name, rows in bad:
         try:
             validate(test, {"run": "old" if name == "stale" else "fresh", "rows": rows}, "fresh")
@@ -187,6 +203,7 @@ def run(mode, destination, cli, check_dec16):
         "cargo": output("cargo", "-Vv"),
         "target": os.environ.get("CARGO_BUILD_TARGET")
         or output("rustc", "-vV").split("host: ")[1].splitlines()[0],
+        "cache": "Fresh per-route RSPICE_VERILOGA_CACHE_DIR reused only for the warm replay",
         "workers": {},
     }
     if mode == "release" and metadata["changes"]:
@@ -203,13 +220,17 @@ def run(mode, destination, cli, check_dec16):
                 workers[route] = {
                     "path": str(path),
                     "sha256": sha256(path),
-                    "version": output(path, "--version"),
                     "build": "supplied release CLI",
                 }
             else:
                 # The smoke job reuses the existing single native CI lane.
                 target = root if mode == "smoke" else root / "followup-build" / route
                 workers[route] = build(route, mode, target)
+            if route == "cli":
+                version = output(workers[route]["path"], "--version")
+                profile = "release" if mode in ("principal", "release") else "debug"
+                check_cli_version(version, metadata["target"], profile, metadata["commit"])
+                workers[route]["version"] = version
         metadata["workers"][round_name] = workers
         write_json(directory / f"{round_name}-workers.json", metadata)
         nonce = run_id + "-" + round_name
