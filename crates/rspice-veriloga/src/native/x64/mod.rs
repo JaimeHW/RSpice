@@ -4808,8 +4808,12 @@ endmodule
             refused.is_some(),
             "fixture must exercise the production fallback"
         );
-        let (live, unpublished) =
-            finite_oracle_variable_coverage(&runtime.model, &runtime.canonical_ir).unwrap();
+        let (live, unpublished) = finite_oracle_variable_coverage(
+            &runtime.model,
+            &runtime.canonical_ir,
+            refused.is_some(),
+        )
+        .unwrap();
         let derivative = runtime
             .model
             .variable_names
@@ -4892,17 +4896,29 @@ endmodule
                     path.display()
                 )
             });
-        let native = compile_model_with_canonical_ir(&runtime.model, &runtime.canonical_ir)
+        // Capture the route while lowering. Rebuilding the plan just to find
+        // out which variables it published costs a second full lowering.
+        let (plan, refused) =
+            build_default_model_plan_reported(&runtime.model, &runtime.canonical_ir)
+                .map_err(|error| format!("{name}: native plan: {error}"))?;
+        let native = super::compile_model_plan(&runtime.model, &plan)
             .unwrap_or_else(|error| panic!("native x64 compile oracle model {name}: {error}"));
+        drop(plan);
+        let coverage = finite_oracle_variable_coverage(
+            &runtime.model,
+            &runtime.canonical_ir,
+            refused.is_some(),
+        )?;
         let mut context = native_model_benchmark_context(&runtime.model, name);
         resolve_native_parameter_defaults(&runtime.model, &native, &mut context);
 
-        let stats = assert_native_matches_bytecode_finite_entries(
+        let stats = compare_finite_entries(
             &runtime.model,
             &runtime.canonical_ir,
             &native,
             context,
             name,
+            &coverage,
         )
         .map_err(|error| format!("{name}: finite native oracle failed: {error}"))?;
         eprintln!(
@@ -5838,17 +5854,15 @@ endmodule
     fn finite_oracle_variable_coverage(
         model: &CompiledModel,
         artifact: &CanonicalIrArtifact,
+        postfix: bool,
     ) -> Result<(Vec<bool>, usize), String> {
         let canonical_branch_unknown_map =
             canonical_branch_unknown_runtime_map(model, &artifact.mir)
                 .map_err(|error| error.to_string())?;
         let limits = NativeLoweringLimits::for_model(model)
             .with_canonical_branch_unknown_map(&canonical_branch_unknown_map);
-        // Reconstruct the selected production route, including whole-model
-        // postfix fallback. Preserve every live assignment slot for that route.
-        let (_, refused) = build_default_model_plan_reported(model, artifact)
-            .map_err(|error| error.to_string())?;
-        let policy = if refused.is_some() {
+        // Preserve every live assignment slot for the selected production route.
+        let policy = if postfix {
             AssignmentRootPolicy::PostfixEntries
         } else if crate::jit::plan_builder::requires_source_evaluation(model) {
             // This route publishes source values and evaluates task arguments
@@ -5900,8 +5914,21 @@ endmodule
         base_context: VmContext,
         name: &str,
     ) -> Result<FiniteOracleStats, String> {
-        let (live_variables, unpublished_observation_scratch) =
-            finite_oracle_variable_coverage(model, artifact)?;
+        let (_, refused) = build_default_model_plan_reported(model, artifact)
+            .map_err(|error| error.to_string())?;
+        let coverage = finite_oracle_variable_coverage(model, artifact, refused.is_some())?;
+        compare_finite_entries(model, artifact, native, base_context, name, &coverage)
+    }
+
+    fn compare_finite_entries(
+        model: &CompiledModel,
+        artifact: &CanonicalIrArtifact,
+        native: &NativeModel,
+        base_context: VmContext,
+        name: &str,
+        coverage: &(Vec<bool>, usize),
+    ) -> Result<FiniteOracleStats, String> {
+        let (live_variables, unpublished_observation_scratch) = coverage;
         let mut bytecode_context = base_context.clone();
         bytecode_context.clear_currents();
         bytecode_context
@@ -5924,14 +5951,14 @@ endmodule
         // hundreds of non-finite variables that this oracle then has to skip.
         vm.context.analysis_initial_step = true;
         vm.context.begin_stateful_evaluation();
-        execute_bytecode_assignment_steps(&mut vm, &pre_current_assignment_steps)
+        execute_bytecode_assignment_steps(&mut vm, pre_current_assignment_steps)
             .map_err(|error| error.to_string())?;
         vm.context
             .commit_initialization()
             .map_err(|error| error.to_string())?;
         vm.context.analysis_initial_step = false;
         vm.context.begin_stateful_evaluation();
-        execute_bytecode_assignment_steps(&mut vm, &pre_current_assignment_steps)
+        execute_bytecode_assignment_steps(&mut vm, pre_current_assignment_steps)
             .map_err(|error| error.to_string())?;
 
         let mut native_context = base_context;
@@ -5965,7 +5992,7 @@ endmodule
         }
 
         let mut stats = FiniteOracleStats {
-            unpublished_observation_scratch,
+            unpublished_observation_scratch: *unpublished_observation_scratch,
             ..FiniteOracleStats::default()
         };
         for (index, is_live) in live_variables.iter().copied().enumerate() {
@@ -6473,14 +6500,14 @@ endmodule
     fn split_bytecode_assignment_steps_at_completed_current(
         steps: &[AssignmentStep],
         num_variables: usize,
-    ) -> (Vec<AssignmentStep>, Vec<bool>) {
+    ) -> (&[AssignmentStep], Vec<bool>) {
         let split = steps
             .iter()
             .position(bytecode_assignment_step_reads_current)
             .unwrap_or(steps.len());
         let mut post_targets = vec![false; num_variables];
         mark_bytecode_assignment_targets(&steps[split..], &mut post_targets);
-        (steps[..split].to_vec(), post_targets)
+        (&steps[..split], post_targets)
     }
 
     fn preallocate_native_benchmark_context(context: &mut VmContext, model: &CompiledModel) {
