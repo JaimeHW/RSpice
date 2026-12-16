@@ -211,6 +211,7 @@ pub enum AnalogEffectError {
     ArgumentLimit,
     AllocationFailed,
     MissingTaskHost,
+    MissingFileHost,
 }
 
 impl fmt::Display for AnalogEffectError {
@@ -218,6 +219,7 @@ impl fmt::Display for AnalogEffectError {
         formatter.write_str(match self {
             Self::InvalidTime => "analog system-task execution time must be finite",
             Self::InvalidArgument => "analog system-task argument is invalid",
+            Self::MissingFileHost => "generated Verilog-A file I/O requires a host AnalogFileTable",
             Self::EvaluationFailed => "analog system-task candidate evaluation failed",
             Self::CallLimit => "analog system tasks exceeded the pending-call limit",
             Self::ArgumentLimit => "analog system tasks exceeded the argument-memory limit",
@@ -251,6 +253,9 @@ pub struct AnalogEffectJournal {
     debug_bytes: usize,
     failure: Option<AnalogEffectError>,
     evaluation_in_progress: bool,
+    /// Generated models share the same rollback unit for file handles and
+    /// invocations. Executable devices keep their file table separately.
+    generated_files: Option<generated::GeneratedFiles>,
 }
 
 impl Clone for AnalogEffectJournal {
@@ -270,6 +275,7 @@ impl Clone for AnalogEffectJournal {
             debug_bytes: self.debug_bytes,
             failure: self.failure,
             evaluation_in_progress: self.evaluation_in_progress,
+            generated_files: self.generated_files.clone(),
         }
     }
 }
@@ -351,6 +357,9 @@ impl AnalogEffectJournal {
 
     /// Start a new candidate evaluation or reject the current candidate.
     pub fn discard_candidate(&mut self) {
+        if let Some(files) = &mut self.generated_files {
+            files.pending = false;
+        }
         self.candidate.clear();
         self.candidate_bytes = 0;
         self.failure = None;
@@ -361,6 +370,9 @@ impl AnalogEffectJournal {
     /// every-evaluation calls of evaluations that ran stay for the next
     /// acceptance to publish.
     pub fn reset_analysis(&mut self) {
+        if let Some(files) = &mut self.generated_files {
+            files.table_mut().reset_analysis();
+        }
         self.discard_candidate();
         self.accepted.clear();
         self.accepted_bytes = 0;
@@ -448,6 +460,12 @@ impl AnalogEffectJournal {
             self.validate_candidate().is_ok(),
             "task acceptance requires a valid candidate"
         );
+        if let Some(files) = &mut self.generated_files
+            && files.pending
+        {
+            files.table_mut().accept();
+            files.pending = false;
+        }
         self.accepted.append(&mut self.debug);
         self.accepted.append(&mut self.candidate);
         self.accepted_bytes += self.candidate_bytes + self.debug_bytes;
@@ -472,6 +490,10 @@ impl AnalogEffectJournal {
             || !self.debug.is_empty()
             || self.failure.is_some()
             || self.evaluation_in_progress
+            || self
+                .generated_files
+                .as_ref()
+                .is_some_and(|files| files.pending)
     }
 
     /// Keep the every-evaluation calls `rejected` holds in place of this
