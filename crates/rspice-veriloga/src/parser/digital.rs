@@ -1613,7 +1613,7 @@ impl Parser<'_> {
     }
 
     /// The expression that reads exactly what an assignment target writes.
-    fn lvalue_as_expression(target: &DigitalLValue) -> Expression {
+    pub(super) fn lvalue_as_expression(target: &DigitalLValue) -> Expression {
         match target {
             DigitalLValue::Identifier { name, span } => Expression::Identifier(Identifier {
                 name: name.clone(),

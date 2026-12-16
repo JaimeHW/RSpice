@@ -754,6 +754,20 @@ impl DigitalElaborator<'_> {
             &parent_scope.connections,
             path,
         )?;
+        if !child_source.empty_ports.is_empty() {
+            for (port, actual) in child.ports.iter().zip(&connections) {
+                if let Some(actual) = actual
+                    && child_source.empty_ports.contains(&port.name)
+                {
+                    return Err(semantic_error(
+                        SemanticErrorKind::InvalidContribution(format!(
+                            "empty port slot of instance '{path}' cannot be connected"
+                        )),
+                        actual.span(),
+                    ));
+                }
+            }
+        }
         let borrowed: Vec<_> = connections.iter().map(Option::as_ref).collect();
         let parent_source = ancestors
             .last()

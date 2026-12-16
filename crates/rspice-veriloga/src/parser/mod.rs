@@ -19,6 +19,7 @@ mod hierarchical_names;
 mod implicit_nets;
 mod packages;
 mod paramset;
+mod port_mappings;
 mod scope_rules;
 mod specify;
 mod udp;
@@ -819,8 +820,9 @@ impl<'a> Parser<'a> {
         };
 
         // Optional port list
+        let mut mappings = Vec::new();
         if self.check(TokenKind::LParen) {
-            self.parse_port_list(&mut module)?;
+            self.parse_port_list(&mut module, &mut mappings)?;
         }
         module.attributes = self.parse_attributes()?;
         self.expect(TokenKind::Semicolon)?;
@@ -862,6 +864,7 @@ impl<'a> Parser<'a> {
             module.identifier_uses = self.identifier_uses(first_token);
         }
         module.hierarchical_names = std::mem::take(&mut self.hierarchical_names);
+        port_mappings::lower(&mut module, mappings)?;
         module.reserved_identifiers = self.authored_identifiers.clone();
         implicit_nets::declare(&mut module, &self.net_defaults)?;
 
@@ -891,11 +894,16 @@ impl<'a> Parser<'a> {
 
     /// Parse port list: (port1, port2, ...) or ANSI style
     /// (inout electrical p, inout electrical n)
-    fn parse_port_list(&mut self, module: &mut Module) -> Result<(), ParseError> {
+    fn parse_port_list(
+        &mut self,
+        module: &mut Module,
+        mappings: &mut Vec<port_mappings::Mapping>,
+    ) -> Result<(), ParseError> {
         self.expect(TokenKind::LParen)?;
 
         // Direction/discipline carried forward for ANSI-style bare names
         let mut ansi_context: Option<AnsiPortContext> = None;
+        let mut seen = std::collections::HashSet::new();
 
         if !self.check(TokenKind::RParen) {
             loop {
@@ -974,24 +982,9 @@ impl<'a> Parser<'a> {
                         net_type,
                         nettype,
                     });
+                } else if ansi_context.is_none() {
+                    self.parse_non_ansi_port(module, mappings, &mut seen)?;
                 } else {
-                    if ansi_context.is_none()
-                        && (matches!(
-                            self.current().kind,
-                            TokenKind::Dot
-                                | TokenKind::LBrace
-                                | TokenKind::Comma
-                                | TokenKind::RParen
-                        ) || self.peek_is(TokenKind::LBracket))
-                    {
-                        return Err(self.error(ParseErrorKind::UnsupportedConstruct {
-                            context: "non-ANSI module port mapping".into(),
-                            found: "explicit port expressions and empty slots in a module header \
-                                    require separate external and internal bindings. Declare one \
-                                    name per port and wire aliases or concatenations inside the module"
-                                .into(),
-                        }));
-                    }
                     let name: SmolStr = self.expect_identifier("port name")?.into();
                     module.ports.push(Port {
                         name: name.clone(),
@@ -1031,23 +1024,6 @@ impl<'a> Parser<'a> {
         }
 
         self.expect(TokenKind::RParen)?;
-        if ansi_context.is_none() && module.ports.len() > 1 {
-            let mut names = std::collections::HashSet::with_capacity(module.ports.len());
-            for port in &module.ports {
-                if !names.insert(&port.name) {
-                    return Err(ParseError::new(
-                        ParseErrorKind::UnsupportedConstruct {
-                            context: "non-ANSI module port mapping".into(),
-                            found: format!(
-                                "repeated terminal `{}` needs a distinct external name for each port",
-                                port.name
-                            ),
-                        },
-                        port.span,
-                    ));
-                }
-            }
-        }
         Ok(())
     }
 

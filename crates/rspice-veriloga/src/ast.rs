@@ -442,6 +442,8 @@ pub struct Module {
     pub generate_template: Option<Box<GenerateTemplate>>,
     /// Authored tokens reserved against internal symbol allocation.
     pub(crate) reserved_identifiers: std::sync::Arc<std::collections::HashSet<SmolStr>>,
+    /// Non-ANSI empty header positions accept only omitted connections.
+    pub(crate) empty_ports: Vec<SmolStr>,
     /// Provider data carried through generate expansion and instance specialization.
     pub(crate) noise_resources: Option<std::sync::Arc<crate::noise_spectrum::Resources>>,
     /// Structured source references, interned under collision-free AST symbols.
@@ -665,6 +667,7 @@ impl Module {
             generate_template: None,
             hierarchical_names: Default::default(),
             reserved_identifiers: Default::default(),
+            empty_ports: Vec::new(),
             noise_resources: None,
             hierarchical_scopes: Default::default(),
             pending_hierarchical_references: Default::default(),
