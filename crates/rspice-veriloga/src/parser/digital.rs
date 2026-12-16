@@ -362,6 +362,11 @@ impl Parser<'_> {
                 self.current_span(),
             ));
         }
+        if self.check(TokenKind::LBracket) {
+            return Err(self.unsupported_current(
+                "multiple packed dimensions on a digital declaration. Flatten the packed ranges into one vector or use unpacked dimensions after the identifier",
+            ));
+        }
         loop {
             let item_start = self.current_span();
             let name: SmolStr = self.expect_identifier("declared name")?.into();

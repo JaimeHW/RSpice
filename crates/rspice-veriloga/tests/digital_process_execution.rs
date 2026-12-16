@@ -9272,3 +9272,12 @@ endmodule"#,
     assert_eq!(h.get("first.result"), "011");
     assert_eq!(h.get("second.result"), "101");
 }
+
+#[test]
+fn multiple_packed_dimensions_report_the_unsupported_declaration() {
+    let error = VerilogACompiler::default()
+        .compile_canonical_ir_module("module m; reg [1:4][7:0] x; endmodule", None)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("multiple packed dimensions"), "{error}");
+}
