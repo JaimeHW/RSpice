@@ -1015,6 +1015,56 @@ endmodule
     }
 
     #[test]
+    fn circular_noise_tracks_the_sum_of_independent_calls_before_wrapping() {
+        let file = ModelFile::new(
+            "shared",
+            r#"
+`include "disciplines.vams"
+module shared(a, b, phase, mirror, n);
+  inout a, b, phase, mirror, n; electrical a, b, phase, mirror, n;
+  real x, y, z;
+  analog begin
+    x = white_noise(1e-18, "same");
+    y = white_noise(1e-18, "same");
+    z = idtmod(1e13 * (x - 2.0*y), 0.25, 1.0, -0.5);
+    I(a, n) <+ V(a, n) + x;
+    I(b, n) <+ V(b, n) + y;
+    I(phase, n) <+ V(phase, n) - z;
+    I(mirror, n) <+ V(mirror, n) + 2.0*z;
+  end
+endmodule
+"#,
+        );
+        let deck = format!(
+            "joint noise\nx1 a b phi mirror 0 shared\n.va \"{}\" shared\n.tran 1n 32n NOISEFMAX=500meg NOISESEED=7\n.end\n",
+            file.deck_path()
+        );
+        let result = run(&deck, 32e-9, NT);
+        let x = held_samples(&result, "a", NT);
+        let y = held_samples(&result, "b", NT);
+        let phase = held_samples(&result, "phi", NT);
+        let mirror = held_samples(&result, "mirror", NT);
+        assert_ne!(x, y);
+        let mut expected = 0.25;
+        for k in 1..=32 {
+            expected = (expected - (x[&k] - 2.0 * y[&k]) * NT * 1e13 + 0.5).rem_euclid(1.0) - 0.5;
+            assert!(
+                (phase[&k] - expected).abs() < 1e-9,
+                "joint phase {k}: {} vs {expected}",
+                phase[&k]
+            );
+            assert!(
+                (mirror[&k] + 2.0 * expected).abs() < 1e-9,
+                "joint mirror {k}"
+            );
+        }
+        assert_noise_checkpoint(
+            &Netlist::parse(&deck).unwrap(),
+            &["a", "b", "phi", "mirror"],
+        );
+    }
+
+    #[test]
     fn circular_noise_tracks_only_a_stationary_deterministic_phase() {
         let error = refused(
             "drifting",

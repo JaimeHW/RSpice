@@ -636,7 +636,7 @@ const fn renderable(condition: &'static str, evidence: &'static [&'static str]) 
 
 const NATIVE_RENDERABLE: &str = "every native noise mechanism the transient-noise render plan can render: white, flicker and tabulated sources, without burst noise, BSIM4 tnoiMod=2 correlated thermal noise or a noise-only private row";
 
-const VERILOGA_RENDERABLE: &str = "white, flicker and tabulated Verilog-A noise, including ddt, idt, laplace_*, zi_*, fixed absdelay and stationary single-process idtmod paths with bias-independent dynamics";
+const VERILOGA_RENDERABLE: &str = "white, flicker and tabulated Verilog-A noise, including ddt, idt, laplace_*, zi_*, fixed absdelay and stationary idtmod paths with bias-independent dynamics and direct drives for shared wraps";
 
 /// The answer of one cell. Exhaustive over both axes, with no catch-all arm,
 /// so a new family or analysis does not compile until every cell of it is

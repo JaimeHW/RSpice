@@ -125,6 +125,10 @@ struct Stage {
     transfer: Transfer,
     zi_timing: (f64, bool),
     circular: Option<CircularCut>,
+    /// Process-local copies of a shared circular site all have a gain row.
+    /// The first reads the joint drive. Its peers contribute only their
+    /// other paths and use the reserved silent input at index zero.
+    shared: Option<usize>,
     history: VecDeque<Interval>,
     accepted: f64,
     prior_input: f64,
@@ -215,6 +219,7 @@ impl Calls {
                 transfer,
                 zi_timing,
                 circular,
+                shared: None,
                 history: VecDeque::new(),
                 accepted: 0.0,
                 prior_input: 0.0,
@@ -264,10 +269,26 @@ fn with_spans<R>(len: usize, visit: impl FnOnce(&mut [Span]) -> R) -> R {
 }
 
 impl NoiseHistory {
-    pub(crate) fn circular_slots(&self) -> impl Iterator<Item = usize> + '_ {
-        self.stages
-            .iter()
-            .filter_map(|stage| stage.circular.map(|branch| branch.slot))
+    /// Each physical circular slot and its direct drive. A non-direct
+    /// drive needs upstream history, so it cannot be combined as a scalar.
+    pub fn circular_inputs(&self) -> impl Iterator<Item = (usize, Option<f64>)> + '_ {
+        self.stages.iter().filter_map(|stage| {
+            stage.circular.map(|branch| {
+                (
+                    branch.slot,
+                    stage.terms.prior.is_empty().then_some(stage.terms.input),
+                )
+            })
+        })
+    }
+
+    /// Associate every output of a physical slot with one shared drive.
+    pub fn share_circular_input(&mut self, slot: usize, index: usize) {
+        for stage in &mut self.stages {
+            if stage.circular.is_some_and(|branch| branch.slot == slot) {
+                stage.shared = Some(index);
+            }
+        }
     }
 
     /// Newly active processes have no input history before their activation.
@@ -395,7 +416,13 @@ impl NoiseHistory {
         self.outputs = current.outputs;
     }
 
-    fn values(&self, time: f64, source: f64, values: &mut [Span]) -> Result<(), VmError> {
+    fn values(
+        &self,
+        time: f64,
+        source: f64,
+        shared: &[f64],
+        values: &mut [Span],
+    ) -> Result<(), VmError> {
         let dt = time - self.time;
         for (i, stage) in self.stages.iter().enumerate() {
             if dt <= 0.0 {
@@ -414,9 +441,20 @@ impl NoiseHistory {
                     *delay,
                 ),
                 Transfer::Integral => {
+                    if stage.shared == Some(0) {
+                        values[i] = Span::held(0.0);
+                        continue;
+                    }
                     // The deterministic branch already contributes its
                     // initial phase. Inject only the wrapped displacement.
-                    let increment = 0.5 * (input.start + input.before_end) * dt;
+                    let increment = if let Some(group) = stage.shared {
+                        shared
+                            .get(group)
+                            .ok_or(VmError::InvalidInstruction("missing shared circular input"))?
+                            * dt
+                    } else {
+                        0.5 * (input.start + input.before_end) * dt
+                    };
                     let end = if let Some(branch) = stage.circular {
                         let raw = (branch.phase + stage.accepted) + increment;
                         let phase = rspice_veriloga_runtime::arithmetic::IdtModOrigin::ZERO
@@ -469,10 +507,11 @@ impl NoiseHistory {
         &self,
         time: f64,
         source: f64,
+        shared: &[f64],
         mut visit: impl FnMut(usize, f64),
     ) -> Result<(), VmError> {
         with_spans(self.stages.len(), |values| {
-            self.values(time, source, values)?;
+            self.values(time, source, shared, values)?;
             for (i, output) in self.outputs.iter().enumerate() {
                 visit(i, output.value(source, values).end);
             }
@@ -482,11 +521,15 @@ impl NoiseHistory {
 
     /// Accept the interval once, before the bias refresh changes its gains.
     pub fn commit(&mut self, time: f64, source: f64) -> Result<(), VmError> {
+        self.commit_shared(time, source, &[])
+    }
+
+    pub fn commit_shared(&mut self, time: f64, source: f64, shared: &[f64]) -> Result<(), VmError> {
         if time <= self.time {
             return Ok(());
         }
         with_spans(self.stages.len(), |values| {
-            self.values(time, source, values)?;
+            self.values(time, source, shared, values)?;
             for (i, stage) in self.stages.iter_mut().enumerate() {
                 let input = stage.terms.value(source, &values[..i]);
                 match &mut stage.transfer {
@@ -563,6 +606,7 @@ mod tests {
                 transfer: transfer.clone(),
                 zi_timing: (0.0, false),
                 circular: None,
+                shared: None,
                 history: VecDeque::new(),
                 accepted: 0.0,
                 prior_input: 0.0,
@@ -581,7 +625,7 @@ mod tests {
 
     fn probe(path: &NoiseHistory, time: f64, source: f64) -> f64 {
         let mut result = f64::NAN;
-        path.evaluate(time, source, |_, value| result = value)
+        path.evaluate(time, source, &[], |_, value| result = value)
             .unwrap();
         result
     }

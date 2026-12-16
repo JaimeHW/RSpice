@@ -88,7 +88,7 @@
 //! refused by name rather than approximated, because guessing the missing
 //! degree of freedom would be inventing physics:
 //!
-//! * moving phases and independent processes sharing an `idtmod` site, as
+//! * moving phases or multiple filtered drives of one `idtmod` site, as
 //!   `analysis.tran.noise.non_rational_shaping`; and one whose filter
 //!   dynamics move with the bias, as
 //!   `analysis.tran.noise.bias_dependent_shaping`;
@@ -488,7 +488,62 @@ impl TransientNoiseRuntime {
         self.refresh(circuit, solution, time, abort)?;
         #[cfg(feature = "veriloga")]
         if self.source_count() > first_new {
+            self.group_circular_inputs(installed_plan(circuit)?)?;
             self.schedule_history_clocks(_breakpoints, circuit, first_new, time, _tstop)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "veriloga")]
+    fn group_circular_inputs(
+        &self,
+        plan: &mut TransientDeviceNoise,
+    ) -> Result<(), SimulationError> {
+        // Every gradient has a process-local copy of its output graph.
+        // Distinguish physical state slots by instance and route. One copy
+        // owns the integral. The others still emit their unshared paths.
+        let mut groups = std::collections::BTreeMap::new();
+        for entry in &self.processes {
+            let Some(ShapedRealization::History(history)) = &entry.shaping else {
+                continue;
+            };
+            for (slot, gain) in history.circular_inputs() {
+                let key = (entry.key.route, entry.key.instance.as_str(), slot);
+                let members = groups.entry(key).or_insert_with(Vec::new);
+                if members.last() != Some(&(entry.slot, gain)) {
+                    members.push((entry.slot, gain));
+                }
+            }
+        }
+        plan.circular_drives.clear();
+        for ((_, instance, slot), members) in groups {
+            if members.len() < 2 {
+                continue;
+            }
+            if plan.circular_drives.is_empty() {
+                plan.circular_drives.push(Vec::new());
+            }
+            let index = plan.circular_drives.len();
+            let mut drive = Vec::with_capacity(members.len());
+            for (source, weight) in members {
+                let Some(weight) =
+                    weight.filter(|_| drive.last().is_none_or(|&(previous, _)| previous != source))
+                else {
+                    return Err(UnsupportedCapabilityError::new(
+                        "analysis.tran.noise.non_rational_shaping",
+                        format!("shared idtmod slot {slot} of instance '{instance}' needs a direct gain from each noise process"),
+                    ).for_analysis_kind(AnalysisKind::Tran).for_instance(instance.to_owned()).into());
+                };
+                let Some(NoiseShaping::History(history)) = &mut plan.sources_mut()[source].shaping
+                else {
+                    return Err(SimulationError::Circuit(
+                        "missing circular noise history".into(),
+                    ));
+                };
+                history.share_circular_input(slot, if drive.is_empty() { index } else { 0 });
+                drive.push((source, weight));
+            }
+            plan.circular_drives.push(drive);
         }
         Ok(())
     }
@@ -1606,6 +1661,8 @@ impl Engine {
             TransientDeviceNoise::new(grid.nt, grid.sample_count, injected)
                 .with_dormant_sources(plan.tracks_processes),
         );
+        #[cfg(feature = "veriloga")]
+        runtime.group_circular_inputs(installed_plan(circuit)?)?;
         // The catalog in hand is the one the operating point produced, so the
         // first amplitudes come from it rather than from a second collection.
         runtime.apply_native(circuit, &plan.native.elementary, 0.0)?;

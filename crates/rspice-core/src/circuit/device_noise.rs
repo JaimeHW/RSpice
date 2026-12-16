@@ -139,6 +139,7 @@ impl NoiseShaping {
         sample: usize,
         train: &NoiseTrain,
         amplitude: Value,
+        _shared: &[Value],
         mut visit: impl FnMut(usize, Value),
     ) {
         match self {
@@ -154,6 +155,7 @@ impl NoiseShaping {
                     .evaluate(
                         time,
                         -amplitude * train_sample(train, sample),
+                        _shared,
                         |i, value| visit(i, -value),
                     )
                     .is_err()
@@ -365,6 +367,9 @@ pub(crate) struct TransientDeviceNoise {
     /// Last accepted bias that actually updated the gains. Retain it with
     /// the filter state so a checkpoint can reconstruct exactly those gains.
     pub(crate) reference: Vec<Value>,
+    /// Direct process drives of shared circular sites, by physical slot.
+    #[cfg(feature = "veriloga")]
+    pub(crate) circular_drives: Vec<Vec<(usize, Value)>>,
 }
 
 impl std::fmt::Debug for TransientDeviceNoise {
@@ -398,6 +403,8 @@ impl TransientDeviceNoise {
             sources,
             dormant_sources: false,
             reference: Vec::new(),
+            #[cfg(feature = "veriloga")]
+            circular_drives: Vec::new(),
         }
     }
 
@@ -486,6 +493,28 @@ impl TransientDeviceNoise {
         train_sample(&source.train, index)
     }
 
+    /// Sum simultaneous draws before wrapping. Linear and single-source
+    /// models have no groups and need no scratch allocation.
+    fn shared_inputs(&self, _sample: usize) -> Vec<Value> {
+        #[cfg(feature = "veriloga")]
+        if !self.circular_drives.is_empty() {
+            return self
+                .circular_drives
+                .iter()
+                .map(|group| {
+                    group
+                        .iter()
+                        .map(|&(index, gain)| {
+                            let source = &self.sources[index];
+                            -source.amplitude * Self::unit_sample(source, _sample) * gain
+                        })
+                        .sum()
+                })
+                .collect();
+        }
+        Vec::new()
+    }
+
     /// The scaled current of one source at `time`, in amperes, before any
     /// injection gain — for a shaped source, its first output. Zero outside
     /// the run's noise window.
@@ -508,6 +537,7 @@ impl TransientDeviceNoise {
                 sample,
                 &source.train,
                 source.amplitude,
+                &self.shared_inputs(sample),
                 |output, value| {
                     if output == 0 {
                         first = value;
@@ -528,6 +558,8 @@ impl TransientDeviceNoise {
         let Some(sample) = self.sample_index(time) else {
             return Ok(());
         };
+        #[cfg(feature = "veriloga")]
+        let shared = self.shared_inputs(sample);
         for source in &mut self.sources {
             let InjectedNoiseSource {
                 train,
@@ -541,7 +573,7 @@ impl TransientDeviceNoise {
                 }
                 #[cfg(feature = "veriloga")]
                 Some(NoiseShaping::History(history)) => history
-                    .commit(time, -*amplitude * train_sample(train, sample))
+                    .commit_shared(time, -*amplitude * train_sample(train, sample), &shared)
                     .map_err(|error| format!("transient noise history at {time:e} s: {error}"))?,
                 None => {}
             }
@@ -590,6 +622,7 @@ impl TransientDeviceNoise {
         let Some(sample) = self.sample_index(time) else {
             return;
         };
+        let shared = self.shared_inputs(sample);
         for source in &self.sources {
             if let Some(shaping) = &source.shaping {
                 shaping.outputs_at(
@@ -597,6 +630,7 @@ impl TransientDeviceNoise {
                     sample,
                     &source.train,
                     source.amplitude,
+                    &shared,
                     |output, value| {
                         if let Some(injection) = source.injections.get(output) {
                             Self::stamp_injection(rhs, injection, value);
