@@ -349,7 +349,7 @@ mod tests {
 
     #[test]
     fn each_region_names_the_law_in_force() {
-        use LoadRegion::*;
+        use LoadRegion::{BelowKnee, BelowTurnOn, CurrentLimited, Off, Regulating};
         let gated = LoadLaw {
             turn_on: Some(3.0),
             ..law(LoadMode::ConstantCurrent, 0.5)
