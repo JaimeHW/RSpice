@@ -1,0 +1,26 @@
+{
+  "contract_sha256": "bfb341a9da69e1bfe2f678c272380191bec20f5fbe2ea0131ed2411f16ce5e6f",
+  "generators_sha256": {
+    "models.py": "06ce1817e29307edfcdba5705cb7d37f9574e011ddbd56285e0939af41d07c2b",
+    "signals.py": "d8b3e66dfeb0c9cec312549d66a62f5a46b11e73eee47fafc90cda3a5534d5f7"
+  },
+  "routes": {
+    "cli": 407,
+    "native": 412,
+    "vm": 412,
+    "wasmi": 10
+  },
+  "suites": {
+    "calculus": 87,
+    "complex": 180,
+    "coupled": 82,
+    "dynamic": 552,
+    "frontend": 171,
+    "main": 43,
+    "noise": 32,
+    "prior": 48,
+    "pulse": 36,
+    "wasm": 10
+  },
+  "total": 1241
+}

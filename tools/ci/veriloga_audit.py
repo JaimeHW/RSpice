@@ -264,12 +264,22 @@ def run_sar(executable):
 
 
 if __name__ == "__main__":
+    from veriloga_followup import runner
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--replay", type=Path, help="complete replay TSV, including SAR")
     parser.add_argument("--dec16", type=Path, nargs=3, metavar=("CLI", "VM", "NATIVE"),
                         help="December 16 CLI and branch-matrix replay TSVs")
     parser.add_argument("--sar", type=Path, help="run the full 32-code fixture with this rspice binary")
+    parser.add_argument("--followup", choices=runner.MODES,
+                        help="separate 1,241-observation follow-up and harness self-tests")
+    parser.add_argument("--followup-out", type=Path, help="new directory for fresh JSON and prior replay TSVs")
+    parser.add_argument("--followup-cli", type=Path, help="shipped binary for --followup principal")
     args = parser.parse_args()
+    if args.followup_cli and args.followup != "principal":
+        parser.error("--followup-cli is only for --followup principal")
+    if args.followup_out and not args.followup:
+        parser.error("--followup-out requires --followup")
     check_inventory()
     print("Inventoried 36 baseline cases, six independent review areas and reviewer cross-checks.")
     print("Inventoried December 16 separately: 30 CLI cases and 9 matrix cases per backend.")
@@ -285,3 +295,5 @@ if __name__ == "__main__":
         print("December 16 replay passed: 30 CLI, 9 VM, 9 native.")
     if args.sar:
         run_sar(args.sar)
+    if args.followup:
+        runner.run(args.followup, args.followup_out, args.followup_cli, check_dec16)
