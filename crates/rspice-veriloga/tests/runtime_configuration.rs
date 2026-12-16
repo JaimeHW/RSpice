@@ -372,7 +372,7 @@ fn simparam_required_queries_cannot_hide_missing_values_inside_ddx() {
 #[test]
 fn simparam_guard_updates_switch_current_and_potential_contributions() {
     use rspice_veriloga_runtime::GeneratedSimulationParameters;
-    for (contribution, expected) in [("I(p)<+2*V(p)", 4.0), ("V(p)<+2", 2.0)] {
+    for (contribution, switches) in [("I(p)<+2*V(p)", 0), ("V(p)<+2", 1)] {
         for assigned in [false, true] {
             let (declaration, assignment, guard) = if assigned {
                 ("real enabled;", "enabled=$simparam(\"gmin\")>1;", "enabled")
@@ -383,16 +383,50 @@ fn simparam_guard_updates_switch_current_and_potential_contributions() {
                 "module query(p); inout p; electrical p; {declaration} analog begin {assignment} if ({guard}) {contribution}; end endmodule"
             ));
             let mut device = model.device("GUARD", &[1]);
-            device.update_voltages(&[2.0]);
+            assert_eq!(model.switch_branch_variables.len(), switches);
+            assert_eq!(device.num_internal_nodes(), switches);
+            assert_eq!(device.num_branch_unknowns(), 0);
+            // The private switch current points from ground to p. Probe
+            // off the solution so a missing voltage constraint is visible.
+            let point: &[f64] = if switches == 1 {
+                device.set_internal_node_indices(&[2]);
+                &[3.0, 0.5]
+            } else {
+                &[2.0]
+            };
+            device.try_update_all_voltages(point).unwrap();
             for gmin in [0.0, 2.0, 0.0, 2.0] {
                 let mut parameters = GeneratedSimulationParameters::default();
                 parameters.set_gmin(gmin);
                 device.set_simulation_parameters(parameters);
-                assert_eq!(
-                    device.try_evaluate().unwrap(),
-                    vec![if gmin > 1.0 { expected } else { 0.0 }],
-                    "{contribution}, assigned={assigned}, gmin={gmin}"
-                );
+                let case = format!("{contribution}, assigned={assigned}, gmin={gmin}");
+                let enabled = gmin > 1.0;
+                let values = device.try_evaluate().unwrap();
+                let mut matrix = [[0.0; 2]; 2];
+                let mut rhs = [0.0; 2];
+                device
+                    .try_stamp(
+                        point,
+                        |r, c, value| matrix[r][c] += value,
+                        |r, value| rhs[r] += value,
+                    )
+                    .unwrap();
+                if switches == 0 {
+                    let gain = if enabled { 2.0 } else { 0.0 };
+                    assert_eq!(values, [2.0 * gain], "{case}");
+                    assert_eq!(matrix, [[gain, 0.0], [0.0; 2]], "{case}");
+                    assert_eq!(rhs, [0.0; 2], "{case}");
+                } else if enabled {
+                    // Inject the trial current and require V(p) = 2.
+                    assert_eq!(values, [0.5, -1.0], "{case}");
+                    assert_eq!(matrix, [[0.0, -1.0], [-1.0, 0.0]], "{case}");
+                    assert_eq!(rhs, [0.0, -2.0], "{case}");
+                } else {
+                    // No terminal current. Pin only the private unknown.
+                    assert_eq!(values, [0.0, 0.5], "{case}");
+                    assert_eq!(matrix, [[0.0; 2], [0.0, 1.0]], "{case}");
+                    assert_eq!(rhs, [0.0; 2], "{case}");
+                }
             }
         }
     }
