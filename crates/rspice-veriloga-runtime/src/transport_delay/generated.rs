@@ -5,7 +5,9 @@ use super::{
     DelayBuffer, DelayCandidate, DelayCheckpoint, DelayConfiguration, DelayEvaluation,
     MAX_DELAY_HISTORY_SAMPLES,
 };
-use crate::{GeneratedEvalContext, GeneratedFrequencyResponse, histories::Lanes};
+use crate::{
+    GeneratedEvalContext, GeneratedFrequencyResponse, PortableMath as _, histories::Lanes,
+};
 
 const TAG: f64 = 3.;
 
@@ -250,7 +252,7 @@ impl GeneratedFrequencyResponse for GeneratedDelay {
         if !phase.is_finite() {
             return Err("non-finite absdelay phase");
         }
-        let (im, re) = phase.sin_cos();
+        let (im, re) = phase.va_sin_cos();
         Ok((re, im))
     }
 }
