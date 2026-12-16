@@ -3008,7 +3008,7 @@ impl MixedSignalHost {
     /// [`Self::digital_feedback_since_trial_start`] counts every movement since
     /// the trial opened. That over-counts one kind: a drive that acts from the
     /// first instant after the timepoint that moves it — a D/A bridge's bit, a
-    /// converted output, a discrete read that takes its left limit — moved by
+    /// converted output, a discrete read or a deferred digital event — moved by
     /// the activity due at the trial's own timepoint. The solution there holds
     /// the drive from before it (`stamp_dac_bridges`, `left_limit_image`, the
     /// shared converter's `dac_bridge_ramp_value`), so the step onto a clock
@@ -3016,9 +3016,10 @@ impl MixedSignalHost {
     /// threshold an unrelated input crosses inside it keeps its own instant.
     /// Those drives count only from the image taken after that activity:
     /// what moves them later in the trial is a process a crossing of this
-    /// trial woke, which is the feedback the dating rule is for. A read that
-    /// sees the settled value — an analog event body's, a digital edge flag,
-    /// a sampled real — counts from the trial's start, as before.
+    /// trial woke, which is the feedback the dating rule is for. The event
+    /// pass sees settled flags and values, but its assignments cannot affect
+    /// the incoming solve. Only continuous samples of the analog solution
+    /// count from the trial's start.
     ///
     /// An operating point has no interval and no left limit; it answers as
     /// [`Self::digital_feedback_since_trial_start`] does.
@@ -3030,16 +3031,16 @@ impl MixedSignalHost {
         if trial.timestep_seconds <= 0.0 {
             return self.digital_feedback_since_trial_start();
         }
-        let settled_read_moved = self
+        let analog_sample_moved = self
             .discrete_inputs
             .iter()
             .zip(&trial.vectors.discrete_at_trial_start)
             .any(|(input, was)| {
-                !input.reads_left_limit()
+                input.analog_sample
                     && read_discrete_input(&self.state, input).map(f64::to_bits)
                         != was.map(f64::to_bits)
             });
-        if settled_read_moved {
+        if analog_sample_moved {
             return Ok(true);
         }
         if !trial.endpoint_imaged {
@@ -3063,7 +3064,7 @@ impl MixedSignalHost {
             .iter()
             .zip(&trial.vectors.discrete_after_endpoint)
             .any(|(input, was)| {
-                input.reads_left_limit()
+                !input.analog_sample
                     && read_discrete_input(&self.state, input).map(f64::to_bits)
                         != was.map(f64::to_bits)
             }))

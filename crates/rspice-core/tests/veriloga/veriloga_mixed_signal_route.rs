@@ -7131,29 +7131,44 @@ endmodule
 /// instant, not the edge's.
 #[test]
 fn an_unrelated_crossing_in_the_step_onto_a_da_edge_keeps_its_own_instant() {
+    check_crossing_beside_edge("");
+}
+
+/// An analog event subscribed to the digital edge also observes the
+/// settled bit at 50 ns. It cannot cause the preceding crossing.
+#[test]
+fn an_unrelated_crossing_keeps_its_instant_beside_a_deferred_event() {
+    check_crossing_beside_edge("@(posedge q) trigger=q;");
+}
+
+fn check_crossing_beside_edge(subscription: &str) {
     let model = ModelFile::new(
         "edge_beside_crossing",
-        r#"
+        &format!(
+            r#"
 `timescale 1ns/1ps
 `include "disciplines.vams"
-module edge_beside_crossing(d, q, at);
+module edge_beside_crossing(d, q, at, y);
     input d;
     wire d;
     output q;
     reg q;
-    inout at;
-    electrical at;
-    real seen;
+    inout at, y;
+    electrical at, y;
+    real seen, trigger;
     initial begin
         q = 1'b0;
         #50 q = 1'b1;
     end
     analog begin
         @(posedge d) seen = $abstime;
+        {subscription}
+        V(y) <+ trigger;
         V(at) <+ seen * 1e9;
     end
 endmodule
-"#,
+"#
+        ),
     );
     // A 0 to 2 V ramp over 99.8 ns; with a 2 V supply the A/D threshold is
     // 1 V, crossed at 49.9 ns.
@@ -7161,8 +7176,9 @@ endmodule
         "* an A/D crossing in the step that ends on a D/A edge\n\
          .param vcc=2\n\
          vin in 0 pwl(0 0 99.8n 2)\n\
-         x1 in q at edge_beside_crossing\n\
+         x1 in q at y edge_beside_crossing\n\
          rq q 0 1k\n\
+         ry y 0 1k\n\
          rat at 0 1k\n\
          .va \"{}\" edge_beside_crossing\n\
          .end\n",
@@ -7180,6 +7196,11 @@ endmodule
     assert!(
         rose > 50.0e-9 && rose < 50.1e-9,
         "the D/A edge is at 50 ns and drives from the first point after it, rose at {rose:e}"
+    );
+    let y = waveform(&result, "y");
+    assert_eq!(
+        *y.last().unwrap(),
+        if subscription.is_empty() { 0.0 } else { 1.0 }
     );
     let at = waveform(&result, "at");
     let last = *at.last().unwrap();
