@@ -2452,10 +2452,11 @@ fn lower_continuous_assign(
         routines,
     );
     let delay = match &assignment.assignment.delay {
-        Some(delay) if lowerer.lvalue_is_real(&assignment.assignment.target) => {
+        Some(delay)
+            if lowerer.lvalue_is_real(&assignment.assignment.target) && delay.values.len() != 1 =>
+        {
             lowerer.error(
-                "a delay on a driver of a real net; IEEE 1364-2005 section 7.14 gives \
-                 transition delays to four-state values only",
+                "a real net driver accepts a single delay, without separate rise, fall or turn-off values",
                 delay.span,
             );
             None

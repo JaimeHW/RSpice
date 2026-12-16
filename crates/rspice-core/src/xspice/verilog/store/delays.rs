@@ -232,6 +232,24 @@ impl DigitalSignalStore {
         true
     }
 
+    /// Real drivers share the pending queue with logic drivers. Their
+    /// payload is exactly the 64 known ABI bits, including signed zero
+    /// and the reserved wreal X/Z encodings, never a numeric conversion.
+    pub(super) fn hold_real_drive(&mut self, drive: &DigitalRealDrive) -> bool {
+        if self.delays.tables.drivers.is_empty()
+            || !self
+                .contribution_slot(drive.driver)
+                .is_some_and(|slot| self.delayed_driver(slot))
+        {
+            return false;
+        }
+        self.delays.requests.push(DelayRequest::Drive {
+            driver: drive.driver,
+            value: FourStateValue::from_u64(64, drive.value.to_bits()),
+        });
+        true
+    }
+
     /// Hold a delayed net's resolved value back for the host; `false` for a
     /// net with no delay, which the caller publishes.
     pub(super) fn hold_net(&mut self, signal: DigitalSignalId, value: &FourStateValue) -> bool {
@@ -253,7 +271,10 @@ impl DigitalSignalStore {
                 let slot = self.contribution_slot(*driver)?;
                 match &self.contributions[slot].value {
                     ContributionValue::FourState(value) => value.clone(),
-                    ContributionValue::Real(_) => None,
+                    ContributionValue::Real(value) => Some(value.map_or_else(
+                        || FourStateValue::splat(64, FourStateBit::Unknown),
+                        |value| FourStateValue::from_u64(64, value.to_abi().to_bits()),
+                    )),
                 }
             }
             DelayRequest::Net { signal, .. } => self.values.get(usize::from(*signal)).cloned(),
@@ -299,6 +320,11 @@ impl DigitalSignalStore {
         to: &FourStateValue,
         delays: TransitionTicks,
     ) -> Option<u64> {
+        if let DelayRequest::Drive { driver, .. } = request
+            && self.is_real(driver.signal)
+        {
+            return (from != to).then_some(delays[0]);
+        }
         let (from, to) = match request {
             DelayRequest::Drive { driver, .. } => {
                 let slot = self.contribution_slot(*driver)?;
@@ -368,7 +394,7 @@ impl DigitalSignalStore {
         for (index, span) in self.spans.iter().enumerate() {
             let signal = DigitalSignalId::from(index);
             for slot in span.start..span.start + span.count {
-                if tables.drivers[slot].is_none() {
+                if tables.drivers[slot].is_none() || self.is_real(signal) {
                     continue;
                 }
                 let width = self.contribution_width(slot, signal)

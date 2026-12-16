@@ -2104,13 +2104,23 @@ impl CanonicalDigitalPlan {
                 .drivers
                 .iter()
                 .any(|driver| driver.id == delayed.driver);
-            let four_state = self
-                .signal(delayed.driver.signal)
-                .is_some_and(|signal| !signal.kind.is_real());
-            if !declared || !four_state || !drivers.insert(delayed.driver) {
+            if !declared || !drivers.insert(delayed.driver) {
                 return Err(error(
-                    "digital driver delay names an undeclared, real or twice-delayed driver",
+                    "digital driver delay names an undeclared or twice-delayed driver",
                 ));
+            }
+            let delay = delayed.delay;
+            if self
+                .signal(delayed.driver.signal)
+                .is_some_and(|signal| signal.kind.is_real())
+                && (delay.rise != delay.fall
+                    || delay.fall != delay.turn_off
+                    || delay
+                        .expression
+                        .and_then(|id| self.delays.expressions.get(id as usize))
+                        .is_some_and(|expr| expr.components.len() != 1))
+            {
+                return Err(error("a real driver requires a single delay"));
             }
             if !valid(delayed.delay) {
                 return Err(error(

@@ -1814,6 +1814,14 @@ impl DigitalSignalStore {
     /// Install one contribution and report contention even if the resolved
     /// numeric value did not change.
     pub(crate) fn drive_real_and_check(&mut self, drive: DigitalRealDrive) -> bool {
+        if self.hold_real_drive(&drive) {
+            return false;
+        }
+        self.apply_real_drive(drive)
+    }
+
+    /// Publish a real contribution once its inertial delay has expired.
+    pub(crate) fn apply_real_drive(&mut self, drive: DigitalRealDrive) -> bool {
         let Some(slot) = self.contribution_slot(drive.driver) else {
             debug_assert!(false, "drive from a driver the plan does not declare");
             return false;

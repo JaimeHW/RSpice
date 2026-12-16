@@ -424,6 +424,24 @@ impl DigitalHost {
         Ok(())
     }
 
+    /// Apply an update once, bypassing its own delay stage. The declared
+    /// driver type determines the payload and the resolution rule.
+    fn publish_delayed(&mut self, request: DelayRequest) {
+        if let DelayRequest::Drive { driver, ref value } = request
+            && self.store.is_real(driver.signal)
+        {
+            let bits = value.to_u64().expect("real drive holds 64 known ABI bits");
+            if self.store.apply_real_drive(DigitalRealDrive {
+                driver,
+                value: f64::from_bits(bits),
+            }) {
+                warn_real_contention(&self.plan, &self.store, &mut self.effects, driver.signal);
+            }
+        } else {
+            apply(&mut self.store, request);
+        }
+    }
+
     /// Apply the inertial rule to every value the store held back at `tick`.
     pub(super) fn schedule_pending_drives(&mut self, tick: u64) -> Result<(), DigitalRunError> {
         if !self.store.has_delay_requests() {
@@ -472,7 +490,7 @@ impl DigitalHost {
                 .transition_ticks(&request, &current, value, delays)
             {
                 None => {}
-                Some(0) => apply(&mut self.store, request),
+                Some(0) => self.publish_delayed(request),
                 Some(delay) => {
                     let due = tick.checked_add(delay).ok_or_else(|| {
                         DigitalRunError::DelayPastTimeRange {
@@ -514,7 +532,7 @@ impl DigitalHost {
             }
         }
         for request in due {
-            apply(&mut self.store, request);
+            self.publish_delayed(request);
         }
         self.rearm_pending(before)
     }
@@ -571,6 +589,8 @@ impl DigitalHost {
             let queues = matches!(update.owner, PendingOwner::Net(signal)
                 if pending.paths.is_some() && self.store.path_destination(signal));
             if !delayed
+                || matches!(update.owner, PendingOwner::Driver(driver)
+                    if self.store.is_real(driver.signal) && update.value.to_u64().is_none())
                 || update.due < previous
                 || pending
                     .last(update.owner)

@@ -1802,6 +1802,53 @@ endmodule"#;
         }
     }
 
+    #[test]
+    fn delayed_real_driver_preserves_its_payload_and_rejects_a_short_pulse() {
+        const SOURCE: &str = r#"`timescale 1ns/1ns
+module real_delay;
+    wire real result;
+    real drive;
+    assign #4 result = drive;
+    initial begin
+        drive = -2.25;
+        #7 drive = 0.75;
+        #2 drive = -2.25;
+        #8 drive = 1.125;
+    end
+endmodule"#;
+        let mut original = host(SOURCE);
+        original.start().unwrap();
+        original.advance_to(2).unwrap();
+        assert_eq!(original.next_tick(), Some(4));
+        let saved = transport(&image(&original));
+        let mut restored = host(SOURCE);
+        restored
+            .restore_checkpoint(&saved, HostCheckpointLimits::default())
+            .unwrap();
+        for host in [&mut original, &mut restored] {
+            for (tick, expected) in [
+                (3, 0.0),
+                (4, -2.25),
+                (10, -2.25),
+                (11, -2.25),
+                (20, -2.25),
+                (21, 1.125),
+            ] {
+                host.advance_to(tick).unwrap();
+                assert_eq!(
+                    host.read_real(signal(host, "result")),
+                    Some(expected),
+                    "t={tick}"
+                );
+            }
+        }
+        let error = rspice_veriloga::VerilogACompiler::default()
+            .compile_canonical_ir(&SOURCE.replace("#4 result", "#(4,2) result"))
+            .expect_err("a real has no four-state transition classes")
+            .to_string();
+        assert!(error.contains("single delay"), "{error}");
+    }
+
     /// A version 1 image (per-process slots, no
     /// sections) restores as the version 2 image of the same state.
     #[test]

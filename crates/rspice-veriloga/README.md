@@ -257,6 +257,10 @@ its original time. A net's own delay is a second inertial stage and samples
 its delay when the resolved input changes. Each stage rounds to the declaring
 module's precision. A checkpoint preserves the already selected arrival tick.
 
+A real driver accepts one delay, as in `assign #2 r = gain * input_value;`.
+It preserves the real payload through the pending queue. Separate rise,
+fall and turn-off values require a logic driver.
+
 ### SDF annotation
 
 `initial $sdf_annotate("cell.sdf", u1, , "binding.log", "MAXIMUM");`
