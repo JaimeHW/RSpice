@@ -13,11 +13,20 @@ pub struct GeneratedLaplace {
     filter: StateSpaceFilter,
     slot: usize,
     dc_gain: f64,
-    trial_gain: Option<f64>,
+    trial_gain: Option<(GeneratedDdtCoefficients, f64)>,
+    // The generated code owns these static arrays. Retain their exact
+    // unnormalized values for direct checkpoint validation.
+    numerator: &'static [f64],
+    denominator: &'static [f64],
 }
 
 impl GeneratedLaplace {
-    pub fn new(slot: usize, numerator: &[f64], denominator: &[f64]) -> Result<Self, String> {
+    /// Coefficients in the descending order used by StateSpaceFilter.
+    pub fn new(
+        slot: usize,
+        numerator: &'static [f64],
+        denominator: &'static [f64],
+    ) -> Result<Self, String> {
         let build = || -> Result<Self, LaplaceError> {
             let filter = StateSpaceFilter::from_transfer_function(numerator, denominator)?;
             let dc_gain = filter.dc_output(1.0)?;
@@ -26,9 +35,28 @@ impl GeneratedLaplace {
                 slot,
                 dc_gain,
                 trial_gain: None,
+                numerator,
+                denominator,
             })
         };
         build().map_err(|e| format!("laplace site {slot}: {e}"))
+    }
+
+    /// The optional fourth argument controls the dynamic output Cx. The
+    /// parameter and nature pass has already frozen a finite positive value.
+    pub fn with_abstol(mut self, abstol: f64) -> Self {
+        self.filter.set_output_abstol(Some(abstol));
+        self
+    }
+
+    pub fn truncation_limit(
+        &self,
+        rule: GeneratedDdtCoefficients,
+        dt: f64,
+        previous_dt: f64,
+        reltol: f64,
+    ) -> Option<f64> {
+        self.filter.truncation_limit(rule, dt, previous_dt, reltol)
     }
 
     pub fn begin_evaluation(&mut self) {
@@ -76,7 +104,7 @@ impl GeneratedLaplace {
     ) -> f64 {
         let result = if !ctx.dynamic_operators_enabled() {
             self.filter.static_dae_output(input)
-        } else if !ctx.integration_operators_enabled() {
+        } else if !ctx.analysis_tran() {
             self.filter.dc_output(input)
         } else if rule.active {
             self.filter.step_with_integration(input, rule)
@@ -99,15 +127,17 @@ impl GeneratedLaplace {
         if !ctx.dynamic_operators_enabled() {
             return self.filter.d;
         }
-        if !rule.active || !ctx.integration_operators_enabled() {
+        if !rule.active || !ctx.analysis_tran() {
             return self.dc_gain;
         }
-        if let Some(gain) = self.trial_gain {
+        if let Some((cached, gain)) = self.trial_gain
+            && cached == rule
+        {
             return gain;
         }
         match self.filter.transient_input_gain(rule) {
             Ok(gain) => {
-                self.trial_gain = Some(gain);
+                self.trial_gain = Some((rule, gain));
                 gain
             }
             Err(e) => self.refuse(ctx, e),
@@ -160,9 +190,24 @@ impl GeneratedLaplace {
             .map_err(|e| format!("laplace site {}: {e}", self.slot))
     }
 
+    fn header(&self) -> [f64; 6] {
+        [
+            LAPLACE_TAG,
+            self.slot as f64,
+            self.filter.order as f64,
+            self.numerator.len() as f64,
+            self.denominator.len() as f64,
+            self.filter.output_abstol().unwrap_or(0.),
+        ]
+    }
+    fn definition_width(&self) -> usize {
+        self.header().len() + self.numerator.len() + self.denominator.len()
+    }
     pub fn write_accepted(&self, out: &mut Vec<f64>) {
         let f = &self.filter;
-        out.extend([LAPLACE_TAG, self.slot as f64, f.order as f64]);
+        out.extend(self.header());
+        out.extend_from_slice(self.numerator);
+        out.extend_from_slice(self.denominator);
         out.extend_from_slice(&f.state_prev);
         out.extend_from_slice(&f.state_older);
         out.extend_from_slice(&f.derivative_prev);
@@ -170,15 +215,24 @@ impl GeneratedLaplace {
 
     /// Validate the entire envelope before restoring any site.
     pub fn check_accepted(&self, lanes: &mut &[f64]) -> Result<(), String> {
-        let width = 3 + 3 * self.filter.order;
+        let width = self.definition_width() + 3 * self.filter.order;
         let Some((record, tail)) = lanes.split_at_checked(width) else {
             return Err(format!(
                 "laplace site {}: truncated accepted history",
                 self.slot
             ));
         };
-        if record[..3] != [LAPLACE_TAG, self.slot as f64, self.filter.order as f64]
-            || record[3..].iter().any(|v| !v.is_finite())
+        let different_definition = self
+            .header()
+            .iter()
+            .chain(self.numerator)
+            .chain(self.denominator)
+            .zip(record)
+            .any(|(a, b)| a.to_bits() != b.to_bits());
+        if different_definition
+            || record[self.definition_width()..]
+                .iter()
+                .any(|v| !v.is_finite())
         {
             return Err(format!(
                 "laplace site {}: incompatible accepted history",
@@ -192,6 +246,7 @@ impl GeneratedLaplace {
     pub fn restore_accepted(&mut self, lanes: &mut &[f64]) -> Result<(), String> {
         let record = *lanes;
         self.check_accepted(lanes)?;
+        let record = &record[self.definition_width()..];
         let f = &mut self.filter;
         for (i, part) in [
             &mut f.state_prev,
@@ -201,12 +256,19 @@ impl GeneratedLaplace {
         .into_iter()
         .enumerate()
         {
-            part.copy_from_slice(&record[3 + i * f.order..3 + (i + 1) * f.order]);
+            part.copy_from_slice(&record[i * f.order..(i + 1) * f.order]);
         }
         f.state.copy_from_slice(&f.state_prev);
         f.state_derivative.copy_from_slice(&f.derivative_prev);
         self.begin_evaluation();
         Ok(())
+    }
+}
+
+impl crate::GeneratedFrequencyResponse for GeneratedLaplace {
+    fn response_at(&self, omega: f64) -> Result<(f64, f64), &'static str> {
+        self.response(omega)
+            .map_err(|_| "singular or unrepresentable laplace response")
     }
 }
 
@@ -222,9 +284,24 @@ mod tests {
             GeneratedEvalContext::with_analysis(&[0.0], 300.15, 1, GeneratedAnalysisKind::Tran);
         let inactive = GeneratedDdtCoefficients::inactive();
         let step = GeneratedDdtCoefficients::backward_euler(1.0).unwrap();
+        // An ordinary DC sweep never installs a transient startup history,
+        // even when the caller still has coefficients from the last step.
+        let dc = GeneratedEvalContext::with_analysis(&[0.0], 300.15, 1, GeneratedAnalysisKind::Dc);
+        assert_eq!(filter.evaluate(&dc, step, 4.), 4.);
+        assert_eq!(filter.gain(&dc, step), 1.);
+        filter.validate_checkpoint_ready().unwrap();
+        filter.commit();
+        assert_eq!(filter.evaluate(&ctx, step, 4.), 2.);
+        filter.begin_evaluation();
         assert_eq!(filter.evaluate(&ctx, inactive, 1.0), 1.0);
         filter.promote_operating_point_candidate();
         assert_eq!(filter.evaluate(&ctx, step, 3.0), 2.0);
+        assert_eq!(filter.gain(&ctx, step), 0.5);
+        let changed = GeneratedDdtCoefficients::backward_euler(0.5).unwrap();
+        assert_eq!(filter.gain(&ctx, changed), 1.0 / 3.0);
+        let trap = GeneratedDdtCoefficients::from_companion_values(2.0, 2.0, 0.0, false, true, 0.5)
+            .unwrap();
+        assert_eq!(filter.gain(&ctx, trap), 0.2);
         assert_eq!(filter.gain(&ctx, step), 0.5);
         assert!(filter.validate_checkpoint_ready().is_err());
         let (mut v, mut f) = (Vec::new(), Vec::new());
@@ -239,6 +316,8 @@ mod tests {
         filter.validate_checkpoint_ready().unwrap();
         let mut lanes = Vec::new();
         filter.write_accepted(&mut lanes);
+        let mut changed = GeneratedLaplace::new(2, &[1.0], &[0.5, 1.0]).unwrap();
+        assert!(changed.restore_accepted(&mut lanes.as_slice()).is_err());
         let mut resumed = make();
         for i in 0..lanes.len() {
             let mut invalid = lanes.clone();

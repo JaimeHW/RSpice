@@ -576,6 +576,19 @@ endmodule
             .compile_runtime_with_qualifications(source, None, qualification_only)
             .unwrap_or_else(|error| panic!("{operator} runtime compilation failed: {error}"));
         let generated = report.targets.get(RuntimeTarget::GeneratedRust);
+        if operator == "Laplace" {
+            assert_eq!(
+                generated.readiness,
+                RuntimeTargetReadiness::Available,
+                "{operator}: {generated:?}"
+            );
+            assert!(report.generated_rust.is_some());
+            report.validate_integrity().unwrap();
+            report
+                .enforce_fallback_policy(GENERATED_RUST_REQUIRED)
+                .unwrap();
+            continue;
+        }
         assert_eq!(
             generated.readiness,
             RuntimeTargetReadiness::Rejected,

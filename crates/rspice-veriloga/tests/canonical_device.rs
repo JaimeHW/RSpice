@@ -7,11 +7,12 @@
 //! and that every stamper call matches a real signature with the right arity.
 //! Only `rustc` can answer those, so this hands them to `rustc`.
 //!
-//! The runtime is stubbed rather than linked, because linking `rspice-core`
+//! Most fixtures use a stub because linking `rspice-core`
 //! would mean writing the device into its source tree. The stub carries the
 //! exact signatures the emitted code calls and nothing else — if a call shape
 //! drifts, this fails at the call site with the same message the real build
-//! would give.
+//! would give. Filter histories also run against the real standalone runtime
+//! in a single shared host executable.
 
 use rspice_veriloga::rust_backend::{
     RustBackendErrorKind, RustTranspileOptions, RustTranspiler, canonical,
@@ -21,6 +22,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+#[path = "canonical_device/filter_cases.rs"]
+mod filter_cases;
 #[path = "support/portable_math.rs"]
 mod portable_math;
 #[path = "support/portable_vectors.rs"]

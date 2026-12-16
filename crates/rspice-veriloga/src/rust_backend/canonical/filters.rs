@@ -1,0 +1,250 @@
+//! Plan generated filter storage from canonical call sites. The zero-site
+//! route contributes no state, checkpoint lanes, shape records or stamp code.
+
+use super::{
+    CanonicalIrArtifact, CfgFunction, CfgValueKind, ExprId, HirExprKind, ModelPlan, RowIntegral,
+    RowTarget, RustBackendError, operator_spelling, state_file::StateFileExtensions, unsupported,
+};
+use crate::canonical_ir::cfg::CfgLaplaceTransfer;
+use crate::laplace::{StateSpaceFilter, laplace_roots_to_polynomial};
+use crate::rust_backend::expr::format_f64;
+use std::collections::HashMap;
+use std::fmt::Write;
+
+pub(super) struct LaplaceSite {
+    pub(super) operator: ExprId,
+    pub(super) num: Vec<f64>,
+    pub(super) den: Vec<f64>,
+    pub(super) order: usize,
+    pub(super) abstol: Option<f64>,
+}
+
+#[derive(Default)]
+pub(super) struct FilterPlan {
+    pub(super) laplace: Vec<LaplaceSite>,
+    pub(super) coupled_tolerances: Vec<(usize, f64)>,
+    pub(super) slots: HashMap<ExprId, usize>,
+}
+
+impl FilterPlan {
+    pub(super) fn build(
+        artifact: &CanonicalIrArtifact,
+        function: &CfgFunction,
+    ) -> Result<Self, RustBackendError> {
+        let mut plan = Self::default();
+        for value in &function.values {
+            if let CfgValueKind::Laplace {
+                operator, transfer, ..
+            } = &value.kind
+            {
+                if plan.slots.contains_key(operator) {
+                    continue;
+                }
+                let bad = |error| {
+                    unsupported(
+                        artifact,
+                        format!(
+                            "{} site {} requires a finite equilibrium for offline generation ({error}). Use a solver-coupled runtime for poles at the origin.",
+                            operator_spelling(artifact, *operator, "laplace"),
+                            usize::from(*operator)
+                        ),
+                    )
+                };
+                let (mut num, mut den) = match transfer {
+                    CfgLaplaceTransfer::Coefficients {
+                        numerator,
+                        denominator,
+                    } => (numerator.clone(), denominator.clone()),
+                    CfgLaplaceTransfer::ZeroPole { zeros, poles } => (
+                        laplace_roots_to_polynomial(zeros).map_err(bad)?,
+                        laplace_roots_to_polynomial(poles).map_err(bad)?,
+                    ),
+                };
+                // The CFG follows the language (ascending s), the shared
+                // realization consumes descending powers.
+                num.reverse();
+                den.reverse();
+                let filter = StateSpaceFilter::from_transfer_function(&num, &den).map_err(bad)?;
+                filter.dc_output(1.0).map_err(bad)?;
+                let order = filter.realization().map_err(bad)?.b.len();
+                let abstol = match &artifact.hir.expressions[usize::from(*operator)].kind {
+                    HirExprKind::Call { args, .. } if args.len() > 3 => {
+                        match artifact.hir.expressions[usize::from(args[3])].kind {
+                            HirExprKind::Number { value, .. }
+                                if value.is_finite() && value > 0. =>
+                            {
+                                Some(value)
+                            }
+                            _ => {
+                                return Err(unsupported(
+                                    artifact,
+                                    format!(
+                                        "laplace site {operator} does not have a resolved positive output tolerance"
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                    _ => None,
+                };
+                plan.slots.insert(*operator, plan.laplace.len());
+                plan.laplace.push(LaplaceSite {
+                    operator: *operator,
+                    num,
+                    den,
+                    order,
+                    abstol,
+                });
+            }
+        }
+        Ok(plan)
+    }
+
+    pub(super) fn active(&self) -> bool {
+        !self.slots.is_empty()
+    }
+
+    pub(super) fn emit_frequency(&self, sites: &[ExprId]) -> String {
+        sites
+            .iter()
+            .map(|id| format!("&self.generated_laplace[{}]", self.slots[id]))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    pub(super) fn resolve_coupled_tolerances(
+        &mut self,
+        artifact: &CanonicalIrArtifact,
+        rows: &[RowIntegral],
+        first_slot: usize,
+    ) -> Result<(), RustBackendError> {
+        for node in &artifact.hir.internal_nodes {
+            let Some(abstol) = node.laplace_abstol else {
+                continue;
+            };
+            let row=rows.iter().position(|r|match r.target {
+                RowTarget::Node(id)=>artifact.mir.nodes.get(usize::from(id)).is_some_and(|n|n.name==node.name),
+                _=>false,
+            }).ok_or_else(||unsupported(artifact,format!("laplace output {} has an explicit tolerance but no private integrated row. Use the runtime backend for this realization.",node.name)))?;
+            self.coupled_tolerances.push((first_slot + row, abstol));
+        }
+        Ok(())
+    }
+
+    fn emit_tolerances(&self, runtime: &str, out: &mut String) {
+        let local = self.laplace.iter().any(|s| s.abstol.is_some());
+        if !local && self.coupled_tolerances.is_empty() {
+            return;
+        }
+        out.push_str(
+            r#"
+    /// Most restrictive explicit Laplace error bound for the candidate step.
+    pub fn laplace_truncation_limit(&self, previous_dt:f64, reltol:f64) -> Option<f64> {
+        if !self.ddt_coefficients.active { return None; }
+        let mut limit = f64::INFINITY;
+"#,
+        );
+        if local {
+            out.push_str(r#"        for f in self.generated_laplace.iter() {
+            if let Some(bound) = f.truncation_limit(self.ddt_coefficients,self.timestep,previous_dt,reltol) {
+                limit = limit.min(bound);
+            }
+        }
+"#);
+        }
+        if !self.coupled_tolerances.is_empty() {
+            let controls = self
+                .coupled_tolerances
+                .iter()
+                .map(|(slot, abstol)| format!("({slot}usize,{})", format_f64(*abstol)))
+                .collect::<Vec<_>>()
+                .join(",");
+            writeln!(out,r#"        let s = &self.stamp_state;
+        for (k,abstol) in [{controls}] {{
+            if !s.ddt_initialized[k] || !s.ddt_candidate_valid[k] {{ continue; }}
+            let state = {runtime}::laplace::LaplaceOutputState {{
+                weight:1.0, current:s.ddt_current[k], previous:s.ddt_previous[k], older:s.ddt_older[k],
+                slope:s.ddt_derivative_current[k], previous_slope:s.ddt_derivative_previous[k],
+            }};
+            if let Some(bound) = {runtime}::laplace::StateSpaceFilter::output_truncation_limit(self.ddt_coefficients,self.timestep,previous_dt,reltol,abstol,std::iter::once(state)) {{
+                limit = limit.min(bound);
+            }}
+        }}"#).unwrap();
+        }
+        out.push_str("        limit.is_finite().then_some(limit)\n    }\n");
+    }
+
+    pub(super) fn extend(&self, runtime: &str, ext: &mut StateFileExtensions) {
+        self.emit_tolerances(runtime, &mut ext.impl_methods);
+        if self.laplace.is_empty() {
+            return;
+        }
+        let n = self.laplace.len();
+        let orders = self.laplace.iter().map(|s| s.order).sum::<usize>();
+        let width = 2
+            + n * 6
+            + orders * 3
+            + self
+                .laplace
+                .iter()
+                .map(|s| s.num.len() + s.den.len())
+                .sum::<usize>();
+        writeln!(
+            ext.instance_fields,
+            "    pub(crate) generated_laplace: Box<[{runtime}::laplace::GeneratedLaplace]>,"
+        )
+        .unwrap();
+        ext.clone_fields
+            .push_str("            generated_laplace: self.generated_laplace.clone(),\n");
+        ext.new_initializers
+            .push_str("            generated_laplace: vec![\n");
+        let array = |xs: &[f64]| {
+            xs.iter()
+                .copied()
+                .map(format_f64)
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        for (slot, site) in self.laplace.iter().enumerate() {
+            writeln!(
+                ext.new_initializers,
+                "                {runtime}::laplace::GeneratedLaplace::new({slot},&[{}],&[{}])?{},",
+                array(&site.num),
+                array(&site.den),
+                site.abstol
+                    .map(|x| format!(".with_abstol({})", format_f64(x)))
+                    .unwrap_or_default()
+            )
+            .unwrap();
+        }
+        ext.new_initializers
+            .push_str("            ].into_boxed_slice(),\n");
+        ext.reset_analysis_state
+            .push_str("        for f in self.generated_laplace.iter_mut() { f.reset(); }\n");
+        ext.validate_advance_state
+            .push_str("        for f in self.generated_laplace.iter() { f.validate_commit()?; }\n");
+        ext.apply_advance_state
+            .push_str("        for f in self.generated_laplace.iter_mut() { f.commit(); }\n");
+        ext.promote_operating_point.push_str("        for f in self.generated_laplace.iter_mut() { f.promote_operating_point_candidate(); }\n");
+        ext.normalize_candidates.push_str(
+            "        for f in self.generated_laplace.iter_mut() { f.begin_evaluation(); }\n",
+        );
+        ext.rollback_value_count += orders * 5;
+        ext.rollback_flag_count += n * 2;
+        ext.rollback_capture_flags.push_str("        for f in self.generated_laplace.iter() { f.capture_rollback(&mut values,&mut flags); }\n");
+        ext.rollback_restore_fields.push_str("        for f in self.generated_laplace.iter_mut() { f.restore_rollback(&mut rollback_values,&mut rollback_flags); }\n");
+        ext.validate_checkpoint_ready.push_str(
+            "        for f in self.generated_laplace.iter() { f.validate_checkpoint_ready()?; }\n",
+        );
+        let start = ModelPlan::event_checkpoint_index(ext.persistent_event_lane_count);
+        ext.persistent_event_lane_count += width;
+        writeln!(ext.checkpoint_event_capture,"        event_variables.extend([1.0,{n}.0]);\n        for f in self.generated_laplace.iter() {{ f.write_accepted(&mut event_variables); }}").unwrap();
+        let prefix =
+            format!("        let mut lp_lanes=&state.event_variables[{start}..{start}+{width}];\n");
+        ext.checkpoint_event_validate.push_str(&prefix);
+        writeln!(ext.checkpoint_event_validate,"        if lp_lanes[..2] != [1.0,{n}.0] {{ return Err(\"incompatible generated laplace history version or count\".into()); }}").unwrap();
+        ext.checkpoint_event_validate.push_str("        lp_lanes=&lp_lanes[2..];\n        for f in self.generated_laplace.iter() { f.check_accepted(&mut lp_lanes)?; }\n");
+        ext.checkpoint_event_restore.push_str(&prefix);
+        ext.checkpoint_event_restore.push_str("        lp_lanes=&lp_lanes[2..];\n        for f in self.generated_laplace.iter_mut() { f.restore_accepted(&mut lp_lanes)?; }\n");
+    }
+}

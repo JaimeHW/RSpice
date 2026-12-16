@@ -56,9 +56,11 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
+mod filters;
 use super::harmonic_balance;
 use crate::canonical_ir::charge::recover_stored_charges;
 pub(crate) use crate::canonical_ir::charge::{stored_charges, values_reaching_a_ddt};
+use filters::FilterPlan;
 
 use crate::canonical_ir::ad::{DifferentiationError, differentiate_with_control_for_roots};
 use crate::canonical_ir::cfg::{
@@ -989,6 +991,7 @@ struct ModelPlan {
     row_integrals: Vec<RowIntegral>,
     /// Dynamic Jacobian coefficients for models beyond the linear-ddt fast path.
     frequency: Vec<FrequencyEntry>,
+    filters: FilterPlan,
     /// Output positions of the distinct integral-activation flags.
     frequency_activity: Vec<usize>,
     /// The conduction body cut by invalidation class, or empty when the split
@@ -1138,6 +1141,7 @@ struct FrequencyEntry {
     equation: usize,
     unknown: usize,
     power: DynamicPower,
+    sites: Vec<ExprId>,
     value: ValueId,
     position: usize,
     active: Option<ValueId>,
@@ -1173,6 +1177,7 @@ impl ModelPlan {
             )
         })?;
         reject_unsupported_kinds(artifact, &cfg.function)?;
+        let mut filters = FilterPlan::build(artifact, &cfg.function)?;
         if !output_selection.is_empty()
             && cfg.observation_roots.len() != artifact.hir.variables.len()
         {
@@ -1283,8 +1288,10 @@ impl ModelPlan {
         // against it.
         let unrecovered = (!ddt_slots.is_empty()).then(|| cfg.clone());
         let (charges, first_order_complete) = recover_stored_charges(&mut cfg.function, &residuals);
-        let general_frequency =
-            !first_order_complete || !idt_slots.is_empty() || !idtmod_slots.is_empty();
+        let general_frequency = filters.active()
+            || !first_order_complete
+            || !idt_slots.is_empty()
+            || !idtmod_slots.is_empty();
         let mut derivative_roots = residuals.clone();
         if !general_frequency {
             derivative_roots.extend(charges.iter().flatten().copied());
@@ -1309,12 +1316,12 @@ impl ModelPlan {
             && residuals.iter().zip(&charges).all(|(residual, charge)| {
                 !values_reaching_ddt[usize::from(*residual)] || charge.is_some()
             });
-        let mut one_step_dae_split_safe =
-            crate::canonical_ir::charge::one_step_dae_split_safe(artifact)
-                && idt_slots.is_empty()
-                && idtmod_slots.is_empty()
-                && !ddt_controls_flow
-                && charges_complete;
+        let mut one_step_dae_split_safe = !filters.active()
+            && crate::canonical_ir::charge::one_step_dae_split_safe(artifact)
+            && idt_slots.is_empty()
+            && idtmod_slots.is_empty()
+            && !ddt_controls_flow
+            && charges_complete;
         // A `ddt` the residual cannot read as the derivative of a contributed
         // charge is carried by harmonic balance as an unknown of its own; the
         // model is refused only when no choice of carried sites leaves the
@@ -1362,6 +1369,9 @@ impl ModelPlan {
             &cfg.activations,
             residual_split,
         );
+        if filters.active() {
+            harmonic_balance_refusal = Some("a stateful filter requires periodic history".into());
+        }
         // A model harmonic balance refuses carries nothing: its evaluation
         // stays exactly the transient's.
         if harmonic_balance_refusal.is_some() {
@@ -1514,21 +1524,19 @@ impl ModelPlan {
                         .into_iter()
                         .map(|(power, value)| {
                             let power = if charge {
-                                DynamicPower {
-                                    ddt: power.ddt + 1,
-                                    idt: power.idt,
-                                }
+                                power.differentiated()
                             } else {
                                 power
                             };
                             (power, value)
                         })
-                        .filter(|(power, _)| *power != DynamicPower::default())
+                        .filter(|(power, _)| filters.active() || *power != DynamicPower::default())
                         .map(|(power, value)| FrequencyEntry {
                             equation,
                             unknown,
                             power,
                             value: value.value,
+                            sites: value.sites,
                             position: 0,
                             active: value.active,
                             active_position: None,
@@ -2009,6 +2017,7 @@ impl ModelPlan {
             &branch_equations,
             &source_branch_groups,
         )?;
+        filters.resolve_coupled_tolerances(artifact, &row_integrals, ddt_slots.len())?;
         measurements.record(PipelinePhase::Scheduling, phase_started.elapsed());
 
         let mut initialization = Vec::new();
@@ -2088,6 +2097,7 @@ impl ModelPlan {
             row_charges,
             row_integrals,
             frequency,
+            filters,
             frequency_activity,
             stages,
             slots,
@@ -2195,6 +2205,37 @@ impl ModelPlan {
             }
         }
 
+        if !self.filters.coupled_tolerances.is_empty() {
+            shape.section("laplace-row", self.filters.coupled_tolerances.len());
+            for &(slot, abstol) in &self.filters.coupled_tolerances {
+                shape.u64(slot as u64);
+                shape.u64(abstol.to_bits());
+            }
+        }
+        if !self.filters.laplace.is_empty() {
+            shape.section("laplace-v1", self.filters.laplace.len());
+            for (slot, site) in self.filters.laplace.iter().enumerate() {
+                shape.operator(
+                    "laplace",
+                    slot,
+                    expression(site.operator)?.span,
+                    None,
+                    &[
+                        "previous:f64:finite",
+                        "older:f64:finite",
+                        "derivative_previous:f64:finite",
+                    ],
+                );
+                shape.u64(site.order as u64);
+                shape.u64(site.abstol.unwrap_or(0.).to_bits());
+                for coefficients in [&site.num, &site.den] {
+                    shape.u64(coefficients.len() as u64);
+                    for x in coefficients {
+                        shape.u64(x.to_bits());
+                    }
+                }
+            }
+        }
         let idt = ordered(&self.idt_slots, "idt")?;
         shape.section("idt", idt.len());
         for (slot, operator) in idt.into_iter().enumerate() {
@@ -2948,6 +2989,7 @@ impl ModelPlan {
             periodic_ddt: self.periodic_ddt.clone(),
             periodic_idt: self.periodic_idt.clone(),
             idt_slots: self.idt_slots.clone(),
+            filter_slots: self.filters.slots.clone(),
             idtmod_slots: self.idtmod_slots.clone(),
             cross_slots: self.cross_slots.clone(),
             limit_slots: self.limit_slots.clone(),
@@ -3670,6 +3712,9 @@ impl ModelPlan {
         if !self.initialization.is_empty() {
             out.push_str("        self.initialize_analysis(ctx);\n        if ctx.evaluation_failed() || !self.canonical_initialization_valid { return; }\n");
         }
+        if !self.filters.laplace.is_empty() {
+            out.push_str("        if ctx.integration_operators_enabled() { for f in self.generated_laplace.iter_mut() { f.begin_evaluation(); } }\n");
+        }
         if self.has_newton_tasks() {
             out.push_str("        if ctx.analog_tasks_enabled() { self.analog_effects.get_or_insert_with(Default::default).begin_evaluation(); }\n");
         }
@@ -3907,6 +3952,9 @@ impl ModelPlan {
             return Ok(());
         }
         out.push_str("        let multiplicity = self.multiplicity;\n");
+        if self.filters.active() {
+            out.push_str("        if !ctx.analysis_smallsig() || ctx.integration_operators_enabled() { ctx.report_small_signal_error(\"filter frequency stamping requires a frozen AC or noise context\"); return; }\n");
+        }
         out.push_str("        let cached = &*self.canonical_reactive;\n");
         for (index, row) in self.reactive.rows.iter().enumerate() {
             if row.derivatives.is_empty() {
@@ -3946,12 +3994,21 @@ impl ModelPlan {
             } else {
                 String::new()
             };
-            let _ = writeln!(
-                out,
-                "        if {guard}let Some(value) = stamper.scaled_frequency_coefficient(ctx, cached[{at}], {scale}, {}, {}) {{",
-                entry.power.ddt, entry.power.idt
-            );
-            match row.kind {
+            if entry.sites.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "        if {guard}let Some(value) = stamper.scaled_frequency_coefficient(ctx, cached[{at}], {scale}, {}, {}) {{",
+                    entry.power.ddt, entry.power.idt
+                );
+            } else {
+                let filters = self.filters.emit_frequency(&entry.sites);
+                let _ = writeln!(
+                    out,
+                    "        if {guard}let Some((real,imag))=stamper.filtered_frequency_coefficient(ctx,cached[{at}],{scale},{},{},&[{filters}]) {{",
+                    entry.power.ddt, entry.power.idt
+                );
+            }
+            let stamp = |out: &mut String, real: bool| match row.kind {
                 MirEquationKind::Current => {
                     let _ = writeln!(
                         out,
@@ -3968,6 +4025,15 @@ impl ModelPlan {
                         "            stamper.stamp_potential_frequency_local::<{real}>({}, GeneratedDerivative::{axis}({unknown}, {value}));",
                         plan.branch
                     );
+                }
+            };
+            if entry.sites.is_empty() {
+                stamp(out, real);
+            } else {
+                // Each filtered term can contribute to both components.
+                for (is_real, component) in [(true, "real"), (false, "imag")] {
+                    let _ = writeln!(out, "            let value={component};");
+                    stamp(out, is_real);
                 }
             }
             out.push_str("        }\n");
@@ -4031,8 +4097,15 @@ impl ModelPlan {
             }
             let _ = writeln!(out, "use super::stamp::{{{}}};", imports.join(", "));
         }
-        let (body, values) = emit_body(function, &noise.outputs, &self.emit_bindings())
-            .map_err(|error| unsupported(artifact, format!("noise body: {error}")))?;
+        let (body, values) = emit_body(
+            function,
+            &noise.outputs,
+            &EmitBindings {
+                frozen_filters: true,
+                ..self.emit_bindings()
+            },
+        )
+        .map_err(|error| unsupported(artifact, format!("noise body: {error}")))?;
         let grouped_noise = super::noise::grouped_noise_extension(
             artifact,
             options,
@@ -4624,6 +4697,7 @@ impl ModelPlan {
         self.emit_prologue(artifact, &tail.function, 2, &mut method, false)?;
         let bindings = EmitBindings {
             outer,
+            frozen_filters: true,
             ..self.emit_bindings()
         };
         let (body, names) = emit_body(&tail.function, &tail.outputs, &bindings)
@@ -4865,6 +4939,18 @@ impl ModelPlan {
         let mut branches = Vec::new();
         let mut branch_values = Vec::new();
         for ((unknown, _), value) in row.derivatives.iter().zip(derivatives) {
+            // A filter's frozen transfer can be arbitrarily small compared to
+            // its DC gain. Stamp the complete response in the complex pass.
+            // Subtracting a DC stamp here would lose small AC components.
+            let frozen;
+            let value = if self.filters.active() && reactive == Reactive::No {
+                frozen = format!(
+                    "(if ctx.analysis_smallsig() && !ctx.integration_operators_enabled() {{ 0.0 }} else {{ {value} }})"
+                );
+                &frozen
+            } else {
+                value
+            };
             if *unknown < self.node_count {
                 nodes.push(unknown.to_string());
                 node_values.push(value.clone());
@@ -5534,6 +5620,7 @@ let idtmod_branch_derivative = |primal: f64, ic: f64, modulus: f64, offset: f64,
         self.push_limit_state_fields(&mut extensions);
         self.push_timestep_bound_state_fields(&mut extensions);
         self.push_discontinuity_state_fields(artifact, &mut extensions);
+        self.filters.extend(&options.runtime_path, &mut extensions);
         self.push_event_control_state_fields(&mut extensions);
         if !self.initialization.is_empty() {
             extensions
@@ -6588,20 +6675,6 @@ fn reject_unsupported_kinds(
                 return Err(unsupported(
                     artifact,
                     "rate-limited slew in the direct generated-Rust backend; use the VM, native JIT, or WebAssembly JIT runtime so the accepted filter state is preserved",
-                ));
-            }
-            // Named by the spelling the source wrote rather than by the family:
-            // a filter's four spellings reduce to two forms here, and a refusal
-            // that reported the form would send an author looking for a
-            // `laplace_nd` they did not write.
-            CfgValueKind::Laplace { operator, .. }
-            | CfgValueKind::LaplaceDerivative { operator, .. } => {
-                return Err(unsupported(
-                    artifact,
-                    format!(
-                        "a {} filter in the direct generated-Rust backend; use the VM, native JIT, or WebAssembly JIT runtime so the state-space realization and its accepted state are preserved",
-                        operator_spelling(artifact, *operator, "laplace")
-                    ),
                 ));
             }
             // An analog event takes effect at its instant: the point that

@@ -90,6 +90,8 @@ pub(super) struct StateFileExtensions {
     pub checkpoint_event_validate: String,
     pub checkpoint_event_restore: String,
     pub begin_event_state_evaluation: String,
+    pub promote_operating_point: String,
+    pub normalize_candidates: String,
     pub reset_analysis_state: String,
     pub after_begin_analysis: String,
     pub validate_advance_state: String,
@@ -133,6 +135,8 @@ impl Default for StateFileExtensions {
             checkpoint_event_validate: String::new(),
             checkpoint_event_restore: String::new(),
             begin_event_state_evaluation: String::new(),
+            promote_operating_point:String::new(),
+            normalize_candidates:String::new(),
             reset_analysis_state: String::new(),
             after_begin_analysis: String::new(),
             validate_advance_state: String::new(),
@@ -1393,6 +1397,7 @@ pub(super) fn generate_state_file_with_extensions(
     out.push_str("        }\n");
     out.push_str("    }\n\n");
     out.push_str("    fn normalize_integration_candidates(&mut self) {\n");
+    out.push_str(&extensions.normalize_candidates);
     if idtmod_state_count > 0 {
         out.push_str(
             "        for slot in self.idtmod_state.iter_mut() { slot.begin_evaluation(); }\n",
@@ -1419,6 +1424,7 @@ pub(super) fn generate_state_file_with_extensions(
     out.push_str("        }\n");
     out.push_str("    }\n\n");
     out.push_str("    fn promote_operating_point_candidates(&mut self) {\n");
+    out.push_str(&extensions.promote_operating_point);
     if idtmod_state_count > 0 {
         out.push_str("        for slot in self.idtmod_state.iter_mut() { slot.commit(); }\n");
     }

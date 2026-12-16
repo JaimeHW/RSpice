@@ -7,20 +7,115 @@ use crate::canonical_ir::cfg::{
     CfgBinaryOp, CfgFunction, CfgInstruction, CfgTerminator, CfgUnaryOp, CfgValue, CfgValueKind,
     CfgValueType,
 };
-use crate::canonical_ir::{ShapeId, ValueId};
+use crate::canonical_ir::{ExprId, ShapeId, ValueId};
 use crate::metrics::{PipelineCancelled, PipelineControl, PipelinePhase};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct DynamicPower {
     pub ddt: u32,
     pub idt: u32,
+    // Interned multiset of transfer-function sites. The common D/I-only
+    // case has ID zero and does not touch the table.
+    pub(super) factors: u32,
 }
 
 impl DynamicPower {
-    fn product(self, other: Self) -> Self {
+    pub(crate) fn differentiated(self) -> Self {
         Self {
-            ddt: self.ddt + other.ddt,
-            idt: self.idt + other.idt,
+            ddt: self.ddt + 1,
+            ..self
+        }
+    }
+    fn integrated(self) -> Self {
+        Self {
+            idt: self.idt + 1,
+            ..self
+        }
+    }
+    fn needs_guard(self) -> bool {
+        self.idt > 0 || self.factors != 0
+    }
+}
+
+#[derive(Default)]
+struct FactorTable {
+    ids: BTreeMap<std::rc::Rc<[ExprId]>, u32>,
+    sites: Vec<std::rc::Rc<[ExprId]>>,
+}
+impl FactorTable {
+    fn get(&self, id: u32) -> &[ExprId] {
+        if id == 0 {
+            &[]
+        } else {
+            &self.sites[(id - 1) as usize]
+        }
+    }
+    fn intern(&mut self, sites: Vec<ExprId>) -> u32 {
+        if sites.is_empty() {
+            return 0;
+        }
+        if let Some(id) = self.ids.get(sites.as_slice()) {
+            return *id;
+        }
+        let id = self.sites.len() as u32 + 1;
+        let sites: std::rc::Rc<[ExprId]> = sites.into();
+        self.sites.push(sites.clone());
+        self.ids.insert(sites, id);
+        id
+    }
+}
+
+#[derive(Default)]
+struct Products(std::cell::RefCell<FactorTable>);
+impl Products {
+    fn sites(&self, power: DynamicPower) -> Vec<ExprId> {
+        if power.factors == 0 {
+            return Vec::new();
+        }
+        self.0.borrow().get(power.factors).to_vec()
+    }
+    fn degree(&self, power: DynamicPower) -> u64 {
+        let sites = if power.factors == 0 {
+            0
+        } else {
+            self.0.borrow().get(power.factors).len()
+        };
+        u64::from(power.ddt) + u64::from(power.idt) + sites as u64
+    }
+    fn with_site(&self, power: DynamicPower, site: ExprId) -> DynamicPower {
+        let mut sites = self.sites(power);
+        let i = sites.partition_point(|x| *x < site);
+        sites.insert(i, site);
+        DynamicPower {
+            factors: self.0.borrow_mut().intern(sites),
+            ..power
+        }
+    }
+    fn without_site(&self, power: DynamicPower, site: ExprId) -> DynamicPower {
+        let mut sites = self.sites(power);
+        let i = sites
+            .binary_search(&site)
+            .expect("site in its own frequency term");
+        sites.remove(i);
+        DynamicPower {
+            factors: self.0.borrow_mut().intern(sites),
+            ..power
+        }
+    }
+    fn product(&self, a: DynamicPower, b: DynamicPower) -> DynamicPower {
+        let factors = match (a.factors, b.factors) {
+            (0, x) | (x, 0) => x,
+            _ => {
+                let mut sites = self.sites(a);
+                sites.extend_from_slice(self.0.borrow().get(b.factors));
+                sites.sort_unstable();
+                self.0.borrow_mut().intern(sites)
+            }
+        };
+        DynamicPower {
+            ddt: a.ddt + b.ddt,
+            idt: a.idt + b.idt,
+            factors,
         }
     }
 }
@@ -37,8 +132,9 @@ type Powers = BTreeSet<DynamicPower>;
 #[derive(Clone)]
 pub(crate) struct FrequencyCoefficient {
     pub value: ValueId,
+    pub sites: Vec<ExprId>,
     /// A scalar zero/one value, independent of the numerical coefficient.
-    /// Only integral terms need this guard for zero-frequency substitution.
+    /// Integrals and filters can be singular at the requested frequency.
     pub active: Option<ValueId>,
 }
 
@@ -53,6 +149,7 @@ pub(crate) fn expand(
     roots: &[ValueId],
     control: &dyn PipelineControl,
 ) -> Result<Vec<BTreeMap<DynamicPower, FrequencyCoefficient>>, FrequencyError> {
+    let products = Products::default();
     let source = function.clone();
     let count = source.values.len();
     let mut inputs = vec![Vec::new(); count];
@@ -113,11 +210,11 @@ pub(crate) fn expand(
         } else if index < primal_count || value.value_type == CfgValueType::Boolean {
             Powers::from([DynamicPower::default()])
         } else {
-            value_powers(&value.kind, &inputs[index], &powers)?
+            value_powers(&value.kind, &inputs[index], &powers, &products)?
         };
         if next
             .iter()
-            .any(|power| u64::from(power.ddt) + u64::from(power.idt) > count as u64)
+            .any(|power| products.degree(*power) > count as u64)
         {
             return Err(FrequencyError::Unsupported("an integration multiplier recurs through a loop; its frequency response has no finite coefficient expansion".into()));
         }
@@ -184,6 +281,7 @@ pub(crate) fn expand(
         }
     }
     let mut builder = Expansion {
+        products: &products,
         function,
         coefficients: &coefficients,
         constants: BTreeMap::new(),
@@ -248,11 +346,12 @@ pub(crate) fn expand(
     builder.function.validate().map_err(|error| {
         FrequencyError::Unsupported(format!("frequency coefficient CFG: {error}"))
     })?;
-    let activity = if roots
-        .iter()
-        .any(|root| powers[usize::from(*root)].iter().any(|power| power.idt > 0))
-    {
-        append_activity(function, &source, primal_count, &powers, control)?
+    let activity = if roots.iter().any(|root| {
+        powers[usize::from(*root)]
+            .iter()
+            .any(|power| power.needs_guard())
+    }) {
+        append_activity(function, &source, primal_count, &powers, &products, control)?
     } else {
         vec![Polynomial::new(); count]
     };
@@ -266,7 +365,9 @@ pub(crate) fn expand(
                         power,
                         FrequencyCoefficient {
                             value,
-                            active: (power.idt > 0).then(|| activity[usize::from(*root)][&power]),
+                            sites: products.sites(power),
+                            active: (power.needs_guard())
+                                .then(|| activity[usize::from(*root)][&power]),
                         },
                     )
                 })
@@ -284,6 +385,7 @@ fn append_activity(
     source: &CfgFunction,
     primal_count: usize,
     powers: &[Powers],
+    products: &Products,
     control: &dyn PipelineControl,
 ) -> Result<Vec<Polynomial>, FrequencyError> {
     let mut masks = vec![BTreeMap::new(); source.values.len()];
@@ -313,6 +415,8 @@ fn append_activity(
                 value.kind,
                 CfgValueKind::BlockParameter
                     | CfgValueKind::DdtDerivative { .. }
+                    | CfgValueKind::LaplaceDerivative { .. }
+                    | CfgValueKind::ZiDerivative { .. }
                     | CfgValueKind::IntegralDerivative { .. }
                     | CfgValueKind::Select { .. }
                     | CfgValueKind::SumProductsDiv { .. }
@@ -395,7 +499,7 @@ fn append_activity(
                     for &(left, right) in terms {
                         for &a in &powers[usize::from(left)] {
                             for &b in &powers[usize::from(right)] {
-                                if a.product(b) == power {
+                                if products.product(a, b) == power {
                                     let product = builder.binary(
                                         CfgBinaryOp::Mul,
                                         get(left, a, lane),
@@ -409,17 +513,24 @@ fn append_activity(
                     sum
                 };
                 let result = match &value.kind {
+                    CfgValueKind::LaplaceDerivative {
+                        operator,
+                        input_derivative,
+                        ..
+                    }
+                    | CfgValueKind::ZiDerivative {
+                        operator,
+                        input_derivative,
+                        ..
+                    } => get(
+                        *input_derivative,
+                        products.without_site(power, *operator),
+                        lane,
+                    ),
                     CfgValueKind::DdtDerivative {
                         input_derivative, ..
                     } => power.ddt.checked_sub(1).map_or(zero, |ddt| {
-                        get(
-                            *input_derivative,
-                            DynamicPower {
-                                ddt,
-                                idt: power.idt,
-                            },
-                            lane,
-                        )
+                        get(*input_derivative, DynamicPower { ddt, ..power }, lane)
                     }),
                     CfgValueKind::IntegralDerivative {
                         input_derivative,
@@ -427,14 +538,7 @@ fn append_activity(
                         ..
                     } => {
                         let input = power.idt.checked_sub(1).map_or(zero, |idt| {
-                            get(
-                                *input_derivative,
-                                DynamicPower {
-                                    ddt: power.ddt,
-                                    idt,
-                                },
-                                lane,
-                            )
+                            get(*input_derivative, DynamicPower { idt, ..power }, lane)
                         });
                         let modulus = wrap
                             .as_ref()
@@ -588,15 +692,29 @@ fn value_powers(
     kind: &CfgValueKind,
     inputs: &[ValueId],
     powers: &[Powers],
+    products: &Products,
 ) -> Result<Powers, FrequencyError> {
     let at = |value: &ValueId| &powers[usize::from(*value)];
     Ok(match kind {
-        CfgValueKind::IdtScale => Powers::from([DynamicPower { ddt: 0, idt: 1 }]),
+        CfgValueKind::IdtScale => Powers::from([DynamicPower::default().integrated()]),
+        CfgValueKind::LaplaceDerivative {
+            operator,
+            input_derivative,
+            ..
+        }
+        | CfgValueKind::ZiDerivative {
+            operator,
+            input_derivative,
+            ..
+        } => at(input_derivative)
+            .iter()
+            .map(|power| products.with_site(*power, *operator))
+            .collect(),
         CfgValueKind::DdtDerivative {
             input_derivative, ..
         } => at(input_derivative)
             .iter()
-            .map(|power| power.product(DynamicPower { ddt: 1, idt: 0 }))
+            .map(|power| power.differentiated())
             .collect(),
         CfgValueKind::IntegralDerivative {
             input_derivative,
@@ -605,7 +723,7 @@ fn value_powers(
         } => {
             let mut result: Powers = at(input_derivative)
                 .iter()
-                .map(|power| power.product(DynamicPower { ddt: 0, idt: 1 }))
+                .map(|power| power.integrated())
                 .collect();
             if let Some((_, _, modulus_derivative)) = wrap {
                 result.extend(at(modulus_derivative));
@@ -635,7 +753,7 @@ fn value_powers(
                     .flat_map(|(a, b)| {
                         at(a)
                             .iter()
-                            .flat_map(|a| at(b).iter().map(move |b| a.product(*b)))
+                            .flat_map(|a| at(b).iter().map(move |b| products.product(*a, *b)))
                     })
                     .collect()
             }
@@ -650,7 +768,11 @@ fn value_powers(
             CfgBinaryOp::Add | CfgBinaryOp::Sub => at(left).union(at(right)).copied().collect(),
             CfgBinaryOp::Mul => at(left)
                 .iter()
-                .flat_map(|left| at(right).iter().map(|right| left.product(*right)))
+                .flat_map(|left| {
+                    at(right)
+                        .iter()
+                        .map(|right| products.product(*left, *right))
+                })
                 .collect(),
             CfgBinaryOp::Div if !dynamic(at(right)) => {
                 if at(right).is_empty() {
@@ -697,6 +819,7 @@ fn independent_powers(
 }
 
 struct Expansion<'a> {
+    products: &'a Products,
     function: &'a mut CfgFunction,
     coefficients: &'a [Polynomial],
     constants: BTreeMap<Option<ShapeId>, ValueId>,
@@ -766,7 +889,7 @@ impl Expansion<'_> {
                     *input_derivative,
                     DynamicPower {
                         ddt: power.ddt - 1,
-                        idt: power.idt,
+                        ..power
                     },
                     ty,
                 );
@@ -800,14 +923,7 @@ impl Expansion<'_> {
                     }
                 };
                 let integral_derivative = if let Some(idt) = power.idt.checked_sub(1) {
-                    self.coefficient(
-                        *input_derivative,
-                        DynamicPower {
-                            ddt: power.ddt,
-                            idt,
-                        },
-                        ty,
-                    )
+                    self.coefficient(*input_derivative, DynamicPower { idt, ..power }, ty)
                 } else {
                     self.zero(ty)
                 };
@@ -822,13 +938,25 @@ impl Expansion<'_> {
                 }
             }
             CfgValueKind::IntegralDerivative {
-                input_derivative,
                 wrap: None,
+                input_derivative,
                 ..
+            }
+            | CfgValueKind::LaplaceDerivative {
+                input_derivative, ..
+            }
+            | CfgValueKind::ZiDerivative {
+                input_derivative, ..
             } => {
-                let input_power = DynamicPower {
-                    ddt: power.ddt,
-                    idt: power.idt - 1,
+                let input_power = match value.kind {
+                    CfgValueKind::LaplaceDerivative { operator, .. }
+                    | CfgValueKind::ZiDerivative { operator, .. } => {
+                        self.products.without_site(power, operator)
+                    }
+                    _ => DynamicPower {
+                        idt: power.idt - 1,
+                        ..power
+                    },
                 };
                 let input = self.coefficient(*input_derivative, input_power, ty);
                 let one = self.push(
@@ -869,7 +997,7 @@ impl Expansion<'_> {
                 for &(left, right) in terms {
                     for (&a_power, &a) in &self.coefficients[usize::from(left)] {
                         for (&b_power, &b) in &self.coefficients[usize::from(right)] {
-                            if a_power.product(b_power) == power {
+                            if self.products.product(a_power, b_power) == power {
                                 products.push((a, b));
                             }
                         }
@@ -907,7 +1035,7 @@ impl Expansion<'_> {
                 let mut sum = None;
                 for (&a_power, &a) in &self.coefficients[usize::from(*left)] {
                     for (&b_power, &b) in &self.coefficients[usize::from(*right)] {
-                        if a_power.product(b_power) != power {
+                        if self.products.product(a_power, b_power) != power {
                             continue;
                         }
                         let mut term = value.kind.clone();

@@ -2663,6 +2663,11 @@ impl<'a> GeneratedStamper<'a> {
     }
 }
 
+/// A read-only transfer measured at a frozen operating point.
+pub trait GeneratedFrequencyResponse {
+    fn response_at(&self, omega: f64) -> Result<(f64, f64), &'static str>;
+}
+
 pub struct GeneratedReactiveStamper<'a> {
     matrix: &'a mut ComplexMatrix,
     cache: &'a GeneratedStaticStampCache,
@@ -2673,6 +2678,42 @@ pub struct GeneratedReactiveStamper<'a> {
 }
 
 impl<'a> GeneratedReactiveStamper<'a> {
+    /// A term with a filter can contribute to both matrix components.
+    /// The DC contribution is already absent from the frozen real stamp, so
+    /// the complete transfer can be used without subtracting its DC gain.
+    pub fn filtered_frequency_coefficient(
+        &self,
+        ctx: &GeneratedEvalContext<'_>,
+        coefficient: Value,
+        scale: Value,
+        ddt: u32,
+        idt: u32,
+        filters: &[&dyn GeneratedFrequencyResponse],
+    ) -> Option<(Value, Value)> {
+        use num_complex::Complex64;
+        if ctx.evaluation_failed() {
+            return None;
+        }
+        let mut product = Complex64::new(coefficient, 0.0);
+        for filter in filters {
+            let (re, im) = match filter.response_at(self.omega) {
+                Ok(pair) => pair,
+                Err(reason) => {
+                    ctx.report_small_signal_error(reason);
+                    return None;
+                }
+            };
+            product = crate::complex_arithmetic::multiply_complex(product, Complex64::new(re, im));
+        }
+        let re = self.scaled_frequency_coefficient(ctx, product.re, scale, ddt, idt)?;
+        let im = self.scaled_frequency_coefficient(ctx, product.im, scale, ddt, idt)?;
+        Some(if ddt % 2 == idt % 2 {
+            (re, im)
+        } else {
+            (-im, re)
+        })
+    }
+
     /// The real or imaginary component of
     /// coefficient * scale * (jω)^ddt * (1/jω)^idt. Operator orders are
     /// retained separately so an integrator at zero frequency is diagnosed

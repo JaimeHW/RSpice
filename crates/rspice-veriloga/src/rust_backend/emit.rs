@@ -142,6 +142,8 @@ pub struct EmitBindings {
     pub periodic_idt: HashMap<crate::canonical_ir::ExprId, usize>,
     pub idt: String,
     pub idt_slots: HashMap<crate::canonical_ir::ExprId, usize>,
+    pub filter_slots: HashMap<crate::canonical_ir::ExprId, usize>,
+    pub frozen_filters: bool,
     pub idt_scale: String,
     pub idt_derivative: String,
     pub idtmod: String,
@@ -211,6 +213,8 @@ impl Default for EmitBindings {
             periodic_idt: HashMap::new(),
             idt: "idt".into(),
             idt_slots: HashMap::new(),
+            filter_slots: HashMap::new(),
+            frozen_filters: false,
             idt_scale: "idt_scale".into(),
             idt_derivative: "idt_derivative".into(),
             idtmod: "idtmod".into(),
@@ -2579,11 +2583,50 @@ impl<'a> Emitter<'a> {
                 self.numeric_operand(*input),
                 self.numeric_operand(*direction),
             ),
-            CfgValueKind::Laplace { .. } | CfgValueKind::LaplaceDerivative { .. } => {
-                return Err(EmitError::UnsupportedStatefulOperator {
-                    value,
-                    operator: "laplace filter",
-                });
+            CfgValueKind::Laplace {
+                operator, input, ..
+            } => {
+                let slot = bindings.filter_slots.get(operator).ok_or(
+                    EmitError::UnsupportedStatefulOperator {
+                        value,
+                        operator: "laplace filter",
+                    },
+                )?;
+                let x = self.numeric_operand(*input);
+                if bindings.frozen_filters {
+                    format!("self.generated_laplace[{slot}].observe(ctx,{x})")
+                } else {
+                    format!(
+                        "self.generated_laplace[{slot}].evaluate(ctx,self.ddt_coefficients,{x})"
+                    )
+                }
+            }
+            CfgValueKind::LaplaceDerivative {
+                operator,
+                input_derivative,
+                ..
+            } => {
+                let slot = bindings.filter_slots.get(operator).ok_or(
+                    EmitError::UnsupportedStatefulOperator {
+                        value,
+                        operator: "laplace filter",
+                    },
+                )?;
+                let gain = if bindings.frozen_filters {
+                    format!("self.generated_laplace[{slot}].dc_gain()")
+                } else {
+                    format!("self.generated_laplace[{slot}].gain(ctx,self.ddt_coefficients)")
+                };
+                let width = self.function.lanes_of(value).map_or(1, <[u32]>::len);
+                if width == 1 {
+                    format!("({gain} * ({}))", self.lane_element(*input_derivative, 0))
+                } else {
+                    format!(
+                        "{{ let gain={gain}; {}(std::array::from_fn(|i|gain*({})[i])) }}",
+                        lane_type_name(width),
+                        self.operand(*input_derivative)
+                    )
+                }
             }
             CfgValueKind::Zi { .. } | CfgValueKind::ZiDerivative { .. } => {
                 return Err(EmitError::UnsupportedStatefulOperator {

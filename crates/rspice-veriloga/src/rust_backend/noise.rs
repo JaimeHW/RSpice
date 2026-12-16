@@ -1127,6 +1127,12 @@ fn plan_grouped_noise(
             ),
         })?;
         for ((equation, process, _), mut coefficients) in roots.into_iter().zip(coefficients) {
+            if coefficients.values().any(|term| !term.sites.is_empty()) {
+                return Err(unsupported(
+                    artifact,
+                    "grouped noise passing through a stateful filter requires dynamic noise routing",
+                ));
+            }
             conduction_rows[equation][process] = coefficients
                 .remove(&frequency::DynamicPower::default())
                 .map(|coefficient| coefficient.value);
