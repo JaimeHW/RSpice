@@ -701,6 +701,21 @@ const DOCUMENTATION: &[(&str, Option<&str>, &str)] = &[
         "An Erlang-distributed real.",
     ),
     (
+        "$itor",
+        Some("value"),
+        "Converts an integer to a real number.",
+    ),
+    (
+        "$rtoi",
+        Some("value"),
+        "Converts a real number to an integer by truncating toward zero.",
+    ),
+    (
+        "$clog2",
+        Some("value"),
+        "Treats value as unsigned and rounds log2(value) up. Returns 0 for 0 or 1.",
+    ),
+    (
         "$realtobits",
         Some("value"),
         "The IEEE 754 bits of a real; an integer holds the low 32.",
@@ -749,6 +764,16 @@ const DOCUMENTATION: &[(&str, Option<&str>, &str)] = &[
         "$monitor",
         Some("format, [arg…]"),
         "Prints formatted text whenever one of its arguments changes.",
+    ),
+    (
+        "$monitoron",
+        None,
+        "Resumes $monitor output and prints the current values.",
+    ),
+    (
+        "$monitoroff",
+        None,
+        "Pauses $monitor output until $monitoron.",
     ),
     ("$info", Some("format, [arg…]"), "Reports information."),
     ("$warning", Some("format, [arg…]"), "Reports a warning."),
