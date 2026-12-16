@@ -618,7 +618,8 @@ use super::*;
 // Version 208 rebuilds digital programs for canonical IR 212.
 // Version 209 rebuilds digital programs for canonical IR 213.
 // Version 211 rebuilds activation-slot accesses for canonical IR 215.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 211;
+// Version 212 rebuilds the checked file-open sites in canonical IR 216.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 212;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

@@ -323,7 +323,8 @@ use smol_str::SmolStr;
 /// Version 213 separates standalone IEEE keyword and parameter semantics,
 /// expands packed widths and updates digital elaboration and binding.
 /// Version 215 adds indexed activation slots for automatic arrays.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 215;
+/// Version 216 retains generated file-open calls, modes and name selectors.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 216;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {
