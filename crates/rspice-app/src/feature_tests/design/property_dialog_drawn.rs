@@ -80,6 +80,47 @@ fn state_with_resistor() -> AppState {
     state
 }
 
+#[test]
+fn last_closed_property_group_meets_the_footer() {
+    let ctx = egui::Context::default();
+    rspice_app_workbench::ui::Theme::default().apply(&ctx);
+    let mut state = state_with_resistor();
+    state.open_property_editor(44);
+    let mut frame = |time| {
+        let mut input = dialog_input(Vec::new());
+        input.time = Some(time);
+        ctx.run_ui(input, |ui| {
+            render_property_dialog(ui, &mut state);
+        })
+    };
+    // Let the dialog finish opening and settle at its measured height.
+    for time in [0.0, 0.1, 0.2] {
+        drop(frame(time));
+    }
+    let output = frame(0.3);
+    // Locate the last band by its vertically centered title.
+    let title = output
+        .shapes
+        .iter()
+        .find_map(|paint| match &paint.shape {
+            egui::Shape::Text(text) if text.galley.text() == "Temperature" => {
+                Some(egui::Rect::from_min_size(text.pos, text.galley.size()))
+            }
+            _ => None,
+        })
+        .expect("R1 ends with a closed Temperature group");
+    let bottom = title.center().y + rspice_ui_kit::panels::PANEL_SECTION_H * 0.5;
+    assert!(
+        output.shapes.iter().any(|paint| matches!(
+            &paint.shape,
+            egui::Shape::LineSegment { points: [a, b], .. }
+                if a.x < title.left() && b.x > title.right()
+                    && (a.y - bottom).abs() <= 1.0 && (b.y - bottom).abs() <= 1.0
+        )),
+        "the footer rule must meet the last band at {bottom}"
+    );
+}
+
 fn add_current_output(state: &mut AppState) -> rspice_app_state::product::SimulationPlanId {
     let plan = state.model.sim_setup.stable_analysis_plan().unwrap().id();
     let output = rspice_app_state::state::SavedOutput::new(

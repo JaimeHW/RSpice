@@ -583,6 +583,7 @@ fn parameters_contents(
                     advanced_count,
                     reach,
                 );
+                on_shut_band = !open;
                 if open {
                     for (index, group) in advanced_groups.iter().enumerate() {
                         // The band's rows start clear of it; the groups after
@@ -613,6 +614,7 @@ fn parameters_contents(
                 .as_deref()
                 .or(draft.global_error.as_deref())
             {
+                on_shut_band = false;
                 ui.add_space(ROW_GAP);
                 let (rect, _) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 16.0), Sense::hover());
@@ -624,9 +626,11 @@ fn parameters_contents(
                     Tokens::get(ui.ctx()).color.err,
                 );
             }
-            // As much air under the last thing drawn as over the first
-            // caption's ink.
-            ui.add_space(FORM_BOTTOM_AIR);
+            // A closed band meets the footer just as it meets another band.
+            // Fields, messages and the separate scrolling pane keep their inset.
+            if pane.beside_another || !on_shut_band {
+                ui.add_space(FORM_BOTTOM_AIR);
+            }
         });
     let primary = rspice_design::properties::component::get_primary_property_name(component_type);
     controls
