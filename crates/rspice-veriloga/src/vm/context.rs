@@ -206,6 +206,69 @@ impl IntegrationCoefficients {
     }
 }
 
+/// A checked derivative-stamp and internal-state rule pair shared by devices.
+#[derive(Debug, Clone, Copy)]
+pub struct IntegrationRules {
+    derivative: IntegrationCoefficients,
+    state: IntegrationCoefficients,
+}
+
+impl IntegrationRules {
+    pub fn new(
+        derivative: IntegrationCoefficients,
+        state: IntegrationCoefficients,
+    ) -> Result<Self, VmError> {
+        derivative.validate()?;
+        state.validate()?;
+        if derivative.active != state.active {
+            return Err(VmError::InvalidRuntimeConfiguration(
+                "derivative and state integration rules must share the active analysis".into(),
+            ));
+        }
+        Ok(Self { derivative, state })
+    }
+
+    pub fn coefficients(self) -> (IntegrationCoefficients, IntegrationCoefficients) {
+        (self.derivative, self.state)
+    }
+
+    /// Prepare once for all devices taking this step, including the initial
+    /// Backward Euler rule installed before the solver's selected rules.
+    pub fn for_timestep(self, dt: f64) -> Result<PreparedIntegrationStep, VmError> {
+        let backward_euler = checked_backward_euler(dt)?;
+        if self.derivative.active != backward_euler.active {
+            return Err(VmError::InvalidRuntimeConfiguration(
+                "integration rules must be inactive exactly when the timestep is zero".into(),
+            ));
+        }
+        Ok(PreparedIntegrationStep {
+            dt,
+            backward_euler,
+            rules: self,
+        })
+    }
+}
+
+/// Immutable, validated solver input. No device history is shared.
+#[derive(Debug)]
+pub struct PreparedIntegrationStep {
+    dt: f64,
+    backward_euler: IntegrationCoefficients,
+    rules: IntegrationRules,
+}
+
+fn checked_backward_euler(dt: f64) -> Result<IntegrationCoefficients, VmError> {
+    if !dt.is_finite() || dt < 0.0 {
+        return Err(VmError::InvalidRuntimeConfiguration(format!(
+            "transient timestep must be finite and non-negative, got {dt}"
+        )));
+    }
+    let coefficients = IntegrationCoefficients::backward_euler(dt)
+        .map_err(|error| VmError::InvalidRuntimeConfiguration(error.to_string()))?;
+    coefficients.validate()?;
+    Ok(coefficients)
+}
+
 impl Default for IntegrationCoefficients {
     fn default() -> Self {
         Self::inactive()
@@ -2653,17 +2716,22 @@ impl VmContext {
     /// or lifecycle lane is mutated.
     pub fn try_set_timestep(&mut self, dt: f64) -> Result<(), VmError> {
         self.numerical_evaluation_valid = false;
-        if !dt.is_finite() || dt < 0.0 {
-            return Err(VmError::InvalidRuntimeConfiguration(format!(
-                "transient timestep must be finite and non-negative, got {dt}"
-            )));
-        }
-        let coefficients = IntegrationCoefficients::backward_euler(dt)
-            .map_err(|error| VmError::InvalidRuntimeConfiguration(error.to_string()))?;
-        coefficients.validate()?;
-        self.timestep = dt;
-        self.apply_integration_coefficients(coefficients, coefficients);
+        let coefficients = checked_backward_euler(dt)?;
+        self.apply_timestep(dt, coefficients);
         Ok(())
+    }
+
+    fn apply_timestep(&mut self, dt: f64, backward_euler: IntegrationCoefficients) {
+        self.timestep = dt;
+        self.apply_integration_coefficients(backward_euler, backward_euler);
+    }
+
+    pub(crate) fn apply_integration_step(&mut self, step: &PreparedIntegrationStep) {
+        self.numerical_evaluation_valid = false;
+        // Preserve both transitions. Even when the selected rules are
+        // unchanged, installing BE can invalidate an earlier trial.
+        self.apply_timestep(step.dt, step.backward_euler);
+        self.apply_integration_coefficients(step.rules.derivative, step.rules.state);
     }
 
     /// Select solver-provided companion coefficients for this timepoint.
@@ -2691,15 +2759,9 @@ impl VmContext {
         derivative: IntegrationCoefficients,
         state: IntegrationCoefficients,
     ) -> Result<(), VmError> {
-        derivative.validate()?;
-        state.validate()?;
-        if derivative.active != state.active {
-            return Err(VmError::InvalidRuntimeConfiguration(
-                "derivative and state integration rules must share the active analysis".into(),
-            ));
-        }
+        let rules = IntegrationRules::new(derivative, state)?;
         self.numerical_evaluation_valid = false;
-        self.apply_integration_coefficients(derivative, state);
+        self.apply_integration_coefficients(rules.derivative, rules.state);
         Ok(())
     }
 
@@ -3102,8 +3164,8 @@ impl VmContext {
 #[cfg(test)]
 mod tests {
     use super::{
-        INTEGRATION_CANDIDATE_VALID, IntegrationCoefficients, VerilogAEvaluationMode, VmContext,
-        VmError,
+        INTEGRATION_CANDIDATE_IDLE, INTEGRATION_CANDIDATE_VALID, IntegrationCoefficients,
+        IntegrationRules, VerilogAEvaluationMode, VmContext, VmError,
     };
     use crate::laplace::StateSpaceFilter;
     use crate::timing_contract::SlewRateMagnitudes;
@@ -3378,6 +3440,74 @@ mod tests {
             Err(VmError::InvalidRuntimeConfiguration(message))
                 if message.contains("must sum to the derivative scale")
         ));
+    }
+
+    #[test]
+    fn prepared_integration_rejects_invalid_rules_and_intervals() {
+        let active = IntegrationCoefficients::backward_euler(0.25).unwrap();
+        let inactive = IntegrationCoefficients::inactive();
+        let malformed = IntegrationCoefficients {
+            derivative_scale: f64::NAN,
+            ..active
+        };
+        for (ddt, state) in [
+            (active, malformed),
+            (malformed, active),
+            (inactive, active),
+            (active, inactive),
+        ] {
+            assert!(IntegrationRules::new(ddt, state).is_err());
+        }
+        let rules = IntegrationRules::new(active, active).unwrap();
+        for dt in [f64::NAN, f64::INFINITY, -0.25, 1.0e-21] {
+            let mut context = VmContext::with_states(0, 1);
+            assert_eq!(
+                rules.for_timestep(dt).unwrap_err(),
+                context.try_set_timestep(dt).unwrap_err()
+            );
+        }
+        assert!(rules.for_timestep(0.0).is_err());
+        let dc = IntegrationRules::new(inactive, inactive).unwrap();
+        assert!(dc.for_timestep(0.25).is_err());
+        assert!(dc.for_timestep(0.0).is_ok());
+    }
+
+    #[test]
+    fn prepared_integration_promotes_dc_then_invalidates_repeated_non_euler_trials() {
+        // Doubled BE for ddt, trapezoidal for internal states at dt=0.5.
+        let derivative = IntegrationCoefficients::backward_euler(0.25).unwrap();
+        let state = IntegrationCoefficients {
+            previous_derivative_scale: 1.0,
+            ..derivative
+        };
+        let step = IntegrationRules::new(derivative, state)
+            .unwrap()
+            .for_timestep(0.5)
+            .unwrap();
+        for bias in [3.0, -2.0] {
+            let mut context = VmContext::with_states(0, 1);
+            context.state_values[0] = bias;
+            context.state_derivatives[0] = 5.0;
+            context.state_candidate_valid[0] = INTEGRATION_CANDIDATE_VALID;
+            context.apply_integration_step(&step);
+            assert_eq!(context.timestep(), 0.5);
+            assert_eq!(context.integration_coefficients(), derivative);
+            assert_eq!(context.state_integration_coefficients(), state);
+            assert_eq!(context.state_values_prev[0], bias);
+            assert_eq!(context.state_values_older[0], bias);
+            assert!(context.state_initialized[0]);
+
+            context.state_values[0] = 7.0;
+            context.state_derivatives[0] = 11.0;
+            context.state_candidate_valid[0] = INTEGRATION_CANDIDATE_VALID;
+            context.numerical_evaluation_valid = true;
+            context.apply_integration_step(&step);
+            assert_eq!(context.state_candidate_valid[0], INTEGRATION_CANDIDATE_IDLE);
+            assert_eq!(context.state_values[0], bias);
+            assert_eq!(context.state_derivatives[0], 5.0);
+            assert!(!context.numerical_evaluation_valid);
+            assert_eq!(context.state_integration_coefficients(), state);
+        }
     }
 
     #[test]

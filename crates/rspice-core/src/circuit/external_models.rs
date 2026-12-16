@@ -849,27 +849,20 @@ pub(crate) struct XspiceCompanionPolicy<'a> {
     pub xyce_one_step_order2: bool,
 }
 
-/// The common analog companion contract for runtime and mixed HDL models.
 #[cfg(feature = "veriloga")]
-#[derive(Clone, Copy)]
-pub(crate) struct VerilogACompanionRules {
-    pub derivative: rspice_veriloga::vm::IntegrationCoefficients,
-    pub state: rspice_veriloga::vm::IntegrationCoefficients,
-}
-
-#[cfg(feature = "veriloga")]
-impl VerilogACompanionRules {
-    pub(crate) fn from_policy(
+impl XspiceCompanionPolicy<'_> {
+    /// The common analog companion contract for runtime and mixed HDL models.
+    pub(crate) fn veriloga_rules(
+        self,
         dt: Value,
-        policy: XspiceCompanionPolicy<'_>,
-    ) -> Result<Self, String> {
+    ) -> Result<rspice_veriloga::vm::IntegrationRules, String> {
         // OneStep2 assembles (Q-Qprev)/dt + (F+Fprev)/2. Its ddt
         // stamp is doubled BE before the external half-weight; internal
         // integrators and filters instead solve their full trapezoidal rule.
-        let coefficients = if policy.xyce_one_step_order2 {
+        let coefficients = if self.xyce_one_step_order2 {
             crate::numerics::integration::CompanionCoefficients::backward_euler()
         } else {
-            *policy.coefficients
+            *self.coefficients
         };
         let derivative: rspice_veriloga::vm::IntegrationCoefficients =
             rspice_veriloga_runtime::GeneratedDdtCoefficients::from_companion_values_with_derivative_scale(
@@ -877,8 +870,8 @@ impl VerilogACompanionRules {
                 coefficients.coeff_v_n_minus_1, coefficients.needs_two_history,
                 coefficients.coeff_i_n, dt,
             ).map_err(|error| error.to_string())?
-                .scaled(if policy.xyce_one_step_order2 { 2.0 } else { 1.0 }).into();
-        let state = if policy.xyce_one_step_order2 && derivative.active {
+                .scaled(if self.xyce_one_step_order2 { 2.0 } else { 1.0 }).into();
+        let state = if self.xyce_one_step_order2 && derivative.active {
             rspice_veriloga::vm::IntegrationCoefficients {
                 previous_derivative_scale: 1.0,
                 ..derivative
@@ -886,9 +879,8 @@ impl VerilogACompanionRules {
         } else {
             derivative
         };
-        derivative.validate().map_err(|error| error.to_string())?;
-        state.validate().map_err(|error| error.to_string())?;
-        Ok(Self { derivative, state })
+        rspice_veriloga::vm::IntegrationRules::new(derivative, state)
+            .map_err(|error| error.to_string())
     }
 }
 
@@ -4923,9 +4915,12 @@ impl CircuitData {
         initial_step: bool,
         final_step: bool,
     ) -> Result<(), String> {
-        let integration = VerilogACompanionRules::from_policy(dt, companion).map_err(|error| {
+        let integration = companion.veriloga_rules(dt).map_err(|error| {
             format!("Verilog-A devices cannot advance to t={time:.16e}s: {error}")
         })?;
+        // Validate the common step once, reporting any timestep failure in
+        // device order after the analysis and time guards as before.
+        let step = integration.for_timestep(dt);
         for device in self.veriloga_devices.iter_mut() {
             device.try_set_analysis_type(2).map_err(|error| {
                 format!(
@@ -4947,20 +4942,13 @@ impl CircuitData {
                     device.name
                 )
             })?;
-            device.try_set_timestep(dt).map_err(|error| {
+            let step = step.as_ref().map_err(|error| {
                 format!(
                     "Verilog-A device '{}' transient timestep setup failed: {error}",
                     device.name
                 )
             })?;
-            device
-                .try_set_integration_rules(integration.derivative, integration.state)
-                .map_err(|error| {
-                    format!(
-                        "Verilog-A device '{}' transient integration setup failed: {error}",
-                        device.name
-                    )
-                })?;
+            device.apply_integration_step(step);
         }
         for host in &mut self.mixed_signal_hosts {
             host.set_analysis_step(initial_step, final_step)

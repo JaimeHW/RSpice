@@ -4799,6 +4799,12 @@ impl VerilogADevice {
         self.context.try_set_timestep(dt)
     }
 
+    /// Install a validated timestep and solver rules, preserving the history
+    /// transitions of setting the timestep and then selecting the rules.
+    pub fn apply_integration_step(&mut self, step: &crate::vm::PreparedIntegrationStep) {
+        self.context.apply_integration_step(step);
+    }
+
     /// State the accepted time at which a discrete value this device's analog
     /// block reads stepped, while the interval leaving it is solved, or
     /// `None`: each `transition` dates an input change that step explains at

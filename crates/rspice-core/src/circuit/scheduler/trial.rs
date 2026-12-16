@@ -31,12 +31,13 @@
 //! entry points want: a probe whose code-model resources cannot be put back has
 //! left the circuit latched, and that is not something to discover later.
 
+use rspice_veriloga::vm::IntegrationRules;
 use std::sync::Arc;
 
 use crate::circuit::CircuitData;
 use crate::circuit::external_models::{
-    VerilogACompanionRules, XspiceAcceptanceRollback, XspiceActiveWave, XspiceCompanionPolicy,
-    XspiceDigitalBindings, XspiceDigitalParticipant,
+    XspiceAcceptanceRollback, XspiceActiveWave, XspiceCompanionPolicy, XspiceDigitalBindings,
+    XspiceDigitalParticipant,
 };
 use crate::numerics::integration::CompanionCoefficients;
 use crate::xspice::ResourceTransaction;
@@ -289,7 +290,7 @@ impl CircuitData {
 
 impl Trial<'_> {
     /// Open the wheel and every instance at this candidate.
-    fn begin(&mut self, integration: VerilogACompanionRules) -> Result<(), SimulationError> {
+    fn begin(&mut self, integration: IntegrationRules) -> Result<(), SimulationError> {
         let cursor = self
             .coordinator
             .as_mut()
@@ -307,6 +308,7 @@ impl Trial<'_> {
             ));
         }
         self.hosts_active = true;
+        let (derivative, state) = integration.coefficients();
         for host in self.hosts.iter_mut() {
             let (initial, final_step) = self
                 .candidate
@@ -315,8 +317,8 @@ impl Trial<'_> {
             let started = host.begin_trial_with_integration_rules(
                 self.candidate.time,
                 self.candidate.dt,
-                integration.derivative,
-                integration.state,
+                derivative,
+                state,
                 initial,
                 final_step,
                 self.kind.speculative(),
@@ -856,8 +858,8 @@ fn mixed_integration_coefficients(
     time: Value,
     dt: Value,
     companion: XspiceCompanionPolicy<'_>,
-) -> Result<VerilogACompanionRules, SimulationError> {
-    VerilogACompanionRules::from_policy(dt, companion).map_err(|error| {
+) -> Result<IntegrationRules, SimulationError> {
+    companion.veriloga_rules(dt).map_err(|error| {
         SimulationError::Circuit(format!(
             "mixed Verilog-AMS modules cannot advance to t={time:.16e}s: {error}"
         ))
