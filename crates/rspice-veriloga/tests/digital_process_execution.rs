@@ -2030,6 +2030,28 @@ fn an_intra_assignment_delay_writes_the_value_read_before_it() {
 }
 
 #[test]
+fn a_bare_delay_does_not_consume_the_width_of_the_assigned_value() {
+    for (assignment, delay, bits) in [
+        ("#5'hfa", 5, "11111010"),
+        ("#2_0 'D 3", 20, "00000011"),
+        ("#7 /* delay */ 'h 7f", 7, "01111111"),
+        ("#2 3 'd 7", 2, "00000111"),
+        ("#(5 'hfa) 'hff", 26, "11111111"),
+        ("#3 -4 'sd 1", 3, "11111111"),
+    ] {
+        let mut harness = Harness::new(&format!("reg [7:0] q; initial q={assignment};"));
+        let suspension = expect_suspended(harness.run());
+        assert_eq!(
+            *suspension.wait(),
+            DigitalWaitRequest::Delay(delay),
+            "{assignment}"
+        );
+        expect_finished(harness.resume(0, suspension.resume_state()));
+        assert_eq!(harness.get("q"), bits, "{assignment}");
+    }
+}
+
+#[test]
 fn delayed_nonblocking_writes_capture_values_and_continue_without_suspending() {
     let mut h = Harness::from_source(
         "`timescale 1ns/100ps\nmodule timed;

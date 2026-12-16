@@ -726,6 +726,9 @@ pub struct Lexer<'a> {
     source_id: SourceId,
     chars: std::iter::Peekable<std::str::CharIndices<'a>>,
     pos: usize,
+    /// A bare number immediately after `#` is the delay. An apostrophe
+    /// following it starts the assigned value, even without whitespace.
+    after_hash: bool,
     /// The reserved-word set in force (IEEE 1800-2017 section 22.14), which
     /// the preprocessor's markers set.
     keywords: crate::keyword_sets::KeywordSet,
@@ -742,6 +745,7 @@ impl<'a> Lexer<'a> {
             source_id,
             chars: source.char_indices().peekable(),
             pos: 0,
+            after_hash: false,
             keywords: crate::keyword_sets::KeywordSet::VerilogAms,
             element: None,
         }
@@ -765,6 +769,7 @@ impl<'a> Lexer<'a> {
     pub fn next_token(&mut self) -> Result<Token, LexerError> {
         loop {
             if let Some(token) = self.next_token_or_marker()? {
+                self.after_hash = token.kind == TokenKind::Hash;
                 self.track_element(&token);
                 return Ok(token);
             }
@@ -1196,13 +1201,10 @@ impl<'a> Lexer<'a> {
         while let Some(ch) = self.peek_char() {
             if ch.is_ascii_digit() || ch == '_' {
                 self.advance();
-            } else if ch == '\'' && !has_dot && !has_exp && self.based_literal_apostrophe_follows()
-            {
-                self.advance();
-                return self.scan_based_number(start);
-            } else if ch.is_whitespace()
+            } else if !self.after_hash
                 && !has_dot
                 && !has_exp
+                && (ch == '\'' || ch.is_whitespace())
                 && self.based_literal_apostrophe_follows()
             {
                 while self.peek_char().is_some_and(char::is_whitespace) {
