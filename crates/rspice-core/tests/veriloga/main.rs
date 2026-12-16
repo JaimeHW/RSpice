@@ -52,6 +52,8 @@ mod driver_receiver_segregation;
 #[cfg(feature = "veriloga")]
 mod execution_backends;
 mod expression_stack_safety;
+#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
+mod followup;
 #[cfg(feature = "veriloga")]
 mod hdl_external_paths;
 #[cfg(feature = "veriloga")]

@@ -6590,6 +6590,68 @@ endmodule
         }
     }
 
+    /// Collect independent automatic and forced-postfix measurements in the
+    /// actual Wasmi frame for tools/ci/veriloga_audit.py --followup.
+    #[test]
+    fn followup_numerical_probes() {
+        use super::abi::FRAME_RESULT_OFFSET;
+        use crate::codegen::StampIndex::Terminal;
+        use serde_json::{Value, json};
+        let Some(folder) = std::env::var_os("RSPICE_FOLLOWUP_PROBES") else {
+            check_derivative_domain("2.0*V(a)", 1.0, 1.0, 2.0, 2.0);
+            return;
+        };
+        let folder = std::path::Path::new(&folder);
+        let input: Value =
+            serde_json::from_slice(&std::fs::read(folder.join("requests.json")).unwrap()).unwrap();
+        let mut rows = Vec::new();
+        for request in input["requests"].as_array().unwrap() {
+            let source = request["source"].as_str().unwrap();
+            let model = VerilogACompiler::default()
+                .compile_runtime(source, Some("dut"))
+                .unwrap()
+                .model;
+            let measure = |postfix| {
+                let mut h = FusedKernelHarness::for_source_with_plan(source, "dut", postfix);
+                h.reset();
+                h.write_f64(
+                    FusedKernelHarness::VOLTAGES as usize,
+                    request["bias"].as_f64().unwrap(),
+                );
+                h.write_f64(
+                    FusedKernelHarness::PARAMETERS as usize,
+                    request["parameter"].as_f64().unwrap(),
+                );
+                h.call_assignments();
+                h.call_prelude();
+                let stamp = h.stamp_value_export(0);
+                let status = h.call(&stamp);
+                let value = h.read_f64(FRAME_RESULT_OFFSET as usize);
+                let mut gain = 0.0;
+                for (i, j) in model.stamp_programs[0].jacobian_programs.iter().enumerate() {
+                    if matches!((&j.row, &j.col), (Terminal(1), Terminal(0))) {
+                        let export = h.jacobian_export(0, i);
+                        assert_eq!(h.call(&export), 0, "{} {export}", request["key"]);
+                        gain += h.read_f64(FRAME_RESULT_OFFSET as usize) * j.sign;
+                    }
+                }
+                assert!(
+                    value.is_finite() && gain.is_finite(),
+                    "{} {postfix}",
+                    request["key"]
+                );
+                json!([status, value, gain])
+            };
+            rows.push(json!({"key":request["key"],"backend":"wasmi","values":measure(false),"postfix":measure(true)}));
+        }
+        let result = json!({"run":input["run"],"rows":rows});
+        serde_json::to_writer(
+            std::fs::File::create_new(folder.join("samples.json")).unwrap(),
+            &result,
+        )
+        .unwrap();
+    }
+
     #[test]
     fn wasm_flat_operands_keep_finite_jacobians() {
         for rhs in [
