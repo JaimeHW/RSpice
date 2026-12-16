@@ -3,8 +3,9 @@
 //!
 //! One compiler reads both languages, so the difference between a Verilog-AMS
 //! file and a SystemVerilog file is which words are keywords. A file named
-//! `*.sv` or `*.svh` is SystemVerilog 2017 and every other file is
-//! Verilog-AMS; `` `begin_keywords `` and `` `end_keywords `` change the set
+//! `*.sv` or `*.svh` is SystemVerilog 2017. Other files inherit the
+//! compilation unit's mode (Verilog-AMS or standalone IEEE 1364-2005).
+//! `` `begin_keywords `` and `` `end_keywords `` change the set
 //! for the text between them.
 //!
 //! The preprocessor owns the bookkeeping: it knows where each file starts and
@@ -28,6 +29,8 @@ pub(crate) enum KeywordSet {
     /// Verilog-AMS LRM 2.4 over IEEE 1364-2005: today's table.
     #[default]
     VerilogAms,
+    /// IEEE 1364-2005 Annex B, without the analog reserved words.
+    Verilog2005,
     /// IEEE 1800-2017 Annex B.
     SystemVerilog2017,
 }
@@ -37,6 +40,7 @@ impl KeywordSet {
     pub(crate) const fn specifier(self) -> &'static str {
         match self {
             Self::VerilogAms => "1364-2005",
+            Self::Verilog2005 => "IEEE-1364-2005",
             Self::SystemVerilog2017 => "1800-2017",
         }
     }
@@ -44,14 +48,17 @@ impl KeywordSet {
     /// The language a design element begun under this set is written in.
     pub(crate) const fn language(self) -> crate::ast::SourceLanguage {
         match self {
-            Self::VerilogAms => crate::ast::SourceLanguage::VerilogAms,
+            // Both share the IEEE 1364 grammar in the parser, including
+            // positional ports and Verilog task argument rules.
+            Self::VerilogAms | Self::Verilog2005 => crate::ast::SourceLanguage::VerilogAms,
             Self::SystemVerilog2017 => crate::ast::SourceLanguage::SystemVerilog,
         }
     }
 
     /// The set a `` `begin_keywords `` version specifier selects.
     ///
-    /// Every IEEE 1364 specifier keeps the Verilog-AMS table: Verilog-AMS is a
+    /// In an AMS unit every IEEE 1364 specifier keeps the Verilog-AMS table.
+    /// The preprocessor preserves a plain Verilog unit's base set. Verilog-AMS is a
     /// superset of 1364, and reading `"1364-2005"` literally would drop the
     /// analog words from the files that write it. So does a Verilog-AMS
     /// specifier (Icarus Verilog reads `"VAMS-2.3"`). The other 1800 versions
@@ -79,6 +86,7 @@ impl KeywordSet {
     pub(crate) fn from_marker(specifier: &str) -> Option<Self> {
         match specifier {
             "1364-2005" => Some(Self::VerilogAms),
+            "IEEE-1364-2005" => Some(Self::Verilog2005),
             "1800-2017" => Some(Self::SystemVerilog2017),
             _ => None,
         }
@@ -101,6 +109,7 @@ impl KeywordSet {
     pub(crate) fn keyword(self, word: &str) -> Option<TokenKind> {
         match self {
             Self::VerilogAms => TokenKind::keyword(word),
+            Self::Verilog2005 => verilog_keyword(word),
             Self::SystemVerilog2017 => systemverilog_keyword(word),
         }
     }
@@ -126,6 +135,10 @@ fn systemverilog_keyword(word: &str) -> Option<TokenKind> {
     if SYSTEMVERILOG_ONLY.binary_search(&word).is_ok() {
         return Some(TokenKind::SvReserved);
     }
+    verilog_keyword(word)
+}
+
+fn verilog_keyword(word: &str) -> Option<TokenKind> {
     if IEEE_1364_2005.binary_search(&word).is_ok() {
         return TokenKind::keyword(word);
     }

@@ -949,7 +949,15 @@ impl Preprocessor {
                             .into(),
                     )
                 })?;
-            let set = crate::keyword_sets::KeywordSet::from_specifier(specifier).map_err(error)?;
+            use crate::keyword_sets::KeywordSet;
+            let set = KeywordSet::from_specifier(specifier).map_err(error)?;
+            let set = if specifier.starts_with("1364-")
+                && self.keyword_stack.first() == Some(&KeywordSet::Verilog2005)
+            {
+                KeywordSet::Verilog2005
+            } else {
+                set
+            };
             self.keyword_stack.push(set);
             format!("`begin_keywords \"{specifier}\"")
         } else {
@@ -1160,6 +1168,26 @@ impl Preprocessor {
     pub fn preprocess_source(&mut self, source: &str) -> Result<String, PreprocessorError> {
         self.preprocess_source_mapped(source)
             .map(|preprocessed| preprocessed.source)
+    }
+
+    /// Preserve the lexical mode in both root discovery and later compilation
+    /// of the expanded testbench. Includes and directives restore this set.
+    pub(crate) fn preprocess_verilog_testbench(
+        &mut self,
+        source: &str,
+    ) -> Result<PreprocessedSource, PreprocessorError> {
+        use crate::keyword_sets::KeywordSet;
+        let set = KeywordSet::Verilog2005;
+        self.keyword_stack.push(set);
+        let result = self.preprocess_source_mapped(source);
+        self.keyword_stack.pop();
+        let mut result = result?;
+        result.prepend_source(
+            &keyword_marker(set, "the Verilog testbench"),
+            Path::new("<input>"),
+            1,
+        );
+        Ok(result)
     }
 
     /// [`Self::preprocess_source`], keeping each expanded line's origin.

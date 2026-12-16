@@ -1677,7 +1677,7 @@ fn stdout(report: &HdlTestbenchReport) -> String {
 /// and under `$timeformat`, `$random(seed)`, both plusarg functions and `%m`.
 #[test]
 fn standalone_verilog_uses_plain_keywords_and_restores_after_directives() {
-    let source=r#"
+    let source = r#"
         `begin_keywords "1800-2017"
         module first; endmodule
         `end_keywords
@@ -1691,13 +1691,25 @@ fn standalone_verilog_uses_plain_keywords_and_restores_after_directives() {
           initial begin inf=3.0; #1 $display("%b %0.1f",timer,inf); end
         endmodule
     "#;
-    let options=HdlTestbenchOptions{verilog_mode:true,..Default::default()};
-    let report=testbench(&[("unit.v",source)],&options);
-    assert_eq!(stdout(&report),"1 3.0\n");
-    let sources=vec![(std::path::PathBuf::from("unit.vams"),source.to_owned())];
-    assert!(matches!(run_digital_testbench(&sources,&HdlTestbenchOptions::default()),Err(DigitalRunError::Compile{..})));
-    let reserved=vec![(std::path::PathBuf::from("bad.v"),"module top; reg always; endmodule".to_owned())];
-    assert!(matches!(run_digital_testbench(&reserved,&options),Err(DigitalRunError::Compile{..})));
+    let options = HdlTestbenchOptions {
+        verilog_mode: true,
+        ..Default::default()
+    };
+    let report = testbench(&[("unit.v", source)], &options);
+    assert_eq!(stdout(&report), "1 3.0\n");
+    let sources = vec![(std::path::PathBuf::from("unit.vams"), source.to_owned())];
+    assert!(matches!(
+        run_digital_testbench(&sources, &HdlTestbenchOptions::default()),
+        Err(DigitalRunError::Compile { .. })
+    ));
+    let reserved = vec![(
+        std::path::PathBuf::from("bad.v"),
+        "module top; reg always; endmodule".to_owned(),
+    )];
+    assert!(matches!(
+        run_digital_testbench(&reserved, &options),
+        Err(DigitalRunError::Compile { .. })
+    ));
 }
 
 #[test]

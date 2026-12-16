@@ -179,7 +179,7 @@ pub fn candidates(root: &Path) -> Result<Vec<Candidate>, String> {
     collect_candidates(root, false)
 }
 
-const AMS_FLAG: &str = "-gverilog-ams";
+pub(super) const AMS_FLAG: &str = "-gverilog-ams";
 
 /// Only the judgeable tests requesting AMS. Keep the original arguments
 /// for Icarus, including the language flag, and check all other exclusions.

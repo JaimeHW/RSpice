@@ -90,6 +90,8 @@ pub struct CaseSpec {
     /// Root selected by the suite's `-s` flag.
     pub top_module: Option<String>,
     pub plusargs: Vec<String>,
+    /// Read the extended keyword set for `-gverilog-ams` only.
+    pub ams: bool,
     /// `-gspecify`.
     pub specify: bool,
     /// `-Tmin`/`-Ttyp`/`-Tmax`, as `min`/`typ`/`max`.
@@ -118,6 +120,7 @@ impl CaseSpec {
             source: PathBuf::from(entry.source.to_string_lossy().replace('\\', "/")),
             top_module: entry.module.clone(),
             plusargs: entry.plusargs.clone(),
+            ams: entry.args.iter().any(|arg| arg == super::select::AMS_FLAG),
             specify: entry.args.iter().any(|arg| arg == "-gspecify"),
             delay_select,
             compile_only: !candidate.class.is_some_and(Class::runs),
@@ -222,6 +225,7 @@ fn execute_end(spec: &CaseSpec) -> RunEnd {
     // Icarus runs every test from the checkout's root; the design's files
     // stay in memory, so parallel runs never share one on disk.
     let options = HdlTestbenchOptions {
+        verilog_mode: !spec.ams,
         run_directory: Some(spec.root.clone()),
         plusargs: spec.plusargs.clone(),
         delay_select,
@@ -918,6 +922,7 @@ mod tests {
             source: PathBuf::from("absent.v"),
             top_module: None,
             plusargs: Vec::new(),
+            ams: false,
             specify: false,
             delay_select: None,
             compile_only: true,

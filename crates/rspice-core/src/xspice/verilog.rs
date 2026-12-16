@@ -747,6 +747,9 @@ pub enum HdlSchedule {
 /// How a self-checking testbench run is configured.
 #[derive(Debug, Clone)]
 pub struct HdlTestbenchOptions {
+    /// Read the unit under IEEE 1364-2005 keywords. The default retains
+    /// Verilog-AMS words for standalone mixed-language sources.
+    pub verilog_mode: bool,
     /// Where relative HDL file paths resolve; the working directory when
     /// absent.
     pub run_directory: Option<std::path::PathBuf>,
@@ -785,6 +788,7 @@ pub struct HdlTestbenchOptions {
 impl Default for HdlTestbenchOptions {
     fn default() -> Self {
         Self {
+            verilog_mode: false,
             run_directory: None,
             unrestricted_io: false,
             write_files: false,
@@ -933,11 +937,14 @@ pub fn run_digital_testbench(
     });
     // An include may supply the entire design. Discover and compile the
     // roots in one expansion, retaining file and line for included calls.
-    let prepared = compiler
-        .prepare_testbench(&unit)
-        .map_err(|error| DigitalRunError::Compile {
-            detail: error.to_string(),
-        })?;
+    let prepared = if options.verilog_mode {
+        compiler.prepare_verilog_testbench(&unit)
+    } else {
+        compiler.prepare_testbench(&unit)
+    }
+    .map_err(|error| DigitalRunError::Compile {
+        detail: error.to_string(),
+    })?;
     let locate = |span: rspice_veriloga::canonical_ir::SourceSpanRef| {
         if span.source_file_id != 0 {
             return None;

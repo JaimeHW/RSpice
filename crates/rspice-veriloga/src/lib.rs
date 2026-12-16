@@ -665,6 +665,18 @@ impl VerilogACompiler {
         })
     }
 
+    /// Standalone digital testbench using IEEE 1364-2005 reserved words.
+    pub fn prepare_verilog_testbench(&self, source: &str) -> CompileResult<TestbenchUnit<'_>> {
+        let expanded = self
+            .configured_preprocessor()
+            .preprocess_verilog_testbench(source)
+            .map_err(CompileError::preprocess)?;
+        Ok(TestbenchUnit {
+            compiler: self,
+            expanded,
+        })
+    }
+
     /// Build a preprocessor configured from the compiler options.
     fn configured_preprocessor(&self) -> Preprocessor {
         let mut pp = Preprocessor::new();
