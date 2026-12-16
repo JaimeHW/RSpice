@@ -227,75 +227,19 @@ const PARAMETER_LOOKUP_INDICES: [u16; 319] = [
 ];
 
 pub(crate) const PARAMETER_MODEL_FLAGS: [bool; 319] = [
-	true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-	true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-	true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-	true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-	true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-	true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-	true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-	true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-	true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-	true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+	true; 319
 ];
 
 const PARAMETER_DUAL_SCOPE_FLAGS: [bool; 319] = [
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+	false; 319
 ];
 
 const PARAMETER_MIN_REFERENCES: [Option<usize>; 319] = [
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
+	None; 319
 ];
 
 const PARAMETER_MAX_REFERENCES: [Option<usize>; 319] = [
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
+	None; 319
 ];
 
 const PARAMETER_DISPLAY_NAMES: [&str; 319] = [
@@ -322,157 +266,34 @@ const PARAMETER_DISPLAY_NAMES: [&str; 319] = [
 ];
 
 const PARAMETER_EXCLUDED_REFERENCES: [&[usize]; 319] = [
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[],
+	&[]; 319
 ];
 
 const PARAMETER_ARRAY_FLAGS: [bool; 319] = [
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+	false; 319
 ];
 
 const PARAMETER_INTEGER_FLAGS: [bool; 319] = [
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+	false; 319
 ];
 
 const PARAMETER_BOUND_POOL: [ParameterBound; 0] = [
 ];
 
 const PARAMETER_MIN_BOUNDS: [u16; 319] = [
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0; 319
 ];
 
 const PARAMETER_MAX_BOUNDS: [u16; 319] = [
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0; 319
 ];
 
 const PARAMETER_RANGE_FLAGS: [u8; 319] = [
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0; 319
 ];
 
 const PARAMETER_EXCLUDED_BOUNDS: [&[u16]; 319] = [
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[],
+	&[]; 319
 ];
 
 fn parameter_computed_min_bound(parameters: &Parameters, index: usize) -> Result<Option<ParameterBound>, String> {
@@ -936,9 +757,9 @@ impl Instance {
 	pub const ACCEPTED_STATE_SHAPE_IDENTITY: GeneratedVerilogAAcceptedStateShapeIdentity = GeneratedVerilogAAcceptedStateShapeIdentity::from_bytes([143, 9, 51, 79, 211, 9, 121, 140, 181, 36, 43, 47, 130, 146, 135, 224, 11, 7, 109, 60, 72, 227, 29, 213, 216, 108, 172, 231, 248, 184, 8, 146]);
 	pub const EVENT_STATE_COUNT: usize = 18;
 	pub const ONE_STEP_DAE_SPLIT_SAFE: bool = false;
-	pub const HB_ADMISSIBLE: bool = false;
-	pub const HB_REFUSAL: Option<&'static str> = Some("`idmult`, `vj`, `zinv`, `vjsrh`, `vav`, `vbi_minus_vjsrh`, `wsrh`, `wdep` and `asrh` are read before they are assigned on a path their parameters do not rule out, so they keep their values from the last accepted time point, which no harmonic-balance spectrum carries");
-	pub const HB_PERIODIC_SITES: &'static [rspice_veriloga_runtime::GeneratedPeriodicKind] = &[];
+	pub const HB_ADMISSIBLE: bool = true;
+	pub const HB_REFUSAL: Option<&'static str> = None;
+	pub const HB_PERIODIC_SITES: &'static [rspice_veriloga_runtime::GeneratedPeriodicKind] = &[rspice_veriloga_runtime::GeneratedPeriodicKind::Integral, rspice_veriloga_runtime::GeneratedPeriodicKind::Integral, rspice_veriloga_runtime::GeneratedPeriodicKind::Integral, rspice_veriloga_runtime::GeneratedPeriodicKind::Integral, rspice_veriloga_runtime::GeneratedPeriodicKind::Integral, rspice_veriloga_runtime::GeneratedPeriodicKind::Integral, rspice_veriloga_runtime::GeneratedPeriodicKind::Integral, rspice_veriloga_runtime::GeneratedPeriodicKind::Integral, rspice_veriloga_runtime::GeneratedPeriodicKind::Integral];
 	pub const REQUIRES_NODESET_PHASE: bool = false;
 	pub const GROUND_REFERENCE: rspice_veriloga_runtime::GroundReference<'static> = rspice_veriloga_runtime::GroundReference::Never;
 	pub const CHECKPOINT_MODEL_IDENTITY: &'static str = "8a4afd9eb1fa093c3751332e18dd59e5ccdf4e4ec74ad9bf4f4eb849c2128ab4";

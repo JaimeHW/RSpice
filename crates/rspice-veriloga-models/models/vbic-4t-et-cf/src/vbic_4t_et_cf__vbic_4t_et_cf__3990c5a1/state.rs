@@ -183,37 +183,19 @@ const PARAMETER_LOOKUP_INDICES: [u16; 118] = [
 ];
 
 pub(crate) const PARAMETER_MODEL_FLAGS: [bool; 108] = [
-	true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-	true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-	true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-	true, true, true, true, true, true, true, true, true, true, true, true,
+	true; 108
 ];
 
 const PARAMETER_DUAL_SCOPE_FLAGS: [bool; 108] = [
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false, false, false, false, false, false,
+	false; 108
 ];
 
 const PARAMETER_MIN_REFERENCES: [Option<usize>; 108] = [
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None,
+	None; 108
 ];
 
 const PARAMETER_MAX_REFERENCES: [Option<usize>; 108] = [
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None,
+	None; 108
 ];
 
 const PARAMETER_DISPLAY_NAMES: [&str; 108] = [
@@ -227,34 +209,15 @@ const PARAMETER_DISPLAY_NAMES: [&str; 108] = [
 ];
 
 const PARAMETER_EXCLUDED_REFERENCES: [&[usize]; 108] = [
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[],
+	&[]; 108
 ];
 
 const PARAMETER_ARRAY_FLAGS: [bool; 108] = [
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false, false, false, false, false, false,
+	false; 108
 ];
 
 const PARAMETER_INTEGER_FLAGS: [bool; 108] = [
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false, false, false, false, false, false,
+	false; 108
 ];
 
 const PARAMETER_BOUND_POOL: [ParameterBound; 2] = [
@@ -284,20 +247,7 @@ const PARAMETER_RANGE_FLAGS: [u8; 108] = [
 ];
 
 const PARAMETER_EXCLUDED_BOUNDS: [&[u16]; 108] = [
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[],
+	&[]; 108
 ];
 
 fn parameter_computed_min_bound(parameters: &Parameters, index: usize) -> Result<Option<ParameterBound>, String> {

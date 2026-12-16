@@ -187,19 +187,11 @@ const PARAMETER_DUAL_SCOPE_FLAGS: [bool; 75] = [
 ];
 
 const PARAMETER_MIN_REFERENCES: [Option<usize>; 75] = [
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None,
+	None; 75
 ];
 
 const PARAMETER_MAX_REFERENCES: [Option<usize>; 75] = [
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None,
+	None; 75
 ];
 
 const PARAMETER_DISPLAY_NAMES: [&str; 75] = [
@@ -211,22 +203,11 @@ const PARAMETER_DISPLAY_NAMES: [&str; 75] = [
 ];
 
 const PARAMETER_EXCLUDED_REFERENCES: [&[usize]; 75] = [
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[],
+	&[]; 75
 ];
 
 const PARAMETER_ARRAY_FLAGS: [bool; 75] = [
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false, false, false, false, false,
+	false; 75
 ];
 
 const PARAMETER_INTEGER_FLAGS: [bool; 75] = [

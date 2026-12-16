@@ -173,20 +173,15 @@ pub(crate) const PARAMETER_MODEL_FLAGS: [bool; 43] = [
 ];
 
 const PARAMETER_DUAL_SCOPE_FLAGS: [bool; 43] = [
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false, false, false, false, false,
+	false; 43
 ];
 
 const PARAMETER_MIN_REFERENCES: [Option<usize>; 43] = [
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None,
+	None; 43
 ];
 
 const PARAMETER_MAX_REFERENCES: [Option<usize>; 43] = [
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-	None, None, None, None, None, None, None, None, None, None, None,
+	None; 43
 ];
 
 const PARAMETER_DISPLAY_NAMES: [&str; 43] = [
@@ -196,17 +191,11 @@ const PARAMETER_DISPLAY_NAMES: [&str; 43] = [
 ];
 
 const PARAMETER_EXCLUDED_REFERENCES: [&[usize]; 43] = [
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[],
+	&[]; 43
 ];
 
 const PARAMETER_ARRAY_FLAGS: [bool; 43] = [
-	false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false, false, false, false, false,
+	false; 43
 ];
 
 const PARAMETER_INTEGER_FLAGS: [bool; 43] = [
@@ -239,12 +228,7 @@ const PARAMETER_RANGE_FLAGS: [u8; 43] = [
 ];
 
 const PARAMETER_EXCLUDED_BOUNDS: [&[u16]; 43] = [
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[], &[], &[], &[], &[], &[],
-	&[], &[], &[],
+	&[]; 43
 ];
 
 fn parameter_computed_min_bound(parameters: &Parameters, index: usize) -> Result<Option<ParameterBound>, String> {
