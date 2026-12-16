@@ -283,3 +283,49 @@ fn while_tests_have_exactly_one_final_false_evaluation_per_entry() {
         check(&mut device, input, expected, 0.);
     }
 }
+
+#[test]
+fn packed_arithmetic_is_sized_before_conversion_to_real() {
+    let declarations = "real x,y; integer i;
+        analog function real f; input v; real v; f=2.5+v; endfunction";
+    for (expression, expected) in [
+        ("8'd255+8'd2", 1.0),
+        ("-(8'sh80)", -128.0),
+        ("8'shff+8'd2", 1.0),
+        ("8'd255+9'd2", 257.0),
+        ("(8'd255+8'd2)+9'd0", 257.0),
+        ("(8'd255+8'd2)/8'd2", 0.0),
+    ] {
+        for (body, offset, slope) in [
+            (format!("y=x+({expression});"), 2.5, 1.0),
+            (format!("y={expression};"), 0., 0.),
+            (format!("y=f({expression});"), 2.5, 0.),
+            (format!("y=$itor({expression});"), 0., 0.),
+            (format!("y=({expression})+V(u);"), 2.5, 1.0),
+        ] {
+            let f = model(declarations, &format!("x=V(u); {body} I(p)<+y;"));
+            let mut device = f.device("X", &[1, 2]);
+            check(&mut device, 2.5, expected + offset, slope);
+            check(&mut device, 1.5, expected + offset - slope, slope);
+        }
+    }
+    for (expr, expected) in [("8'd255+8'd2", 257.), ("-(8'sh80)", 128.)] {
+        let f = model(declarations, &format!("i={expr}; I(p)<+i;"));
+        check(&mut f.device("X", &[1, 2]), 0., expected, 0.);
+    }
+}
+
+#[test]
+fn packed_values_survive_runtime_parameter_changes_and_dynamic_selection() {
+    let f = model(
+        "parameter real offset=2.5; real x;",
+        "x=offset+(V(u)>0 ? 8'd255+8'd2 : 8'd255+8'd3); I(p)<+x;",
+    );
+    let mut device = f.device("X", &[1, 2]);
+    for offset in [2.5, 0.5, 10.] {
+        device.try_set_parameter("offset", offset).unwrap();
+        device.try_resolve_parameter_defaults().unwrap();
+        check(&mut device, 1., offset + 1., 0.);
+        check(&mut device, -1., offset + 2., 0.);
+    }
+}
