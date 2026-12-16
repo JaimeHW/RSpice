@@ -2115,6 +2115,7 @@ fn leaf_class(kind: &CfgValueKind, parameter_scopes: &[ParameterScope]) -> Inval
         | CfgValueKind::FrameSlotRead { .. }
         | CfgValueKind::FrameSlotWrite { .. }
         | CfgValueKind::AnalogCounter { .. }
+        | CfgValueKind::AnalogFileOpen {..}
         | CfgValueKind::AnalogTask(_) => InvalidationClass::Newton,
 
         _ => InvalidationClass::Model,

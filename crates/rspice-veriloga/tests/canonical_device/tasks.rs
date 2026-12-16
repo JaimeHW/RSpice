@@ -31,6 +31,65 @@ fn generated_host_tasks_deliver_only_accepted_calls_and_resume_once() {
         analog I(x)<+V(x);
     "#,
     );
+    device(
+        &mut code,
+        "file_io",
+        r#"
+        integer fd, other;
+        string name;
+        analog begin
+            if (V(x)>0) begin
+                name="discarded";
+                if (V(x)>1) name="trace";
+                fd=$fopen(name,"w");
+                other=$fopen(name,"a");
+                $fwrite(fd,"first");
+                $fdisplay(other,"second");
+                $fclose(other);
+                if (V(x)>2) $fatal(0,"end"); else $stop(2);
+            end
+            I(x)<+V(x);
+        end
+    "#,
+    );
+    device(
+        &mut code,
+        "file_startup",
+        r#"
+        integer fd;
+        analog initial begin
+            fd=$fopen("startup","w");
+            $fwrite(fd,"initial");
+        end
+        analog begin
+            $fstrobe(fd,"point");
+            I(x)<+V(x);
+        end
+    "#,
+    );
+    device(
+        &mut code,
+        "file_only",
+        r#"
+        analog begin
+            if(V(x)>0) $fdisplay(1,"hello");
+            I(x)<+V(x);
+        end
+    "#,
+    );
+    device(
+        &mut code,
+        "open_only",
+        r#"
+        integer fd;
+        analog begin
+            fd=$fopen("same");
+            fd=$fopen("same");
+            I(x)<+absdelay(V(x),0.25);
+        end
+    "#,
+    );
     code.push_str(include_str!("task_host.rs"));
+    code.push_str(include_str!("file_host.rs"));
     runtime_host::run("host-tasks", &code);
 }

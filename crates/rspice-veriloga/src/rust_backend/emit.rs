@@ -2112,6 +2112,12 @@ impl<'a> Emitter<'a> {
     fn expression(&self, value: ValueId) -> Result<String, EmitError> {
         let bindings = self.bindings;
         Ok(match &self.function.value(value).kind {
+            CfgValueKind::AnalogFileOpen { site, index } => format!(
+                "analog_file_open({site}, {})",
+                index
+                    .map(|id| self.numeric_operand(id))
+                    .unwrap_or_else(|| "0.0".to_owned())
+            ),
             CfgValueKind::AnalogTasksEnabled | CfgValueKind::AnalogTaskGuard(_) => {
                 return Err(EmitError::UnsupportedStatefulOperator {
                     value,

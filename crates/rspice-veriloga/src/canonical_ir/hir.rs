@@ -1139,6 +1139,10 @@ pub struct HirModel {
     /// instant after it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub discrete_event_reads: Vec<VariableId>,
+    /// Checked file name, mode and optional string table for each `$fopen`
+    /// used by a generated device. Runtime programs keep their own site table.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub file_opens: std::collections::BTreeMap<u32, rspice_veriloga_runtime::AnalogSystemSite>,
     /// Every analog read of a discrete signal, in source order. Filled by the
     /// compile that owns the source map.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1508,6 +1512,15 @@ impl HirModel {
             compiler_version: metadata.compiler_version.clone(),
             feature_flags: metadata.feature_flags.clone(),
             default_transition: module.default_transition,
+            file_opens: module
+                .analog_system_calls
+                .iter()
+                .enumerate()
+                .filter(|(_, call)| {
+                    call.site.function == rspice_veriloga_runtime::AnalogSystemFunction::Fopen
+                })
+                .map(|(index, call)| (index as u32, call.site.clone()))
+                .collect(),
             ports: module
                 .ports
                 .iter()

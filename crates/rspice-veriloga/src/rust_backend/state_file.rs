@@ -59,6 +59,7 @@ pub(super) struct StateFileExtensions {
     /// detector records and therefore needs their runtime helpers imported.
     pub uses_cross_event_state: bool,
     pub uses_analog_tasks: bool,
+    pub uses_analog_files: bool,
     pub uses_point_analog_tasks: bool,
     pub uses_histories: bool,
     pub reusable_rollback: bool,
@@ -108,6 +109,7 @@ impl Default for StateFileExtensions {
             harmonic_balance_periodic_sites: Vec::new(),
             uses_cross_event_state: false,
             uses_analog_tasks: false,
+            uses_analog_files: false,
             uses_point_analog_tasks: false,
             uses_histories: false,
             reusable_rollback:false,
@@ -799,7 +801,24 @@ pub(super) fn generate_state_file_with_extensions(
     out.push_str("        debug_assert!(rollback_flags.is_empty());\n");
     out.push_str("    }\n\n");
 
-    out.push_str("    pub fn validate_checkpoint_ready(&self) -> Result<(), String> {\n");
+    if extensions.uses_analog_files {
+        let runtime = &options.runtime_path;
+        let _ = writeln!(
+            out,
+            r#"    pub fn validate_checkpoint_ready(&self) -> Result<(), String> {{
+        self.validated_file_image().map(|_| ())
+    }}
+
+    fn validated_file_image(&self) -> Result<String,String> {{
+        self.validate_numeric_checkpoint()?;
+        self.analog_effects.as_ref().ok_or_else(||{runtime}::AnalogEffectError::MissingFileHost.to_string())?.generated_file_image()
+    }}
+
+    fn validate_numeric_checkpoint(&self) -> Result<(), String> {{"#
+        );
+    } else {
+        out.push_str("    pub fn validate_checkpoint_ready(&self) -> Result<(), String> {\n");
+    }
     out.push_str(&extensions.validate_checkpoint_ready);
     if extensions.uses_analog_tasks {
         out.push_str("        if self.analog_effects.as_ref().is_some_and(|journal| journal.has_candidate() || !journal.accepted().is_empty()) {\n            return Err(\"generated Verilog-A checkpoint requires accepted system tasks to be delivered and no candidate evaluation\".to_string());\n        }\n");
@@ -896,9 +915,35 @@ pub(super) fn generate_state_file_with_extensions(
     out.push_str("        self.time = 0.0;\n        self.timestep = 0.0;\n        self.ddt_coefficients = GeneratedDdtCoefficients::inactive();\n");
     out.push_str(&extensions.after_begin_analysis);
     out.push_str("    }\n\n");
-    out.push_str(
-        "    #[doc(hidden)]\n    pub fn capture_persistent_state(&self) -> GeneratedVerilogAPersistentState {\n",
-    );
+    if extensions.uses_analog_files {
+        let runtime = &options.runtime_path;
+        let _ = writeln!(
+            out,
+            r#"    /// Checked capture, including any open descriptors. No trial or undelivered writes.
+    pub fn try_capture_persistent_state(&self)->Result<GeneratedVerilogAPersistentState,String> {{
+        let image=self.validated_file_image()?;
+        let mut state=self.capture_numeric_state();
+        {runtime}::AnalogEffectJournal::append_generated_file_image(&mut state.event_variables,&image);
+        Ok(state)
+    }}
+
+    /// Low-level catalog adapter. A failed preflight must never produce a restorable image.
+    #[doc(hidden)]
+    pub fn capture_persistent_state(&self) -> GeneratedVerilogAPersistentState {{
+        self.try_capture_persistent_state().unwrap_or_else(|reason| {{
+            let mut state = self.capture_numeric_state();
+            {runtime}::AnalogEffectJournal::append_rejected_file_image(&mut state.event_variables,&reason);
+            state
+        }})
+    }}
+
+    fn capture_numeric_state(&self) -> GeneratedVerilogAPersistentState {{"#
+        );
+    } else {
+        out.push_str(
+            "    #[doc(hidden)]\n    pub fn capture_persistent_state(&self) -> GeneratedVerilogAPersistentState {\n",
+        );
+    }
     let event_variables_mutability =
         if extensions.checkpoint_event_capture.is_empty() && !extensions.uses_histories {
             ""
@@ -951,10 +996,20 @@ pub(super) fn generate_state_file_with_extensions(
     out.push_str("        }\n");
     let persistent_event_lane_count =
         event_state_count.saturating_add(extensions.persistent_event_lane_count);
+    let numeric_lanes = if extensions.uses_analog_files {
+        let _ = writeln!(
+            out,
+            "        let (numeric_lanes, _) = {}::AnalogEffectJournal::split_generated_file_image(&state.event_variables)?;",
+            options.runtime_path
+        );
+        "numeric_lanes"
+    } else {
+        "state.event_variables"
+    };
     if !extensions.uses_histories || persistent_event_lane_count > 0 {
         let test = if extensions.uses_histories { "<" } else { "!=" };
         out.push_str(&format!(
-            "        if state.event_variables.len() {test} {persistent_event_lane_count} {{\n"
+            "        if {numeric_lanes}.len() {test} {persistent_event_lane_count} {{\n"
         ));
         out.push_str(&format!("            return Err(format!(\"generated event-state checkpoint shape mismatch: expected {persistent_event_lane_count}, found {{}}\", state.event_variables.len()));\n"));
         out.push_str("        }\n");
@@ -970,13 +1025,18 @@ pub(super) fn generate_state_file_with_extensions(
     if extensions.uses_histories {
         let _ = writeln!(
             out,
-            "        self.histories.read_accepted(&state.event_variables[{persistent_event_lane_count}..],&self.params.values,self.param_given.as_ref())?;"
+            "        self.histories.read_accepted(&{numeric_lanes}[{persistent_event_lane_count}..],&self.params.values,self.param_given.as_ref())?;"
         );
     }
     out.push_str("        Ok(())\n");
     out.push_str("    }\n\n");
     out.push_str("    #[doc(hidden)]\n    pub fn restore_persistent_state(&mut self, state: &GeneratedVerilogAPersistentState) -> Result<(), String> {\n");
     out.push_str("        self.validate_persistent_state_shape(state)?;\n");
+    if extensions.uses_analog_files {
+        let runtime = &options.runtime_path;
+        let _=writeln!(out,"        let (numeric_lanes, image) = {runtime}::AnalogEffectJournal::split_generated_file_image(&state.event_variables)?;
+        self.analog_effects.as_mut().ok_or_else(||{runtime}::AnalogEffectError::MissingFileHost.to_string())?.restore_generated_files(&image)?;");
+    }
     if idtmod_state_count > 0 {
         out.push_str("        for (slot, checkpoint) in self.idtmod_state.iter_mut().zip(&state.idtmod) { slot.restore(checkpoint).expect(\"validated generated idtmod checkpoint\"); }\n");
     }
@@ -1022,7 +1082,7 @@ pub(super) fn generate_state_file_with_extensions(
     if extensions.uses_histories {
         let _ = writeln!(
             out,
-            "        self.histories=self.histories.read_accepted(&state.event_variables[{persistent_event_lane_count}..],&self.params.values,self.param_given.as_ref())?;"
+            "        self.histories=self.histories.read_accepted(&{numeric_lanes}[{persistent_event_lane_count}..],&self.params.values,self.param_given.as_ref())?;"
         );
     }
     out.push_str("        self.reset_analog_tasks();\n");

@@ -116,6 +116,7 @@ fn control_requests() {
 
 fn main() {
     control_requests();
+    files();
     let mut i = startup::Instance::new(&[1]);
     let ctx = GeneratedEvalContext::with_analysis(&[0.], 300.15, 1, GeneratedAnalysisKind::Tran);
     i.initialize_analysis(&ctx);

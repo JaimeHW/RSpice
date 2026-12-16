@@ -763,7 +763,9 @@ fn lowered_charge_split_obstacle(
             if observed
                 && matches!(
                     kind,
-                    CfgValueKind::AnalogTask(_) | CfgValueKind::AnalogCounter { .. }
+                    CfgValueKind::AnalogFileOpen { .. }
+                        | CfgValueKind::AnalogTask(_)
+                        | CfgValueKind::AnalogCounter { .. }
                 )
             {
                 return Some(ChargeSplitObstacle::DerivativeObserved);
@@ -1010,7 +1012,9 @@ pub(crate) fn per_site_derivative_operators(
     for value in &cfg.function.values {
         if matches!(
             value.kind,
-            CfgValueKind::AnalogTask(_) | CfgValueKind::AnalogCounter { .. }
+            CfgValueKind::AnalogFileOpen { .. }
+                | CfgValueKind::AnalogTask(_)
+                | CfgValueKind::AnalogCounter { .. }
         ) {
             roots.extend(value.kind.operands());
         }

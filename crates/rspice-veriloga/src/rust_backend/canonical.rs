@@ -357,6 +357,10 @@ fn kernel_region_metrics(
             CfgValueKind::AnalogCounter { occurrence_source, .. } => write!(out, "analog-counter-occurrence:{occurrence_source:?}"),
             CfgValueKind::AnalogTasksEnabled => write!(out, "analog-tasks-enabled"),
             CfgValueKind::AnalogTaskGuard(_) => write!(out, "analog-task-guard"),
+            CfgValueKind::AnalogFileOpen { site, .. } => write!(
+                out,"analog-open:{site}:{}",
+                serde_json::to_string(&artifact.hir.file_opens.get(site)).expect("serializable file site")
+            ),
             CfgValueKind::AnalogTask(task) => write!(
                 out,
                 "analog-task:{}",
@@ -1659,7 +1663,11 @@ impl ModelPlan {
         // Side effects are explicit optimization roots. They remain in their
         // source blocks, including repeated calls on loop back edges.
         wanted.extend(cfg.function.values.iter().filter_map(|value| {
-            matches!(value.kind, CfgValueKind::AnalogTask(_)).then_some(value.id)
+            matches!(
+                value.kind,
+                CfgValueKind::AnalogTask(_) | CfgValueKind::AnalogFileOpen { .. }
+            )
+            .then_some(value.id)
         }));
         // The operating-point outputs last. Each `ddx` among them was resolved
         // with the rest, so a model's `gm` reads the lane its current already
@@ -2048,7 +2056,11 @@ impl ModelPlan {
             let state_count = cfg.event_state_candidates.len();
             let mut roots = cfg.event_state_candidates;
             roots.extend(cfg.function.values.iter().filter_map(|value| {
-                matches!(value.kind, CfgValueKind::AnalogTask(_)).then_some(value.id)
+                matches!(
+                    value.kind,
+                    CfgValueKind::AnalogTask(_) | CfgValueKind::AnalogFileOpen { .. }
+                )
+                .then_some(value.id)
             }));
             let (function, outputs) =
                 optimize_with_control(&cfg.function, &roots, measurements.control()).map_err(
@@ -3192,6 +3204,7 @@ impl ModelPlan {
                 .chain(self.initialization.iter().map(|plan| &plan.function))
                 .any(|function| {
                     function.values.iter().any(|value|
+                    matches!(value.kind, CfgValueKind::AnalogFileOpen {..}) ||
                     matches!(&value.kind, CfgValueKind::AnalogTask(task) if task.kind.records_operands())
                 )
                 })
@@ -5220,7 +5233,12 @@ impl ModelPlan {
             } else {
                 "if ctx.analog_tasks_enabled() "
             };
-            // Both callbacks journal into one slot, so they share it through
+            let check_files = if wants.file_output {
+                "if kind.writes_file() && !analog_effects.borrow().as_ref().is_some_and(|j| j.has_generated_files()) { ctx.report_analog_task_error(site, rspice_veriloga_runtime::AnalogEffectError::MissingFileHost); return; } "
+            } else {
+                ""
+            };
+            // The callbacks journal into one slot, so they share it through
             // a cell rather than each holding it exclusively.
             let _ = writeln!(
                 out,
@@ -5234,12 +5252,47 @@ impl ModelPlan {
                  {pad}}};\n\
                  {pad}let analog_output = |site: u32, kind: rspice_veriloga_runtime::AnalogTaskKind, time: f64, arguments: Box<[rspice_veriloga_runtime::AnalogTaskArgument]>| {{\n\
                  {pad}    {guard}{{\n\
-                 {pad}        if let Err(source) = analog_effects.borrow_mut().get_or_insert_with(Default::default).record(rspice_veriloga_runtime::AnalogTaskInvocation {{ kind, site, time, arguments }}) {{\n\
+                 {pad}        {check_files}if let Err(source) = analog_effects.borrow_mut().get_or_insert_with(Default::default).record(rspice_veriloga_runtime::AnalogTaskInvocation {{ kind, site, time, arguments }}) {{\n\
                  {pad}            ctx.report_analog_task_error(site, source);\n\
                  {pad}        }}\n\
                  {pad}    }}\n\
                  {pad}}};"
             );
+            if wants.file_open {
+                let record = if initialization {
+                    "true"
+                } else {
+                    "ctx.analog_tasks_enabled()"
+                };
+                let _ = writeln!(
+                    out,
+                    "{pad}let mut file_observation = None;
+{pad}let mut analog_file_open = |site: u32, index:f64| -> f64 {{
+{pad}    let (name, mode) = match site {{"
+                );
+                for (site, call) in &artifact.hir.file_opens {
+                    let name = if call.text_variable.is_some() {
+                        format!(
+                            "if index.is_finite() && index>=0. {{ {:?}.get(index as usize).copied() }} else {{None}}",
+                            call.strings
+                        )
+                    } else {
+                        format!("{:?}", call.text.first())
+                    };
+                    let _ = writeln!(
+                        out,
+                        "{pad}        {site} => ({name}, {:?}),",
+                        call.text.get(1)
+                    );
+                }
+                let _=writeln!(out,"{pad}        _ => (None, None)
+{pad}    }};
+{pad}    match analog_effects.borrow_mut().get_or_insert_with(Default::default).generated_open(name, mode, {record}, &mut file_observation) {{
+{pad}        Ok(descriptor) => descriptor,
+{pad}        Err(source) => {{ ctx.report_analog_task_error(site, source); 0.0 }}
+{pad}    }}
+{pad}}};");
+            }
         } else if wants.analog_tasks {
             let guard = if initialization {
                 ""
@@ -5628,10 +5681,12 @@ let idtmod_branch_derivative = |primal: f64, ic: f64, modulus: f64, offset: f64,
     }
 
     fn has_newton_tasks(&self) -> bool {
-        self.function
-            .values
-            .iter()
-            .any(|value| matches!(value.kind, CfgValueKind::AnalogTask(_)))
+        self.function.values.iter().any(|value| {
+            matches!(
+                value.kind,
+                CfgValueKind::AnalogTask(_) | CfgValueKind::AnalogFileOpen { .. }
+            )
+        })
     }
 
     /// The kind of each operator site harmonic balance carries as unknowns
@@ -5640,6 +5695,17 @@ let idtmod_branch_derivative = |primal: f64, ic: f64, modulus: f64, offset: f64,
         let mut sites = vec!["Derivative"; self.periodic_ddt.len()];
         sites.resize(sites.len() + self.periodic_idt.len(), "Integral");
         sites
+    }
+
+    fn uses_files(&self) -> bool {
+        std::iter::once(&self.function)
+            .chain(self.initialization.iter().map(|plan| &plan.function))
+            .any(|function| {
+                function.values.iter().any(|value| {
+                matches!(value.kind,CfgValueKind::AnalogFileOpen{..}) ||
+                matches!(&value.kind,CfgValueKind::AnalogTask(task) if task.kind.writes_file())
+            })
+            })
     }
 
     fn has_task_host(&self) -> bool {
@@ -5657,10 +5723,12 @@ let idtmod_branch_derivative = |primal: f64, ic: f64, modulus: f64, offset: f64,
     fn has_analog_tasks(&self) -> bool {
         self.has_newton_tasks()
             || self.initialization.iter().any(|plan| {
-                plan.function
-                    .values
-                    .iter()
-                    .any(|value| matches!(value.kind, CfgValueKind::AnalogTask(_)))
+                plan.function.values.iter().any(|value| {
+                    matches!(
+                        value.kind,
+                        CfgValueKind::AnalogTask(_) | CfgValueKind::AnalogFileOpen { .. }
+                    )
+                })
             })
     }
 
@@ -5691,7 +5759,22 @@ let idtmod_branch_derivative = |primal: f64, ic: f64, modulus: f64, offset: f64,
                 .new_initializers
                 .push_str("            analog_effects: None,\n");
         }
-        if self.has_task_host() {
+        let uses_files = self.uses_files();
+        if uses_files {
+            extensions.uses_analog_files = true;
+            let runtime = &options.runtime_path;
+            let _ = writeln!(
+                extensions.impl_methods,
+                r#"    /// Install the instance's transactional file table before initialization.
+    pub fn set_analog_files(&mut self, files:Box<dyn {runtime}::AnalogFileTable>) -> Result<(),String> {{
+        self.analog_effects.get_or_insert_with(Default::default).set_generated_files(files)
+    }}
+    pub fn take_analog_file_warnings(&mut self) -> Vec<String> {{
+        self.analog_effects.as_mut().map(|j|j.take_generated_file_warnings()).unwrap_or_default()
+    }}"#
+            );
+        }
+        if uses_files || self.has_task_host() {
             let runtime = &options.runtime_path;
             let _ = writeln!(
                 extensions.impl_methods,
@@ -6612,6 +6695,8 @@ struct Wants {
     analog_tasks: bool,
     /// `$strobe` and its kin, which share the journal with `$finish`.
     analog_output: bool,
+    file_open: bool,
+    file_output: bool,
     parameters: bool,
     parameter_given: bool,
     port_connected: bool,
@@ -6641,11 +6726,17 @@ struct Wants {
 impl Wants {
     fn observe(&mut self, kind: &CfgValueKind) {
         match kind {
+            CfgValueKind::AnalogFileOpen { .. } => {
+                self.file_open = true;
+                self.analog_tasks = true;
+                self.analog_output = true;
+            }
             CfgValueKind::AnalogTask(_) | CfgValueKind::AnalogCounter { .. } => {
                 self.analog_tasks = true;
                 self.time = true;
                 if let CfgValueKind::AnalogTask(task) = kind {
                     self.analog_output |= task.kind.records_operands();
+                    self.file_output |= task.kind.writes_file();
                 }
             }
             CfgValueKind::Parameter(_) => self.parameters = true,
@@ -6731,10 +6822,8 @@ fn reject_unsupported_kinds(
                     format!("an unresolved flow probe on {branch}"),
                 ));
             }
-            // File and per-evaluation output require additional host support.
-            CfgValueKind::AnalogTask(task)
-                if task.kind.writes_file() || task.kind.writes_every_evaluation() =>
-            {
+            // Per-evaluation output also needs rejected-iteration delivery.
+            CfgValueKind::AnalogTask(task) if task.kind.writes_every_evaluation() => {
                 return Err(unsupported(
                     artifact,
                     format!(

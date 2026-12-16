@@ -2259,6 +2259,7 @@ pub(crate) mod tests {
     /// every refusal a test sees is about the construct it is testing.
     fn empty_state() -> CfgStateAllocation {
         let hir = HirModel {
+            file_opens: Default::default(),
             digital_observations: Vec::new(),
             discrete_reads: Vec::new(),
             discrete_inputs: Vec::new(),

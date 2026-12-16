@@ -3691,6 +3691,35 @@ impl<'a> CfgLowerer<'a> {
         args: &[ExprId],
         span: SourceSpanRef,
     ) -> ValueId {
+        // Only direct generation consumes these sites. Executable programs
+        // use AnalogSystemState with their own full system-function table.
+        if name == crate::analog_tasks::SYSTEM_CALL
+            && self.record_tasks
+            && !self.runtime_task_gate
+            && let Some((&site_arg, operands)) = args.split_first()
+            && let HirExprKind::Number { value, .. } =
+                self.hir.expressions[usize::from(site_arg)].kind
+            && f64::from(value as u32) == value
+            && let Some(call) = self.hir.file_opens.get(&(value as u32))
+        {
+            if call.function != rspice_veriloga_runtime::AnalogSystemFunction::Fopen
+                || !(1..=2).contains(&call.text.len())
+                || !matches!(call.text_variable, None | Some(0))
+                || operands.len() != usize::from(call.text_variable.is_some())
+            {
+                self.unsupported(span, "malformed $fopen arguments".to_owned());
+                return self.real_constant(0.);
+            }
+            let index = operands.first().map(|&arg| self.expr(arg));
+            return self.builder.push(
+                self.block,
+                CfgValueType::Real,
+                CfgValueKind::AnalogFileOpen {
+                    site: value as u32,
+                    index,
+                },
+            );
+        }
         match (name.to_ascii_lowercase().as_str(), args.len()) {
             ("$limit", 1 | 2) => self.default_limit(operator, args),
             ("$temperature", 0) => self.leaf(

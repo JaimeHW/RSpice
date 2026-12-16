@@ -1438,6 +1438,12 @@ pub enum CfgValueKind {
     /// Ordered analog system-task invocation. It has no numerical result and
     /// is never a common subexpression, derivative, or reusable cached value.
     AnalogTask(crate::analog_tasks::AnalogTaskCall<ValueId, super::SourceSpanRef>),
+    /// Ordered `$fopen` yielding a signed descriptor. A dynamic file name
+    /// indexes the checked string table of this call's HIR site.
+    AnalogFileOpen {
+        site: u32,
+        index: Option<ValueId>,
+    },
     /// Executable assignment occurrence; slot is an absolute runtime variable index.
     AnalogCounter {
         slot: ValueId,
@@ -1479,6 +1485,7 @@ impl CfgValueKind {
     pub fn is_digital(&self) -> bool {
         match self {
             Self::AnalogCounter { .. }
+            | Self::AnalogFileOpen { .. }
             | Self::AnalogTask(_)
             | Self::AnalogTasksEnabled
             | Self::AnalogTaskGuard(_) => false,
@@ -1683,6 +1690,7 @@ impl CfgValueKind {
                 .map(|selection| selection.index)
                 .collect(),
             Self::AnalogCounter { slot, counter, .. } => vec![*counter, *slot],
+            Self::AnalogFileOpen { index, .. } => index.iter().copied().collect(),
             Self::AnalogTask(task) => task.expressions().copied().collect(),
             Self::AnalogTaskGuard(value) => vec![*value],
             Self::DigitalRepeatCount { input, .. }
@@ -2005,7 +2013,10 @@ impl CfgValueKind {
             } => {
                 selection.index = map(selection.index);
             }
-            Self::AnalogTaskGuard(value) => *value = map(*value),
+            Self::AnalogFileOpen {
+                index: Some(value), ..
+            }
+            | Self::AnalogTaskGuard(value) => *value = map(*value),
             Self::AnalogCounter { slot, counter, .. } => {
                 // Lane lowering maps positionally, in the order of operands().
                 *counter = map(*counter);
