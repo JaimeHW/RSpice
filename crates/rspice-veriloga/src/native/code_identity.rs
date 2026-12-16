@@ -233,6 +233,35 @@ use super::census_models::{SHIPPED_CENSUS_MODELS, shipped_census_models};
 /// Linux counts. Linux totals went from 178,880,337 bytes and 315,385 calls
 /// at the previous pin to 167,912,147 bytes and 297,379 calls here.
 ///
+/// `8858c7f7…` is the Linux System V census of `a3739ae882`, nightly
+/// 49858131970, job 153640049930. The model sources are unchanged. Comparing
+/// by module and source path gives two intervals from the `3088203a…` pin.
+///
+/// - By `d17a1b6063` (nightly 49818014393, job 153521908377, `70fb78ec…`)
+///   all sixty images and all sixty branch-program operation counts changed.
+///   `c7d887fed9` guards logical operands before extracting their effects and
+///   `74890986fb` repeats loop tests on back edges. In the generated stamps,
+///   59 models changed their counts of `&&` or `||`. The exception,
+///   `EPFL_HEMT_10a`, lost its sole limited-exp shortcut. `f8e1a51f7e` restores
+///   authored `lexp` branches there and in ASM-HEMT, BSIM-BULK, BSIM-CMG
+///   107/108/110/112, BSIM-IMG, BSIM-SOI 100.1.1, EKV3 and all three HiSIM-HV.
+///   These changes overlap the runtime power and inactive-path guards
+///   (`0d0b19dbf0`, `da2ddbec43`) and stable tanh, root, log and power
+///   derivatives (`5f1eba33ba`, `0d46dca1dc`, `d1e8379f74`). The corpus reached
+///   177,870,466 bytes and 320,148 helper calls.
+/// - From there 34 digests stayed identical. Only BSIM-SOI 4.6.1 and 4.7.0
+///   and `hicumL2va` shrank. Their short-circuit loop tests split the header
+///   from the exit decision. `3b0a6d9641` restored the structured CFG route
+///   for all three, clearing 33, 37 and 41 noise refusals respectively.
+///   `fbd4e1aeeb` and `2f03fd2234` extend derivative guards through conditional
+///   writes, arrays and nested clamps. The 22 larger images are `JUNCAP200`,
+///   `PSP103TVA`, `PSP104TVA`, `PSP104VA`, `PSPNQS104VA`, BSIM-BULK, all five
+///   BSIM-CMG, BSIM-IMG, BSIM-SOI 100.1.1, all seven HiSIM and both L-UTSOI.
+///   This interval also changes math helpers and constant folding
+///   (`5595920c46`). The census masks helper addresses but retains call sites
+///   and literals. `mvsg_cmc` alone moved at the same length, with one more
+///   helper call. Final totals are 174,666,574 bytes and 315,908 calls.
+///
 /// # How it is re-baselined
 ///
 /// Only with evidence that names the modules that moved and why. The census
@@ -529,7 +558,7 @@ use super::census_models::{SHIPPED_CENSUS_MODELS, shipped_census_models};
 /// `hicumL2va` `flicker_Pwr`, `r3_cmc` `gc`) — and the other thirty-five were
 /// digest identical (measured 2026-09-03 on `1ba20f27c`, peers idle, 893 s).
 const SHIPPED_CENSUS_DIGEST: &str =
-    "3088203a42b56b5a40672d4405ca7a84ba3b56c6eb4ac018ce4a4445800f72ab";
+    "8858c7f74cc15a5b60f79d077c0492d1d8117c572d256b71d26d926e4369a2e0";
 
 /// One shipped module's compiled machine-code digest.
 struct ModelImageDigest {
