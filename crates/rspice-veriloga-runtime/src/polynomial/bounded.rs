@@ -434,7 +434,7 @@ fn dd_sine_cosine(phase: SmallExact) -> Option<[DdBound; 2]> {
     }
     let hi = phase.value as f64;
     let lo = (phase.value - hi as i128) as f64;
-    let scale = 2.0_f64.powi(phase.exponent);
+    let scale = crate::PortableMath::va_powi(2.0, phase.exponent);
     let phase = DdBound {
         hi: hi * scale,
         lo: lo * scale,

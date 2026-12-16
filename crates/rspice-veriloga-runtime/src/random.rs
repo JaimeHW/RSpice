@@ -23,6 +23,8 @@
 //! count steers a loop, so it is rounded to an integer first, as a real
 //! assigned to a Verilog integer is.
 
+use crate::PortableMath as _;
+
 /// Section 17.9.3's `uniform`: one deviate in `[start, end)`, advancing the
 /// seed. A zero seed is first replaced by the standard's fixed nonzero value.
 fn uniform(seed: &mut i32, start: i32, end: i32) -> f64 {
@@ -95,18 +97,18 @@ fn normal(seed: &mut i32, mean: f64, deviation: f64) -> f64 {
         let v2 = uniform(seed, -1, 1);
         s = v1 * v1 + v2 * v2;
     }
-    let s = v1 * (-2.0 * s.ln() / s).sqrt();
+    let s = v1 * (-2.0 * s.va_ln() / s).sqrt();
     s * deviation + mean
 }
 
 fn exponential(seed: &mut i32, mean: f64) -> f64 {
     let n = uniform(seed, 0, 1);
-    if n != 0.0 { -n.ln() * mean } else { n }
+    if n != 0.0 { -n.va_ln() * mean } else { n }
 }
 
 fn poisson(seed: &mut i32, mean: f64) -> i32 {
     let mut n = 0;
-    let p = (-mean).exp();
+    let p = (-mean).va_exp();
     let mut q = uniform(seed, 0, 1);
     while p < q {
         n += 1;
@@ -141,7 +143,7 @@ fn erlangian(seed: &mut i32, k: i32, mean: f64) -> f64 {
     for _ in 1..=k {
         x *= uniform(seed, 0, 1);
     }
-    -mean * x.ln() / f64::from(k)
+    -mean * x.va_ln() / f64::from(k)
 }
 
 /// The outcome of a `$dist_*` call: a value, or the standard's warning and 0

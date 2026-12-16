@@ -34,6 +34,8 @@ mod integration_state;
 mod lanes;
 mod limexp;
 pub mod loop_abort;
+mod math;
+pub use math::PortableMath;
 mod noise_frequency;
 mod periodic;
 pub mod polynomial;
@@ -2657,7 +2659,7 @@ impl<'a> GeneratedReactiveStamper<'a> {
                 let Ok(power) = i32::try_from(exponent) else {
                     return Self::wide_frequency_coefficient(value, scale, omega, exponent);
                 };
-                let factor = omega.powi(power);
+                let factor = omega.va_powi(power);
                 if !factor.is_normal() {
                     return Self::wide_frequency_coefficient(value, scale, omega, exponent);
                 }

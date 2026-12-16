@@ -1,5 +1,7 @@
 //! The bounded exponentials: Verilog-A `limexp` and the CMC `lexp`.
 
+use crate::PortableMath as _;
+
 /// The argument beyond which `limexp` stops being an exponential.
 ///
 /// Not the LRM's number — the LRM does not give one. It is the figure the
@@ -34,7 +36,7 @@ pub const LIMEXP_MAX: f64 = 5.540_622_384_393_51e34;
 #[inline(always)]
 pub fn rspice_limexp(x: f64) -> f64 {
     if x < LIMEXP_THRESHOLD {
-        x.exp()
+        x.va_exp()
     } else {
         LIMEXP_MAX * (x - LIMEXP_THRESHOLD + 1.0)
     }
@@ -61,7 +63,7 @@ pub fn rspice_limited_exp(x: f64) -> f64 {
     } else if x < -LIMITED_EXP_THRESHOLD {
         LIMITED_EXP_FLOOR
     } else {
-        x.exp()
+        x.va_exp()
     }
 }
 
@@ -73,6 +75,6 @@ pub fn rspice_limited_exp_derivative(x: f64) -> f64 {
     } else if x < -LIMITED_EXP_THRESHOLD {
         0.0
     } else {
-        x.exp()
+        x.va_exp()
     }
 }
