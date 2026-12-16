@@ -1012,8 +1012,40 @@ impl DigitalElaborator<'_> {
                         is_input_port: port.direction == PortDirection::Input,
                     }
                 }
-                // Input/output selections keep their assignment semantics;
-                // an inout selection joins normalized wire bits directly.
+                // An inout selection or concatenation joins normalized bits,
+                // least significant first. No assignment feeds a resolved
+                // net value back into the same net.
+                Some(form @ (ConnectionForm::Select { .. } | ConnectionForm::Concat(..)))
+                    if port.direction == PortDirection::Inout =>
+                {
+                    let mut join = InoutConnection {
+                        port,
+                        path,
+                        own: &own,
+                        width: declared.width,
+                        next: 0,
+                        aliases: &mut bit_aliases,
+                    };
+                    join.append(&form, &|name, span| {
+                        self.lookup_connection(
+                            name,
+                            parent_scope,
+                            parent_source,
+                            path,
+                            &port.name,
+                            span,
+                        )
+                    })?;
+                    Binding {
+                        elaborated: own,
+                        width: declared.width,
+                        range: declared.range.unwrap_or(super::VectorBounds::SCALAR),
+                        signed: declared.signedness.is_signed(),
+                        is_variable,
+                        is_input_port: false,
+                    }
+                }
+                // Input/output selections keep their assignment semantics.
                 Some(ConnectionForm::Select { name, select, span }) => {
                     let outer = self.lookup_connection(
                         name,
@@ -1069,53 +1101,7 @@ impl DigitalElaborator<'_> {
                                 span,
                             ));
                         }
-                        PortDirection::Inout => {
-                            if outer.is_variable {
-                                return Err(variable_connection_error(&outer, port, path, span));
-                            }
-                            if outer.is_input_port {
-                                return Err(input_port_connection_error(
-                                    &outer.elaborated,
-                                    port,
-                                    path,
-                                    span,
-                                ));
-                            }
-                            let coordinates = select.coordinates(span)?;
-                            if outer.width == 0
-                                || !outer.range.contains(coordinates.msb)
-                                || !outer.range.contains(coordinates.lsb)
-                                || (coordinates.msb != coordinates.lsb
-                                    && (coordinates.msb > coordinates.lsb)
-                                        != (outer.range.msb > outer.range.lsb))
-                            {
-                                return Err(semantic_error(
-                                    SemanticErrorKind::InvalidContribution(format!(
-                                        "inout port '{path}.{}' requires an in-range wire selection with the declared direction",
-                                        port.name
-                                    )),
-                                    span,
-                                ));
-                            }
-                            for (position, coordinate) in
-                                coordinates.indices_msb_first().enumerate()
-                            {
-                                // Bits pair from the least significant; a
-                                // wider side's extra bits join nothing.
-                                let left_bit = width - 1 - position as u32;
-                                if left_bit >= declared.width {
-                                    continue;
-                                }
-                                bit_aliases.push(super::digital::ElaboratedDigitalBitAlias {
-                                    left: own.clone(),
-                                    left_bit,
-                                    right: outer.elaborated.clone(),
-                                    right_element: None,
-                                    right_bit: outer.range.position_of(coordinate) as u32,
-                                    span,
-                                });
-                            }
-                        }
+                        PortDirection::Inout => unreachable!("inout selections joined above"),
                     }
                     Binding {
                         elaborated: own,
@@ -1468,6 +1454,81 @@ enum ConnectionForm<'a> {
     Concat(Vec<ConnectionForm<'a>>, Span),
 }
 
+struct InoutConnection<'a> {
+    port: &'a crate::semantic::AnalyzedPort,
+    path: &'a str,
+    own: &'a SmolStr,
+    width: u32,
+    next: u32,
+    aliases: &'a mut Vec<super::digital::ElaboratedDigitalBitAlias>,
+}
+impl InoutConnection<'_> {
+    fn append(
+        &mut self,
+        form: &ConnectionForm<'_>,
+        lookup: &dyn Fn(&SmolStr, Span) -> CompileResult<Binding>,
+    ) -> CompileResult<()> {
+        let (outer, coordinates, span) = match form {
+            ConnectionForm::Concat(parts, _) => {
+                for part in parts.iter().rev() {
+                    self.append(part, lookup)?;
+                }
+                return Ok(());
+            }
+            ConnectionForm::Net(identifier) => {
+                let outer = lookup(&identifier.name, identifier.span)?;
+                let range = outer.range;
+                (outer, range, identifier.span)
+            }
+            ConnectionForm::Select { name, select, span } => {
+                (lookup(name, *span)?, select.coordinates(*span)?, *span)
+            }
+        };
+        if outer.is_variable {
+            return Err(variable_connection_error(
+                &outer, self.port, self.path, span,
+            ));
+        }
+        if outer.is_input_port {
+            return Err(input_port_connection_error(
+                &outer.elaborated,
+                self.port,
+                self.path,
+                span,
+            ));
+        }
+        if outer.width == 0
+            || !outer.range.contains(coordinates.msb)
+            || !outer.range.contains(coordinates.lsb)
+            || (coordinates.msb != coordinates.lsb
+                && (coordinates.msb > coordinates.lsb) != (outer.range.msb > outer.range.lsb))
+        {
+            return Err(semantic_error(
+                SemanticErrorKind::InvalidContribution(format!(
+                    "inout port '{}.{}' requires an in-range wire selection with the declared direction",
+                    self.path, self.port.name
+                )),
+                span,
+            ));
+        }
+        let offset = outer.range.position_of(coordinates.lsb) as u32;
+        let count = coordinates.width().min(self.width - self.next);
+        for bit in 0..count {
+            self.aliases
+                .push(super::digital::ElaboratedDigitalBitAlias {
+                    left: self.own.clone(),
+                    left_bit: self.next + bit,
+                    right: outer.elaborated.clone(),
+                    right_element: None,
+                    right_bit: offset + bit,
+                    span,
+                });
+        }
+        self.next += count;
+        Ok(())
+    }
+}
+
 impl ConnectionForm<'_> {
     /// The connection as an assignment target in the connecting scope's
     /// elaborated names, refusing a target an output port may not drive.
@@ -1639,7 +1700,7 @@ fn expression_connection_error(path: &str, port: &str, span: Span) -> CompileErr
         SemanticErrorKind::UnsupportedFeature(format!(
             "port `{port}` of instance `{path}` is connected to an expression; IEEE 1364-2005 \
              section 12.3.9 permits one, and this compiler connects a port to a declared net, \
-             a bit- or part-select of one, or an output port to a concatenation of those, so \
+             a bit- or part-select of one, or an output or inout to a concatenation of those, so \
              name one of those"
         )),
         span,

@@ -295,12 +295,26 @@ fn discrete_content(module: &Module, db: &DisciplineDb) -> bool {
             })
 }
 
-/// Whether a connection's actual is exactly the net `name`.
+/// Whether a connection names a net or selects its bits.
 fn names(connection: &Connection, name: &str) -> bool {
     let signal = match connection {
         Connection::Ordered { signal, .. } | Connection::Named { signal, .. } => signal,
     };
-    matches!(signal, Some(Expression::Identifier(identifier)) if identifier.name == name)
+    fn contains(expression: &Expression, name: &str) -> bool {
+        match expression {
+            Expression::Identifier(identifier) => identifier.name == name,
+            Expression::ArrayAccess(access) => access.array == name,
+            Expression::Digital(crate::ast::DigitalExpr::PartSelect(select)) => select.name == name,
+            Expression::ArrayLiteral(concat) if !concat.assignment_pattern => {
+                concat.elements.iter().any(|element| match element {
+                    crate::ast::ArrayLiteralElement::Value(value) => contains(value, name),
+                    crate::ast::ArrayLiteralElement::Replication(_) => false,
+                })
+            }
+            _ => false,
+        }
+    }
+    signal.as_ref().is_some_and(|signal| contains(signal, name))
 }
 
 /// Whether `name` is a port its module declares no discipline and no storage

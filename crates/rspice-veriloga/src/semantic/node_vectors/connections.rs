@@ -125,6 +125,48 @@ impl ConnectionScope {
         (position, count): (u32, u32),
         port: &str,
     ) -> CompileResult<Expression> {
+        // A sized literal broadcasts to identical ports, or divides
+        // most-significant group first across the instance array. Retain
+        // both unknown planes and avoid a round trip through a real.
+        let decoded;
+        let literal = match actual {
+            Expression::Number(number) if number.raw.contains('\'') => {
+                decoded = crate::four_state::decode(&number.raw).ok();
+                decoded.as_ref()
+            }
+            Expression::Digital(crate::ast::DigitalExpr::FourState(literal)) => {
+                Some(&literal.value)
+            }
+            _ => None,
+        };
+        if let Some(literal) = literal
+            && let Some(width) = literal.declared_width
+        {
+            if width == port_width {
+                return Ok(actual.clone());
+            }
+            if Some(width) != port_width.checked_mul(count) {
+                return Err(error(
+                    format!(
+                        "port '{port}' of an array of {count} instances is {port_width} bits and its connection is {width}; expected one port width or all ports together"
+                    ),
+                    actual.span(),
+                ));
+            }
+            let offset = (position * port_width) as usize;
+            let digits: String = literal.bits[offset..offset + port_width as usize]
+                .iter()
+                .map(|bit| bit.as_char())
+                .collect();
+            let value = crate::four_state::decode(&format!("{port_width}'b{digits}"))
+                .map_err(|message| error(message, actual.span()))?;
+            return Ok(Expression::Digital(crate::ast::DigitalExpr::FourState(
+                crate::ast::FourStateLit {
+                    value,
+                    span: actual.span(),
+                },
+            )));
+        }
         let vector = |name: &SmolStr| {
             self.digital
                 .get(name)
