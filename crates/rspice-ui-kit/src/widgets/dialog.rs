@@ -39,6 +39,12 @@ use crate::widgets::{PROBLEM_MARK_ADVANCE, PROBLEM_MARK_SIDE, Problem, paint_pro
 
 mod keyboard;
 
+/// Let a focused inline editor cancel just its pending change. The dialog
+/// otherwise receives this same intercepted Escape after the body renders.
+pub(super) fn cancel_inline_edit(ui: &Ui) -> bool {
+    keyboard::cancel(ui.ctx(), ui.layer_id(), true)
+}
+
 /// Mockup-owned dialog surface purpose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DialogSize {

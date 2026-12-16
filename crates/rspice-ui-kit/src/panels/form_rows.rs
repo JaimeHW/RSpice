@@ -246,6 +246,7 @@ pub fn group_fold(ui: &mut Ui, title: &str, meta: Option<&str>, open: bool) -> R
         meta,
         open,
         response,
+        false,
     );
     super::body::after_header(ui);
     response
@@ -266,7 +267,33 @@ pub fn group_fold_across(
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(width, super::PANEL_SECTION_H), Sense::click());
     let text = egui::Rangef::new(rect.left(), rect.right());
-    paint_fold(ui, rect, reach, text, title, meta, open, response)
+    paint_fold(ui, rect, reach, text, title, meta, open, response, false)
+}
+
+/// A dialog section spans the scroll viewport. Keep its text in the
+/// fields' column and let the whole visible header take a click.
+pub(crate) fn dialog_fold(
+    ui: &mut Ui,
+    title: &str,
+    meta: Option<&str>,
+    open: bool,
+    reach: egui::Rangef,
+) -> Response {
+    let height = Tokens::get(ui.ctx()).metrics.ctl_h.max(30.0);
+    let (id, rect) = ui.allocate_space(Vec2::new(ui.available_width().max(1.0), height));
+    let band = Rect::from_x_y_ranges(reach, rect.y_range());
+    let response = ui.interact(band, id, Sense::click());
+    paint_fold(
+        ui,
+        rect,
+        reach,
+        rect.x_range(),
+        title,
+        meta,
+        open,
+        response,
+        true,
+    )
 }
 
 /// Paint one fold band over `rect`, its tint across `reach` and its words
@@ -284,6 +311,7 @@ fn paint_fold(
     meta: Option<&str>,
     open: bool,
     response: Response,
+    dialog: bool,
 ) -> Response {
     let t = Tokens::get(ui.ctx());
     let spoken = meta.map_or_else(|| title.to_owned(), |meta| format!("{title}, {meta}"));
@@ -310,9 +338,16 @@ fn paint_fold(
         ui.painter().rect_filled(band, 0.0, fill);
         ui.painter().hline(
             band.x_range(),
-            band.top() - 0.5,
+            band.top() + if dialog { 0.5 } else { -0.5 },
             Stroke::new(1.0, t.color.border),
         );
+        if dialog && open {
+            ui.painter().hline(
+                band.x_range(),
+                band.bottom() - 0.5,
+                Stroke::new(1.0, t.color.border),
+            );
+        }
         let (left, right) = (text.min, text.max.max(text.min));
         let mark = Rect::from_center_size(
             Pos2::new(left + FOLD_MARK_SIDE * 0.5, rect.center().y),
@@ -324,14 +359,28 @@ fn paint_fold(
             crate::icons::Icon::ChevronRight
         };
         icon.paint(ui.painter(), mark, t.color.text_dim);
-        let meta_font = theme::mono(tokens::FS_0, FontWeight::Regular);
+        let meta_font = if dialog {
+            theme::sans(tokens::FS_0, FontWeight::Regular)
+        } else {
+            theme::mono(tokens::FS_0, FontWeight::Regular)
+        };
         let meta_galley = meta.map(|meta| {
-            ui.painter()
-                .layout_no_wrap(meta.to_owned(), meta_font.clone(), t.color.text_faint)
+            ui.painter().layout_no_wrap(
+                meta.to_owned(),
+                meta_font.clone(),
+                if dialog {
+                    t.color.text_dim
+                } else {
+                    t.color.text_faint
+                },
+            )
         });
         let meta_width = meta_galley.as_ref().map_or(0.0, |galley| galley.size().x);
         let title_left = left + FOLD_MARK_SIDE + FOLD_MARK_GAP;
-        let title_font = theme::sans(tokens::FS_0, FontWeight::SemiBold);
+        let title_font = theme::sans(
+            if dialog { tokens::FS_1 } else { tokens::FS_0 },
+            FontWeight::SemiBold,
+        );
         let room = (right - meta_width - 8.0 - title_left).max(0.0);
         let shown = elide_text(ui, title, &title_font, room);
         ui.painter().text(
@@ -339,7 +388,11 @@ fn paint_fold(
             Align2::LEFT_CENTER,
             shown,
             title_font,
-            t.color.text_dim,
+            if dialog {
+                t.color.text
+            } else {
+                t.color.text_dim
+            },
         );
         if let Some(galley) = meta_galley {
             ui.painter().galley(

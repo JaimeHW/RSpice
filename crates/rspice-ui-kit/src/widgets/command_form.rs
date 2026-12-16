@@ -102,11 +102,12 @@ pub struct ListEdit {
     /// The field that takes the next entry. Its line, written by
     /// [`FormRows::field_line`], names it.
     pub field: Response,
-    /// The reader pressed Enter in the field to add what it holds. Whether
-    /// it may be added is the caller's to judge.
+    /// Enter or Apply requested a commit. The caller validates the draft.
     pub add: bool,
     /// The entry whose remove button was pressed.
     pub remove: Option<usize>,
+    /// Remove the entry at the first index and insert it at the second.
+    pub moved: Option<(usize, usize)>,
     /// The field's pick button was pressed.
     pub pick: bool,
 }
@@ -136,6 +137,9 @@ pub struct FormRows<'u> {
     label_col: f32,
     stacked: bool,
     started: bool,
+    /// The previous table or fold reaches the edge of the next section.
+    flush_end: bool,
+    section_span: Option<egui::Rangef>,
     /// Air the row above held back under its ink, which the gap to the next
     /// row gives back: see [`Self::check_columns`].
     owed: f32,
@@ -156,6 +160,8 @@ impl<'u> FormRows<'u> {
             label_col,
             stacked,
             started: false,
+            flush_end: false,
+            section_span: None,
             owed: 0.0,
         }
     }
@@ -167,11 +173,61 @@ impl<'u> FormRows<'u> {
         Self::new(ui, form::LABEL_COL)
     }
 
+    /// Keep the last preview in place during a refresh, while preventing
+    /// choices based on stale results. Only controls in this group are dimmed.
+    pub fn group_enabled(&mut self, enabled: bool, draw: impl FnOnce(&mut FormRows<'_>)) {
+        if enabled {
+            draw(self);
+            return;
+        }
+        self.ui.add_enabled_ui(false, |ui| {
+            let mut group = FormRows {
+                ui,
+                label_col: self.label_col,
+                stacked: self.stacked,
+                started: self.started,
+                flush_end: self.flush_end,
+                section_span: self.section_span,
+                owed: self.owed,
+            };
+            draw(&mut group);
+            self.started = group.started;
+            self.flush_end = group.flush_end;
+            self.owed = group.owed;
+        });
+    }
+
     /// The air over what comes next: `gap`, and whatever the row above held
     /// back.
     fn gap(&mut self, gap: f32) {
         let owed = std::mem::take(&mut self.owed);
+        let gap = if std::mem::take(&mut self.flush_end) {
+            DIALOG_BODY_INSET
+        } else {
+            gap
+        };
         self.ui.add_space(gap + owed);
+    }
+
+    /// Ordinary fields have the same inset on either side of a section
+    /// boundary. The first field also supplies the top inset of a flush form.
+    fn begin_field(&mut self, gap: f32) {
+        if self.started {
+            self.gap(gap);
+        } else if self.section_span.is_some() {
+            self.ui.add_space(DIALOG_BODY_INSET);
+        }
+        self.started = true;
+    }
+
+    /// Tables and folds share their boundary with adjoining tables, folds,
+    /// and the dialog chrome. Only a preceding field needs breathing room.
+    fn begin_full_width(&mut self) {
+        if self.started && !self.flush_end {
+            self.gap(DIALOG_BODY_INSET);
+        }
+        self.started = true;
+        self.flush_end = true;
     }
 
     /// The x offset a derived line and a stacked control start at.
@@ -208,10 +264,7 @@ impl<'u> FormRows<'u> {
         bottom: f32,
         control: impl FnOnce(&mut Ui, f32) -> R,
     ) -> R {
-        if self.started {
-            self.gap(ROW_GAP);
-        }
-        self.started = true;
+        self.begin_field(ROW_GAP);
         let t = Tokens::get(self.ui.ctx());
         let row_h = t.metrics.ctl_h;
         let full_width = self.ui.available_width();
@@ -251,10 +304,7 @@ impl<'u> FormRows<'u> {
 
     /// A caption over a hairline, opening a named group of the rows after it.
     pub fn section(&mut self, title: &str) {
-        if self.started {
-            self.gap(ROW_GAP * 2.0);
-        }
-        self.started = true;
+        self.begin_field(ROW_GAP * 2.0);
         let t = Tokens::get(self.ui.ctx());
         let width = self.ui.available_width();
         let (rect, response) = self
@@ -275,6 +325,31 @@ impl<'u> FormRows<'u> {
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Label, self.ui.is_enabled(), title)
         });
+    }
+
+    /// A group header with an optional summary of the settings inside it.
+    /// The fold controls visibility only. Return the state after a press.
+    pub fn foldout(&mut self, title: &str, summary: &str, open: &mut bool) -> bool {
+        self.begin_full_width();
+        let content = self.ui.available_rect_before_wrap().x_range();
+        let reach = self.section_span.unwrap_or(content);
+        let shown = (!summary.is_empty()).then(|| {
+            middle_elided(
+                self.ui,
+                summary,
+                &theme::sans(tokens::FS_0, FontWeight::Regular),
+                Tokens::get(self.ui.ctx()).color.text_dim,
+                content.span() * 0.55,
+            )
+        });
+        let fold = crate::panels::dialog_fold(self.ui, title, shown.as_deref(), *open, reach);
+        if crate::panels::fold_pressed(&fold) {
+            *open = !*open;
+        }
+        if shown.is_some_and(|text| text != summary) {
+            fold.on_hover_text(summary);
+        }
+        *open
     }
 
     /// A stacked row's label, above its control.
@@ -728,6 +803,7 @@ impl<'u> FormRows<'u> {
             let (rect, response) =
                 ui.allocate_exact_size(vec2(width, t.metrics.ctl_h - trim), egui::Sense::hover());
             let shown = middle_elided(ui, value, &font, t.color.text, width - VALUE_INSET);
+            let elided = shown != value;
             ui.painter().text(
                 egui::pos2(rect.left() + VALUE_INSET, rect.center().y - trim * 0.5),
                 egui::Align2::LEFT_CENTER,
@@ -747,6 +823,9 @@ impl<'u> FormRows<'u> {
                 node.set_label(label.clone());
                 node.set_value(value.clone());
             });
+            if elided {
+                response.on_hover_text(value);
+            }
         });
     }
 
@@ -875,14 +954,22 @@ impl<'u> FormRows<'u> {
     /// also marks the field invalid and becomes its description, so a screen
     /// reader that never leaves the field still hears it.
     pub fn field_line(&mut self, field: Option<Id>, line: FieldLine<'_>) {
-        let t = Tokens::get(self.ui.ctx());
-        let indent = self.control_indent();
         self.gap(DERIVED_GAP);
+        self.field_line_at(field, line, self.control_indent(), DERIVED_LINE_H);
+    }
+
+    /// Feedback under a full-width editor, aligned with the start of its table.
+    pub fn table_line(&mut self, field: Option<Id>, line: FieldLine<'_>) {
+        self.field_line_at(field, line, 0.0, DERIVED_LINE_H + 2.0 * DERIVED_GAP);
+    }
+
+    fn field_line_at(&mut self, field: Option<Id>, line: FieldLine<'_>, indent: f32, height: f32) {
+        let t = Tokens::get(self.ui.ctx());
         let full_width = self.ui.available_width();
         let width = (full_width - indent).max(1.0);
         let (rect, response) = self
             .ui
-            .allocate_exact_size(vec2(full_width, DERIVED_LINE_H), egui::Sense::hover());
+            .allocate_exact_size(vec2(full_width, height), egui::Sense::hover());
         let (text, font, color) = match line {
             FieldLine::Blank => return,
             FieldLine::Derived(text) => (
@@ -941,10 +1028,7 @@ impl<'u> FormRows<'u> {
         first_line_h: f32,
         control: impl FnOnce(&mut Ui, f32) -> R,
     ) -> R {
-        if self.started {
-            self.gap(ROW_GAP);
-        }
-        self.started = true;
+        self.begin_field(ROW_GAP);
         let full_width = self.ui.available_width();
         let column = |ui: &mut Ui, width: f32| {
             ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
@@ -976,12 +1060,62 @@ impl<'u> FormRows<'u> {
             .inner
     }
 
+    /// A filter for a long list, with two actions on its matching entries.
+    /// The caller decides which entries match and applies the requested state.
+    pub fn filter_actions(
+        &mut self,
+        label: &str,
+        id: Id,
+        filter: &mut String,
+        hint: &str,
+        all: &str,
+        none: &str,
+    ) -> Option<bool> {
+        self.row(label, |ui, width| {
+            let all = super::Button::new(all).compact();
+            let none = super::Button::new(none).compact();
+            let field_width =
+                (width - all.measured_width(ui) - none.measured_width(ui) - 2.0 * LIST_BUTTON_GAP)
+                    .max(1.0);
+            ui.spacing_mut().item_spacing.x = LIST_BUTTON_GAP;
+            let response = form::text_field(
+                ui,
+                egui::TextEdit::singleline(filter)
+                    .id(id)
+                    .font(theme::field_sans())
+                    .hint_text(hint)
+                    .margin(egui::Margin::symmetric(8, 4)),
+                field_width,
+            );
+            form::name_control(ui, &response, hint);
+            // Enter in search leaves the filter in place without submitting the form.
+            if response.lost_focus()
+                && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter))
+            {
+                response.request_focus();
+            }
+            let select = all.show(ui).clicked();
+            let clear = none.show(ui).clicked();
+            (select || clear).then_some(select)
+        })
+    }
+
     /// A set of independent on/off choices, each its own check box. Items
     /// flow into as many columns as the control column holds at the width of
     /// the widest, each an equal share of it, in reading order, so a short set
     /// is one line and a long one is a grid rather than a ragged run, and the
     /// sets of one form share their columns. Returns `true` when any changed.
     pub fn checks(&mut self, label: &str, items: &mut [(&str, &mut bool)]) -> bool {
+        self.checks_with_hints(label, items, &[])
+    }
+
+    /// Checks with short descriptions available on hover and to screen readers.
+    pub fn checks_with_hints(
+        &mut self,
+        label: &str,
+        items: &mut [(&str, &mut bool)],
+        hints: &[&str],
+    ) -> bool {
         let line_h = mark_line_height(self.ui);
         let trim = mark_block_trim(self.ui, line_h);
         let id = self.ui.id().with(("command-form.checks", label));
@@ -994,10 +1128,23 @@ impl<'u> FormRows<'u> {
                 let mark_line = allocate_mark_line(ui, width, line_h, trim, line_index, lines);
                 for (column, (words, value)) in line.iter_mut().enumerate() {
                     let left = mark_line.line.left() + column as f32 * pitch;
-                    let item = id.with(line_index * columns + column);
-                    if mark_control(ui, item, left, mark_line, words, **value, MarkKind::Check)
-                        .clicked()
-                    {
+                    let index = line_index * columns + column;
+                    let mut response = mark_control(
+                        ui,
+                        id.with(index),
+                        left,
+                        mark_line,
+                        words,
+                        **value,
+                        MarkKind::Check,
+                    );
+                    if let Some(hint) = hints.get(index) {
+                        ui.ctx().accesskit_node_builder(response.id, |node| {
+                            node.set_description((*hint).to_owned());
+                        });
+                        response = response.on_hover_text(*hint);
+                    }
+                    if response.clicked() {
                         **value = !**value;
                         changed = true;
                     }
@@ -1245,9 +1392,170 @@ impl<'u> FormRows<'u> {
                 field,
                 add,
                 remove,
+                moved: None,
                 pick,
             }
         })
+    }
+
+    /// A compact, single-line editor at the foot of a ruled table. A second
+    /// column edits the value independently, including empty values. Keeping
+    /// one serialized draft lets a pasted name=value use the same validation.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "list fields, order controls and localized action names"
+    )]
+    pub fn editable_table(
+        &mut self,
+        title: &str,
+        id: Id,
+        entries: &[String],
+        draft: &mut String,
+        editing: &mut Option<usize>,
+        words: ListWords<'_>,
+        moves: Option<[&str; 3]>,
+        actions: [&str; 2],
+        value_hint: Option<&str>,
+    ) -> ListEdit {
+        self.begin_full_width();
+        let ui = &mut *self.ui;
+        let width = ui.available_width();
+        let height = mark_line_height(ui);
+        let span = self
+            .section_span
+            .unwrap_or_else(|| ui.available_rect_before_wrap().x_range());
+        let table = EditTable {
+            id,
+            title,
+            words,
+            moves,
+            actions,
+            value_hint,
+            width,
+            height,
+            span,
+        };
+        table.heading(ui, entries.is_empty());
+        let mut changes = TableChanges::default();
+        let mut field = None;
+        let current = *editing;
+        let scrolling = entries.len() > LIST_VISIBLE_ENTRIES;
+        let row_width = if scrolling {
+            width - tokens::SP_4
+        } else {
+            width
+        };
+        let mut body = |ui: &mut Ui| {
+            let top = ui.cursor().top();
+            for (index, entry) in entries.iter().enumerate() {
+                let editing_row = current == Some(index);
+                ui.push_id(id.with(("row", index)), |ui| {
+                    table.row(ui, row_width, |ui| {
+                        if let Some([_, _, grip]) = moves {
+                            table.order(
+                                ui,
+                                index,
+                                entry,
+                                entries.len(),
+                                grip,
+                                current.is_none(),
+                                top,
+                                &mut changes,
+                            );
+                        }
+                        if editing_row {
+                            field = Some(table.input(ui, draft, Some(entry), &mut changes));
+                        } else {
+                            table.entry(
+                                ui,
+                                entry,
+                                index,
+                                entries.len(),
+                                current.is_none(),
+                                current.is_none() && draft.is_empty(),
+                                &mut changes,
+                            );
+                        }
+                    });
+                });
+            }
+        };
+        if scrolling {
+            egui::ScrollArea::vertical()
+                .id_salt(id.with("entries"))
+                .content_margin(egui::Margin::ZERO)
+                .max_height(LIST_VISIBLE_ENTRIES as f32 * height)
+                .auto_shrink([false, true])
+                .show(ui, body);
+        } else {
+            body(ui);
+        }
+        // Keep the add row outside the scrolling entries and reserve its
+        // place while editing, so the centered dialog stays under the pointer.
+        let mut field = table.row(ui, row_width, |ui| {
+            if moves.is_some() && !entries.is_empty() {
+                ui.add_space(table.order_width(entries.len()));
+            }
+            if let Some(field) = field {
+                ui.disable();
+                let inactive = EditTable {
+                    id: id.with("inactive-add"),
+                    ..table
+                };
+                inactive.input(ui, &mut String::new(), None, &mut TableChanges::default());
+                field
+            } else {
+                table.input(ui, draft, None, &mut changes)
+            }
+        });
+        // A keyboard click transfers focus to a text field. Consume the
+        // triggering Enter before it can invoke the dialog's default action.
+        if changes.start.is_some() || changes.apply || changes.undo {
+            ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+        }
+        let typed = !draft.trim().is_empty();
+        if let Some(id) = changes.submitted
+            && (typed || current.is_some())
+            && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter))
+        {
+            ui.memory_mut(|memory| memory.request_focus(id));
+            changes.apply = true;
+            changes.focused = true;
+        }
+        let commit = changes.apply;
+        let cancelled = current.is_some()
+            && (changes.undo
+                || (commit && !typed)
+                || (changes.focused && super::dialog::cancel_inline_edit(ui)));
+        if let Some((index, value)) = changes.start {
+            *editing = Some(index);
+            draft.clone_from(&entries[index]);
+            let (name, text) = draft.split_once('=').unwrap_or((draft.as_str(), ""));
+            let value_id = id.with("value");
+            egui::TextEdit::store_state(ui.ctx(), id, Default::default());
+            egui::TextEdit::store_state(ui.ctx(), value_id, Default::default());
+            let (focus, select) = if value {
+                (value_id, text)
+            } else if value_hint.is_some() {
+                (id, name)
+            } else {
+                (id, draft.as_str())
+            };
+            select_text(ui, focus, select);
+            ui.memory_mut(|memory| memory.request_focus(focus));
+            field.mark_changed();
+        } else if cancelled {
+            *editing = None;
+            draft.clear();
+            field.mark_changed();
+        }
+        ListEdit {
+            field,
+            add: commit && typed && !cancelled,
+            remove: changes.remove,
+            moved: changes.moved,
+            pick: changes.pick,
+        }
     }
 
     /// A read-only fact with the one action it offers at the row's end: a
@@ -1344,10 +1652,7 @@ impl<'u> FormRows<'u> {
     /// the gap to a next row gives back.
     pub fn table(&mut self, columns: &[TableColumn<'_>], rows: &[Vec<String>]) {
         let first = !self.started;
-        if self.started {
-            self.gap(ROW_GAP);
-        }
-        self.started = true;
+        self.begin_field(ROW_GAP);
         let t = Tokens::get(self.ui.ctx());
         let width = self.ui.available_width();
         let line_h = mark_line_height(self.ui);
@@ -1446,6 +1751,7 @@ impl<'u> FormRows<'u> {
             let rect =
                 Rect::from_min_size(pos2(span.left(), span.top() - top), vec2(width, line_h));
             let mut x = rect.left();
+            let mut elided = false;
             for (index, (column, text)) in columns.iter().zip(cells).enumerate() {
                 let font = if header {
                     header_font.clone()
@@ -1458,6 +1764,7 @@ impl<'u> FormRows<'u> {
                     t.color.text
                 };
                 let shown = middle_elided(ui, text, &font, color, widths[index]);
+                elided |= shown != *text;
                 ui.painter().text(
                     pos2(x, rect.center().y),
                     egui::Align2::LEFT_CENTER,
@@ -1487,6 +1794,9 @@ impl<'u> FormRows<'u> {
             response.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), &spoken)
             });
+            if elided {
+                response.on_hover_text(spoken);
+            }
         };
         paint_line(self.ui, &headers, true, top, 0.0);
         for (index, row) in rows.iter().enumerate() {
@@ -1721,6 +2031,430 @@ fn list_entry(ui: &mut Ui, id: Id, entry: &str, remove_label: &str, width: f32) 
     .inner
 }
 
+/// A one- or two-column list with a common editor for new and existing rows.
+struct EditTable<'a> {
+    id: Id,
+    title: &'a str,
+    words: ListWords<'a>,
+    moves: Option<[&'a str; 3]>,
+    actions: [&'a str; 2],
+    value_hint: Option<&'a str>,
+    width: f32,
+    height: f32,
+    span: egui::Rangef,
+}
+
+#[derive(Default)]
+struct TableChanges {
+    start: Option<(usize, bool)>,
+    moved: Option<(usize, usize)>,
+    remove: Option<usize>,
+    pick: bool,
+    focused: bool,
+    submitted: Option<Id>,
+    apply: bool,
+    undo: bool,
+}
+
+impl EditTable<'_> {
+    fn heading(&self, ui: &mut Ui, empty: bool) {
+        let t = Tokens::get(ui.ctx());
+        let (rect, response) = ui.allocate_exact_size(vec2(self.width, 22.0), egui::Sense::hover());
+        let band = Rect::from_x_y_ranges(self.span, rect.y_range());
+        ui.painter()
+            .rect_filled(band, 0.0, t.color.bg_panel.gamma_multiply(0.65));
+        let font = theme::sans(tokens::FS_1, FontWeight::Medium);
+        ui.painter().text(
+            rect.left_center(),
+            egui::Align2::LEFT_CENTER,
+            self.title,
+            font.clone(),
+            t.color.text,
+        );
+        if let Some(value) = self.value_hint.filter(|_| !empty) {
+            ui.painter().text(
+                rect.left_center() + vec2(self.value_offset(), 0.0),
+                egui::Align2::LEFT_CENTER,
+                value,
+                font,
+                t.color.text_dim,
+            );
+        }
+        ui.painter().hline(
+            self.span,
+            rect.bottom() - 0.5,
+            egui::Stroke::new(1.0, t.color.border),
+        );
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), self.title)
+        });
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            node.set_role(egui::accesskit::Role::Heading);
+            node.set_label(self.title.to_owned());
+            node.set_level(5);
+        });
+    }
+
+    fn value_offset(&self) -> f32 {
+        ((self.width - self.height) * 0.5).round()
+    }
+
+    fn row<R>(&self, ui: &mut Ui, width: f32, draw: impl FnOnce(&mut Ui) -> R) -> R {
+        let row = ui.allocate_ui_with_layout(
+            vec2(width, self.height),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                draw(ui)
+            },
+        );
+        ui.painter().hline(
+            self.span,
+            row.response.rect.bottom() - 0.5,
+            egui::Stroke::new(1.0, Tokens::get(ui.ctx()).color.border.gamma_multiply(0.55)),
+        );
+        row.inner
+    }
+
+    fn order_width(&self, count: usize) -> f32 {
+        self.height + tokens::SP_4 + 8.0 * (count.ilog10() + 1) as f32
+    }
+
+    /// The grip and number share a target. The slot marker is painted on
+    /// release's destination edge, so moving an item down never skips one.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "source row, drag bounds, and the shared action result"
+    )]
+    fn order(
+        &self,
+        ui: &mut Ui,
+        index: usize,
+        entry: &str,
+        count: usize,
+        grip: &str,
+        enabled: bool,
+        top: f32,
+        changes: &mut TableChanges,
+    ) {
+        let t = Tokens::get(ui.ctx());
+        let draggable = enabled && count > 1 && ui.is_enabled();
+        let (rect, response) = ui.allocate_exact_size(
+            vec2(self.order_width(count), self.height),
+            if draggable {
+                egui::Sense::drag()
+            } else {
+                egui::Sense::hover()
+            },
+        );
+        let y = rect.center().y;
+        ui.painter().text(
+            pos2(rect.right() - tokens::SP_4, y),
+            egui::Align2::RIGHT_CENTER,
+            (index + 1).to_string(),
+            theme::mono(tokens::FS_1, FontWeight::Regular),
+            t.color.text_dim,
+        );
+        if !draggable {
+            return;
+        }
+        let label = format!("{grip} {entry}");
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Label, true, (index + 1).to_string())
+        });
+        form::name_control(ui, &response, &label);
+        let active = response.dragged_by(egui::PointerButton::Primary);
+        let stopped = response.drag_stopped_by(egui::PointerButton::Primary);
+        let color = if active {
+            t.color.accent
+        } else if response.hovered() {
+            t.color.text
+        } else {
+            t.color.text_dim
+        };
+        for x in [rect.left() + 3.0, rect.left() + 7.0] {
+            for dy in [-4.0, 0.0, 4.0] {
+                ui.painter().circle_filled(pos2(x, y + dy), 1.0, color);
+            }
+        }
+        response
+            .on_hover_and_drag_cursor(if active {
+                egui::CursorIcon::Grabbing
+            } else {
+                egui::CursorIcon::Grab
+            })
+            .on_hover_text(label);
+        if !(active || stopped) {
+            return;
+        }
+        let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) else {
+            return;
+        };
+        let visible = ui.clip_rect().intersect(Rect::from_min_size(
+            pos2(rect.left(), top),
+            vec2(self.width, self.height * count as f32),
+        ));
+        if !visible.expand(self.height * 0.5).contains(pointer) {
+            return;
+        }
+        if active && count > LIST_VISIBLE_ENTRIES {
+            let edge = self.height * 0.5;
+            let dy = if pointer.y <= visible.top() + edge {
+                1.0
+            } else if pointer.y >= visible.bottom() - edge {
+                -1.0
+            } else {
+                0.0
+            };
+            if dy != 0.0 {
+                let step = ui.input(|i| i.stable_dt.min(0.05)) * self.height * 8.0;
+                ui.scroll_with_delta_animation(
+                    vec2(0.0, dy * step),
+                    egui::style::ScrollAnimation::none(),
+                );
+                ui.ctx().request_repaint();
+            }
+        }
+        let target = (((pointer.y - top) / self.height).floor() as usize).min(count - 1);
+        if target == index {
+            return;
+        }
+        if stopped {
+            changes.moved = Some((index, target));
+        } else {
+            let edge = target + usize::from(target > index);
+            let y = top + edge as f32 * self.height;
+            ui.painter()
+                .hline(self.span, y, egui::Stroke::new(2.0, t.color.accent));
+        }
+    }
+
+    fn button(&self, ui: &mut Ui, icon: WorkbenchIcon, verb: &str, entry: &str) -> bool {
+        let name = if entry.is_empty() {
+            verb.to_owned()
+        } else {
+            format!("{verb} {entry}")
+        };
+        icon_button(ui, icon, &name, false, vec2(self.height, self.height)).clicked()
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "row position, available actions, and edit result"
+    )]
+    fn entry(
+        &self,
+        ui: &mut Ui,
+        entry: &str,
+        index: usize,
+        count: usize,
+        controls: bool,
+        editable: bool,
+        changes: &mut TableChanges,
+    ) {
+        let moves = self.moves.filter(|_| count > 1 && controls);
+        let space = if moves.is_some() { 3.0 } else { 1.0 } * self.height;
+        let total = ui.available_width() - space;
+        if let Some(label) = self.value_hint {
+            let (name, value) = entry.split_once('=').unwrap_or((entry, ""));
+            let split = self.value_offset();
+            if table_cell(ui, name, entry, split - tokens::SP_4, editable) {
+                changes.start = Some((index, false));
+            }
+            ui.add_space(tokens::SP_4);
+            if table_cell(
+                ui,
+                value,
+                &format!("{entry} {label}"),
+                total - split,
+                editable,
+            ) {
+                changes.start = Some((index, true));
+            }
+        } else if table_cell(ui, entry, entry, total, editable) {
+            changes.start = Some((index, false));
+        }
+        if let Some([up, down, _]) = moves {
+            for (icon, verb, target) in [
+                (WorkbenchIcon::ChevronUp, up, index.checked_sub(1)),
+                (
+                    WorkbenchIcon::ChevronDown,
+                    down,
+                    (index + 1 < count).then_some(index + 1),
+                ),
+            ] {
+                if let Some(target) = target {
+                    if self.button(ui, icon, verb, entry) {
+                        changes.moved = Some((index, target));
+                    }
+                } else {
+                    ui.add_space(self.height);
+                }
+            }
+        }
+        if controls && self.button(ui, WorkbenchIcon::Close, self.words.remove, entry) {
+            changes.remove = Some(index);
+        }
+    }
+
+    fn input(
+        &self,
+        ui: &mut Ui,
+        draft: &mut String,
+        original: Option<&str>,
+        changes: &mut TableChanges,
+    ) -> Response {
+        let n = 1 + usize::from(original.is_some()) + usize::from(self.words.pick.is_some());
+        let width = ui.available_width() - self.height * n as f32;
+        let field = if let Some(value_hint) = self.value_hint {
+            let split = self.value_offset();
+            let (key, value) = draft.split_once('=').unwrap_or((draft.as_str(), ""));
+            let (mut key, mut value) = (key.to_owned(), value.to_owned());
+            let mut key_field = table_field(
+                ui,
+                self.id,
+                &mut key,
+                self.title,
+                self.words.hint,
+                split - tokens::SP_4,
+                changes,
+            );
+            ui.add_space(tokens::SP_4);
+            // A complete assignment pasted into the name cell populates both columns.
+            let pasted = key_field.changed() && key.contains('=');
+            if pasted {
+                let (name, text) = key.split_once('=').unwrap();
+                value = text.to_owned();
+                key.truncate(name.len());
+            }
+            let value_id = self.id.with("value");
+            let value_field = table_field(
+                ui,
+                value_id,
+                &mut value,
+                &format!("{} {value_hint}", self.title),
+                value_hint,
+                width - split,
+                changes,
+            );
+            if pasted && value.is_empty() {
+                value_field.request_focus();
+            }
+            if key_field.changed() || value_field.changed() {
+                *draft = if value.is_empty() {
+                    key
+                } else {
+                    format!("{key}={value}")
+                };
+                key_field.mark_changed();
+            }
+            key_field
+        } else {
+            table_field(
+                ui,
+                self.id,
+                draft,
+                self.title,
+                original.unwrap_or(self.words.hint),
+                width,
+                changes,
+            )
+        };
+        if let Some((icon, label)) = self.words.pick {
+            changes.pick = self.button(ui, icon, label, "");
+        }
+        let [apply, cancel] = self.actions;
+        if let Some(entry) = original {
+            changes.apply = self.button(ui, WorkbenchIcon::Check, apply, entry);
+            changes.undo = self.button(ui, WorkbenchIcon::Undo, cancel, entry);
+        } else if self.button(ui, WorkbenchIcon::Add, apply, self.title) {
+            changes.apply = true;
+        }
+        if changes.apply {
+            field.request_focus();
+        }
+        field
+    }
+}
+
+fn table_field(
+    ui: &mut Ui,
+    id: Id,
+    draft: &mut String,
+    label: &str,
+    hint: &str,
+    width: f32,
+    changes: &mut TableChanges,
+) -> Response {
+    let t = Tokens::get(ui.ctx());
+    let field = ui.add_sized(
+        vec2(width.max(1.0), mark_line_height(ui)),
+        egui::TextEdit::singleline(draft)
+            .id(id)
+            .frame(egui::Frame::NONE)
+            .margin(egui::Margin::ZERO)
+            .font(theme::field_mono())
+            .text_color(t.color.text)
+            .hint_text(hint)
+            .vertical_align(Align::Center),
+    );
+    form::name_control(ui, &field, label);
+    if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+        changes.submitted = Some(id);
+    }
+    if field.has_focus() || field.hovered() {
+        let color = if field.has_focus() {
+            t.color.accent
+        } else {
+            t.color.text_dim
+        };
+        ui.painter().hline(
+            field.rect.x_range(),
+            field.rect.bottom() - 1.5,
+            egui::Stroke::new(1.0, color),
+        );
+    }
+    changes.focused |= field.has_focus();
+    field
+}
+
+fn table_cell(ui: &mut Ui, entry: &str, label: &str, width: f32, editable: bool) -> bool {
+    let t = Tokens::get(ui.ctx());
+    let sense = if editable {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(width.max(1.0), mark_line_height(ui)), sense);
+    let font = theme::field_mono();
+    let shown = middle_elided(ui, entry, &font, t.color.text, rect.width());
+    let elided = shown != entry;
+    let clicked = editable && response.clicked();
+    let role = if editable {
+        egui::WidgetType::Button
+    } else {
+        egui::WidgetType::Label
+    };
+    response.widget_info(|| egui::WidgetInfo::labeled(role, ui.is_enabled(), label));
+    if editable && response.hovered() && ui.is_enabled() {
+        ui.painter().rect_filled(rect, t.radius, t.color.bg_hover);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+    }
+    theme::paint_focus_ring_outset(ui, &response, rect);
+    ui.painter().text(
+        rect.left_center(),
+        egui::Align2::LEFT_CENTER,
+        shown,
+        font,
+        t.color.text,
+    );
+    if elided {
+        response.on_hover_text(entry);
+    }
+    clicked
+}
+
 /// One row label: painted, dimmed, vertically centred on its control.
 fn paint_row_label(ui: &Ui, label: &str, rect: egui::Rect) {
     let t = Tokens::get(ui.ctx());
@@ -1747,14 +2481,18 @@ fn select_all_until_focused(ui: &Ui, response: &Response, value: &str) {
     if response.has_focus() || value.is_empty() {
         return;
     }
-    let mut state = egui::TextEdit::load_state(ui.ctx(), response.id).unwrap_or_default();
+    select_text(ui, response.id, value);
+}
+
+fn select_text(ui: &Ui, id: Id, value: &str) {
+    let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
     state
         .cursor
         .set_char_range(Some(egui::text::CCursorRange::two(
             egui::text::CCursor::new(0),
             egui::text::CCursor::new(value.chars().count()),
         )));
-    egui::TextEdit::store_state(ui.ctx(), response.id, state);
+    egui::TextEdit::store_state(ui.ctx(), id, state);
 }
 
 /// `text` shortened from the middle until it fits `width` on one line.
@@ -2021,7 +2759,17 @@ impl<'a> CommandForm<'a> {
         ctx: &Context,
         body: impl FnOnce(&mut FormRows<'_>) -> Option<Id>,
     ) -> DialogChoice {
-        self.show_parts(ctx, body, None::<fn(&mut Ui)>)
+        self.show_parts(ctx, body, None::<fn(&mut Ui)>, false)
+    }
+
+    /// Rows keep their normal inset. Section headers and their click targets
+    /// span the dialog, with the final closed header flush against the footer.
+    pub fn show_sections(
+        self,
+        ctx: &Context,
+        body: impl FnOnce(&mut FormRows<'_>) -> Option<Id>,
+    ) -> DialogChoice {
+        self.show_parts(ctx, body, None::<fn(&mut Ui)>, true)
     }
 
     /// The form over a part that runs edge to edge: its rows keep the
@@ -2034,7 +2782,7 @@ impl<'a> CommandForm<'a> {
         body: impl FnOnce(&mut FormRows<'_>) -> Option<Id>,
         below: impl FnOnce(&mut Ui),
     ) -> DialogChoice {
-        self.show_parts(ctx, body, Some(below))
+        self.show_parts(ctx, body, Some(below), false)
     }
 
     fn show_parts(
@@ -2042,6 +2790,7 @@ impl<'a> CommandForm<'a> {
         ctx: &Context,
         body: impl FnOnce(&mut FormRows<'_>) -> Option<Id>,
         below: Option<impl FnOnce(&mut Ui)>,
+        sections: bool,
     ) -> DialogChoice {
         let status = self.status;
         let fields_enabled = self.fields_enabled;
@@ -2071,7 +2820,7 @@ impl<'a> CommandForm<'a> {
         if let Some(describe) = self.describe {
             dialog = dialog.description(describe);
         }
-        if below.is_some() {
+        if below.is_some() || sections {
             dialog = dialog.flush_body();
         }
         match (status, self.consequence) {
@@ -2089,15 +2838,25 @@ impl<'a> CommandForm<'a> {
             // Every gap in this body is stated, so nothing is the sum of an
             // explicit space and egui's own inter-widget one.
             ui.spacing_mut().item_spacing.y = 0.0;
+            let span = sections.then(|| ui.available_rect_before_wrap().x_range());
             let rows = |ui: &mut Ui| {
                 if !fields_enabled {
                     ui.disable();
                 }
                 let mut rows = FormRows::new(ui, label_col);
                 rows.stacked |= labels_above;
-                body(&mut rows)
+                rows.section_span = span;
+                let focus = body(&mut rows);
+                if sections && !rows.flush_end {
+                    rows.ui.add_space(DIALOG_BODY_INSET);
+                }
+                focus
             };
             let requested = match below {
+                None if sections => {
+                    let inset = egui::Margin::symmetric(DIALOG_BODY_INSET as i8, 0);
+                    egui::Frame::NONE.inner_margin(inset).show(ui, rows).inner
+                }
                 None => rows(ui),
                 Some(below) => {
                     // The flush body leaves the rows' inset to the form.
