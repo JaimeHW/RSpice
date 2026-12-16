@@ -1837,16 +1837,29 @@ pub(in crate::engine) fn mixed_periodic_refusal(
     analysis: CapabilityAnalysis,
     period: crate::Value,
 ) -> Option<UnsupportedCapabilityError> {
+    mixed_replay_refusal(circuit, analysis, Some(period))
+}
+
+/// Source discovery precedes the PSS configuration. Check the entire
+/// scheduler contract then, leaving only the grid check for the bound period.
+#[cfg(feature = "veriloga")]
+pub(in crate::engine) fn mixed_replay_refusal(
+    circuit: &CircuitData,
+    analysis: CapabilityAnalysis,
+    period: Option<crate::Value>,
+) -> Option<UnsupportedCapabilityError> {
     let hosts = &circuit.mixed_signal_hosts;
     let finest = hosts
         .iter()
         .min_by_key(|host| host.digital_plan().timing.precision_exponent)?;
-    let off_grid = !matches!(
-        finest
-            .time_resolution()
-            .coincident_tick(period, 32.0 * f64::EPSILON * period),
-        Some(1..)
-    );
+    let off_grid = period.is_some_and(|period| {
+        !matches!(
+            finest
+                .time_resolution()
+                .coincident_tick(period, 32.0 * f64::EPSILON * period),
+            Some(1..)
+        )
+    });
     let external = !linked_hdl_family(circuit, CapabilityFamily::XspiceEvent);
     for host in hosts {
         let Some(reason) = host

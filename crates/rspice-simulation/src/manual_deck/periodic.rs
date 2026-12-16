@@ -386,9 +386,8 @@ pub(super) fn parse_periodic_tasks(
 /// does not elaborate without it, and the periodic analysis would be refused
 /// for a missing source rather than answered for the circuit it is.
 ///
-/// A circuit with no such source may be clocked by a mixed module instead,
-/// and [`Engine::driven_pss_tone_sources`] then answers with the engine's
-/// capability refusal of that module, which is kept structured.
+/// With no analog waveform, the linked HDL instances are the drive. A
+/// schedule that cannot be replayed retains a structured capability refusal.
 ///
 /// [`Engine::validate_periodic_source_contract`]: rspice_core::Engine::validate_periodic_source_contract
 /// [`Engine::driven_pss_tone_sources`]: rspice_core::Engine::driven_pss_tone_sources
@@ -1433,36 +1432,24 @@ endmodule
             .expect("the .PSS card lowers to a PSS task");
         assert_eq!(pss, &["V1".to_owned()]);
 
-        // The same circuit with nothing analog to drive it is clocked by the
-        // module alone. That is not a deck with no tone, it is a deck the
-        // periodic steady state cannot take part in yet, and the lowering
-        // answers with the engine's refusal of the module, structured.
+        // With only DC bias the linked HDL clock itself drives shooting.
         let clocked = deck.replace("SIN(0 1 1Meg)", "DC 1");
-        let refusal = crate::manual_deck::build_manual_deck_queue_with_runtimes(
+        let tasks = crate::manual_deck::build_manual_deck_queue_with_runtimes(
             27.0,
             &clocked,
             &runtimes,
             rspice_core::ResourceLimits::default(),
         )
-        .expect_err("a circuit clocked by a mixed module is refused for PSS");
-        let ManualDeckError::Refused(refusal) = refusal else {
-            panic!("the refusal is the engine's, structured: {refusal:?}");
-        };
-        let crate::error::SimulationError::UnsupportedCapability {
-            capability,
-            analysis_kind,
-            instance,
-            ..
-        } = *refusal
-        else {
-            panic!("a capability refusal: {refusal:?}");
-        };
-        assert_eq!(capability, "analysis.mixed_signal.discrete_state");
-        assert_eq!(analysis_kind.as_deref(), Some("pss"));
-        assert_eq!(
-            instance.as_deref().map(str::to_ascii_lowercase),
-            Some("x1".to_owned())
-        );
+        .expect("a linked HDL drive can supply the PSS tone");
+        let tones = tasks
+            .iter()
+            .find_map(|task| match &task.spec {
+                AnalysisSpec::Pss { tone_sources, .. } => Some(tone_sources),
+                _ => None,
+            })
+            .expect("a driven PSS task");
+        assert_eq!(tones.len(), 1);
+        assert!(tones[0].eq_ignore_ascii_case("x1"), "{tones:?}");
     }
 
     /// The reader's `.PSS` key set is the engine's, read out of the engine.

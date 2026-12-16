@@ -3671,11 +3671,9 @@ impl Engine {
     /// complete set of elaborated time-varying sources, as
     /// [`Self::transient_source_names`] lists it.
     ///
-    /// An empty set is put to the periodic steady state's capability gate
-    /// first. A circuit no analog source drives can still be clocked — by a
-    /// mixed module's discrete state, which no periodic analysis can take part
-    /// in yet — and then the gate's refusal, naming that instance, is the
-    /// answer, where "no tone source" would name nothing the deck got wrong.
+    /// When there is no independent analog waveform, a linked HDL scheduler
+    /// can drive the orbit. Bind all participating host instances together
+    /// so source validation can authenticate the same circuit at execution.
     pub fn driven_pss_tone_sources(
         &self,
         netlist: &Netlist,
@@ -3684,8 +3682,33 @@ impl Engine {
         let circuit = engine.build_circuit_with_abort(netlist, &NoAbort)?;
         let names = Self::elaborated_transient_source_names(&circuit);
         if names.is_empty() {
+            #[cfg(feature = "veriloga")]
+            if circuit.has_mixed_signal_hosts() {
+                return Self::pss_hdl_sources(&circuit, None);
+            }
             Self::ensure_analysis_capability(&circuit, super::CapabilityAnalysis::Pss)?;
         }
+        Ok(names)
+    }
+
+    #[cfg(feature = "veriloga")]
+    fn pss_hdl_sources(
+        circuit: &crate::circuit::CircuitData,
+        period: Option<Value>,
+    ) -> Result<Vec<String>, SimulationError> {
+        if let Some(refusal) = super::analysis_capability::mixed_replay_refusal(
+            circuit,
+            super::CapabilityAnalysis::Pss,
+            period,
+        ) {
+            return Err(refusal.into());
+        }
+        let mut names: Vec<_> = circuit
+            .mixed_signal_hosts
+            .iter()
+            .map(|host| host.instance_name().to_owned())
+            .collect();
+        names.sort_by_key(|name| name.to_ascii_lowercase());
         Ok(names)
     }
 
@@ -3779,12 +3802,30 @@ impl Engine {
         config.validate().map_err(SimulationError::Circuit)?;
         let engine = self.resolved_for_netlist(netlist);
         let circuit = engine.build_circuit_with_abort(netlist, abort)?;
-        let selected = Self::validated_transient_source_selection(&circuit, source_names)?;
         let sources = circuit
             .voltage_sources
             .transient_specs_named_with_pwl()
             .chain(circuit.current_sources.transient_specs_named_with_pwl())
             .collect::<Vec<_>>();
+        #[cfg(feature = "veriloga")]
+        if sources.is_empty() && circuit.has_mixed_signal_hosts() {
+            let expected = Self::pss_hdl_sources(&circuit, Some(config.period()))?;
+            let mut selected: Vec<_> = source_names.iter().map(|name| name.trim()).collect();
+            selected.sort_by_key(|name| name.to_ascii_lowercase());
+            if selected.len() != expected.len()
+                || selected
+                    .iter()
+                    .zip(&expected)
+                    .any(|(a, b)| !a.eq_ignore_ascii_case(b))
+            {
+                return Err(SimulationError::Circuit(format!(
+                    "periodic source selection must name the complete linked HDL drive: {}",
+                    expected.join(", ")
+                )));
+            }
+            return Ok(());
+        }
+        let selected = Self::validated_transient_source_selection(&circuit, source_names)?;
         let available = sources
             .iter()
             .map(|(name, _, _)| name.to_ascii_lowercase())
@@ -19959,6 +20000,33 @@ D1 D 0 DMOD
         assert_eq!(default.time, explicit.time);
         assert_eq!(default.step_sizes, explicit.step_sizes);
         assert_eq!(default.voltages, explicit.voltages);
+    }
+
+    #[cfg(feature = "veriloga")]
+    #[test]
+    fn periodic_source_contract_binds_the_hdl_clock_for_dc_biased_circuits() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/mixed-corpus/c11-sc/deck/mx.pss.cir");
+        let netlist = crate::Netlist::parse_file(&path).unwrap();
+        let engine = Engine::default();
+        assert!(engine.transient_source_names(&netlist).unwrap().is_empty());
+        let clocks = engine.driven_pss_tone_sources(&netlist).unwrap();
+        assert_eq!(clocks.len(), 1);
+        assert!(clocks[0].eq_ignore_ascii_case("xclk"), "{clocks:?}");
+        engine
+            .validate_periodic_source_contract(&netlist, &["XCLK".into()], 1e6)
+            .unwrap();
+        for wrong in [
+            vec![],
+            vec!["vin".into()],
+            vec!["xclk".into(), "xclk".into()],
+        ] {
+            assert!(
+                engine
+                    .validate_periodic_source_contract(&netlist, &wrong, 1e6)
+                    .is_err()
+            );
+        }
     }
 
     #[test]
