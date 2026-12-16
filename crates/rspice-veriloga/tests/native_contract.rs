@@ -4467,18 +4467,20 @@ fn native_device_executes_exp_limexp_assignments() {
     // threshold is 80, which puts every boundary at a temperature no device
     // sees — that is fine and is the point: this is a contract test for the
     // operator, not a bias point.
+    // exp(time) rounded from a 256-bit MPFR reference. Keep the shared
+    // limiter definition so both branches use the configured threshold.
     let cases = [
         // 1.0 — the ordinary exponential branch.
-        ("nominal", 0.5, 310.0),
+        ("nominal", 0.5, 310.0, 0x3ffa_6129_8e1e_069c),
         // Exactly 80.0. Both branches agree here and must produce the same
         // bits, which is what makes the threshold continuous rather than a
         // step the JIT could round either side of.
-        ("at-threshold", 0.5, 1100.0),
+        ("at-threshold", 0.5, 1100.0, 0x3ffa_6129_8e1e_069c),
         // 85.0 — the linear arm. This case used to pass 750.0, for an
         // argument of 45.0 that was linear only under the old threshold of
         // 40; against the ruling it was an ordinary exponential and the test
         // stopped covering the arm it is named for.
-        ("linear-limited", 0.25, 1150.0),
+        ("linear-limited", 0.25, 1150.0, 0x3ff4_8b5e_3c3e_8186),
         // -25.0. Unchanged by the ruling — it was inside the old clamp too —
         // and kept as the ordinary negative argument.
         //
@@ -4492,10 +4494,10 @@ fn native_device_executes_exp_limexp_assignments() {
         // `generated_value_leaf_inlines_limexp_clamped_regions` in the x64
         // backend, whose `underflowed` case passes -800 straight to the
         // compiled leaf.
-        ("negative-argument", 0.125, 50.0),
+        ("negative-argument", 0.125, 50.0, 0x3ff2_2160_45b6_f5cd),
     ];
 
-    for (name, time, temperature) in cases {
+    for (name, time, temperature, exp_bits) in cases {
         let mut device = native_contract_try_new("EXPLIM1", model.clone(), &[1, 0])
             .expect("exp/limexp assignment model uses native JIT");
         assert!(device.is_using_native());
@@ -4503,7 +4505,7 @@ fn native_device_executes_exp_limexp_assignments() {
         device.set_temperature(temperature);
         device.update_voltages(&[2.0]);
 
-        let expected_gain = time.exp() + limexp((temperature - 300.0) * 0.1);
+        let expected_gain = f64::from_bits(exp_bits) + limexp((temperature - 300.0) * 0.1);
         let currents = device
             .try_evaluate()
             .expect("native exp/limexp assignment evaluation succeeds");
@@ -4572,9 +4574,16 @@ fn native_device_executes_authored_limited_exp_current_and_jacobian() {
 fn native_device_executes_transcendental_assignments() {
     let model = transcendental_assignment_model();
     let artifact = canonical_artifact_for_model(&model);
-    let cases = [("dc-ish", 0.0), ("mid", 0.5), ("large", 1.0)];
+    // Each transcendental uses its exact binary64 argument and a 256-bit
+    // MPFR reference rounded to binary64. Add in assignment order with
+    // binary64 rounding after each addition, including the first two logs.
+    let cases = [
+        ("dc-ish", 0.0, 0x401c_c364_b5e4_5d7e),
+        ("mid", 0.5, 0x4021_69be_55bb_50c9),
+        ("large", 1.0, 0x4022_ff6a_d21f_03aa),
+    ];
 
-    for (name, time) in cases {
+    for (name, time, gain_bits) in cases {
         let mut device = native_contract_try_new("TRIG1", model.clone(), &[1, 0])
             .expect("transcendental assignment model uses native JIT");
         assert!(device.is_using_native());
@@ -4582,20 +4591,7 @@ fn native_device_executes_transcendental_assignments() {
         device.update_voltages(&[1.5]);
 
         let x = time + 0.25;
-        let expected_gain = (x + 2.0).log10()
-            + (x + 10.0).log10()
-            + x.sin()
-            + x.cos()
-            + (x * 0.1).tan()
-            + (x * 0.1).sinh()
-            + (x * 0.1).cosh()
-            + x.tanh()
-            + (x * 0.1).asin()
-            + (x * 0.1).acos()
-            + x.atan()
-            + (x * 0.1).asinh()
-            + (x + 2.0).acosh()
-            + (x * 0.1).atanh();
+        let expected_gain = f64::from_bits(gain_bits);
         let currents = device
             .try_evaluate()
             .expect("native transcendental assignment evaluation succeeds");
