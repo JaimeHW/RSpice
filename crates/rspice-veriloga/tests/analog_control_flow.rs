@@ -331,19 +331,29 @@ fn packed_values_survive_runtime_parameter_changes_and_dynamic_selection() {
 }
 
 #[test]
-fn arithmetic_on_live_packed_inputs_obeys_intermediate_widths() {
-    for (sign, operand, expected) in [
-        ("", "data+8'd2", [1., 130.]),
-        ("", "(data+8'd2)/8'd2", [0., 65.]),
-        ("", "(data+8'd2)+9'd0", [257., 130.]),
-        ("signed", "-data", [1., -128.]),
-        ("signed", "data+8'd2", [1., 130.]),
-        ("signed", "data+8'sd2", [1., -126.]),
+fn continuous_arithmetic_uses_the_projected_signal_type() {
+    // VAMS 2.4 Table 7-1 zero-extends a bit grouping into an integer
+    // before continuous arithmetic, regardless of digital signedness.
+    for (declaration, operand, inputs, expected) in [
+        ("[7:0]", "data+8'd2", [255., 128.], [257., 130.]),
+        ("[7:0]", "(data+8'd2)/8'd2", [255., 128.], [128., 65.]),
+        ("signed [7:0]", "-data", [255., 128.], [-255., -128.]),
+        ("signed [7:0]", "data+8'sd2", [255., 128.], [257., 130.]),
+        ("signed [7:0]", "data-0.0", [255., 128.], [255., 128.]),
+        ("signed [7:0]", "$itor(data)", [255., 128.], [-1., -128.]),
+        // The documented RSpice extension reads wider groupings as real.
+        ("[31:0]", "data+32'd2", [4294967295., 0.], [4294967297., 2.]),
+        (
+            "[32:0]",
+            "data/32'd2",
+            [8589934591., 1.],
+            [4294967295.5, 0.5],
+        ),
     ] {
         let f = DeviceFixture::compile_with(
             &format!(
                 "module dut(u,p); inout u,p; electrical u,p;
-                reg {sign} [7:0] data;
+                reg {declaration} data;
                 analog I(p)<+V(u)+({operand}); endmodule"
             ),
             rspice_veriloga::CompilerOptions {
@@ -355,7 +365,7 @@ fn arithmetic_on_live_packed_inputs_obeys_intermediate_widths() {
         let [[numeric, valid]] = *f.canonical_ir.hir.discrete_inputs.as_slice() else {
             panic!("expected one sampled value")
         };
-        for (input, result) in [255., 128.].into_iter().zip(expected) {
+        for (input, result) in inputs.into_iter().zip(expected) {
             device
                 .sample_discrete_state(usize::from(numeric), input)
                 .unwrap();
