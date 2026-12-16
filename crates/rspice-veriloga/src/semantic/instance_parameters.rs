@@ -287,11 +287,12 @@ pub(super) fn bind_overrides(
     }
     if has_ordered && instance.parameters.len() > names.len() {
         return Err(SemanticError::new(
-            SemanticErrorKind::ArgumentCountMismatch {
-                name: path.into(),
-                expected: format!("at most {} parameter overrides", names.len()),
-                got: instance.parameters.len(),
-            },
+            SemanticErrorKind::InvalidExpression(format!(
+                "instance '{path}' of '{}' accepts at most {} parameter overrides, got {}",
+                instance.module,
+                names.len(),
+                instance.parameters.len()
+            )),
             instance.span,
         )
         .into());
