@@ -356,6 +356,23 @@ fn slew_limit() {
     let (y, g, ..) = sample!(dynamic, -2., 0.5, 0.5, be(0.5), false);
     check(y, -0.25);
     check(g, -0.125);
+    // 1 + .25*x is negative at -8. Reject a live invalid rate, even if the
+    // finite current of the last successful trial is still available.
+    dynamic.begin_stateful_evaluation();
+    point(-8., false, |ctx, stamper, _| {
+        dynamic.stamp(ctx, stamper);
+        assert!(matches!(
+            ctx.take_evaluation_error(),
+            Some(GeneratedEvaluationError::Operator {
+                operator: "slew",
+                slot: 0,
+                ..
+            })
+        ));
+    });
+    let (y, g, ..) = sample!(dynamic, 4., 0.5, 0.5, be(0.5), false);
+    check(y, 1.);
+    check(g, 0.125);
     let mut fresh = limited::Instance::new(&[1, 2]);
     let (_, _, re, im) = sample!(fresh, 4., 0., 0., be(0.), true);
     check(re, 1.);

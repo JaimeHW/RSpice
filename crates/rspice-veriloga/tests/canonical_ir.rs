@@ -1697,40 +1697,29 @@ endmodule
     }
 }
 
-/// The refusal moved, and where it moved to is the point.
-///
-/// It used to come from the CFG lowering, which could not represent a
-/// rate-limited `slew` at all. The canonical level represents one now, so the
-/// refusal is the direct generated-Rust backend's: that backend owns no
-/// accepted filter state, and the runtimes that do are named. What must not
-/// change — and is what this test is for — is that nothing degrades the
-/// operator to the passthrough its unrated form is.
+/// A rate-limited call must own history, even when both rates are literals.
+/// The real-runtime host additionally checks saturation, retry and errors.
 #[test]
-fn generated_rust_fails_closed_for_slew_instead_of_emitting_a_passthrough() {
-    let source = r#"
-`include "disciplines.vams"
-module generated_rust_slew_unsupported(p, n);
-    inout p, n;
-    electrical p, n;
-    analog I(p, n) <+ slew(V(p, n), 1.0, -1.0);
-endmodule
-"#;
+fn generated_rust_owns_a_stateful_slew_site_for_asymmetric_limits() {
     let artifact = VerilogACompiler::default()
-        .compile_canonical_ir(source)
-        .expect("slew is preserved in canonical IR");
-    let error = rspice_veriloga::rust_backend::RustTranspiler::default()
+        .compile_canonical_ir(
+            "module generated_slew(p,n); inout p,n; electrical p,n;
+             analog I(p,n)<+slew(V(p,n),1.0,-1.0); endmodule",
+        )
+        .unwrap();
+    let device = rspice_veriloga::rust_backend::RustTranspiler::default()
         .transpile(&artifact)
-        .expect_err("generated Rust must fail closed for unsupported slew state");
-
-    assert!(error.kind == rspice_veriloga::rust_backend::RustBackendErrorKind::Unsupported);
-    assert!(
-        error.message.contains("rate-limited slew"),
-        "error={error:?}"
-    );
-    assert!(
-        error.message.contains("accepted filter state is preserved"),
-        "error={error:?}"
-    );
+        .unwrap();
+    let contents = |name: &str| {
+        &device
+            .files
+            .iter()
+            .find(|file| file.relative_path == name)
+            .unwrap()
+            .contents
+    };
+    assert!(contents("state.rs").contains(".with_slew(1)"));
+    assert!(contents("stamp.rs").contains("self.histories.slew[0].evaluate("));
 }
 
 /// Each fixture must reach its stateful CFG kind and emit a complete
