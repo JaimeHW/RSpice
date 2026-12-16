@@ -85,7 +85,7 @@ array_lval_select3c	vlg	passed	L4	pass	testbench gap: no defines (__ICARUS__); P
 array_lval_select4a	vlg	passed	L4	refused:force	testbench gap: no defines (__ICARUS__); Unsupported feature: a `force` names `array1`, a memory or one of its words; IEEE 1364-2005 section 9.3 does not allow either as its target
 array_lval_select4b	vlg	ce	L4	refused:force	Unsupported feature: a `force` names `array1`, a memory or one of its words; IEEE 1364-2005 section 9.3 does not allow either as its target
 array_lval_select5	vlg	passed	L1	pass	testbench gap: no defines (__ICARUS__); PASSED
-array_lval_select6	vlg	passed	L1	refused:for	Unsupported module item: for
+array_lval_select6	vlg	passed	L1	pass	PASSED
 array_packed_2d	vlg	gold	L1	refused:multiple-packed-dimensions-on	Unsupported multiple packed dimensions on a digital declaration. Flatten the packed ranges into one vector or use unpacked dimensions after the identifier: '['
 array_select	vlg	passed	L1	pass	PASSED
 array_select_a	vlg	passed	L5	pass	PASSED
@@ -186,7 +186,7 @@ br977	vlg	passed	L1	pass	PASSED
 br982	vlg	ce	L3	pass	language error: Invalid expression: `simple_task` takes 2 arguments and is given 1
 br982a	vlg	ce	L3	pass	language error: Invalid expression: `simple_func` takes 1 argument and is given 2
 br982b	vlg	ce	L3	pass	language error: Invalid expression: `simple_task` takes 2 arguments and is given 3
-br988	vlg	passed	L4	refused:begin	Unsupported module item: begin
+br988	vlg	passed	L4	pass	PASSED
 br990	vlg	passed	L4	pass	PASSED
 br991a	vlg	passed	L1	racy	passes in source order only; no PASSED line (1 output lines)
 br999	vlg	passed	L1	pass	PASSED
@@ -194,7 +194,7 @@ br_gh103	vlg	passed	L1	pass	PASSED
 br_gh11	vlg	co	L1	pass	compiled
 br_gh1117	vlg	ce	L1	refused:generate-region	Unsupported generate region: IEEE 1364-2005 section 12.4 nests generate constructs directly, without reopening a region
 br_gh1173	vlg	ce	L4	refused:non-ansi-module-port-mapping	Unsupported non-ANSI module port mapping: explicit port expressions and empty slots in a module header require separate external and internal bindings. Declare ...
-br_gh1174a	vlg	ce	L1	refused:case	Unsupported module item: case
+br_gh1174a	vlg	ce	L1	refused:else	Unsupported module item: else
 br_gh1174b	vlg	ce	L1	pass	language error: cannot contribute to `id_8`, which is a Parameter of the continuous-domain module and is not a discrete-domain assignment target
 br_gh1175a	vlg	ce	L7	pass	language error: Expected a table row of primitive `id_0` in the form IEEE 1364-2005 section 8.1.4 gives one, found a row with 6 input symbols for 1 inputs
 br_gh1175b	vlg	ce	L7	pass	language error: Expected a table row of primitive `id_0` in the form IEEE 1364-2005 section 8.1.4 gives one, found a row with 6 input symbols for 1 inputs
@@ -207,9 +207,9 @@ br_gh1178b	vlg	passed	-	excluded:systemverilog:logic
 br_gh1178c	vlg	passed	-	excluded:systemverilog:logic	
 br_gh1182	vlg	ce	-	excluded:systemverilog:logic	
 br_gh12	vlg	passed	L1	pass	PASSED
-br_gh1225a	vlg	ce	L1	refused:for	Unsupported module item: for
-br_gh1225b	vlg	ce	L1	refused:for	Unsupported module item: for
-br_gh1225c	vlg	ce	L1	refused:for	Unsupported module item: for
+br_gh1225a	vlg	ce	L1	refused:module-item	Unsupported module item: '-'
+br_gh1225b	vlg	ce	L1	refused:module-item	Unsupported module item: gv
+br_gh1225c	vlg	ce	L1	refused:module-item	Unsupported module item: gv1
 br_gh1237	vlg	passed	L1	pass	PASSED
 br_gh127a	vlg	gold	L1	pass	matches the gold file
 br_gh127b	vlg	gold	L1	pass	matches the gold file
@@ -222,7 +222,7 @@ br_gh14	vlg	passed	L1	pass	PASSED
 br_gh142	vlg	ce	L1	pass	language error: Undeclared symbol: 'b'
 br_gh15	vlg	passed	L1	pass	PASSED
 br_gh152	vlg	ce	L1	pass	language error: Expected ')', found 'n1'
-br_gh156	vlg	gold	L5	refused:wire-real	Unsupported net data type: `wire real`; declare a real-valued net as `wreal` (Verilog-AMS LRM 2.4 Syntax 3-8)
+br_gh156	vlg	gold	L5	deviation	IEEE 1364-2005 §§18.2.3.5, 18.2.3.7 and 19.8: the VCD reports 64 bits per real, Icarus reports 1, and with no timescale directive RSpice uses 1 ns where Icarus uses 1 s. All identifiers, ticks and dumped values match.
 br_gh157	vlg	ce	L4	pass	language error: Invalid expression: `defparam dut.x` assigns `x`, a `localparam` of module `dut`; IEEE 1364-2005 section 12.2 lets no override reach a local parameter
 br_gh162	vlg	passed	L1	pass	PASSED
 br_gh163	vlg	ce	L3	pass	language error: Expected ';', found 'i'
@@ -270,7 +270,7 @@ br_gh567	vlg	gold	-	excluded:flag-g2001
 br_gh6	vlg	passed	L1	pass	PASSED
 br_gh60a	vlg	ce	L1	pass	language error: Invalid number literal: 0'b0: '0'b0' has a zero width
 br_gh62	vlg	ce	L4	pass	language error: Invalid expression: array `memory` requires 1 unpacked indices before an optional packed selection
-br_gh621	vlg	passed	L4	refused:for	Unsupported module item: for
+br_gh621	vlg	passed	L4	pass	PASSED
 br_gh632	vlg	passed	L1	pass	PASSED
 br_gh632b	vlg	passed	-	excluded:flag-S	
 br_gh632c	vlg	passed	L1	pass	PASSED
@@ -385,7 +385,7 @@ constfunc1	vlg	passed	L3	pass	PASSED
 constfunc10	vlg	passed	L3	pass	PASSED
 constfunc11	vlg	passed	L3	pass	PASSED
 constfunc12	vlg	passed	L3	refused:feature	Unsupported feature: a four-state literal has no continuous-domain type
-constfunc13	vlg	passed	L3	refused:$realtobits	Unsupported feature: parameter `res31`: a real value has no four-state form here: Verilog-AMS LRM 2.4 section 3.7 converts one to bits with the explicit `$realt...
+constfunc13	vlg	passed	L3	pass	PASSED
 constfunc14	vlg	passed	L3	pass	PASSED
 constfunc15	vlg	passed	L3	refused:feature	testbench gap: no defines (__ICARUS__); Unsupported feature: parameter `res1`: an array declared inside a task or function has no executable form yet
 constfunc2	vlg	passed	L3	pass	PASSED
@@ -420,7 +420,7 @@ defparam	vlg	passed	L4	pass	PASSED
 defparam2	vlg	gold	L4	refused:defparam	Unsupported defparam target: an indexed scope; a `defparam` reaching into an instance array or a generate block (IEEE 1364-2005 section 12.2.1) is not resolved ...
 defparam3	vlg	gold	L4	refused:defparam	Unsupported defparam target: an indexed scope; a `defparam` reaching into an instance array or a generate block (IEEE 1364-2005 section 12.2.1) is not resolved ...
 defparam3.5	vlg	passed	L4	pass	PASSED
-defparam4	vlg	gold	L4	refused:if	Unsupported module item: if
+defparam4	vlg	gold	L4	refused:defparam	Unsupported defparam target: an indexed scope; a `defparam` reaching into an instance array or a generate block (IEEE 1364-2005 section 12.2.1) is not resolved ...
 delay	vlg	gold	L1	pass	matches the gold file
 delay2	vlg	passed	L6	pass	PASSED
 delay3	vlg	passed	L6	refused:feature	Unsupported feature: a delay that is not a constant expression; a driver's, a net's or a module path's delay is fixed at elaboration (IEEE 1364-2005 section 6.1...
@@ -525,18 +525,18 @@ ga_xor	vlg	passed	L4	pass	PASSED
 galan	vlg	passed	L1	pass	PASSED
 gate_connect1	vlg	passed	L1	pass	PASSED
 gate_connect2	vlg	ce	L4	refused:buf	Unsupported `buf` gate array: a 32-bit terminal on an array of 1 instances; IEEE 1364-2005 section 7.1.6 requires one bit or one bit per instance
-gen_case_opt1	vlg	passed	L1	refused:module-item	Unsupported module item: ';'
-gen_case_opt2	vlg	passed	L1	refused:module-item	Unsupported module item: ';'
-gen_case_opt3	vlg	passed	L1	refused:module-item	Unsupported module item: ';'
+gen_case_opt1	vlg	passed	L1	pass	PASSED
+gen_case_opt2	vlg	passed	L1	pass	PASSED
+gen_case_opt3	vlg	passed	L1	pass	PASSED
 gencrc	vlg	passed	-	excluded:systemverilog:byte	
-generate_case	vlg	passed	L4	refused:case	Unsupported module item: case
-generate_case2	vlg	passed	L4	refused:case	Unsupported module item: case
-generate_case3	vlg	passed	L1	refused:if	Unsupported module item: if
+generate_case	vlg	passed	L4	pass	PASSED
+generate_case2	vlg	passed	L4	pass	PASSED
+generate_case3	vlg	passed	L1	pass	PASSED
 generate_multi_loop	vlg	gold	-	excluded:systemverilog:byte	
 generate_specify	vlg	ce	-	excluded:flag-g2005-sv	
 generate_specparam	vlg	ce	-	excluded:flag-g2005-sv	
-genloop	vlg	passed	L1	refused:for	Unsupported module item: for
-genvar_scopes	vlg	passed	L1	refused:for	Unsupported module item: for
+genloop	vlg	passed	L1	pass	PASSED
+genvar_scopes	vlg	passed	L1	pass	PASSED
 hello1	vlg	passed	L1	pass	PASSED
 hier_ref_error	vlg	ce	L4	pass	language error: Invalid expression: hierarchical reference: `missing` is not declared in task `my_task`
 hierspace	vlg	passed	L4	pass	PASSED
@@ -607,7 +607,7 @@ memport_bs	vlg	passed	L1	pass	testbench gap: no defines (__ICARUS__); PASSED
 memref	vlg	passed	L3	pass	PASSED
 mhead_task	vlg	passed	L4	pass	PASSED
 mixed_type_div_mod	vlg	passed	L1	pass	testbench gap: no defines (__ICARUS__); PASSED
-mixed_width_case	vlg	passed	L3	refused:$realtobits	Unsupported feature: a real value has no four-state form here: Verilog-AMS LRM 2.4 section 3.7 converts one to bits with the explicit `$realtobits`, and this po...
+mixed_width_case	vlg	passed	L3	pass	PASSED
 modparam	vlg	passed	L1	pass	PASSED
 module3.12A	vlg	passed	L1	pass	PASSED
 module3.12B	vlg	passed	L1	pass	PASSED
@@ -661,7 +661,7 @@ nb_delay	vlg	passed	L1	pass	PASSED
 nb_ec_concat	vlg	passed	L4	deviation	IEEE 1364-2005 §11.6.4: an event-controlled nonblocking update goes to the nonblocking region; Icarus applies it when `-> e` fires, and each check after a trigger expects that
 nb_ec_multi_ev	vlg	passed	L3	deviation	IEEE 1364-2005 §11.6.4: an event-controlled nonblocking update goes to the nonblocking region; Icarus applies it when `-> e` fires, and each check after a trigger expects that
 nblkorder	vlg	passed	L1	pass	PASSED
-negative_genvar	vlg	passed	L1	refused:for	Unsupported module item: for
+negative_genvar	vlg	passed	L1	pass	PASSED
 negvalue	vlg	gold	L1	pass	matches the gold file
 neq1	vlg	gold	L1	pass	matches the gold file
 nested_func	vlg	gold	L3	pass	matches the gold file
@@ -779,7 +779,7 @@ pr1520314	vlg	co	L6	pass	compiled
 pr1522570	vlg	passed	L1	pass	PASSED
 pr1530426	vlg	passed	L1	pass	PASSED
 pr1561597	vlg	passed	L1	pass	PASSED
-pr1565544	vlg	passed	L1	refused:for	Unsupported module item: for
+pr1565544	vlg	passed	L1	pass	PASSED
 pr1565699b	vlg	passed	L4	pass	PASSED
 pr1570451	vlg	passed	L1	pass	PASSED
 pr1570451b	vlg	passed	L1	racy	passes in source order only; no PASSED line (1 output lines)
@@ -867,7 +867,7 @@ pr1723367	vlg	gold	-	excluded:flag-gno-io-range-error
 pr1735724	vlg	ce	L1	refused:feature	Unsupported feature: slice of unpacked array `out` requires whole-array value lowering
 pr1735822	vlg	passed	L4	pass	PASSED
 pr1735836	vlg	gold	L4	pass	matches the gold file
-pr1740476b	vlg	passed	L1	refused:for	Unsupported module item: for
+pr1740476b	vlg	passed	L1	pass	PASSED
 pr1742910	vlg	passed	L1	pass	testbench gap: no defines (__ICARUS_UNSIZED__); PASSED
 pr1745005	vlg	passed	-	excluded:systemverilog:ref	
 pr1746401	vlg	passed	L1	pass	PASSED
@@ -1200,7 +1200,7 @@ pr2918095	vlg	passed	L1	pass	PASSED
 pr2922063	vlg	passed	L1	pass	PASSED
 pr2922063a	vlg	passed	L3	pass	PASSED
 pr2922063b	vlg	passed	L3	pass	PASSED
-pr2924354	vlg	gold	L1	refused:for	Unsupported module item: for
+pr2924354	vlg	gold	L1	pass	matches the gold file
 pr2929913	vlg	passed	L3	pass	PASSED
 pr2930506	vlg	passed	-	excluded:systemverilog:string	
 pr2937417	vlg	passed	L7	pass	PASSED
@@ -1274,9 +1274,9 @@ pr3306516	vlg	passed	L6	pass	PASSED
 pr3309391	vlg	passed	L6	pass	PASSED
 pr3368642	vlg	passed	L4	pass	PASSED
 pr338	vlg	co	L1	pass	compiled
-pr3409749	vlg	passed	L4	refused:for	Unsupported module item: for
+pr3409749	vlg	passed	L4	refused:feature	Unsupported feature: replication in executable expressions is parsed but not yet supported; write the elements explicitly
 pr3437290a	vlg	passed	L7	pass	PASSED
-pr3437290b	vlg	passed	L7	refused:for	Unsupported module item: for
+pr3437290b	vlg	passed	L7	pass	PASSED
 pr3437290c	vlg	passed	L7	pass	PASSED
 pr3441576	vlg	gold	L1	refused:feature	Unsupported feature: `@*` names no signal: the statement it guards reads none, so the process could never resume
 pr3445452	vlg	passed	L3	pass	PASSED
@@ -1356,7 +1356,7 @@ pr699	vlg	passed	L4	pass	PASSED
 pr699b	vlg	passed	L4	pass	PASSED
 pr704	vlg	passed	L5	racy	passes in source order only; no PASSED line (2 output lines)
 pr707	vlg	passed	L7	pass	PASSED
-pr708	vlg	passed	L1	refused:$realtobits	Unsupported feature: a real value has no four-state form here: Verilog-AMS LRM 2.4 section 3.7 converts one to bits with the explicit `$realtobits`, and this po...
+pr708	vlg	passed	L1	pass	PASSED
 pr710	vlg	passed	L3	pass	PASSED
 pr718	vlg	passed	L3	pass	PASSED
 pr722	vlg	passed	L1	refused:reg	Unsupported feature: `reg` vector [65536:0] is 65537 bits; this compiler supports at most 65536 bits per signal
@@ -1560,7 +1560,7 @@ signed8	vlg	passed	L1	pass	PASSED
 signed9	vlg	passed	L1	pass	PASSED
 signed_a	vlg	passed	L5	deviation	IEEE 1364-2005 §5.2.2: an address outside the memory's bounds reads x, so array[b] with b = 2**120 + 7 is 4'bxxxx; Icarus truncates the address to 32 bits and reads array[7]
 signed_equality	vlg	passed	L1	pass	PASSED
-signed_net_display	vlg	passed	L5	refused:for	Unsupported module item: for
+signed_net_display	vlg	passed	L5	pass	PASSED
 signed_part	vlg	passed	L4	pass	PASSED
 signed_pv	vlg	passed	L5	pass	testbench gap: no defines (__ICARUS__); PASSED
 sp2	vlg	gold	-	excluded:systemverilog-systf:$bits	
@@ -1902,7 +1902,7 @@ br_gh710b	vvp	gold	-	excluded:flag-g2009
 br_gh710c	vvp	gold	-	excluded:flag-g2009	
 br_gh939	vvp	ce	-	excluded:flag-g2005-sv	
 br_gh99c	vvp	passed	-	excluded:flag-gverilog-ams	
-ca_time_real	vvp	gold	L1	refused:wire-real	Unsupported net data type: `wire real`; declare a real-valued net as `wreal` (Verilog-AMS LRM 2.4 Syntax 3-8)
+ca_time_real	vvp	gold	L1	pass	matches the gold file
 case1	vvp	passed	L1	pass	PASSED
 case2	vvp	passed	L1	pass	PASSED
 case2-S	vvp	passed	-	excluded:flag-S	
@@ -1930,7 +1930,7 @@ decl_before_use3	vvp	ce	L3	pass	language error: Invalid expression: the named ev
 decl_before_use4	vvp	ce	L3	pass	language error: Invalid expression: the named event `e` is used before its declaration (IEEE 1364-2005 section 4.5 declares only nets implicitly)
 decl_before_use5	vvp	ce	L1	pass	language error: Invalid expression: `w` is used before its declaration; IEEE 1364-2005 section 4.5 declares a name implicitly only as a net, and only where no declaration of it...
 decl_before_use6	vvp	passed	L3	refused:task	Unsupported task: a parameter declared inside a task or function; declare it in the module
-delayed_sfunc	vvp	gold	L6	refused:wire-real	Unsupported net data type: `wire real`; declare a real-valued net as `wreal` (Verilog-AMS LRM 2.4 Syntax 3-8)
+delayed_sfunc	vvp	gold	L6	refused:feature	Unsupported feature: a delay on a driver of a real net; IEEE 1364-2005 section 7.14 gives transition delays to four-state values only
 dffsynth	vvp	passed	L1	pass	PASSED
 dffsynth-S	vvp	-	-	excluded:type-NI	
 dffsynth10	vvp	passed	-	excluded:flag-S	
@@ -1998,9 +1998,9 @@ partsel_reversed_idx5	vvp	ce	L1	pass	language error: Invalid expression: part se
 partsel_reversed_idx6	vvp	ce	L1	refused:multiple-packed-dimensions-on	Unsupported multiple packed dimensions on a digital declaration. Flatten the packed ranges into one vector or use unpacked dimensions after the identifier: '['
 pr1388974	vvp	passed	L1	pass	PASSED
 pr1701890	vvp	gold	L3	pass	matches the gold file
-pr1864110a	vvp	gold	L1	refused:wire-real	Unsupported net data type: `wire real`; declare a real-valued net as `wreal` (Verilog-AMS LRM 2.4 Syntax 3-8)
-pr1864110b	vvp	gold	L1	refused:wire-real	Unsupported net data type: `wire real`; declare a real-valued net as `wreal` (Verilog-AMS LRM 2.4 Syntax 3-8)
-pr1864115	vvp	gold	L1	refused:wire-real	Unsupported net data type: `wire real`; declare a real-valued net as `wreal` (Verilog-AMS LRM 2.4 Syntax 3-8)
+pr1864110a	vvp	gold	L1	pass	matches the gold file
+pr1864110b	vvp	gold	L1	pass	matches the gold file
+pr1864115	vvp	gold	L1	racy	passes in source order only; run-time error: process assign#2 (continuous assign, pr1864115.v:15) could not run: value 0 reached `$bitstoreal` with an `x` or `z` bit; the conversion is defined over an IEEE...
 pr1916261a	vvp	ce	L1	refused:feature	Unsupported feature: a concatenation requires a positive bounded width and non-negative constant replication counts
 pr2509349a	vvp	gold	-	excluded:nonstandard-systf:$readmempath	
 pr2509349b	vvp	gold	-	excluded:nonstandard-systf:$readmempath	
