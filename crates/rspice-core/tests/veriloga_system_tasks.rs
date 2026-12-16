@@ -548,8 +548,7 @@ fn a_runtime_guard_on_limexp_is_rejected_in_new_external_models() {
         .unwrap();
         let message = Engine::default()
             .run_dc_op(&deck)
-            .err()
-            .expect("dynamic limexp")
+            .expect_err("dynamic limexp")
             .to_string();
         assert!(
             message.contains("limexp")

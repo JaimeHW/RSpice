@@ -4830,8 +4830,7 @@ endmodule
             ResourceLimits::default(),
             &crate::NoAbort,
         )
-        .err()
-        .expect("a sealed legacy model cannot satisfy a strict deck");
+        .expect_err("a sealed legacy model cannot satisfy a strict deck");
         let message = error.to_string();
         assert!(
             message.contains("limexp=legacy") && message.contains("limexp=strict"),
