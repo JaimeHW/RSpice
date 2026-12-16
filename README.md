@@ -287,6 +287,12 @@ to construct the native executable with default parameters on a supported
 host. Use `rspice check` to validate deck connections and overrides,
 then `rspice run` to measure the circuit.
 
+The [relay example](crates/rspice-cli/README.md#checking-an-ideal-relay)
+uses an indexed write in an analog function and sweeps a switch from open
+to closed. Skipping the only voltage contribution leaves that branch open.
+Executing `V(sw)<+0` shorts it. See the [branch and loop rules](crates/rspice-veriloga/README.md#switch-branches-and-loops)
+for multiple contributions and current probes.
+
 External Verilog-A sources now default to strict `limexp`. Newton iteration
 limits the updates until the current and slope match the exponential.
 To reproduce earlier unversioned decks, add `.options limexp=legacy` and
@@ -317,6 +323,8 @@ hierarchy, library maps and configurations. The [SystemVerilog subset](crates/rs
 adds packages, imports and real nettypes. For real signals, choose a
 [numeric or four-state net](crates/rspice-veriloga/README.md#four-state-real-nets)
 according to how drivers can contend or release the line.
+An analog block can observe a bit edge such as `@(posedge clk[0])`
+or a [computed digital expression](crates/rspice-veriloga/README.md#mixed-event-controls).
 
 Mixed designs use basic discipline resolution by default. Set
 `.options discipline_resolution=detail` to propagate continuous domains

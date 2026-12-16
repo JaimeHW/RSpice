@@ -106,8 +106,8 @@ let device = VerilogADevice::try_new("R1", report.model, &[1, 0])?;
 
 ### Capability matrix
 
-This snapshot covers RSpice 0.1.0 as of 2026-12-15 with
-[canonical IR 207](src/canonical_ir/metadata.rs) and
+This snapshot covers RSpice 0.1.0 as of 2026-12-16 with
+[canonical IR 208](src/canonical_ir/metadata.rs) and
 [browser JIT ABI 22](src/wasm_jit/mod.rs). For a particular run, record the
 target, build features and [reported backend](../rspice-core/tests/veriloga/execution_backends.rs).
 
@@ -121,12 +121,15 @@ target, build features and [reported backend](../rspice-core/tests/veriloga/exec
 
 | Feature or analysis | Behavior and limits | Checks |
 | :--- | :--- | :--- |
+| Analog branches | A [switch](#switch-branches-and-loops) can open or impose a zero voltage. A runtime loop may sum several fixed branches. | [Device stamps](tests/branch_matrix.rs), [circuit solutions](../rspice-core/tests/veriloga/branch_sources.rs) |
+| Mixed events | An analog block can sample [selected and computed digital expressions](#mixed-event-controls). | [Bit edges and retries](../rspice-core/tests/veriloga/analog_event_subscriptions.rs), [hierarchy and indexing](../rspice-core/tests/veriloga/analog_change_events.rs) |
 | Digital timing | The IEEE 1364-2005 subset includes conditional and edge-sensitive `specify` paths and pulse limits. [SDF annotation](#sdf-annotation) can change delays and timing checks. | [Paths](../rspice-core/src/xspice/verilog/tests/specify.rs), [SDF](../rspice-core/src/xspice/verilog/tests/sdf.rs) |
 | SystemVerilog | `.sv` selects the IEEE 1800-2017 subset with packages, imports and real nettypes. Use Verilog-AMS for analog blocks, disciplines and `wreal`. | [Syntax and refusals](tests/sv_grammar.rs), [execution](../rspice-core/src/xspice/verilog/tests/packages.rs) |
 | Real nets | Plain `wreal` permits one driver by default. `wrealsum`, `wrealavg`, `wrealmin` and `wrealmax` combine numeric drivers. [Four-state real nets](#four-state-real-nets) can carry X and Z. | [Numeric](tests/digital_process_execution.rs), [four-state](../rspice-core/src/xspice/verilog/tests/wreal4state.rs) |
 | Electrical boundaries | Basic and [detail discipline resolution](#discipline-resolution) support merged and split boundaries. | [Resolution](src/connect/tests.rs), [supplies](../rspice-core/tests/veriloga/boundary_supply_derivation.rs) |
 | Bias and transient | `.op` settles the coupled circuit at time zero. `.dc` carries discrete state between points unless `RESTART=YES`. `.tran` advances events. | [DC latch](../rspice-core/tests/veriloga/mixed_dc_sweep_state.rs), [bus run](../rspice-cli/tests/veriloga_diagnostics.rs) |
 | Small signal | AC, noise, transfer function and sensitivity use the held discrete equilibrium. Pole-zero analysis rejects runtime analog bodies with `absdelay`, `zi_*` or `idtmod`. | [Held state](../rspice-core/tests/veriloga/mixed_small_signal_held.rs), [poles and zeros](../rspice-core/tests/veriloga/pole_zero_veriloga_rational.rs) |
+| AC excitation | `ac_stim` can occur inside an expression such as a table lookup or nonlinear function. The bias sets the slope. The stimulus contributes zero in DC and transient. | [Complex transfers, inline and temporary forms](../rspice-core/tests/veriloga/language_forms.rs), [large-argument derivatives](tests/expression_semantics.rs) |
 | Transient noise | White, flicker and tabulated processes can pass through `ddt`, `idt` and bias-independent Laplace dynamics. A delay, `zi_*` or `idtmod` on the noise path prevents rendering. | [Noise waveforms](../rspice-core/tests/transient_noise_veriloga.rs) |
 | Periodic analyses | Harmonic balance and shooting PSS check the operators in each analog instance. Running digital or real-net state precludes a periodic solve. Runtime Verilog-A also excludes envelope and quasi-periodic analyses. | [Engine rules](../rspice-core/src/engine/analysis_capability.rs), [analysis tests](../rspice-core/tests/veriloga/capability_refusals.rs) |
 
@@ -152,6 +155,10 @@ can show a single bus pin for several conductors. Check bit order and use
 **Update symbol** if a hand-edited symbol has drifted. The schematic editor
 [reserves `m` for multiplicity](../rspice-design/src/library/metadata.rs),
 including aliases. Choose a different name for a model parameter.
+Expose each module port once, with its own name. Use a bus for related
+bits and select them inside the module. Blank slots, repeated names,
+explicit aliases such as `.port(internal)` and expressions such as
+`module m(bus[1],bus[0]);` in a non-ANSI header are unsupported.
 
 Converter levels depend on the circuit. An explicit connect rule can set
 `vsup`. To use 1.8 V for the deck's default converters, set `.param vcc=1.8`
@@ -258,6 +265,9 @@ The built-in electrical converters open the output for Z and diagnose X.
 A non-finite numerical result remains a numerical failure, including during
 contention. An electrical converter reports it separately from X.
 An executed numeric read from an analog expression needs a driven number.
+In discrete expressions, compare a tag with `==` or `!=`, for example
+`` bus == `wrealZState ``. The case operators `===` and `!==` require
+integral operands. See [real-net comparisons](tests/digital_process_execution/routines.rs).
 
 `.esave` and `$dumpvars` pair the real trace with a logic trace named
 `bus$state`. An extra `$` is appended until the name is free. The numeric
@@ -367,8 +377,9 @@ See the [capability matrix](#capability-matrix).
   the `analysis()` query. AC and noise operating points expose `static`;
   transient ones expose `tran`, `ic` and `static`. An unknown query name
   evaluates false.
-- **Data**: 1-D array variables with compile-time and runtime indexing and
-  shadowed derivatives, runtime-bounded loops, parameters with dependent
+- **Data** includes [array variables](tests/array_vars.rs) with compile-time
+  and runtime indexing, multidimensional elements and their derivatives,
+  parameters with dependent
   defaults, [multiple ranges and exclusions](../rspice-cli/tests/compile_va.rs),
   localparams, `aliasparam`, attribute
   instances (`(* desc, units *)`), string parameters (with `from '{"a", "b"}`
@@ -383,14 +394,9 @@ See the [capability matrix](#capability-matrix).
   defaults to electrical. Derived natures retain their ancestry, tolerance,
   units and calculus relationships. An analog net bus on a port takes one deck
   node per member, leading index first.
-- **Control flow**, lowered to guarded dataflow: `if`/`else`, `case`, `for`,
-  `while` and `repeat` loops, genvar `for` loops (unrolled at elaboration, so
-  analog operators may sit inside them), and the event controls
-  `initial_step`, `final_step`, `cross`, `above` and `timer`. A contribution
-  inside a loop whose trip count is known only when the instance runs adds into
-  its branch's total, contributed once after the loop; the branch must be the
-  same on every pass, and one the loop index chooses is refused in favour of a
-  genvar loop.
+- **Control flow** includes `if`/`else`, `case`, `for`, `while` and `repeat`,
+  elaboration-time genvar loops and the event controls `initial_step`,
+  `final_step`, `cross`, `above` and `timer`.
 - **Library maps and configurations** (IEEE 1364-2005 clause 13):
   `.options hdl_libmap="lib.map"` reads a map relative to the deck, with
   wildcard library paths, nested `include`, and `config` blocks; a deck selects
@@ -404,13 +410,76 @@ See the [capability matrix](#capability-matrix).
   `ln`, `log`, `log10`, trig and hyperbolic functions with their inverses,
   `floor`, `ceil`, `pow`, `hypot`, `atan2`, `min`, `max`).
 
-Refused by name, each a compile error rather than a silent miscompile:
-array locals in analog functions; `output`/`inout` analog-function arguments
-used inside a conditional expression or any other context that must stay free
-of side effects; ground declarations on module ports, which are connected to
-ground in the containing circuit instead; a runtime loop that feeds a `ddx`
-result back into its own operand. Pre-simulation initializers reject `$stop`
-and `$error`, including in called functions and constant-folded branches.
+### Switch branches and loops
+
+For each evaluation, a source branch with no executed contribution is
+open. Executing `V(sw)<+0` enforces zero volts. Contributions of one kind
+add, and executing a contribution of the opposite kind replaces the previous
+total. Skipping a conditional write preserves any earlier contribution in
+that evaluation. Try the [two-point DC sweep](../rspice-cli/README.md#checking-an-ideal-relay).
+
+Named branches remain independent even across the same terminals. For an
+unnamed branch, reversing the two terminals reverses the reference sign.
+Use `I(name)` to measure the current of a particular named branch.
+
+In a runtime loop, each contribution needs a fixed target. For a given
+branch, use only potential contributions or only flow contributions in
+that loop. A loop with zero iterations or no matching guards leaves
+the branch untouched. Use a genvar loop to select a different branch
+per iteration or to unroll analog operators. A runtime loop cannot feed
+a `ddx` result back into its own operand.
+
+### Mixed event controls
+
+Inside an analog block, `@(posedge clk[0])` detects a rising bit and
+`@(posedge (data[0] && data[1]))` detects a rising logical result.
+`@(data[pick])` observes changes in the selected value, including changes
+caused by a new index. A write to an unrelated bit leaves it unchanged.
+An event-assigned variable holds its value until the next event.
+Use `@(r)` for a discrete real value change. Edge qualifiers require
+integral values. Computed digital controls must be free of side effects.
+User function calls in these controls are unsupported. Compute the value
+in a digital process and observe the resulting signal.
+
+### Analog functions and conversions
+
+The [relay](../rspice-cli/README.md#checking-an-ideal-relay) uses
+`real slots[0:1];` and `slots[k]=x;` in an analog function. Each call
+has private storage. Indexed reads and writes carry the element's
+derivative through the call. [Function array tests](tests/array_vars.rs)
+cover runtime indices, descending bounds, and errors for constant
+out-of-range indices, contributions and `ddt` in a function.
+Keep calls with `output` or `inout` arguments out of conditional
+expressions and other contexts that require freedom from side effects.
+
+| Expression | Result |
+| :--- | :--- |
+| `$rtoi(-2.8)` | −2, truncated toward zero. Ordinary assignment of −2.8 to an `integer` gives −3, rounding to nearest with ties away from zero. |
+| `$itor(3)/2` | 1.5. The function converts a signed 32-bit integer to real before division. |
+| `$clog2(9)` | 4. The integral operand is interpreted as unsigned at its width. Zero and one both return zero. |
+
+There is no built-in `round()`. Choose the conversion appropriate to
+the required rounding rule or define a function. See [conversion tests](tests/expression_semantics.rs)
+and [wide digital operands](../rspice-core/tests/veriloga/analog_change_events.rs).
+
+Ground terminals in the containing circuit. Ground declarations on module
+ports are rejected. Pre-simulation initializers reject `$stop` and `$error`,
+including in called functions and constant-folded branches.
+
+### Digital declarations and timing
+
+In discrete expressions `'0`, `'1`, `'x` and `'z` fill the context width.
+For example, `reg [7:0] mask;` followed by `mask='1;` sets eight bits.
+In a concatenation each literal occupies one bit. An explicitly sized
+literal still needs a base, as in `4'bxxxx`. A module-level
+`integer unsigned` is a four-state 32-bit unsigned variable.
+
+In a `specify` timing check such as `$setup(d,posedge clk,1,n)`, declare
+the notifier `n` as a variable, for example `reg n;`. A wire fails
+[declaration checking](tests/digital_grammar.rs) even when timing check
+execution is disabled. This follows IEEE 1364-2005 A.7.5.2 and differs
+from the Icarus `timing_check_syntax` and `timing_check_delayed_signals`
+fixtures.
 
 ### Analog output and control
 
@@ -538,6 +607,9 @@ canonical CFG backend or generation fails naming the construct that stopped it.
 ```bash
 cargo test -p rspice-veriloga                      # interpreter paths
 cargo test -p rspice-veriloga --features native    # + native JIT contract
+cargo test -p rspice-veriloga --features native --test branch_matrix --test expression_semantics
+cargo test -p rspice-core --features veriloga --test veriloga branch_sources
+cargo test -p rspice-core --features veriloga --test veriloga language_forms
 ```
 
 Most suites under `tests/` require `rust-codegen`, which is on by default; the
@@ -560,7 +632,9 @@ source available, the optional case returns without compiling a model.
 [The audit script](../../tools/ci/veriloga_audit.py) checks the inventory by
 default. Pass `--sar PATH_TO_RSPICE` to run the full ADC deck and check all
 32 codes, conversion times and VCD signals. `--replay FILE` checks a saved
-report. Record skipped checks and expected refusals separately from
+report. With fresh December 16 replay reports, pass
+`--dec16 CLI.tsv VM.tsv NATIVE.tsv` to check all 30 CLI values and
+nine matrix results per backend. Record skipped checks and expected refusals separately from
 simulations whose outputs were compared.
 
 Licensed under the [RSpice License](../../LICENSE).

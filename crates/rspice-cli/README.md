@@ -824,6 +824,60 @@ With `--error-format json`, `error.diagnostics` carries the code, phase and
 UTF-8 byte range. The `[resources]` source, dependency and include-depth
 budgets apply, and Ctrl-C cancels compilation.
 
+### Checking an ideal relay
+
+Save this module as `relay.vams`. Each call to `sample_pin` writes and
+reads its own local array. The voltage contribution closes a switch
+between `p` and ground when the control voltage exceeds 0.5 V.
+
+```verilog
+module relay(p,g);
+  inout p,g;
+  electrical p,g;
+  branch (p) sw;
+  analog function real sample_pin;
+    input x,k;
+    real x;
+    integer k;
+    real slots[0:1];
+    begin
+      slots[k]=x;
+      sample_pin=slots[k];
+    end
+  endfunction
+  analog begin
+    if (sample_pin(V(g),1)>0.5) V(sw)<+0;
+  end
+endmodule
+```
+
+In the same directory, save the pull-up circuit as `relay.cir`.
+
+```spice
+* Pull-up with an ideal shunt switch
+.va "relay.vams" module=relay
+V1 v 0 5
+Vg g 0 0
+R1 v p 1k
+X1 p g relay
+.dc Vg 0 1 1
+.end
+```
+
+On a host built with native JIT support, run these commands. Omit
+`--backend native` for a front-end check on other hosts.
+
+```sh
+rspice compile-va relay.vams --backend native --show-usage
+rspice check relay.cir
+rspice run relay.cir --no-store -f csv -o relay.csv
+```
+
+At `VG=0`, the branch is open. In `relay.csv`, `V(P)` should read 5 V
+and `I(V1)` should read 0 A. At `VG=1`, the zero-volt contribution
+shorts the branch. Expect 0 V at `p` and −5 mA into the positive
+terminal of `V1`. The run summary names the backend used for the solve.
+
 ## Health and capabilities
 
 `rspice health` is a deployment probe. The default `--mode readiness` validates
