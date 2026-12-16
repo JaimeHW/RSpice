@@ -13,6 +13,7 @@ use rspice_veriloga::canonical_ir::digital::DigitalRadix;
 use rspice_veriloga::canonical_ir::digital_eval::DigitalScalar;
 use rspice_veriloga::canonical_ir::digital_value::FourStateValue;
 use rspice_veriloga::four_state::FourStateBit;
+use rspice_veriloga_runtime::PortableMath as _;
 use serde::{Deserialize, Serialize};
 
 /// `$timeformat`'s settings (IEEE 1364-2005 section 17.3.2).
@@ -722,7 +723,7 @@ fn format_time(value: &DigitalScalar, signed: bool, context: &FormatContext<'_>)
     let precision = format.precision as usize;
     let number = match value {
         DigitalScalar::Real(real) => {
-            let scaled = real * 10f64.powi(shift);
+            let scaled = real * 10f64.va_powi(shift);
             format!("{scaled:.precision$}")
         }
         other => {

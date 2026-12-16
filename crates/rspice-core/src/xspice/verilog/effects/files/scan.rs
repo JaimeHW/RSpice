@@ -23,6 +23,7 @@ use rspice_veriloga::canonical_ir::digital::DigitalValueClass;
 use rspice_veriloga::canonical_ir::digital_eval::DigitalScalar;
 use rspice_veriloga::canonical_ir::digital_value::FourStateValue;
 use rspice_veriloga::four_state::FourStateBit;
+use rspice_veriloga_runtime::PortableMath as _;
 
 use super::OpenFile;
 
@@ -96,9 +97,9 @@ pub(crate) struct ScanContext<'a> {
 /// scaled to the module's unit by an exact power of ten, as Icarus does, so
 /// `8.125` read with two digits of precision is `8.13`.
 fn scan_time(value: f64, context: &ScanContext<'_>) -> f64 {
-    let digits = 10f64.powi(i32::from(context.time_precision));
+    let digits = 10f64.va_powi(i32::from(context.time_precision));
     let rounded = (value * digits).round() / digits;
-    let scale = 10f64.powi(context.time_shift.abs());
+    let scale = 10f64.va_powi(context.time_shift.abs());
     if context.time_shift >= 0 {
         rounded * scale
     } else {
