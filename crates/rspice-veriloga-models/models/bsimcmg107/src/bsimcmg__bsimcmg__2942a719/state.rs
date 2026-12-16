@@ -1087,7 +1087,7 @@ impl<const DDT: usize, const IDT: usize> StampState<DDT, IDT> {
 	}
 }
 
-pub(crate) type CanonicalModelValues = [f64; 444];
+pub(crate) type CanonicalModelValues = [f64; 523];
 pub struct Instance {
 	pub nodes: [usize; 6],
 	pub branches: [usize; 0],
@@ -1106,7 +1106,7 @@ pub struct Instance {
 	pub(crate) canonical_reactive: Box<[f64; 81]>,
 	pub(crate) canonical_output_record: Box<[f64; 95]>,
 	pub(crate) canonical_model_values: Option<std::sync::Arc<CanonicalModelValues>>,
-	pub(crate) canonical_staged: Box<[f64; 603]>,
+	pub(crate) canonical_staged: Box<[f64; 724]>,
 	pub(crate) canonical_instance_valid: bool,
 	pub(crate) canonical_temperature_valid: bool,
 	pub(crate) canonical_temperature: f64,
@@ -2059,15 +2059,15 @@ impl Instance {
 	pub const INTERNAL_STATE_NODES: &[usize] = &[];
 	pub const BRANCH_COUNT: usize = 0;
 	pub const PARAMETER_COUNT: usize = 905;
-	pub const VARIABLE_COUNT: usize = 1172;
+	pub const VARIABLE_COUNT: usize = 1771;
 	pub const DDT_STATE_COUNT: usize = 6;
 	pub const IDT_STATE_COUNT: usize = 0;
 	pub const IDTMOD_STATE_COUNT: usize = 0;
 	pub const ACCEPTED_STATE_SHAPE_IDENTITY: GeneratedVerilogAAcceptedStateShapeIdentity = GeneratedVerilogAAcceptedStateShapeIdentity::from_bytes([193, 160, 198, 112, 95, 44, 161, 157, 235, 250, 174, 195, 196, 5, 157, 121, 163, 212, 254, 33, 141, 125, 59, 50, 26, 28, 134, 240, 8, 102, 50, 170]);
 	pub const EVENT_STATE_COUNT: usize = 29;
 	pub const ONE_STEP_DAE_SPLIT_SAFE: bool = true;
-	pub const HB_ADMISSIBLE: bool = true;
-	pub const HB_REFUSAL: Option<&'static str> = None;
+	pub const HB_ADMISSIBLE: bool = false;
+	pub const HB_REFUSAL: Option<&'static str> = Some("`PHIBE_i` is read before it is assigned on a path its parameters do not rule out, so it keeps its value from the last accepted time point, which no harmonic-balance spectrum carries");
 	pub const HB_PERIODIC_SITES: &'static [rspice_veriloga_runtime::GeneratedPeriodicKind] = &[];
 	pub const REQUIRES_NODESET_PHASE: bool = false;
 	pub const GROUND_REFERENCE: rspice_veriloga_runtime::GroundReference<'static> = rspice_veriloga_runtime::GroundReference::Never;

@@ -375,7 +375,7 @@ pub struct Instance {
 	pub(crate) canonical_reactive: Box<[f64; 28]>,
 	pub(crate) canonical_output_record: Box<[f64; 4]>,
 	pub(crate) canonical_model_values: Option<std::sync::Arc<CanonicalModelValues>>,
-	pub(crate) canonical_staged: Box<[f64; 122]>,
+	pub(crate) canonical_staged: Box<[f64; 125]>,
 	pub(crate) canonical_instance_valid: bool,
 	pub(crate) canonical_temperature_valid: bool,
 	pub(crate) canonical_temperature: f64,

@@ -1057,7 +1057,7 @@ pub struct Instance {
 	pub(crate) event_state_accepted: Box<[f64; 12]>,
 	pub(crate) event_state_candidate: Box<[f64; 12]>,
 	pub(crate) canonical_reactive: Box<[f64; 170]>,
-	pub(crate) canonical_output_record: Box<[f64; 169]>,
+	pub(crate) canonical_output_record: Box<[f64; 173]>,
 }
 
 impl Clone for Instance {
@@ -1959,11 +1959,11 @@ impl Instance {
 	pub const INTERNAL_STATE_NODES: &[usize] = &[14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25];
 	pub const BRANCH_COUNT: usize = 0;
 	pub const PARAMETER_COUNT: usize = 864;
-	pub const VARIABLE_COUNT: usize = 3510;
+	pub const VARIABLE_COUNT: usize = 3667;
 	pub const DDT_STATE_COUNT: usize = 21;
 	pub const IDT_STATE_COUNT: usize = 0;
 	pub const IDTMOD_STATE_COUNT: usize = 0;
-	pub const ACCEPTED_STATE_SHAPE_IDENTITY: GeneratedVerilogAAcceptedStateShapeIdentity = GeneratedVerilogAAcceptedStateShapeIdentity::from_bytes([248, 243, 228, 22, 142, 106, 153, 50, 66, 83, 108, 150, 86, 130, 151, 236, 103, 129, 196, 27, 171, 92, 203, 56, 33, 147, 24, 154, 17, 153, 16, 133]);
+	pub const ACCEPTED_STATE_SHAPE_IDENTITY: GeneratedVerilogAAcceptedStateShapeIdentity = GeneratedVerilogAAcceptedStateShapeIdentity::from_bytes([108, 164, 173, 58, 68, 245, 80, 152, 146, 251, 78, 12, 57, 117, 51, 74, 45, 218, 195, 237, 12, 138, 215, 160, 220, 238, 101, 255, 208, 34, 245, 207]);
 	pub const EVENT_STATE_COUNT: usize = 12;
 	pub const ONE_STEP_DAE_SPLIT_SAFE: bool = false;
 	pub const HB_ADMISSIBLE: bool = true;
@@ -2014,7 +2014,7 @@ impl Instance {
 
 	#[doc(hidden)]
 	pub fn capture_rollback_state(&self) -> GeneratedVerilogARollbackState {
-		let mut values = Vec::with_capacity(298);
+		let mut values = Vec::with_capacity(302);
 		values.extend_from_slice(&self.stamp_state.ddt_current);
 		values.extend_from_slice(&self.stamp_state.ddt_previous);
 		values.extend_from_slice(&self.stamp_state.ddt_older);
@@ -2039,7 +2039,7 @@ impl Instance {
 
 	#[doc(hidden)]
 	pub fn restore_rollback_state(&mut self, state: &GeneratedVerilogARollbackState) {
-		debug_assert_eq!(state.values.len(), 298);
+		debug_assert_eq!(state.values.len(), 302);
 		debug_assert_eq!(state.flags.len(), 42);
 		debug_assert_eq!(state.idtmod.len(), Self::IDTMOD_STATE_COUNT);
 		let mut rollback_values = state.values.as_slice();
@@ -2095,7 +2095,7 @@ impl Instance {
 		let (field, remaining) = rollback_flags.split_at(Self::IDT_STATE_COUNT);
 		self.stamp_state.idt_candidate_valid.copy_from_slice(field);
 		rollback_flags = remaining;
-		let (record, remaining) = rollback_values.split_at(169);
+		let (record, remaining) = rollback_values.split_at(173);
 		self.canonical_output_record.copy_from_slice(record);
 		rollback_values = remaining;
 		debug_assert!(rollback_values.is_empty());

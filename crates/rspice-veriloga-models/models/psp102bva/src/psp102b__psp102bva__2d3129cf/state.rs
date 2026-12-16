@@ -596,7 +596,7 @@ impl<const DDT: usize, const IDT: usize> StampState<DDT, IDT> {
 	}
 }
 
-pub(crate) type CanonicalModelValues = [f64; 1032];
+pub(crate) type CanonicalModelValues = [f64; 1133];
 pub struct Instance {
 	pub nodes: [usize; 16],
 	pub branches: [usize; 0],
@@ -615,7 +615,7 @@ pub struct Instance {
 	pub(crate) canonical_reactive: Box<[f64; 90]>,
 	pub(crate) canonical_output_record: Box<[f64; 134]>,
 	pub(crate) canonical_model_values: Option<std::sync::Arc<CanonicalModelValues>>,
-	pub(crate) canonical_staged: Box<[f64; 1438]>,
+	pub(crate) canonical_staged: Box<[f64; 1571]>,
 	pub(crate) canonical_instance_valid: bool,
 	pub(crate) canonical_temperature_valid: bool,
 	pub(crate) canonical_temperature: f64,
@@ -1042,8 +1042,8 @@ impl Instance {
 	pub const ACCEPTED_STATE_SHAPE_IDENTITY: GeneratedVerilogAAcceptedStateShapeIdentity = GeneratedVerilogAAcceptedStateShapeIdentity::from_bytes([170, 162, 100, 112, 1, 132, 248, 222, 0, 124, 229, 138, 86, 201, 98, 198, 117, 114, 71, 197, 201, 119, 172, 87, 174, 72, 148, 120, 154, 152, 216, 77]);
 	pub const EVENT_STATE_COUNT: usize = 14;
 	pub const ONE_STEP_DAE_SPLIT_SAFE: bool = true;
-	pub const HB_ADMISSIBLE: bool = true;
-	pub const HB_REFUSAL: Option<&'static str> = None;
+	pub const HB_ADMISSIBLE: bool = false;
+	pub const HB_REFUSAL: Option<&'static str> = Some("`idmult`, `vj`, `zinv`, `vjsrh`, `vav`, `vbi_minus_vjsrh`, `wsrh`, `wdep` and `asrh` are read before they are assigned on a path their parameters do not rule out, so they keep their values from the last accepted time point, which no harmonic-balance spectrum carries");
 	pub const HB_PERIODIC_SITES: &'static [rspice_veriloga_runtime::GeneratedPeriodicKind] = &[];
 	pub const REQUIRES_NODESET_PHASE: bool = false;
 	pub const GROUND_REFERENCE: rspice_veriloga_runtime::GroundReference<'static> = rspice_veriloga_runtime::GroundReference::Never;

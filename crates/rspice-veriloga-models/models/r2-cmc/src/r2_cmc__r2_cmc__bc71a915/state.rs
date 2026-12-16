@@ -316,7 +316,7 @@ impl<const DDT: usize, const IDT: usize> StampState<DDT, IDT> {
 	}
 }
 
-pub(crate) type CanonicalModelValues = [f64; 7];
+pub(crate) type CanonicalModelValues = [f64; 6];
 pub struct Instance {
 	pub nodes: [usize; 2],
 	pub branches: [usize; 0],
@@ -331,9 +331,9 @@ pub struct Instance {
 	pub(crate) timestep: f64,
 	pub(crate) ddt_coefficients: GeneratedDdtCoefficients,
 	pub(crate) analog_effects: Option<Box<rspice_veriloga_runtime::AnalogEffectJournal>>,
-	pub(crate) canonical_output_record: Box<[f64; 14]>,
+	pub(crate) canonical_output_record: Box<[f64; 16]>,
 	pub(crate) canonical_model_values: Option<std::sync::Arc<CanonicalModelValues>>,
-	pub(crate) canonical_staged: Box<[f64; 20]>,
+	pub(crate) canonical_staged: Box<[f64; 25]>,
 	pub(crate) canonical_instance_valid: bool,
 	pub(crate) canonical_temperature_valid: bool,
 	pub(crate) canonical_temperature: f64,
@@ -481,7 +481,7 @@ impl Instance {
 
 	#[doc(hidden)]
 	pub fn capture_rollback_state(&self) -> GeneratedVerilogARollbackState {
-		let mut values = Vec::with_capacity(14);
+		let mut values = Vec::with_capacity(16);
 		values.extend_from_slice(&self.stamp_state.ddt_current);
 		values.extend_from_slice(&self.stamp_state.ddt_previous);
 		values.extend_from_slice(&self.stamp_state.ddt_older);
@@ -504,7 +504,7 @@ impl Instance {
 
 	#[doc(hidden)]
 	pub fn restore_rollback_state(&mut self, state: &GeneratedVerilogARollbackState) {
-		debug_assert_eq!(state.values.len(), 14);
+		debug_assert_eq!(state.values.len(), 16);
 		debug_assert_eq!(state.flags.len(), 0);
 		debug_assert_eq!(state.idtmod.len(), Self::IDTMOD_STATE_COUNT);
 		let mut rollback_values = state.values.as_slice();
@@ -554,7 +554,7 @@ impl Instance {
 		let (field, remaining) = rollback_flags.split_at(Self::IDT_STATE_COUNT);
 		self.stamp_state.idt_candidate_valid.copy_from_slice(field);
 		rollback_flags = remaining;
-		let (record, remaining) = rollback_values.split_at(14);
+		let (record, remaining) = rollback_values.split_at(16);
 		self.canonical_output_record.copy_from_slice(record);
 		rollback_values = remaining;
 		self.analog_effects.clone_from(&state.analog_effects);

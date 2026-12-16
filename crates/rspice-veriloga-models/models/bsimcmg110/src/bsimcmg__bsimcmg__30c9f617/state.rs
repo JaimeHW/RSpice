@@ -1206,7 +1206,7 @@ impl<const DDT: usize, const IDT: usize> StampState<DDT, IDT> {
 	}
 }
 
-pub(crate) type CanonicalModelValues = [f64; 199];
+pub(crate) type CanonicalModelValues = [f64; 219];
 pub struct Instance {
 	pub nodes: [usize; 13],
 	pub branches: [usize; 0],
@@ -1226,7 +1226,7 @@ pub struct Instance {
 	pub(crate) canonical_reactive: Box<[f64; 115]>,
 	pub(crate) canonical_output_record: Box<[f64; 132]>,
 	pub(crate) canonical_model_values: Option<std::sync::Arc<CanonicalModelValues>>,
-	pub(crate) canonical_staged: Box<[f64; 577]>,
+	pub(crate) canonical_staged: Box<[f64; 661]>,
 	pub(crate) canonical_instance_valid: bool,
 	pub(crate) canonical_temperature_valid: bool,
 	pub(crate) canonical_temperature: f64,
@@ -2326,11 +2326,11 @@ impl Instance {
 	pub const INTERNAL_STATE_NODES: &[usize] = &[4, 5, 6, 7];
 	pub const BRANCH_COUNT: usize = 0;
 	pub const PARAMETER_COUNT: usize = 1051;
-	pub const VARIABLE_COUNT: usize = 1333;
+	pub const VARIABLE_COUNT: usize = 1873;
 	pub const DDT_STATE_COUNT: usize = 7;
 	pub const IDT_STATE_COUNT: usize = 0;
 	pub const IDTMOD_STATE_COUNT: usize = 0;
-	pub const ACCEPTED_STATE_SHAPE_IDENTITY: GeneratedVerilogAAcceptedStateShapeIdentity = GeneratedVerilogAAcceptedStateShapeIdentity::from_bytes([164, 68, 30, 127, 105, 149, 162, 112, 154, 209, 235, 9, 103, 59, 179, 122, 69, 158, 161, 207, 190, 98, 203, 189, 9, 168, 179, 10, 150, 89, 214, 224]);
+	pub const ACCEPTED_STATE_SHAPE_IDENTITY: GeneratedVerilogAAcceptedStateShapeIdentity = GeneratedVerilogAAcceptedStateShapeIdentity::from_bytes([77, 32, 70, 136, 85, 129, 127, 237, 80, 237, 155, 204, 232, 32, 154, 88, 154, 83, 104, 146, 96, 156, 96, 84, 98, 110, 89, 218, 17, 58, 30, 187]);
 	pub const EVENT_STATE_COUNT: usize = 4;
 	pub const ONE_STEP_DAE_SPLIT_SAFE: bool = true;
 	pub const HB_ADMISSIBLE: bool = true;

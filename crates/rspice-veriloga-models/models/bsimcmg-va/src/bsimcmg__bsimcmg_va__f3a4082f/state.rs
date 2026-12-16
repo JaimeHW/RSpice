@@ -1962,7 +1962,7 @@ impl<const DDT: usize, const IDT: usize> StampState<DDT, IDT> {
 	}
 }
 
-pub(crate) type CanonicalModelValues = [f64; 375];
+pub(crate) type CanonicalModelValues = [f64; 392];
 pub struct Instance {
 	pub nodes: [usize; 30],
 	pub branches: [usize; 0],
@@ -1979,9 +1979,9 @@ pub struct Instance {
 	pub(crate) event_state_accepted: Box<[f64; 35]>,
 	pub(crate) event_state_candidate: Box<[f64; 35]>,
 	pub(crate) canonical_reactive: Box<[f64; 137]>,
-	pub(crate) canonical_output_record: Box<[f64; 203]>,
+	pub(crate) canonical_output_record: Box<[f64; 207]>,
 	pub(crate) canonical_model_values: Option<std::sync::Arc<CanonicalModelValues>>,
-	pub(crate) canonical_staged: Box<[f64; 1098]>,
+	pub(crate) canonical_staged: Box<[f64; 1234]>,
 	pub(crate) canonical_instance_valid: bool,
 	pub(crate) canonical_temperature_valid: bool,
 	pub(crate) canonical_temperature: f64,
@@ -3947,11 +3947,11 @@ impl Instance {
 	pub const INTERNAL_STATE_NODES: &[usize] = &[12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24];
 	pub const BRANCH_COUNT: usize = 0;
 	pub const PARAMETER_COUNT: usize = 1918;
-	pub const VARIABLE_COUNT: usize = 2698;
+	pub const VARIABLE_COUNT: usize = 3328;
 	pub const DDT_STATE_COUNT: usize = 14;
 	pub const IDT_STATE_COUNT: usize = 0;
 	pub const IDTMOD_STATE_COUNT: usize = 0;
-	pub const ACCEPTED_STATE_SHAPE_IDENTITY: GeneratedVerilogAAcceptedStateShapeIdentity = GeneratedVerilogAAcceptedStateShapeIdentity::from_bytes([163, 57, 71, 200, 178, 136, 190, 9, 75, 221, 141, 13, 52, 249, 39, 8, 69, 100, 224, 234, 0, 205, 126, 208, 202, 19, 32, 127, 187, 230, 232, 7]);
+	pub const ACCEPTED_STATE_SHAPE_IDENTITY: GeneratedVerilogAAcceptedStateShapeIdentity = GeneratedVerilogAAcceptedStateShapeIdentity::from_bytes([214, 13, 246, 19, 253, 60, 119, 130, 162, 29, 186, 117, 71, 249, 247, 159, 79, 172, 101, 146, 141, 28, 37, 34, 71, 232, 3, 48, 252, 129, 145, 125]);
 	pub const EVENT_STATE_COUNT: usize = 35;
 	pub const ONE_STEP_DAE_SPLIT_SAFE: bool = false;
 	pub const HB_ADMISSIBLE: bool = true;
@@ -4008,7 +4008,7 @@ impl Instance {
 
 	#[doc(hidden)]
 	pub fn capture_rollback_state(&self) -> GeneratedVerilogARollbackState {
-		let mut values = Vec::with_capacity(343);
+		let mut values = Vec::with_capacity(347);
 		values.extend_from_slice(&self.stamp_state.ddt_current);
 		values.extend_from_slice(&self.stamp_state.ddt_previous);
 		values.extend_from_slice(&self.stamp_state.ddt_older);
@@ -4033,7 +4033,7 @@ impl Instance {
 
 	#[doc(hidden)]
 	pub fn restore_rollback_state(&mut self, state: &GeneratedVerilogARollbackState) {
-		debug_assert_eq!(state.values.len(), 343);
+		debug_assert_eq!(state.values.len(), 347);
 		debug_assert_eq!(state.flags.len(), 28);
 		debug_assert_eq!(state.idtmod.len(), Self::IDTMOD_STATE_COUNT);
 		let mut rollback_values = state.values.as_slice();
@@ -4089,7 +4089,7 @@ impl Instance {
 		let (field, remaining) = rollback_flags.split_at(Self::IDT_STATE_COUNT);
 		self.stamp_state.idt_candidate_valid.copy_from_slice(field);
 		rollback_flags = remaining;
-		let (record, remaining) = rollback_values.split_at(203);
+		let (record, remaining) = rollback_values.split_at(207);
 		self.canonical_output_record.copy_from_slice(record);
 		rollback_values = remaining;
 		debug_assert!(rollback_values.is_empty());
