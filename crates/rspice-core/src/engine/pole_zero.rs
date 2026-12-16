@@ -913,10 +913,17 @@ impl Engine {
         let mut result = if let Some(result) = reduced {
             result
         } else {
-            descriptor
-                .into_analyzer(self.config.resource_limits)?
+            let analyzer = descriptor.into_analyzer(self.config.resource_limits)?;
+            let result = analyzer
                 .analyze_with_abort(&config, abort)
-                .map_err(descriptor::extraction_error)?
+                .map_err(descriptor::extraction_error)?;
+            #[cfg(feature = "veriloga")]
+            if let Some(method) = study.method {
+                study.reference = analyzer
+                    .study_reference(&config, &result, method, &study.sites, abort)
+                    .map_err(descriptor::extraction_error)?;
+            }
+            result
         };
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
@@ -969,6 +976,8 @@ struct StudyContext {
     method: Option<crate::analysis::pole_zero::PzMethod>,
     #[cfg(feature = "veriloga")]
     sites: Vec<crate::analysis::pole_zero::PzSite>,
+    #[cfg(feature = "veriloga")]
+    reference: Option<crate::analysis::pole_zero::PzReference>,
 }
 
 impl StudyContext {

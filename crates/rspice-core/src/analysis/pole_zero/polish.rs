@@ -93,6 +93,117 @@ impl PoleZeroAnalyzer {
     }
 }
 
+#[cfg(feature = "veriloga")]
+impl PoleZeroAnalyzer {
+    /// Measure the full pencil rather than normalizing by DC or infinity.
+    /// A strictly proper high-pass transfer can have zero gain at both.
+    pub(crate) fn study_reference(
+        &self,
+        config: &super::PoleZeroConfig,
+        result: &super::PoleZeroResult,
+        method: super::PzMethod,
+        sites: &[super::PzSite],
+        abort: &dyn crate::abort_signal::AbortSignal,
+    ) -> Result<Option<super::PzReference>, super::PoleZeroAnalysisError> {
+        use super::{
+            PoleZeroAnalysisError, PzMethod, PzOperator, PzReference, ensure_pole_zero_not_aborted,
+        };
+        use std::f64::consts::TAU;
+        ensure_pole_zero_not_aborted(abort)?;
+        let (max_hz, period) = match method {
+            PzMethod::DelayPade {
+                max_frequency_hz, ..
+            } => (max_frequency_hz, None),
+            PzMethod::Sampled { max_frequency_hz } => {
+                let Some(PzOperator::Sampled { period_s, .. }) = sites.first().map(|s| s.operator)
+                else {
+                    return Err(PoleZeroAnalysisError::TransferExtraction(
+                        "missing sampled reference clock",
+                    ));
+                };
+                (max_frequency_hz, Some(period_s))
+            }
+        };
+        let invalid = || PoleZeroAnalysisError::TransferExtraction("invalid study reference port");
+        let (input, output) = self.build_port_vectors(config).ok_or_else(invalid)?;
+        let voltage;
+        let (model, drive, weights) = if config.input_is_current {
+            (self, input, output)
+        } else {
+            let (system, drive, weights) = self
+                .build_voltage_input_transfer_system(config, &output)
+                .ok_or_else(invalid)?;
+            voltage = system;
+            (&voltage, drive, weights)
+        };
+        // Reuse one factorization workspace. Avoid poles and zeros, including
+        // a notch at the first candidate. All roots are still in pencil
+        // coordinates here. The caller shifts sampled roots to z afterwards.
+        let mut pencil = PencilLu::new(model.num_nodes);
+        for fraction in [0.5, 0.75, 0.25, 0.875, 0.375, 0.625, 0.125, 1.0] {
+            ensure_pole_zero_not_aborted(abort)?;
+            let frequency_hz = max_hz * fraction;
+            let arg = if let Some(period) = period {
+                let theta = TAU * (frequency_hz * period);
+                Complex64::new(-2.0 * (theta * 0.5).sin().powi(2), theta.sin())
+            } else {
+                Complex64::new(0.0, TAU * frequency_hz)
+            };
+            if !arg.is_finite()
+                || arg.im == 0.0
+                || result.poles.iter().chain(&result.zeros).any(|root| {
+                    (arg - root).norm() <= f64::EPSILON.sqrt() * arg.norm().max(root.norm())
+                })
+                || !pencil.factor(&model.g_matrix, &model.c_matrix, arg)
+            {
+                continue;
+            }
+            ensure_pole_zero_not_aborted(abort)?;
+            for (rhs, &row) in pencil.column.iter_mut().zip(&pencil.pivots) {
+                *rhs = Complex64::new(drive[row], 0.0);
+            }
+            pencil.solve_permuted();
+            // Reject an ill-resolved solve even if the observed entry
+            // happens to be finite. Check each original, unpermuted row.
+            let tolerance = Self::qualification_tolerance(model.num_nodes);
+            let resolved = drive.iter().enumerate().all(|(i, &rhs)| {
+                let mut residual = Complex64::new(-rhs, 0.0);
+                let mut scale = rhs.abs();
+                for (j, &x) in pencil.column.iter().enumerate() {
+                    let term = (model.g_matrix.get(i, j) + arg * model.c_matrix.get(i, j)) * x;
+                    residual += term;
+                    scale += term.norm();
+                }
+                scale.is_finite() && residual.norm() <= tolerance * scale
+            });
+            if !resolved {
+                continue;
+            }
+            let gain = weights
+                .iter()
+                .zip(&pencil.column)
+                .map(|(weight, x)| *weight * x)
+                .sum::<Complex64>();
+            if gain.is_finite() && gain != Complex64::default() {
+                return Ok(Some(PzReference { frequency_hz, gain }));
+            }
+        }
+        ensure_pole_zero_not_aborted(abort)?;
+        if config.compute_zeros
+            && config.compute_poles
+            && ![result.dc_gain, result.hf_gain]
+                .into_iter()
+                .flatten()
+                .any(|v| v != 0.0)
+        {
+            return Err(PoleZeroAnalysisError::TransferExtraction(
+                "no finite nonzero transfer reference in study band",
+            ));
+        }
+        Ok(None)
+    }
+}
+
 /// `G + sC` and its LU factors with partial pivoting, row-major.
 struct PencilLu {
     n: usize,
@@ -211,35 +322,40 @@ impl PencilLu {
         true
     }
 
+    /// Solve with the factored pencil and a row-permuted right side.
+    fn solve_permuted(&mut self) {
+        let n = self.n;
+        for i in 0..n {
+            let mut sum = self.column[i];
+            for (lower, solved) in self.lu[i * n..i * n + i].iter().zip(&self.column[..i]) {
+                if lower.norm_sqr() != 0.0 {
+                    sum -= lower * solved;
+                }
+            }
+            self.column[i] = sum;
+        }
+        for i in (0..n).rev() {
+            let mut sum = self.column[i];
+            let upper_row = &self.lu[i * n + i + 1..(i + 1) * n];
+            for (upper, solved) in upper_row.iter().zip(&self.column[i + 1..]) {
+                if upper.norm_sqr() != 0.0 {
+                    sum -= upper * solved;
+                }
+            }
+            self.column[i] = sum / self.lu[i * n + i];
+        }
+    }
+
     /// `tr((G + sC)⁻¹ C)` from the factors: `Σ_j Σ_i (M⁻¹)_ij C_ji`, one
     /// solve for each row `j` of C that holds a value.
     fn trace_inverse_times(&mut self, c_rows: &[(usize, Vec<(usize, f64)>)]) -> Complex64 {
-        let n = self.n;
         let mut trace = Complex64::new(0.0, 0.0);
         for (row, entries) in c_rows {
             // Column `row` of M⁻¹: solve M x = e_row through P, L and U.
             for (index, value) in self.column.iter_mut().enumerate() {
                 *value = Complex64::new(if self.pivots[index] == *row { 1.0 } else { 0.0 }, 0.0);
             }
-            for i in 0..n {
-                let mut sum = self.column[i];
-                for (lower, solved) in self.lu[i * n..i * n + i].iter().zip(&self.column[..i]) {
-                    if lower.norm_sqr() != 0.0 {
-                        sum -= lower * solved;
-                    }
-                }
-                self.column[i] = sum;
-            }
-            for i in (0..n).rev() {
-                let mut sum = self.column[i];
-                let upper_row = &self.lu[i * n + i + 1..(i + 1) * n];
-                for (upper, solved) in upper_row.iter().zip(&self.column[i + 1..]) {
-                    if upper.norm_sqr() != 0.0 {
-                        sum -= upper * solved;
-                    }
-                }
-                self.column[i] = sum / self.lu[i * n + i];
-            }
+            self.solve_permuted();
             for (col, value) in entries {
                 trace += self.column[*col] * *value;
             }

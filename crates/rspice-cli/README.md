@@ -821,7 +821,15 @@ rspice pz-study delayed.cir --method delay-pade --max-hz 50 --max-operator-error
 
 `--json` emits `rspice.pz-study.v1`, with the method, domain, band,
 per-instance site data and roots as real/imaginary pairs. An unrequested
-root set is null. Programmatic callers use `Engine::run_pz_study` or
+root set is null. The `reference` object contains `frequency_hz` and complex
+`gain` as a real/imaginary pair from a solve of the same system. When both
+root sets are requested, define `R(x) = ∏(x−zero)/∏(x−pole)`. Reconstruct
+the response as `gain × R(x)/R(x_ref)` using `x = exp(j 2π f T)` for sampled
+studies or `x = j 2π f` for Padé studies and the reference frequency for
+`x_ref`. This also works for nonzero transfers that vanish at DC and infinity.
+A null reference indicates no suitable in-band sample.
+
+Programmatic callers use `Engine::run_pz_study` or
 `Engine::run_pz_study_with_abort` with the authored card and a
 `rspice_core::analysis::pole_zero::PzMethod`.
 

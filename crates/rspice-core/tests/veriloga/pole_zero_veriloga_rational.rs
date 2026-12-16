@@ -432,6 +432,40 @@ fn sampled_study_returns_z_roots_and_keeps_exact_pz_independent() {
 }
 
 #[test]
+fn sampled_study_normalizes_a_transfer_zero_at_dc_and_infinity() {
+    use rspice_core::analysis::pole_zero::PzMethod;
+    let (_source, deck) = sampled_deck("zi_nd(V(i), '{0.0,2.0,-2.0}, '{1.0}, 1e-3)", "", "");
+    let result = Engine::default()
+        .run_pz_study(
+            &deck,
+            &deck.analyses[0],
+            PzMethod::Sampled {
+                max_frequency_hz: 400.0,
+            },
+        )
+        .unwrap();
+    assert_eq!(result.dc_gain, Some(0.0));
+    assert_eq!(result.leading_gain, Some(0.0));
+    assert_roots("z poles", &result.poles, &real(&[0.0, 0.0]), 1e-10);
+    assert_roots("z zero", &result.zeros, &real(&[1.0]), 1e-10);
+    let reference = result.reference.expect("nonzero reference");
+    assert!(reference.frequency_hz > 0.0 && reference.frequency_hz <= 400.0);
+    let z = |hz| Complex64::from_polar(1.0, std::f64::consts::TAU * hz * 0.001);
+    let ratio = |z: Complex64| {
+        result.zeros.iter().map(|x| z - x).product::<Complex64>()
+            / result.poles.iter().map(|x| z - x).product::<Complex64>()
+    };
+    let scale = reference.gain / ratio(z(reference.frequency_hz));
+    for hz in [0.0, 40.0, 115.0, 391.0] {
+        let q = 1.0 / z(hz);
+        assert!(
+            (scale * ratio(z(hz)) - (2.0 * q - 2.0 * q * q)).norm() < 1e-10,
+            "at {hz} Hz"
+        );
+    }
+}
+
+#[test]
 fn pade_study_returns_approximation_roots_and_operator_bound() {
     use rspice_core::analysis::pole_zero::{PzMethod, PzOperator};
     let (_source, deck) = sampled_deck("absdelay(V(i), 1e-3)", "", "");
@@ -443,6 +477,9 @@ fn pade_study_returns_approximation_roots_and_operator_bound() {
     let result = engine
         .run_pz_study(&deck, &deck.analyses[0], method)
         .unwrap();
+    let reference = result.reference.unwrap();
+    let s = Complex64::new(0.0, std::f64::consts::TAU * reference.frequency_hz);
+    assert!((reference.gain - (2000.0 - s) / (2000.0 + s)).norm() < 1e-10);
     assert_roots("Padé poles", &result.poles, &real(&[-2000.0]), 1e-10);
     assert_roots("Padé zeros", &result.zeros, &real(&[2000.0]), 1e-10);
     assert!((result.dc_gain.unwrap() - 1.0).abs() < 1e-10);

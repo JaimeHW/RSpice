@@ -121,6 +121,7 @@ fn report(
                 "max_hz":max_hz,"max_operator_error":tolerance,"scope":note,"sites":sites,
                 "input":study.input,"output":study.output,"gain_unit":study.gain_unit.symbol(),
                 "dc_gain":study.dc_gain,"gain_at_infinity":study.leading_gain,
+                "reference":study.reference.map(|r|json!({"frequency_hz":r.frequency_hz, "gain":[r.gain.re,r.gain.im]})),
                 "poles":poles.then(||roots(&study.poles)),"zeros":zeros.then(||roots(&study.zeros)),
             }),
             true,
@@ -163,6 +164,15 @@ fn report(
                 crate::console::line(format_args!("  {:+.16e} {:+.16e}j", root.re, root.im))?;
             }
         }
+    }
+    if let Some(reference) = study.reference {
+        crate::console::line(format_args!(
+            "Gain at {:.16e} Hz {:+.16e} {:+.16e}j {}",
+            reference.frequency_hz,
+            reference.gain.re,
+            reference.gain.im,
+            study.gain_unit.symbol()
+        ))?;
     }
     if let Some(dc) = study.dc_gain {
         crate::console::line(format_args!(

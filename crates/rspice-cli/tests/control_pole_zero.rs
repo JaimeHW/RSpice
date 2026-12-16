@@ -114,6 +114,12 @@ fn explicit_studies_publish_domains_and_operator_certificates_separately() {
     assert_eq!(data["schema"], "rspice.pz-study.v1");
     assert_eq!(data["domain"], "z");
     assert_eq!(data["sites"][0]["nyquist_hz"], 500.0);
+    let reference = &data["reference"];
+    let theta = std::f64::consts::TAU * reference["frequency_hz"].as_f64().unwrap() * 1e-3;
+    let z = rspice_core::Complex64::from_polar(1.0, theta);
+    let expected = (z - 0.25) / (z - 0.5);
+    assert!((reference["gain"][0].as_f64().unwrap() - expected.re).abs() < 1e-10);
+    assert!((reference["gain"][1].as_f64().unwrap() - expected.im).abs() < 1e-10);
     assert!((data["poles"][0][0].as_f64().unwrap() - 0.5).abs() < 1e-10);
     let qualified = run(
         delay,

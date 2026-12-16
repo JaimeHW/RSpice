@@ -46,6 +46,18 @@ pub struct PzSite {
     pub operator: PzOperator,
 }
 
+/// A nonzero transfer measurement from the study's own descriptor.
+/// For both root sets, form R(x)=∏(x−zero)/∏(x−pole). Reconstruct H(x)
+/// as gain * R(x)/R(x_ref), with x_ref evaluated at frequency_hz.
+#[cfg(feature = "veriloga")]
+#[derive(Clone, Copy, Debug)]
+pub struct PzReference {
+    /// In-band physical frequency, in Hz.
+    pub frequency_hz: Value,
+    /// Complex output per unit input, with the study's gain unit.
+    pub gain: Complex64,
+}
+
 /// Result of an explicit sampled or approximate study.
 ///
 /// Sampled roots are dimensionless z values. Their stability region is the
@@ -70,8 +82,11 @@ pub struct PzStudyResult {
     pub zeros: Vec<Complex64>,
     /// H(1) for sampled transfers or H(0) for Padé transfers, if finite.
     pub dc_gain: Option<Value>,
-    /// H(∞) in the selected variable, useful for reconstructing the transfer.
+    /// H(∞) in the selected variable. It may be zero even for a nonzero transfer.
     pub leading_gain: Option<Value>,
+    /// A finite, nonzero in-band sample to normalize the pole-zero product.
+    /// Absent for a zero response or if only an endpoint gain is available.
+    pub reference: Option<PzReference>,
     /// Ohms or dimensionless.
     pub gain_unit: SignalUnit,
 }

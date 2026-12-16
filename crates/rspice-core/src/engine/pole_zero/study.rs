@@ -108,7 +108,8 @@ impl Engine {
         self.ensure_result_values(
             result
                 .retained_value_count()
-                .saturating_add(study.sites.len().saturating_mul(3)),
+                .saturating_add(study.sites.len().saturating_mul(3))
+                .saturating_add(if study.reference.is_some() { 3 } else { 0 }),
         )?;
         if matches!(method, PzMethod::Sampled { .. }) {
             // The pencil variable u=z−1 places sampled DC at u=0.
@@ -125,6 +126,7 @@ impl Engine {
             zeros: result.zeros,
             dc_gain: result.dc_gain,
             leading_gain: result.hf_gain,
+            reference: study.reference,
             gain_unit: result.gain_unit,
         })
     }
