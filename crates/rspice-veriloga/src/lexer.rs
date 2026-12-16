@@ -726,9 +726,10 @@ pub struct Lexer<'a> {
     source_id: SourceId,
     chars: std::iter::Peekable<std::str::CharIndices<'a>>,
     pos: usize,
-    /// A bare number immediately after `#` is the delay. An apostrophe
-    /// following it starts the assigned value, even without whitespace.
-    after_hash: bool,
+    /// In `q = #5'hfa` and `q <= #5'hfa` the apostrophe starts the RHS.
+    /// Standalone delays still accept a sized literal such as `#64'hff`.
+    after_assignment: bool,
+    intra_assignment_delay: bool,
     /// The reserved-word set in force (IEEE 1800-2017 section 22.14), which
     /// the preprocessor's markers set.
     keywords: crate::keyword_sets::KeywordSet,
@@ -745,7 +746,8 @@ impl<'a> Lexer<'a> {
             source_id,
             chars: source.char_indices().peekable(),
             pos: 0,
-            after_hash: false,
+            after_assignment: false,
+            intra_assignment_delay: false,
             keywords: crate::keyword_sets::KeywordSet::VerilogAms,
             element: None,
         }
@@ -769,7 +771,9 @@ impl<'a> Lexer<'a> {
     pub fn next_token(&mut self) -> Result<Token, LexerError> {
         loop {
             if let Some(token) = self.next_token_or_marker()? {
-                self.after_hash = token.kind == TokenKind::Hash;
+                self.intra_assignment_delay =
+                    self.after_assignment && token.kind == TokenKind::Hash;
+                self.after_assignment = matches!(token.kind, TokenKind::Assign_ | TokenKind::Le);
                 self.track_element(&token);
                 return Ok(token);
             }
@@ -1201,7 +1205,7 @@ impl<'a> Lexer<'a> {
         while let Some(ch) = self.peek_char() {
             if ch.is_ascii_digit() || ch == '_' {
                 self.advance();
-            } else if !self.after_hash
+            } else if !self.intra_assignment_delay
                 && !has_dot
                 && !has_exp
                 && (ch == '\'' || ch.is_whitespace())

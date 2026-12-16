@@ -2031,8 +2031,23 @@ fn an_intra_assignment_delay_writes_the_value_read_before_it() {
 
 #[test]
 fn a_bare_delay_does_not_consume_the_width_of_the_assigned_value() {
+    let mut standalone =
+        Harness::new("initial begin #64'hFFFFFFFFFFFFFFFF $display(\"late\"); end");
+    let wait = expect_suspended(standalone.run());
+    assert_eq!(*wait.wait(), DigitalWaitRequest::Delay(i64::MAX));
+
+    let mut nba = Harness::new("reg [7:0] q; initial q <= #5'hfa;");
+    expect_finished(nba.run());
+    let captured = &nba.store.deferred[0];
+    assert_eq!(captured.wait, Some(DigitalWaitRequest::Delay(5)));
+    assert_eq!(
+        captured.value,
+        DigitalUpdate::FourState(FourStateValue::from_u64(8, 0xfa))
+    );
+
     for (assignment, delay, bits) in [
         ("#5'hfa", 5, "11111010"),
+        ("#5'hfa + 1", 5, "11111011"),
         ("#2_0 'D 3", 20, "00000011"),
         ("#7 /* delay */ 'h 7f", 7, "01111111"),
         ("#2 3 'd 7", 2, "00000111"),
