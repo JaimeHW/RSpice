@@ -2674,7 +2674,7 @@ endmodule"#;
             crate::device::VerilogADevice::try_new("coupled", std::sync::Arc::new(model), &[1, 0])
                 .unwrap();
         device.try_set_internal_node_indices(&[2]).unwrap();
-        device.update_voltages(&[3.0, 4.0]);
+        device.update_all_voltages(&[3.0, 4.0]);
         // I(p,n) = x, and x' - 2 V(p,n) = 0 is a separate solver row.
         assert_eq!(device.try_evaluate().unwrap(), [4.0, -6.0]);
     }

@@ -4062,9 +4062,34 @@ endmodule
     #[test]
     fn wasm_emitted_table_grid_preserves_both_axes_and_the_mixed_partial() {
         use super::abi::FRAME_RESULT_OFFSET;
+        use crate::codegen::StampIndex;
         let source = r#"module product(x,y);inout x,y; electrical x,y;real t;
             analog begin t=$table_model(V(x),V(y),"0 0 0;0 2 0;2 0 0;2 2 4");
             I(x)<+t; I(y)<+ddx(t,V(x)); end endmodule"#;
+        let model = VerilogACompiler::default()
+            .compile_runtime(source, Some("product"))
+            .unwrap()
+            .model;
+        let mut expected = vec![];
+        for (stamp, partials) in [[1.5, 1.25], [0.0, 1.0]].into_iter().enumerate() {
+            // Each partial stamps a terminal and its opposite ground return.
+            let mut seen = [[false; 2]; 2];
+            for (entry, jac) in model.stamp_programs[stamp]
+                .jacobian_programs
+                .iter()
+                .enumerate()
+            {
+                let StampIndex::Terminal(col) = jac.col else {
+                    panic!("expected x or y column");
+                };
+                let ground = matches!(jac.row, StampIndex::Ground);
+                assert!(ground || matches!(jac.row, StampIndex::Terminal(row) if row == stamp));
+                assert_eq!(jac.sign, if ground { -1.0 } else { 1.0 });
+                seen[col][usize::from(ground)] = true;
+                expected.push((stamp, entry, partials[col]));
+            }
+            assert_eq!(seen, [[true; 2]; 2]);
+        }
         for postfix in [false, true] {
             let mut harness = FusedKernelHarness::for_source_with_plan(source, "product", postfix);
             harness.reset();
@@ -4072,13 +4097,14 @@ endmodule
             harness.write_f64(FusedKernelHarness::VOLTAGES as usize + 8, 1.5);
             harness.call_assignments();
             harness.call_prelude();
-            for (entry, expected) in [
+            let mut checks = vec![
                 (harness.stamp_value_export(0), 1.875),
-                (harness.jacobian_export(0, 0), 1.5),
-                (harness.jacobian_export(0, 1), 1.25),
                 (harness.stamp_value_export(1), 1.5),
-                (harness.jacobian_export(1, 1), 1.0),
-            ] {
+            ];
+            for &(stamp, entry, value) in &expected {
+                checks.push((harness.jacobian_export(stamp, entry), value));
+            }
+            for (entry, expected) in checks {
                 assert_eq!(harness.call(&entry), 0);
                 assert_eq!(
                     harness.read_f64(FRAME_RESULT_OFFSET as usize),
