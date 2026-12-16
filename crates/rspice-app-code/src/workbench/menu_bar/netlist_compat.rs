@@ -31,8 +31,8 @@ pub fn spice_export(
     workspace: &crate::state::ProjectWorkspace,
     libraries: &[ModelLibraryVerilogAFiles],
     deck_stem: &str,
-) -> NetlistExport {
-    let (relocated, sources) = relocated_sources(spice_netlist, workspace, libraries, deck_stem);
+) -> Result<NetlistExport, String> {
+    let (relocated, sources) = relocated_sources(spice_netlist, workspace, libraries, deck_stem)?;
     let mut netlist = spice_netlist
         .lines()
         .map(|line| relocated_veriloga_line(line, &relocated))
@@ -41,7 +41,7 @@ pub fn spice_export(
     if spice_netlist.ends_with('\n') {
         netlist.push('\n');
     }
-    NetlistExport { netlist, sources }
+    Ok(NetlistExport { netlist, sources })
 }
 
 /// Where each Verilog-A source the deck names by deck key is written, by its
@@ -58,7 +58,7 @@ fn relocated_sources(
     workspace: &crate::state::ProjectWorkspace,
     libraries: &[ModelLibraryVerilogAFiles],
     deck_stem: &str,
-) -> (HashMap<String, Relocated>, Vec<ExportedSource>) {
+) -> Result<(HashMap<String, Relocated>, Vec<ExportedSource>), String> {
     let project = workspace.content.project.id();
     let registry = &workspace.content.project_sources;
     let mut relocated = HashMap::new();
@@ -74,40 +74,12 @@ fn relocated_sources(
         }
         if let Some(bundle) = registry.veriloga_bundle_for_source_key(project, &key) {
             let folder = source_folder(deck_stem, bundle, &mut folders);
-            // A source kept in files goes out laid out as it is around its
-            // main file.
-            let exported = |logical: &str| {
-                let shown = bundle.shown_path(logical);
-                if std::path::Path::new(&shown).is_absolute() {
-                    logical.to_owned()
-                } else {
-                    shown
-                }
-            };
-            let root = format!("{folder}/{}", exported(bundle.root().logical_path()));
-            sources.push(ExportedSource {
-                relative_path: root.clone(),
-                content: bundle.root().content().to_owned(),
-            });
-            sources.extend(bundle.files().iter().map(|file| ExportedSource {
-                relative_path: format!("{folder}/{}", exported(file.logical_path())),
-                content: file.content().to_owned(),
+            let source = rspice_simulation::project_veriloga::source_profile::export_project_veriloga_source(project, bundle, line, &folder)?;
+            sources.extend(source.files.into_iter().map(|file| ExportedSource {
+                relative_path: file.logical_path,
+                content: file.source,
             }));
-            // The source compiles in the project under its build profile's
-            // macros; outside it the card has to carry them.
-            let defines =
-                rspice_simulation::project_veriloga::build_profile::resolve_veriloga_build_profile(
-                    bundle,
-                )
-                .map(|resolved| resolved.profile.preprocessor.defines)
-                .unwrap_or_default();
-            relocated.insert(
-                key,
-                Relocated {
-                    path: root,
-                    defines: defines.into_iter().collect(),
-                },
-            );
+            relocated.insert(key, Relocated::Project(source.directive));
             continue;
         }
         let Some((index, library)) = libraries
@@ -140,49 +112,36 @@ fn relocated_sources(
         });
         relocated.insert(
             key,
-            Relocated {
-                path: format!("{folder}/{}", library.root),
-                defines: Vec::new(),
-            },
+            Relocated::Library(format!("{folder}/{}", library.root)),
         );
     }
-    (relocated, sources)
+    Ok((relocated, sources))
 }
 
-/// Where a source the deck names is written, and the macros it compiles
-/// under.
-struct Relocated {
-    /// Relative to the deck, with `/` separators.
-    path: String,
-    /// The build profile's `define`s, by name, with their values.
-    defines: Vec<(String, String)>,
+enum Relocated {
+    Project(String),
+    Library(String),
 }
 
-/// A `.veriloga` card naming a relocated source by its new path, keeping
-/// the module name the card gives it, and carrying as `define=` the macros
-/// the project compiles the source under.
 fn relocated_veriloga_line(line: &str, relocated: &HashMap<String, Relocated>) -> String {
     let Some((key, target)) = parse_veriloga_include_path(line)
         .and_then(|key| relocated.get(&key).map(|target| (key, target)))
     else {
         return line.to_owned();
     };
-    let quoted = quote_netlist_path(&key);
-    let mut card = if line.contains(&quoted) {
-        line.replacen(&quoted, &quote_netlist_path(&target.path), 1)
-    } else {
-        line.replacen(&key, &quote_netlist_path(&target.path), 1)
-    };
-    for (name, value) in &target.defines {
-        if value.is_empty() {
-            card.push_str(&format!(" define={name}"));
-        } else {
-            card.push_str(&format!(" define={name}={value}"));
+    match target {
+        Relocated::Project(directive) => directive.clone(),
+        Relocated::Library(path) => {
+            let quoted = quote_netlist_path(&key);
+            let written = if line.contains(&quoted) {
+                &quoted
+            } else {
+                &key
+            };
+            line.replacen(written, &quote_netlist_path(path), 1)
         }
     }
-    card
 }
-
 /// `<deck>_veriloga/<cell>`, the way a library keeps one folder per cell.
 fn source_folder(
     deck_stem: &str,
@@ -267,22 +226,62 @@ mod tests {
     /// project compiles it under, so the deck compiles it the same way.
     #[test]
     fn an_exported_card_carries_the_build_profiles_defines() {
-        let relocated = HashMap::from([(
-            "__rspice_project__/p/b/amp.va".to_owned(),
-            Relocated {
-                path: "amp_veriloga/amp/amp.va".to_owned(),
-                defines: vec![
-                    ("FAST".to_owned(), String::new()),
-                    ("GAIN".to_owned(), "10".to_owned()),
-                ],
-            },
-        )]);
+        use rspice_design::project_sources::{
+            ProjectSourceBundle, ProjectSourceDependency, ProjectSourceFile, ProjectSourceOwner,
+            project_veriloga_bundle_source_key,
+        };
+        use rspice_simulation::project_veriloga::{
+            build_profile::VerilogABuildProfile, source_profile::export_project_veriloga_source,
+        };
+        let mut profile = VerilogABuildProfile::starter("amp");
+        profile.preprocessor.undefines.push("LEGACY".to_owned());
+        profile
+            .preprocessor
+            .defines
+            .insert("FAST".to_owned(), String::new());
+        profile
+            .preprocessor
+            .defines
+            .insert("GAIN".to_owned(), "10".to_owned());
+        let bundle = ProjectSourceBundle::try_new_with_build_profile(
+            ProjectSourceOwner::ProjectWide,
+            "amp.va",
+            "module amp; endmodule\n",
+            [ProjectSourceFile::try_new("build.toml", profile.to_toml().unwrap()).unwrap()],
+            [ProjectSourceDependency::try_new("amp.va", "build.toml").unwrap()],
+            Some("build.toml".to_owned()),
+        )
+        .unwrap();
+        let project = rspice_vocabulary::product::ProjectId::new();
+        let key = project_veriloga_bundle_source_key(project, &bundle, "amp").unwrap();
+        let line = format!(".VeRiLoGa \"{key}\" AmpAlias");
+        let folder = "amp_veriloga/amp";
+        let card = export_project_veriloga_source(project, &bundle, &line, folder)
+            .unwrap()
+            .directive;
+        let relocated = HashMap::from([(key, Relocated::Project(card))]);
+        let exported = relocated_veriloga_line(&line, &relocated);
+        let source = rspice_core::netlist::parse_veriloga_source_directive(&exported)
+            .expect("the exported card parses");
         assert_eq!(
-            relocated_veriloga_line(
-                ".VERILOGA \"__rspice_project__/p/b/amp.va\" amp",
-                &relocated
-            ),
-            ".VERILOGA \"amp_veriloga/amp/amp.va\" amp define=FAST define=GAIN=10"
+            source.file_path,
+            std::path::Path::new(folder).join("amp.va")
+        );
+        assert!(
+            source
+                .model_name
+                .as_deref()
+                .is_some_and(|name| name.eq_ignore_ascii_case("AmpAlias"))
+        );
+        assert_eq!(source.selected_module.as_deref(), Some("amp"));
+        assert_eq!(source.include_paths, [std::path::PathBuf::from(folder)]);
+        assert_eq!(source.undefines, profile.preprocessor.undefines);
+        assert_eq!(
+            source.defines,
+            [
+                ("FAST".to_owned(), Some(String::new())),
+                ("GAIN".to_owned(), Some("10".to_owned())),
+            ]
         );
         assert_eq!(
             relocated_veriloga_line(".VERILOGA \"elsewhere.va\" amp", &relocated),

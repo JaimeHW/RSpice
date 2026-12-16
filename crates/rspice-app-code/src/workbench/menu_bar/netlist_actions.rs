@@ -182,23 +182,27 @@ pub fn action_export_netlist_with_io(
     record_netlist_warnings_in(model, exported.warnings.clone());
     // Where a saved file cannot be opened again, a netlist that names its
     // Verilog-A sources beside it is refused before the file is asked for.
-    if !io.saved_paths_are_reopenable()
-        && !super::netlist_compat::spice_export(
+    if !io.saved_paths_are_reopenable() {
+        match super::netlist_compat::spice_export(
             &exported.netlist,
             &model.workspace,
             &exported.model_library_veriloga,
             "netlist",
-        )
-        .sources
-        .is_empty()
-    {
-        model.report_failure(
-            failed,
-            messages.text(MessageId::NetlistExportVerilogANeedsZip),
-        );
-        return;
+        ) {
+            Ok(export) if export.sources.is_empty() => {}
+            Ok(_) => {
+                model.report_failure(
+                    failed,
+                    messages.text(MessageId::NetlistExportVerilogANeedsZip),
+                );
+                return;
+            }
+            Err(error) => {
+                model.report_failure(failed, error);
+                return;
+            }
+        }
     }
-
     let extension = "spice";
     let default_name = format!("{}.{extension}", model.export_file_stem("circuit"));
     let filter_name = messages.text(MessageId::NetlistNetlistFilter);
@@ -217,12 +221,18 @@ pub fn action_export_netlist_with_io(
             let deck_stem = path
                 .file_stem()
                 .map_or_else(|| "netlist".into(), |stem| stem.to_string_lossy());
-            let export = super::netlist_compat::spice_export(
+            let export = match super::netlist_compat::spice_export(
                 &exported.netlist,
                 &model.workspace,
                 &exported.model_library_veriloga,
                 &deck_stem,
-            );
+            ) {
+                Ok(export) => export,
+                Err(error) => {
+                    model.report_failure(failed, error);
+                    return;
+                }
+            };
             let (netlist_content, sources) = (export.netlist, export.sources);
             if !sources.is_empty() && !io.saved_paths_are_reopenable() {
                 model.report_failure(

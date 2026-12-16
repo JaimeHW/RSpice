@@ -1,7 +1,7 @@
 //! File ▸ Export ▸ Netlist on the application: the SPICE export run outside
 //! the application against the application's own run.
 
-use crate::workbench::app::veriloga_flow_tests::{MODULE, run_plan, wired_device};
+use crate::workbench::app::veriloga_flow_tests::{CELL, MODULE, run_plan, wired_device};
 use rspice_app_code::workbench::menu_bar::netlist_actions::action_export_netlist_with_io;
 use rspice_app_services::workbench::workflows::export_workflow::ExportWorkflowIo;
 
@@ -100,23 +100,48 @@ fn a_spice_export_moved_whole_runs_as_the_application_runs_the_design() {
             .any(|line| line.trim_start().to_ascii_lowercase().starts_with(".tran")),
         "the deck carries the plan's transient:\n{deck}"
     );
-    let (relative, alias) = deck
+    let mut sources = deck
         .lines()
-        .find_map(|line| {
-            let rest = line.strip_prefix(".VERILOGA ")?;
-            let (path, alias) = rest.trim_start_matches('"').split_once("\" ")?;
-            Some((path.to_owned(), alias.trim().to_owned()))
-        })
+        .filter_map(rspice_core::netlist::parse_veriloga_source_directive);
+    let source = sources
+        .next()
         .unwrap_or_else(|| panic!("the deck names its source:\n{deck}"));
-    assert!(!std::path::Path::new(&relative).is_absolute(), "{relative}");
+    assert!(sources.next().is_none(), "one source expected:\n{deck}");
+
+    let model = &user.app.state.model;
+    let binding = rspice_design::hierarchy::project_veriloga_binding_for_view(
+        model.workspace.content.project.id(),
+        &model.workspace.content.project_sources,
+        model.library_manager.catalog(),
+        &device.view,
+    )
+    .expect("the device has a project source");
+    let alias = source.model_name.as_deref().expect("source alias");
+    assert!(
+        alias.eq_ignore_ascii_case(binding.netlist_alias()),
+        "{deck}"
+    );
     assert_eq!(
-        std::fs::read_to_string(moved.join(&relative)).expect("the source is beside the deck"),
+        source.selected_module.as_deref(),
+        Some(binding.selected_module())
+    );
+    let folder = std::path::Path::new("amp_veriloga").join(CELL);
+    assert_eq!(source.file_path, folder.join(format!("{CELL}.va")));
+    assert_eq!(source.include_paths, [folder]);
+    assert!(source.defines.is_empty() && source.undefines.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(moved.join(&source.file_path))
+            .expect("the source is beside the deck"),
         MODULE
     );
     let out = deck
         .lines()
-        .map(|line| line.split(' ').collect::<Vec<_>>())
-        .find(|tokens| tokens.len() > 5 && tokens[5].eq_ignore_ascii_case(&alias))
+        .map(|line| line.split_whitespace().collect::<Vec<_>>())
+        .find(|tokens| {
+            tokens.len() > 5
+                && tokens[0].starts_with(['X', 'x'])
+                && tokens[5].eq_ignore_ascii_case(alias)
+        })
         .map(|tokens| tokens[3].to_owned())
         .unwrap_or_else(|| panic!("the deck instantiates {alias}:\n{deck}"));
 
