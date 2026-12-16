@@ -9276,6 +9276,51 @@ fn generated_models_state_whether_harmonic_balance_can_sample_them() {
             Some("`t` is read before it is assigned on a path its parameters do not rule out"),
             "",
         ),
+        // Short-circuit lowering joins numeric constants and predicates.
+        // Any nonzero parameter enables the common setup in a junction.
+        (
+            17,
+            "parameter real a=2,b=3,c=4; real x;",
+            "if (!(a==0.0 && b==0.0 && c==0.0)) x=V(p,n); \
+             if (a!=0.0) I(p,n)<+x; if (b!=0.0) I(p,n)<+x; if (c!=0.0) I(p,n)<+x; \
+             x=V(p,n)*V(p,n); I(p,n)<+x;",
+            None,
+            "",
+        ),
+        // The first comparison reads x when the parameter disables this
+        // branch. Then neither the clip nor any other assignment can run.
+        (
+            18,
+            "parameter integer mode=1; parameter real v=1; real x;",
+            "if (mode!=0) x=v; if (x<0.2 && mode!=0) x=0.2; \
+             if (x>1.2 && mode!=0) x=1.2; if (mode!=0) I(p,n)<+x;",
+            None,
+            "",
+        ),
+        // Reversing the parameter test allows the clip to update a kept
+        // value with the signal, even while the setup is disabled.
+        (
+            19,
+            "parameter integer mode=1; real x;",
+            "if (mode!=0) x=1; if (x<0.2 && mode==0) x=V(p,n); I(p,n)<+x;",
+            Some("`x` is read before it is assigned on a path its parameters do not rule out"),
+            "",
+        ),
+        // Setting the last operand alone must also enable the assignment.
+        (
+            20,
+            "parameter integer a=0,b=0,c=1; real x;",
+            "if (a!=0 || b!=0 || c!=0) x=V(p,n); if (c!=0) I(p,n)<+x; x=-V(p,n); I(p,n)<+x;",
+            None,
+            "",
+        ),
+        (
+            21,
+            "parameter integer a=0,b=0; real x;",
+            "if (a!=0 && (b!=0 || V(p,n)>0)) x=V(p,n); if (a!=0) I(p,n)<+x;",
+            Some("`x` is read before it is assigned on a path its parameters do not rule out"),
+            "",
+        ),
     ] {
         let source = format!(
             "module hb_admission(p,n); inout p,n; electrical p,n; {declarations} analog begin \
