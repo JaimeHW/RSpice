@@ -17,7 +17,7 @@ fn generated_host_tasks_deliver_only_accepted_calls_and_resume_once() {
         analog begin
             if (V(x)>0) $display("before %g", V(x));
             if (V(x)>1) $stop(2);
-            if (V(x)>2) $fatal(0, "too high %g", V(x));
+            if (V(x)>2 || V(x)<-2) $fatal(0, "too high %g", V(x));
             if (V(x)>3) $finish;
             I(x)<+V(x);
         end

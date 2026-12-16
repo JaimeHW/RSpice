@@ -5690,10 +5690,13 @@ let idtmod_branch_derivative = |primal: f64, ic: f64, modulus: f64, offset: f64,
             let _ = writeln!(
                 extensions.impl_methods,
                 r#"    /// Deliver the entire accepted queue to the analysis host, in execution order.
-    /// The host owns formatting and run control, including the exit status of a fatal call.
-    pub fn visit_accepted_analog_tasks(&mut self, instance:&str, model:&str, consume:&mut dyn FnMut({runtime}::AnalogTaskEvent<'_>)) {{
-        for call in self.drain_analog_tasks() {{
-            consume({runtime}::AnalogTaskEvent {{ instance, model, call, source: None, files: None }});
+    /// The host formats calls and honors the first termination and batch status.
+    pub fn dispatch_accepted_analog_tasks(&mut self, instance:&str, model:&str,
+        consume: Option<&mut dyn FnMut({runtime}::AnalogTaskEvent<'_>)>
+    ) -> Result<{runtime}::GeneratedTaskStatus, {runtime}::AnalogEffectError> {{
+        match self.analog_effects.as_mut() {{
+            Some(journal) => journal.dispatch_accepted(instance, model, consume),
+            None => Ok(Default::default()),
         }}
     }}"#
             );

@@ -59,7 +59,8 @@ pub use simparam::{GeneratedSimulationParameters, SimulationParameter};
 
 pub use analog_effects::{
     AnalogEffectError, AnalogEffectJournal, AnalogEffectLimits, AnalogTaskArgument,
-    AnalogTaskEvent, AnalogTaskInvocation, AnalogTaskKind, AnalogTaskSource,
+    AnalogTaskEvent, AnalogTaskInvocation, AnalogTaskKind, AnalogTaskSource, GeneratedTaskStatus,
+    GeneratedTermination,
 };
 pub use analog_files::{
     AnalogFileOpen, AnalogFileTable, AnalogFileWrite, AnalogScan, AnalogScanValue,

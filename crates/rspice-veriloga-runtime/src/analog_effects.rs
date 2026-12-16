@@ -4,8 +4,11 @@
 //! publishes them to the host; another Newton evaluation replaces the candidate
 //! calls. `$debug` and `$fdebug` are the exception: every evaluation's calls
 //! are kept, a rejected point's included, and the next acceptance publishes
-//! them. Tasks whose semantics require immediate delivery, including `$fatal`,
-//! must use the host's immediate diagnostic path instead of this journal.
+//! them. Batch run control, including `$fatal`, belongs to the accepted
+//! execution point, never a rejected solver iteration.
+
+mod generated;
+pub use generated::{GeneratedTaskStatus, GeneratedTermination};
 
 use std::fmt;
 
@@ -207,6 +210,7 @@ pub enum AnalogEffectError {
     CallLimit,
     ArgumentLimit,
     AllocationFailed,
+    MissingTaskHost,
 }
 
 impl fmt::Display for AnalogEffectError {
@@ -218,6 +222,9 @@ impl fmt::Display for AnalogEffectError {
             Self::CallLimit => "analog system tasks exceeded the pending-call limit",
             Self::ArgumentLimit => "analog system tasks exceeded the argument-memory limit",
             Self::AllocationFailed => "could not allocate analog system-task delivery storage",
+            Self::MissingTaskHost => {
+                "generated Verilog-A tasks require an accepted-event host callback"
+            }
         })
     }
 }
