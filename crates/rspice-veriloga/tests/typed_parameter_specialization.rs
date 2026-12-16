@@ -1,6 +1,7 @@
 //! Exact scalar source specialization and its numeric ABI boundary.
 use rspice_veriloga::canonical_ir::digital::DigitalInitialValue;
 use rspice_veriloga::canonical_ir::digital_value::FourStateValue;
+use rspice_veriloga::four_state::{FourStateBit, MAX_FOUR_STATE_WIDTH};
 use rspice_veriloga::{CompilerOptions, NoPipelineControl, ScalarParameterValue, VerilogACompiler};
 
 fn compiler() -> VerilogACompiler {
@@ -434,20 +435,6 @@ fn typed_overrides_refuse_invalid_inputs_and_ambiguous_aliases() {
             ("P", ScalarParameterValue::Integer(1)),
             ("BITS", ScalarParameterValue::Integer(2)),
         ],
-        vec![(
-            "P",
-            ScalarParameterValue::Bits {
-                value: FourStateValue::zero(0),
-                signed: false,
-            },
-        )],
-        vec![(
-            "P",
-            ScalarParameterValue::Bits {
-                value: FourStateValue::zero(65_537),
-                signed: false,
-            },
-        )],
     ] {
         assert!(
             compiler
@@ -457,6 +444,54 @@ fn typed_overrides_refuse_invalid_inputs_and_ambiguous_aliases() {
                     &NoPipelineControl
                 )
                 .is_err()
+        );
+    }
+}
+
+#[test]
+fn typed_packed_overrides_preserve_the_maximum_width_and_reject_invalid_widths() {
+    let compiler = compiler();
+    let runtime = compiler
+        .compile_runtime(
+            "module exact(q); parameter P=0; output reg q=P; endmodule",
+            None,
+        )
+        .unwrap();
+    let specialize = |value| {
+        let bits = ScalarParameterValue::Bits {
+            value,
+            signed: false,
+        };
+        compiler.specialize_mixed_runtime_typed(
+            &runtime.canonical_ir,
+            &[("P", bits)],
+            &NoPipelineControl,
+        )
+    };
+
+    let mut value = FourStateValue::zero(MAX_FOUR_STATE_WIDTH);
+    value.set_bit(MAX_FOUR_STATE_WIDTH - 1, FourStateBit::HighImpedance);
+    value.set_bit(0, FourStateBit::One);
+    let report = specialize(value).unwrap();
+    let exact = &report.abi.elaboration_parameters[0].value;
+    assert_eq!(exact.width(), MAX_FOUR_STATE_WIDTH);
+    assert_eq!(
+        exact.bit(MAX_FOUR_STATE_WIDTH - 1),
+        FourStateBit::HighImpedance
+    );
+    assert_eq!(
+        initial(&report, "q"),
+        DigitalInitialValue::FourState(bits("1'b1"))
+    );
+    report.validate_integrity().unwrap();
+
+    for width in [0, MAX_FOUR_STATE_WIDTH + 1] {
+        let error = specialize(FourStateValue::zero(width))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("supported packed width"),
+            "width {width}: {error}"
         );
     }
 }
@@ -1450,15 +1485,15 @@ module parent(p); inout p; electrical p; leaf #(.P(2)) child(p); endmodule"#,
             .iter()
             .any(|parameter| parameter.name.ends_with("_A") && parameter.is_array)
     );
+    let oversized = format!(
+        "module bad(q); parameter [{MAX_FOUR_STATE_WIDTH}:0] P=0; output reg q=0; endmodule"
+    );
     for (source, expected) in [
         (
             "module bad(q); parameter [1.5:0] P=0; output reg q=0; endmodule",
             "packed bounds require known integer",
         ),
-        (
-            "module bad(q); parameter [131072:0] P=0; output reg q=0; endmodule",
-            "supported packed width",
-        ),
+        (oversized.as_str(), "supported packed width"),
         (
             "module bad(q); parameter [W:0] P=0; parameter W=P; output reg q=0; endmodule",
             "cyclic",
