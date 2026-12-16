@@ -770,6 +770,9 @@ pub struct HdlTestbenchOptions {
     pub timing_checks: bool,
     /// `` `include `` search directories.
     pub include_dirs: Vec<std::path::PathBuf>,
+    /// Select one top module (the testbench equivalent of Icarus `-s`).
+    /// By default all modules that nothing instantiates run together.
+    pub top_module: Option<String>,
     pub schedule: HdlSchedule,
     /// The run ends at the first tick past this one. `None` is the exact tick
     /// range's limit.
@@ -788,6 +791,7 @@ impl Default for HdlTestbenchOptions {
             path_delays: true,
             timing_checks: true,
             include_dirs: Vec::new(),
+            top_module: None,
             schedule: HdlSchedule::default(),
             tick_ceiling: None,
         }
@@ -843,8 +847,13 @@ pub struct HdlTestbenchReport {
 /// The modules a source declares, in order, and the ones it instantiates.
 fn declared_modules(
     source: &str,
+    options: &HdlTestbenchOptions,
 ) -> Result<(Vec<String>, std::collections::BTreeSet<String>), DigitalRunError> {
     use rspice_veriloga::lexer::{Lexer, TokenKind};
+    if let Some(top) = &options.top_module {
+        // The compiler validates the selected name and elaborates its children.
+        return Ok((vec![top.clone()], Default::default()));
+    }
     let mut sources = rspice_veriloga::SourceMap::new();
     let id = sources.add_source("unit", source);
     let tokens =
@@ -892,7 +901,8 @@ fn declared_modules(
 ///
 /// Every source is one compilation unit, read in order, so macros and
 /// `timescale` carry from one file into the next (IEEE 1364-2005 sections
-/// 19.3 and 19.8). Every module no other module instantiates is a root, and
+/// 19.3 and 19.8). Unless `top_module` selects one root, every module
+/// no other module instantiates is a root, and
 /// the roots are linked into one design and run on the same host, effects and
 /// interpreter the mixed coordinator drives — only the coupled trial is
 /// absent — until `$finish`, `$stop`, event exhaustion, or the tick ceiling.
@@ -916,20 +926,31 @@ pub fn run_digital_testbench(
         delay_select: compiler_delay_select(options.delay_select),
         ..CompilerOptions::default()
     });
-    // A process and a system call are placed in the file they were written
-    // in, not in the unit the files were joined into.
-    let newlines: Vec<usize> = unit
-        .bytes()
-        .enumerate()
-        .filter(|(_, byte)| *byte == b'\n')
-        .map(|(at, _)| at)
-        .collect();
+    // An include may supply the entire design. Discover and compile the
+    // roots in one expansion, retaining file and line for included calls.
+    let prepared = compiler
+        .prepare_testbench(&unit)
+        .map_err(|error| DigitalRunError::Compile {
+            detail: error.to_string(),
+        })?;
     let locate = |span: rspice_veriloga::canonical_ir::SourceSpanRef| {
-        let offset = span.start as usize;
-        if span.source_file_id != 0 || offset > unit.len() {
+        if span.source_file_id != 0 {
             return None;
         }
-        let line = newlines.partition_point(|at| *at < offset) as u32;
+        let (path, line) = prepared.origin(span.start as usize)?;
+        let line = u32::try_from(line).ok()?;
+        if path != std::path::Path::new("<input>") {
+            let path = options
+                .run_directory
+                .as_deref()
+                .and_then(|root| path.strip_prefix(root).ok())
+                .unwrap_or(path);
+            return Some(rspice_veriloga::canonical_ir::digital::DigitalSourceLine {
+                file: path.to_string_lossy().as_ref().into(),
+                line,
+            });
+        }
+        let line = line.checked_sub(1)?;
         let (start, file) = starts.iter().rev().find(|(start, _)| *start <= line)?;
         Some(rspice_veriloga::canonical_ir::digital::DigitalSourceLine {
             file: file.as_str().into(),
@@ -937,12 +958,12 @@ pub fn run_digital_testbench(
         })
     };
     let mut plans = Vec::new();
-    let (declared, mut instantiated) = declared_modules(&unit)?;
+    let (declared, mut instantiated) = declared_modules(prepared.source(), options)?;
     // A unit that declares no module still goes through the front end: a
     // directive, an included file or a primitive in it can be in error, and
     // only the absence of a module is the absence of a design.
     if declared.is_empty() {
-        match compiler.compile_canonical_ir_module(&unit, None) {
+        match prepared.compile(None) {
             Err(rspice_veriloga::CompileError::ModuleSelection(_)) | Ok(_) => {}
             Err(error) => {
                 return Err(DigitalRunError::Compile {
@@ -958,11 +979,12 @@ pub fn run_digital_testbench(
         .into_iter()
         .filter(|module| !instantiated.contains(module))
     {
-        let artifact = compiler
-            .compile_canonical_ir_module(&unit, Some(&module))
-            .map_err(|error| DigitalRunError::Compile {
-                detail: error.to_string(),
-            })?;
+        let artifact =
+            prepared
+                .compile(Some(&module))
+                .map_err(|error| DigitalRunError::Compile {
+                    detail: error.to_string(),
+                })?;
         if !artifact.mir.equations.is_empty() || !artifact.digital.absdelta.is_empty() {
             return Err(DigitalRunError::MixedSignalModule {
                 module,

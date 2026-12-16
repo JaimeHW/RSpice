@@ -41,10 +41,10 @@
 //! RSpice rejects with a language error is a `pass`; one it refuses by name
 //! is `refused`.
 //!
-//! A row's detail opens with `testbench gap: ...` when Icarus's run of the test
-//! sets up something the testbench entry point has no option for, a root
-//! module (`-s`) or a define ([`select::testbench_gap`]). The test still runs,
-//! as the entry point allows, and its outcome is recorded like any other.
+//! The worker honors the list's root selection (`-s`). A row's detail opens
+//! with `testbench gap: ...` when the source checks an Icarus-specific macro
+//! that RSpice leaves undefined ([`select::testbench_gap`]). The test still
+//! runs and its outcome is recorded like any other.
 
 pub mod icarus;
 pub mod judge;

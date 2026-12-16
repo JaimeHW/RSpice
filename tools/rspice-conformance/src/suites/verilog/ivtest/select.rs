@@ -227,17 +227,11 @@ pub fn candidates(root: &Path) -> Result<Vec<Candidate>, String> {
 /// What Icarus's run of a test sets up that `run_digital_testbench` has no
 /// option for:
 ///
-/// - a root module the list names (`-s`); the entry point elaborates every
-///   module nothing instantiates;
 /// - a macro the source tests with `` `ifdef ``, `` `ifndef `` or
 ///   `` `elsif `` that Icarus's run defines: `__ICARUS__`, which the compiler
 ///   predefines, and `__ICARUS_UNSIZED__`, which the text lists' runner
 ///   passes (`-D`) to every test it compiles.
 pub fn testbench_gap(entry: &Entry, code: &str) -> Option<String> {
-    let mut gaps = Vec::new();
-    if let Some(module) = &entry.module {
-        gaps.push(format!("no root selection (-s {module})"));
-    }
     let defined: &[&str] = match entry.list {
         SourceList::Vvp => &["__ICARUS__"],
         SourceList::Vlg | SourceList::Synth => &["__ICARUS__", "__ICARUS_UNSIZED__"],
@@ -247,10 +241,7 @@ pub fn testbench_gap(entry: &Entry, code: &str) -> Option<String> {
         .copied()
         .filter(|name| tests_macro(code, name))
         .collect();
-    if !tested.is_empty() {
-        gaps.push(format!("no defines ({})", tested.join(", ")));
-    }
-    (!gaps.is_empty()).then(|| format!("testbench gap: {}", gaps.join(", ")))
+    (!tested.is_empty()).then(|| format!("testbench gap: no defines ({})", tested.join(", ")))
 }
 
 /// Whether a conditional-compilation directive tests the macro `name`.
@@ -1162,7 +1153,7 @@ mod tests {
         assert_eq!(testbench_gap(&vlg, "module m; endmodule"), None);
         assert_eq!(
             testbench_gap(&entry(SourceList::Vlg, Some("main")), "").as_deref(),
-            Some("testbench gap: no root selection (-s main)")
+            None
         );
         assert_eq!(
             testbench_gap(
@@ -1195,7 +1186,7 @@ mod tests {
                 "`ifndef __ICARUS__ `endif"
             )
             .as_deref(),
-            Some("testbench gap: no root selection (-s top), no defines (__ICARUS__)")
+            Some("testbench gap: no defines (__ICARUS__)")
         );
     }
 

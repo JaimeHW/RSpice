@@ -87,6 +87,8 @@ pub struct CaseSpec {
     /// The source, relative to `root`, spelled with `/` on every platform:
     /// RSpice names the file in its diagnostics, which the manifest records.
     pub source: PathBuf,
+    /// Root selected by the suite's `-s` flag.
+    pub top_module: Option<String>,
     pub plusargs: Vec<String>,
     /// `-gspecify`.
     pub specify: bool,
@@ -114,6 +116,7 @@ impl CaseSpec {
         Self {
             root: root.to_path_buf(),
             source: PathBuf::from(entry.source.to_string_lossy().replace('\\', "/")),
+            top_module: entry.module.clone(),
             plusargs: entry.plusargs.clone(),
             specify: entry.args.iter().any(|arg| arg == "-gspecify"),
             delay_select,
@@ -226,6 +229,7 @@ fn execute_end(spec: &CaseSpec) -> RunEnd {
         path_delays: spec.specify,
         timing_checks: spec.specify,
         include_dirs: vec![spec.root.clone()],
+        top_module: spec.top_module.clone(),
         schedule: match spec.schedule {
             Schedule::Source => HdlSchedule::Source,
             Schedule::Reverse => HdlSchedule::ReverseActive,
@@ -788,6 +792,51 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "verilog-digital")]
+    fn included_roots_run_and_an_explicit_top_limits_the_design() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let sources = root.join("ivltests");
+        fs::create_dir(&sources).unwrap();
+        fs::write(
+            sources.join("t.v"),
+            "`define RUN\n`include \"ivltests/middle.v\"\n",
+        )
+        .unwrap();
+        fs::write(sources.join("middle.v"), "`include \"ivltests/leaf.v\"\n").unwrap();
+        let leaf = sources.join("leaf.v");
+        fs::write(
+            &leaf,
+            "`ifdef RUN\nmodule bench; initial $display(\"ran\"); endmodule\n\
+            `else\nmodule inactive; endmodule\n`endif\n",
+        )
+        .unwrap();
+        let mut case = candidate("normal", &[], Check::PassedLine { strict: false });
+        let run =
+            |case: &Candidate| execute_end(&CaseSpec::for_candidate(root, case, Schedule::Source));
+        let ran = |outcome: RunEnd| {
+            assert!(
+                matches!(&outcome, RunEnd::Completed { stdout, .. } if stdout.trim() == "ran"),
+                "{outcome:?}"
+            );
+        };
+        ran(run(&case));
+        fs::write(
+            &leaf,
+            "module chosen; initial $display(\"ran\"); endmodule
+            module other; initial $display(\"other\"); endmodule",
+        )
+        .unwrap();
+        case.entry.module = Some("chosen".to_owned());
+        ran(run(&case));
+        case.entry.module = Some("absent".to_owned());
+        assert!(matches!(run(&case), RunEnd::CompileError { .. }));
+        case.entry.module = None;
+        fs::write(&leaf, "// no design\n").unwrap();
+        assert!(matches!(run(&case), RunEnd::NoContent { .. }));
+    }
+
+    #[test]
     fn result_lines_round_trip_and_other_lines_are_not_results() {
         let result = CaseResult {
             schema: RESULT_SCHEMA.to_owned(),
@@ -813,6 +862,7 @@ mod tests {
         let spec = CaseSpec {
             root: directory.path().to_path_buf(),
             source: PathBuf::from("absent.v"),
+            top_module: None,
             plusargs: Vec::new(),
             specify: false,
             delay_select: None,

@@ -436,6 +436,43 @@ pub struct VerilogACompiler {
     options: CompilerOptions,
 }
 
+/// A single preprocessing of a digital testbench for both root discovery
+/// and elaboration. Each selected root sees the very same include contents.
+#[doc(hidden)]
+pub struct TestbenchUnit<'a> {
+    compiler: &'a VerilogACompiler,
+    expanded: preprocessor::PreprocessedSource,
+}
+
+impl TestbenchUnit<'_> {
+    pub fn source(&self) -> &str {
+        &self.expanded.source
+    }
+
+    pub fn origin(&self, offset: usize) -> Option<(&std::path::Path, usize)> {
+        let lines = &self.expanded.segments;
+        let segment = lines.get(lines.partition_point(|line| line.expanded_end <= offset))?;
+        (segment.expanded_start <= offset)
+            .then_some((segment.logical_path.as_path(), segment.source_line))
+    }
+
+    pub fn compile(
+        &self,
+        module: Option<&str>,
+    ) -> CompileResult<canonical_ir::CanonicalIrArtifact> {
+        self.compiler
+            .compile_canonical_ir_preprocessed_with_metadata_measured(
+                "<input>",
+                self.source(),
+                module,
+                &mut metrics::MetricsRecorder::with_control(
+                    self.source().len(),
+                    &NoPipelineControl,
+                ),
+            )
+    }
+}
+
 pub use rspice_veriloga_runtime::LimexpMode;
 
 /// Compiler configuration options.
@@ -610,6 +647,18 @@ impl VerilogACompiler {
     /// Create a new compiler with the given options
     pub fn new(options: CompilerOptions) -> Self {
         Self { options }
+    }
+
+    #[doc(hidden)]
+    pub fn prepare_testbench(&self, source: &str) -> CompileResult<TestbenchUnit<'_>> {
+        let expanded = self
+            .configured_preprocessor()
+            .preprocess_source_mapped(source)
+            .map_err(CompileError::preprocess)?;
+        Ok(TestbenchUnit {
+            compiler: self,
+            expanded,
+        })
     }
 
     /// Build a preprocessor configured from the compiler options.
