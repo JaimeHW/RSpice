@@ -5,6 +5,9 @@ use crate::canonical_ir::digital_lower::ParameterAssignment;
 pub(super) struct ParameterAssignments {
     values: HashMap<SmolStr, ParameterAssignment>,
     fixed_inputs: HashSet<SmolStr>,
+    /// Defaults selecting bits of a parameter need the packed elaboration
+    /// value. An analog scalar slot has neither a packed range nor X/Z bits.
+    selected_defaults: HashSet<SmolStr>,
     fixed_given: HashSet<SmolStr>,
 }
 
@@ -21,13 +24,44 @@ impl ParameterAssignments {
                 }
             })
             .collect();
+        // Reuse the dependency index for selected defaults, building it
+        // lazily to keep ordinary, explicitly typed models allocation-free.
+        let build_index = || {
+            declarations
+                .iter()
+                .map(|p| (p.name.clone(), *p))
+                .collect::<HashMap<_, _>>()
+        };
+        let mut by_name = None;
+        let mut selected_defaults = HashSet::new();
+        for parameter in &declarations {
+            if let Some(default) = &parameter.default {
+                visit_expression(default, &mut |expr| {
+                    let name = match expr {
+                        Expression::ArrayAccess(access) => &access.array,
+                        Expression::Digital(DigitalExpr::PartSelect(select)) => &select.name,
+                        Expression::Digital(DigitalExpr::IndexedPartSelect(select)) => &select.name,
+                        _ => return,
+                    };
+                    if by_name
+                        .get_or_insert_with(build_index)
+                        .get(name)
+                        .is_some_and(|p| p.dimensions.is_empty())
+                    {
+                        selected_defaults.insert(parameter.name.clone());
+                    }
+                });
+            }
+        }
         // Ordinary explicitly typed models need no inference or packed closure.
-        if declarations
-            .iter()
-            .all(|parameter| parameter.type_is_explicit)
+        if selected_defaults.is_empty()
+            && declarations
+                .iter()
+                .all(|parameter| parameter.type_is_explicit)
         {
             return Ok(Self {
                 values: HashMap::new(),
+                selected_defaults,
                 fixed_inputs: HashSet::new(),
                 fixed_given: HashSet::new(),
             });
@@ -55,20 +89,18 @@ impl ParameterAssignments {
             .zip(assignments)
             .map(|(declaration, value)| (declaration.name.clone(), value))
             .collect();
-        let by_name: HashMap<_, _> = declarations
-            .iter()
-            .map(|value| (value.name.clone(), *value))
-            .collect();
+        let by_name = by_name.unwrap_or_else(build_index);
         let mut pending: Vec<_> = declarations
             .iter()
             .filter(|parameter| {
-                (parameter.packed_range.is_some() || parameter.signedness.is_some())
-                    && values.get(&parameter.name).is_some_and(|value| {
-                        matches!(
-                            value.value,
-                            Some(Expression::Digital(DigitalExpr::FourState(_)))
-                        )
-                    })
+                selected_defaults.contains(&parameter.name)
+                    || (parameter.packed_range.is_some() || parameter.signedness.is_some())
+                        && values.get(&parameter.name).is_some_and(|value| {
+                            matches!(
+                                value.value,
+                                Some(Expression::Digital(DigitalExpr::FourState(_)))
+                            )
+                        })
             })
             .map(|value| value.name.clone())
             .collect();
@@ -113,6 +145,7 @@ impl ParameterAssignments {
         }
         Ok(Self {
             values,
+            selected_defaults,
             fixed_inputs,
             fixed_given,
         })
@@ -143,6 +176,9 @@ impl ParameterAssignments {
     }
 
     pub(super) fn packed_default(&self, parameter: &ParameterDecl) -> Option<Expression> {
+        if self.selected_defaults.contains(&parameter.name) {
+            return self.values.get(&parameter.name)?.value.clone();
+        }
         if parameter.packed_range.is_none() && parameter.signedness.is_none() {
             return None;
         }

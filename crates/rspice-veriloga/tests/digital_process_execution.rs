@@ -9250,3 +9250,25 @@ endmodule"#,
     expect_finished(h.run());
     assert_eq!(h.get("result"), "111100000000111110");
 }
+
+#[test]
+fn scalar_parameter_bit_selections_use_elaborated_values_in_each_instance() {
+    let mut h = Harness::from_module(
+        r#"
+module picks;
+ parameter value=2'b10, index=1;
+ parameter a=value[0], b=value[1], c=value[index];
+ reg [2:0] result;
+ initial result={a,b,c};
+endmodule
+module top;
+ picks first();
+ picks #(.value(2'b01),.index(0)) second();
+endmodule"#,
+        Some("top"),
+    );
+    expect_finished(h.start(0));
+    expect_finished(h.start(1));
+    assert_eq!(h.get("first.result"), "011");
+    assert_eq!(h.get("second.result"), "101");
+}
