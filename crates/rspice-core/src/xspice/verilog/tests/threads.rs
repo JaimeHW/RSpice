@@ -608,6 +608,57 @@ endmodule
 }
 
 #[test]
+fn scoped_parameters_bind_at_declaration_and_do_not_acquire_module_ports() {
+    let source = r#"module unit;
+    localparam width = 8;
+    task sample;
+        reg [width:1] original;
+        localparam width = 2;
+        parameter depth = 1;
+        localparam last = depth - 1;
+        reg [width-1:0] mem[last:0];
+        event go;
+        begin
+            original = 8'ha5;
+            mem[last] = last;
+            @go $display("%b %b", original, mem[last]);
+        end
+    endtask
+    initial sample;
+    initial begin : listener
+        parameter offset = 1;
+        localparam tag = offset + 2;
+        event go;
+        @go $display("%0d", tag);
+    end
+endmodule
+module top;
+    unit u();
+    defparam u.sample.depth = 4;
+    defparam u.listener.offset = 7;
+    initial begin #1 -> u.listener.go; #1 -> u.sample.go; end
+endmodule"#;
+    let report = testbench(&[("tb.v", source)], &HdlTestbenchOptions::default());
+    assert_eq!(stdout(&report), "9\n10100101 11\n");
+    for (bad, message) in [
+        (source.replace("unit u()", "unit #(1) u()"), "module port"),
+        (
+            source.replace("parameter depth", "localparam depth"),
+            "localparam",
+        ),
+        (
+            source.replace("event go;", "parameter depth = 0; event go;"),
+            "Duplicate",
+        ),
+    ] {
+        let error =
+            super::run_digital_testbench(&[("tb.v".into(), bad)], &HdlTestbenchOptions::default())
+                .unwrap_err();
+        assert!(error.to_string().contains(message), "{error}");
+    }
+}
+
+#[test]
 fn hierarchical_task_calls_preserve_the_enclosing_instances_storage() {
     let source = r#"module main;
         integer result;

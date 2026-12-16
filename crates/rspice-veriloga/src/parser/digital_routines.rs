@@ -10,6 +10,123 @@ use crate::lexer::TokenKind;
 use crate::source::Span;
 use smol_str::SmolStr;
 
+/// Lexical aliases are installed at each declaration. An earlier local's
+/// dimensions continue to see the outer parameter of the same spelling.
+#[derive(Default)]
+pub(super) struct ParameterScopes {
+    stack: Vec<(SmolStr, std::collections::HashMap<SmolStr, Option<SmolStr>>)>,
+    declarations: Vec<(bool, ParameterDecl)>,
+}
+
+impl ParameterScopes {
+    pub(super) fn enter(&mut self, name: &SmolStr) {
+        self.stack.push((name.clone(), Default::default()));
+    }
+
+    pub(super) fn leave(&mut self) {
+        self.stack.pop();
+    }
+
+    pub(super) fn resolve(&self, name: SmolStr) -> SmolStr {
+        self.stack
+            .iter()
+            .rev()
+            .find_map(|(_, bindings)| bindings.get(&name))
+            .and_then(Clone::clone)
+            .unwrap_or(name)
+    }
+
+    pub(super) fn declare_parameter(
+        &mut self,
+        name: SmolStr,
+        span: Span,
+    ) -> Result<SmolStr, ParseError> {
+        if self.stack.is_empty() {
+            return Ok(name);
+        }
+        let mut qualified = String::new();
+        for (scope, _) in &self.stack {
+            qualified.push_str(scope);
+            qualified.push('.');
+        }
+        qualified.push_str(&name);
+        let qualified: SmolStr = qualified.into();
+        self.bind(name, Some(qualified.clone()), span)?;
+        Ok(qualified)
+    }
+
+    fn bind(
+        &mut self,
+        name: SmolStr,
+        parameter: Option<SmolStr>,
+        span: Span,
+    ) -> Result<(), ParseError> {
+        let Some((_, bindings)) = self.stack.last_mut() else {
+            return Ok(());
+        };
+        if let Some(previous) = bindings.get(&name)
+            && (parameter.is_some() || previous.is_some())
+        {
+            return Err(ParseError::new(
+                ParseErrorKind::UnexpectedToken(format!("Duplicate local declaration of `{name}`")),
+                span,
+            ));
+        }
+        bindings.insert(name, parameter);
+        Ok(())
+    }
+
+    pub(super) fn hide_variables(
+        &mut self,
+        variables: &[VariableDecl],
+        digital: &[DigitalVariableDecl],
+        args: &[DigitalRoutineArgument],
+    ) -> Result<(), ParseError> {
+        for (name, span) in variables
+            .iter()
+            .flat_map(|d| &d.items)
+            .map(|i| (&i.name, i.span))
+            .chain(
+                digital
+                    .iter()
+                    .flat_map(|d| &d.items)
+                    .map(|i| (&i.name, i.span)),
+            )
+            .chain(args.iter().map(|a| (&a.name, a.span)))
+        {
+            self.bind(name.clone(), None, span)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish(&mut self, module: &mut Module) {
+        for (local, parameter) in self.declarations.drain(..) {
+            module.scoped_parameters.insert(parameter.name.clone());
+            if local {
+                module.localparams.push(parameter);
+            } else {
+                module.parameters.push(parameter);
+            }
+        }
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.stack.clear();
+        self.declarations.clear();
+    }
+}
+
+impl Parser<'_> {
+    pub(super) fn parse_scoped_parameter(&mut self) -> Result<(), ParseError> {
+        let local = self.check(TokenKind::Localparam);
+        let params = self.parse_parameter(&[])?;
+        self.parameter_scopes
+            .declarations
+            .extend(params.into_iter().map(|p| (local, p)));
+        Ok(())
+    }
+}
+
 impl Parser<'_> {
     /// Whether the cursor is the reserved digital keyword `text`.
     ///
@@ -104,6 +221,7 @@ impl Parser<'_> {
                 "function name"
             })?
             .into();
+        self.parameter_scopes.enter(&name);
         let mut arguments = Vec::new();
         if self.match_token(TokenKind::LParen) {
             if !self.check(TokenKind::RParen) {
@@ -115,7 +233,9 @@ impl Parser<'_> {
 
         let mut variables = Vec::new();
         let mut digital_variables = Vec::new();
+        self.parameter_scopes.hide_variables(&[], &[], &arguments)?;
         loop {
+            let start = (variables.len(), digital_variables.len(), arguments.len());
             self.parse_attributes()?;
             match self.current().kind {
                 TokenKind::Input | TokenKind::Output | TokenKind::Inout => {
@@ -127,22 +247,17 @@ impl Parser<'_> {
                 TokenKind::Real | TokenKind::Integer | TokenKind::String => {
                     variables.push(self.parse_variable_decl()?);
                 }
-                TokenKind::Parameter | TokenKind::Localparam => {
-                    return Err(ParseError::new(
-                        ParseErrorKind::UnsupportedConstruct {
-                            context: if is_task { "task" } else { "function" }.to_string(),
-                            found: "a parameter declared inside a task or function; \
-                                    declare it in the module"
-                                .to_string(),
-                        },
-                        self.current_span(),
-                    ));
-                }
+                TokenKind::Parameter | TokenKind::Localparam => self.parse_scoped_parameter()?,
                 _ if self.keyword_declaration_follows() => {
                     self.parse_keyword_declaration(&mut variables, &mut digital_variables)?;
                 }
                 _ => break,
             }
+            self.parameter_scopes.hide_variables(
+                &variables[start.0..],
+                &digital_variables[start.1..],
+                &arguments[start.2..],
+            )?;
         }
         type_arguments(&mut arguments, &mut variables, &mut digital_variables);
 
@@ -170,6 +285,7 @@ impl Parser<'_> {
         self.dynamic_arrays = outer_arrays;
         let body = body?;
         self.expect(end)?;
+        self.parameter_scopes.leave();
         Ok(DigitalRoutine {
             kind,
             automatic,
@@ -360,7 +476,11 @@ impl Parser<'_> {
         let mut variables = Vec::new();
         let mut digital_variables = Vec::new();
         let mut statements = Vec::new();
+        if let Some(name) = &name {
+            self.parameter_scopes.enter(name);
+        }
         while !self.check(TokenKind::Join) && !self.at_end() {
+            let decl_start = (variables.len(), digital_variables.len());
             if self.check(TokenKind::Identifier)
                 && matches!(
                     self.current().text.as_deref(),
@@ -381,7 +501,12 @@ impl Parser<'_> {
             self.parse_attributes()?;
             let declaration = matches!(
                 self.current().kind,
-                TokenKind::Real | TokenKind::Integer | TokenKind::String | TokenKind::Reg
+                TokenKind::Real
+                    | TokenKind::Integer
+                    | TokenKind::String
+                    | TokenKind::Reg
+                    | TokenKind::Parameter
+                    | TokenKind::Localparam
             ) || self.keyword_declaration_follows();
             if declaration && name.is_none() {
                 // IEEE 1364-2005 section 9.8.2 (syntax 9-14): only a named
@@ -406,8 +531,26 @@ impl Parser<'_> {
                 _ if self.keyword_declaration_follows() => {
                     self.parse_keyword_declaration(&mut variables, &mut digital_variables)?;
                 }
+                TokenKind::Parameter | TokenKind::Localparam => {
+                    if !statements.is_empty() {
+                        return Err(self.error(ParseErrorKind::UnexpectedToken(
+                            "a parameter declaration follows a statement".into(),
+                        )));
+                    }
+                    self.parse_scoped_parameter()?;
+                }
                 _ => statements.push(self.parse_digital_statement()?),
             }
+            if declaration {
+                self.parameter_scopes.hide_variables(
+                    &variables[decl_start.0..],
+                    &digital_variables[decl_start.1..],
+                    &[],
+                )?;
+            }
+        }
+        if name.is_some() {
+            self.parameter_scopes.leave();
         }
         self.expect(TokenKind::Join)?;
         Ok(DigitalStatement::Fork(DigitalBlock {

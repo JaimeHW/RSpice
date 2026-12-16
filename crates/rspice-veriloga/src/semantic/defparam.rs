@@ -66,6 +66,54 @@ fn invalid(detail: String, span: Span) -> CompileError {
     SemanticError::new(SemanticErrorKind::InvalidExpression(detail), span).into()
 }
 
+/// A routine parameter is visible to defparam, but cannot be assigned
+/// through the enclosing module's ordered or named #(...) port list.
+/// Check before defparams themselves are converted to named overrides.
+fn check_parameter_ports(file: &SourceFile) -> CompileResult<()> {
+    let hidden: HashMap<_, _> = file
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Module(module) if !module.scoped_parameters.is_empty() => {
+                Some((&module.name, module))
+            }
+            _ => None,
+        })
+        .collect();
+    if hidden.is_empty() {
+        return Ok(());
+    }
+    for item in &file.items {
+        let Item::Module(owner) = item else { continue };
+        for instance in &owner.instances {
+            let Some(module) = hidden.get(&instance.module) else {
+                continue;
+            };
+            let count = module
+                .parameters
+                .partition_point(|p| !crate::parser::scoped_parameter(module, &p.name));
+            if instance
+                .parameters
+                .iter()
+                .enumerate()
+                .any(|(i, p)| match &p.name {
+                    Some(name) => crate::parser::scoped_parameter(module, name),
+                    None => i >= count,
+                })
+            {
+                return Err(invalid(
+                    format!(
+                        "instance `{}` cannot override a routine or block parameter through a module port",
+                        instance.name
+                    ),
+                    instance.span,
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Fold every `defparam` of `file` into instance overrides. Returns the
 /// assignments to top-level modules' own parameters, which the root's
 /// specialization applies.
@@ -73,6 +121,7 @@ pub(crate) fn apply(
     file: &mut SourceFile,
     warnings: &mut Vec<SemanticWarning>,
 ) -> CompileResult<Vec<RootDefparam>> {
+    check_parameter_ports(file)?;
     if !file
         .items
         .iter()

@@ -77,6 +77,7 @@ pub struct Parser<'a> {
     /// scope called `name`. Read from the argument list, so a name that was
     /// not declared an array keeps the hierarchical reading.
     dynamic_arrays: Vec<SmolStr>,
+    parameter_scopes: digital_routines::ParameterScopes,
 }
 
 /// Exact declaration provenance avoids interpreting an escaped module
@@ -122,6 +123,7 @@ impl<'a> Parser<'a> {
             language: SourceLanguage::VerilogAms,
             elaborates: true,
             dynamic_arrays: Vec::new(),
+            parameter_scopes: Default::default(),
         }
     }
 
@@ -847,6 +849,7 @@ impl<'a> Parser<'a> {
             }
             let start = self.pos;
             if let Err(error) = self.parse_module_item(&mut module) {
+                self.parameter_scopes.clear();
                 self.recover(error, start)?;
             }
         }
@@ -856,10 +859,18 @@ impl<'a> Parser<'a> {
         // IEEE 1364-2005 section 12.2: with a parameter port list, a
         // `parameter` the body declares is a local parameter, which no
         // override reaches. Declaration order is kept for their dependencies.
+        if !module.scoped_parameters.is_empty() {
+            module
+                .parameters
+                .sort_by_key(|p| module.scoped_parameters.contains(&p.name));
+        }
+        let exposed = module
+            .parameters
+            .partition_point(|p| !scoped_parameter(&module, &p.name));
         if let Some(ported) = port_parameters
-            && module.parameters.len() > ported
+            && exposed > ported
         {
-            let local: Vec<_> = module.parameters.drain(ported..).collect();
+            let local: Vec<_> = module.parameters.drain(ported..exposed).collect();
             module.localparams.extend(local);
             module
                 .localparams
@@ -1223,18 +1234,21 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Always => {
                 let process = self.parse_digital_process(DigitalProcessKind::Always)?;
+                self.parameter_scopes.finish(module);
                 module.digital_processes.push(process);
             }
             // `analog initial` and `analog final` are consumed by the `analog`
             // arm below, so a bare `initial` here is the 1364 procedural block.
             TokenKind::Initial => {
                 let process = self.parse_digital_process(DigitalProcessKind::Initial)?;
+                self.parameter_scopes.finish(module);
                 module.digital_processes.push(process);
             }
             // IEEE 1364-2005 section 10: tasks and functions. `analog
             // function` is consumed by the `analog` arm below.
             TokenKind::Task | TokenKind::Function => {
                 let routine = self.parse_digital_routine()?;
+                self.parameter_scopes.finish(module);
                 module.digital_routines.push(routine);
             }
             TokenKind::AmsDigital if self.digital_keyword_is("realtime") => {
@@ -2266,7 +2280,9 @@ impl<'a> Parser<'a> {
                 type_is_explicit,
                 signedness,
                 packed_range: packed_range.clone(),
-                name: name.into(),
+                name: self
+                    .parameter_scopes
+                    .declare_parameter(name.into(), item_start)?,
                 dimensions,
                 default,
                 range,
@@ -4163,6 +4179,7 @@ impl<'a> Parser<'a> {
                     }));
                 }
 
+                let name = self.parameter_scopes.resolve(name);
                 // Array element access `arr[index]`, or — in the discrete
                 // subset — a constant part-select `bus[msb:lsb]`.
                 if self.match_token(TokenKind::LBracket) {

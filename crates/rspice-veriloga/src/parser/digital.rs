@@ -1675,11 +1675,20 @@ impl Parser<'_> {
         let mut variables = Vec::new();
         let mut digital_variables = Vec::new();
         let mut statements = Vec::new();
+        if let Some(name) = &name {
+            self.parameter_scopes.enter(name);
+        }
         while !self.check(TokenKind::End) && !self.at_end() {
+            let decl_start = (variables.len(), digital_variables.len());
             self.parse_attributes()?;
             let declaration = matches!(
                 self.current().kind,
-                TokenKind::Real | TokenKind::Integer | TokenKind::String | TokenKind::Reg
+                TokenKind::Real
+                    | TokenKind::Integer
+                    | TokenKind::String
+                    | TokenKind::Reg
+                    | TokenKind::Parameter
+                    | TokenKind::Localparam
             ) || self.keyword_declaration_follows();
             if declaration && name.is_none() {
                 // IEEE 1364-2005 section 9.8.1 (syntax 9-13): only a named
@@ -1704,8 +1713,26 @@ impl Parser<'_> {
                 _ if self.keyword_declaration_follows() => {
                     self.parse_keyword_declaration(&mut variables, &mut digital_variables)?;
                 }
+                TokenKind::Parameter | TokenKind::Localparam => {
+                    if !statements.is_empty() {
+                        return Err(self.error(ParseErrorKind::UnexpectedToken(
+                            "a parameter declaration follows a statement".into(),
+                        )));
+                    }
+                    self.parse_scoped_parameter()?;
+                }
                 _ => statements.push(self.parse_digital_statement()?),
             }
+            if declaration {
+                self.parameter_scopes.hide_variables(
+                    &variables[decl_start.0..],
+                    &digital_variables[decl_start.1..],
+                    &[],
+                )?;
+            }
+        }
+        if name.is_some() {
+            self.parameter_scopes.leave();
         }
 
         self.expect(TokenKind::End)?;
