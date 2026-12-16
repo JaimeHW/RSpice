@@ -61,11 +61,25 @@ portable_math! {
 // +0 or +infinity for those bases and a positive half exponent.
 #[inline]
 fn powf(x: f64, y: f64) -> f64 {
-    match y {
-        2.0 => x * x,
-        1.0 => x,
-        -1.0 => 1.0 / x,
-        0.5 if x > 0.0 => x.sqrt(),
+    // Many live powers in compact models use the exponent 0 or 1. Compare
+    // exact integer keys to keep the common cases cheap, including y = -0.
+    // Rotating the sign and exponent down makes all these constants small.
+    // The full mantissa remains in the key, including for subnormals and NaNs.
+    const fn key(y: f64) -> u64 {
+        y.to_bits().rotate_left(12)
+    }
+    const ZERO: u64 = key(0.0);
+    const NEG_ZERO: u64 = key(-0.0);
+    const ONE: u64 = key(1.0);
+    const NEG_ONE: u64 = key(-1.0);
+    const HALF: u64 = key(0.5);
+    const TWO: u64 = key(2.0);
+    match key(y) {
+        ONE => x,
+        ZERO | NEG_ZERO => 1.0,
+        HALF if x > 0.0 => x.sqrt(),
+        TWO => x * x,
+        NEG_ONE => 1.0 / x,
         _ => fpmath::pow(x, y),
     }
 }
@@ -102,6 +116,38 @@ mod tests {
         assert_eq!(1e308_f64.va_sin().to_bits(), 0x3fdd_0472_b6b4_d936);
         assert_eq!(1e308_f64.va_cos().to_bits(), 0xbfec_859a_523f_f229);
         assert_eq!(f64::from_bits(1).va_ln().to_bits(), 0xc087_4385_446d_71c3);
+    }
+
+    #[test]
+    fn power_shortcuts_match_only_the_exact_exponent() {
+        for x in [
+            f64::NEG_INFINITY,
+            -2.,
+            -0.,
+            0.,
+            f64::from_bits(1),
+            0.75,
+            1.,
+            3.,
+            f64::MAX,
+            f64::INFINITY,
+            f64::NAN,
+        ] {
+            for y in [0., -0.] {
+                assert_eq!(x.va_powf(y), 1.0);
+            }
+            for y in [0.0_f64, 0.5, -1., 1., 2.] {
+                for adjacent in [y.next_down(), y.next_up(), -y.next_up(), f64::NAN] {
+                    let expected = fpmath::pow(x, adjacent);
+                    let actual = x.va_powf(adjacent);
+                    if expected.is_nan() {
+                        assert!(actual.is_nan());
+                    } else {
+                        assert_eq!(actual.to_bits(), expected.to_bits(), "{x}^{adjacent}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
