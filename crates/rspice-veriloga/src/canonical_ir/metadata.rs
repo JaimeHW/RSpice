@@ -318,7 +318,8 @@ use smol_str::SmolStr;
 /// Version 209 invalidates programs with stale analog control flow,
 /// function bodies and derivative rules.
 /// Version 210 records AC excitation quadrature by process ID in HIR.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 210;
+/// Version 211 adds digital real Abs, Min and Max and preserves integral call operands.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 211;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {
