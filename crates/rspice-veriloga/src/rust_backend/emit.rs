@@ -347,8 +347,9 @@ pub fn emit_body(
 ) -> Result<(String, Vec<String>), EmitError> {
     let mut emitter = Emitter::new(function, outputs, bindings);
     emitter.plan_emission_liveness(outputs);
-    emitter.plan_inlining(outputs);
-    emitter.plan_names();
+    let uses = emitter.plan_inlining(outputs);
+    emitter.plan_names(&uses);
+    drop(uses);
     emitter.leaves()?;
     // Captures are declared between the leaves and the body: they have to be in
     // scope for the whole body, and which of them are needed is only known once
@@ -706,7 +707,7 @@ impl<'a> Emitter<'a> {
     /// inside it would otherwise be evaluated only on one path, which is a
     /// different program when the expression can trap or when the branch is the
     /// hot one.
-    fn plan_inlining(&mut self, outputs: &[ValueId]) {
+    fn plan_inlining(&mut self, outputs: &[ValueId]) -> Vec<usize> {
         let mut uses = vec![0usize; self.function.values.len()];
         let mut block_of: Vec<Option<BlockId>> = vec![None; self.function.values.len()];
         // Terminators and the caller name their operands directly rather than
@@ -916,9 +917,10 @@ impl<'a> Emitter<'a> {
                 expanded_nodes[index] = nodes;
             }
         }
+        uses
     }
 
-    fn plan_names(&mut self) {
+    fn plan_names(&mut self, uses: &[usize]) {
         self.names = vec![String::new(); self.function.values.len()];
         // Names the outer reads spell, which a local of the same name would
         // shadow.
@@ -928,17 +930,29 @@ impl<'a> Emitter<'a> {
             .iter()
             .flat_map(|read| read.split(|c: char| !c.is_ascii_alphanumeric() && c != '_'))
             .collect();
+        // Give the shortest names to values spelled most often. The stable
+        // sort keeps source order for ties, and the declaration order,
+        // operands and control flow emitted below are unchanged.
+        let mut locals: Vec<_> = self
+            .function
+            .values
+            .iter()
+            .filter(|value| {
+                self.emitted[usize::from(value.id)] && !self.inlined.contains_key(&value.id)
+            })
+            .map(|value| usize::from(value.id))
+            .collect();
+        if locals.len() > 26 {
+            locals.sort_by_key(|&index| std::cmp::Reverse(uses[index]));
+        }
         let mut ordinal = 0usize;
-        for value in &self.function.values {
-            if !self.emitted[usize::from(value.id)] || self.inlined.contains_key(&value.id) {
-                continue;
-            }
+        for index in locals {
             let mut name = compact_local_name(ordinal);
             while taken.contains(name.as_str()) {
                 ordinal += 1;
                 name = compact_local_name(ordinal);
             }
-            self.names[usize::from(value.id)] = name;
+            self.names[index] = name;
             ordinal += 1;
         }
     }
@@ -3028,24 +3042,27 @@ fn binary(op: CfgBinaryOp, left: &str, right: &str) -> String {
     match op {
         CfgBinaryOp::CheckedValue => format!("checked_derivative_value({left}, {right})"),
         CfgBinaryOp::DiscreteValue => format!("checked_discrete_value({left}, {right})"),
-        CfgBinaryOp::Add => format!("{left}+ {right}"),
-        CfgBinaryOp::Sub => format!("{left}- {right}"),
-        CfgBinaryOp::Mul => format!("{left}* {right}"),
-        CfgBinaryOp::Div => format!("{left}/ {right}"),
-        CfgBinaryOp::Mod => format!("{left}% {right}"),
+        CfgBinaryOp::Add => format!("{left}+{right}"),
+        CfgBinaryOp::Sub if right.starts_with('-') => format!("{left}- {right}"),
+        CfgBinaryOp::Sub => format!("{left}-{right}"),
+        CfgBinaryOp::Mul => format!("{left}*{right}"),
+        CfgBinaryOp::Div => format!("{left}/{right}"),
+        CfgBinaryOp::Mod => format!("{left}%{right}"),
         CfgBinaryOp::Pow => format!("{left}.powf({right})"),
         CfgBinaryOp::Hypot => format!("{left}.hypot({right})"),
         CfgBinaryOp::Atan2 => format!("{left}.atan2({right})"),
         CfgBinaryOp::Min => super::expr::extremum_value_expr(left, right, true),
         CfgBinaryOp::Max => super::expr::extremum_value_expr(left, right, false),
-        CfgBinaryOp::Eq => format!("{left}== {right}"),
-        CfgBinaryOp::Ne => format!("{left}!= {right}"),
-        CfgBinaryOp::Lt => format!("{left}< {right}"),
-        CfgBinaryOp::Le => format!("{left}<= {right}"),
-        CfgBinaryOp::Gt => format!("{left}> {right}"),
-        CfgBinaryOp::Ge => format!("{left}>= {right}"),
-        CfgBinaryOp::And => format!("{left}&& {right}"),
-        CfgBinaryOp::Or => format!("{left}|| {right}"),
+        CfgBinaryOp::Eq => format!("{left}=={right}"),
+        CfgBinaryOp::Ne => format!("{left}!={right}"),
+        // Rust tokenizes `<-` as a single token.
+        CfgBinaryOp::Lt if right.starts_with('-') => format!("{left}< {right}"),
+        CfgBinaryOp::Lt => format!("{left}<{right}"),
+        CfgBinaryOp::Le => format!("{left}<={right}"),
+        CfgBinaryOp::Gt => format!("{left}>{right}"),
+        CfgBinaryOp::Ge => format!("{left}>={right}"),
+        CfgBinaryOp::And => format!("{left}&&{right}"),
+        CfgBinaryOp::Or => format!("{left}||{right}"),
     }
 }
 
@@ -3069,6 +3086,14 @@ mod tests {
         MAX_FIXED_LANE_WIDTH, RUNTIME_PRELUDE, compact_local_name, constant_inlining_saves_source,
         lane_type_name, real_literal,
     };
+
+    #[test]
+    fn compact_infix_preserves_signed_operand_token_boundaries() {
+        use super::{CfgBinaryOp as Op, binary};
+        assert_eq!(binary(Op::Add, "A", "B"), "A+B");
+        assert_eq!(binary(Op::Lt, "A", "-0.5f64"), "A< -0.5f64");
+        assert_eq!(binary(Op::Sub, "A", "-B"), "A- -B");
+    }
 
     #[test]
     fn compact_local_names_are_stable_across_base_26_boundaries() {
