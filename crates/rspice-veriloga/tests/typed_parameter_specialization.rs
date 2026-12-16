@@ -1456,7 +1456,7 @@ module parent(p); inout p; electrical p; leaf #(.P(2)) child(p); endmodule"#,
             "packed bounds require known integer",
         ),
         (
-            "module bad(q); parameter [65536:0] P=0; output reg q=0; endmodule",
+            "module bad(q); parameter [131072:0] P=0; output reg q=0; endmodule",
             "supported packed width",
         ),
         (

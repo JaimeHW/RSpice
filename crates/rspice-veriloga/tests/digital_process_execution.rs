@@ -5790,7 +5790,10 @@ fn packed_selection_validation_rejects_public_updates_without_mutation() {
         ),
         (
             "q",
-            DigitalWriteSelect::Part { msb: 65536, lsb: 0 },
+            DigitalWriteSelect::Part {
+                msb: 131072,
+                lsb: 0,
+            },
             DigitalUpdate::FourState(parse_value("11")),
         ),
         (
@@ -5929,7 +5932,7 @@ module top; selects u1(); selects u2(); endmodule
 fn packed_parameter_selections_validate_bounds_before_sizing() {
     for (selection, diagnostic) in [
         ("P[4294967295:0]", "width"),
-        ("P[65536:0]", "width"),
+        ("P[131072:0]", "width"),
         ("P[64'sh7fffffffffffffff:64'sh8000000000000000]", "width"),
         ("P[0:7]", "direction"),
         ("P[select:0]", "constant"),
@@ -8646,9 +8649,9 @@ fn iterative_concat_rejects_invalid_counts_and_unbounded_widths() {
         "{1'bx{1'b1}}",
         "{1'bz{1'b1}}",
         "{0{1'b1}}",
-        "{65537{1'b1}}",
+        "{131073{1'b1}}",
         "{4294967296{1'b1}}",
-        "{32769{2'b10}}",
+        "{65537{2'b10}}",
         "{{0{1'b1}}, {0{1'b0}}}",
         "{{{0{1'b1}}}, 1'b1}",
         "{count{1'b1}}",
@@ -9616,4 +9619,30 @@ endmodule
     ] {
         assert_eq!(h.get(name), expected, "{name}");
     }
+}
+
+#[test]
+fn packed_offsets_and_shifts_above_sixteen_bits_do_not_wrap() {
+    let mut h = Harness::from_source(
+        "module dut;
+           reg [131071:0] word;
+           integer n;
+           reg first, shifted, last, alias_bit;
+           initial begin
+             n=65536;
+             word[0]=0;
+             word[n]=1;
+             word[131071]=1;
+             first=word[n];
+             shifted=word>>n;
+             last=word>>131071;
+             alias_bit=word[0];
+           end
+         endmodule",
+    );
+    assert!(matches!(h.start(0), DigitalProcessOutcome::Finished));
+    for bit in ["first", "shifted", "last"] {
+        assert_eq!(h.get(bit), "1", "{bit}");
+    }
+    assert_eq!(h.get("alias_bit"), "0");
 }

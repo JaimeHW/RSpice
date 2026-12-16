@@ -372,14 +372,14 @@ fn vector_bounds_must_be_constant_and_bounded() {
     );
 
     for range in [
-        "100000:0",
+        "131072:0",
         "4294967296:0",
         "0:4294967296",
         "-9.223372036854776e18:0",
     ] {
         let message = analyze_error(&digital_module(&format!("reg [{range}] enormous;")));
         assert!(
-            message.contains("this compiler supports at most 65536 bits per signal"),
+            message.contains("this compiler supports at most 131072 bits per signal"),
             "expected a width-limit diagnostic for {range}, got {message:?}"
         );
     }
