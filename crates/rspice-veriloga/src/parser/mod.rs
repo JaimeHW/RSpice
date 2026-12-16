@@ -48,7 +48,7 @@ pub struct Parser<'a> {
     /// [`DigitalProcessId`]s in declaration order.
     next_process_id: u32,
     time_scale: crate::time_scale::ModuleTimeScale,
-    net_defaults: Vec<(u32, bool)>,
+    net_defaults: Vec<(u32, Option<DigitalNetKind>)>,
     hierarchical_names: std::collections::BTreeMap<SmolStr, HierarchicalName>,
     reserved_names: std::collections::HashSet<SmolStr>,
     next_reference_id: usize,
@@ -528,14 +528,14 @@ impl<'a> Parser<'a> {
         let start = self.current_span().start;
         self.advance();
         self.expect(TokenKind::LParen)?;
-        let enabled = implicit_nets::default_type(
+        let kind = implicit_nets::default_type(
             self.current().text.as_deref().unwrap_or(""),
             self.current_span(),
         )?;
         self.advance();
         self.expect(TokenKind::RParen)?;
         self.expect(TokenKind::Semicolon)?;
-        self.net_defaults.push((start, enabled));
+        self.net_defaults.push((start, kind));
         Ok(())
     }
 
@@ -4809,7 +4809,7 @@ impl<'a> Parser<'a> {
                     "missing default net type".into(),
                 )));
             }
-            let enabled = implicit_nets::default_type(
+            let kind = implicit_nets::default_type(
                 self.current().text.as_deref().unwrap_or(""),
                 self.current_span(),
             )?;
@@ -4819,9 +4819,10 @@ impl<'a> Parser<'a> {
                     "extra default_nettype operand".into(),
                 )));
             }
-            self.net_defaults.push((directive.start, enabled));
+            self.net_defaults.push((directive.start, kind));
         } else if name.as_deref() == Some("`resetall") {
-            self.net_defaults.push((directive.start, true));
+            self.net_defaults
+                .push((directive.start, Some(DigitalNetKind::Wire)));
             self.unconnected_drive = None;
         } else if let Some(ignored) = name.as_deref().and_then(ignored_directive) {
             self.ignored_directives.push((ignored.into(), directive));
@@ -4981,6 +4982,40 @@ mod tests {
             .collect_tokens()
             .expect("lex failed");
         Parser::new(&tokens).parse().expect_err("parse succeeded")
+    }
+
+    #[test]
+    fn default_nettypes_apply_at_each_implicit_declaration() {
+        let source = "`default_nettype /* policy */\n// note\ntri0\n\
+                      module m(input [1:0] a, input wire b);\n\
+                      assign lo = 1'bz;\n\
+                      `default_nettype tri1\nassign hi = 1'bz;\n\
+                      `default_nettype triand\nassign both = 1'b0;\n\
+                      `default_nettype wor\nassign either = 1'b1;\n\
+                      `default_nettype wire\nassign plain = 1'b0;\nendmodule";
+        let expanded = crate::preprocessor::Preprocessor::new()
+            .preprocess_source(source)
+            .unwrap();
+        let module = parse_module(&expanded);
+        let net = |name: &str| {
+            module
+                .digital_nets
+                .iter()
+                .find(|decl| decl.items.iter().any(|item| item.name == name))
+                .unwrap_or_else(|| panic!("missing net {name}"))
+        };
+        assert!(net("a").range.is_some());
+        for (name, kind) in [
+            ("a", DigitalNetKind::Tri0),
+            ("b", DigitalNetKind::Wire),
+            ("lo", DigitalNetKind::Tri0),
+            ("hi", DigitalNetKind::Tri1),
+            ("both", DigitalNetKind::Wand),
+            ("either", DigitalNetKind::Wor),
+            ("plain", DigitalNetKind::Wire),
+        ] {
+            assert_eq!(net(name).kind, kind, "{name}");
+        }
     }
 
     /// An unknown directive's operand must leave with the directive. Before

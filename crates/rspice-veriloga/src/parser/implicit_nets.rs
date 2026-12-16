@@ -5,23 +5,30 @@ use crate::source::Span;
 use smol_str::SmolStr;
 use std::collections::HashSet;
 
-pub(super) fn default_type(name: &str, span: Span) -> Result<bool, ParseError> {
-    match name {
-        "wire" | "tri" => Ok(true),
-        "none" => Ok(false),
-        _ => Err(ParseError::new(
-            ParseErrorKind::UnsupportedConstruct {
-                context: "default_nettype".into(),
-                found: format!("`{name}`; supported net defaults are wire, tri and none"),
-            },
-            span,
-        )),
+type Defaults = [(u32, Option<DigitalNetKind>)];
+
+pub(super) fn default_type(name: &str, span: Span) -> Result<Option<DigitalNetKind>, ParseError> {
+    if name == "none" {
+        return Ok(None);
     }
+    DigitalNetKind::implicit_type(name)
+        .map(Some)
+        .ok_or_else(|| {
+            ParseError::new(
+                ParseErrorKind::UnsupportedConstruct {
+                    context: "default_nettype".into(),
+                    found: format!("`{name}`; expected a net type or none"),
+                },
+                span,
+            )
+        })
 }
 
-fn allowed(defaults: &[(u32, bool)], span: Span) -> bool {
+fn kind_at(defaults: &Defaults, span: Span) -> Option<DigitalNetKind> {
     let index = defaults.partition_point(|(offset, _)| *offset <= span.start);
-    index == 0 || defaults[index - 1].1
+    defaults[..index]
+        .last()
+        .map_or(Some(DigitalNetKind::Wire), |(_, kind)| *kind)
 }
 
 fn refused(name: &str, span: Span) -> ParseError {
@@ -34,7 +41,7 @@ fn refused(name: &str, span: Span) -> ParseError {
     )
 }
 
-pub(super) fn declare(module: &mut Module, defaults: &[(u32, bool)]) -> Result<(), ParseError> {
+pub(super) fn declare(module: &mut Module, defaults: &Defaults) -> Result<(), ParseError> {
     let references = module.hierarchical_names.keys().cloned().collect();
     scope(module, &references, defaults)?;
     Ok(())
@@ -43,7 +50,7 @@ pub(super) fn declare(module: &mut Module, defaults: &[(u32, bool)]) -> Result<(
 fn scope(
     module: &mut Module,
     parents: &HashSet<SmolStr>,
-    defaults: &[(u32, bool)],
+    defaults: &Defaults,
 ) -> Result<HashSet<SmolStr>, ParseError> {
     let mut known = parents.clone();
     known.extend(module.declared_names());
@@ -51,7 +58,11 @@ fn scope(
     // Direction and range alone ordinarily imply a wire port. `none` requires
     // an explicit type or discipline, including a separate body declaration.
     for port in &module.port_declarations {
-        if port.net_type.is_some() || port.discipline.is_some() || allowed(defaults, port.span) {
+        let kind = kind_at(defaults, port.span);
+        if port.net_type.is_some()
+            || port.discipline.is_some()
+            || kind == Some(DigitalNetKind::Wire)
+        {
             continue;
         }
         for name in &port.names {
@@ -69,7 +80,20 @@ fn scope(
                     .iter()
                     .any(|net| net.items.iter().any(|item| item.name == *name));
             if !declared {
-                return Err(refused(name, port.span));
+                let kind = kind.ok_or_else(|| refused(name, port.span))?;
+                module.digital_nets.push(DigitalNetDecl {
+                    nettype: None,
+                    kind,
+                    signedness: port.signedness,
+                    range: port.range.clone(),
+                    items: vec![DigitalDeclItem {
+                        name: name.clone(),
+                        dimensions: Vec::new(),
+                        init: None,
+                        span: port.span,
+                    }],
+                    span: port.span,
+                });
             }
         }
     }
@@ -125,13 +149,11 @@ fn scope(
         if known.contains(&name) {
             continue;
         }
-        if !allowed(defaults, span) {
-            return Err(refused(&name, span));
-        }
+        let kind = kind_at(defaults, span).ok_or_else(|| refused(&name, span))?;
         known.insert(name.clone());
         module.digital_nets.push(DigitalNetDecl {
             nettype: None,
-            kind: DigitalNetKind::Wire,
+            kind,
             signedness: Signedness::Unsigned,
             range: None,
             items: vec![DigitalDeclItem {
@@ -152,7 +174,7 @@ fn constructs(
     constructs: &mut [GenerateConstruct],
     known: &HashSet<SmolStr>,
     reserved: &HashSet<SmolStr>,
-    defaults: &[(u32, bool)],
+    defaults: &Defaults,
 ) -> Result<(), ParseError> {
     let mut reserved = reserved.clone();
     for construct in constructs.iter() {
@@ -214,7 +236,7 @@ fn name_construct(
     ordinal: usize,
     known: &HashSet<SmolStr>,
     reserved: &HashSet<SmolStr>,
-    defaults: &[(u32, bool)],
+    defaults: &Defaults,
 ) -> Result<(), ParseError> {
     let blocks: Vec<_> = match construct {
         GenerateConstruct::Block(block) => vec![block],

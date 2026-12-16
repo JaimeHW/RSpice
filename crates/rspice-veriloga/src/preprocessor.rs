@@ -1491,16 +1491,28 @@ impl Preprocessor {
                     }
                     "default_nettype" => {
                         if include_line {
+                            // Comments and newlines may separate this directive
+                            // from the token naming the default net type.
+                            let mut rest = rest;
+                            while rest.trim().is_empty() {
+                                let Some((skipped, next)) = lines.next() else {
+                                    break;
+                                };
+                                output.push_source("\n", &current_path, skipped);
+                                rest = next;
+                            }
                             let operand = self.expand_macros_at(
                                 rest.trim(),
                                 line_num + 1,
                                 provider.limits().max_expanded_bytes,
                             )?;
                             let operand = operand.trim();
-                            if !matches!(operand, "wire" | "tri" | "none") {
+                            if operand != "none"
+                                && crate::ast::DigitalNetKind::implicit_type(operand).is_none()
+                            {
                                 return Err(PreprocessorError::new(
                                     format!(
-                                        "unsupported `default_nettype {operand}`; supported net defaults are wire, tri and none"
+                                        "unsupported `default_nettype {operand}`; expected a net type or none"
                                     ),
                                     self.current_file.clone(),
                                     line_num + 1,

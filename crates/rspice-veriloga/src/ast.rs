@@ -2790,6 +2790,19 @@ pub enum DigitalNetKind {
 }
 
 impl DigitalNetKind {
+    /// Default type of an implicit net. A charge storage net with no
+    /// declaration has the ordinary medium charge strength and no decay.
+    pub(crate) fn implicit_type(keyword: &str) -> Option<Self> {
+        match keyword {
+            "trireg" => Some(Self::Trireg {
+                charge: crate::canonical_ir::digital::DigitalStrengthLevel::Medium,
+                decay: None,
+            }),
+            "supply0" | "supply1" => None,
+            _ => Self::from_keyword(keyword),
+        }
+    }
+
     pub const fn keyword(self) -> &'static str {
         match self {
             Self::Wire => "wire",
