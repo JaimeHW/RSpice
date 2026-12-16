@@ -27,6 +27,9 @@
 
 use crate::arithmetic::ArithmeticError;
 use crate::polynomial::bounded_complex_polynomial_ratio;
+mod generated;
+pub use generated::GeneratedLaplace;
+
 use num_complex::Complex64;
 #[cfg(any(feature = "serde", test))]
 use serde::{Deserialize, Serialize};

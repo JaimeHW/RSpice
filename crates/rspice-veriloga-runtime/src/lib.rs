@@ -520,6 +520,12 @@ pub enum GeneratedEvaluationError {
     SmallSignal {
         reason: &'static str,
     },
+    Operator {
+        operator: &'static str,
+        slot: usize,
+        reason: &'static str,
+        iterate_dependent: bool,
+    },
     Initialization {
         slot: usize,
     },
@@ -580,6 +586,7 @@ impl std::fmt::Display for GeneratedEvaluationError {
             Self::FixedSwitchArmMoved => f.write_str(
                 "a switch branch left the arm its parameters chose at setup, which the circuit was built for",
             ),
+            Self::Operator { operator, slot, reason, .. } => write!(f,"generated {operator} site {slot}: {reason}"),
             Self::SmallSignal { reason } => write!(
                 f,
                 "generated Verilog-A small-signal evaluation failed: {reason}"
@@ -1370,6 +1377,26 @@ impl<'a> GeneratedEvalContext<'a> {
                 .set(Some(GeneratedEvaluationError::Aborted { phase }));
         }
         true
+    }
+
+    #[inline]
+    pub fn report_operator_error(
+        &self,
+        operator: &'static str,
+        slot: usize,
+        reason: &'static str,
+        iterate_dependent: bool,
+    ) -> f64 {
+        if self.evaluation_error.get().is_none() {
+            self.evaluation_error
+                .set(Some(GeneratedEvaluationError::Operator {
+                    operator,
+                    slot,
+                    reason,
+                    iterate_dependent,
+                }));
+        }
+        0.0
     }
 
     #[inline]

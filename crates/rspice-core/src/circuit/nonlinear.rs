@@ -54,6 +54,9 @@ pub(crate) fn generated_evaluation_is_nonfinite(
         // `checked_derivative_value` fails only for a non-finite operand or a
         // non-finite derivative.
         GeneratedEvaluationError::Derivative { .. } => true,
+        GeneratedEvaluationError::Operator {
+            iterate_dependent, ..
+        } => *iterate_dependent,
         GeneratedEvaluationError::DdtCandidate { source, .. } => matches!(
             source,
             GeneratedDdtCandidateError::NonFiniteInput { .. }
