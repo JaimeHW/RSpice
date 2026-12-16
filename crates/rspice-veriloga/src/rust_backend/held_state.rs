@@ -349,6 +349,8 @@ pub(super) struct HeldStateProof<'a> {
     diagram: Diagram,
     edges: Vec<Edge<'a>>,
     incoming: Vec<Vec<usize>>,
+    /// Acyclic bodies visit every predecessor before a branch reads its merge.
+    acyclic: bool,
     /// Each block parameter's merge: the edges into its block with the
     /// argument each passes.
     merges: HashMap<ValueId, Vec<(usize, ValueId)>>,
@@ -392,9 +394,21 @@ impl<'a> HeldStateProof<'a> {
     /// budget.
     pub(super) fn new(function: &'a CfgFunction) -> Option<Self> {
         let mut proof = Self::skeleton(function);
+        proof.acyclic = proof.is_acyclic();
         proof.solve().ok()?;
         proof.correlate_repeated_conditions().ok()?;
         Some(proof)
+    }
+
+    fn is_acyclic(&self) -> bool {
+        let order = self.reverse_postorder();
+        let mut position = vec![usize::MAX; self.function.blocks.len()];
+        for (rank, &block) in order.iter().enumerate() {
+            position[block] = rank;
+        }
+        self.edges
+            .iter()
+            .all(|edge| position[edge.to] > position[edge.from])
     }
 
     /// Give each condition an evaluation decides, and more than one branch
@@ -412,16 +426,7 @@ impl<'a> HeldStateProof<'a> {
     /// tested for being fixed, has them quantified out
     /// ([`Self::across_evaluations`]).
     fn correlate_repeated_conditions(&mut self) -> Proved<()> {
-        let order = self.reverse_postorder();
-        let mut position = vec![usize::MAX; self.function.blocks.len()];
-        for (rank, &block) in order.iter().enumerate() {
-            position[block] = rank;
-        }
-        if self
-            .edges
-            .iter()
-            .any(|edge| position[edge.to] <= position[edge.from])
-        {
+        if !self.acyclic {
             return Ok(());
         }
         let mut tested: HashMap<u32, usize> = HashMap::new();
@@ -637,6 +642,7 @@ impl<'a> HeldStateProof<'a> {
             function,
             diagram: Diagram::new(),
             incoming,
+            acyclic: false,
             merges,
             merged_into,
             instance_static: vec![false; function.values.len()],
@@ -910,114 +916,125 @@ impl<'a> HeldStateProof<'a> {
         Ok(consistent)
     }
 
-    /// An over-approximation of the σ under which `value` is `polarity`:
-    /// exact for an instance-static condition, each step atom for its step,
-    /// its evaluation atom for a test one evaluation repeats
-    /// ([`Self::correlate_repeated_conditions`]), and true for anything else
-    /// an evaluation decides.
+    /// Over-approximate when this test can take the requested polarity.
+    /// Short-circuit chains lower to a series of merges, with a numeric
+    /// constant on one edge and a predicate on the other. Recover the
+    /// predicate through the actual incoming edges. A dynamic test can
+    /// allow both polarities, so derive each separately. Cycles can still
+    /// use the converged selection of a proven instance-static merge.
     fn truth(&mut self, value: ValueId, polarity: bool) -> Proved<u32> {
         if let Some(&known) = self.truth.get(&(value, polarity)) {
             return Ok(known);
         }
-        let kind = &self.function.value(value).kind;
-        let result = if self.instance_static[usize::from(value)] {
-            let exact = self.exact(value)?;
-            if polarity {
-                exact
-            } else {
-                self.diagram.not(exact)?
+        // A long logical chain must not grow the native stack.
+        let mut pending = vec![(value, polarity, false)];
+        while let Some((id, want, expanded)) = pending.pop() {
+            if self.truth.contains_key(&(id, want)) {
+                continue;
             }
-        } else {
-            match kind {
-                CfgValueKind::Analysis(name) if is_step(name, "__rspice_initial_step") => {
-                    let atom = self.diagram.atom(INITIAL_STEP)?;
-                    if polarity {
-                        atom
-                    } else {
-                        self.diagram.not(atom)?
+            let kind = &self.function.value(id).kind;
+            let result = match *kind {
+                CfgValueKind::BlockParameter
+                    if self.acyclic || self.selections.contains_key(&id) =>
+                {
+                    let edges = self.merges.get(&id).ok_or(Exhausted)?;
+                    if !expanded {
+                        pending.push((id, want, true));
+                        pending.extend(edges.iter().map(|&(_, arg)| (arg, want, false)));
+                        continue;
                     }
-                }
-                CfgValueKind::Analysis(name) if is_step(name, "__rspice_final_step") => {
-                    let atom = self.diagram.atom(FINAL_STEP)?;
-                    if polarity {
-                        atom
+                    let mut any = FALSE;
+                    let mut include = |reach, arg| {
+                        let selected = self.diagram.and(reach, self.truth[&(arg, want)])?;
+                        any = self.diagram.or(any, selected)?;
+                        Ok(())
+                    };
+                    if self.acyclic {
+                        for &(edge, arg) in edges {
+                            include(self.edge_reach[edge], arg)?;
+                        }
                     } else {
-                        self.diagram.not(atom)?
+                        for &(reach, arg) in &self.selections[&id] {
+                            include(reach, arg)?;
+                        }
                     }
+                    any
                 }
                 CfgValueKind::Unary {
                     op: CfgUnaryOp::Not,
                     input,
                 } => {
-                    let input = *input;
-                    self.truth(input, !polarity)?
+                    if !expanded {
+                        pending.push((id, want, true));
+                        pending.push((input, !want, false));
+                        continue;
+                    }
+                    self.truth[&(input, !want)]
                 }
                 CfgValueKind::Binary {
                     op: op @ (CfgBinaryOp::And | CfgBinaryOp::Or),
                     left,
                     right,
                 } => {
-                    let (op, left, right) = (*op, *left, *right);
-                    let left = self.truth(left, polarity)?;
-                    let right = self.truth(right, polarity)?;
-                    if (op == CfgBinaryOp::And) == polarity {
-                        self.diagram.and(left, right)?
+                    if !expanded {
+                        pending.push((id, want, true));
+                        pending.push((right, want, false));
+                        pending.push((left, want, false));
+                        continue;
+                    }
+                    let a = self.truth[&(left, want)];
+                    let b = self.truth[&(right, want)];
+                    if (op == CfgBinaryOp::And) == want {
+                        self.diagram.and(a, b)?
                     } else {
-                        self.diagram.or(left, right)?
+                        self.diagram.or(a, b)?
                     }
                 }
-                _ if !self.evaluation_atoms.is_empty() => {
-                    let key = self.evaluation_key(value);
-                    match self.evaluation_atom_of.get(&key).copied() {
-                        Some(atom) => {
-                            let atom = self.diagram.atom(atom)?;
-                            if polarity {
-                                atom
-                            } else {
-                                self.diagram.not(atom)?
-                            }
-                        }
-                        None => TRUE,
-                    }
-                }
-                _ => TRUE,
+                _ => match self.test_atom(id)? {
+                    None => TRUE,
+                    Some(f) if want => f,
+                    Some(f) => self.diagram.not(f)?,
+                },
+            };
+            self.truth.insert((id, want), result);
+        }
+        Ok(self.truth[&(value, polarity)])
+    }
+
+    /// Static predicates and the two analysis steps are exact. Repeated
+    /// per-evaluation tests have their own atoms. Other tests can go either way.
+    fn test_atom(&mut self, value: ValueId) -> Proved<Option<u32>> {
+        if self.instance_static[usize::from(value)] {
+            return self.exact(value).map(Some);
+        }
+        let atom = match &self.function.value(value).kind {
+            CfgValueKind::Analysis(name) if is_step(name, "__rspice_initial_step") => INITIAL_STEP,
+            CfgValueKind::Analysis(name) if is_step(name, "__rspice_final_step") => FINAL_STEP,
+            _ if !self.evaluation_atoms.is_empty() => {
+                let key = self.evaluation_key(value);
+                let Some(&atom) = self.evaluation_atom_of.get(&key) else {
+                    return Ok(None);
+                };
+                atom
             }
+            _ => return Ok(None),
         };
-        self.truth.insert((value, polarity), result);
-        Ok(result)
+        self.diagram.atom(atom).map(Some)
     }
 
     /// The exact formula of an instance-static value used as a condition.
     fn exact(&mut self, value: ValueId) -> Proved<u32> {
         let function = self.function;
         let condition = function.value(value);
+        if let Some(c) = self.constant(value) {
+            return Ok(if c != 0.0 { TRUE } else { FALSE });
+        }
         if condition.value_type != CfgValueType::Boolean {
             let key = self.key(value);
             let key = self.intern(Key::Truthy(key));
             return self.atom_for(key);
         }
         match &condition.kind {
-            CfgValueKind::BooleanConstant(constant) => Ok(if *constant { TRUE } else { FALSE }),
-            CfgValueKind::Unary {
-                op: CfgUnaryOp::Not,
-                input,
-            } => {
-                let input = self.exact(*input)?;
-                self.diagram.not(input)
-            }
-            CfgValueKind::Binary {
-                op: op @ (CfgBinaryOp::And | CfgBinaryOp::Or),
-                left,
-                right,
-            } => {
-                let left = self.exact(*left)?;
-                let right = self.exact(*right)?;
-                if *op == CfgBinaryOp::And {
-                    self.diagram.and(left, right)
-                } else {
-                    self.diagram.or(left, right)
-                }
-            }
             CfgValueKind::Binary {
                 op:
                     op @ (CfgBinaryOp::Eq

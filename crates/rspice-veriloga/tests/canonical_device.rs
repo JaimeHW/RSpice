@@ -9277,11 +9277,13 @@ fn generated_models_state_whether_harmonic_balance_can_sample_them() {
             "",
         ),
         // Short-circuit lowering joins numeric constants and predicates.
-        // Any nonzero parameter enables the common setup in a junction.
+        // A loop elsewhere in a model must not hide the parameter choice
+        // that enables the common setup for three junction components.
         (
             17,
-            "parameter real a=2,b=3,c=4; real x;",
-            "if (!(a==0.0 && b==0.0 && c==0.0)) x=V(p,n); \
+            "parameter real a=2,b=3,c=4; parameter integer niter=2; integer j; real x,s;",
+            "s=0; for (j=0; j<niter; j=j+1) s=s+V(p,n); I(p,n)<+s; \
+             if (!(a==0.0 && b==0.0 && c==0.0)) x=V(p,n); \
              if (a!=0.0) I(p,n)<+x; if (b!=0.0) I(p,n)<+x; if (c!=0.0) I(p,n)<+x; \
              x=V(p,n)*V(p,n); I(p,n)<+x;",
             None,
