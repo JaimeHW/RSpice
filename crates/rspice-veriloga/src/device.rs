@@ -9842,7 +9842,7 @@ impl VerilogADevice {
         &mut self,
         circuit_voltages: &[f64],
     ) -> Result<Vec<EvaluatedNoiseSource>, VmError> {
-        self.evaluate_scalar_sources(circuit_voltages, false)
+        self.evaluate_scalar_sources(circuit_voltages, SourceAnalysis::Noise)
     }
 
     /// Evaluate the model's noise sources at an operating point.
@@ -10033,7 +10033,7 @@ impl VerilogADevice {
     fn evaluate_scalar_sources(
         &mut self,
         circuit_voltages: &[f64],
-        include_ac: bool,
+        analysis: SourceAnalysis,
     ) -> Result<Vec<EvaluatedNoiseSource>, VmError> {
         self.try_update_all_voltages(circuit_voltages)?;
         self.begin_observation(crate::vm::VerilogAEvaluationMode::SmallSignal);
@@ -10087,7 +10087,7 @@ impl VerilogADevice {
 
         let mut sources = Vec::with_capacity(model.noise_sources.len());
         for (idx, source) in model.noise_sources.iter().enumerate() {
-            if !include_ac && source.ac_quadrature.is_some() {
+            if !analysis.includes(source) {
                 continue;
             }
             let active = if source.injections.is_empty() {
@@ -10377,6 +10377,7 @@ impl VerilogADevice {
     fn try_grouped_noise_processes_from_canonical_cfg(
         &mut self,
         circuit_voltages: &[f64],
+        analysis: SourceAnalysis,
     ) -> Result<NoisePlan, VmError> {
         self.prepare_canonical_noise_operating_point(circuit_voltages)?;
         let multiplicity = self.context.multiplicity;
@@ -10451,7 +10452,7 @@ impl VerilogADevice {
             let source = self.model.noise_sources.get(expected).ok_or_else(|| {
                 VmError::InvalidModel("grouped-noise source index is outside model table".into())
             })?;
-            if !metadata.active || source.injections.is_empty() {
+            if !metadata.active || source.injections.is_empty() || !analysis.includes(source) {
                 continue;
             }
             let mut injections = Vec::with_capacity(source.injections.len());
@@ -10588,11 +10589,7 @@ impl VerilogADevice {
         &mut self,
         circuit_voltages: &[f64],
     ) -> Result<crate::small_signal::SmallSignalNoise, VmError> {
-        let plan = self.noise_plan(circuit_voltages)?.retain(|process| {
-            self.model.noise_sources[process.process_id]
-                .ac_quadrature
-                .is_none()
-        });
+        let plan = self.noise_plan(circuit_voltages, SourceAnalysis::Noise)?;
         self.measure_noise_plan(plan)
     }
 
@@ -10612,11 +10609,7 @@ impl VerilogADevice {
         circuit_voltages: &[f64],
     ) -> Result<crate::small_signal::AcStimulus, VmError> {
         let multiplicity = self.context.multiplicity;
-        let plan = self.noise_plan(circuit_voltages)?.retain(|process| {
-            self.model.noise_sources[process.process_id]
-                .ac_quadrature
-                .is_some()
-        });
+        let plan = self.noise_plan(circuit_voltages, SourceAnalysis::Ac)?;
         crate::small_signal::AcStimulus::new(
             self.measure_noise_plan(plan)?,
             multiplicity,
@@ -10657,12 +10650,16 @@ impl VerilogADevice {
     /// Routed on whether a plan is *required*, not on whether one was built:
     /// an instance whose plan could not be built stays on the grouped path
     /// and reports why, instead of quietly taking the scalar one.
-    fn noise_plan(&mut self, circuit_voltages: &[f64]) -> Result<NoisePlan, VmError> {
+    fn noise_plan(
+        &mut self,
+        circuit_voltages: &[f64],
+        analysis: SourceAnalysis,
+    ) -> Result<NoisePlan, VmError> {
         self.require_compiled_noise()?;
         if self.canonical_noise_plan.is_required() {
-            self.try_grouped_noise_processes_from_canonical_cfg(circuit_voltages)
+            self.try_grouped_noise_processes_from_canonical_cfg(circuit_voltages, analysis)
         } else {
-            self.scalar_noise_plan(circuit_voltages)
+            self.scalar_noise_plan(circuit_voltages, analysis)
         }
     }
 
@@ -11040,10 +11037,14 @@ impl VerilogADevice {
 
     /// The processes, metadata and gain programs of a module without a
     /// grouped-noise plan: scalar sources from the selected backend.
-    fn scalar_noise_plan(&mut self, circuit_voltages: &[f64]) -> Result<NoisePlan, VmError> {
+    fn scalar_noise_plan(
+        &mut self,
+        circuit_voltages: &[f64],
+        analysis: SourceAnalysis,
+    ) -> Result<NoisePlan, VmError> {
         self.try_update_all_voltages(circuit_voltages)?;
         let variable_seed = self.context.variables.clone();
-        let scalar_sources = self.evaluate_scalar_sources(circuit_voltages, true)?;
+        let scalar_sources = self.evaluate_scalar_sources(circuit_voltages, analysis)?;
         let multiplicity = self.context.multiplicity;
         if !multiplicity.is_finite() || multiplicity <= 0.0 {
             return Err(VmError::InvalidRuntimeConfiguration(format!(
@@ -11217,7 +11218,7 @@ impl VerilogADevice {
         use crate::small_signal::{Calls, Place, SmallSignalDynamics};
         use crate::vm::DescriptorIndex;
 
-        let plan = self.noise_plan(circuit_voltages)?;
+        let plan = self.noise_plan(circuit_voltages, SourceAnalysis::Noise)?;
         let (programs, entries) = plan.gain_entries();
         // The process, and the injection's position in it, of each measured
         // gain.
@@ -11307,7 +11308,7 @@ impl VerilogADevice {
     fn evaluate_scalar_sources(
         &mut self,
         circuit_voltages: &[f64],
-        include_ac: bool,
+        analysis: SourceAnalysis,
     ) -> Result<Vec<EvaluatedNoiseSource>, VmError> {
         self.try_update_all_voltages(circuit_voltages)?;
         self.begin_observation(crate::vm::VerilogAEvaluationMode::SmallSignal);
@@ -11345,7 +11346,7 @@ impl VerilogADevice {
 
         let mut sources = Vec::with_capacity(model.noise_sources.len());
         for (idx, source) in model.noise_sources.iter().enumerate() {
-            if !include_ac && source.ac_quadrature.is_some() {
+            if !analysis.includes(source) {
                 continue;
             }
             let active = if source.injections.is_empty() {
@@ -11595,23 +11596,21 @@ struct NoisePlan {
     variable_seed: Vec<f64>,
 }
 
-impl NoisePlan {
-    /// The plan with only the processes `keep` selects, and their gains.
-    fn retain(mut self, keep: impl Fn(&EvaluatedNoiseProcess) -> bool) -> Self {
-        let mut gains = std::mem::take(&mut self.gains).into_iter();
-        self.processes.retain(|process| {
-            let process_gains = gains.by_ref().take(process.injections.len());
-            if keep(process) {
-                self.gains.extend(process_gains);
-                true
-            } else {
-                process_gains.for_each(drop);
-                false
-            }
-        });
-        self
-    }
+/// Select processes before producing injections or measuring gains. This
+/// also keeps AC-only operators out of transient noise realizations.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SourceAnalysis {
+    Noise,
+    Ac,
+}
 
+impl SourceAnalysis {
+    fn includes(self, source: &crate::codegen::CompiledNoiseSource) -> bool {
+        source.ac_quadrature.is_some() == (self == Self::Ac)
+    }
+}
+
+impl NoisePlan {
     /// The gain programs to measure, and each injection's entry among them.
     fn gain_entries(&self) -> (Vec<(usize, usize, f64)>, Vec<Option<usize>>) {
         let mut programs = Vec::new();

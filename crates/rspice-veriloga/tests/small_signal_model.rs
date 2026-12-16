@@ -58,6 +58,11 @@ fn noise_labels_cannot_create_or_redirect_ac_stimuli() {
             let sources = device.try_noise_sources(&[0.]).unwrap();
             assert_eq!(sources.len(), 2);
             assert!(sources.iter().all(|source| source.name == label));
+            let shaped = device.try_noise_process_realizations(&[0.]).unwrap();
+            assert_eq!(shaped.len(), 2);
+            for (shape, source) in shaped.iter().zip(&sources) {
+                assert_eq!(shape.process_id, source.process_id);
+            }
             for frequency in [1., 10.] {
                 let gain: Complex64 = ac
                     .injections_at(frequency)
