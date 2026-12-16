@@ -1862,13 +1862,19 @@ pub struct MixedSignalHost {
     absdelta_expression_tolerance: f64,
 }
 
+#[derive(Clone, Copy, serde::Serialize)]
+enum AnalogSelection {
+    Bits { lsb: i64, width: u32, encoded: bool },
+    Clog2,
+}
+
 #[derive(Clone)]
 struct DiscreteAnalogInput {
     signal: DigitalSignalId,
     variable: usize,
     validity: usize,
-    /// (least-significant storage position, width, encoded chunk), before numeric conversion.
-    selection: Option<(i64, u32, bool)>,
+    /// A packed projection applied before numeric conversion.
+    selection: Option<AnalogSelection>,
     /// The digital event (an edge, or a change of value) an analog event
     /// control waits on. Such an input is a flag rather than a value; see
     /// `digital_edges.rs`.
@@ -1903,7 +1909,16 @@ struct DiscreteAnalogInput {
 impl DiscreteAnalogInput {
     /// Shared by ordinary sampling and the circuit's Active-region exchange.
     fn four_state_value(&self, value: &FourStateValue) -> Option<f64> {
-        if let Some((lsb, width, encoded)) = self.selection {
+        if let Some(selection) = self.selection {
+            let AnalogSelection::Bits {
+                lsb,
+                width,
+                encoded,
+            } = selection
+            else {
+                return rspice_veriloga::canonical_ir::digital_value::known_clog2(value)
+                    .map(f64::from);
+            };
             if !encoded && width > 31 {
                 // A numeric selection of 32 bits or more (an extension beyond
                 // Verilog-AMS 2023 Table 7-1) reads its unsigned value,
@@ -2231,8 +2246,17 @@ impl MixedSignalHost {
                     signal: signal.id,
                     variable: usize::from(*value),
                     validity: usize::from(*validity),
-                    selection: selection
-                        .map(|selection| (selection.lsb, selection.width, selection.encoded)),
+                    selection: selection.map(|selection| {
+                        if selection.clog2 {
+                            AnalogSelection::Clog2
+                        } else {
+                            AnalogSelection::Bits {
+                                lsb: selection.lsb,
+                                width: selection.width,
+                                encoded: selection.encoded,
+                            }
+                        }
+                    }),
                     edge,
                     event_read: canonical_ir.hir.discrete_event_reads.contains(value),
                     // A narrow packed grouping is zero-extended whatever its
@@ -7233,7 +7257,11 @@ endmodule
             signal: DigitalSignalId::new(0),
             variable: 0,
             validity: 1,
-            selection: Some((0, 6, true)),
+            selection: Some(AnalogSelection::Bits {
+                lsb: 0,
+                width: 6,
+                encoded: true,
+            }),
             edge: None,
             event_read: false,
             signed: false,

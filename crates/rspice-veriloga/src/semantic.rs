@@ -7574,6 +7574,32 @@ impl SemanticAnalyzer {
         self.analyze_statement(&when(untaken, assign(target, tail.clone())), module, sink)
     }
 
+    /// Both truncation and the integer search read their input more than
+    /// once. Evaluate a nontrivial operand once under the current guard.
+    fn conversion_temp(&self, function: &SystemFunction) -> Option<VarType> {
+        let [arg] = function.args.as_slice() else {
+            return None;
+        };
+        if matches!(
+            arg,
+            Expression::Number(_) | Expression::Identifier(_) | Expression::BranchAccess(_)
+        ) {
+            return None;
+        }
+        match function.name.as_str() {
+            "$rtoi" => Some(VarType::Real),
+            "$clog2"
+                if !self.parameter_operand_is_closed(arg)
+                    && self
+                        .infer_type(arg)
+                        .is_ok_and(|ty| ty == ValueType::Integer) =>
+            {
+                Some(VarType::Integer)
+            }
+            _ => None,
+        }
+    }
+
     fn materialize_non_operator_function_calls(
         &mut self,
         expr: &Expression,
@@ -7600,6 +7626,35 @@ impl SemanticAnalyzer {
             Expression::SystemFunction(function) => {
                 if let Some(resolved) = self.lower_module_query_function(function)? {
                     return Ok(resolved);
+                }
+                if let Some(var_type) = self.conversion_temp(function) {
+                    let span = function.span;
+                    let name = loop {
+                        self.local_counter += 1;
+                        let name: SmolStr =
+                            format!("$rspice$conversion_{}", self.local_counter).into();
+                        if !self.block_local_canonical_name_is_taken(module, &name) {
+                            break name;
+                        }
+                    };
+                    self.register_function_temp(module, name.clone(), var_type, span)?;
+                    self.analyze_assignment(
+                        &AssignmentStmt {
+                            target: LValue::Variable {
+                                name: name.clone(),
+                                span,
+                            },
+                            value: function.args[0].clone(),
+                            span,
+                        },
+                        module,
+                        sink,
+                    )?;
+                    return Ok(Expression::SystemFunction(SystemFunction {
+                        name: function.name.clone(),
+                        args: vec![Expression::Identifier(Identifier { name, span })],
+                        span,
+                    }));
                 }
                 if let Some(value) = self.materialize_system_value_call(function, module, sink)? {
                     return Ok(value);
@@ -7977,6 +8032,7 @@ impl SemanticAnalyzer {
             }
             Expression::SystemFunction(function) => {
                 self.is_system_value_call(function)
+                    || self.conversion_temp(function).is_some()
                     || (function.name=="$table_model" && function.args.iter().any(|arg|
                         matches!(arg,Expression::Identifier(id) if self.arrays.contains_key(&id.name) && !self.parameter_arrays.contains(&id.name))))
                     || function
@@ -8314,7 +8370,7 @@ impl SemanticAnalyzer {
 
     /// [`Self::normalize_integer_expression`], where `constant` says `expr`
     /// is a declaration's constant expression that analog code computes: its
-    /// constant system functions become what [`Self::analog_clog2`] and
+    /// constant system functions become what [`Self::analog_conversion`] and
     /// [`Self::analog_math_call`] make of them.
     fn normalize_integer_expression_in(
         &self,
@@ -8346,6 +8402,7 @@ impl SemanticAnalyzer {
             let mut replacement = None;
             match &mut expression {
                 Expression::Call(c) => {
+                    self.validate_round_call(c)?;
                     self.validate_null_arguments(c)?;
                     for arg in &mut c.args {
                         // A permitted omission carries no scalar value to
@@ -8359,9 +8416,8 @@ impl SemanticAnalyzer {
                     for arg in &mut c.args {
                         *arg = self.normalize_integer_expression_in(arg, constant)?;
                     }
-                    if constant && c.name == "$clog2" {
-                        replacement = Some(self.analog_clog2(&c.args, c.span)?);
-                    } else if constant {
+                    replacement = self.analog_conversion(&c.name, &c.args, c.span)?;
+                    if replacement.is_none() && constant {
                         replacement = Self::analog_math_call(c);
                     }
                 }
@@ -8590,84 +8646,155 @@ impl SemanticAnalyzer {
         Ok(ConditionalExpr::from_arms(arms.into_iter(), tail?))
     }
 
-    /// `$clog2(n)` (IEEE 1364-2005 section 17.11.1) in a declaration's
-    /// constant expression, in terms analog code evaluates, `args` already
-    /// lowered: the least `k` with `2**k >= n`, as its value when `n` is a
-    /// literal, else as a chain of comparisons on the 32 bits an analog
-    /// integer holds, read as unsigned as the section reads its operand.
-    ///
-    /// A `parameter` or `localparam` is a constant expression wherever it is
-    /// declared, and one that depends on another parameter is evaluated again
-    /// when that parameter changes, by the analog prologue as well as by the
-    /// digital elaboration; analog behavior keeps refusing `$clog2` by name.
-    fn analog_clog2(&self, args: &[Expression], span: Span) -> CompileResult<Expression> {
-        let integral = || {
+    fn validate_round_call(&self, call: &CallExpr) -> CompileResult<()> {
+        if call.name == "round"
+            && self.user_function_for_call(call).is_none()
+            && !self.digital_function_names.contains(&call.name)
+        {
+            return Err(CompileError::Semantic(SemanticError::new(
+                SemanticErrorKind::UnsupportedFeature("round() is not an analog built-in. Assign to an integer for nearest rounding (half away from zero), or use $rtoi() for truncation toward zero".into()),
+                call.span,
+            )));
+        }
+        Ok(())
+    }
+
+    /// Exact unsigned integer comparisons. A balanced search takes at most
+    /// five comparisons for a nonnegative signed-32 value and avoids a log
+    /// rounding onto an adjacent power of two.
+    fn clog2_search(operand: &Expression, low: u32, high: u32, span: Span) -> Expression {
+        if low == high {
+            return exact_integer_expression(i64::from(low), span);
+        }
+        let bit = low + (high - low) / 2;
+        let condition = Self::binary_expr(
+            BinaryOp::Gt,
+            operand.clone(),
+            exact_integer_expression(1_i64 << bit, span),
+        );
+        ConditionalExpr::from_arms(
+            std::iter::once((
+                condition,
+                Self::clog2_search(operand, bit + 1, high, span),
+                span,
+            )),
+            Self::clog2_search(operand, low, bit, span),
+        )
+    }
+
+    /// Constant and executable calls share the analog scalar operators. The
+    /// integer lane checks range and finiteness and has zero tangent. Only
+    /// $rtoi truncates before the ordinary integer conversion.
+    fn analog_conversion(
+        &self,
+        name: &str,
+        args: &[Expression],
+        span: Span,
+    ) -> CompileResult<Option<Expression>> {
+        if !matches!(name, "$rtoi" | "$itor" | "$clog2") {
+            return Ok(None);
+        }
+        let invalid = |detail: &str| {
             CompileError::Semantic(SemanticError::new(
-                SemanticErrorKind::InvalidExpression("`$clog2` takes one integral argument".into()),
+                SemanticErrorKind::InvalidExpression(format!("{name} {detail}")),
                 span,
             ))
         };
         let [operand] = args else {
-            return Err(integral());
+            return Err(invalid("takes exactly one argument"));
         };
-        let integer = |value: u64| {
-            Expression::Number(NumberLit {
-                value: value as f64,
-                raw: value.to_string().into(),
-                span,
-            })
-        };
-        use crate::canonical_ir::digital_value::{FourStateValue, clog2};
-        let literal = match operand {
-            Expression::Digital(DigitalExpr::FourState(literal)) => {
-                Some(FourStateValue::from_literal(&literal.value))
-            }
-            Expression::Number(number) => Self::integer_literal_value(number)
-                .and_then(|value| u64::try_from(value).ok())
-                .map(|value| FourStateValue::from_u64(64, value)),
-            _ => None,
-        };
-        if let Some(literal) = literal {
-            return clog2(&literal).to_u64().map(integer).ok_or_else(|| {
-                CompileError::Semantic(SemanticError::new(
-                    SemanticErrorKind::InvalidExpression(
-                        "`$clog2` of a value with unknown bits has no analog value".into(),
-                    ),
-                    span,
-                ))
-            });
-        }
-        if self.infer_type(operand)? != ValueType::Integer {
-            return Err(integral());
-        }
-        let compare = |op, bound: Expression| {
-            Expression::Binary(BinaryExpr {
+        let unary = |op, value| {
+            Expression::Unary(UnaryExpr {
                 op,
-                left: Box::new(operand.clone()),
-                right: Box::new(bound),
+                operand: Box::new(value),
                 span,
             })
         };
-        // -2**31 reads as 2**31 and every other negative value as more.
-        let most_negative = Expression::Unary(UnaryExpr {
-            op: UnaryOp::Neg,
-            operand: Box::new(integer(i32::MAX as u64)),
-            span,
-        });
-        let arms = [
-            (compare(BinaryOp::Lt, most_negative), integer(31), span),
-            (compare(BinaryOp::Lt, integer(0)), integer(32), span),
-        ]
-        .into_iter()
-        .chain((0..31).rev().map(|bit| {
-            (
-                compare(BinaryOp::Gt, integer(1 << bit)),
-                integer(bit + 1),
+        let integer = |n| exact_integer_expression(n, span);
+        if name == "$clog2" {
+            if let Expression::Digital(DigitalExpr::FourState(literal)) = operand {
+                use crate::canonical_ir::digital_value::{FourStateValue, clog2};
+                return clog2(&FourStateValue::from_literal(&literal.value))
+                    .to_u64()
+                    .map(|n| Some(integer(n as i64)))
+                    .ok_or_else(|| invalid("of a value with unknown bits has no analog value"));
+            }
+            if !matches!(
+                self.infer_type(operand)?,
+                ValueType::Integer | ValueType::Boolean
+            ) {
+                return Err(invalid("takes one integral argument"));
+            }
+            if let Expression::Number(number) = operand
+                && let Some(value) = Self::integer_literal_value(number)
+            {
+                let width = explicit_integer_shape(operand).map_or(32, |(width, _)| width);
+                if !(1..=64).contains(&width) {
+                    return Err(invalid(
+                        "requires an exactly representable integral literal or a packed digital signal",
+                    ));
+                }
+                let unsigned = value as u64 & (u64::MAX >> (64 - width));
+                return Ok(Some(integer(i64::from(
+                    64 - unsigned.saturating_sub(1).leading_zeros(),
+                ))));
+            }
+            let negative = Self::binary_expr(BinaryOp::Lt, operand.clone(), integer(0));
+            let minimum =
+                Self::binary_expr(BinaryOp::Lt, operand.clone(), integer(-i64::from(i32::MAX)));
+            // Read negative integers as unsigned. Only -2**31 is a power of two.
+            return Ok(Some(ConditionalExpr::from_arms(
+                [(minimum, integer(31), span), (negative, integer(32), span)].into_iter(),
+                Self::clog2_search(operand, 0, 31, span),
+            )));
+        }
+        let kind = self.infer_type(operand)?;
+        if !matches!(
+            kind,
+            ValueType::Integer | ValueType::Real | ValueType::NatureAccess | ValueType::Boolean
+        ) {
+            return Err(invalid("takes one numeric argument"));
+        }
+        if name == "$itor" {
+            let value = if matches!(kind, ValueType::Real | ValueType::NatureAccess) {
+                unary(UnaryOp::ToInteger, operand.clone())
+            } else {
+                operand.clone()
+            };
+            return Ok(Some(unary(UnaryOp::ToReal, value)));
+        }
+        let truncate = |function: &str| {
+            Expression::Call(CallExpr {
+                resolved_builtin: true,
+                name: function.into(),
+                args: vec![operand.clone()],
                 span,
-            )
-        }))
-        .collect::<Vec<_>>();
-        Ok(ConditionalExpr::from_arms(arms.into_iter(), integer(0)))
+            })
+        };
+        let condition = Self::binary_expr(BinaryOp::Lt, operand.clone(), integer(0));
+        let value = ConditionalExpr::from_arms(
+            std::iter::once((condition, truncate("ceil"), span)),
+            truncate("floor"),
+        );
+        Ok(Some(unary(UnaryOp::ToInteger, value)))
+    }
+
+    /// Fold a closed call before analog literal conversion. This keeps every
+    /// input bit even for sized values that cannot be represented by f64.
+    fn constant_clog2(&self, expression: &Expression) -> Option<Expression> {
+        if !self.parameter_operand_is_closed(expression) {
+            return None;
+        }
+        let crate::numeric_literal::NumericLiteralValue::Integer(value) =
+            crate::canonical_ir::digital_lower::elaboration_constant(
+                expression,
+                self.exact_parameter_constants.source(),
+                self.current_time_scale,
+            )?
+        else {
+            return None;
+        };
+        Some(exact_integer_expression(value, expression.span()))
     }
 
     /// A math function of IEEE 1364-2005 section 17.11.2 in a declaration's
@@ -8815,6 +8942,16 @@ impl SemanticAnalyzer {
                 if let Some(resolved) = self.lower_module_query_function(f)? {
                     return Ok(resolved);
                 }
+                if f.name == "$clog2" && f.args.len() == 1 {
+                    if let Some(value) = self.constant_clog2(expr) {
+                        return Ok(value);
+                    }
+                    if let Expression::Identifier(id) = &f.args[0]
+                        && let Some(value) = self.packed_clog2(&id.name, f.span)?
+                    {
+                        return Ok(value);
+                    }
+                }
                 self.validate_limit_call(f)?;
                 if let Some(limit) = self.lower_custom_limit_call(f)? {
                     return Ok(limit);
@@ -8854,8 +8991,14 @@ impl SemanticAnalyzer {
                         lowered
                     })
                     .collect::<CompileResult<Vec<_>>>()?;
-                if self.lowering_declaration_constant && f.name == "$clog2" {
-                    return self.analog_clog2(&args, f.span);
+                if f.name == "$itor"
+                    && let [Expression::Identifier(id)] = f.args.as_slice()
+                    && let Some(value) = self.packed_itor(&id.name, &args[0], f.span)
+                {
+                    return Ok(value);
+                }
+                if let Some(value) = self.analog_conversion(&f.name, &args, f.span)? {
+                    return Ok(value);
                 }
                 if let Some(noise) = self.lower_noise_process_call(&f.name, &args, f.span)? {
                     Expression::NoiseSource(noise)
@@ -8878,6 +9021,7 @@ impl SemanticAnalyzer {
                 }
             }
             Expression::Call(call) => {
+                self.validate_round_call(call)?;
                 // An event control reaches here only through its arguments:
                 // its own call is built from the event expression after them.
                 if matches!(call.name.as_str(), "cross" | "above" | "timer")
@@ -10899,6 +11043,7 @@ impl SemanticAnalyzer {
                 }
             }
             Expression::BranchAccess(_) => Ok(ValueType::NatureAccess),
+            Expression::SystemFunction(f) if matches!(f.name.as_str(), "$rtoi" | "$clog2") => Ok(ValueType::Integer),
             Expression::SystemFunction(_) => Ok(ValueType::Real),
             // `analysis` has variadic string arguments and is validated outside
             // the fixed-arity function registry. Its result is still numeric

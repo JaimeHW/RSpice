@@ -1034,6 +1034,8 @@ pub struct HirDiscreteSelection {
     /// Chunk contains value bits and a known-bit mask instead of a numeric group.
     #[serde(default)]
     pub encoded: bool,
+    /// Sample the unsigned ceiling logarithm of the whole signal.
+    pub clog2: bool,
     pub value: VariableId,
     pub signal: SmolStr,
     pub lsb: i64,
@@ -1611,6 +1613,7 @@ impl HirModel {
                 .iter()
                 .map(|selection| HirDiscreteSelection {
                     encoded: selection.encoded,
+                    clog2: selection.clog2,
                     value: VariableId::from(selection.value),
                     signal: selection.signal.clone(),
                     lsb: selection.lsb,
@@ -1849,7 +1852,12 @@ impl HirModel {
         if self.discrete_selections.iter().any(|selection| {
             // A numeric group of 32 bits or more reads as a real holding its
             // unsigned value (an extension beyond Verilog-AMS 2023 Table 7-1).
-            let (widths, value_type) = if selection.encoded {
+            let (widths, value_type) = if selection.clog2 {
+                (
+                    1..=crate::semantic::MAX_DIGITAL_VECTOR_WIDTH,
+                    CanonicalValueType::Integer,
+                )
+            } else if selection.encoded {
                 (
                     1..=crate::array_index::PACKED_CHUNK_BITS,
                     CanonicalValueType::Integer,
@@ -1863,6 +1871,7 @@ impl HirModel {
                 || !selected.insert(selection.value)
                 || self.discrete_bindings.get(&selection.value) != Some(&selection.signal)
                 || !widths.contains(&selection.width)
+                || (selection.clog2 && (selection.encoded || selection.lsb != 0))
                 || self
                     .variables
                     .get(usize::from(selection.value))
@@ -1870,7 +1879,7 @@ impl HirModel {
         }) {
             diagnostics.push(IrDiagnostic::global_error(
                 CompilerPhase::HirValidation,
-                "packed discrete selections must name unique input slots: integer ones of 1..31 bits for numeric groups or 1..15 bits for encoded chunks, real ones for numeric groups of 32 bits or more",
+                "packed discrete selections must name unique input slots: integer ones for whole-signal $clog2, 1..31 bits for numeric groups or 1..15 bits for encoded chunks, real ones for numeric groups of 32 bits or more",
             ));
         }
         let mut edged = HashSet::new();

@@ -236,6 +236,8 @@ pub struct AnalyzedDiscreteEdge {
 pub struct AnalyzedDiscreteSelection {
     /// Chunk contains value bits and a known-bit mask instead of a numeric group.
     pub encoded: bool,
+    /// Sample the unsigned ceiling logarithm of the whole signal.
+    pub clog2: bool,
     pub value: usize,
     pub signal: SmolStr,
     /// Least-significant selected position in digital storage (may be outside it).

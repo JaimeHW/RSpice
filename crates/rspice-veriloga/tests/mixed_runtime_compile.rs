@@ -887,3 +887,39 @@ endmodule
         .expect_err("a supply attribute names a net");
     assert!(error.to_string().contains("must name a net"), "got {error}");
 }
+
+#[test]
+fn packed_clog2_projects_the_whole_signal_once_at_any_width() {
+    use rspice_veriloga::canonical_ir::digital_value::{FourStateValue, known_clog2};
+    use rspice_veriloga::four_state::FourStateBit;
+    let compiler = VerilogACompiler::new(CompilerOptions {
+        enable_ams: true,
+        ..Default::default()
+    });
+    for width in [8, 32, 64, 4096, 65536] {
+        let source = format!(
+            "module m(p); inout p; electrical p; reg [0:{}] bits;
+            analog I(p)<+$clog2(bits)+$clog2(bits); endmodule",
+            width - 1
+        );
+        let mut ir = compiler
+            .compile_runtime(&source, None)
+            .unwrap()
+            .canonical_ir;
+        assert_eq!(ir.hir.discrete_selections.len(), 1);
+        let selected = &ir.hir.discrete_selections[0];
+        assert!(selected.clog2 && selected.width == width);
+        ir.hir.discrete_selections[0].encoded = true;
+        assert!(ir.hir.validate().is_err());
+        ir.hir.discrete_selections[0].encoded = false;
+        ir.hir.discrete_selections[0].width -= 1;
+        assert!(ir.validate().is_err());
+        let mut value = FourStateValue::zero(width);
+        value.set_bit(width - 1, FourStateBit::One);
+        assert_eq!(known_clog2(&value), Some(width - 1));
+        value.set_bit(0, FourStateBit::One);
+        assert_eq!(known_clog2(&value), Some(width));
+        value.set_bit(0, FourStateBit::HighImpedance);
+        assert_eq!(known_clog2(&value), None);
+    }
+}

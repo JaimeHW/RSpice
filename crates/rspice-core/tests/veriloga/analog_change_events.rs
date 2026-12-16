@@ -295,3 +295,58 @@ endmodule"#,
         }
     }
 }
+
+#[test]
+fn analog_clog2_observes_every_bit_of_a_wide_digital_signal() {
+    let source = Source::new(
+        r#"`timescale 1ns/1ps
+module wide(p);
+ inout p; electrical p;
+ reg [0:63] data=64'h8000_0000_0000_0000;
+ reg signed [7:0] signed_byte=-1;
+ initial begin
+    #1 data<=64'h8000_0000_0000_0001;
+    #1 data<=64'h0020_0000_0000_0000;
+    #1 data<=64'h0020_0000_0000_0001;
+    #1 data<=0;
+ end
+ analog V(p)<+$clog2(data)+100*$clog2(signed_byte)+$itor(signed_byte);
+endmodule"#,
+    );
+    let netlist = Netlist::parse(&format!(
+        "* exact log\nX1 p wide\nRp p 0 1k\n.va \"{}\" wide module=wide\n.end\n",
+        source.path()
+    ))
+    .unwrap();
+    let result = Engine::default().run_tran(&netlist, 5e-9, 0.1e-9).unwrap();
+    for (tick, bits) in [63., 64., 53., 54., 0.].into_iter().enumerate() {
+        let actual = voltage(&result, "p", (tick as f64 + 0.5) * 1e-9);
+        assert!(
+            (actual - (799. + bits)).abs() < 1e-8,
+            "at {tick}.5ns: {actual}"
+        );
+    }
+}
+
+#[test]
+fn analog_clog2_refuses_unknown_bits_even_below_the_highest_one() {
+    for bit in ['x', 'z'] {
+        let source = Source::new(&format!(
+            "module unknown_log(p); inout p; electrical p;
+             reg [63:0] data=64'h8000_0000_0000_000{bit};
+             analog V(p)<+$clog2(data); endmodule"
+        ));
+        let netlist = Netlist::parse(&format!(
+            "* unknown log\nX1 p unknown_log\nRp p 0 1k\n.va \"{}\" unknown_log module=unknown_log\n.end\n",
+            source.path()
+        )).unwrap();
+        let error = Engine::default()
+            .run_tran(&netlist, 1e-9, 0.1e-9)
+            .expect_err("an X or Z logarithm has no analog value")
+            .to_string();
+        assert!(
+            error.contains("data") && error.contains("section 7.3.2"),
+            "{error}"
+        );
+    }
+}

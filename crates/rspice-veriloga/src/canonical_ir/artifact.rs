@@ -338,7 +338,7 @@ impl CanonicalIrArtifact {
             let edge = event.is_some();
             let selection = selections.get(value);
             let wide = match selection {
-                Some(selection) => !selection.encoded && selection.width > 31,
+                Some(selection) => !selection.clog2 && !selection.encoded && selection.width > 31,
                 None => !signal.kind.is_real() && !signal.integer && signal.width > 31,
             };
             let expected = if !edge && (signal.kind.is_real() || wide) {
@@ -352,6 +352,7 @@ impl CanonicalIrArtifact {
                 .get(usize::from(*value))
                 .is_none_or(|variable| variable.value_type != expected)
                 || (selection.is_some() && (signal.kind.is_real() || edge))
+                || selection.is_some_and(|s| s.clog2 && s.width != signal.width)
                 || (event.is_some_and(|event| event.edge().is_some()) && signal.kind.is_real())
             {
                 diagnostics.push(artifact_error(format!(

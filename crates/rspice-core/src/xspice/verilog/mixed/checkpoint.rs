@@ -733,8 +733,8 @@ impl MixedSignalHost {
             return false;
         }
         let (lsb, width) = match input.selection {
-            Some((lsb, width, _)) => (lsb, width),
-            None => match self.state.digital.read(input.signal) {
+            Some(AnalogSelection::Bits { lsb, width, .. }) => (lsb, width),
+            None | Some(AnalogSelection::Clog2) => match self.state.digital.read(input.signal) {
                 Some(value) => (0, value.width()),
                 None => return false,
             },

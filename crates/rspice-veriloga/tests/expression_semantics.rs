@@ -1178,3 +1178,151 @@ fn strings_compare_only_for_equality_and_only_with_strings() {
         );
     }
 }
+
+#[test]
+fn analog_conversions_use_integer_and_real_results_and_zero_tangents() {
+    for (expression, expected) in [
+        ("$rtoi(2.8)", 2.),
+        ("$rtoi(-2.8)", -2.),
+        ("$rtoi(-2.8)/3", 0.),
+        ("$itor(3)/2", 1.5),
+        ("$itor(-3)/2", -1.5),
+        ("$itor(2.5)", 3.),
+        ("$clog2(0)", 0.),
+        ("$clog2(1)", 0.),
+        ("$clog2(8)", 3.),
+        ("$clog2(9)", 4.),
+    ] {
+        let fixture = DeviceFixture::compile(&format!(
+            "module convert(p,n); inout p,n; electrical p,n; analog I(p,n)<+{expression}; endmodule"
+        ));
+        let mut device = fixture.device("X", &[1, 0]);
+        device.update_voltages(&[1.]);
+        assert_eq!(device.try_evaluate().unwrap()[0], expected, "{expression}");
+    }
+    let fixture = DeviceFixture::compile(
+        "module convert(p,n); inout p,n; electrical p,n;
+         parameter real gain=2.8; localparam integer initial_value=$rtoi(gain);
+         analog function real half; input a; integer a; begin half=$itor(a)/2; end endfunction
+         integer raw,rounded; real result;
+         analog begin
+           raw=$rtoi(V(p,n)); rounded=V(p,n);
+           result=half(raw)+100*$clog2(raw)+10000*initial_value;
+           I(p,n)<+result;
+         end endmodule",
+    );
+    let mut device = fixture.device("X", &[1, 0]);
+    for v in [
+        0.2_f64,
+        1.2,
+        2.8,
+        -2.8,
+        8.1,
+        9.1,
+        2147483647.1,
+        -2147483648.1,
+    ] {
+        let raw = v.trunc() as i32;
+        let clog2 = 32 - (raw as u32).saturating_sub(1).leading_zeros();
+        let expected = f64::from(raw) / 2.0 + 100.0 * f64::from(clog2) + 20000.0;
+        device.update_voltages(&[v]);
+        assert_eq!(device.try_evaluate().unwrap()[0], expected, "{v}");
+        let mut slope = 0.;
+        device
+            .try_stamp(
+                &[v],
+                |row, col, value| {
+                    if (row, col) == (0, 0) {
+                        slope += value;
+                    }
+                },
+                |_, _| {},
+            )
+            .unwrap();
+        assert_eq!(slope, 0., "{v}");
+        fixture.observe(&mut device);
+        assert_eq!(device.variable("rounded"), Some(v.round()));
+    }
+}
+
+#[test]
+fn analog_conversions_validate_arity_domain_and_truncated_range() {
+    for expression in [
+        "$rtoi(1,2)",
+        "$itor(1,2)",
+        "$clog2(1,2)",
+        "$clog2(V(p,n))",
+        "$clog2(1.5)",
+    ] {
+        let source = format!(
+            "module invalid(p,n); inout p,n; electrical p,n; analog I(p,n)<+{expression}; endmodule"
+        );
+        let error = rspice_veriloga::VerilogACompiler::default()
+            .compile(&source)
+            .map(|_| ())
+            .expect_err("invalid conversion")
+            .to_string();
+        assert!(
+            error.contains(expression.split('(').next().unwrap()),
+            "{expression}: {error}"
+        );
+    }
+    let fixture = DeviceFixture::compile(
+        "module convert(p,n); inout p,n; electrical p,n; analog I(p,n)<+$rtoi(V(p,n)); endmodule",
+    );
+    let mut device = fixture.device("X", &[1, 0]);
+    for v in [2147483647.8_f64, -2147483648.8] {
+        device.update_voltages(&[v]);
+        assert_eq!(device.try_evaluate().unwrap()[0], v.trunc());
+    }
+    for v in [2147483648., -2147483649., f64::INFINITY, f64::NAN] {
+        device.update_voltages(&[v]);
+        assert!(device.try_evaluate().is_err(), "{v}");
+    }
+}
+
+#[test]
+fn analog_conversions_diagnose_nonstandard_round_without_shadowing_user_functions() {
+    for body in [
+        "parameter real q=round(2.8); analog I(p)<+q;",
+        "real q=round(2.8); analog I(p)<+q;",
+        "analog I(p)<+round(V(p));",
+    ] {
+        let source = format!("module m(p); inout p; electrical p; {body} endmodule");
+        let error = rspice_veriloga::VerilogACompiler::default()
+            .compile(&source)
+            .map(|_| ())
+            .expect_err("nonstandard round")
+            .to_string();
+        assert!(
+            error.contains("round()") && error.contains("$rtoi"),
+            "{error}"
+        );
+    }
+    let fixture = DeviceFixture::compile(
+        "module m(p); inout p; electrical p; analog function real round; input a; real a; begin round=a+5.0; end endfunction analog I(p)<+round(V(p)); endmodule",
+    );
+    let mut device = fixture.device("X", &[1]);
+    device.update_voltages(&[2.8]);
+    assert_eq!(device.try_evaluate().unwrap()[0], 7.8);
+}
+
+#[test]
+fn analog_conversions_reflect_parameter_changes_without_recompiling() {
+    let fixture = DeviceFixture::compile(
+        "module m(p); inout p; electrical p;
+         parameter integer N=8; parameter real R=-2.8;
+         localparam integer W=$clog2(N); localparam integer T=$rtoi(R);
+         analog I(p)<+1000*$clog2(N)+100*W+10*T+$itor(T)/2;
+         endmodule",
+    );
+    let mut device = fixture.device("X", &[1]);
+    for (n, r, expected) in [(8., -2.8, 3279.), (9., 2.8, 4421.), (0., 0., 0.)] {
+        device.try_set_parameter("N", n).unwrap();
+        device.try_set_parameter("R", r).unwrap();
+        device.try_resolve_parameter_defaults().unwrap();
+        device.try_begin_analysis(0).unwrap();
+        device.update_voltages(&[1.]);
+        assert_eq!(device.try_evaluate().unwrap()[0], expected, "N={n} R={r}");
+    }
+}

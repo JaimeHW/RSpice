@@ -509,31 +509,34 @@ fn log10_of_a_parameter_in_a_declaration_is_base_10_in_analog_code() {
     }
 }
 
-/// Analog code keeps its own table: a system function the analog context
-/// does not run is still refused there, by name, even where a digital
-/// constant expression accepts it.
 #[test]
-fn clog2_in_an_analog_block_is_still_refused() {
-    for source in [
-        "module m(p, n); inout p, n; electrical p, n;\n\
-         \x20 analog I(p, n) <+ $clog2(4) * V(p, n);\n\
-         endmodule\n",
-        // Beside a localparam that may use it.
-        "module m(p, n); inout p, n; electrical p, n;\n\
-         \x20 localparam integer W = $clog2(4);\n\
-         \x20 reg [W-1:0] r;\n\
-         \x20 analog I(p, n) <+ $clog2(W) * V(p, n);\n\
-         endmodule\n",
+fn executable_clog2_preserves_constant_width_and_signed_integral_arguments() {
+    for (operand, answer) in [
+        ("4", 2.),
+        ("W", 1.),
+        ("8'shff", 8.),
+        ("64'h8000_0000_0000_0001", 64.),
+        ("64'h8000_0000_0000_0000", 63.),
     ] {
-        let error = VerilogACompiler::new(CompilerOptions::default())
-            .compile(source)
-            .map(|_| ())
-            .expect_err("$clog2 is not analog code")
-            .to_string();
-        assert!(
-            error.contains("system function '$clog2' is not supported in analog code"),
-            "{error}"
-        );
+        let report = VerilogACompiler::default()
+            .compile_runtime(
+                &format!(
+                    "module m(p,n); inout p,n; electrical p,n;
+             localparam integer W=$clog2(4);
+             analog I(p,n)<+$clog2({operand})*V(p,n); endmodule"
+                ),
+                None,
+            )
+            .unwrap();
+        let mut device = VerilogADevice::try_new_with_canonical_ir(
+            "X",
+            report.model,
+            &report.canonical_ir,
+            &[1, 0],
+        )
+        .unwrap();
+        device.update_voltages(&[1.]);
+        assert_eq!(device.try_evaluate().unwrap()[0], answer, "{operand}");
     }
 }
 

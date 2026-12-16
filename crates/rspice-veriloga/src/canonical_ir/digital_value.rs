@@ -1638,28 +1638,27 @@ impl DigitalMathFunction {
 /// logarithm of `n` read as unsigned, and 0 for 0. The result is a 32-bit
 /// integer; an argument with an `x` or `z` bit has no logarithm and gives `x`.
 pub fn clog2(value: &FourStateValue) -> FourStateValue {
+    match known_clog2(value) {
+        Some(result) => FourStateValue::from_u64(32, u64::from(result)),
+        None => FourStateValue::splat(32, FourStateBit::Unknown),
+    }
+}
+
+/// Exact unsigned ceiling logarithm shared by digital evaluation and mixed
+/// sampling. Work on the packed words directly so a wide bus needs neither
+/// per-bit decoding nor conversion to a lossy floating point magnitude.
+pub fn known_clog2(value: &FourStateValue) -> Option<u32> {
     if value.has_unknown() {
-        return FourStateValue::splat(32, FourStateBit::Unknown);
+        return None;
     }
-    // The highest set bit, and whether any lower bit is set: ceil(log2 n) is
-    // the highest bit's position, plus one unless n is a power of two.
-    let mut highest = None;
-    let mut lower = false;
-    for index in (0..value.width()).rev() {
-        if value.bit(index) == FourStateBit::One {
-            if highest.is_none() {
-                highest = Some(index);
-            } else {
-                lower = true;
-                break;
-            }
-        }
-    }
-    let result = match highest {
-        None | Some(0) => 0,
-        Some(position) => position + u32::from(lower),
+    let words = value.aval();
+    let Some(index) = words.iter().rposition(|word| *word != 0) else {
+        return Some(0);
     };
-    FourStateValue::from_u64(32, u64::from(result))
+    let high = words[index];
+    let position = index as u32 * PLANE_WORD_BITS + high.ilog2();
+    let lower = !high.is_power_of_two() || words[..index].iter().any(|word| *word != 0);
+    Some(position + u32::from(lower))
 }
 
 #[cfg(test)]

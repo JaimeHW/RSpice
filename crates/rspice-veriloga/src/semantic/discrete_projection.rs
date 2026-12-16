@@ -17,7 +17,15 @@ struct SignalShape {
     signed: bool,
 }
 
+#[derive(Clone, Copy)]
+enum ProjectionKind {
+    Numeric,
+    Chunks(PackedArrayLayout),
+    Clog2,
+}
+
 struct Projection {
+    clog2: bool,
     signal: SmolStr,
     shape: SignalShape,
     lsb: i64,
@@ -30,8 +38,8 @@ struct Projection {
 impl Projection {
     /// A numeric group of 32 bits or more reads as a real holding its integer
     /// value; a narrower one, and every encoded chunk, as an integer.
-    fn value_type(width: u32, packed: Option<PackedArrayLayout>) -> ValueType {
-        if packed.is_none() && width > 31 {
+    fn value_type(width: u32, packed: Option<PackedArrayLayout>, clog2: bool) -> ValueType {
+        if !clog2 && packed.is_none() && width > 31 {
             ValueType::Real
         } else {
             ValueType::Integer
@@ -44,7 +52,7 @@ pub(super) struct ProjectionBuilder {
     signals: HashMap<SmolStr, SignalShape>,
     dimensions: HashMap<SmolStr, Vec<(i64, i64)>>,
     projections: Vec<Projection>,
-    indices: HashMap<(SmolStr, i64, u32, bool), usize>,
+    indices: HashMap<(SmolStr, i64, u32, std::mem::Discriminant<ProjectionKind>), usize>,
     cells: usize,
 }
 
@@ -92,6 +100,62 @@ impl ProjectionBuilder {
 }
 
 impl SemanticAnalyzer {
+    /// A narrow analog grouping normally reads unsigned. $itor preserves
+    /// signedness, just as the digital evaluator's conversion to real does.
+    pub(super) fn packed_itor(
+        &self,
+        name: &SmolStr,
+        operand: &Expression,
+        span: Span,
+    ) -> Option<Expression> {
+        let shape = self.discrete_projection.signals.get(name)?;
+        if shape.real || shape.unpacked.is_some() {
+            return None;
+        }
+        let width = shape.range.width();
+        let mut value = operand.clone();
+        if shape.signed && width < 32 {
+            let sign = integer(1_i64 << (width - 1), span);
+            let flipped = Self::binary_expr(BinaryOp::BitXor, value, sign.clone());
+            value = Self::binary_expr(BinaryOp::IntSub, flipped, sign);
+        }
+        Some(Expression::Unary(UnaryExpr {
+            op: UnaryOp::ToReal,
+            operand: Box::new(value),
+            span,
+        }))
+    }
+
+    /// A packed argument keeps its own width and reads as unsigned. Sample
+    /// the result before analog conversion so no bits are lost above 2^53.
+    pub(super) fn packed_clog2(
+        &mut self,
+        name: &SmolStr,
+        span: Span,
+    ) -> CompileResult<Option<Expression>> {
+        let Some(&shape) = self.discrete_projection.signals.get(name) else {
+            return Ok(None);
+        };
+        if shape.real || shape.unpacked.is_some() {
+            return Ok(None);
+        }
+        let ordinal = self.register_packed_projection(
+            name,
+            shape,
+            0,
+            shape.range.width(),
+            ProjectionKind::Clog2,
+            span,
+        )?;
+        let projection = &self.discrete_projection.projections[ordinal];
+        let id = |name| Expression::Identifier(Identifier { name, span });
+        Ok(Some(Self::binary_expr(
+            BinaryOp::DiscreteValue,
+            id(projection.validity.clone()),
+            id(projection.value.clone()),
+        )))
+    }
+
     pub(super) fn lower_packed_analog_read(
         &mut self,
         name: &SmolStr,
@@ -211,7 +275,14 @@ impl SemanticAnalyzer {
         // Saturation is safe here: the bounded-width group is entirely outside
         // storage when its exact least-significant offset cannot fit in i64.
         let lsb = shape.range.position_of(low);
-        let ordinal = self.register_packed_projection(&name, shape, lsb, width, None, span)?;
+        let ordinal = self.register_packed_projection(
+            &name,
+            shape,
+            lsb,
+            width,
+            ProjectionKind::Numeric,
+            span,
+        )?;
         let projection = &self.discrete_projection.projections[ordinal];
         let identifier = |name| Expression::Identifier(Identifier { name, span });
         if let Some(word) = word {
@@ -297,7 +368,7 @@ impl SemanticAnalyzer {
             shape,
             0,
             shape.range.width(),
-            Some(layout),
+            ProjectionKind::Chunks(layout),
             span,
         )?;
         let projection = &self.discrete_projection.projections[ordinal];
@@ -320,7 +391,7 @@ impl SemanticAnalyzer {
         shape: SignalShape,
         lsb: i64,
         width: u32,
-        packed: Option<PackedArrayLayout>,
+        kind: ProjectionKind,
         span: Span,
     ) -> CompileResult<usize> {
         let error = |detail: String| {
@@ -329,8 +400,13 @@ impl SemanticAnalyzer {
                 span,
             ))
         };
-        let key = (name.clone(), lsb, width, packed.is_some());
-        let value_type = Projection::value_type(width, packed);
+        let key = (name.clone(), lsb, width, std::mem::discriminant(&kind));
+        let packed = match kind {
+            ProjectionKind::Chunks(layout) => Some(layout),
+            _ => None,
+        };
+        let clog2 = matches!(kind, ProjectionKind::Clog2);
+        let value_type = Projection::value_type(width, packed, clog2);
         let existing = self.discrete_projection.indices.get(&key).copied();
         let ordinal = if let Some(ordinal) = existing {
             ordinal
@@ -397,6 +473,7 @@ impl SemanticAnalyzer {
                 }
             }
             self.discrete_projection.projections.push(Projection {
+                clog2,
                 signal: name.clone(),
                 shape,
                 lsb,
@@ -451,7 +528,8 @@ impl SemanticAnalyzer {
             };
             let value_base = module.variables.len();
             let validity_base = value_base + len;
-            let value_type = Projection::value_type(projection.width, projection.packed);
+            let value_type =
+                Projection::value_type(projection.width, projection.packed, projection.clog2);
             for (name, base, value_type) in [
                 (&projection.value, value_base, value_type),
                 (&projection.validity, validity_base, ValueType::Integer),
@@ -508,6 +586,7 @@ impl SemanticAnalyzer {
                 };
                 module.discrete_selections.push(AnalyzedDiscreteSelection {
                     encoded: projection.packed.is_some(),
+                    clog2: projection.clog2,
                     value,
                     signal: if let Some(shape) = &source_shape {
                         let mut name = projection.signal.to_string();
@@ -996,8 +1075,14 @@ impl SemanticAnalyzer {
                     packed_lsb: 0,
                 }
             };
-            let ordinal =
-                self.register_packed_projection(&name, shape, lsb, width, Some(layout), span)?;
+            let ordinal = self.register_packed_projection(
+                &name,
+                shape,
+                lsb,
+                width,
+                ProjectionKind::Chunks(layout),
+                span,
+            )?;
             return Ok(CaseOperand::Discrete {
                 ordinal,
                 width,
