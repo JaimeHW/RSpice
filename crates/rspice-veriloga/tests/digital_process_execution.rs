@@ -9354,3 +9354,52 @@ fn unbased_case_operands_use_the_widest_label() {
     assert_eq!(h.get("a"), "11");
     assert_eq!(h.get("b"), "10");
 }
+
+#[test]
+fn digital_instance_ranges_union_from_intervals_and_subtract_exclusions() {
+    fn source(kind: &str, bounds: &str, selection: &str) -> String {
+        format!(
+            "module leaf(output real answer);
+            parameter {kind} level=0 {bounds};
+            parameter {kind} bias=0 from (-inf:0];
+            initial answer=level+bias;
+            endmodule
+            module top;
+              leaf #(.bias(-5),.level({selection})) sub();
+            endmodule"
+        )
+    }
+    for kind in ["integer", "real"] {
+        for (bounds, good, bad) in [
+            ("from [-10:10] exclude [1:2)", 2, 1),
+            ("from [-10:10] exclude (1:2]", 1, 2),
+            ("from [-10:10] exclude [-3:-1)", -1, -3),
+            ("from [-10:0] from [2:4] exclude 3", 4, 3),
+            ("from [-10:0] from [2:4]", -10, 1),
+            ("exclude [-4:-1]", -5, -2),
+        ] {
+            let text = source(kind, bounds, &good.to_string());
+            let mut design = Design::new(&text, "top");
+            design.start_all();
+            assert_eq!(design.get_real("sub.answer"), f64::from(good - 5), "{text}");
+            let rejected = source(kind, bounds, &bad.to_string());
+            let error = VerilogACompiler::default()
+                .compile_canonical_ir_module(&rejected, Some("top"))
+                .expect_err(&rejected)
+                .to_string();
+            assert!(
+                error.contains("level") && error.contains("range"),
+                "{rejected}: {error}"
+            );
+        }
+    }
+    let excluded = source("real", "from [-10:10] exclude [1:2)", "1.5");
+    let error = VerilogACompiler::default()
+        .compile_canonical_ir_module(&excluded, Some("top"))
+        .expect_err(&excluded)
+        .to_string();
+    assert!(
+        error.contains("level") && error.contains("range"),
+        "{error}"
+    );
+}
