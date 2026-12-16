@@ -2321,3 +2321,5 @@ fn a_carried_non_quasi_static_charge_gives_its_closed_form_in_periodic_small_sig
         );
     }
 }
+
+mod quasi_periodic;
