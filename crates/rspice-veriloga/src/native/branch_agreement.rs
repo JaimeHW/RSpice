@@ -75,8 +75,20 @@ use super::census_models::{CensusModel, SHIPPED_CENSUS_MODELS, shipped_census_mo
 /// set has 1,596,636 conditional programs and 1,374,875 executable ones,
 /// each exercised with three fills. Both runs had zero disagreements and
 /// zero select-only failures.
-const CENSUS_PROGRAMS: usize = 1_844_208;
-const CENSUS_EXECUTIONS: usize = 4_124_625;
+///
+/// # Re-measured on Win64 in release mode at `2f03fd2234`
+///
+/// Preserving the source `lexp` function and tracking derivatives through
+/// guarded assignments and loops changed the lowered programs. The same 60
+/// rows grew by 91,715 programs and 260,556 executions from the 1,844,208
+/// and 4,124,625 above. The largest program increases were `asmhemt`
+/// (+38,642) and `bsimsoi` (+23,638).
+///
+/// The new plan has 1,700,341 conditional programs. Splitting 1,883,450
+/// conditionals sank 19,628 potentially failing operands. All 1,461,727
+/// executable programs agreed on three fills, with no select-only failures.
+const CENSUS_PROGRAMS: usize = 1_935_923;
+const CENSUS_EXECUTIONS: usize = 4_385_181;
 use crate::jit::expr::{NativeOp, NativeProgram};
 use crate::jit::plan_builder::build_model_plan_with_canonical_ir;
 use crate::jit::plan_program::PlanProgram;
