@@ -4541,11 +4541,13 @@ impl CircuitData {
         let mut runtime = self.veriloga_devices.clone();
         #[cfg(feature = "veriloga")]
         for device in runtime.iter_mut() {
-            let instance = device.name.clone();
             device
                 .try_begin_analysis_in_phase(analysis, phase)
                 .map_err(|error| {
-                    format!("Verilog-A device '{instance}' analysis begin failed: {error}")
+                    format!(
+                        "Verilog-A device '{}' analysis begin failed: {error}",
+                        device.name
+                    )
                 })?;
         }
         #[cfg(feature = "veriloga-builtins-base")]
@@ -4830,30 +4832,33 @@ impl CircuitData {
     #[cfg(feature = "veriloga")]
     pub(crate) fn evaluate_veriloga_timepoint(&mut self, solution: &[Value]) -> Result<(), String> {
         for device in self.veriloga_devices.iter_mut() {
-            let instance = device.name.clone();
             device
                 .try_stamp(solution, |_, _, _| {}, |_, _| {})
                 .map_err(|error| {
                     format!(
-                        "Verilog-A device '{instance}' final timepoint evaluation failed: {error}"
+                        "Verilog-A device '{}' final timepoint evaluation failed: {error}",
+                        device.name
                     )
                 })?;
             let Some(reads) = self
                 .veriloga_variable_reads
                 .iter_mut()
-                .find(|reads| reads.instance.eq_ignore_ascii_case(&instance))
+                .find(|reads| reads.instance.eq_ignore_ascii_case(&device.name))
                 .filter(|reads| !reads.variables.is_empty())
             else {
                 continue;
             };
             let Some(artifact) = self
                 .veriloga_instance_modules
-                .get(&instance.to_ascii_lowercase())
+                .get(&device.name.to_ascii_lowercase())
             else {
                 continue;
             };
             device.observe_variables(artifact).map_err(|error| {
-                format!("the variables of the Verilog-A instance '{instance}' could not be read: {error}")
+                format!(
+                    "the variables of the Verilog-A instance '{}' could not be read: {error}",
+                    device.name
+                )
             })?;
             let multiplicity = device.multiplicity();
             reads.values.clear();
@@ -4922,28 +4927,38 @@ impl CircuitData {
             format!("Verilog-A devices cannot advance to t={time:.16e}s: {error}")
         })?;
         for device in self.veriloga_devices.iter_mut() {
-            let instance = device.name.clone();
             device.try_set_analysis_type(2).map_err(|error| {
-                format!("Verilog-A device '{instance}' transient analysis setup failed: {error}")
+                format!(
+                    "Verilog-A device '{}' transient analysis setup failed: {error}",
+                    device.name
+                )
             })?;
             device
                 .try_set_analysis_step(initial_step, final_step)
                 .map_err(|error| {
                     format!(
-                        "Verilog-A device '{instance}' transient analysis-step setup failed: {error}"
+                        "Verilog-A device '{}' transient analysis-step setup failed: {error}",
+                        device.name
                     )
                 })?;
             device.try_set_time(time).map_err(|error| {
-                format!("Verilog-A device '{instance}' transient time setup failed: {error}")
+                format!(
+                    "Verilog-A device '{}' transient time setup failed: {error}",
+                    device.name
+                )
             })?;
             device.try_set_timestep(dt).map_err(|error| {
-                format!("Verilog-A device '{instance}' transient timestep setup failed: {error}")
+                format!(
+                    "Verilog-A device '{}' transient timestep setup failed: {error}",
+                    device.name
+                )
             })?;
             device
                 .try_set_integration_rules(integration.derivative, integration.state)
                 .map_err(|error| {
                     format!(
-                        "Verilog-A device '{instance}' transient integration setup failed: {error}"
+                        "Verilog-A device '{}' transient integration setup failed: {error}",
+                        device.name
                     )
                 })?;
         }
