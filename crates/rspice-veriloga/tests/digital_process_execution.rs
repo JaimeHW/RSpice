@@ -9403,3 +9403,87 @@ fn digital_instance_ranges_union_from_intervals_and_subtract_exclusions() {
         "{error}"
     );
 }
+
+#[test]
+fn discrete_ams_math_tracks_integral_and_real_domains() {
+    // Verilog-AMS 2.4 §4.3. Integral abs/min/max retain their four-state
+    // operands. A mixed expression converts to real, as does the $ spelling.
+    let mut h = Harness::from_source(
+        r#"
+module m;
+ reg signed [7:0] a;
+ reg [7:0] unknowns, bad_conversion;
+ reg [8:0] widened;
+ reg [7:0] magnitude, lower, upper;
+ real mixed, transcendental;
+ initial begin
+   a=-7;
+   magnitude=abs(a);
+   lower=min(a,8'sd5);
+   upper=max(a,8'sd5);
+   mixed=min(a,-6.75)+max(-2.5,abs(a));
+   transcendental=log(100.0)+sin(0)+pow(2,3)+hypot(3,4);
+   a=8'sh80;
+   widened=abs(a);
+   a=8'bzzzz0011;
+   unknowns=abs(a);
+   bad_conversion=sqrt(-1.0);
+ end
+endmodule
+"#,
+    );
+    expect_finished(h.start(0));
+    assert_eq!(h.get("magnitude"), "00000111");
+    assert_eq!(h.get("lower"), "11111001");
+    assert_eq!(h.get("upper"), "00000101");
+    assert_eq!(h.get("widened"), "010000000");
+    assert_eq!(h.get("unknowns"), "xxxxxxxx");
+    assert_eq!(h.get("bad_conversion"), "xxxxxxxx");
+    assert_eq!(h.get_real("mixed"), 0.);
+    assert_eq!(h.get_real("transcendental"), 15.);
+}
+
+#[test]
+fn discrete_ams_math_resolves_constants_and_respects_local_routines() {
+    let mut h = Harness::from_source(
+        r#"
+module m;
+ function [7:0] magnitude(input signed [7:0] x);
+   magnitude=abs(x);
+ endfunction
+ function real root(input real x);
+   root=sqrt(abs(x));
+ endfunction
+ function integer sin(input integer x);
+   sin=x+1;
+ endfunction
+ localparam [7:0] MAG=magnitude(-8'sd5);
+ localparam real ROOT=root(-16.0);
+ reg [7:0] result;
+ real ratio;
+ initial begin result=MAG+sin(0); ratio=ROOT/2; end
+endmodule
+"#,
+    );
+    expect_finished(h.start(0));
+    assert_eq!(h.get("result"), "00000110");
+    assert_eq!(h.get_real("ratio"), 2.);
+}
+
+#[test]
+fn discrete_ams_math_checks_arity_and_resolves_its_operands() {
+    for (expr, detail) in [
+        ("abs(1,2)", "takes 1 argument"),
+        ("atan2(1)", "takes 2 argument"),
+        ("sqrt(no_such_input)", "no_such_input"),
+    ] {
+        let error = VerilogACompiler::default()
+            .compile_canonical_ir_module(
+                &format!("module m; real y; initial y={expr}; endmodule"),
+                None,
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(detail), "{expr}: {error}");
+    }
+}
