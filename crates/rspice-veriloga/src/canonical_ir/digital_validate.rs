@@ -762,7 +762,8 @@ impl CanonicalDigitalPlan {
                             .signal(*id)
                             .is_none_or(|s| !s.synthetic || s.width != 1)
                 })
-                || analog_event_dependencies(function, value.result).map_err(error)?
+                || super::digital_event_calls::dependencies(function, value.result, &self.routines)
+                    .map_err(error)?
                     != value.dependencies
                 || value
                     .dependencies
@@ -2469,33 +2470,10 @@ fn process_functions(function: &super::CfgFunction) -> impl Iterator<Item = &sup
     )
 }
 
-/// An observation during a store write cannot itself write back to the
-/// store, even via a static function's argument or result variables.
-pub(super) fn analog_event_dependencies(
-    function: &super::CfgFunction,
-    result: super::ids::ValueId,
-) -> Result<Vec<super::ids::DigitalSignalId>, String> {
-    if function.values.iter().any(|value| {
-        matches!(
-            value.kind,
-            CfgValueKind::DigitalCall { .. }
-                | CfgValueKind::FrameSlotRead { .. }
-                | CfgValueKind::FrameSlotWrite { .. }
-                | CfgValueKind::DigitalOverride { .. }
-        )
-    }) {
-        return Err(
-            "analog event expressions require pure digital operands without user function calls"
-                .into(),
-        );
-    }
-    expression_dependencies(function, result)
-}
-
 /// Validate pure, acyclic observation and collect every possible signal input,
 /// including inputs of branches that are currently inactive. Selection changes
 /// can make any of them relevant on the next observation.
-fn expression_dependencies(
+pub(super) fn expression_dependencies(
     function: &super::CfgFunction,
     result: super::ids::ValueId,
 ) -> Result<Vec<super::ids::DigitalSignalId>, String> {
@@ -2512,7 +2490,47 @@ fn expression_dependencies(
         return Err("event expression must not capture process arguments".into());
     }
     let mut dependencies = std::collections::BTreeSet::new();
+    pure_reads(function, false, &mut dependencies)?;
+    let definition = event_flow(function, Some(result))?;
+    // Every return must have passed the result's definition. Constants may be
+    // unplaced leaves; all other results have a defining block checked above.
+    if let Some(definition) = definition {
+        let mut seen = vec![false; function.blocks.len()];
+        let mut pending = vec![function.entry];
+        while let Some(block) = pending.pop() {
+            if block == definition || std::mem::replace(&mut seen[usize::from(block)], true) {
+                continue;
+            }
+            if matches!(function.block(block).terminator, CfgTerminator::Return) {
+                return Err("event expression result is not defined on every return path".into());
+            }
+            pending.extend(function.block(block).successors());
+        }
+    } else if !matches!(
+        output.kind,
+        CfgValueKind::RealConstant(_)
+            | CfgValueKind::IntegerConstant(_)
+            | CfgValueKind::FourStateConstant(_)
+    ) {
+        return Err("event expression result has no definition".into());
+    }
+    Ok(dependencies.into_iter().collect())
+}
+
+pub(super) fn pure_reads(
+    function: &super::CfgFunction,
+    routine: bool,
+    dependencies: &mut std::collections::BTreeSet<super::ids::DigitalSignalId>,
+) -> Result<(), String> {
     for value in &function.values {
+        if routine
+            && matches!(
+                value.kind,
+                CfgValueKind::FrameSlotRead { .. } | CfgValueKind::FrameSlotWrite { .. }
+            )
+        {
+            continue;
+        }
         if matches!(
             value.kind,
             CfgValueKind::DigitalExpression { .. }
@@ -2552,6 +2570,13 @@ fn expression_dependencies(
             dependencies.extend(range.map(super::ids::DigitalSignalId::new));
         }
     }
+    Ok(())
+}
+
+pub(super) fn event_flow(
+    function: &super::CfgFunction,
+    result: Option<super::ids::ValueId>,
+) -> Result<Option<super::ids::BlockId>, String> {
     let mut incoming = vec![0usize; function.blocks.len()];
     let mut returns = 0;
     let mut definition = None;
@@ -2561,7 +2586,9 @@ fn expression_dependencies(
             CfgTerminator::Jump { .. } | CfgTerminator::Branch { .. } => {}
             _ => return Err("event expression must not suspend".into()),
         }
-        if block.params.contains(&result) || block.instructions.iter().any(|i| i.result == result) {
+        if result.is_some_and(|result| {
+            block.params.contains(&result) || block.instructions.iter().any(|i| i.result == result)
+        }) {
             definition = Some(block.id);
         }
         for successor in block.successors() {
@@ -2587,27 +2614,5 @@ fn expression_dependencies(
     if visited != function.blocks.len() || returns == 0 {
         return Err("event expression control flow must be acyclic and return a value".into());
     }
-    // Every return must have passed the result's definition. Constants may be
-    // unplaced leaves; all other results have a defining block checked above.
-    if let Some(definition) = definition {
-        let mut seen = vec![false; function.blocks.len()];
-        let mut pending = vec![function.entry];
-        while let Some(block) = pending.pop() {
-            if block == definition || std::mem::replace(&mut seen[usize::from(block)], true) {
-                continue;
-            }
-            if matches!(function.block(block).terminator, CfgTerminator::Return) {
-                return Err("event expression result is not defined on every return path".into());
-            }
-            pending.extend(function.block(block).successors());
-        }
-    } else if !matches!(
-        output.kind,
-        CfgValueKind::RealConstant(_)
-            | CfgValueKind::IntegerConstant(_)
-            | CfgValueKind::FourStateConstant(_)
-    ) {
-        return Err("event expression result has no definition".into());
-    }
-    Ok(dependencies.into_iter().collect())
+    Ok(definition)
 }

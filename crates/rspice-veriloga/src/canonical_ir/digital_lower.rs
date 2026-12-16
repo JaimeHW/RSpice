@@ -1139,6 +1139,24 @@ fn lower_with_analog_variables(
     // that a body may call any routine of its scope, itself included.
     let mut routine_count = 0;
     let mut plan_routines = Vec::new();
+    let mut shared_routines = HashSet::new();
+    let mut register_routine =
+        |lowered: super::digital::DigitalRoutine, scope: usize, storage: usize| {
+            // A static function with only private argument and result storage
+            // can execute in an isolated observation frame. Extra locals can
+            // persist, and a hierarchical reference can observe even a formal.
+            if !lowered.automatic
+                && lowered.result.is_some()
+                && (storage != lowered.params.len() + 1
+                    || locals
+                        .routine_items(scope)
+                        .keys()
+                        .any(|(name, _)| name == &lowered.name))
+            {
+                shared_routines.insert(lowered.id);
+            }
+            plan_routines.push(lowered);
+        };
     let mut root_routines = routines::signatures(
         &digital.routines,
         &mut routine_count,
@@ -1170,6 +1188,7 @@ fn lower_with_analog_variables(
         &mut diagnostics,
     );
     for routine in &digital.routines {
+        let start = signals.len();
         match routines::lower_routine(
             routine,
             routines::RoutineScope {
@@ -1190,7 +1209,7 @@ fn lower_with_analog_variables(
                 driver_array: None,
             },
         ) {
-            Ok(lowered) => plan_routines.push(lowered),
+            Ok(lowered) => register_routine(lowered, 0, signals.len() - start),
             Err(mut errors) => diagnostics.append(&mut errors),
         }
     }
@@ -1293,6 +1312,7 @@ fn lower_with_analog_variables(
         );
         let prefix = format!("{}.", instance.path);
         for routine in &instance.routines {
+            let start = signals.len();
             match routines::lower_routine(
                 routine,
                 routines::RoutineScope {
@@ -1313,7 +1333,7 @@ fn lower_with_analog_variables(
                     driver_array: None,
                 },
             ) {
-                Ok(lowered) => plan_routines.push(lowered),
+                Ok(lowered) => register_routine(lowered, frame + 1, signals.len() - start),
                 Err(mut errors) => diagnostics.append(&mut errors),
             }
         }
@@ -1737,6 +1757,22 @@ fn lower_with_analog_variables(
         }
     }
 
+    if diagnostics.is_empty() {
+        let mut private = HashMap::new();
+        for expression in &mut analog_event_expressions {
+            if let Err(detail) = super::digital_event_calls::bind(
+                expression,
+                &mut plan_routines,
+                &shared_routines,
+                &mut private,
+            ) {
+                diagnostics.push(DigitalLoweringDiagnostic::refusal(
+                    detail,
+                    expression.value.evaluator.span,
+                ));
+            }
+        }
+    }
     if !diagnostics.is_empty() {
         return Err(diagnostics);
     }
@@ -2263,11 +2299,7 @@ fn lower_analog_event(
         lowerer.error("posedge/negedge require a bit-valued event expression; use value-change control for a real expression", span);
     } else if let Some(value) = lowerer.observed_value(expression, None, real, span) {
         let function = &value.evaluator.function;
-        if let Err(detail) =
-            super::digital_validate::analog_event_dependencies(function, value.result)
-        {
-            lowerer.error(detail, span);
-        } else if let Some(existing) = expressions
+        if let Some(existing) = expressions
             .iter_mut()
             .find(|e| e.value.result == value.result && e.value.evaluator.function == *function)
         {

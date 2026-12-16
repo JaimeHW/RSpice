@@ -846,15 +846,9 @@ pub fn link_digital_plans(
         for expression in &source.analog_event_expressions {
             check_cancel(control)?;
             let mut expression = expression.clone();
-            for signal in expression
-                .slots
-                .iter_mut()
-                .chain(&mut expression.value.dependencies)
-            {
+            for signal in &mut expression.slots {
                 *signal = layout.map.signals[usize::from(*signal)];
             }
-            expression.value.dependencies.sort_unstable();
-            expression.value.dependencies.dedup();
             let evaluator = &mut expression.value.evaluator;
             relocate_span(&mut evaluator.span, &layout.map);
             relocate_function(
@@ -940,6 +934,16 @@ pub fn link_digital_plans(
                 .flat_map(|layout| layout.map.connection_processes.iter().copied()),
         );
         plan.start_order = order;
+    }
+    // A cross-module call may have used a stand-in at source lowering.
+    // Resolve its hidden signal reads now that it names the actual body.
+    for event in &mut plan.analog_event_expressions {
+        event.value.dependencies = super::digital_event_calls::dependencies(
+            &event.value.evaluator.function,
+            event.value.result,
+            &plan.routines,
+        )
+        .map_err(error)?;
     }
     check_cancel(control)?;
     let plan = plan.seal()?;

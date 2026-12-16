@@ -5509,6 +5509,24 @@ impl SemanticAnalyzer {
                 Expression::Digital(DigitalExpr::PartSelect(select)) => &select.name,
                 Expression::Digital(DigitalExpr::IndexedPartSelect(select)) => &select.name,
                 Expression::Digital(DigitalExpr::ArraySelect(select)) => &select.name,
+                Expression::Call(call) => {
+                    // A digital function can read a net even when every
+                    // argument is constant. Resolve its actual reads after
+                    // the instance's routine table has been built.
+                    found |= module
+                        .digital
+                        .routines
+                        .iter()
+                        .any(|r| r.routine.name == call.name)
+                        || (module.digital.routine_names.contains_key(&call.name)
+                            && !self.user_functions.contains_key(&call.name))
+                        || module
+                            .digital
+                            .top_level_references
+                            .get(&call.name)
+                            .is_some_and(|r| r.routine.is_some());
+                    return;
+                }
                 _ => return,
             };
             found |= module

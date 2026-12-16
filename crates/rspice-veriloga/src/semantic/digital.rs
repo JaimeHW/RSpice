@@ -906,7 +906,36 @@ impl SemanticAnalyzer {
         // A structural module whose undeclared port only joins discrete ports
         // below it (Annex F.2.1) has that port as a wire and nothing else.
         let implicit_only = !module.has_digital_content() && !typed_discrete;
+        // Generate expansion rebinds a name it defers under a symbol of
+        // its own, so both tables are asked.
+        let routine_names: std::collections::BTreeMap<SmolStr, Vec<SmolStr>> = module
+            .hierarchical_names
+            .iter()
+            .chain(
+                module
+                    .pending_hierarchical_references
+                    .iter()
+                    .map(|(symbol, reference)| (symbol, &reference.source)),
+            )
+            .filter(|(_, name)| {
+                !name.absolute
+                    && name.branch.is_none()
+                    && name.segments.len() > 1
+                    && name.segments.iter().all(|segment| segment.index.is_none())
+            })
+            .map(|(symbol, name)| {
+                let segments = name.segments.iter().map(|segment| segment.name.clone());
+                (symbol.clone(), segments.collect())
+            })
+            .collect();
         if implicit_only && !self.implicit_discrete_ports.contains_key(&module.name) {
+            // An otherwise analog wrapper can observe a function of a
+            // child or another root with only constant arguments.
+            if !routine_names.is_empty() || !module.foreign_top_levels.is_empty() {
+                analyzed.digital.routine_names = routine_names;
+                analyzed.digital.top_level_references = module.foreign_top_levels.clone();
+                analyzed.digital.constants = self.digital_constants(module);
+            }
             return;
         }
         self.digital_selector_constants = self.digital_constants(module);
@@ -1026,28 +1055,7 @@ impl SemanticAnalyzer {
             routines,
             resolution_functions: module.resolution_functions.clone(),
             generate_blocks: generate_blocks(module),
-            // Generate expansion rebinds a name it defers under a symbol of
-            // its own, so both tables are asked.
-            routine_names: module
-                .hierarchical_names
-                .iter()
-                .chain(
-                    module
-                        .pending_hierarchical_references
-                        .iter()
-                        .map(|(symbol, reference)| (symbol, &reference.source)),
-                )
-                .filter(|(_, name)| {
-                    !name.absolute
-                        && name.branch.is_none()
-                        && name.segments.len() > 1
-                        && name.segments.iter().all(|segment| segment.index.is_none())
-                })
-                .map(|(symbol, name)| {
-                    let segments = name.segments.iter().map(|segment| segment.name.clone());
-                    (symbol.clone(), segments.collect())
-                })
-                .collect(),
+            routine_names,
             signal_references: module
                 .foreign_digital
                 .iter()

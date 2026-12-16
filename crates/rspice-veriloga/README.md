@@ -486,8 +486,15 @@ caused by a new index. A write to an unrelated bit leaves it unchanged.
 An event-assigned variable holds its value until the next event.
 Use `@(r)` for a discrete real value change. Edge qualifiers require
 integral values. Computed digital controls must be free of side effects.
-User function calls in these controls are unsupported. Compute the value
-in a digital process and observe the resulting signal.
+A control such as `@(posedge selected(1'b0))` also tracks digital signals
+read by the function and its callees, even when all arguments are constant.
+Use pure automatic functions with input arguments and acyclic control flow.
+A default-static function can also be used if it has no local storage beyond
+its arguments and result, no hierarchical access to that storage, and it
+assigns its entire result on every path before reading it or returning.
+Recursion, host effects and writes to shared signals are refused. For
+stateful code, compute the value in a digital process and observe its
+output signal.
 
 ### Analog functions and conversions
 
