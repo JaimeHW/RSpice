@@ -103,7 +103,11 @@ fn close(actual: f64, expected: f64) {
 
 #[test]
 fn branch_matrix_matches_external_load() {
-    for body in ["if(V(g)>0.5)V(p)<+0;", "if(V(g)>0.5)V(p)<+0;else I(p)<+0;"] {
+    for body in [
+        "if(V(g)>0.5)V(p)<+0;",
+        "if(V(g)>0.5)V(p)<+0;else I(p)<+0;",
+        "for(i=0;i<V(g);i=i+1)V(p)<+0;",
+    ] {
         let mut circuit = Circuit::new(body);
         assert_eq!(circuit.switches.len(), 1, "{body}");
         assert_eq!(circuit.size, 3);
@@ -133,6 +137,50 @@ fn branch_matrix_matches_external_load() {
         close(solved[0], 1.2);
         close(solved[2], 0.6);
         close(solved[3], 0.4);
+    }
+}
+
+#[test]
+fn loop_write_flags_follow_execution_instead_of_the_sum() {
+    let mut parameter = Circuit::new("for(i=0;i<n;i=i+1) V(p)<+0;");
+    for (count, expected) in [(0., 5.), (1., 0.), (2., 0.), (0., 5.)] {
+        assert!(parameter.device.set_parameter("n", count));
+        parameter.device.try_resolve_parameter_defaults().unwrap();
+        close(parameter.pullup(0.)[0], expected);
+    }
+    for (body, expected) in [
+        ("for(i=0;i<V(g);i=i+1) V(a)<+1;", [5., 1., 2.]),
+        ("for(i=0;i<n;i=i+1) if(V(g)>0.5) V(a)<+0;", [5., 0., 0.]),
+        ("for(i=0;i<V(g);i=i+1) V(a)<+i==0 ? 1 : -1;", [5., 1., 0.]),
+        ("i=0; while(i<V(g)) begin V(a)<+1; i=i+1; end", [5., 1., 2.]),
+        (
+            "for(i=0;i<V(g);i=i+1) for(j=0;j<n;j=j+1) if(i==0) V(a)<+2;",
+            [5., 2., 2.],
+        ),
+        ("V(a)<+1; for(i=0;i<V(g);i=i+1) I(a)<+1e-3;", [1., 4., 3.]),
+        ("I(a)<+1e-3; for(i=0;i<V(g);i=i+1) V(a)<+1;", [4., 1., 2.]),
+        ("V(a)<+1; for(i=0;i<V(g);i=i+1) V(a)<+1;", [1., 2., 3.]),
+    ] {
+        let mut circuit = Circuit::new(body);
+        for n in [0, 1, 0, 2, 1, 0] {
+            let sample = circuit.pullup(n as f64);
+            assert!(
+                (sample[0] - expected[n]).abs() < 1e-9,
+                "{body}, {n}: {sample:?}"
+            );
+            // Reject the double pass. Its sum and written flag must both
+            // disappear on retry, independent of the accepted kind.
+            if n != 2 {
+                circuit.device.try_advance_state().unwrap();
+            }
+        }
+    }
+    let mut circuit = Circuit::new(
+        "for(i=0;i<V(g);i=i+1)
+        if(i==0) V(a)<+2*I(a); else V(b)<+3*I(b);",
+    );
+    for (gate, conductance) in [(0., 0.), (1., 0.5), (2., 5. / 6.), (0., 0.)] {
+        close(circuit.pullup(gate)[0], 5e-3 / (1e-3 + conductance));
     }
 }
 

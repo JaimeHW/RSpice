@@ -35,6 +35,9 @@ struct LoopAccumulator {
     sign: f64,
     /// The hidden variable holding the total.
     variable: SmolStr,
+    /// A zero sum can still represent an executed short. This scratch bit
+    /// is reset with the sum and persists only across iterations.
+    written: SmolStr,
     span: Span,
 }
 
@@ -73,7 +76,15 @@ impl SemanticAnalyzer {
             return Ok(());
         };
         for accumulator in contributions.accumulators {
-            self.analyze_contribution(
+            // Only this loop writes the bit, so its final value is already
+            // a stable snapshot. Emit the same guard in both representations.
+            let condition = Expression::Identifier(Identifier {
+                name: accumulator.written,
+                span: accumulator.span,
+            });
+            self.guard_stack.push(condition.clone());
+            self.open_region();
+            let result = self.analyze_contribution(
                 &ContributionStmt {
                     target: accumulator.target,
                     value: Expression::Identifier(Identifier {
@@ -84,7 +95,17 @@ impl SemanticAnalyzer {
                 },
                 module,
                 sink,
-            )?;
+            );
+            let then_body = self.close_region();
+            self.guard_stack.pop();
+            result?;
+            self.record_region(AnalyzedRegion::Conditional {
+                condition,
+                condition_site: None,
+                then_body,
+                else_body: Vec::new(),
+                span: accumulator.span,
+            });
         }
         Ok(())
     }
@@ -132,13 +153,18 @@ impl SemanticAnalyzer {
                 contribution.span,
             )));
         }
-        let (variable, direction) = match existing {
-            Some(accumulator) => (accumulator.variable.clone(), sign * accumulator.sign),
+        let (variable, written, direction) = match existing {
+            Some(accumulator) => (
+                accumulator.variable.clone(),
+                accumulator.written.clone(),
+                sign * accumulator.sign,
+            ),
             None => {
                 let scope = frame.scope;
                 // Capture vector selectors while their substitutions are in scope.
                 let target = self.resolve_vector_access(&contribution.target)?;
                 let variable = self.declare_loop_accumulator(scope, module, contribution.span)?;
+                let written = self.declare_loop_accumulator(scope, module, contribution.span)?;
                 self.loop_contributions
                     .as_mut()
                     .expect("opened above")
@@ -149,9 +175,10 @@ impl SemanticAnalyzer {
                         target,
                         sign,
                         variable: variable.clone(),
+                        written: written.clone(),
                         span: contribution.span,
                     });
-                (variable, 1.)
+                (variable, written, 1.)
             }
         };
         let total = Expression::Identifier(Identifier {
@@ -169,6 +196,18 @@ impl SemanticAnalyzer {
                     total,
                     flow_probes::signed(contribution.value.clone(), direction),
                 ),
+                span: contribution.span,
+            },
+            module,
+            sink,
+        )?;
+        self.analyze_assignment(
+            &AssignmentStmt {
+                target: LValue::Variable {
+                    name: written,
+                    span: contribution.span,
+                },
+                value: Self::number_expr(1., contribution.span),
                 span: contribution.span,
             },
             module,

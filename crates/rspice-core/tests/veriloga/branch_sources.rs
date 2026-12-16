@@ -110,6 +110,37 @@ fn relay_implicit_off_matches_explicit_off() {
 }
 
 #[test]
+fn empty_loop_keeps_branch_open() {
+    for bound in ["0", "n"] {
+        let source = format!(
+            "module dut(p);
+            inout p; electrical p; integer i; parameter integer n=0;
+            analog for(i=0;i<{bound};i=i+1) V(p)<+0;
+            endmodule"
+        );
+        let (_files, netlist) = deck(&source, "X1 p dut", PULLUP);
+        ac(&netlist, 1.);
+        let op = Engine::default().run_dc_op(&netlist).unwrap();
+        close(op.try_voltage_named("p").unwrap(), 5.);
+        if bound == "n" {
+            for override_n in [1, 2] {
+                let (_files, closed) = deck(&source, &format!("X1 p dut n={override_n}"), PULLUP);
+                ac(&closed, 0.);
+                let op = Engine::default().run_dc_op(&closed).unwrap();
+                close(op.try_voltage_named("p").unwrap(), 0.);
+            }
+        }
+    }
+    let source = "module dut(p,g); inout p,g; electrical p,g; integer i;
+        analog begin
+          @(cross(V(g)-0.5,0));
+          for(i=0;i<(V(g)>0.5);i=i+1) V(p)<+0;
+        end endmodule";
+    let (_files, live) = deck(source, "X1 p g dut", &format!("{GATE}\n{PULLUP}"));
+    transient(&live, [0.6, 2.5, 4.5]);
+}
+
+#[test]
 fn loop_preserves_branch_identity_and_currents() {
     for prefix in ["", "for(i=0;i<1;i=i+1)", "for(i=0;i<n;i=i+1)"] {
         let parallel = format!(
