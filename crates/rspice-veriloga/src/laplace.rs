@@ -987,6 +987,34 @@ impl StateSpaceFilter {
         input: f64,
         coefficients: IntegrationCoefficients,
     ) -> Result<f64, LaplaceError> {
+        let candidate = self.solve_candidate(input, coefficients)?;
+        let output = checked_state_output(&self.c, &candidate, self.d, input)?;
+        let derivative = self.physical_derivative(&candidate, input)?;
+        self.state.copy_from_slice(&candidate);
+        self.state_derivative.copy_from_slice(&derivative);
+        Ok(output)
+    }
+
+    /// Read the output of a frozen noise-transfer stage without cloning its
+    /// matrices and accepted histories or publishing a Newton candidate.
+    pub(crate) fn noise_output(&self, input: f64, dt: f64) -> Result<(f64, f64), LaplaceError> {
+        if self.order == 0 {
+            return Ok((self.d, checked_product(self.d, input, "static output")?));
+        }
+        let coefficients = IntegrationCoefficients::backward_euler(dt)
+            .map_err(|error| LaplaceError::InvalidEvaluation(error.to_string()))?;
+        let candidate = self.solve_candidate(input, coefficients)?;
+        Ok((
+            self.d,
+            checked_state_output(&self.c, &candidate, self.d, input)?,
+        ))
+    }
+
+    fn solve_candidate(
+        &self,
+        input: f64,
+        coefficients: IntegrationCoefficients,
+    ) -> Result<Vec<f64>, LaplaceError> {
         let (matrix, scale) = self.integration_matrix(coefficients)?;
         let previous_scale = coefficients.previous_value_scale / scale;
         let older_scale = coefficients.older_value_scale / scale;
@@ -1008,12 +1036,7 @@ impl StateSpaceFilter {
             ));
         }
 
-        let candidate = solve_real_system(matrix, rhs, "transient")?;
-        let output = checked_state_output(&self.c, &candidate, self.d, input)?;
-        let derivative = self.physical_derivative(&candidate, input)?;
-        self.state.copy_from_slice(&candidate);
-        self.state_derivative.copy_from_slice(&derivative);
-        Ok(output)
+        solve_real_system(matrix, rhs, "transient")
     }
 
     fn integration_matrix(

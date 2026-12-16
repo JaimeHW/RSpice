@@ -219,6 +219,16 @@ impl Calls {
     }
 }
 
+/// Most paths use one or two calls. Keep their trial values on the stack.
+fn with_spans<R>(len: usize, visit: impl FnOnce(&mut [Span]) -> R) -> R {
+    let mut local = [Span::default(); 8];
+    if len <= local.len() {
+        visit(&mut local[..len])
+    } else {
+        visit(&mut vec![Span::default(); len])
+    }
+}
+
 impl NoiseHistory {
     /// Newly active processes have no input history before their activation.
     pub fn start_at(&mut self, time: f64) {
@@ -311,15 +321,14 @@ impl NoiseHistory {
         self.outputs = current.outputs;
     }
 
-    fn values(&self, time: f64, source: f64) -> Result<Vec<Span>, VmError> {
-        let mut values = Vec::with_capacity(self.stages.len());
+    fn values(&self, time: f64, source: f64, values: &mut [Span]) -> Result<(), VmError> {
         let dt = time - self.time;
-        for stage in &self.stages {
+        for (i, stage) in self.stages.iter().enumerate() {
             if dt <= 0.0 {
-                values.push(Span::held(stage.accepted));
+                values[i] = Span::held(stage.accepted);
                 continue;
             }
-            let input = stage.terms.value(source, &values);
+            let input = stage.terms.value(source, &values[..i]);
             let output = match &stage.transfer {
                 Transfer::Delay(delay) => delayed(
                     &stage.history,
@@ -336,23 +345,19 @@ impl NoiseHistory {
                 },
                 Transfer::Derivative => Span::held((input.end - stage.prior_input) / dt),
                 Transfer::Laplace(_, filter) => {
-                    let mut trial = filter.clone();
-                    let d = filter
-                        .realization()
-                        .map_err(|err| VmError::InvalidNumericResult(err.to_string()))?
-                        .d;
+                    let (d, end) = filter
+                        .noise_output(input.end, dt)
+                        .map_err(|err| VmError::InvalidNumericResult(err.to_string()))?;
                     Span {
                         start: stage.accepted + d * (input.start - stage.prior_input),
-                        end: trial
-                            .step(input.end, dt)
-                            .map_err(|err| VmError::InvalidNumericResult(err.to_string()))?,
+                        end,
                     }
                 }
                 Transfer::Zi(_, _) => return Err(VmError::NonRationalOperator(super::ZI)),
             };
-            values.push(output);
+            values[i] = output;
         }
-        Ok(values)
+        Ok(())
     }
 
     /// Evaluate without changing any accepted state. A rejected trial cannot
@@ -363,11 +368,13 @@ impl NoiseHistory {
         source: f64,
         mut visit: impl FnMut(usize, f64),
     ) -> Result<(), VmError> {
-        let values = self.values(time, source)?;
-        for (i, output) in self.outputs.iter().enumerate() {
-            visit(i, output.value(source, &values).end);
-        }
-        Ok(())
+        with_spans(self.stages.len(), |values| {
+            self.values(time, source, values)?;
+            for (i, output) in self.outputs.iter().enumerate() {
+                visit(i, output.value(source, values).end);
+            }
+            Ok(())
+        })
     }
 
     /// Accept the interval once, before the bias refresh changes its gains.
@@ -375,47 +382,49 @@ impl NoiseHistory {
         if time <= self.time {
             return Ok(());
         }
-        let values = self.values(time, source)?;
-        for (i, stage) in self.stages.iter_mut().enumerate() {
-            let input = stage.terms.value(source, &values);
-            match &mut stage.transfer {
-                Transfer::Delay(delay) => {
-                    while stage
-                        .history
-                        .front()
-                        .is_some_and(|k| k.end + *delay <= time)
-                    {
-                        stage.history.pop_front();
-                    }
-                    if *delay > 0.0 {
-                        if let Some(previous) = stage.history.back_mut()
-                            && previous.value.start == input.start
-                            && previous.value.end == input.start
-                            && input.start == input.end
+        with_spans(self.stages.len(), |values| {
+            self.values(time, source, values)?;
+            for (i, stage) in self.stages.iter_mut().enumerate() {
+                let input = stage.terms.value(source, &values[..i]);
+                match &mut stage.transfer {
+                    Transfer::Delay(delay) => {
+                        while stage
+                            .history
+                            .front()
+                            .is_some_and(|k| k.end + *delay <= time)
                         {
-                            previous.end = time;
-                        } else {
-                            stage.history.push_back(Interval {
-                                begin: self.time,
-                                end: time,
-                                value: input,
-                            });
+                            stage.history.pop_front();
+                        }
+                        if *delay > 0.0 {
+                            if let Some(previous) = stage.history.back_mut()
+                                && previous.value.start == input.start
+                                && previous.value.end == input.start
+                                && input.start == input.end
+                            {
+                                previous.end = time;
+                            } else {
+                                stage.history.push_back(Interval {
+                                    begin: self.time,
+                                    end: time,
+                                    value: input,
+                                });
+                            }
                         }
                     }
+                    Transfer::Laplace(_, filter) => {
+                        filter
+                            .step(input.end, time - self.time)
+                            .map_err(|err| VmError::InvalidNumericResult(err.to_string()))?;
+                        filter.commit();
+                    }
+                    _ => {}
                 }
-                Transfer::Laplace(_, filter) => {
-                    filter
-                        .step(input.end, time - self.time)
-                        .map_err(|err| VmError::InvalidNumericResult(err.to_string()))?;
-                    filter.commit();
-                }
-                _ => {}
+                stage.prior_input = input.end;
+                stage.accepted = values[i].end;
             }
-            stage.prior_input = input.end;
-            stage.accepted = values[i].end;
-        }
-        self.time = time;
-        Ok(())
+            self.time = time;
+            Ok(())
+        })
     }
 }
 
@@ -473,6 +482,23 @@ mod tests {
         assert_eq!(probe(&path, 1.25, -4.0), 2.0);
         assert_eq!(probe(&path, 1.375, -4.0), 1.5);
         assert_eq!(probe(&path, 1.5, -4.0), 1.0);
+    }
+
+    #[test]
+    fn repeated_laplace_trials_use_only_the_accepted_state() {
+        let filter =
+            crate::laplace::StateSpaceFilter::new(vec![vec![-1.0]], vec![1.0], vec![1.0], 0.25)
+                .unwrap();
+        let mut path = path(&[
+            Transfer::Laplace(0, Box::new(filter)),
+            Transfer::Delay(0.25),
+        ]);
+        // x' = u - x, y = x + 0.25 u. Backward Euler with h = 1
+        // advances x from zero to one, then from one to 1/2.
+        assert_eq!(probe(&path, 1.0, 2.0), 1.25);
+        path.commit(1.0, 2.0).unwrap();
+        let _rejected = probe(&path, 3.0, 100.0);
+        assert_eq!(probe(&path, 2.0, 0.0), 0.625);
     }
 
     #[test]
