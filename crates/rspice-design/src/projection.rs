@@ -456,6 +456,9 @@ pub struct DesignProjectionKey {
     design_epoch: ContentDigest,
     library_revision: u64,
     project_revision: ObjectRevision,
+    // Resolution binds source closures. A header or table edit can change
+    // those bindings without changing any schematic or library interface.
+    project_sources_stamp: u64,
 }
 
 /// The digested inputs, retained across one call so the projection key and
@@ -731,6 +734,7 @@ impl<M: ProjectionSources, F: HierarchySourceFiles> ProjectionContext<'_, M, F> 
             design_epoch: inputs.design_epoch,
             library_revision: libraries.revision(),
             project_revision: self.project_revision,
+            project_sources_stamp: self.project_sources.stamp(),
         }
     }
 

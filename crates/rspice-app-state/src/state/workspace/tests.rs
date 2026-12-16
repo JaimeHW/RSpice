@@ -1348,6 +1348,30 @@ fn configuration_veriloga_binding_uses_exact_project_bundle_on_all_targets() {
             .and_then(|binding| binding.module_name.as_deref()),
         Some(behavioral.netlist_alias())
     );
+
+    // Source-only edits must refresh the resolved binding with the same
+    // schematic and project revision, even when the interface is unchanged.
+    let sources = &mut workspace.content.project_sources;
+    let original = sources.get_bundle(bundle_id).unwrap().root().content();
+    let edited = original.replace("V(out) <+ V(in)", "V(out) <+ 2 * V(in)");
+    assert!(
+        sources
+            .replace_bundle_file_content(bundle_id, "models/amp.va", edited)
+            .unwrap()
+    );
+    let digest = sources.get_bundle(bundle_id).unwrap().closure_digest();
+    assert_ne!(digest, behavioral.source_closure_digest());
+    let refreshed = workspace
+        .configuration_execution_projection(&libraries, &CellViewRef::default_top(), &active)
+        .expect("resolve edited Verilog-A binding");
+    let rebound = refreshed
+        .plan()
+        .binding(&InstancePath::parse("/X1").unwrap())
+        .unwrap()
+        .project_veriloga()
+        .unwrap();
+    assert_eq!(rebound.source_closure_digest(), digest);
+    assert_ne!(rebound.source_key(), behavioral.source_key());
 }
 
 #[cfg(not(target_arch = "wasm32"))]

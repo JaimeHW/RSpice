@@ -16,6 +16,7 @@ use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
 use rspice_vocabulary::product::{ContentDigest, ObjectRevision, ProjectId};
+use rspice_vocabulary::stamped::Stamped;
 
 use rspice_design_model::cell_view::CellViewRef;
 
@@ -916,10 +917,16 @@ pub struct ProjectSourceGraph {
 /// Typed registry for every project-owned source closure.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ProjectSourceRegistry {
-    bundles: Vec<ProjectSourceBundle>,
+    bundles: Stamped<Vec<ProjectSourceBundle>>,
 }
 
 impl ProjectSourceRegistry {
+    /// In-memory identity for hierarchy projections. Clones share the stamp
+    /// until either registry changes, even across edits to the same revision.
+    pub(crate) fn stamp(&self) -> u64 {
+        self.bundles.stamp()
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn try_from_documents(
         documents: impl IntoIterator<Item = ProjectSourceDocument>,
@@ -936,7 +943,7 @@ impl ProjectSourceRegistry {
         bundles: impl IntoIterator<Item = ProjectSourceBundle>,
     ) -> Result<Self, ProjectSourceError> {
         let mut registry = Self {
-            bundles: bundles.into_iter().collect(),
+            bundles: Stamped::new(bundles.into_iter().collect()),
         };
         registry.canonicalize();
         registry.validate()?;
@@ -1069,7 +1076,7 @@ impl ProjectSourceRegistry {
     /// Keep each source kept in files where it is when the project moves
     /// from the folder `from` to the folder `to`, as a deck is kept.
     pub fn rebase_files(&mut self, from: Option<&std::path::Path>, to: Option<&std::path::Path>) {
-        for bundle in &mut self.bundles {
+        for bundle in self.bundles.iter_mut() {
             bundle.rebase_file(from, to);
         }
     }
@@ -1324,7 +1331,7 @@ impl ProjectSourceRegistry {
     ) -> Result<Vec<ProjectSourceId>, ProjectSourceError> {
         let mut candidate = self.clone();
         let mut changed = Vec::new();
-        for bundle in &mut candidate.bundles {
+        for bundle in candidate.bundles.iter_mut() {
             // A view the source is shared with is not framed into its
             // digest: renaming it changes no evidence.
             for shared in &mut bundle.shared_with {
@@ -1577,7 +1584,7 @@ impl ProjectSourceRegistry {
             && self
                 .bundles
                 .iter()
-                .zip(&other.bundles)
+                .zip(other.bundles.iter())
                 .all(|(ours, theirs)| ours.authored_content() == theirs.authored_content())
     }
 
@@ -1595,7 +1602,7 @@ impl ProjectSourceRegistry {
     pub fn validate(&self) -> Result<(), ProjectSourceError> {
         let mut ids = BTreeSet::new();
         let mut owners = BTreeSet::new();
-        for bundle in &self.bundles {
+        for bundle in self.bundles.iter() {
             bundle.validate()?;
             if !ids.insert(bundle.id) {
                 return Err(ProjectSourceError::DuplicateIdentity { id: bundle.id });
@@ -1627,7 +1634,7 @@ impl ProjectSourceRegistry {
     }
 
     fn canonicalize(&mut self) {
-        for bundle in &mut self.bundles {
+        for bundle in self.bundles.iter_mut() {
             bundle.canonicalize();
         }
         self.bundles.sort_by(|left, right| {
@@ -1773,7 +1780,7 @@ impl<'de> Deserialize<'de> for ProjectSourceRegistry {
             ));
         }
         let mut registry = Self {
-            bundles: persisted.bundles,
+            bundles: Stamped::new(persisted.bundles),
         };
         registry.canonicalize();
         registry.validate().map_err(D::Error::custom)?;
