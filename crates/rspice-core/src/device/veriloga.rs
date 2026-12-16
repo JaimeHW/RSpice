@@ -1025,7 +1025,7 @@ endmodule
         let mut devices = VerilogADevices::new();
         devices.add(VerilogADevice::try_new("x1", model, &[1, 0]).unwrap());
         let bias = [0.5];
-        let mut set = |devices: &mut VerilogADevices, final_step| {
+        let set = |devices: &mut VerilogADevices, final_step| {
             devices
                 .set_analysis_point(1, AnalogAnalysisPhase::Point, 0.0, false, final_step)
                 .unwrap();
