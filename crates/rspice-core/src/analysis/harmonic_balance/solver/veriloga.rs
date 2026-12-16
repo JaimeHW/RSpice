@@ -61,7 +61,7 @@
 use super::HbSolverState;
 use super::native_bjt::NativeStamp;
 use crate::Value;
-use crate::analysis::harmonic_balance::HbError;
+use crate::analysis::harmonic_balance::{HbError, HbForcingStep};
 use crate::device::MatrixStamper;
 use crate::device::veriloga::{VerilogADevice, VerilogAEvaluationMode};
 use rspice_veriloga::vm::{
@@ -107,6 +107,10 @@ pub(super) struct HbOperatorNetwork {
 
 #[derive(Debug, Clone)]
 pub(super) struct HbVerilogADevice {
+    /// Controls and independent currents at each change, empty for ordinary
+    /// analog devices. Currents here have already been integrated exactly.
+    forcing: Vec<HbForcingStep>,
+    fundamental_hz: Value,
     /// HB-private copy with an inactive integration rule: `F` and `dF/dx`.
     static_probe: VerilogADevice,
     /// HB-private copy integrating by Backward Euler over `interval` from
@@ -153,6 +157,7 @@ impl HbVerilogADevice {
         fundamental_hz: Value,
         unknowns: usize,
         ports: &[(usize, usize)],
+        mut forcing: Vec<HbForcingStep>,
     ) -> Result<(Self, Vec<HbOperatorNetwork>), HbError> {
         let interval = (std::f64::consts::TAU * fundamental_hz).recip();
         let name = device.name.to_string();
@@ -194,6 +199,23 @@ impl HbVerilogADevice {
         let mut rows = Vec::new();
         let mut rhs_rows = Vec::new();
         let reference = vec![0.0; unknowns];
+        // Split F(x, u) into F(0, u) and F(x, u) - F(0, u). The former
+        // is a pure piecewise constant excitation. The latter, its Jacobian
+        // and Q stay in the ordinary nonlinear HB sampler.
+        for step in &mut forcing {
+            Self::set_controls(&mut static_probe, step)?;
+            let (offset, _) = Self::probe(&mut static_probe, &reference)?;
+            step.rhs.extend(
+                offset
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(row, current)| (current != 0.0).then_some((row, -current))),
+            );
+        }
+        if let Some(first) = forcing.first() {
+            Self::set_controls(&mut static_probe, first)?;
+            Self::set_controls(&mut charge_probe, first)?;
+        }
         charge_probe
             .try_stamp_with_mode(
                 &reference,
@@ -233,6 +255,8 @@ impl HbVerilogADevice {
             )));
         }
         let mut device = Self {
+            forcing,
+            fundamental_hz,
             static_probe,
             charge_probe,
             interval,
@@ -247,6 +271,22 @@ impl HbVerilogADevice {
             device.check_periodic_time(unknowns, fundamental_hz.recip())?;
         }
         Ok((device, networks))
+    }
+
+    pub(super) fn forcing(&self) -> &[HbForcingStep] {
+        &self.forcing
+    }
+
+    fn set_controls(device: &mut VerilogADevice, step: &HbForcingStep) -> Result<(), HbError> {
+        for &(slot, value) in &step.controls {
+            device.sample_discrete_state(slot, value).map_err(|error| {
+                HbError::InvalidCircuit(format!(
+                    "Verilog-A device '{}' HB digital input failed: {error}",
+                    device.name
+                ))
+            })?;
+        }
+        Ok(())
     }
 
     /// Read each operator site's parameters off one evaluation at the zero
@@ -516,6 +556,16 @@ impl HbVerilogADevice {
         f: &mut NativeStamp,
         q: &mut NativeStamp,
     ) -> Result<(), HbError> {
+        let correction = if !self.forcing.is_empty() {
+            let phase = (time * self.fundamental_hz).rem_euclid(1.0);
+            let index = self.forcing.partition_point(|step| step.phase <= phase);
+            let step = &self.forcing[index.saturating_sub(1)];
+            Self::set_controls(&mut self.static_probe, step)?;
+            Self::set_controls(&mut self.charge_probe, step)?;
+            step.rhs.as_slice()
+        } else {
+            &[]
+        };
         if self.reads_time {
             for probe in [&mut self.static_probe, &mut self.charge_probe] {
                 probe.try_set_time(time).map_err(|error| {
@@ -543,7 +593,13 @@ impl HbVerilogADevice {
         let h = self.interval;
         for &row in &self.rows {
             let charge = h * (companion_residual[row] - static_residual[row]);
-            f.stamp_rhs(row + 1, -static_residual[row]);
+            // Apply the independent correction to this same physical
+            // term. Adding a separate term only when its value is nonzero
+            // would change the sampler's term layout across digital edges.
+            let source = correction
+                .binary_search_by_key(&row, |&(node, _)| node)
+                .map_or(0.0, |index| correction[index].1);
+            f.stamp_rhs(row + 1, -static_residual[row] - source);
             q.stamp_rhs(row + 1, -charge);
         }
         for &(row, col, value) in &static_jacobian {

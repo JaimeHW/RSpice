@@ -26,6 +26,16 @@ mod result;
 mod solver;
 mod switching;
 
+/// One interval of a periodic digital waveform. `phase` is the inclusive
+/// start, expressed in cycles. `rhs` is held until the next change.
+#[cfg(feature = "veriloga")]
+#[derive(Clone, Debug)]
+pub(crate) struct HbForcingStep {
+    pub phase: f64,
+    pub controls: Vec<(usize, f64)>,
+    pub rhs: Vec<(usize, f64)>,
+}
+
 pub use config::{HbConfig, HbConfigError, HbTone};
 pub use fft::HbFft;
 pub use result::{

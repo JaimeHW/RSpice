@@ -35,6 +35,8 @@ mod drive;
 mod envelope_result;
 mod hbxf;
 mod integral_seed;
+#[cfg(feature = "veriloga")]
+mod mixed;
 mod multi_tone;
 mod noise_figure;
 #[cfg(test)]
@@ -2248,9 +2250,11 @@ impl Engine {
         }
         let has_supported_nonlinear =
             periodic_capability::has_exact_periodic_nonlinear_devices(&circuit);
-        if let Some(summary) = periodic_capability::summarize(
-            &periodic_capability::periodic_carrier_descriptor_gaps(&circuit),
-        ) {
+        #[cfg(feature = "veriloga")]
+        let has_supported_nonlinear = has_supported_nonlinear || circuit.has_mixed_signal_hosts();
+        if let Some(summary) =
+            periodic_capability::summarize(&periodic_capability::hb_descriptor_gaps(&circuit))
+        {
             return Err(SimulationError::unsupported_capability(
                 "analysis.hb.periodic_mna",
                 format!("exact HB MNA is unavailable because the circuit contains {summary}"),
@@ -2364,6 +2368,8 @@ impl Engine {
         self.hb_stamp_voltage_sources(&circuit, &mut solver, &config, &drive_tones)?;
         self.hb_stamp_periodic_mna_branches(&circuit, &mut solver)?;
         self.hb_stamp_current_sources(&circuit, &mut solver, &config, &drive_tones)?;
+        #[cfg(feature = "veriloga")]
+        self.hb_stamp_mixed((netlist, &circuit), &config, dc_seed, &mut solver, abort)?;
         if has_supported_nonlinear {
             self.hb_stamp_supported_nonlinear_devices(
                 &circuit,

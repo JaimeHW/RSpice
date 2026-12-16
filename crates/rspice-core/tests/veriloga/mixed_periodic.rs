@@ -213,6 +213,104 @@ fn a_pending_one_shot_prevents_false_closure_even_before_it_runs() {
     assert!(error.contains("scheduler"), "{error}");
 }
 
+/// A 30% rectangular drive has nonzero even harmonics. Its pulse begins at
+/// phase zero, so this also detects a one-sample shift at the seam.
+#[test]
+fn harmonic_balance_integrates_the_actual_edges_before_the_rc() {
+    use rspice_core::Complex64;
+    use rspice_core::analysis::HbConfig;
+    let wave = pulse();
+    let engine = Engine::default();
+    let hb = engine
+        .run_hb(&wave.deck, HbConfig::new(100e6).with_harmonics(7))
+        .expect("certified HDL forcing");
+    assert!(hb.converged);
+    let tran = engine.run_tran(&wave.deck, 220e-9, 20e-12).unwrap();
+    for name in ["y", "q"] {
+        let output = hb
+            .result
+            .spectral_voltages
+            .iter()
+            .find(|v| v.node_name.eq_ignore_ascii_case(name))
+            .expect("driven net");
+        let samples = tran.try_voltage_waveform_named(name).unwrap();
+        let high = sample(&tran.time, samples, 201e-9);
+        let low = sample(&tran.time, samples, 205e-9);
+        let (low, swing, tau) = if name == "y" {
+            (0.0, 1.0, 5e-9)
+        } else {
+            assert!(high - low > 0.5);
+            (low, high - low, 0.0)
+        };
+        assert!(
+            (output.dc() - low - swing * 0.3).abs() < 2e-6,
+            "{name} dc {}",
+            output.dc()
+        );
+        for harmonic in [1, 2, 3, 4, 7] {
+            let k = std::f64::consts::PI * harmonic as f64;
+            let expected = Complex64::from_polar(2.0 * swing * (0.3 * k).sin() / k, -0.3 * k)
+                / Complex64::new(1.0, 2.0 * k * 100e6 * tau);
+            let actual = output.coefficients[harmonic];
+            let mut reference = Complex64::default();
+            let count = 2000;
+            for i in 0..count {
+                let phase = (i as f64 + 0.5) / count as f64;
+                let signal = sample(&tran.time, samples, 200e-9 + phase * 10e-9);
+                reference += Complex64::from_polar(2.0 * signal / (count as f64), -2.0 * k * phase);
+            }
+            assert!(
+                (actual - expected).norm() < 2e-6 && (actual - reference).norm() < 1e-3,
+                "{name} H{harmonic}, exact {expected}, HB {actual}, transient {reference}"
+            );
+        }
+    }
+}
+
+#[test]
+fn harmonic_balance_refuses_a_non_repeating_pending_process() {
+    let wave = divider("initial #100000 q = 0;");
+    let error = Engine::default()
+        .run_hb(
+            &wave.deck,
+            rspice_core::analysis::HbConfig::new(50e6).with_harmonics(3),
+        )
+        .expect_err("scheduler does not repeat");
+    let SimulationError::UnsupportedCapability(refusal) = &error else {
+        panic!("{error}")
+    };
+    assert_eq!(
+        refusal.capability, "analysis.mixed_signal.discrete_state",
+        "{error}"
+    );
+    assert!(error.to_string().contains("scheduler"), "{error}");
+}
+
+#[test]
+fn harmonic_balance_refuses_time_inside_an_event_expression() {
+    let wave = divider("reg seen; initial seen = 0; always @(clk & ($time > 1000)) seen = ~seen;");
+    let error = Engine::default()
+        .run_hb(&wave.deck, rspice_core::analysis::HbConfig::new(50e6))
+        .expect_err("digital forcing depends on time");
+    assert_absolute_time(error);
+}
+
+#[test]
+fn harmonic_balance_refuses_analog_feedback_into_the_drive() {
+    let wave = driver(
+        "reg q; initial q = 0; always #5 q = V(y) < 0.5;
+        analog I(y) <+ (V(y) - q) / 1000;",
+        false,
+    );
+    let error = Engine::default()
+        .run_hb(&wave.deck, rspice_core::analysis::HbConfig::new(100e6))
+        .expect_err("analog feedback needs coupled event shooting");
+    assert!(
+        error.to_string().contains("depends on the analog solution"),
+        "{error}"
+    );
+}
+
 #[test]
 fn a_mixed_integrator_repeats_its_accepted_history() {
     let wave = driver(

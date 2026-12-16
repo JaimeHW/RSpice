@@ -7,6 +7,55 @@ use crate::device::veriloga::VerilogADeviceCheckpoint;
 use rspice_veriloga::canonical_ir::cfg::CfgValueKind;
 
 impl MixedSignalHost {
+    /// Harmonic balance replays independent schedules, not feedback into the
+    /// digital half. The accepted transient supplies no analog state to HB.
+    pub(crate) fn hb_blocker(&self) -> Option<&'static str> {
+        if !self.state.bridges.adc.is_empty()
+            || !self.analog_drivers.is_empty()
+            || !self.analog_probes.is_empty()
+            || self.discrete_inputs.iter().any(|input| input.analog_sample)
+        {
+            return Some("its digital drive depends on the analog solution");
+        }
+        let device = self.analog_device();
+        if self
+            .discrete_inputs
+            .iter()
+            .any(|input| input.edge.is_some() || input.event_read)
+            || device.variables().enumerate().any(|(slot, (name, _))| {
+                !name.starts_with('$')
+                    && device.discrete_state_value(slot).is_some()
+                    && !self
+                        .discrete_inputs
+                        .iter()
+                        .any(|input| slot == input.variable || slot == input.validity)
+            })
+            || !device.retained_variables().is_empty()
+        {
+            return Some("its analog event or retained state needs the event-shooting map");
+        }
+        let operators = device.analog_operator_inventory();
+        if operators.iter().any(|operator| *operator != "ddt")
+            || (operators.contains(&"ddt")
+                && (device.periodic_derivative_slots().is_none()
+                    || !device.periodic_operator_sites().is_empty()))
+        {
+            return Some(
+                "the mixed analog equations must be sampled directly as currents and charges",
+            );
+        }
+        None
+    }
+
+    /// Read the settled value and validity lanes, including X and Z. At
+    /// time t this is the drive on the interval immediately *after* t.
+    pub(crate) fn settled_digital_inputs(&self) -> impl Iterator<Item = (usize, f64)> + '_ {
+        self.discrete_inputs.iter().flat_map(|input| {
+            let lanes = DiscreteAnalogInput::lanes(read_discrete_value(&self.state.digital, input));
+            [(input.variable, lanes[0]), (input.validity, lanes[1])]
+        })
+    }
+
     pub(crate) fn periodic_blocker(&self) -> Option<&'static str> {
         let plan = self.digital_plan();
         let device = self.analog_device();

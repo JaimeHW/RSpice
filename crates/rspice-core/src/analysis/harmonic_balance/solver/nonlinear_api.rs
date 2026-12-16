@@ -1,6 +1,8 @@
 //! Public nonlinear-device registration helpers for the HB solver.
 
 use super::*;
+#[cfg(feature = "veriloga")]
+use crate::analysis::harmonic_balance::HbForcingStep;
 impl HbSolver {
     /// Add a nonlinear device for Newton iteration
     pub fn add_nonlinear_device(&mut self, device: NonlinearDeviceInstance) {
@@ -110,6 +112,49 @@ impl HbSolver {
         &mut self,
         device: crate::device::veriloga::VerilogADevice,
     ) -> Result<(), HbError> {
+        self.try_add_forced_veriloga_device(device, Vec::new())
+    }
+
+    /// Integrate each held current over its actual interval. A rectangular
+    /// pulse's Fourier coefficients therefore do not depend on the FFT grid
+    /// or on whether a collocation point lands exactly on an HDL edge.
+    #[cfg(feature = "veriloga")]
+    fn stamp_held_sources(&mut self, steps: &[HbForcingStep]) {
+        for (index, step) in steps.iter().enumerate() {
+            let end = steps.get(index + 1).map_or(1.0, |next| next.phase);
+            let duty = end - step.phase;
+            for &(row, current) in &step.rhs {
+                self.add_dc_source(row, current * duty);
+                if duty == 1.0 || current == 0.0 {
+                    continue;
+                }
+                for harmonic in 1..=self.config.num_harmonics {
+                    let k = harmonic as f64 * std::f64::consts::PI;
+                    self.add_harmonic_source(
+                        row,
+                        harmonic,
+                        2.0 * current * (k * duty).sin() / k,
+                        -k * (step.phase + end),
+                    );
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "veriloga")]
+    pub(crate) fn try_add_forced_veriloga_device(
+        &mut self,
+        device: crate::device::veriloga::VerilogADevice,
+        mut forcing: Vec<HbForcingStep>,
+    ) -> Result<(), HbError> {
+        // Converter currents are wholly independent of the analog solution.
+        self.stamp_held_sources(&forcing);
+        for step in &mut forcing {
+            step.rhs.clear();
+        }
+        if forcing.first().is_some_and(|step| step.controls.is_empty()) {
+            forcing.clear();
+        }
         // Branch currents and mathematical states are unknowns, not node
         // voltages: no shunt conductance may enter their equations.
         for node in device.non_electrical_node_indices() {
@@ -142,8 +187,14 @@ impl HbSolver {
             ports.push((rows[0], rows[1]));
         }
         let unknowns = self.num_nodes + self.exact_mna_branches().len();
-        let (device, networks) =
-            HbVerilogADevice::try_new(device, self.config.fundamental_freq, unknowns, &ports)?;
+        let (device, networks) = HbVerilogADevice::try_new(
+            device,
+            self.config.fundamental_freq,
+            unknowns,
+            &ports,
+            forcing,
+        )?;
+        self.stamp_held_sources(device.forcing());
         self.kept_small_signal_spectra = None;
         self.veriloga_nonlinear_devices.push(device);
         for network in networks {

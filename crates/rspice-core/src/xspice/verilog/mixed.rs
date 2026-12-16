@@ -4630,7 +4630,7 @@ impl MixedSignalHost {
         self.stamp_dac_bridges(&mut matrix_add, &mut rhs_add)
     }
 
-    fn stamp_dac_bridges<M, R>(
+    pub(crate) fn stamp_dac_bridges<M, R>(
         &self,
         matrix_add: &mut M,
         rhs_add: &mut R,

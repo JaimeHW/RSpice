@@ -1171,14 +1171,23 @@ fn periodic_residual_gaps_in_context(
         }
     }
 
-    gaps.extend(xspice_gaps(
-        circuit,
-        crate::xspice::XspiceInstance::memoryless_sampling_refusal,
-    ));
+    gaps.extend(xspice_gaps(circuit, |instance| {
+        if switch_states == SwitchStates::Held
+            && super::analysis_capability::mixed_instant_dac(circuit, instance)
+        {
+            return None;
+        }
+        instance.memoryless_sampling_refusal()
+    }));
 
     // Families whose exact periodic residual is absent outright, reported in
     // declaration order so the summary is stable.
     for family in PeriodicDeviceFamily::ALL {
+        if family == F::MixedSignalHost && switch_states == SwitchStates::Held {
+            // The driven HB route alone checks and stamps a certified HDL
+            // forcing schedule. The generic periodic sampler has no clock.
+            continue;
+        }
         let count = family.instance_count(circuit);
         if count == 0 {
             continue;
@@ -1194,23 +1203,34 @@ fn periodic_residual_gaps_in_context(
 
 /// Gaps in the exact periodic MNA / PAC descriptor contract.
 pub(in crate::engine) fn periodic_descriptor_gaps(circuit: &CircuitData) -> Vec<CapabilityGap> {
-    periodic_descriptor_gaps_in_context(circuit, false)
+    periodic_descriptor_gaps_in_context(circuit, false, false)
 }
 
 /// Exact carrier MNA still requires every device's physical descriptor.
 pub(in crate::engine) fn periodic_carrier_descriptor_gaps(
     circuit: &CircuitData,
 ) -> Vec<CapabilityGap> {
-    periodic_descriptor_gaps_in_context(circuit, true)
+    periodic_descriptor_gaps_in_context(circuit, true, false)
 }
 
-fn periodic_descriptor_gaps_in_context(circuit: &CircuitData, carrier: bool) -> Vec<CapabilityGap> {
+pub(in crate::engine) fn hb_descriptor_gaps(circuit: &CircuitData) -> Vec<CapabilityGap> {
+    periodic_descriptor_gaps_in_context(circuit, true, true)
+}
+
+fn periodic_descriptor_gaps_in_context(
+    circuit: &CircuitData,
+    carrier: bool,
+    driven_hb: bool,
+) -> Vec<CapabilityGap> {
     use PeriodicCapability::PeriodicSmallSignalDescriptor as Cap;
     use PeriodicDeviceFamily as F;
     let mut gaps = Vec::new();
     append_behavioral_periodic_gaps(circuit, &mut gaps, carrier);
 
     for family in PeriodicDeviceFamily::ALL {
+        if family == F::MixedSignalHost && driven_hb {
+            continue;
+        }
         if family.instance_count(circuit) == 0 {
             continue;
         }
@@ -1263,10 +1283,13 @@ fn periodic_descriptor_gaps_in_context(circuit: &CircuitData, carrier: bool) -> 
                         ));
                     }
                 }
-                F::XspiceInstance => gaps.extend(xspice_gaps(
-                    circuit,
-                    crate::xspice::XspiceInstance::memoryless_sampling_refusal,
-                )),
+                F::XspiceInstance => gaps.extend(xspice_gaps(circuit, |instance| {
+                    if driven_hb && super::analysis_capability::mixed_instant_dac(circuit, instance)
+                    {
+                        return None;
+                    }
+                    instance.memoryless_sampling_refusal()
+                })),
                 F::Vdmos => {
                     if circuit
                         .vdmoses

@@ -133,6 +133,9 @@ impl Engine {
         // The capability gate admits only memoryless code models the
         // collocation sampler reads through node voltages.
         for instance in &circuit.xspice_instances {
+            if crate::engine::analysis_capability::mixed_instant_dac(circuit, instance) {
+                continue;
+            }
             solver
                 .add_code_model(crate::xspice::XspiceInstance::clone(instance))
                 .map_err(super::hb_kernel_error)?;

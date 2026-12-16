@@ -720,6 +720,10 @@ pub const fn capability_cell(
                 "analysis.periodic.device",
                 "every instance whose declared periodic contracts admit it",
             ),
+            F::VerilogAmsMixed if matches!(analysis, A::Hb) => periodic_contracts(
+                DISCRETE_STATE,
+                "a single driven tone with an independent, exactly repeating HDL schedule and fixed D/A conductances",
+            ),
             F::VerilogAmsMixed if matches!(analysis, A::Pss) => periodic_contracts(
                 DISCRETE_STATE,
                 "driven event shooting with a linked HDL clock, replayable processes and exact discrete boundary closure",
@@ -1673,6 +1677,10 @@ impl Engine {
             return Err(refusal.into());
         }
         for family in REFUSAL_ORDER {
+            #[cfg(feature = "veriloga")]
+            if analysis == CapabilityAnalysis::Hb && linked_hdl_family(circuit, family) {
+                continue;
+            }
             match capability_cell(family, analysis) {
                 CellSupport::Supported { .. } => {}
                 CellSupport::Restricted { gate, .. } => match gate {
@@ -1809,6 +1817,13 @@ pub(in crate::engine) fn mixed_periodic_refusal(
         let Some(reason) = host
             .periodic_blocker()
             .or_else(|| {
+                if analysis == CapabilityAnalysis::Hb {
+                    host.hb_blocker()
+                } else {
+                    None
+                }
+            })
+            .or_else(|| {
                 external.then_some(
                     "an external XSPICE process or converter keeps its own event history",
                 )
@@ -1825,7 +1840,7 @@ pub(in crate::engine) fn mixed_periodic_refusal(
         return Some(UnsupportedCapabilityError::new(
             DISCRETE_STATE,
             format!("{} cannot replay mixed Verilog-AMS instance '{instance}' (module '{module}') because {reason}. Run a transient analysis instead.", analysis.label()),
-        ).for_analysis_kind(analysis.kind()).for_instance(instance.to_owned()).for_module(module.to_owned()));
+        ).for_analysis_kind(analysis.kind()).for_instance(instance).for_module(module));
     }
     None
 }
