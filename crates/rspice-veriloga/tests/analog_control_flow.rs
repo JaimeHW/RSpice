@@ -469,3 +469,15 @@ fn packed_memory_case_reads_keep_selected_unknown_bits() {
     );
     assert_eq!(value, 1111.);
 }
+
+#[test]
+fn unbased_case_operands_use_the_widest_label() {
+    let value = mixed_case(
+        "reg [3:0] word; integer a,b;",
+        "case (word) '1: a=1; 8'hff: a=2; default: a=3; endcase
+         case ('1) 4'hf: b=1; 8'hff: b=2; default: b=3; endcase
+         I(p)<+a*10+b;",
+        |_, _| '1',
+    );
+    assert_eq!(value, 32.);
+}

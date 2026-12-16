@@ -9339,3 +9339,18 @@ fn case_equality_gives_unbased_literals_the_width_of_the_other_operand() {
         assert_eq!(h.get("different"), "0");
     }
 }
+
+#[test]
+fn unbased_case_operands_use_the_widest_label() {
+    let mut h = Harness::from_source(
+        "module widths; reg [3:0] word; reg [1:0] a,b;
+       initial begin
+         word=4'hf;
+         case (word) '1: a=1; 8'hff: a=2; default: a=3; endcase
+         case ('1) 4'hf: b=1; 8'hff: b=2; default: b=3; endcase
+       end endmodule",
+    );
+    expect_finished(h.start(0));
+    assert_eq!(h.get("a"), "11");
+    assert_eq!(h.get("b"), "10");
+}
