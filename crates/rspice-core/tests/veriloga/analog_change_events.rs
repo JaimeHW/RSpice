@@ -496,6 +496,21 @@ fn digital_pulse_charge_and_count_survive_a_checkpoint_on_either_edge() {
                 assert!((resumed.voltages[0][index] - integral).abs() < 1e-8);
                 assert_eq!(resumed.voltages[1][index], count as f64);
             }
+            let baseline = result
+                .time
+                .iter()
+                .position(|&t| t == checkpoint.time)
+                .unwrap();
+            assert_eq!(resumed.time.len(), result.time.len() - baseline);
+            for i in 0..resumed.time.len() {
+                assert_eq!(resumed.time[i], result.time[baseline + i]);
+                for node in 0..2 {
+                    assert_eq!(
+                        resumed.voltages[node][i],
+                        result.voltages[node][baseline + i]
+                    );
+                }
+            }
         }
     }
 }
