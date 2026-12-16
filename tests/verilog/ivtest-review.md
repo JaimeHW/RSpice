@@ -9,12 +9,23 @@ excluded from the [base manifest](ivtest-manifest.tsv). The
 and one expected duplicate-declaration error. These exercise a digital
 language mode and give no evidence about analog solver accuracy.
 
-All 1,550 prior passes were preserved. Of the original 171 refusals,
-17 generate examples, three real-net examples and three case expressions
-now pass. Seven other refusals have more specific diagnoses. One VCD
-differs in metadata and one startup race exposes a runtime limitation.
-The base selection has 1,573 passes, six failures, 146 refusals, 356
-exclusions, 20 deviations and 16 order-sensitive results.
+The base run uses IEEE 1364-2005 keywords. The AMS run keeps Verilog-AMS
+keywords and mathematical functions. Both explicitly enable the
+[runner's Icarus extensions](../../tools/rspice-conformance/src/suites/verilog/ivtest/runner.rs),
+including selected procedural overrides. Plain Verilog also permits
+a redundant routine terminator in this mode.
+
+The 2,117 base rows include 356 exclusions. Of 1,761 selected rows,
+**1,652 pass**. This comprises 1,153 self-checking programs, 309 gold
+comparisons, 18 compile-only checks and 172 expected language errors.
+The other rows comprise six failures, 67 refusals, 20 deviations and
+16 order-sensitive results.
+
+The first review preserved 1,550 passes and added 17 generate examples,
+three real-net cases and three case expressions. The next review
+preserved all 1,573 passes, added the 66 formerly refused valid cases
+and diagnosed 13 more invalid programs. No exclusion, deviation,
+order-sensitive result or existing failure changed in the second review.
 
 ## Six deliberate differences
 
@@ -32,15 +43,15 @@ refer to [IEEE 1364-2005](https://ieeexplore.ieee.org/document/1620780).
 | `timing_check_syntax` | A.7.5.2 requires a variable notifier. Use a reg for the setup notifier. |
 | `timing_check_delayed_signals` | The same rule applies to setuphold, even with delayed input signals. Use a reg for the notifier. |
 
-## Remaining feature work
+## Formerly refused inputs
 
-Of the remaining refusals, 80 target deliberately invalid programs.
-Refusal before reaching their intended language error earns no credit.
-The other 66 are tracked by implementation area for X6. Use these
-representatives as acceptance tests alongside reduced positive and
-negative controls before extending the supported subset.
+The 66 valid programs comprise 45 self-checking runs and 21 gold comparisons.
+The [grammar](../../crates/rspice-veriloga/tests/digital_grammar.rs),
+[process](../../crates/rspice-veriloga/tests/digital_process_execution.rs)
+and [host](../../crates/rspice-core/src/xspice/verilog/tests.rs) tests
+exercise the changes independently of the external fixtures.
 
-| Owner | Valid inputs | Representative and gap |
+| Area | Valid inputs | Examples and features |
 | --- | ---: | --- |
 | Process scheduler | 16 | `automatic_events`, `force_lval_part`, fork, named events and partial writes |
 | Hierarchy and ports | 14 | `defparam4`, `inout`, indexed overrides and non-ANSI port mappings |
@@ -49,7 +60,30 @@ negative controls before extending the supported subset.
 | Packed and unpacked data | 5 | `array_packed_2d`, `pr3409749`, multiple packed dimensions and replication |
 | Real data and ports | 4 | `real_logical`, `parameter_type`, nonfinite constants and realtime |
 | Grammar and constants | 4 | `constfunc12`, `pr722`, four-state constant typing and reg forms |
-| Keyword sets | 2 | `pr1752823b`, `pr3296466b`, the default Verilog-AMS table reserves `inf` and `connect` |
+| Keyword sets | 2 | `pr1752823b`, `pr3296466b`, plain Verilog permits `inf` and `connect` as identifiers |
+
+Two new passes retain explicit harness caveats. RSpice does not define
+`__ICARUS__`. As a result, `array_lval_select4a` and `constfunc15` execute
+different branches from the oracle for selected out-of-range writes
+and real arrays. In separate RSpice runs with that macro defined, both
+programs also matched Icarus standard output after newline normalization.
+These supplemental runs add no rows.
+
+The 13 new negative matches have specific causes.
+
+* `port-test4a` and `port-test4b` redeclare ports. `br_gh1173` uses a port
+  as a scope. `function4` declares a parameter but no input port.
+* `array_lval_select4b`, `undef_lval_select3b/3c` and `undef_lval_select4b/4c`
+  attempt nonconstant selections in procedural overrides.
+  `automatic_error3` defers an event control that uses automatic storage.
+* `partsel_reversed_idx2/4/6` reverse the declared direction of a packed
+  dimension. In the first case Icarus diagnoses a continuous drive on a
+  variable first. A separate net target isolates the reversed direction.
+
+The 67 residual refusals all target invalid programs. Stopping before the
+intended language error earns no credit.
+
+## Excluded configurations
 
 Of 356 exclusions, 128 specify a SystemVerilog generation, 78 hit the
 lexical SystemVerilog filter, 20 require SDF and 23 use extra system
