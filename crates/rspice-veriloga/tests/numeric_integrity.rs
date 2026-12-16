@@ -1083,9 +1083,108 @@ mod derivative_domains {
     }
 
     #[test]
+    fn guard_pairs_nested_extrema_and_indexed_reads_follow_the_selected_value() {
+        for (decl, body, read, low, high, slope) in [
+            (
+                "real t;",
+                "if(V(a)<0.5) t=max(0,V(a)-2.0);else t=1;",
+                "t",
+                0.0,
+                1.0,
+                0.0,
+            ),
+            (
+                "real t;",
+                "t=V(a); if(V(a)<0.5) t=max(0,V(a)-2.0);",
+                "t",
+                0.0,
+                1.5,
+                1.0 / 3.0,
+            ),
+            (
+                "real t;",
+                "t=max(max(0,V(a)-2.0),-1.0);",
+                "t",
+                0.0,
+                0.5,
+                1.0,
+            ),
+            (
+                "real t;",
+                "t=max(0,V(a)-2.0);t=min(t,20);",
+                "t",
+                0.0,
+                0.5,
+                1.0,
+            ),
+            (
+                "real t[-1:0];integer i;",
+                "t[-1]=V(a);t[0]=1;i=-1;t[i]=max(0,V(a)-2.0);",
+                "t[i]",
+                0.0,
+                0.5,
+                1.0,
+            ),
+            (
+                "real t[2:1];integer idx;",
+                "t[1]=V(a);t[2]=1;idx=1;t[idx]=max(0,V(a)-2.0);",
+                "t[idx]",
+                0.0,
+                0.5,
+                1.0,
+            ),
+            (
+                "real t[2:1];integer idx;",
+                "t[1]=V(a);t[2]=1;idx=1;t[idx]=max(0,V(a)-2.0);idx=2;",
+                "t[idx]",
+                1.0,
+                1.0,
+                0.0,
+            ),
+        ] {
+            let source = format!(
+                "module dut(a,y); inout a,y; electrical a,y; {decl}
+                analog begin {body} I(y)<+V(a)+sqrt({read}); end endmodule"
+            );
+            let mut dev = DeviceFixture::compile_per_statement(&source).device("X", &[1, 2]);
+            check(&mut dev, 0.0, low, 1.0, &source);
+            check(&mut dev, 2.25, 2.25 + high, 1.0 + slope, &source);
+        }
+    }
+
+    #[test]
+    fn parameter_subscript_tracks_overrides_and_preserves_a_real_cusp() {
+        for read in ["t[0]", "t[idx]"] {
+            let source = format!(
+                "module dut(a,y); inout a,y; electrical a,y; parameter integer idx=0;
+                real t[1:0];analog begin t[0]=V(a)*V(a); t[1]=1; t[idx]=max(0,V(a)-2.0);
+                I(y)<+V(a)+sqrt({read}); end endmodule"
+            );
+            let mut dev = DeviceFixture::compile_per_statement(&source).device("X", &[1, 2]);
+            check(&mut dev, 0.0, 0.0, 1.0, &source);
+            dev.try_set_parameter("idx", 1.0).unwrap();
+            if read == "t[0]" {
+                check(&mut dev, -0.5, 0.0, 0.0, &source);
+                dev.set_analysis_type(0);
+                assert!(
+                    dev.try_stamp(&[0.0, 0.0], |_, _, _| {}, |_, _| {}).is_err(),
+                    "masked cusp: {source}"
+                );
+            } else {
+                check(&mut dev, 0.0, 0.0, 1.0, &source);
+                check(&mut dev, 2.25, 2.75, 2.0, &source);
+            }
+            dev.try_set_parameter("idx", 0.0).unwrap();
+            check(&mut dev, 0.0, 0.0, 1.0, &source);
+        }
+    }
+
+    #[test]
     fn later_array_writes_do_not_reuse_a_flat_proof() {
         for setup in [
             "idx=0; t[idx]=V(a)*V(a);",
+            "idx=-1; t[idx+1]=V(a)*V(a);",
+            "idx=1;idx=0;t[idx]=V(a)*V(a);",
             "idx=V(a)>1?1:0; t[idx]=V(a)*V(a);",
         ] {
             let source = format!(

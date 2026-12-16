@@ -182,7 +182,7 @@ impl Proof<'_> {
                 left,
                 right,
             } => {
-                return Flat::choice(
+                return Flat::extreme(
                     if op == CfgBinaryOp::Max {
                         Relation::Greater
                     } else {
@@ -190,8 +190,8 @@ impl Proof<'_> {
                     },
                     left,
                     right,
-                    !live(left),
-                    !live(right),
+                    self.visit(left, live, budget, at),
+                    self.visit(right, live, budget, at),
                 );
             }
             CfgValueKind::Binary {
@@ -238,6 +238,30 @@ impl Proof<'_> {
                 at,
             );
         }
+        if diamond.is_none()
+            && op == CfgBinaryOp::Eq
+            && let CfgValueKind::ArrayIndex { input, .. } = source.value(left).kind
+        {
+            // A parameter is immutable during differentiation but can
+            // select a different member after an instance override.
+            if !matches!(source.value(input).kind, CfgValueKind::Parameter(_)) {
+                return Flat::Never;
+            }
+            let yes = self.visit(a, live, budget, at);
+            let no = self.visit(b, live, budget, at);
+            let taken = Flat::Predicate(condition).both(yes);
+            if matches!(no, Flat::Never) {
+                return taken;
+            }
+            let skipped = self.emit(
+                at,
+                CfgValueKind::Unary {
+                    op: CfgUnaryOp::Not,
+                    input: condition,
+                },
+            );
+            return taken.either(Flat::Predicate(skipped).both(no));
+        }
         let stable = Flat::Unequal(left, right);
         if let Some(&gate) = self.choices.gates.get(&(id, self.lane)) {
             return stable.both(Flat::Predicate(gate));
@@ -269,22 +293,7 @@ impl Proof<'_> {
             // numerical selects only, so compose strict Boolean predicates.
             let taken = Flat::choice(cmp, left, right, true, false).both(yes);
             let skipped = Flat::choice(cmp, left, right, false, true).both(no);
-            if matches!(taken, Flat::Never) {
-                return skipped;
-            }
-            if matches!(skipped, Flat::Never) {
-                return taken;
-            }
-            let left = self.flag(taken, at);
-            let right = self.flag(skipped, at);
-            return Flat::Predicate(self.emit(
-                at,
-                CfgValueKind::Binary {
-                    op: CfgBinaryOp::Or,
-                    left,
-                    right,
-                },
-            ));
+            return taken.either(skipped);
         };
         stable.both(Flat::Predicate(gate))
     }
@@ -299,6 +308,7 @@ fn predicate(
         Flat::Less(a, b) => (CfgBinaryOp::Lt, a, b),
         Flat::Unequal(a, b) => (CfgBinaryOp::Ne, a, b),
         Flat::Both(a, b) => (CfgBinaryOp::And, predicate(*a, emit), predicate(*b, emit)),
+        Flat::Either(a, b) => (CfgBinaryOp::Or, predicate(*a, emit), predicate(*b, emit)),
         _ => unreachable!(),
     };
     emit(

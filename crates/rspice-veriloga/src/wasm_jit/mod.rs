@@ -6710,6 +6710,75 @@ endmodule
     }
 
     #[test]
+    fn wasm_nested_guards_and_parameter_members() {
+        for (decl, setup, read, idx, value, gain) in [
+            (
+                "real t;",
+                "if(V(a)<0.5) t=max(0,V(a)-2.0);else t=1;",
+                "t",
+                0.0,
+                1.0,
+                0.0,
+            ),
+            (
+                "real t;",
+                "t=V(a);if(V(a)<0.5) t=max(0,V(a)-2.0);",
+                "t",
+                0.0,
+                1.5,
+                1.0 / 3.0,
+            ),
+            (
+                "real t;",
+                "t=max(0,V(a)-2.0);t=min(t,20);",
+                "t",
+                0.0,
+                0.5,
+                1.0,
+            ),
+            (
+                "real t;",
+                "t=max(max(0,V(a)-2.0),-1.0);",
+                "t",
+                0.0,
+                0.5,
+                1.0,
+            ),
+            (
+                "real t[2:1];integer idx;",
+                "t[1]=V(a);t[2]=1;idx=1;t[idx]=max(0,V(a)-2.0);",
+                "t[idx]",
+                0.0,
+                0.5,
+                1.0,
+            ),
+            (
+                "real t[1:0];",
+                "t[0]=V(a)*V(a);t[1]=1;t[p]=max(0,V(a)-2.0);",
+                "t[0]",
+                0.0,
+                0.5,
+                1.0,
+            ),
+            (
+                "real t[1:0];",
+                "t[0]=V(a)*V(a);t[1]=1;t[p]=max(0,V(a)-2.0);",
+                "t[p]",
+                1.0,
+                0.5,
+                1.0,
+            ),
+        ] {
+            let source = format!(
+                "module domains(a,y); inout a,y; electrical a,y; parameter integer p=0;{decl}
+                analog begin {setup} I(y)<+V(a)+sqrt({read}); end endmodule"
+            );
+            check_source_domain(&source, &source, 0.0, idx, 0.0, 1.0);
+            check_source_domain(&source, &source, 2.25, idx, 2.25 + value, 1.0 + gain);
+        }
+    }
+
+    #[test]
     fn wasm_tanh_slope_and_curvature_survive_saturation() {
         for x in [20.0_f64, -20.0] {
             let slope = 0.16993417021166356;

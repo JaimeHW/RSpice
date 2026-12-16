@@ -8,12 +8,83 @@
 //! simply leaves the original (conservative) derivative in place.
 pub(crate) const PROOF_BUDGET: usize = 64;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum Relation {
     Less,
     Greater,
     Equal,
     Unequal,
+}
+
+/// A checked member selection, evaluated with the same runtime bounds
+/// and rounding as the assignment. Only immutable indices may be replayed.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Member<T> {
+    pub index: T,
+    pub lower: i64,
+    pub len: u32,
+    pub offset: u32,
+}
+
+/// A reaching definition. Capture the retained arm of a guarded write at
+/// that write, even when lowering split an if/else into two assignments.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Selection<T> {
+    Value(T),
+    Branch(T, T, T),
+    Extreme(Relation, T, T),
+    Indexed(Member<T>, T, Option<T>),
+}
+
+impl<T: Copy + Eq> Selection<T> {
+    pub(crate) fn value(self) -> Option<T> {
+        match self {
+            Self::Value(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Retain the operands of t = min(t, limit) before t changes. A
+    /// direct call remains a simple value usable in a later assignment.
+    pub(crate) fn extreme(
+        expr: T,
+        op: Relation,
+        left: T,
+        right: T,
+        snapshot: impl Fn(T) -> T,
+    ) -> Self {
+        let (a, b) = (snapshot(left), snapshot(right));
+        if a == left && b == right {
+            Self::Value(expr)
+        } else {
+            Self::Extreme(op, a, b)
+        }
+    }
+
+    pub(crate) fn guarded(
+        condition: T,
+        negated: bool,
+        written: T,
+        retained: T,
+        prior: Option<Self>,
+    ) -> Self {
+        let old = match prior {
+            Some(Self::Value(id)) => id,
+            Some(Self::Branch(c, y, n)) if c == condition => {
+                if negated {
+                    y
+                } else {
+                    n
+                }
+            }
+            _ => retained,
+        };
+        if negated {
+            Self::Branch(condition, old, written)
+        } else {
+            Self::Branch(condition, written, old)
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -26,6 +97,8 @@ pub(crate) enum Flat<T> {
     Unequal(T, T),
     Both(Box<Self>, Box<Self>),
     Select(T, Box<Self>, Box<Self>),
+    Indexed(Member<T>, Box<Self>, Box<Self>),
+    Either(Box<Self>, Box<Self>),
 }
 
 impl<T> Flat<T> {
@@ -39,6 +112,36 @@ impl<T> Flat<T> {
             (Self::Always, x) | (x, Self::Always) => x,
             (x, y) => Self::Both(Box::new(x), Box::new(y)),
         }
+    }
+
+    pub(crate) fn indexed(member: Member<T>, yes: Self, no: Self) -> Self {
+        match (yes, no) {
+            (Self::Never, Self::Never) => Self::Never,
+            (Self::Always, Self::Always) => Self::Always,
+            (a, b) => Self::Indexed(member, Box::new(a), Box::new(b)),
+        }
+    }
+
+    pub(crate) fn either(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Always, _) | (_, Self::Always) => Self::Always,
+            (Self::Never, x) | (x, Self::Never) => x,
+            (a, b) => Self::Either(Box::new(a), Box::new(b)),
+        }
+    }
+
+    /// Both min/max operands are evaluated. A nested constant arm can
+    /// therefore use both existing values, with strict comparisons at ties.
+    pub(crate) fn extreme(op: Relation, left: T, right: T, a: Self, b: Self) -> Self
+    where
+        T: Copy,
+    {
+        if a.unconditional() && b.unconditional() {
+            return Self::Always;
+        }
+        Self::choice(op, left, right, true, false)
+            .both(a)
+            .either(Self::choice(op, left, right, false, true).both(b))
     }
 
     /// Preserve the guard when either arm has its own local predicate.

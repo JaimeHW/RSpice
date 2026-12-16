@@ -2325,7 +2325,7 @@ impl DeviceIR {
 /// Automatic differentiation for Jacobian generation
 pub mod autodiff {
     use super::*;
-    use crate::derivative_rules::{Flat, Relation};
+    use crate::derivative_rules::{Flat, Member, Relation, Selection};
     use crate::ir::arena::{rewrite, visit};
     use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -2406,7 +2406,7 @@ pub mod autodiff {
         final_reads: Option<ReachingReads>,
         // Simple selectors defined using inputs that cannot change before
         // the read. A later write must replace or invalidate this proof.
-        selections: HashMap<SmolStr, NodeId>,
+        selections: HashMap<SmolStr, Selection<NodeId>>,
         /// First slot of the contiguous shadow run per shadow-array name
         /// (`shadow_name(array, wrt)` -> variable index of element `lower`)
         array_shadow_base: HashMap<SmolStr, usize>,
@@ -2419,7 +2419,7 @@ pub mod autodiff {
     #[derive(Debug)]
     struct ReachingReads {
         shadowed: HashMap<SmolStr, AxisMask>,
-        selections: HashMap<SmolStr, NodeId>,
+        selections: HashMap<SmolStr, Selection<NodeId>>,
     }
 
     impl ShadowContext {
@@ -3319,81 +3319,100 @@ pub mod autodiff {
         }
     }
 
-    /// Resolve literal indices and integer locals whose reaching definition
-    /// is a literal. A write with any other index invalidates every possible
-    /// member. Never re-evaluate the index or a mutable operand at a later read.
+    fn reaching(arena: &ExprArena, reads: &ShadowContext, id: NodeId) -> Option<Selection<NodeId>> {
+        if let Node::Var(name) = *arena.node(id) {
+            reads.selections.get(arena.name(name)).copied()
+        } else {
+            None
+        }
+    }
+
+    fn snapshot(arena: &ExprArena, reads: &ShadowContext, id: NodeId) -> NodeId {
+        reaching(arena, reads, id)
+            .and_then(Selection::value)
+            .unwrap_or(id)
+    }
+
+    /// Bind the untaken arm and subscript at the time of the assignment.
+    /// Dynamic writes with an unknown index invalidate all candidate slots.
     fn record_selection(
-        arena: &mut ExprArena,
+        arena: &ExprArena,
         assign: &VarAssignment,
         variables: &[VarDef],
         reads: &mut ShadowContext,
     ) {
         let mut slot = assign.var_index;
+        let expr = assign.expr;
         if let Some(indexed) = &assign.index {
-            let index = match *arena.node(indexed.index) {
-                Node::Var(name) => reads.selections.get(arena.name(name)).copied(),
-                _ => Some(indexed.index),
-            };
-            let known = index.and_then(|id| match *arena.node(id) {
-                Node::Const(value) => {
+            let index = snapshot(arena, reads, indexed.index);
+            if let Node::Const(value) = *arena.node(index)
+                && let Ok(hit) =
                     crate::array_index::checked_array_slot(value, slot, indexed.len, indexed.lower)
-                        .ok()
-                }
-                _ => None,
-            });
-            let Some(resolved) = known else {
-                for var in &variables[slot..slot + indexed.len] {
-                    reads.selections.remove(&var.name);
+            {
+                slot = hit;
+            } else {
+                for (offset, var) in variables[slot..slot + indexed.len].iter().enumerate() {
+                    let prior = reads
+                        .selections
+                        .remove(&var.name)
+                        .and_then(Selection::value);
+                    if matches!(arena.node(index), Node::Param(_))
+                        && let Ok(len) = u32::try_from(indexed.len)
+                    {
+                        let member = Member {
+                            index,
+                            lower: indexed.lower,
+                            len,
+                            offset: offset as u32,
+                        };
+                        reads
+                            .selections
+                            .insert(var.name.clone(), Selection::Indexed(member, expr, prior));
+                    }
                 }
                 return;
-            };
-            slot = resolved;
+            }
         }
         let target = &variables[slot].name;
-        let mut selection = assign.expr;
-        // Guard folding produces "condition ? written : previous".
-        // Bind the retained arm now, before overwriting the old definition.
-        if let Node::Conditional(condition, yes, no) = *arena.node(selection)
-            && let Node::Var(name) = *arena.node(no)
-            && arena.name(name) == target
-            && let Some(&previous) = reads.selections.get(target)
-        {
-            let condition = match *arena.node(condition) {
-                Node::Var(guard) => reads
-                    .selections
-                    .get(arena.name(guard))
-                    .copied()
-                    .unwrap_or(condition),
-                _ => condition,
-            };
-            selection = arena.push(Node::Conditional(condition, yes, previous));
-        }
-        let mut budget = crate::derivative_rules::PROOF_BUDGET;
-        if matches!(
-            arena.node(selection),
-            Node::Const(_)
-                | Node::Param(_)
-                | Node::Conditional(..)
-                | Node::Binary(
-                    BinaryOp::Lt
-                        | BinaryOp::Gt
-                        | BinaryOp::Le
-                        | BinaryOp::Ge
-                        | BinaryOp::Eq
-                        | BinaryOp::Ne,
-                    ..
+        let selection = match *arena.node(expr) {
+            Node::Conditional(cond, yes, no) => {
+                let (guard, negated) = match *arena.node(cond) {
+                    Node::Unary(IrUnaryOp::Not, arg) => (arg, true),
+                    _ => (cond, false),
+                };
+                Selection::guarded(
+                    snapshot(arena, reads, guard),
+                    negated,
+                    yes,
+                    no,
+                    reaching(arena, reads, no),
                 )
-                | Node::Call {
-                    func: IrFunction::Min | IrFunction::Max,
-                    ..
-                }
-                | Node::Unary(IrUnaryOp::Neg | IrUnaryOp::Pos | IrUnaryOp::ToReal, _)
-        ) && stable_selector(arena, selection, &mut budget)
-        {
-            reads.selections.insert(target.clone(), selection);
-        } else {
-            reads.selections.remove(target);
-        }
+            }
+            Node::Call {
+                func: func @ (IrFunction::Min | IrFunction::Max),
+                a: Some(l),
+                b: Some(r),
+                ..
+            } => {
+                let op = if matches!(func, IrFunction::Min) {
+                    Relation::Less
+                } else {
+                    Relation::Greater
+                };
+                Selection::extreme(expr, op, l, r, |id| snapshot(arena, reads, id))
+            }
+            Node::Const(_)
+            | Node::Param(_)
+            | Node::Voltage(..)
+            | Node::BranchCurrent(_)
+            | Node::Binary(..)
+            | Node::Unary(..) => Selection::Value(expr),
+            _ => {
+                reads.selections.remove(target);
+                return;
+            }
+        };
+        reads.selections.insert(target.clone(), selection);
     }
 
     /// Emit higher orders first so ordinary self-updates read the previous jet.
@@ -5028,6 +5047,65 @@ pub mod autodiff {
         visit_flat_path(arena, expr, wrt, shadows, &mut budget)
     }
 
+    fn guarded_path(
+        arena: &ExprArena,
+        cond: NodeId,
+        yes: Flat<NodeId>,
+        no: Flat<NodeId>,
+    ) -> Flat<NodeId> {
+        let Node::Binary(op, l, r) = *arena.node(cond) else {
+            return Flat::Never;
+        };
+        let relation = match op {
+            BinaryOp::Lt | BinaryOp::Le => Relation::Less,
+            BinaryOp::Gt | BinaryOp::Ge => Relation::Greater,
+            BinaryOp::Eq => Relation::Equal,
+            BinaryOp::Ne => Relation::Unequal,
+            _ => return Flat::Never,
+        };
+        Flat::branch(relation, cond, l, r, yes, no)
+    }
+
+    fn selection_path(
+        arena: &ExprArena,
+        selection: Selection<NodeId>,
+        wrt: &DerivativeWrt,
+        shadows: &ShadowContext,
+        budget: &mut usize,
+    ) -> Flat<NodeId> {
+        if let Selection::Branch(condition, ..) = selection
+            && !stable_selector(arena, condition, budget)
+        {
+            return Flat::Never;
+        }
+        let mut visit = |id| {
+            if stable_selector(arena, id, budget) {
+                visit_flat_path(arena, id, wrt, shadows, budget)
+            } else {
+                Flat::Never
+            }
+        };
+        match selection {
+            Selection::Value(value) => visit(value),
+            Selection::Extreme(op, a, b) => {
+                if !stable_selector(arena, a, budget) || !stable_selector(arena, b, budget) {
+                    return Flat::Never;
+                }
+                Flat::extreme(
+                    op,
+                    a,
+                    b,
+                    visit_flat_path(arena, a, wrt, shadows, budget),
+                    visit_flat_path(arena, b, wrt, shadows, budget),
+                )
+            }
+            Selection::Branch(c, y, n) => guarded_path(arena, c, visit(y), visit(n)),
+            Selection::Indexed(member, value, old) => {
+                Flat::indexed(member, visit(value), old.map_or(Flat::Never, visit))
+            }
+        }
+    }
+
     fn visit_flat_path(
         arena: &ExprArena,
         expr: NodeId,
@@ -5047,35 +5125,14 @@ pub mod autodiff {
                 b: Some(r),
                 ..
             } => {
-                let (a, b) = (visit(l).unconditional(), visit(r).unconditional());
-                if a && b {
-                    return Flat::Always;
-                }
-                Flat::choice(
-                    if matches!(func, IrFunction::Min) {
-                        Relation::Less
-                    } else {
-                        Relation::Greater
-                    },
-                    l,
-                    r,
-                    a,
-                    b,
-                )
-            }
-            Node::Conditional(cond, a, b) => {
-                let Node::Binary(op, l, r) = *arena.node(cond) else {
-                    return Flat::Never;
+                let op = if matches!(func, IrFunction::Min) {
+                    Relation::Less
+                } else {
+                    Relation::Greater
                 };
-                let comparison = match op {
-                    BinaryOp::Lt | BinaryOp::Le => Relation::Less,
-                    BinaryOp::Gt | BinaryOp::Ge => Relation::Greater,
-                    BinaryOp::Eq => Relation::Equal,
-                    BinaryOp::Ne => Relation::Unequal,
-                    _ => return Flat::Never,
-                };
-                Flat::branch(comparison, cond, l, r, visit(a), visit(b))
+                Flat::extreme(op, l, r, visit(l), visit(r))
             }
+            Node::Conditional(cond, a, b) => guarded_path(arena, cond, visit(a), visit(b)),
             Node::Binary(BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div, a, b) => {
                 let l = visit(a);
                 if matches!(l, Flat::Never) {
@@ -5089,10 +5146,45 @@ pub mod autodiff {
                 if !shadows.is_shadowed_on(name, wrt) {
                     Flat::Always
                 } else if let Some(&selection) = shadows.selections.get(name) {
-                    visit(selection)
+                    selection_path(arena, selection, wrt, shadows, budget)
                 } else {
                     Flat::Never
                 }
+            }
+            Node::VarIndexed { payload, index } => {
+                let read = arena.indexed(payload);
+                let index = snapshot(arena, shadows, index);
+                let array = arena.name(read.array);
+                let member = |offset: usize, budget: &mut usize| {
+                    let key = format!("{array}[{}]", i128::from(read.lower) + offset as i128);
+                    shadows
+                        .selections
+                        .get(key.as_str())
+                        .map_or(Flat::Never, |&selection| {
+                            selection_path(arena, selection, wrt, shadows, budget)
+                        })
+                };
+                if let Node::Const(value) = *arena.node(index)
+                    && let Ok(offset) =
+                        crate::array_index::checked_array_slot(value, 0, read.len, read.lower)
+                {
+                    return member(offset, budget);
+                }
+                if !matches!(arena.node(index), Node::Param(_)) || read.len > *budget {
+                    return Flat::Never;
+                }
+                let mut flat = Flat::Never;
+                *budget -= read.len;
+                for offset in 0..read.len {
+                    let test = Member {
+                        index,
+                        lower: read.lower,
+                        len: read.len as u32,
+                        offset: offset as u32,
+                    };
+                    flat = Flat::indexed(test, member(offset, budget), flat);
+                }
+                flat
             }
             Node::Voltage(..) | Node::BranchCurrent(_)
                 if !mask_contains_axis(
@@ -5127,6 +5219,19 @@ pub mod autodiff {
                     let a = emit(arena, *l);
                     let b = emit(arena, *r);
                     arena.push(Node::Binary(BinaryOp::And, a, b))
+                }
+                Flat::Either(l, r) => {
+                    let a = emit(arena, *l);
+                    let b = emit(arena, *r);
+                    arena.push(Node::Binary(BinaryOp::Or, a, b))
+                }
+                Flat::Indexed(member, yes, no) => {
+                    let index = arena.push_array_index(member.index, member.lower, member.len);
+                    let offset = arena.push(Node::Const(f64::from(member.offset)));
+                    let condition = arena.push(Node::Binary(BinaryOp::Eq, index, offset));
+                    let a = emit(arena, *yes);
+                    let b = emit(arena, *no);
+                    arena.push(Node::Conditional(condition, a, b))
                 }
                 Flat::Predicate(id) => id,
                 Flat::Select(condition, yes, no) => {
