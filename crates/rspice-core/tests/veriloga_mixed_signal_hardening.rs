@@ -2012,35 +2012,20 @@ fn every_analysis_that_copies_the_circuit_copies_the_held_equilibrium() {
         .expect("distortion analysis runs on the held equilibrium");
 }
 
-/// **Attack 2, periodic half.** The periodic small-signal analyses still refuse
-/// a mixed module — a periodic steady state with its discrete half running
-/// has no formulation yet — with one typed token, the analysis kind, the
-/// instance and its module.
-///
-/// These are the routes the refusal was once missing from: the old mixed
-/// guard was called by the small-signal and PSS/HB entries but by nothing
-/// under `engine/hb/`. So a deck whose periodic operating
-/// point was solved by PAC or driven pnoise itself — no retained `.PSS` or
-/// `.HB` carrier in front of it — reached the harmonic solver with the mixed
-/// host's equations simply not stamped, and answered. The answer was a real
-/// spectrum for a circuit that is not the authored one: the module's analog
-/// half contributes nothing and its digital half drives nothing, so a d2a
-/// boundary node floats at whatever the rest of the deck puts there.
-///
-/// The two retained-carrier routes (`.PXF`, and `.PSP` in either of its
-/// `prepare_psp_from_*` forms) take a `PssOperatingPoint` or an
-/// `HbOperatingPoint` as an argument, and neither can be obtained for a mixed
-/// deck — `run_pss*` and `run_hb*` refuse it first. They are guarded all the
-/// same, in `prepare_periodic_ac`, because that is where the circuit first
-/// exists; there is no way to call them here to prove it.
+/// **Attack 2, periodic half.** A driven divider closes its 20 ns orbit
+/// under shooting. Linearizing the scheduler for PAC and driven pnoise
+/// remains unsupported. Both routes must identify the authored module
+/// before a harmonic solve can omit its equations and return a spectrum.
 #[test]
 fn every_periodic_small_signal_analysis_refuses_a_mixed_module_first() {
+    use rspice_core::identity::AnalysisKind;
+
     let model = ModelFile::new("periodic_refusals", CLOCK_DIVIDER);
     let deck = format!(
         "* a mixed module asked for a periodic small-signal answer\n\
          x1 p 0 qdiv clock_divider\n\
          rp p 0 1meg\n\
-         vdrive p 0 SIN(0 0.1 1meg) AC 1\n\
+         vdrive p 0 SIN(0 0.1 50meg) AC 1\n\
          rload qdiv 0 1k\n\
          cload qdiv 0 1p\n\
          .va \"{}\" clock_divider\n\
@@ -2050,9 +2035,33 @@ fn every_periodic_small_signal_analysis_refuses_a_mixed_module_first() {
     let netlist = Netlist::parse(&deck).expect("the deck parses");
     let engine = Engine::new(SimulationConfig::default());
 
-    // `route` is what the caller asked for; `analysis` is the name the refusal
-    // must carry, which for the oscillator route is the PSS solve it runs.
-    let refusal = |route: &str, analysis: &str, outcome: Result<String, SimulationError>| {
+    let fundamental = 50.0e6;
+    let orbit = engine
+        .run_pss(
+            &netlist,
+            rspice_core::analysis::PssConfig::new(fundamental)
+                .with_harmonics(5)
+                .with_tstab(80e-9),
+        )
+        .expect("shooting replays the clock and the divider")
+        .result;
+    assert!((orbit.period - 20e-9).abs() < 1e-20);
+    let node = orbit
+        .node_names
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case("qdiv"))
+        .expect("the divider drives its analog load");
+    let output = &orbit.waveforms[node].values;
+    // The divider switches high at 5 ns, low at 15 ns. A frozen or omitted
+    // host cannot reproduce both levels or close the low boundary.
+    let middle = orbit.time.partition_point(|&time| time < 10e-9);
+    assert!(output[0].abs() < 1e-3 && output[middle] > 0.5);
+    assert!((output.last().unwrap() - output[0]).abs() < 1e-3);
+
+    let refusal = |route: &str,
+                   kind: AnalysisKind,
+                   analysis: &str,
+                   outcome: Result<String, SimulationError>| {
         let error = match outcome {
             Ok(answer) => panic!(
                 "{route} must refuse a mixed module rather than assemble the periodic \
@@ -2069,20 +2078,26 @@ fn every_periodic_small_signal_analysis_refuses_a_mixed_module_first() {
         );
         assert_eq!(refusal.instance.as_deref(), Some("x1"), "{error}");
         assert_eq!(refusal.module.as_deref(), Some("clock_divider"), "{error}");
-        assert!(refusal.analysis_kind.is_some(), "{error}");
+        assert_eq!(refusal.analysis_kind, Some(kind), "{error}");
+        assert_eq!(error.descriptor().analysis_kind, Some(kind), "{error}");
         let lowered = error.to_string().to_lowercase();
         assert!(
             lowered.contains(&analysis.to_lowercase()),
             "the {route} refusal must name the analysis: {error}"
         );
         assert!(
-            lowered.contains("running discrete state"),
+            lowered.contains("linearize the running digital scheduler"),
             "the {route} refusal must name the capability it is missing: {error}"
+        );
+        assert!(
+            lowered.contains("run a transient analysis for the coupled waveform"),
+            "the {route} refusal must offer a recovery: {error}"
         );
     };
 
     refusal(
         "PAC",
+        AnalysisKind::Pac,
         "PAC analysis",
         engine
             .run_pac(
@@ -2092,7 +2107,7 @@ fn every_periodic_small_signal_analysis_refuses_a_mixed_module_first() {
                     .with_sidebands(-1, 1)
                     .with_input_source("vdrive")
                     .with_output_node("qdiv")
-                    .with_fundamental(1.0e6),
+                    .with_fundamental(fundamental),
             )
             .map(|result| {
                 format!(
@@ -2103,9 +2118,10 @@ fn every_periodic_small_signal_analysis_refuses_a_mixed_module_first() {
     );
     refusal(
         "driven pnoise",
+        AnalysisKind::PNoise,
         "pnoise analysis",
         engine
-            .run_pnoise(&netlist, 1.0e6, &[1.0e3], "p", None, None, 1)
+            .run_pnoise(&netlist, fundamental, &[1.0e3], "p", None, None, 1)
             .map(|_| "a driven pnoise spectrum".to_string()),
     );
 }

@@ -657,7 +657,7 @@ mod mixed_signal_discrete_state {
 
         let hb = engine
             .run_hb(&netlist, super::HbConfig::new(1.0e6).with_harmonics(2))
-            .expect_err("a mixed deck has no harmonic-balance formulation yet");
+            .expect_err("a clock read can break discrete periodicity");
         assert_refusal(
             &hb,
             "analysis.mixed_signal.discrete_state",
