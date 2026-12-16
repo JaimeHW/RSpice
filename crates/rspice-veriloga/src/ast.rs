@@ -810,6 +810,11 @@ pub(crate) fn is_reference_symbol(name: &str) -> bool {
     name.starts_with("$rspice_reference_") || name.starts_with("$rspice_bound_reference_")
 }
 
+/// Private AST conversion. Whitespace is not a legal part of an authored
+/// system-function token. Evaluate the row index at its natural width, then
+/// extend before converting rows to bit addresses.
+pub(crate) const PACKED_ROW_INDEX: &str = "$rspice packed row index";
+
 /// An authored path. Scope selectors are distinct from terminal vector/array selectors.
 #[derive(Debug, Clone)]
 pub struct HierarchicalName {

@@ -427,6 +427,17 @@ fn system_function_shape(
         real: true,
     };
     Some(match function.name.as_str() {
+        crate::ast::PACKED_ROW_INDEX => {
+            let operand = argument(function.args.first()?);
+            // Reserve the sign and subtraction carry, then enough bits
+            // for a full-width stride plus any start-of-slice adjustment.
+            let extra = 3 + crate::semantic::MAX_DIGITAL_VECTOR_WIDTH.ilog2();
+            Shape {
+                width: operand.width.max(64).saturating_add(extra),
+                signed: true,
+                real: false,
+            }
+        }
         "$signed" | "$unsigned" => {
             let operand = argument(function.args.first()?);
             Shape {
@@ -1135,6 +1146,30 @@ pub(super) fn lower_prepared(
                     );
                 } else {
                     values.push(lowerer.unknown(REAL_BIT_PATTERN_WIDTH));
+                }
+            }
+            Expression::SystemFunction(function)
+                if function.name == crate::ast::PACKED_ROW_INDEX =>
+            {
+                if let [argument] = function.args.as_slice()
+                    && !shapes.get(argument).real
+                    && shape.width <= crate::semantic::MAX_DIGITAL_VECTOR_WIDTH
+                {
+                    pending.push(Work::Apply(
+                        block,
+                        Operation::Resize(Context {
+                            width: shape.width,
+                            signed: shapes.get(argument).signed,
+                        }),
+                    ));
+                    pending.push(Work::Expression(
+                        block,
+                        argument,
+                        Mode::Bits(Context::SELF_DETERMINED),
+                    ));
+                } else {
+                    lowerer.error("a packed row index must be integral and leave room for signed row address arithmetic",function.span);
+                    values.push(lowerer.unknown(1));
                 }
             }
             // IEEE 1364-2005 section 5.5.1: the operand is self-determined and

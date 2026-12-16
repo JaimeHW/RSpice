@@ -4109,7 +4109,12 @@ impl SemanticAnalyzer {
         use crate::canonical_ir::digital::{DigitalArgumentUse, DigitalSystemCallKind};
         let name = call.name.as_str();
         let pure_arity = match name {
-            "$signed" | "$unsigned" | "$rtoi" | "$itor" | "$clog2" => Some(1),
+            crate::ast::PACKED_ROW_INDEX
+            | "$signed"
+            | "$unsigned"
+            | "$rtoi"
+            | "$itor"
+            | "$clog2" => Some(1),
             _ => crate::canonical_ir::digital_value::DigitalMathFunction::from_name(name)
                 .map(|function| function.arity()),
         };

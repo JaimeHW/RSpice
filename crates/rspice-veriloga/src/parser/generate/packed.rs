@@ -241,18 +241,37 @@ impl Shape {
         if width > i64::from(MAX_DIGITAL_VECTOR_WIDTH) {
             return Err(error(span, "row selection exceeds the vector width limit"));
         }
-        // Normalize the dynamic index exactly once, preserving side effects.
-        // Widen the coordinate calculation before multiplication. A
-        // far out-of-bounds 32-bit index must not wrap to row zero.
-        let origin = Expression::Number(NumberLit {
-            value: self.rows.lsb as f64,
-            raw: format!("64'sb{:064b}", self.rows.lsb as u64).into(),
+        // Static selectors stay constants for the net-driver planner.
+        // A dynamic index must retain its original arithmetic context
+        // and signedness, before the stride calculation gets a wider one.
+        if let Ok(index) = bound(index) {
+            let row = if descending {
+                i128::from(index) - i128::from(self.rows.lsb)
+            } else {
+                i128::from(self.rows.lsb) - i128::from(index)
+            };
+            let base = row * i128::from(stride) + i128::from(offset);
+            // Saturate a wholly out-of-range select, keeping partial ones
+            // intact so each individual bit follows the usual X/Z rules.
+            let limit = i128::from(MAX_DIGITAL_VECTOR_WIDTH);
+            let base = base.clamp(-limit, limit) as i64;
+            return Ok(DigitalLValue::PartSelect {
+                name: name.clone(),
+                msb: Box::new(integer(base + width - 1, span)),
+                lsb: Box::new(integer(base, span)),
+                span,
+            });
+        }
+        let origin = integer(self.rows.lsb, span);
+        let index = Expression::SystemFunction(SystemFunction {
+            name: PACKED_ROW_INDEX.into(),
+            args: vec![index.clone()],
             span,
         });
         let row = if descending {
-            binary(BinaryOp::Sub, index.clone(), origin, span)
+            binary(BinaryOp::Sub, index, origin, span)
         } else {
-            binary(BinaryOp::Sub, origin, index.clone(), span)
+            binary(BinaryOp::Sub, origin, index, span)
         };
         let mut base = binary(BinaryOp::Mul, row, integer(stride, span), span);
         if offset != 0 {
