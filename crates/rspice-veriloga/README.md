@@ -259,6 +259,23 @@ selections of variables. Each bit keeps its own procedural assignment and
 force owner, including through checkpoint restore. Memory variables remain
 ineligible. A force may name a constant word of a net array.
 
+A `fork ... join` in an automatic task shares its arguments and local
+storage across branches of that call. A recursive or concurrent call gets
+a separate frame. Local named events, real changes, and selected array
+elements can wake a waiting branch. Checkpoint restore reconnects those
+subscriptions to the suspended call. Automatic variables still reject
+nonblocking assignments.
+
+Static routine memories persist across calls. Automatic and constant
+function memories use per-call storage. Each unpacked declaration supports
+up to 65,536 elements. An invalid coordinate leaves writes ineffective
+and reads as X for integral words or zero for real words.
+
+Routine and named-block parameters bind in declaration order. A local
+declaration can shadow a module parameter for subsequent expressions.
+Use `defparam` for an overridable scoped parameter. Ordered module port
+overrides cannot target it.
+
 ### Digital delays
 
 A continuous assignment, gate or individual logic net may use variable
