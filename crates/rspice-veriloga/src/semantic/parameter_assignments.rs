@@ -243,6 +243,11 @@ impl ParameterAssignments {
         if parameter.packed_range.is_none() && parameter.signedness.is_none() {
             return None;
         }
+        self.packed_literal(parameter)
+    }
+
+    /// Exact packed assignment, including inferred-width local parameters.
+    pub(super) fn packed_literal(&self, parameter: &ParameterDecl) -> Option<Expression> {
         self.values
             .get(&parameter.name)
             .and_then(|value| value.value.as_ref())

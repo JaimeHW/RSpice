@@ -2013,7 +2013,16 @@ impl SemanticAnalyzer {
             if local {
                 let mut localparam = module.localparams[parameter_index].clone();
                 parameter_assignments.prepare(&mut localparam);
-                if let Some(default) = parameter_assignments.packed_default(&localparam) {
+                // Standalone Verilog local parameters are immutable at this
+                // point. Preserve their elaborated packed values, including
+                // X/Z function arguments and instance-sized replications.
+                // Mixed numeric defaults can depend on mutable analog slots.
+                let packed = if module.language == SourceLanguage::Verilog2005 {
+                    parameter_assignments.packed_literal(&localparam)
+                } else {
+                    parameter_assignments.packed_default(&localparam)
+                };
+                if let Some(default) = packed {
                     localparam.default = Some(default);
                 }
                 let localparam = &localparam;
