@@ -271,8 +271,8 @@ impl SemanticAnalyzer {
     ) -> bool {
         let get = |value: &Expression| shapes[&key(value)];
         let mut changed = false;
-        let mut pending = vec![(root, target)];
-        while let Some((node, context)) = pending.pop() {
+        let mut pending = vec![(root, target, None)];
+        while let Some((node, context, unsigned_width)) = pending.pop() {
             let shape = get(node);
             let boundary = context.is_some_and(|c| c.real) && !shape.real;
             if boundary && self.fold_closed_real_operand(node) {
@@ -283,13 +283,42 @@ impl SemanticAnalyzer {
             // A live condition, variable or packed signal keeps the expression
             // executable. Propagate its enclosing integral context down through
             // every arithmetic operation, including both arms of a conditional.
-            let narrow = context
+            let sized = context
                 .filter(|_| !shape.real)
                 .map(|parent| {
                     integral((shape.width.max(parent.width), shape.signed && parent.signed))
                 })
-                .filter(|context| (1..32).contains(&context.width));
-            let node = if matches!(node, Expression::Number(_))
+                .filter(|context| (1..=32).contains(&context.width));
+            let narrow = sized.filter(|bits| bits.width < 32);
+            let node = if unsigned_width == Some(32)
+                || (boundary
+                    && shape.width == 32
+                    && !shape.signed
+                    && matches!(
+                        node,
+                        Expression::Binary(_) | Expression::Unary(_) | Expression::Conditional(_)
+                    )) {
+                changed = true;
+                unsigned_to_real(node)
+            } else if let Some(width) = unsigned_width {
+                changed = true;
+                narrow_integer(node, integral((width, false)))
+            } else {
+                node
+            };
+            let node = if let Expression::Number(number) = node
+                && !shape.signed
+                && shape.width == 32
+                && let Some(value) = Self::integer_literal_value(number)
+                && value > i64::from(i32::MAX)
+                && sized.is_some()
+            {
+                // Retain the bits in the signed runtime lane. The boundary
+                // above restores their unsigned magnitude exactly once.
+                changed = true;
+                *node = exact_integer_expression(i64::from(value as i32), number.span);
+                node
+            } else if matches!(node, Expression::Number(_))
                 && shape.signed
                 && !shape.real
                 && (1..32).contains(&shape.width)
@@ -311,39 +340,55 @@ impl SemanticAnalyzer {
             {
                 changed = true;
                 narrow_integer(node, bits)
-            } else if boundary
-                && shape.width == 32
-                && !shape.signed
-                && matches!(
-                    node,
-                    Expression::Binary(_) | Expression::Unary(_) | Expression::Conditional(_)
-                )
-            {
+            } else {
+                node
+            };
+            let unsigned_division = sized.is_some_and(unsigned_word)
+                && matches!(node, Expression::Binary(b) if matches!(b.op, BinaryOp::Div | BinaryOp::Mod));
+            let node = if unsigned_division {
                 changed = true;
-                unsigned_to_real(node)
+                unsigned_quotient_or_remainder(node)
             } else {
                 node
             };
             match node {
                 Expression::Binary(binary) => {
-                    let c = if get(&binary.left).real || get(&binary.right).real {
+                    let left = get(&binary.left);
+                    let right = get(&binary.right);
+                    let comparison = matches!(
+                        binary.op,
+                        BinaryOp::Eq
+                            | BinaryOp::Ne
+                            | BinaryOp::Lt
+                            | BinaryOp::Le
+                            | BinaryOp::Gt
+                            | BinaryOp::Ge
+                    );
+                    let c = if left.real || right.real {
                         Some(REAL)
+                    } else if comparison {
+                        // The one-bit comparison result never sizes its operands.
+                        Some(integral((
+                            left.width.max(right.width),
+                            left.signed && right.signed,
+                        )))
+                    } else if matches!(binary.op, BinaryOp::And | BinaryOp::Or) {
+                        None
                     } else {
-                        narrow.filter(|_| {
-                            !matches!(
-                                binary.op,
-                                BinaryOp::Eq
-                                    | BinaryOp::Ne
-                                    | BinaryOp::Lt
-                                    | BinaryOp::Le
-                                    | BinaryOp::Gt
-                                    | BinaryOp::Ge
-                                    | BinaryOp::And
-                                    | BinaryOp::Or
-                            )
-                        })
+                        sized
                     };
-                    pending.push((&mut *binary.left, c));
+                    let magnitude = unsigned_division
+                        || (comparison
+                            && c.is_some_and(unsigned_word)
+                            && !matches!(binary.op, BinaryOp::Eq | BinaryOp::Ne));
+                    // Logical right shift discards sign extension outside
+                    // the operand's effective width, even for signed inputs.
+                    let lhs_width = if binary.op == BinaryOp::Shr {
+                        narrow.filter(|bits| bits.signed).map(|bits| bits.width)
+                    } else {
+                        magnitude.then_some(32)
+                    };
+                    pending.push((&mut *binary.left, c, lhs_width));
                     pending.push((
                         &mut *binary.right,
                         if matches!(binary.op, BinaryOp::Shl | BinaryOp::Shr | BinaryOp::Pow) {
@@ -351,30 +396,33 @@ impl SemanticAnalyzer {
                         } else {
                             c
                         },
+                        magnitude.then_some(32),
                     ));
                 }
                 Expression::Unary(unary) => {
                     let c = match unary.op {
                         UnaryOp::ToReal => Some(REAL),
-                        UnaryOp::Pos | UnaryOp::Neg | UnaryOp::BitNot => narrow,
+                        UnaryOp::Pos | UnaryOp::Neg | UnaryOp::BitNot => sized,
                         _ => None,
                     };
-                    pending.push((&mut *unary.operand, c));
+                    pending.push((&mut *unary.operand, c, None));
                 }
                 Expression::Conditional(conditional) => {
-                    let c = if shape.real { Some(REAL) } else { narrow };
-                    pending.push((&mut *conditional.condition, None));
-                    pending.push((&mut *conditional.then_expr, c));
-                    pending.push((&mut *conditional.else_expr, c));
+                    let c = if shape.real { Some(REAL) } else { sized };
+                    pending.push((&mut *conditional.condition, None, None));
+                    pending.push((&mut *conditional.then_expr, c, None));
+                    pending.push((&mut *conditional.else_expr, c, None));
                 }
                 Expression::SystemFunction(function) => {
                     let target =
                         matches!(function.name.as_str(), "$itor" | "$rtoi").then_some(REAL);
                     for arg in &mut function.args {
-                        pending.push((arg, target));
+                        pending.push((arg, target, None));
                     }
                 }
-                _ => flow_probes::for_child_mut(node, &mut |child| pending.push((child, None))),
+                _ => {
+                    flow_probes::for_child_mut(node, &mut |child| pending.push((child, None, None)))
+                }
             }
         }
         changed
@@ -475,4 +523,55 @@ fn unsigned_to_real(value: &mut Expression) -> &mut Expression {
         SemanticAnalyzer::number_expr(-f64::from(i32::MIN), span),
     );
     left(left(value))
+}
+
+fn unsigned_word(shape: Shape) -> bool {
+    !shape.real && shape.width == 32 && !shape.signed
+}
+
+/// The signed integer lane already wraps add, subtract and multiply with
+/// the correct low bits. Division and remainder instead need both operands'
+/// magnitudes. Evaluate each once, then bias the result back into i32. A
+/// nonintegral quotient of two u32s is at least 1/divisor from an integer,
+/// well above the binary64 rounding error of <= 2^-21/divisor.
+fn unsigned_quotient_or_remainder(node: &mut Expression) -> &mut Expression {
+    let span = node.span();
+    let original = std::mem::replace(node, exact_integer_expression(0, span));
+    let quotient = matches!(&original, Expression::Binary(b) if b.op == BinaryOp::Div);
+    let value = if quotient {
+        Expression::Call(CallExpr {
+            name: "floor".into(),
+            args: vec![original],
+            resolved_builtin: true,
+            span,
+        })
+    } else {
+        original
+    };
+    let biased = SemanticAnalyzer::binary_expr(
+        BinaryOp::Sub,
+        value,
+        SemanticAnalyzer::number_expr(-f64::from(i32::MIN), span),
+    );
+    *node = SemanticAnalyzer::binary_expr(
+        BinaryOp::BitXor,
+        Expression::Unary(UnaryExpr {
+            op: UnaryOp::ToInteger,
+            operand: Box::new(biased),
+            span,
+        }),
+        exact_integer_expression(i64::from(i32::MIN), span),
+    );
+    let Expression::Unary(integer) = left(node) else {
+        unreachable!()
+    };
+    let inner = left(&mut integer.operand);
+    if quotient {
+        let Expression::Call(floor) = inner else {
+            unreachable!()
+        };
+        &mut floor.args[0]
+    } else {
+        inner
+    }
 }
