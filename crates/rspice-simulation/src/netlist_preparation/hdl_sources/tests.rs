@@ -249,6 +249,33 @@ fn a_define_reaches_the_preprocessor_and_changes_the_key() {
 }
 
 #[test]
+fn sealed_discipline_resolution_keeps_source_overrides_and_keys_the_effective_mode() {
+    let scratch = Scratch::new("resolution");
+    scratch.write(
+        "gate.v",
+        "module gate(output q); assign q=1'b1; endmodule\n",
+    );
+    let compile = |global: &str, local: &str| {
+        seal(
+            &format!(
+                "t\n.options discipline_resolution={global}\n.hdl \"gate.v\" gate {local}\nx1 q gate\n.end\n"
+            ),
+            &scratch.deck(),
+        )
+    };
+    let basic = compile("basic", "");
+    let detail = compile("detail", "");
+    let override_mode = compile("basic", "discipline_resolution=detail");
+    assert_ne!(device_keys(&basic), device_keys(&detail));
+    assert_eq!(device_keys(&detail), device_keys(&override_mode));
+    assert!(
+        override_mode
+            .source
+            .contains("gate discipline_resolution=detail")
+    );
+}
+
+#[test]
 fn sealed_headers_resolve_relative_to_the_card_then_the_including_header() {
     let scratch = Scratch::new("incdir");
     scratch.write("src/gate.v", "`include \"gate.vh\"\n");

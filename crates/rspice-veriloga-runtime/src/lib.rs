@@ -80,6 +80,44 @@ pub use integration_state::{GeneratedIdtModPersistentState, GeneratedIdtModState
 pub use lanes::*;
 pub use limexp::*;
 
+/// Verilog-AMS 2.4 section 7.4.4 discipline propagation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "lowercase"))]
+pub enum DisciplineResolution {
+    /// Section 7.4.4.1 and Annex F.2.1.
+    #[default]
+    Basic,
+    /// Section 7.4.4.2 and Annex F.2.2. Expand the continuous part of a
+    /// mixed signal down to declared or behaviorally discrete endpoints.
+    Detail,
+}
+
+impl DisciplineResolution {
+    pub const DETAIL_FLAG: &'static str = "discipline-resolution-detail-v1";
+
+    pub const fn keyword(self) -> &'static str {
+        match self {
+            Self::Basic => "basic",
+            Self::Detail => "detail",
+        }
+    }
+}
+
+impl std::str::FromStr for DisciplineResolution {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.to_ascii_lowercase().as_str() {
+            "basic" => Ok(Self::Basic),
+            "detail" => Ok(Self::Detail),
+            _ => Err(format!(
+                "DISCIPLINE_RESOLUTION must be basic or detail, found '{value}'"
+            )),
+        }
+    }
+}
+
 /// The equation a Verilog-A `limexp` site must satisfy at convergence.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

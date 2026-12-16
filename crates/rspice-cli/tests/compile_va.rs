@@ -841,6 +841,19 @@ fn compile_usage(dir: &std::path::Path, source: &str, flags: &[&str]) -> String 
     String::from_utf8(output.stdout).unwrap()
 }
 
+#[test]
+fn compile_usage_preserves_explicit_discipline_resolution() {
+    let dir = common::test_dir("discipline_resolution");
+    for mode in ["basic", "detail"] {
+        let display = compile_usage(&dir, SOURCE, &["--discipline-resolution", mode]);
+        let [card, _] = usage_cards(&display);
+        assert!(
+            card.contains(&format!("discipline_resolution={mode}")),
+            "{card}"
+        );
+    }
+}
+
 fn usage_cards(text: &str) -> [&str; 2] {
     text.lines()
         .filter(|line| line.starts_with("  .va ") || line.starts_with("  X1 "))

@@ -1,9 +1,8 @@
-//! Apply bottom-up domain and discipline resolution to structural interconnects.
+//! Resolve structural interconnects over concrete occurrences.
 //! Physical endpoints constrain mixed boundaries; their declarations are retained.
 use super::*;
 use crate::connect::{
-    ConnectError, ConnectValueKind, NetSegment, PortLink, ResolutionMode, Signal,
-    resolve_disciplines,
+    ConnectError, ConnectValueKind, NetSegment, PortLink, Signal, resolve_disciplines,
 };
 use crate::semantic::hierarchy_connections::{declared_discipline, net_operands};
 
@@ -217,7 +216,7 @@ pub(super) fn resolve(
         &file.connect_rules,
         &file.disciplines,
         None,
-        ResolutionMode::Basic,
+        file.discipline_resolution,
     )
     .map_err(|cause| {
         let net = match &cause {
@@ -238,6 +237,17 @@ pub(super) fn resolve(
             .unwrap_or(occurrences[0].module.source.span);
         super::super::node_vectors::error(cause.to_string(), span)
     })?;
+    if crate::compiler_phase_trace_enabled() {
+        for (i, segment) in graph.signal.segments.iter().enumerate() {
+            eprintln!(
+                "Verilog-AMS {} segment {} = {} ({:?})",
+                file.discipline_resolution.keyword(),
+                segment.name,
+                resolved.discipline(i).unwrap_or("?"),
+                resolved.domain(i)
+            );
+        }
+    }
     for (&index, message) in resolved.warning_segments.iter().zip(&resolved.warnings) {
         warnings.push(super::super::SemanticWarning {
             code: "VA-SEM-DISCIPLINE-RESOLUTION",

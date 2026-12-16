@@ -895,6 +895,7 @@ pub(super) struct VerilogASourceKey {
     /// applies to the declarations (`.options wreal_resolution`).
     wreal_resolution: rspice_veriloga::canonical_ir::digital::DigitalRealResolution,
     limexp: rspice_veriloga::LimexpMode,
+    discipline_resolution: rspice_veriloga::connect::ResolutionMode,
     /// The SPICE cells the deck offers a design as leaves, by identity.
     external_cells: Option<[u8; 32]>,
     /// The value the deck keeps of each min:typ:max expression, which the
@@ -921,6 +922,7 @@ impl VerilogASourceKey {
             configuration: None,
             unit: None,
             wreal_resolution: Default::default(),
+            discipline_resolution: Default::default(),
             limexp: Default::default(),
             external_cells: None,
             delay_select: Default::default(),
@@ -935,6 +937,7 @@ impl VerilogASourceKey {
     /// The same source compiled as `deck` compiles it.
     fn under(mut self, deck: &DeckHdl) -> Self {
         self.wreal_resolution = deck.wreal_resolution;
+        self.discipline_resolution = deck.discipline_resolution.unwrap_or_default();
         self.limexp = deck.limexp;
         self.external_cells = deck.cells_identity();
         self.delay_select = deck.delay_select;
@@ -1534,7 +1537,10 @@ fn deck_store_key(
     ];
     super::veriloga_store::CompiledModuleKey::of_fields(
         "rspice.deck-module/v2",
-        fields.iter().map(Vec::as_slice),
+        fields.iter().map(Vec::as_slice).chain(
+            (source.discipline_resolution == rspice_veriloga::connect::ResolutionMode::Detail)
+                .then_some(rspice_veriloga::connect::ResolutionMode::DETAIL_FLAG.as_bytes()),
+        ),
     )
 }
 
@@ -2464,6 +2470,7 @@ pub(super) fn deck_include_compiler_options(deck: &DeckHdl) -> rspice_veriloga::
     rspice_veriloga::CompilerOptions {
         enable_ams: true,
         wreal_resolution: deck.wreal_resolution,
+        discipline_resolution: deck.discipline_resolution.unwrap_or_default(),
         limexp: deck.limexp,
         external_cells: deck.external_cells.as_deref().cloned(),
         delay_select: deck.delay_select,
@@ -2485,6 +2492,9 @@ pub(super) fn deck_include_compiler_options(deck: &DeckHdl) -> rspice_veriloga::
 pub(super) struct DeckHdl {
     pub(super) wreal_resolution: rspice_veriloga::canonical_ir::digital::DigitalRealResolution,
     pub(super) limexp: rspice_veriloga::LimexpMode,
+    /// Unspecified sources use basic mode. A sealed runtime keeps the
+    /// topology it was compiled with unless a conflicting option was given.
+    pub(super) discipline_resolution: Option<rspice_veriloga::connect::ResolutionMode>,
     /// Without an explicit .options choice, versioned runtimes replay their
     /// own equation. New sources still compile under the deck's default.
     pub(super) accept_sealed_limexp: bool,
@@ -2514,6 +2524,7 @@ impl DeckHdl {
     /// Apply the profile of one source without affecting other units.
     pub(super) fn with_source(&self, source: &crate::netlist::VerilogAInclude) -> Self {
         let mut options = self.clone();
+        options.discipline_resolution = source.discipline_resolution.or(self.discipline_resolution);
         options.defines.clone_from(&source.defines);
         options.undefines.clone_from(&source.undefines);
         if is_sealed_veriloga_virtual_path(&source.file_path) {
@@ -2643,7 +2654,7 @@ pub(super) fn lookup_cached_veriloga_with_limits_and_abort(
 ) -> Result<Option<CachedVerilogAModel>, SimulationError> {
     lookup_veriloga_key_with_limits_and_abort(
         &VerilogASourceKey::new(path, selected_module).under(deck),
-        deck.accept_sealed_limexp,
+        deck,
         limits,
         abort,
     )
@@ -2652,7 +2663,7 @@ pub(super) fn lookup_cached_veriloga_with_limits_and_abort(
 #[cfg(feature = "veriloga")]
 fn lookup_veriloga_key_with_limits_and_abort(
     canonical: &VerilogASourceKey,
-    accept_sealed_limexp: bool,
+    deck: &DeckHdl,
     limits: ResourceLimits,
     abort: &dyn AbortSignal,
 ) -> Result<Option<CachedVerilogAModel>, SimulationError> {
@@ -2688,6 +2699,7 @@ fn lookup_veriloga_key_with_limits_and_abort(
         {
             let mut key = canonical.clone();
             key.session_registration = true;
+            key.discipline_resolution = Default::default();
             key.limexp = Default::default();
             // With an empty source profile, only candidate spectrum
             // arguments can contribute to the preprocessor digest.
@@ -2717,7 +2729,13 @@ fn lookup_veriloga_key_with_limits_and_abort(
     if let Some(CachedVerilogASource::Runtime(entry)) = memory_entry {
         if dependencies_are_fresh_with_limits_and_abort(&entry, limits, abort)? {
             if registration.is_some()
-                && !accept_sealed_limexp
+                || is_sealed_veriloga_virtual_path(path)
+                || cfg!(target_arch = "wasm32")
+            {
+                check_registered_discipline(path, deck, &entry)?;
+            }
+            if registration.is_some()
+                && !deck.accept_sealed_limexp
                 && entry.model.limexp != canonical.limexp
             {
                 return Err(limexp_conflict(canonical, &entry));
@@ -2739,9 +2757,7 @@ fn lookup_veriloga_key_with_limits_and_abort(
             cache.remove(canonical);
         }
     }
-    if let Some(entry) =
-        registered_at_default_resolution(canonical, accept_sealed_limexp, limits, abort)?
-    {
+    if let Some(entry) = registered_at_default_resolution(canonical, deck, limits, abort)? {
         VERILOGA_CACHE_TELEMETRY.memory_hits.fetch_add(1, Relaxed);
         log::debug!(
             "Verilog-A cache hit (registered at the default wreal resolution): '{}'",
@@ -2794,6 +2810,33 @@ fn lookup_veriloga_key_with_limits_and_abort(
 }
 
 #[cfg(feature = "veriloga")]
+fn check_registered_discipline(
+    path: &Path,
+    deck: &DeckHdl,
+    entry: &CachedVerilogAModel,
+) -> Result<(), SimulationError> {
+    if let Some(requested) = deck.discipline_resolution {
+        let compiled = entry
+            .canonical_ir
+            .as_deref()
+            .map(|ir| ir.metadata.discipline_resolution())
+            .unwrap_or_default();
+        if requested != compiled {
+            return Err(cache_refusal(
+                path,
+                crate::ElaborationErrorKind::MissingSource,
+                format!(
+                    "this Verilog-AMS runtime was compiled with discipline_resolution={}, but the deck requests discipline_resolution={}. Recompile the source to change the converter topology",
+                    compiled.keyword(),
+                    requested.keyword(),
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "veriloga")]
 fn limexp_conflict(canonical: &VerilogASourceKey, entry: &CachedVerilogAModel) -> SimulationError {
     cache_refusal(
         &canonical.source_path,
@@ -2825,7 +2868,7 @@ fn limexp_conflict(canonical: &VerilogASourceKey, entry: &CachedVerilogAModel) -
 #[cfg(feature = "veriloga")]
 fn registered_at_default_resolution(
     canonical: &VerilogASourceKey,
-    accept_sealed_limexp: bool,
+    deck: &DeckHdl,
     limits: ResourceLimits,
     abort: &dyn AbortSignal,
 ) -> Result<Option<CachedVerilogAModel>, SimulationError> {
@@ -2884,7 +2927,8 @@ fn registered_at_default_resolution(
     if !dependencies_are_fresh_with_limits_and_abort(&entry, limits, abort)? {
         return Ok(None);
     }
-    if entry.model.limexp != canonical.limexp && !accept_sealed_limexp {
+    check_registered_discipline(path, deck, &entry)?;
+    if entry.model.limexp != canonical.limexp && !deck.accept_sealed_limexp {
         return Err(limexp_conflict(canonical, &entry));
     }
     if compiled_under != canonical.delay_select {
@@ -3217,7 +3261,7 @@ pub(super) fn lookup_configured_veriloga(
     let mut key = VerilogASourceKey::new(path, selected_module).under(deck);
     key.configuration = Some(identity);
     key.unit = unit;
-    lookup_veriloga_key_with_limits_and_abort(&key, deck.accept_sealed_limexp, limits, abort)
+    lookup_veriloga_key_with_limits_and_abort(&key, deck, limits, abort)
 }
 
 /// The identity of a compilation unit of several files: the files, in the
@@ -3274,7 +3318,7 @@ pub(super) fn lookup_unit_veriloga(
 ) -> Result<Option<CachedVerilogAModel>, SimulationError> {
     let mut key = VerilogASourceKey::new(path, selected_module).under(deck);
     key.unit = Some(unit);
-    lookup_veriloga_key_with_limits_and_abort(&key, deck.accept_sealed_limexp, limits, abort)
+    lookup_veriloga_key_with_limits_and_abort(&key, deck, limits, abort)
 }
 
 /// A module compiled from a compilation unit of several files: the unit

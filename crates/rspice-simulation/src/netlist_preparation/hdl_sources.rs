@@ -464,6 +464,7 @@ struct DeckContext {
     delay_select: DigitalDelaySelect,
     wreal_resolution: DigitalRealResolution,
     limexp: rspice_veriloga::LimexpMode,
+    discipline_resolution: rspice_veriloga::connect::ResolutionMode,
     string_overrides: rspice_veriloga::SpectrumParameters,
     /// Every line the parse keeps that names a source, in the engine's
     /// order, the deck's own and its included files'; `None` when the deck
@@ -498,6 +499,7 @@ impl DeckContext {
                 external_cells: None,
                 delay_select: DigitalDelaySelect::default(),
                 wreal_resolution: DigitalRealResolution::default(),
+                discipline_resolution: Default::default(),
                 limexp: Default::default(),
                 string_overrides: Default::default(),
                 sites: None,
@@ -551,6 +553,7 @@ impl DeckContext {
             ),
             wreal_resolution: rspice_core::engine::hdl_wreal_resolution(&netlist),
             limexp: netlist.options.external_limexp(),
+            discipline_resolution: netlist.options.discipline_resolution.unwrap_or_default(),
             string_overrides: rspice_core::engine::hdl_string_overrides(&netlist),
             sites: Some(sites),
             library_map: netlist.options.hdl_libmap.clone(),
@@ -629,6 +632,7 @@ impl Site {
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct SourceUnderMacros {
     path: PathBuf,
+    discipline_resolution: Option<rspice_veriloga::connect::ResolutionMode>,
     include_paths: Vec<PathBuf>,
     defines: Vec<(String, Option<String>)>,
     undefines: Vec<String>,
@@ -638,6 +642,7 @@ impl SourceUnderMacros {
     fn new(path: &Path, directive: &VerilogAInclude) -> Self {
         Self {
             path: path.to_path_buf(),
+            discipline_resolution: directive.discipline_resolution,
             include_paths: directive.include_paths.clone(),
             defines: directive.defines.clone(),
             undefines: directive.undefines.clone(),
@@ -872,6 +877,9 @@ impl Sealer<'_> {
                 delay_select: self.deck.delay_select,
                 wreal_resolution: self.deck.wreal_resolution,
                 limexp: self.deck.limexp,
+                discipline_resolution: first_key
+                    .discipline_resolution
+                    .unwrap_or(self.deck.discipline_resolution),
                 string_overrides,
                 defines: first_key.defines.clone(),
                 undefines: first_key.undefines.clone(),
@@ -1030,7 +1038,13 @@ impl Sealer<'_> {
             {
                 self.runtimes.push(runtime);
             }
-            let sealed = super::project_veriloga_directive(&source_key, &alias);
+            let mut sealed = super::project_veriloga_directive(&source_key, &alias);
+            // Keep the source override when a deck-wide mode was also set.
+            // At install time the engine verifies it against the sealed artifact.
+            if let Some(mode) = directive.discipline_resolution {
+                sealed.push_str(" discipline_resolution=");
+                sealed.push_str(mode.keyword());
+            }
             if index == 0 {
                 self.rewrite(site, sealed);
             } else {
@@ -1168,6 +1182,13 @@ fn compile_identity(
     };
     field(deck.wreal_resolution.keyword().as_bytes());
     field(deck.limexp.keyword().as_bytes());
+    if profile
+        .discipline_resolution
+        .unwrap_or(deck.discipline_resolution)
+        == rspice_veriloga::connect::ResolutionMode::Detail
+    {
+        field(rspice_veriloga::connect::ResolutionMode::DETAIL_FLAG.as_bytes());
+    }
     if let Some(identity) = string_overrides.identity() {
         field(b"spectrum-argument");
         field(identity);

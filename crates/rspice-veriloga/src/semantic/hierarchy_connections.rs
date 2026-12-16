@@ -19,8 +19,8 @@ use crate::ast::{
     WrealResolution,
 };
 use crate::connect::{
-    ConnectModuleInsertion, ConnectValueKind, InsertionRule, NetSegment, PortLink, ResolutionMode,
-    Signal, plan_connect_modules, resolve_disciplines,
+    ConnectModuleInsertion, ConnectValueKind, InsertionRule, NetSegment, PortLink, Signal,
+    plan_connect_modules, resolve_disciplines,
 };
 use crate::disciplines::Domain;
 use crate::error::{CompileError, CompileResult, SemanticError, SemanticErrorKind};
@@ -300,7 +300,7 @@ impl InterconnectWalk<'_> {
                     &self.analyzed.connect_rules,
                     &self.analyzed.disciplines,
                     module.default_discipline.as_deref(),
-                    ResolutionMode::Basic,
+                    self.analyzed.discipline_resolution,
                 )
                 .ok()?;
                 resolved.discipline(root).map(SmolStr::new)
@@ -622,13 +622,14 @@ fn prepare_boundaries(
         return Ok(None);
     }
     let (mut planned, mut delegated) = (0usize, 0usize);
+    let trace = crate::compiler_phase_trace_enabled();
     for boundary in signals.into_values() {
         let resolved = resolve_disciplines(
             &boundary.signal,
             &analyzed.connect_rules,
             &analyzed.disciplines,
             module.default_discipline.as_deref(),
-            ResolutionMode::Basic,
+            analyzed.discipline_resolution,
         )
         .map_err(|cause| {
             error(
@@ -649,6 +650,26 @@ fn prepare_boundaries(
             )
         })?;
         for insertion in plan.insertions {
+            if trace {
+                for binding in &insertion.bindings {
+                    eprintln!(
+                        "Verilog-AMS {} converter {} in {} ({}, {:?}, {:?}) connects {} to {}.{}",
+                        analyzed.discipline_resolution.keyword(),
+                        insertion.instance,
+                        if path.is_empty() {
+                            source.name.as_str()
+                        } else {
+                            path
+                        },
+                        insertion.connect_module,
+                        insertion.direction,
+                        insertion.mode,
+                        boundary.signal.segments[binding.upper].name,
+                        binding.instance,
+                        binding.port
+                    );
+                }
+            }
             let span = boundary.actual.span();
             if !used.insert(insertion.instance.clone().into()) {
                 return Err(error(

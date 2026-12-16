@@ -868,6 +868,7 @@ fn sealed_runtime(
         external_cells: Some(cells.clone()),
         delay_select,
         wreal_resolution: rspice_core::engine::hdl_wreal_resolution(netlist),
+        discipline_resolution: netlist.options.discipline_resolution.unwrap_or_default(),
         ..rspice_simulation::compilation::unified_runtime_compiler_options()
     });
     let limits = rspice_simulation::project_veriloga::project_virtual_compile_limits();

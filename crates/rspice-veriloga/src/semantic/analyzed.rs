@@ -37,6 +37,7 @@ pub struct AnalyzedFile {
     /// the same file does the same.
     pub(crate) discard_output_tasks: bool,
     pub(crate) limexp: crate::LimexpMode,
+    pub(crate) discipline_resolution: crate::connect::ResolutionMode,
 }
 
 /// One non-fatal finding raised by semantic analysis.

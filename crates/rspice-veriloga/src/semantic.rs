@@ -832,6 +832,7 @@ impl SemanticAnalyzer {
             connection_configuration: None,
             discard_output_tasks: self.discard_output_tasks,
             limexp: self.limexp,
+            discipline_resolution: Default::default(),
         })
     }
 
@@ -1007,6 +1008,7 @@ impl SemanticAnalyzer {
             connection_configuration: None,
             discard_output_tasks: self.discard_output_tasks,
             limexp: self.limexp,
+            discipline_resolution: Default::default(),
         })
     }
 

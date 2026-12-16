@@ -369,6 +369,20 @@ pub struct CanonicalMetadata {
 }
 
 impl CanonicalMetadata {
+    /// Older artifacts always used basic discipline resolution.
+    pub fn discipline_resolution(&self) -> crate::connect::ResolutionMode {
+        use crate::connect::ResolutionMode;
+        if self
+            .feature_flags
+            .iter()
+            .any(|flag| flag == ResolutionMode::DETAIL_FLAG)
+        {
+            ResolutionMode::Detail
+        } else {
+            ResolutionMode::Basic
+        }
+    }
+
     /// Earlier artifacts carry no flag and always use the legacy tangent.
     pub fn limexp_mode(&self) -> crate::LimexpMode {
         if self

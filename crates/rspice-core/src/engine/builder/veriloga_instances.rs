@@ -653,6 +653,7 @@ pub(super) fn prepare<'a>(
                 super::veriloga_cache::deck_include_compiler_options(
                     &super::veriloga_cache::DeckHdl {
                         limexp: entry.model.limexp,
+                        discipline_resolution: Some(artifact.metadata.discipline_resolution()),
                         wreal_resolution: super::veriloga_sources::wreal_resolution(
                             netlist.options.wreal_resolution,
                         ),

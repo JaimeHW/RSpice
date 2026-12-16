@@ -110,7 +110,7 @@ let device = VerilogADevice::try_new("R1", report.model, &[1, 0])?;
 | Executable construction | `--backend native` constructs the selected module with its default parameters. Use `rspice run` to solve a deck with instance overrides. | [Qualification](../rspice-cli/tests/compile_va.rs) and [deck runs](../rspice-cli/tests/veriloga_diagnostics.rs) |
 | Backends | Desktop builds can use the interpreter or native JIT. The browser JIT requires a compatible worker. Pre-generated Rust devices carry the model equations chosen at generation. | [Runtime reports](../rspice-core/tests/veriloga/execution_backends.rs), [browser gate](../../tools/ci/check_wasm_jit_browser.py), [generated models](tests/canonical_device.rs) |
 | Mixed analyses | `.op` solves a coupled time-zero point. `.tran` advances events. `.dc` carries the held state. AC, noise, sensitivity, transfer function and pole-zero analyses linearize about the held equilibrium. A running discrete state precludes periodic analysis. | [Analysis and refusal tests](../rspice-core/tests/veriloga/capability_refusals.rs) |
-| Electrical boundaries | Basic discipline resolution supports merged and split boundaries. Detail resolution is rejected. | [Resolution](src/connect/tests.rs) and [boundary levels](../rspice-core/tests/veriloga/boundary_supply_derivation.rs) |
+| Electrical boundaries | Basic and [detail discipline resolution](#discipline-resolution) support merged and split boundaries. | [Resolution](src/connect/tests.rs) and [boundary levels](../rspice-core/tests/veriloga/boundary_supply_derivation.rs) |
 | Digital timing | `specify` supports conditional and edge-sensitive paths and pulse limits. [SDF annotation](#sdf-annotation) applies external delays and timing checks. | [Path timing](../rspice-core/src/xspice/verilog/tests/specify.rs) and [SDF tests](../rspice-core/src/xspice/verilog/tests/sdf.rs) |
 | Real nets | Plain `wreal` permits one driver by default. `wrealsum`, `wrealavg`, `wrealmin` and `wrealmax` combine numeric drivers. [Four-state real nets](#four-state-real-nets) can also carry X and Z. | [Numeric resolution](tests/digital_process_execution.rs) and [four-state resolution](../rspice-core/src/xspice/verilog/tests/wreal4state.rs) |
 
@@ -166,6 +166,22 @@ subset of SDF 2.1, 3.0 and 4.0 with `/` or `.` hierarchy separators.
 Relative filenames use the HDL run directory. Prepared projects and browser
 workers need literal SDF and configuration filenames so the input files
 travel with the run. A dynamic filename requires a direct HDL run.
+
+### Discipline resolution
+
+The default `basic` mode resolves structural wires from their children.
+Use `.options discipline_resolution=detail` to propagate continuous domains
+down the hierarchy before choosing converters (Verilog-AMS 2.4 §7.4.4).
+Explicit disciplines and digital behavior still define the boundary.
+
+* On a single independent source, `.va "top.vams" module=top discipline_resolution=detail`
+  overrides the deck setting. Like a source with its own macros, it compiles alone.
+* Set `discipline_resolution = "detail"` at the top of a project build profile,
+  pass `--discipline-resolution detail` to `compile-va`, or set
+  `CompilerOptions::discipline_resolution` to `connect::ResolutionMode::Detail`.
+* To inspect a fresh elaboration, set `RSPICE_VERILOGA_PHASE_TRACE=1`.
+  The trace reports segment domains and disciplines, converter names, directions,
+  insertion modes and the ports they connect.
 
 ### Four-state real nets
 

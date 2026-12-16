@@ -814,6 +814,10 @@ pub struct CompileVaArgs {
     #[arg(long,value_name="strict|legacy",default_value=rspice_veriloga::LimexpMode::EXTERNAL_DEFAULT.keyword())]
     pub limexp: rspice_veriloga::LimexpMode,
 
+    /// Choose Verilog-AMS discipline propagation before inserting converters.
+    #[arg(long, value_name = "basic|detail")]
+    pub discipline_resolution: Option<rspice_veriloga::connect::ResolutionMode>,
+
     /// Write a JSON interface summary (model name, terminals, parameters)
     #[arg(short, long, value_name = "FILE")]
     pub output: Option<PathBuf>,

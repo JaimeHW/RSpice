@@ -6061,6 +6061,8 @@ pub struct SimulationOptions {
     /// plain `wreal` net combines several drivers. Unset is
     /// [`WrealResolution::Single`], the LRM's one driver.
     pub wreal_resolution: Option<WrealResolution>,
+    /// How ambiguous structural wires acquire a discipline before bridge insertion.
+    pub discipline_resolution: Option<rspice_veriloga_runtime::DisciplineResolution>,
     /// Equation used by external Verilog-A `limexp` sites.
     pub limexp: Option<rspice_veriloga_runtime::LimexpMode>,
     /// Ngspice-compatible XSPICE automatic analog/digital bridge insertion.
@@ -6393,6 +6395,9 @@ impl SimulationOptions {
         }
         if other.wreal_resolution.is_some() {
             self.wreal_resolution = other.wreal_resolution;
+        }
+        if other.discipline_resolution.is_some() {
+            self.discipline_resolution = other.discipline_resolution;
         }
         if other.limexp.is_some() {
             self.limexp = other.limexp;

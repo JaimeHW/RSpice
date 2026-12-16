@@ -23,6 +23,9 @@ const MAX_PREPROCESSOR_SYMBOLS: usize = 16_384;
 pub struct VerilogABuildProfile {
     pub schema: String,
     pub package: VerilogAPackage,
+    /// Absent on older profiles. Preserve their serialized text and basic mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discipline_resolution: Option<rspice_veriloga::connect::ResolutionMode>,
     #[serde(default)]
     pub entry_modules: Vec<String>,
     #[serde(default)]
@@ -132,6 +135,7 @@ impl VerilogABuildProfile {
                 name: module.to_owned(),
                 version: "0.1.0".to_owned(),
             },
+            discipline_resolution: None,
             entry_modules: vec![module.to_owned()],
             include_paths: Vec::new(),
             preprocessor: VerilogAPreprocessorProfile::default(),
@@ -168,6 +172,7 @@ impl VerilogABuildProfile {
                 .map(|(name, value)| (name.clone(), Some(value.clone())))
                 .collect(),
             undefines: self.preprocessor.undefines.clone(),
+            discipline_resolution: self.discipline_resolution.unwrap_or_default(),
             ..crate::compilation::unified_runtime_compiler_options()
         }
     }
@@ -463,6 +468,26 @@ mod tests {
         ProjectSourceDependency, ProjectSourceFile, ProjectSourceOwner,
     };
     use rspice_veriloga::{RuntimeCompileReport, VerilogACompiler};
+
+    #[test]
+    fn discipline_resolution_round_trips_and_unknown_modes_fail() {
+        use rspice_veriloga::connect::ResolutionMode;
+        let mut profile = VerilogABuildProfile::starter("device");
+        assert_eq!(
+            profile.compiler_options().discipline_resolution,
+            ResolutionMode::Basic
+        );
+        assert!(!profile.to_toml().unwrap().contains("discipline_resolution"));
+        profile.discipline_resolution = Some(ResolutionMode::Detail);
+        let encoded = profile.to_toml().unwrap();
+        assert!(encoded.contains("discipline_resolution = \"detail\""));
+        let decoded = VerilogABuildProfile::parse(&encoded).unwrap();
+        assert_eq!(
+            decoded.compiler_options().discipline_resolution,
+            ResolutionMode::Detail
+        );
+        assert!(VerilogABuildProfile::parse(&encoded.replace("detail", "wrong")).is_err());
+    }
 
     #[test]
     fn persisted_profile_is_selected_by_role_not_filename() {

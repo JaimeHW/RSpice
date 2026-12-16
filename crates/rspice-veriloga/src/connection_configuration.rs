@@ -173,6 +173,7 @@ impl ConnectionConfiguration {
                 .analyze_selected(&combined, analyzed.selected_root.as_deref())?
         };
         configured.source_specialization = analyzed.source_specialization.clone();
+        configured.discipline_resolution = analyzed.discipline_resolution;
         configured.connection_configuration = Some(Box::new(self.clone()));
         measurements.record(PipelinePhase::Semantic, started.elapsed());
         Ok(configured)

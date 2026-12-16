@@ -28,6 +28,7 @@ pub fn execute(
     // compiles here exactly as it does in a project.
     let mut options = rspice_simulation::compilation::unified_runtime_compiler_options();
     options.limexp = args.limexp;
+    options.discipline_resolution = args.discipline_resolution.unwrap_or_default();
     // A deck's run accepts the SPICE primitives `resistor`, `capacitor` and
     // `inductor` as leaves; with no deck here, they are the only ones.
     options.external_cells = Some(Vec::new());
@@ -54,12 +55,19 @@ pub fn execute(
         crate::console::line(format_args!("  Defines: {:?}", options.defines))?;
         crate::console::line(format_args!("  Undefines: {:?}", options.undefines))?;
         crate::console::line(format_args!("  limexp = {}", options.limexp.keyword()))?;
+        crate::console::line(format_args!(
+            "  discipline resolution = {}",
+            options.discipline_resolution.keyword()
+        ))?;
         crate::console::line(format_args!(""))?;
     }
     // A deck has a narrower quoting grammar than a command line. Check
     // representability only when an example was actually requested.
     let mut usage_profile = String::new();
     if usage_source.is_some() {
+        if let Some(mode) = args.discipline_resolution {
+            usage_profile.push_str(&format!(" discipline_resolution={}", mode.keyword()));
+        }
         for path in &options.include_paths {
             usage_profile.push_str(&format!(" incdir={}", usage_source_path(path)?));
         }

@@ -793,6 +793,9 @@ pub(crate) fn compiler_contract_identity(
     if options.limexp == crate::LimexpMode::Strict {
         hasher.field(b"limexp-strict-v1");
     }
+    if options.discipline_resolution == crate::connect::ResolutionMode::Detail {
+        hasher.field(crate::connect::ResolutionMode::DETAIL_FLAG.as_bytes());
+    }
     if options.wreal_resolution != crate::canonical_ir::digital::DigitalRealResolution::Single {
         hasher.field(b"wreal-resolution");
         hasher.field(options.wreal_resolution.keyword().as_bytes());

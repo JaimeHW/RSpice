@@ -365,6 +365,10 @@ pub fn export_project_veriloga_source(
         field(&relocate(sealed.root_path()))?,
         field(selected)?
     );
+    if let Some(mode) = profile.discipline_resolution {
+        directive.push_str(" discipline_resolution=");
+        directive.push_str(mode.keyword());
+    }
     // The sealed resolver tries the bundle root last. Even an otherwise
     // empty profile has that final root, which also gives each independent
     // bundle its own compilation unit in the exported deck.

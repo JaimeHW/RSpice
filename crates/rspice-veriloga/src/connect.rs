@@ -12,6 +12,7 @@
 //! |---|---|
 //! | 3.11.1 | discipline and nature compatibility |
 //! | 7.4.4.1 / Annex F.2.1 | the basic (default) discipline resolution algorithm |
+//! | 7.4.4.2 / Annex F.2.2 | detail resolution, including top-down continuous propagation |
 //! | 7.7.1 / Syntax 7-6 | the connect module auto-insertion statement, its `connect_mode`, its parameters, and its port overrides |
 //! | 7.7.2 / Syntax 7-7 | the `resolveto` statement, including `exclude` |
 //! | 7.7.2.1 | exact-then-subset rule matching, first match with a warning |
@@ -22,13 +23,6 @@
 //!
 //! # What is refused by name
 //!
-//! * **Section 7.4.4.2 / Annex F.2.2, the *detail* resolution mode.** Section
-//!   7.4.4 makes the choice between the two modes "vendor-specific", and this
-//!   compiler's choice is the default one. The alternate algorithm propagates
-//!   continuous disciplines back *down* the hierarchy and would put connect
-//!   modules in different places, so selecting it is a decision with visible
-//!   consequences rather than a knob; it is [`ResolutionMode::Detail`] and
-//!   resolving with it errors rather than silently running the basic pass.
 //! * **Section 10.2's `` `default_discipline `` qualifiers.** The unqualified
 //!   directive is applied; a qualified one (`` `default_discipline d reg ``)
 //!   would need a per-net-type default and is refused with its clause.
@@ -595,15 +589,7 @@ fn discipline_domain(db: &DisciplineDb, name: &str) -> Option<Domain> {
     db.get_discipline(name).map(|discipline| discipline.domain)
 }
 
-/// Section 7.4.4's two modes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ResolutionMode {
-    /// Section 7.4.4.1 and Annex F.2.1.
-    #[default]
-    Basic,
-    /// Section 7.4.4.2 and Annex F.2.2. Refused; see the module documentation.
-    Detail,
-}
+pub use rspice_veriloga_runtime::DisciplineResolution as ResolutionMode;
 
 /// One net segment of a signal — section 7.2.3's "the appearance of a signal
 /// in a particular context".
@@ -788,7 +774,7 @@ impl ResolvedSignal {
     }
 }
 
-/// Section 7.4 discipline resolution, in the basic mode of section 7.4.4.1.
+/// Section 7.4 discipline resolution over concrete hierarchical segments.
 ///
 /// `default_discipline` is section 3.8's directive, applied by Annex F.2.1
 /// step 4b's first bullet: "If there are no disciplines in the list apply any
@@ -801,10 +787,6 @@ pub fn resolve_disciplines(
     default_discipline: Option<&str>,
     mode: ResolutionMode,
 ) -> Result<ResolvedSignal, ConnectError> {
-    if mode == ResolutionMode::Detail {
-        return Err(ConnectError::DetailResolutionMode);
-    }
-
     let mut warning_segments = Vec::new();
     let mut disciplines: Vec<Option<SmolStr>> = vec![None; signal.segments.len()];
     let mut domains: Vec<Option<Domain>> = vec![None; signal.segments.len()];
@@ -827,42 +809,8 @@ pub fn resolve_disciplines(
         domains[index] = Some(domain);
     }
 
-    // Annex F.2.1 step 4, post-order so a parent always sees resolved children.
-    for index in signal.post_order()? {
-        if disciplines[index].is_some() {
-            continue;
-        }
+    let mut resolve = |index: usize, domain: Domain, found: BTreeSet<SmolStr>| {
         let segment = &signal.segments[index];
-
-        // 4a. "Any net which is used in digital behavioral code shall be
-        // considered digital. Any net whose child nets are all digital shall
-        // be considered digital (discrete domain), any others shall be
-        // considered analog (continuous domain)." A segment with no children
-        // satisfies "all children digital" vacuously, which is the reading
-        // that keeps a leaf out of the continuous domain it has no claim on.
-        let domain = if segment.digital_behavioral {
-            Domain::Discrete
-        } else if segment
-            .children
-            .iter()
-            .all(|link| domains[link.lower] != Some(Domain::Continuous))
-        {
-            Domain::Discrete
-        } else {
-            Domain::Continuous
-        };
-        domains[index] = Some(domain);
-
-        // 4b. "examine all the child nets of that net and construct a list of
-        // all disciplines of the child nets whose domains match the domain of
-        // the segment".
-        let found: BTreeSet<SmolStr> = segment
-            .children
-            .iter()
-            .filter(|link| domains[link.lower] == Some(domain))
-            .filter_map(|link| disciplines[link.lower].clone())
-            .collect();
-
         for (ordinal, left) in found.iter().enumerate() {
             for right in found.iter().skip(ordinal + 1) {
                 if !db.are_compatible(left, right) {
@@ -887,7 +835,92 @@ pub fn resolve_disciplines(
             _ => table.resolve_list(&found, &segment.name, &mut warnings)?,
         };
         warning_segments.extend(std::iter::repeat_n(index, warnings.len() - warning_count));
-        disciplines[index] = resolved;
+        Ok(resolved)
+    };
+    let children = |index: usize,
+                    domain: Domain,
+                    domains: &[Option<Domain>],
+                    disciplines: &[Option<SmolStr>]| {
+        signal.segments[index]
+            .children
+            .iter()
+            .filter(|link| domains[link.lower] == Some(domain))
+            .filter_map(|link| disciplines[link.lower].clone())
+            .collect()
+    };
+
+    // Annex F.2 step 4. In detail mode a digital subtree may yet be
+    // continuous. Applying discrete rules now could spuriously exclude it
+    // or pass a discipline through what will be a mixed port.
+    let order = signal.post_order()?;
+    for &index in &order {
+        if disciplines[index].is_some() {
+            continue;
+        }
+        let segment = &signal.segments[index];
+        // 4a. "Any net which is used in digital behavioral code shall be
+        // considered digital. Any net whose child nets are all digital shall
+        // be considered digital (discrete domain), any others shall be
+        // considered analog (continuous domain)." A segment with no children
+        // satisfies "all children digital" vacuously, which is the reading
+        // that keeps a leaf out of the continuous domain it has no claim on.
+        let domain = if segment.digital_behavioral {
+            Domain::Discrete
+        } else if segment
+            .children
+            .iter()
+            .all(|link| domains[link.lower] != Some(Domain::Continuous))
+        {
+            Domain::Discrete
+        } else {
+            Domain::Continuous
+        };
+        domains[index] = Some(domain);
+
+        if mode == ResolutionMode::Basic || domain == Domain::Continuous {
+            disciplines[index] = resolve(
+                index,
+                domain,
+                children(index, domain, &domains, &disciplines),
+            )?;
+        }
+    }
+
+    if mode == ResolutionMode::Detail {
+        // F.2.2 step 5. Reverse post-order sees *all* parents before the
+        // child, even for a multiply connected port. A parent with unknown
+        // discipline still conveys its domain (an empty candidate list).
+        let mut parents = HashMap::<usize, BTreeSet<SmolStr>>::new();
+        for &index in order.iter().rev() {
+            if let Some(found) = parents.remove(&index) {
+                domains[index] = Some(Domain::Continuous);
+                disciplines[index] = resolve(index, Domain::Continuous, found)?;
+            }
+            if domains[index] != Some(Domain::Continuous) {
+                continue;
+            }
+            for link in &signal.segments[index].children {
+                let child = &signal.segments[link.lower];
+                if disciplines[link.lower].is_none() && !child.digital_behavioral {
+                    let found = parents.entry(link.lower).or_default();
+                    if let Some(discipline) = &disciplines[index] {
+                        found.insert(discipline.clone());
+                    }
+                }
+            }
+        }
+
+        // Coercion can leave whole digital subtrees behind the boundary.
+        // Resolve only within each such subtree (§7.4.4.3, cases 2 and 3).
+        for index in order {
+            if domains[index] == Some(Domain::Discrete) && disciplines[index].is_none() {
+                disciplines[index] = resolve(
+                    index,
+                    Domain::Discrete,
+                    children(index, Domain::Discrete, &domains, &disciplines),
+                )?;
+            }
+        }
     }
 
     // 4b's last bullet: "Otherwise the discipline is unknown. This is legal
@@ -1704,13 +1737,6 @@ pub enum ConnectError {
          (Verilog-AMS LRM 2.4 Annex F.2.1 step 4b)"
     )]
     UnresolvedDiscipline { net: SmolStr },
-
-    #[error(
-        "the detail discipline resolution mode of Verilog-AMS LRM 2.4 section 7.4.4.2 and \
-         Annex F.2.2 is not implemented; section 7.4.4 makes the choice of mode \
-         vendor-specific and this compiler implements the basic mode of section 7.4.4.1"
-    )]
-    DetailResolutionMode,
 
     #[error(
         "the connect statement for '{module}' passes a parameter positionally; \

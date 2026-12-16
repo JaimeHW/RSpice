@@ -475,6 +475,10 @@ pub struct CompilerOptions {
     pub discard_output_tasks: bool,
     /// Whether `limexp` keeps its historical tangent or converges to `exp`.
     pub limexp: LimexpMode,
+
+    /// Verilog-AMS §7.4.4 interconnect resolution before converter selection.
+    /// The default is basic. Detail extends the analog region down the hierarchy.
+    pub discipline_resolution: connect::ResolutionMode,
     /// The resolution a plain `wreal` net takes.
     ///
     /// [`DigitalRealResolution::Single`] by default: Verilog-AMS LRM 2.4
@@ -1788,6 +1792,10 @@ impl VerilogACompiler {
         } else {
             analyzer.prepare_source(&source_file)?
         };
+        analyzed.discipline_resolution = replay
+            .map_or(self.options.discipline_resolution, |meta| {
+                meta.discipline_resolution()
+            });
         analyzed.source_specialization = source_specialization;
         if !front_end_warnings.is_empty() {
             front_end_warnings.append(&mut analyzed.warnings);
@@ -1941,6 +1949,11 @@ impl VerilogACompiler {
         let mut metadata = canonical_ir::CanonicalMetadata::for_source(source_package, source);
         if analyzed.limexp == LimexpMode::Strict {
             metadata.feature_flags.push("limexp-strict-v1".into());
+        }
+        if analyzed.discipline_resolution == connect::ResolutionMode::Detail {
+            metadata
+                .feature_flags
+                .push(connect::ResolutionMode::DETAIL_FLAG.into());
         }
         measurements.checkpoint(PipelinePhase::HirLowering)?;
         trace_canonical_ir_phase(trace, &module.name, "hir", None);
@@ -2124,6 +2137,7 @@ impl VerilogACompiler {
                 .discarding_output_tasks(analyzed.discard_output_tasks)
                 .with_limexp(analyzed.limexp)
                 .analyze_selected(&source, Some(name))?;
+            promoted.discipline_resolution = analyzed.discipline_resolution;
             promoted.connection_configuration = analyzed.connection_configuration.clone();
             promoted.source_specialization = analyzed.source_specialization.clone();
             let selected = self.select_analyzed_module(&promoted, Some(name))?;

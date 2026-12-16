@@ -554,19 +554,117 @@ endconnectrules
 }
 
 #[test]
-fn the_detail_resolution_mode_is_refused_by_name() {
-    let (signal, ..) = figure_7_3();
-    let error = resolve_disciplines(
-        &signal,
-        &table(FIGURE_7_3_RULES),
-        &db(),
-        None,
-        ResolutionMode::Detail,
-    )
-    .expect_err("the detail mode is not implemented");
-    let message = error.to_string();
-    assert!(message.contains("7.4.4.2"), "got {message}");
-    assert!(message.contains("Annex F.2.2"), "got {message}");
+fn detail_moves_the_boundaries_to_the_five_leaves_of_figure_7_4() {
+    let (signal, a, b, c, d) = figure_7_3();
+    let mut source = String::new();
+    let mut rules = String::new();
+    for i in 1..=4 {
+        source.push_str(&format!(
+            "connectmodule drive{i}(d, a);
+            input d; output a; cmos{i} d; electrical a; endmodule\n"
+        ));
+        rules.push_str(&format!("connect drive{i};\n"));
+    }
+    source
+        .push_str(&FIGURE_7_3_RULES.replace("endconnectrules", &format!("{rules}endconnectrules")));
+    let table = table(&source);
+    let db = db();
+    let boundaries = |mode| {
+        let resolved = resolve_disciplines(&signal, &table, &db, None, mode).unwrap();
+        if mode == ResolutionMode::Detail {
+            for i in [a, b, c, d] {
+                assert_eq!(resolved.discipline(i), Some("electrical"));
+            }
+        }
+        plan_connect_modules(&signal, &resolved, &table, &db)
+            .unwrap()
+            .insertions
+            .into_iter()
+            .map(|insertion| (insertion.context, insertion.discrete.to_string()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        boundaries(ResolutionMode::Basic),
+        [(c, "cmos2".into()), (d, "cmos1".into())]
+    );
+    assert_eq!(
+        boundaries(ResolutionMode::Detail),
+        [
+            (b, "cmos3".into()),
+            (b, "cmos4".into()),
+            (a, "cmos1".into()),
+            (a, "cmos2".into()),
+            (c, "cmos2".into()),
+        ]
+    );
+}
+
+#[test]
+fn detail_preserves_all_three_coercions_in_figure_7_5() {
+    let (signal, a, b, c, d) = figure_7_3();
+    let table = table(FIGURE_7_3_RULES);
+    for (i, declared, expected) in [
+        (
+            b,
+            "cmos3",
+            ["electrical", "cmos3", "electrical", "electrical"],
+        ),
+        (a, "cmos1", ["cmos1", "cmos3", "electrical", "electrical"]),
+        (c, "cmos2", ["cmos1", "cmos3", "cmos2", "cmos1"]),
+    ] {
+        let mut signal = signal.clone();
+        signal.segments[i].declared = Some(declared.into());
+        let resolved =
+            resolve_disciplines(&signal, &table, &db(), None, ResolutionMode::Detail).unwrap();
+        assert_eq!(
+            [a, b, c, d].map(|i| resolved.discipline(i).unwrap()),
+            expected
+        );
+    }
+}
+
+#[test]
+fn detail_applies_discrete_exclusions_only_inside_a_digital_region() {
+    let (mut signal, _, b, _, _) = figure_7_3();
+    let table = table(&FIGURE_7_3_RULES.replace("resolveto cmos3", "resolveto exclude"));
+    let resolve =
+        |signal: &Signal| resolve_disciplines(signal, &table, &db(), None, ResolutionMode::Detail);
+    assert_eq!(resolve(&signal).unwrap().discipline(b), Some("electrical"));
+    signal.segments[b].digital_behavioral = true;
+    assert!(
+        matches!(resolve(&signal), Err(ConnectError::ExcludedDisciplines { net, .. }) if net == "NetB")
+    );
+}
+
+#[test]
+fn detail_collects_all_continuous_parents_before_applying_resolveto() {
+    let mut signal = Signal::default();
+    let child = signal.push(NetSegment::new("u.p").with_default_discipline("logic"));
+    for discipline in ["electrical", "voltage"] {
+        signal.push(
+            NetSegment::new(discipline)
+                .declared(discipline)
+                .with_child(PortLink::new(child, PortDirection::Inout, "u", "p")),
+        );
+    }
+    let resolve = |signal: &Signal, target| {
+        let table = table(&format!(
+            "connectrules join_domains;
+            connect electrical, voltage resolveto {target}; endconnectrules"
+        ));
+        resolve_disciplines(signal, &table, &db(), None, ResolutionMode::Detail)
+    };
+    assert_eq!(
+        resolve(&signal, "voltage").unwrap().discipline(child),
+        Some("voltage")
+    );
+    assert!(
+        matches!(resolve(&signal, "exclude"), Err(ConnectError::ExcludedDisciplines { net, .. }) if net == "u.p")
+    );
+    signal.segments[2].declared = Some("thermal".into());
+    assert!(
+        matches!(resolve(&signal, "voltage"), Err(ConnectError::IncompatibleNetDisciplines { net, .. }) if net == "u.p")
+    );
 }
 
 #[test]

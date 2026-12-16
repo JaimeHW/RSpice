@@ -135,6 +135,7 @@ impl CanonicalIrArtifact {
             &self.metadata.source_identity,
             &self.hir.module_name,
             &self.source_specialization_identity,
+            self.metadata.discipline_resolution(),
         )
     }
 

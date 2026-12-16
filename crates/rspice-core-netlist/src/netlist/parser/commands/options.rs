@@ -541,6 +541,15 @@ pub(in crate::netlist::parser) fn parse_options_command(
                         "CONNECTRULES_SOURCE",
                     )?);
                 }
+                OptionId::DisciplineResolution => {
+                    let mode =
+                        parse_restart_string_option(stream, line_num, "DISCIPLINE_RESOLUTION")?;
+                    options.discipline_resolution =
+                        Some(mode.parse().map_err(|message| ParseError::Syntax {
+                            line: line_num,
+                            message,
+                        })?);
+                }
                 OptionId::Limexp => {
                     let value = parse_restart_string_option(stream, line_num, "LIMEXP")?;
                     options.limexp = Some(value.parse().map_err(|message| ParseError::Syntax {

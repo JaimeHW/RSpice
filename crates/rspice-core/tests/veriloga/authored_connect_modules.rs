@@ -421,10 +421,7 @@ endmodule
 /// `digital_blk`'s, converted by the statement for `cmos1`. Before, both
 /// ports were analog nodes, every leaf needed its own converter, and `cmos1`
 /// matched all four statements.
-#[test]
-fn figure_7_3_converts_once_at_the_resolved_discipline() {
-    let source = Source::new(
-        r#"
+const FIGURE_7_3: &str = r#"
 `timescale 1ns/1ps
 discipline cmos1; domain discrete; enddiscipline
 discipline cmos2; domain discrete; enddiscipline
@@ -456,8 +453,11 @@ connectrules fig73;
   connect cmos3 cmos4 resolveto cmos3;
   connect cmos1 cmos2 cmos3 resolveto cmos1;
 endconnectrules
-"#,
-    );
+"#;
+
+#[test]
+fn figure_7_3_converts_once_at_the_resolved_discipline() {
+    let source = Source::new(FIGURE_7_3);
     let deck = Netlist::parse(&format!(
         "* Figure 7-3\nXM y mix\nRY y 0 1k\n.va \"{}\" mix module=mix\n.end\n",
         source.path()
@@ -466,6 +466,49 @@ endconnectrules
     let result = Engine::default().run_tran(&deck, 20e-9, 100e-12).unwrap();
     assert!(voltage(&result, "y", 5e-9).abs() < 1e-9);
     assert!((voltage(&result, "y", 15e-9) - 2.0 * 1.1).abs() < 1e-6);
+}
+
+/// Give each converter 1 kOhm series resistance. Basic inserts c1e at d,
+/// and detail promotes both structural ports to electrical so the four
+/// drivers form the parallel circuit of Figure 7-4, each at its own supply.
+#[test]
+fn figure_7_4_detail_places_converters_at_the_leaves() {
+    let source = Source::new(
+        &FIGURE_7_3
+            .replace(
+                "analog V(a) <+ transition",
+                "analog I(a) <+ (V(a) - transition",
+            )
+            .replace("0, 10p);", "0, 10p)) / 1000;"),
+    );
+    let basic = 2.0 * 1.1 / 1.001;
+    let detail = 2.0 * (1.1 + 2.2 + 3.3 + 4.4) / 4.001;
+    for (global, local, expected) in [
+        ("basic", "", basic),
+        ("detail", "", detail),
+        ("detail", "discipline_resolution=basic", basic),
+        ("basic", "discipline_resolution=detail", detail),
+        ("basic", "", basic),
+    ] {
+        let deck = Netlist::parse(&format!(
+            "* Figure 7-4\nXM y mix\nRY y 0 1k\n.options discipline_resolution={global}\n\
+             .va \"{}\" mix module=mix {local}\n.end\n",
+            source.path()
+        ))
+        .unwrap();
+        let result = Engine::default().run_tran(&deck, 20e-9, 100e-12).unwrap();
+        assert!(voltage(&result, "y", 5e-9).abs() < 1e-9);
+        let high = voltage(&result, "y", 15e-9);
+        assert!(
+            (high - expected).abs() < 1e-6,
+            "{global}/{local}: {high} vs {expected}"
+        );
+    }
+    let bad = Netlist::parse("* invalid mode\n.options discipline_resolution=custom\n.end\n")
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(bad.contains("basic or detail"), "{bad}");
 }
 
 /// A discrete port that meets a continuous net inside the design, and a
@@ -1009,7 +1052,7 @@ connectrules chosen; connect custom {mode}; endconnectrules
 #[test]
 fn hierarchy_connect_insertion_keeps_bidirectional_real_drivers_and_loading() {
     for (mode, initial) in [("merged", 2.0), ("split", 1.2)] {
-        let source = Source::new(&format!(
+        let model = format!(
             r#"
 `timescale 1ns/1ps
 module driver(r);
@@ -1033,7 +1076,8 @@ connectrules chosen;
  connect bidir {mode};
 endconnectrules
 "#
-        ));
+        );
+        let source = Source::new(&model);
         let deck = Netlist::parse(&format!(
             "* internal real driver segregation\nX1 p top\nRp p 0 1k\n.va \"{}\" top module=top\n.end\n", source.path(),
         )).unwrap();
@@ -1042,6 +1086,36 @@ endconnectrules
             assert!(
                 (voltage(&result, "p", time) - expected).abs() < 1e-7,
                 "{mode}, t={time}"
+            );
+        }
+
+        // With an untyped inout wrapper, detail must move both boundaries
+        // through the wrapper. Compare with explicit 500 ohm converters,
+        // one on the summed real net or one per driver.
+        let nested = Source::new(&model.replace(
+            "module top(p);\n inout p; electrical p;",
+            "module top(p); inout p; electrical p; wrapper w(p); endmodule\n\
+             module wrapper(p); inout p; wire p;",
+        ));
+        let equivalent = if mode == "merged" {
+            "Vsum sum 0 PWL(0 3 1n 3 1.01n 6)\nRsum sum manual 500"
+        } else {
+            "Vone a 0 PWL(0 1 1n 1 1.01n 2)\nRone a manual 500\n\
+             Vtwo b 0 PWL(0 2 1n 2 1.01n 4)\nRtwo b manual 500"
+        };
+        let deck = Netlist::parse(&format!(
+            "* detail inout\n.options discipline_resolution=detail\nX1 p top\nRp p 0 1k\n\
+             .va \"{}\" top module=top\n{equivalent}\nRmanual manual 0 1k\n.end\n",
+            nested.path(),
+        ))
+        .unwrap();
+        let result = Engine::default().run_tran(&deck, 1.5e-9, 50e-12).unwrap();
+        for time in [0.5e-9, 1.4e-9] {
+            let actual = voltage(&result, "p", time);
+            let manual = voltage(&result, "manual", time);
+            assert!(
+                (actual - manual).abs() < 1e-7,
+                "{mode} t={time}: {actual} vs {manual}"
             );
         }
     }

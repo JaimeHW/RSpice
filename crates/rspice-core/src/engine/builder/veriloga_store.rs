@@ -69,6 +69,7 @@ impl CompiledModuleKey {
             string_overrides,
             discard_output_tasks,
             limexp,
+            discipline_resolution,
             wreal_resolution,
             external_cells: _,
             delay_select,
@@ -123,6 +124,9 @@ impl CompiledModuleKey {
             ],
         );
         frame(&mut hash, limexp.keyword().as_bytes());
+        if *discipline_resolution == rspice_veriloga::connect::ResolutionMode::Detail {
+            frame(&mut hash, b"discipline-resolution-detail-v1");
+        }
         frame(&mut hash, format!("{wreal_resolution:?}").as_bytes());
         frame(&mut hash, format!("{delay_select:?}").as_bytes());
         frame(&mut hash, module.as_bytes());

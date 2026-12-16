@@ -217,6 +217,8 @@ pub(super) fn parse_veriloga_directive(line: &str) -> Option<VerilogAInclude> {
 
     let mut model_name = None;
     let mut selected_module = None;
+    let mut discipline_resolution = None;
+    const RESOLUTION: &str = "discipline_resolution=";
     let mut defines = Vec::new();
     let mut undefines = Vec::new();
     let mut include_paths = Vec::new();
@@ -250,6 +252,16 @@ pub(super) fn parse_veriloga_directive(line: &str) -> Option<VerilogAInclude> {
             include_paths.push(std::path::PathBuf::from(directory));
             rest = suffix.trim();
         } else if rest
+            .get(..RESOLUTION.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(RESOLUTION))
+        {
+            if discipline_resolution.is_some() {
+                return None;
+            }
+            let (mode, suffix) = consume_quoted_or_token(&rest[RESOLUTION.len()..])?;
+            discipline_resolution = Some(mode.parse().ok()?);
+            rest = suffix.trim();
+        } else if rest
             .get(..7)
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case("module="))
         {
@@ -265,6 +277,7 @@ pub(super) fn parse_veriloga_directive(line: &str) -> Option<VerilogAInclude> {
         } else {
             if model_name.is_some()
                 || selected_module.is_some()
+                || discipline_resolution.is_some()
                 || !defines.is_empty()
                 || !undefines.is_empty()
                 || !include_paths.is_empty()
@@ -284,6 +297,7 @@ pub(super) fn parse_veriloga_directive(line: &str) -> Option<VerilogAInclude> {
         file_path: std::path::PathBuf::from(path),
         model_name,
         selected_module,
+        discipline_resolution,
         defines,
         undefines,
         include_paths,

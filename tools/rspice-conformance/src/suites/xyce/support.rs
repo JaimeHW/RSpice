@@ -2550,6 +2550,7 @@ impl XyceTestRunner {
             allow_simplified_mos,
             connect_rules,
             connect_rules_source,
+            discipline_resolution,
             wreal_resolution,
             limexp,
             auto_bridge,
@@ -2671,6 +2672,7 @@ impl XyceTestRunner {
             && connect_rules.is_none()
             && connect_rules_source.is_none()
             // So does how a plain `wreal` resolves several drivers.
+            && discipline_resolution.is_none()
             && wreal_resolution.is_none()
             && limexp.is_none()
             && auto_bridge.is_none()

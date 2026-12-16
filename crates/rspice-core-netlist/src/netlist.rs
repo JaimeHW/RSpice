@@ -2028,6 +2028,8 @@ pub struct VerilogAInclude {
     pub model_name: Option<String>,
     /// Explicit, case-sensitive Verilog module selection, independent of the alias.
     pub selected_module: Option<String>,
+    /// Optional per-source elaboration setting for an independent compilation unit.
+    pub discipline_resolution: Option<rspice_veriloga_runtime::DisciplineResolution>,
     /// Macros `define=NAME[=VALUE]` predefines for this line's source, as
     /// `(name, value)` in the order written; `None` defines the empty macro.
     /// They reach only this source's preprocessing, so two lines loading one
@@ -2043,13 +2045,19 @@ pub struct VerilogAInclude {
 }
 
 impl VerilogAInclude {
-    /// A card with its own preprocessing settings compiles separately.
+    /// A card with its own compilation settings compiles separately.
     pub fn standalone(&self) -> bool {
         self.standalone_option().is_some()
     }
 
     /// Name of the setting that separates this card from the shared unit.
     pub fn standalone_option(&self) -> Option<&'static str> {
+        self.preprocessing_option()
+            .or(self.discipline_resolution.map(|_| "discipline_resolution="))
+    }
+
+    /// A sealed runtime can verify its resolution mode but cannot be preprocessed again.
+    pub fn preprocessing_option(&self) -> Option<&'static str> {
         if !self.defines.is_empty() {
             Some("define=")
         } else if !self.undefines.is_empty() {

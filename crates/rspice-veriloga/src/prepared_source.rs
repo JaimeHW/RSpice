@@ -320,6 +320,7 @@ impl PreparedRuntimeSource {
             &crate::parameter_override::specialization_identity(
                 &self.analyzed.source_specialization,
             ),
+            self.analyzed.discipline_resolution,
         ))
     }
 
@@ -401,6 +402,7 @@ impl PreparedRuntimeSource {
             .discarding_output_tasks(self.analyzed.discard_output_tasks)
             .with_limexp(self.analyzed.limexp)
             .analyze_selected(&self.analyzed.source, Some(name))?;
+        analyzed.discipline_resolution = self.analyzed.discipline_resolution;
         analyzed.source_specialization = self.analyzed.source_specialization.clone();
         measurements.record(crate::PipelinePhase::Semantic, started.elapsed());
         measurements.metrics_mut().module_count =
@@ -575,6 +577,7 @@ pub(crate) fn runtime_source_identity(
     source: &str,
     module: &str,
     assignments: &[u8; 32],
+    mode: crate::connect::ResolutionMode,
 ) -> [u8; 32] {
     let mut hash = blake3::Hasher::new();
     hash.update(b"rspice.runtime-source\0");
@@ -583,6 +586,9 @@ pub(crate) fn runtime_source_identity(
     hash.update(&(module.len() as u64).to_le_bytes());
     hash.update(module.as_bytes());
     hash.update(assignments);
+    if mode == crate::connect::ResolutionMode::Detail {
+        hash.update(crate::connect::ResolutionMode::DETAIL_FLAG.as_bytes());
+    }
     *hash.finalize().as_bytes()
 }
 
@@ -636,6 +642,7 @@ impl VerilogACompiler {
             missing_headers: Default::default(),
             compiler_options: CompilerOptions {
                 limexp: artifact.metadata.limexp_mode(),
+                discipline_resolution: artifact.metadata.discipline_resolution(),
                 ..self.options.clone()
             },
             metrics: measurements.finish(),

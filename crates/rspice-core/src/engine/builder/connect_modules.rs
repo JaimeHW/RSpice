@@ -659,6 +659,7 @@ pub(super) struct DesignConnectRules {
     /// `wreal` ports take as the deck's own modules do.
     wreal_resolution: rspice_veriloga::canonical_ir::digital::DigitalRealResolution,
     limexp: rspice_veriloga::LimexpMode,
+    discipline_resolution: Option<ResolutionMode>,
     /// The run's min:typ:max selection, which an authored body's
     /// expressions take as the deck's own modules do.
     delay_select: rspice_veriloga::canonical_ir::digital::DigitalDelaySelect,
@@ -704,6 +705,7 @@ impl DesignConnectRules {
                 netlist.options.wreal_resolution,
             ),
             limexp: netlist.options.external_limexp(),
+            discipline_resolution: netlist.options.discipline_resolution,
             delay_select,
             ..Default::default()
         };
@@ -1180,6 +1182,7 @@ impl DesignConnectRules {
                             rule.span,
                             self.wreal_resolution,
                             self.limexp,
+                            self.discipline_resolution,
                             self.delay_select,
                         ),
                     )

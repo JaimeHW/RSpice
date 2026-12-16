@@ -319,7 +319,7 @@ fn resolve_include_units(
         super::check_build_abort(abort)?;
         // A sealed runtime and a registered library were compiled before the
         // deck was read; no deck macro can reach their preprocessing.
-        if let Some(option) = include.standalone_option()
+        if let Some(option) = include.preprocessing_option()
             && is_sealed_veriloga_virtual_path(&include.file_path)
         {
             return Err(source_refusal(
@@ -339,6 +339,7 @@ fn resolve_include_units(
                 &include.defines,
                 &include.undefines,
                 &include.include_paths,
+                include.discipline_resolution,
             ))
             .or_insert_with(|| {
                 groups.push(Vec::new());
@@ -578,6 +579,8 @@ fn resolve_include_units(
             {
                 replay_deck = deck.clone();
                 replay_deck.limexp = original.model.limexp;
+                replay_deck.discipline_resolution =
+                    artifact.map(|ir| ir.metadata.discipline_resolution());
                 &replay_deck
             } else {
                 deck

@@ -2080,6 +2080,52 @@ fn inherited_disciplines_follow_generated_occurrences_defaults_and_replay() {
 }
 
 #[test]
+fn detail_discipline_resolution_is_retained_for_specialization_and_replay() {
+    use rspice_veriloga::connect::ResolutionMode;
+    let basic = compiler();
+    let detail = VerilogACompiler::new(CompilerOptions {
+        enable_ams: true,
+        discipline_resolution: ResolutionMode::Detail,
+        ..Default::default()
+    });
+    let compile = |compiler: &VerilogACompiler| {
+        compiler
+            .compile_runtime(INHERITED_DISCIPLINES, Some("top"))
+            .unwrap()
+    };
+    let initial = compile(&detail);
+    let default = compile(&basic);
+    assert_ne!(
+        initial.canonical_ir.runtime_source_identity(),
+        default.canonical_ir.runtime_source_identity()
+    );
+    let specialized = basic
+        .specialize_mixed_runtime_typed(
+            &initial.canonical_ir,
+            &[("MODE", rspice_veriloga::ScalarParameterValue::Real(1.0))],
+            &NoPipelineControl,
+        )
+        .unwrap();
+    for report in [&initial, &specialized] {
+        let artifact = &report.canonical_ir;
+        artifact.validate().unwrap();
+        assert_eq!(
+            artifact.metadata.discipline_resolution(),
+            ResolutionMode::Detail
+        );
+        let replay = basic
+            .prepare_artifact_runtime_source(artifact, &NoPipelineControl)
+            .unwrap()
+            .compile_runtime(None)
+            .unwrap();
+        assert_eq!(
+            replay.canonical_ir.runtime_source_identity(),
+            artifact.runtime_source_identity()
+        );
+    }
+}
+
+#[test]
 fn inherited_resolution_rules_keep_exclusions_unknowns_and_warnings() {
     let source = r#"
 discipline first; domain discrete; potential Voltage; enddiscipline

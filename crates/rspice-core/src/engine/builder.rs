@@ -7567,6 +7567,7 @@ impl Engine {
             });
             // A design may instantiate the deck's own cells as leaves.
             let deck_hdl = veriloga_cache::DeckHdl {
+                discipline_resolution: netlist.options.discipline_resolution,
                 limexp: netlist.options.external_limexp(),
                 accept_sealed_limexp: netlist.options.limexp.is_none(),
                 string_overrides: hdl_spice_leaves::hdl_string_overrides(deck_netlist),
