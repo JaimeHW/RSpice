@@ -1403,6 +1403,38 @@ fn preprocessing_diagnostics_name_the_authored_include_and_line() {
 }
 
 #[test]
+fn unsupported_analog_expressions_suggest_valid_alternatives() {
+    let dir = common::test_dir("analog_expression_diagnostics");
+    let path = dir.join("expr.va");
+    for (constant, executable, hints) in [
+        ("round(2.8)", "round(V(p))", ["round()", "integer", "$rtoi"]),
+        ("1.0 === 2.0", "V(p) === 2.0", ["===", "== or !=", "real"]),
+        ("1.0 !== 2.0", "V(p) !== 2.0", ["!==", "== or !=", "real"]),
+    ] {
+        for body in [
+            format!("parameter real q=({constant}); analog I(p)<+q;"),
+            format!("analog I(p)<+({executable});"),
+        ] {
+            let source = format!("module expr(p); inout p; electrical p;\n{body}\nendmodule\n");
+            std::fs::write(&path, source).unwrap();
+            let output = common::quiet_json_errors(&["compile-va", path.to_str().unwrap()]);
+            assert_eq!(output.status.code(), Some(1), "{body}: {output:?}");
+            let report = common::stderr_document(&output);
+            let diagnostic = &report["error"]["diagnostics"][0];
+            assert_eq!(diagnostic["phase"], "Semantic", "{report}");
+            assert_eq!(diagnostic["line"], 2, "{report}");
+            let message = diagnostic["message"].as_str().unwrap();
+            for hint in hints {
+                assert!(
+                    message.contains(hint),
+                    "{body}: missing {hint:?} in {message}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn compiler_diagnostics_identify_original_include_and_macro_locations() {
     let dir = common::test_dir("compiler_locations");
     let root = dir.join("root.va");
