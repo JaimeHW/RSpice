@@ -75,6 +75,143 @@ endmodule
     }
 }
 
+/// Exercise the same source bundle through import, two independent edits
+/// and a new application. Both bus lanes contribute with different signs.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn imported_bus_table_recompiles_after_resource_edits_and_reopen() {
+    use crate::feature_tests::engineer::{Engineer, kept, pin};
+    use crate::workbench::app::veriloga_design_tests::open_in_design;
+    use rspice_app_state::state::{Bus, BusDeclaration, Point};
+
+    const HDL: &str = r#"`include "disciplines.vams"
+module readcurve(d,y);
+  input [1:0] d; output y;
+  electrical [1:0] d; electrical y;
+  (* units="V/V" *) parameter real gain = 1;
+`include "scale.inc"
+  analog begin
+    @(initial_step) $display("readcurve gain=%g", gain);
+    V(y) <+ gain * scale * $table_model(V(d[1],d[0]), "curve.tbl", "1");
+  end
+endmodule
+module drivepair(d);
+  output [1:0] d; electrical [1:0] d;
+  analog begin V(d[1]) <+ 1; V(d[0]) <+ 0.25; end
+endmodule
+"#;
+    let mut e = Engineer::new_project("tabulated");
+    let app = &mut e.replay.app;
+    app.execute_command_key(SourceCommand::ImportVerilogA.key());
+    source_editing::complete_veriloga_files_pick(
+        &mut app.source_editing_parts(),
+        &[
+            ("pair.va", HDL),
+            ("scale.inc", "localparam real scale = 2;\n"),
+        ],
+        None,
+    );
+    assert_eq!(
+        form(app).closure.missing().next().unwrap().path,
+        "curve.tbl"
+    );
+    assert!(app.commit_veriloga_import().is_err());
+    source_editing::request_veriloga_import_locate(
+        &mut app.state.code.source_editing.veriloga,
+        "curve.tbl",
+    );
+    source_editing::complete_veriloga_files_pick(
+        &mut app.source_editing_parts(),
+        &[("curve.tbl", "0 0\n1 1\n")],
+        None,
+    );
+    let view = app.commit_veriloga_import().expect("both cells import");
+    super::veriloga_design::wait_for_compile(&themed_context(), app);
+    let top = app
+        .state
+        .model
+        .workspace
+        .content
+        .simulation_root_reference();
+
+    e.top_sheet();
+    let drive = e.place("drivepair", "drivepair", (160, 240), &[]);
+    let read = e.place("readcurve", "readcurve", (480, 240), &[("gain, V/V", "2")]);
+    assert_eq!(
+        read.iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
+        ["d[1:0]", "y"]
+    );
+    let (from, to) = (pin(&drive, "d[1:0]"), pin(&read, "d[1:0]"));
+    let mut path = vec![from, Point::new(320, from.y), Point::new(320, to.y), to];
+    path.dedup();
+    let sheet = &mut e.replay.app.state.model.schematic;
+    let id = sheet.next_id();
+    let bus = Bus::new(id, path, Some(BusDeclaration::parse("DATA[1:0]").unwrap())).unwrap();
+    sheet.document_mut_for_test().buses.push(bus);
+    e.label(pin(&read, "y"), "out");
+    let load = e.place(
+        "resistor",
+        "Resistor",
+        (760, 240),
+        &[("Resistance, Ω", "1k")],
+    );
+    e.connect(&load, &["out", "0"]);
+    e.transient("100p", "2n");
+
+    let check = |e: &mut Engineer, expected: f64| {
+        let run = e.run();
+        assert!(
+            run.log
+                .lines()
+                .iter()
+                .any(|r| r.message.contains("readcurve gain=2")),
+            "{:?}",
+            run.log.lines()
+        );
+        let wave = run
+            .analyses
+            .iter()
+            .flat_map(|a| a.waveforms.iter())
+            .find(|wave| wave.name.eq_ignore_ascii_case("V(out)"))
+            .expect("save V(out)");
+        let samples = wave.y.samples(..).collect::<Vec<_>>();
+        assert!(
+            !samples.is_empty() && samples.iter().all(|v| (v - expected).abs() < 1e-8),
+            "expected {expected}, got {samples:?}"
+        );
+    };
+    check(&mut e, 3.0);
+    for (path, text, expected) in [
+        ("scale.inc", "localparam real scale = 3;\n", 4.5),
+        ("curve.tbl", "0 0\n1 2\n", 9.0),
+    ] {
+        let app = &mut e.replay.app;
+        open_in_design(&mut app.state, &view);
+        let selected = source_editing::selected_veriloga_source_in(&app.state.model).unwrap();
+        assert!(
+            source_editing::replace_selected_veriloga_file(
+                &mut app.source_editing_parts(),
+                &selected,
+                path,
+                text.to_owned()
+            )
+            .unwrap()
+        );
+        assert!(app.state.model.veriloga_changed_since_shown_run());
+        open_in_design(&mut app.state, &top);
+        check(&mut e, expected);
+    }
+    let output = "avg(V(out), 1n, 1.5n)";
+    assert!((e.measure(output) - 9.0).abs() < 1e-8);
+    let mut reopened = e.reopened();
+    assert!((kept(&reopened, output) - 9.0).abs() < 1e-8);
+    open_in_design(&mut reopened.state, &top);
+    e.replay.app = reopened;
+    check(&mut e, 9.0);
+}
+
 /// A root whose parameter and body live in files of their own, as the model
 /// authors' sources keep them.
 const ROOT: &str = "`include \"disciplines.vams\"\nmodule gainer(a, b);\n  inout a, b;\n  electrical a, b;\n`include \"params.inc\"\n  analog begin\n`include \"body.inc\"\n  end\nendmodule\n";
