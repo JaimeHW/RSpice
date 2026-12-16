@@ -27,6 +27,7 @@ pub mod info;
 pub(crate) mod input;
 pub(crate) mod preflight;
 pub(crate) mod publish;
+pub mod pz_study;
 mod report_identity;
 mod result_signal;
 pub mod run;

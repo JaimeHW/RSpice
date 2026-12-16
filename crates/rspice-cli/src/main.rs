@@ -2,6 +2,7 @@
 //!
 //! Usage:
 //!   rspice run <netlist.sp>           Run the analyses a deck requests
+//!   rspice pz-study <netlist.sp>      Analyze sampled filters or approximate delays
 //!   rspice health                     Probe backend liveness or readiness
 //!   rspice capabilities               Describe CLI routes and result mappings
 //!   rspice study check|plan <study>   Validate a study or show its run order
@@ -255,6 +256,7 @@ fn main() -> ExitCode {
     let result: Result<(), cli::CliError> =
         rspice_core::engine::with_loop_abort(&abort::ProcessAbort, || match cli.command {
             Commands::Run(args) => commands::run(args, &config, cli.verbose, cli.quiet),
+            Commands::PzStudy(args) => commands::pz_study::execute(args, &config, cli.quiet),
             Commands::Health(args) => commands::health(args, &config, cli.quiet),
             Commands::Capabilities(args) => commands::capabilities::execute(args, cli.quiet),
             Commands::Study(args) => commands::study::execute(args, &config, cli.quiet),

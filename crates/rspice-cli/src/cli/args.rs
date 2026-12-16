@@ -225,6 +225,12 @@ pub enum Commands {
     /// continues to the requested end, then exits with code 3.
     Run(RunArgs),
 
+    /// Study Verilog-A sampled filters in z or approximate transport delays in s.
+    ///
+    /// Use a single operating-point .pz card. The result is a separate report
+    /// and is never stored or resumed as an exact continuous-time analysis.
+    PzStudy(PzStudyArgs),
+
     /// Probe backend liveness or numerical readiness
     Health(HealthArgs),
 
@@ -287,6 +293,41 @@ pub enum Commands {
 
     /// Generate shell completions on stdout
     Completions(CompletionsArgs),
+}
+
+/// Additional Verilog-A pole-zero studies.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum PzMethodArg {
+    /// Exact difference equations on one common sampling clock.
+    Sampled,
+    /// First-order Padé approximation of each transport delay.
+    DelayPade,
+}
+
+#[derive(Args, Debug)]
+pub struct PzStudyArgs {
+    /// Netlist containing a single .pz card, evaluated at a fresh DC bias.
+    #[arg(value_name = "NETLIST")]
+    pub input: PathBuf,
+    #[command(flatten)]
+    pub netlist_options: NetlistOptions,
+
+    /// Root domain or delay approximation. Use run for exact s-domain results.
+    #[arg(long, value_enum)]
+    pub method: PzMethodArg,
+
+    /// Upper edge of the validation band in Hz, strictly below Nyquist for sampled filters.
+    #[arg(long, value_parser=spice_value)]
+    pub max_hz: f64,
+
+    /// Absolute complex error tolerance for each delay, required only for delay-pade.
+    /// Circuit response and root errors can exceed this bound.
+    #[arg(long,value_parser=spice_value,required_if_eq("method","delay-pade"))]
+    pub max_operator_error: Option<f64>,
+
+    /// Emit rspice.pz-study.v1 JSON with [real, imaginary] root pairs.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// Arguments for the `completions` subcommand

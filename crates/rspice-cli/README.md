@@ -27,6 +27,7 @@ cargo install --path crates/rspice-cli   # puts rspice on PATH
 | `info` | Summarize a netlist without simulating it |
 | `compare` | Compare a result against a golden reference |
 | `convert` | Convert a result between file formats |
+| `pz-study` | Analyze a sampled Verilog-A filter or a bounded transport delay approximation |
 | `compile-va` | Inspect a Verilog-A/AMS module and optionally construct its native executable |
 | `health` | Probe liveness or numerical readiness |
 | `capabilities` | Report this build's execution routes, control-script coverage, result mappings and unsupported workflows |
@@ -782,6 +783,47 @@ each signal holds its last value, `x` and `z` become `0.5` in a digital column,
 a vector becomes one `D(bus[k])` column per bit, and a real signal stays
 undefined until its first value. VCD-to-VCD conversion keeps the original
 integer timeline.
+
+## Verilog-A pole-zero studies (`pz-study`)
+
+Ordinary `rspice run` uses exact continuous-time descriptors for `.pz`. An
+`idtmod` integrator admits a local descriptor when its DC integrand is zero
+and the phase is strictly inside its wrap interval. A wrap endpoint,
+nonstationary trajectory or transient-state bias cannot establish that
+local branch. Transport delays and sampled filters need an explicit study.
+
+Use a netlist with one `.pz` card and a fresh operating point. For example,
+`.pz in 0 out 0 cur pz` asks for both poles and zeros of a current-driven
+input and voltage output. The port and mode rules are the same as for
+`run`. Each command emits a separate report to standard output. There is
+no result-store or resume path. `.control`, `ACTIMES` and `CHECKPOINT` are
+unsupported here.
+
+```sh
+rspice pz-study sampled.cir --method sampled --max-hz 400 --json
+rspice pz-study delayed.cir --method delay-pade --max-hz 50 --max-operator-error 0.003
+```
+
+* **Sampled** reports dimensionless z roots and H(1) for the `zi_*`
+  difference equations. All filters must share one sample period and
+  first sample time. Output ramps must settle within one period. Each site
+  reports its transition width. Surrounding circuitry must be algebraic. The band must lie strictly below Nyquist. A 1 ms clock has
+  a 500 Hz Nyquist frequency. For AC reconstruction evaluate at
+  `z = exp(j 2π f T)`. Stable poles lie inside the unit disk. This model
+  excludes intersample behavior and spectral images.
+* **Delay Padé** approximates each transport factor `exp(-s τ)` with
+  `(1-s τ/2)/(1+s τ/2)`. The poles and zeros in rad/s belong to this
+  approximation. At 1 ms a single such factor has a pole at −2000 and
+  a zero at +2000. The complex error of each delay operator is bounded
+  by `(2π f_max τ)^3 / 12` over the requested band. A site over tolerance
+  fails the study. Feedback can amplify operator error, so the bound
+  provides no guarantee about circuit gain or root locations.
+
+`--json` emits `rspice.pz-study.v1`, with the method, domain, band,
+per-instance site data and roots as real/imaginary pairs. An unrequested
+root set is null. Programmatic callers use `Engine::run_pz_study` or
+`Engine::run_pz_study_with_abort` with the authored card and a
+`rspice_core::analysis::pole_zero::PzMethod`.
 
 ## Verilog-A models (`compile-va`)
 

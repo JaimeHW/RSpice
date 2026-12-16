@@ -91,3 +91,57 @@ fn invalid_root_after_a_successful_pz_preserves_existing_outputs() {
     );
     assert!(!dir.join("result.control-001.json").exists());
 }
+
+#[test]
+fn explicit_studies_publish_domains_and_operator_certificates_separately() {
+    let dir = common::test_dir("pz-study");
+    let run = |body: &str, args: &[&str]| {
+        std::fs::write(dir.join("stage.va"),format!("module stage(i,o); inout i,o; electrical i,o; analog I(o) <+ V(o)-({body}); endmodule")).unwrap();
+        std::fs::write(dir.join("stage.cir"),
+            "* standalone PZ study\ni1 0 i dc 0 ac 1\nri i 0 1\nx1 i o stage\n.va \"stage.va\" stage\n.pz i 0 o 0 cur pz\n.end\n").unwrap();
+        Command::new(env!("CARGO_BIN_EXE_rspice"))
+            .current_dir(&dir)
+            .args(["--quiet", "pz-study", "stage.cir", "--json"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let sampled = "zi_nd(V(i), '{1.0,-0.25}, '{1.0,-0.5}, 1e-3)";
+    let delay = "absdelay(V(i),1e-3)";
+    let qualified = run(sampled, &["--method", "sampled", "--max-hz", "400"]);
+    assert!(qualified.status.success(), "{qualified:?}");
+    let data: serde_json::Value = serde_json::from_slice(&qualified.stdout).unwrap();
+    assert_eq!(data["schema"], "rspice.pz-study.v1");
+    assert_eq!(data["domain"], "z");
+    assert_eq!(data["sites"][0]["nyquist_hz"], 500.0);
+    assert!((data["poles"][0][0].as_f64().unwrap() - 0.5).abs() < 1e-10);
+    let qualified = run(
+        delay,
+        &[
+            "--method",
+            "delay-pade",
+            "--max-hz",
+            "50",
+            "--max-operator-error",
+            "0.003",
+        ],
+    );
+    assert!(qualified.status.success(), "{qualified:?}");
+    let data: serde_json::Value = serde_json::from_slice(&qualified.stdout).unwrap();
+    assert_eq!(data["domain"], "s");
+    assert_eq!(data["method"], "delay-pade");
+    assert!(data["sites"][0]["operator_error_bound"].as_f64().unwrap() < 0.003);
+    assert!((data["zeros"][0][0].as_f64().unwrap() - 2000.0).abs() < 1e-8);
+    for (body, method, limit, needle) in [
+        (sampled, "sampled", "500", "Nyquist"),
+        (delay, "delay-pade", "50", "--max-operator-error"),
+    ] {
+        let refused = run(body, &["--method", method, "--max-hz", limit]);
+        assert!(!refused.status.success(), "{refused:?}");
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains(needle),
+            "{refused:?}"
+        );
+        assert!(refused.stdout.is_empty());
+    }
+}
