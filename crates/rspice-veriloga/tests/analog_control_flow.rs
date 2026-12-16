@@ -514,3 +514,36 @@ fn logical_operators_honor_shadowing_and_bound_alternating_chains() {
     );
     check(&mut f.device("X", &[1, 2]), 0., 11., 0.);
 }
+
+#[test]
+fn analog_case_uses_global_signedness_and_extends_both_bit_planes() {
+    let code = "reg signed [3:0] a; reg signed [7:0] b; reg [7:0] u; integer hit,q;";
+    let result = mixed_case(
+        code,
+        "
+        case(a) b:hit=1; 8'sd15:hit=2; u:hit=3; default:hit=0; endcase
+        case(a) b:q=1; 8'sd15:q=2; default:q=0; endcase
+        I(p)<+hit*10+q;",
+        |name, bit| if name != "u" || bit == 7 { '1' } else { '0' },
+    );
+    assert_eq!(result, 21.);
+
+    for sign in ['0', '1', 'x', 'z'] {
+        for mismatch in [false, true] {
+            let result = mixed_case(
+                "reg signed [16:0] a; reg signed [34:0] b;",
+                "I(p)<+(a===b);",
+                |name, bit| {
+                    if bit < 16 {
+                        '1'
+                    } else if mismatch && name == "b" && bit == 33 {
+                        if sign == '1' { '0' } else { '1' }
+                    } else {
+                        sign
+                    }
+                },
+            );
+            assert_eq!(result, if mismatch { 0. } else { 1. }, "sign={sign}");
+        }
+    }
+}

@@ -9584,3 +9584,34 @@ endmodule
         .to_string();
     assert!(error.contains("unknown_label"), "{error}");
 }
+
+#[test]
+fn case_labels_supply_one_context_to_selector_and_each_other() {
+    // Icarus 13 in 2005 mode prints 2 1 1 2 1.
+    let mut h = Harness::from_source(
+        r#"
+module m;
+ reg signed [3:0] a; reg signed [7:0] b; reg [7:0] u;
+ reg [1:0] p,q,r,s,t;
+ initial begin
+  a=-1; b=-1; u=8'd128;
+  case (a) b:p=1; 8'sd15:p=2; u:p=3; default:p=0; endcase
+  case (a) b:q=1; 8'sd15:q=2; default:q=0; endcase
+  casez(a) 4'sb111z:r=1; u:r=2; default:r=0; endcase
+  case(2'd3+2'd1) 2'd0:s=1; 8'd4:s=2; default:s=0; endcase
+  casex(8'd4) 2'd3+2'd1:t=1; 8'bxxx00100:t=2; default:t=0; endcase
+ end
+endmodule
+"#,
+    );
+    expect_finished(h.start(0));
+    for (name, expected) in [
+        ("p", "10"),
+        ("q", "01"),
+        ("r", "01"),
+        ("s", "10"),
+        ("t", "01"),
+    ] {
+        assert_eq!(h.get(name), expected, "{name}");
+    }
+}
