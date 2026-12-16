@@ -89,3 +89,65 @@ fn runtime_quasi_periodic_refuses_clock_reads_and_ramps() {
         );
     }
 }
+
+#[test]
+fn runtime_mixer_preserves_picofarad_charge_at_radio_frequencies() {
+    use rspice_core::analysis::quasi_periodic::QuasiPeriodicGrid;
+    let path = super::write_model(
+        "qp_rf_mixer",
+        "module rf_mixer(a,y); inout a,y; electrical a,y;
+         analog I(y)<+(V(y)-V(a)*V(a))/1200 + ddt(2e-12*V(y));
+         endmodule",
+    );
+    for (low, high) in [(100e6, 157e6), (373e3, 4637e6)] {
+        for (first, second, reversed) in [(low, high, false), (high, low, true)] {
+            let netlist = Netlist::parse(&format!(
+                "* RF mixer\nV1 a mid SIN(0 1 {low})\nV2 mid 0 SIN(0 0.25 {high})\n\
+                 X1 a y rf_mixer\n.va \"{path}\" rf_mixer\n.qpss {first} {second} harms=3\n.end\n"
+            ))
+            .unwrap();
+            let AnalysisCommand::Qpss(card) = &netlist.analyses[0] else {
+                panic!("QPSS")
+            };
+            let config = QpssConfig::from_qpss_card(card).unwrap();
+            let orbit = Engine::new(SimulationConfig::default())
+                .run_qpss_with_abort(&netlist, config, &NoAbort)
+                .unwrap();
+            let grid = QuasiPeriodicGrid::new_with_abort(
+                orbit.resolved_grid_config().unwrap(),
+                &ResourceLimits::default(),
+                &NoAbort,
+            )
+            .unwrap();
+            let out = orbit
+                .node_names()
+                .iter()
+                .position(|name| name.eq_ignore_ascii_case("y"))
+                .unwrap();
+            // The square produces DC, the second harmonics, sum and difference.
+            // The RC pole attenuates and shifts each line at its own frequency.
+            for (tuple, actual) in grid.indices().iter().zip(&orbit.spectra()[out]) {
+                let (a, b) = if reversed {
+                    (tuple[1], tuple[0])
+                } else {
+                    (tuple[0], tuple[1])
+                };
+                let square = match (a.abs(), b.abs()) {
+                    (0, 0) => 0.53125,
+                    (2, 0) => -0.25,
+                    (0, 2) => -0.015625,
+                    (1, 1) => -0.125 * f64::from(a * b),
+                    _ => 0.,
+                };
+                let frequency = f64::from(a) * low + f64::from(b) * high;
+                let expected =
+                    square / Complex64::new(1., std::f64::consts::TAU * frequency * 2.4e-9);
+                assert!(
+                    (*actual - expected).norm() < 1e-9,
+                    "line {tuple:?}: {actual} vs {expected}"
+                );
+            }
+        }
+    }
+    let _ = std::fs::remove_file(path);
+}
