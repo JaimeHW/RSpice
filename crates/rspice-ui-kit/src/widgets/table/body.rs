@@ -9,7 +9,7 @@
 use egui::{Key, Modifiers, Pos2, Rect, Sense, Ui, pos2, vec2};
 
 use crate::icons::Icon;
-use crate::panels::{elide_path_front, elide_text};
+use crate::panels::elide_text;
 use crate::theme::{self, FontWeight};
 use crate::tokens::{self, Tokens};
 use crate::widgets::tree::{TREE_INDENT, TWIST_ROOM, paint_twist};
@@ -986,19 +986,8 @@ impl DataTable<'_> {
             } else {
                 (color, t.color.text_dim)
             };
-            // A path gives way from its front, so the end that names what it
-            // points at shows.
-            let shortened = cell.path.then(|| {
-                let mark = if problem.is_some() {
-                    crate::widgets::PROBLEM_MARK_ADVANCE
-                } else {
-                    0.0
-                };
-                elide_path_front(ui, &cell.text, &font, (span.span() - mark).max(0.0))
-            });
-            let path_cut = shortened.as_deref().is_some_and(|shown| shown != cell.text);
             let words = Words {
-                text: shortened.as_deref().unwrap_or(&cell.text),
+                text: &cell.text,
                 font: font.clone(),
                 align,
                 color,
@@ -1026,7 +1015,7 @@ impl DataTable<'_> {
                 None => words,
             };
             let painted = if cell.runs.is_empty() {
-                paint_words(ui, reach, clip, span, words)
+                super::paint_cell_words(ui, reach, clip, span, words, cell.elision)
             } else {
                 paint_runs(ui, reach, clip, span, words, &cell.runs, muted)
             };
@@ -1105,10 +1094,7 @@ impl DataTable<'_> {
             }
             // Words cut short show in full where the reader points, and under
             // a finger held on them, beside any hint the cell gives.
-            let elided = painted.is_some_and(|painted| painted.elided)
-                || suffix_cut
-                || state_cut
-                || path_cut;
+            let elided = painted.is_some_and(|painted| painted.elided) || suffix_cut || state_cut;
             let whole = || {
                 let mut whole = cell.text.clone();
                 if let Some(suffix) = &cell.suffix {

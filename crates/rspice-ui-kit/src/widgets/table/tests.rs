@@ -807,6 +807,45 @@ fn ctrl_c_copies_the_selected_row_under_the_column_heads() {
 }
 
 #[test]
+fn shortened_identifiers_keep_both_ends_and_copy_the_full_name() {
+    let ctx = context();
+    ctx.enable_accesskit();
+    let names = ["threshold_00", "threshold_01", "gain"];
+    let width = 84.0;
+    let columns = [Column::words("Name", width).unsortable()];
+    let mut state = TableState::default();
+    state.select(1, None);
+    let mut shown = Vec::new();
+    let (_, _, output) = frame(&ctx, WIDTH, Vec::new(), |ui| {
+        let font = theme::mono(crate::tokens::FS_1, theme::FontWeight::Regular);
+        shown = names
+            .map(|name| elide_middle(ui, name, &font, width - 2.0 * TABLE_EDGE_INSET))
+            .to_vec();
+        DataTable::new("identifiers", &columns, names.len())
+            .state(&mut state)
+            .standard_rows()
+            .copy_selection(true)
+            .show(ui, |row| vec![Cell::identifier(names[row])])
+    });
+    assert!(shown[0].starts_with("th") && shown[0].ends_with("_00"));
+    assert!(shown[1].contains('…') && shown[1].ends_with("_01"));
+    assert_eq!(shown[2], "gain");
+    for text in shown {
+        assert!(painted_at(&output, &text).is_some(), "{text}");
+    }
+    let platform = &output.platform_output;
+    let tree = platform.accesskit_update.as_ref().unwrap();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("Name: threshold_01"))
+    );
+    assert!(platform.commands.iter().any(|command| matches!(command,
+        egui::OutputCommand::CopyText(text) if text == "Name\nthreshold_01"
+    )));
+}
+
+#[test]
 fn a_double_click_and_a_secondary_click_report_the_cell_and_where() {
     let mut table = Keyed::new(4);
     let (_, geometry) = table.frame(Vec::new());

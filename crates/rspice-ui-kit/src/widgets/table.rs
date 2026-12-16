@@ -57,7 +57,7 @@ use std::collections::BTreeSet;
 use egui::{Key, Modifiers, Rect, Sense, Ui, pos2, vec2};
 
 use crate::icons::Icon;
-use crate::panels::elide_at_words;
+use crate::panels::{elide_at_words, elide_middle, elide_path_front};
 use crate::theme;
 use crate::tokens::Tokens;
 use crate::widgets::{Problem, paint_problem_mark};
@@ -710,10 +710,17 @@ pub struct Cell {
     painting: Option<CellPainting>,
     /// The words are a button's: an action on what the row names.
     button: bool,
-    /// The words are a path, shortened from the front.
-    path: bool,
+    /// Which part of the text stays visible when the column is narrow.
+    elision: Elision,
     /// How many columns after its own the words run on over, left-set.
     over: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Elision {
+    Words,
+    Path,
+    Identifier,
 }
 
 /// A drawing a page paints in a cell itself, a small plot of the values the
@@ -799,7 +806,7 @@ impl Cell {
             progress: None,
             painting: None,
             button: false,
-            path: false,
+            elision: Elision::Words,
             over: 0,
         }
     }
@@ -832,13 +839,22 @@ impl Cell {
         Self::with(text, true, Ink::Plain)
     }
 
+    /// A code name whose start and suffix distinguish it from its neighbours.
+    /// Shorten only the displayed name, leaving its full spelling for hover,
+    /// the screen reader and copy.
+    pub fn identifier(text: impl Into<String>) -> Self {
+        let mut cell = Self::code(text);
+        cell.elision = Elision::Identifier;
+        cell
+    }
+
     /// A file's or a folder's path in sans, shortened from the front where
     /// its column cannot hold it, so the end that names what it points at
     /// shows: its folders give way first, then the ellipsis before its name.
     /// The whole path shows under the pointer.
     pub fn path(text: impl Into<String>) -> Self {
         let mut cell = Self::with(text, false, Ink::Plain);
-        cell.path = true;
+        cell.elision = Elision::Path;
         cell
     }
 
@@ -3687,6 +3703,17 @@ fn paint_words(
     span: egui::Rangef,
     words: Words<'_>,
 ) -> Option<Painted> {
+    paint_cell_words(ui, cell, clip, span, words, Elision::Words)
+}
+
+fn paint_cell_words(
+    ui: &Ui,
+    cell: Rect,
+    clip: Rect,
+    span: egui::Rangef,
+    words: Words<'_>,
+    elision: Elision,
+) -> Option<Painted> {
     let Words {
         text,
         font,
@@ -3699,7 +3726,12 @@ fn paint_words(
         return None;
     }
     let mark_room = if problem.is_some() { MARK_ADVANCE } else { 0.0 };
-    let shown = elide_at_words(ui, text, &font, (span.span() - mark_room - slot).max(0.0));
+    let room = (span.span() - mark_room - slot).max(0.0);
+    let shown = match elision {
+        Elision::Words => elide_at_words(ui, text, &font, room),
+        Elision::Path => elide_path_front(ui, text, &font, room),
+        Elision::Identifier => elide_middle(ui, text, &font, room),
+    };
     let elided = shown != text;
     let slot = if elided { 0.0 } else { slot };
     let galley = ui
