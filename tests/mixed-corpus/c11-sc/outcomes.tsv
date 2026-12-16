@@ -8,21 +8,21 @@ proc	tran	worker	refused	xspice.d_process.program; label="line 22"; instance=apr
 pulse	tran	interp	pass	filter (O6) [11] |a−e|=3.463e-6 allowed 5.000e-5 (a=5.694600e-1, e=5.694634e-1)
 pulse	tran	native	pass	filter (O6) [11] |a−e|=3.463e-6 allowed 5.000e-5 (a=5.694600e-1, e=5.694634e-1)
 pulse	tran	worker	pass	filter (O6) [11] |a−e|=3.463e-6 allowed 5.000e-5 (a=5.694600e-1, e=5.694634e-1)
-mx	pss	interp	refused	analysis.mixed_signal.discrete_state; label="pss"; instance=xclk form=structured; token-form=structured; analysis-form=structured
-mx	pss	native	refused	analysis.mixed_signal.discrete_state; label="pss"; instance=xclk form=structured; token-form=structured; analysis-form=structured
-mx	pss	worker	refused	analysis.mixed_signal.discrete_state; label="pss"; instance=xclk form=structured; token-form=structured; analysis-form=structured
+mx	pss	interp	pass	held_dc (O6) [0] |a−e|=0.000e0 allowed 5.000e-5 (a=5.000000e-1, e=5.000000e-1)
+mx	pss	native	pass	held_dc (O6) [0] |a−e|=0.000e0 allowed 5.000e-5 (a=5.000000e-1, e=5.000000e-1)
+mx	pss	worker	pass	held_dc (O6) [0] |a−e|=0.000e0 allowed 5.000e-5 (a=5.000000e-1, e=5.000000e-1)
 pulse	pss	interp	pass	held (O6) [0] |a−e|=1.844e-7 allowed 5.000e-5 (a=6.999919e-1, e=6.999921e-1)
 pulse	pss	native	pass	held (O6) [0] |a−e|=1.844e-7 allowed 5.000e-5 (a=6.999919e-1, e=6.999921e-1)
 pulse	pss	worker	pass	held (O6) [0] |a−e|=1.844e-7 allowed 5.000e-5 (a=6.999919e-1, e=6.999921e-1)
-mx	pac	interp	refused	analysis.mixed_signal.discrete_state; label="pss"; instance=xclk form=structured; token-form=structured; analysis-form=structured
-mx	pac	native	refused	analysis.mixed_signal.discrete_state; label="pss"; instance=xclk form=structured; token-form=structured; analysis-form=structured
-mx	pac	worker	refused	analysis.mixed_signal.discrete_state; label="pss"; instance=xclk form=structured; token-form=structured; analysis-form=structured
+mx	pac	interp	refused	analysis.mixed_signal.discrete_state; label="pac"; instance=xclk form=structured; token-form=structured; analysis-form=structured
+mx	pac	native	refused	analysis.mixed_signal.discrete_state; label="pac"; instance=xclk form=structured; token-form=structured; analysis-form=structured
+mx	pac	worker	refused	analysis.mixed_signal.discrete_state; label="pac"; instance=xclk form=structured; token-form=structured; analysis-form=structured
 pulse	pac	interp	pass	pac_lsb (O6) [0] Δ=-2.411e-4 dB, 3.227e-1° allowed 4.33e-2 dB, 5e-1°
 pulse	pac	native	pass	pac_lsb (O6) [0] Δ=-2.411e-4 dB, 3.227e-1° allowed 4.33e-2 dB, 5e-1°
 pulse	pac	worker	pass	pac_lsb (O6) [0] Δ=-2.411e-4 dB, 3.227e-1° allowed 4.33e-2 dB, 5e-1°
-mx	pnoise	interp	refused	analysis.mixed_signal.discrete_state; label="pss"; instance=xclk form=structured; token-form=structured; analysis-form=structured
-mx	pnoise	native	refused	analysis.mixed_signal.discrete_state; label="pss"; instance=xclk form=structured; token-form=structured; analysis-form=structured
-mx	pnoise	worker	refused	analysis.mixed_signal.discrete_state; label="pss"; instance=xclk form=structured; token-form=structured; analysis-form=structured
+mx	pnoise	interp	refused	analysis.mixed_signal.discrete_state; label="pnoise"; instance=xclk form=structured; token-form=structured; analysis-form=structured
+mx	pnoise	native	refused	analysis.mixed_signal.discrete_state; label="pnoise"; instance=xclk form=structured; token-form=structured; analysis-form=structured
+mx	pnoise	worker	refused	analysis.mixed_signal.discrete_state; label="pnoise"; instance=xclk form=structured; token-form=structured; analysis-form=structured
 pulse	pnoise	interp	pass	pn_psd (O6) [3] |a−e|=4.743e-23 allowed 4.847e-22 (a=4.846809e-17, e=4.846805e-17)
 pulse	pnoise	native	pass	pn_psd (O6) [3] |a−e|=4.743e-23 allowed 4.847e-22 (a=4.846809e-17, e=4.846805e-17)
 pulse	pnoise	worker	pass	pn_psd (O6) [3] |a−e|=4.743e-23 allowed 4.847e-22 (a=4.846809e-17, e=4.846805e-17)
