@@ -5667,11 +5667,12 @@ impl VerilogADevice {
                 captured.alternations = 0;
                 continue;
             }
-            // Consecutive evidence over five intervals avoids mistaking a
-            // single extremum or a resolved input oscillation for ringing.
+            // A smooth cubic under step growth can give three alternating
+            // departures from a quadratic. Require two complete cycles if
+            // the changing curvature could account for those departures.
             if initialized
                 && let Some(rule) = &trapezoid
-                && let Some(seed) = rule.restart_seed(
+                && let Some((seed, quadratic)) = rule.restart_seed(
                     [
                         self.context.state_values_prev[slot],
                         self.context.state_values_older[slot],
@@ -5682,10 +5683,10 @@ impl VerilogADevice {
                 )
             {
                 captured.alternations = captured.alternations.saturating_add(1);
-                if captured.alternations >= 3 {
+                if captured.alternations >= 4 || (captured.alternations == 3 && quadratic) {
                     self.context.state_derivatives_prev[slot] = seed;
                 }
-                // Four full detection windows despite a local restart.
+                // Six alternating cycles despite a local restart.
                 if captured.alternations == 12 && !captured.warned {
                     captured.warned = true;
                     let location = self

@@ -130,6 +130,63 @@ fn charge_corner_settles_and_integrated_current_converges() {
 }
 
 #[test]
+fn smooth_charge_during_step_growth_keeps_the_trapezoidal_companion() {
+    let fixture = model("I(a)<+ddt(V(a));");
+    let mut device = device(&fixture);
+    // A smooth cubic has changing curvature. With a doubling timestep,
+    // three successive differences from the local quadratic alternate,
+    // then the trend resumes. No corner or discontinuity occurred.
+    let (mut t, mut previous, mut expected) = (0.0, 0.0, 0.0);
+    let mut dt: f64 = 0.1 / 128.0;
+    for n in 1..=16 {
+        t += dt;
+        let charge = t + t * t * (0.5 + t / 6.0);
+        let slope = (charge - previous) / dt;
+        expected = if n <= 2 {
+            slope
+        } else {
+            2.0 * slope - expected
+        };
+        let actual = point(&mut device, t, dt, charge, n > 2);
+        assert!(
+            (actual - expected).abs() < 1e-12,
+            "step {n}: {actual} vs {expected}"
+        );
+        device.try_advance_state().unwrap();
+        previous = charge;
+        dt = (dt * 2.0).min(0.1);
+    }
+}
+
+#[test]
+fn charge_roundoff_does_not_delay_a_restart_but_resolved_curvature_does() {
+    let fixture = model("I(a)<+ddt(V(a));");
+    // Halve a unit ramp's slope, then perturb the last of four linear samples.
+    // For h=1/8 the two quadratic fits disagree by 4*delta in current.
+    // The detector's charge roundoff bound is 32*epsilon/h near unit charge.
+    let h = 0.125;
+    for (delta, corrected) in [(32.0 * f64::EPSILON, true), (128.0 * f64::EPSILON, false)] {
+        let mut capacitor = device(&fixture);
+        for n in 1..=13 {
+            let t = n as f64 * h;
+            let q = (t + t.min(1.0)) * 0.5 + if n == 13 { delta } else { 0.0 };
+            point(&mut capacitor, t, h, q, n > 2);
+            capacitor.try_advance_state().unwrap();
+        }
+        // The next slope is 1/2, so the new derivative is one minus the
+        // accepted derivative. A restart replaces the raw 2*delta/h by
+        // the secant plus half the change in endpoint slope.
+        let next = point(&mut capacitor, 14.0 * h, h, 1.375 + delta, true);
+        let expected = if corrected {
+            0.5 - 1.75 * delta / h
+        } else {
+            1.0 - 2.0 * delta / h
+        };
+        assert_eq!(next, expected, "delta={delta}");
+    }
+}
+
+#[test]
 fn fast_input_oscillation_on_a_ramp_keeps_the_selected_trapezoidal_rule() {
     let fixture = model("I(a)<+ddt(V(a));");
     let dt = 0.005;
@@ -273,7 +330,12 @@ fn tiny_intervals_and_a_flat_charge_after_a_corner() {
         let t = i as f64 * 0.125;
         let current = point(&mut capacitor, t, 0.125, t.min(1.0), i >= 3);
         capacitor.try_advance_state().unwrap();
-        if t > 3.0 {
+        // After the corner at sample 8 the flat charge still carries a
+        // unit alternating current. With no curvature to explain the
+        // defect, the original three sign changes suffice for a restart.
+        if (9..=13).contains(&i) {
+            assert_eq!(current, if i % 2 == 0 { 1.0 } else { -1.0 });
+        } else if i >= 14 {
             assert_eq!(current, 0.0);
         }
     }

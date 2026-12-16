@@ -107,12 +107,14 @@ impl Trapezoid {
     /// Under trapezoidal integration D[n] + D[n-1] = 2 s[n], where s is the
     /// interval secant. Any error in the seeded derivative therefore changes
     /// sign without decaying, even for a constant slope.
+    /// Return the corrected derivative and whether one quadratic explains
+    /// both intervals to roundoff.
     #[inline]
     pub(super) fn restart_seed(
         &self,
         [q, previous, older, third]: [f64; 4],
         derivative: f64,
-    ) -> Option<f64> {
+    ) -> Option<(f64, bool)> {
         if derivative == 0.0 && q == previous && previous == older && older == third {
             return None;
         }
@@ -159,6 +161,10 @@ impl Trapezoid {
         // the alternating component (error - previous_error) / 2, retaining the
         // measured mean and the quadratic's change in derivative.
         let seed = s + 0.5 * (estimated - prior);
-        seed.is_finite().then_some(seed)
+        // A quadratic's two endpoint derivatives average to the secant.
+        // Adding the two defects cancels a pure alternating mode, leaving
+        // only the disagreement between the adjacent quadratic fits.
+        let quadratic = (error + previous_error).abs() <= noise;
+        seed.is_finite().then_some((seed, quadratic))
     }
 }
