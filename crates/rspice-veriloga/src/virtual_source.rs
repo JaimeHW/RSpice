@@ -779,6 +779,9 @@ pub(crate) fn compiler_contract_identity(
 ) -> String {
     let mut hasher = ContractHasher::new("compiler-contract");
     hasher.field(env!("CARGO_PKG_VERSION").as_bytes());
+    // A semantic revision can invalidate a compiled model without changing
+    // the package version or the identity of its source closure.
+    hasher.field(&crate::canonical_ir::CANONICAL_IR_SCHEMA_VERSION.to_le_bytes());
     hasher.field(root_path.as_bytes());
     hasher.field(module_name.as_bytes());
     hasher.field(closure_identity.as_bytes());

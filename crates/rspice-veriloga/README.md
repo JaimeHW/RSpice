@@ -107,8 +107,8 @@ let device = VerilogADevice::try_new("R1", report.model, &[1, 0])?;
 ### Capability matrix
 
 This snapshot covers RSpice 0.1.0 as of 2026-12-16 with
-[canonical IR 208](src/canonical_ir/metadata.rs) and
-[browser JIT ABI 22](src/wasm_jit/mod.rs). For a particular run, record the
+[canonical IR 209](src/canonical_ir/metadata.rs) and
+[browser JIT ABI 22, emitter 69](src/wasm_jit/mod.rs). For a particular run, record the
 target, build features and [reported backend](../rspice-core/tests/veriloga/execution_backends.rs).
 
 | Source or backend | What it can establish | Checks and limits |

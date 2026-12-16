@@ -179,7 +179,9 @@ pub const WASM_JIT_ABI_VERSION: u32 = 22;
 /// Version 67 adds the noise replay kernel, an entry per injection gain and
 /// the grouped-noise metadata entry.
 /// Version 68 emits table partials in outer-to-inner axis order.
-pub const WASM_JIT_EMITTER_VERSION: u32 = 68;
+/// Version 69 rebuilds kernels after corrections to analog control flow,
+/// user functions and derivatives. The frame ABI is unchanged.
+pub const WASM_JIT_EMITTER_VERSION: u32 = 69;
 
 /// The largest module the browsers compile: the WebAssembly JavaScript API's
 /// implementation limit (<https://webassembly.github.io/spec/js-api/#limits>),
@@ -1517,6 +1519,30 @@ mod tests {
         assert_eq!(first.emitter_version(), WASM_JIT_EMITTER_VERSION);
         assert_eq!(first.digest().len(), 64);
         assert!(first.bytes().len() <= WASM_JIT_PROBE_SIZE_BUDGET_BYTES);
+    }
+
+    #[test]
+    fn verifier_rejects_an_older_emitter_with_the_same_frame_abi() {
+        let artifact = emit_architecture_probe().unwrap();
+        let mut old = artifact.bytes().to_vec();
+        let offset = wasmparser::Parser::new(0)
+            .parse_all(&old)
+            .find_map(|payload| match payload.unwrap() {
+                wasmparser::Payload::CustomSection(section)
+                    if section.name() == super::WASM_JIT_CONTRACT_SECTION =>
+                {
+                    Some(usize::try_from(section.data_offset()).unwrap() + 4)
+                }
+                _ => None,
+            })
+            .expect("versioned contract section");
+        old[offset..offset + 4].copy_from_slice(&(WASM_JIT_EMITTER_VERSION - 1).to_le_bytes());
+        let error = verify_architecture_probe(&old).expect_err("stale emitter");
+        assert!(
+            error
+                .to_string()
+                .contains("contract version payload mismatch")
+        );
     }
 
     #[test]
