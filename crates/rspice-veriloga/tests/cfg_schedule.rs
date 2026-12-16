@@ -178,10 +178,6 @@ endmodule
 /// its derivative had no arm at all, and the catch-all answers `Model`. A ramp
 /// between two parameters would then have been computed once per model card and
 /// cached forever, which is a waveform frozen at its first sample.
-///
-/// `transition` is not in this fixture because it cannot be reached from source
-/// through this lowering at all — see `leaf_class`'s own unit test, which calls
-/// the classifier directly and does cover it.
 #[test]
 fn stateful_operators_are_newton_class_even_over_static_operands() {
     let artifact = artifact(
@@ -191,13 +187,14 @@ module static_operand_state(p, n);
     electrical p, n;
     parameter real level = 1.0;
     parameter real tr = 1.0e-9;
-    real delayed, wrapped, limited, crossed;
+    real delayed, wrapped, limited, crossed, ramped;
     analog begin
         delayed = absdelay(level, tr);
         wrapped = idtmod(level, 0.0, 1.0, 0.0);
         limited = slew(level, 1.0e6);
         crossed = last_crossing(level - 0.5, 1);
-        I(p, n) <+ 1.0e-3 * (delayed + wrapped + limited + crossed) * V(p, n);
+        ramped = transition(level, 0.0, tr, tr);
+        I(p, n) <+ 1.0e-3 * (delayed + wrapped + limited + crossed + ramped) * V(p, n);
     end
 endmodule
 "#,
@@ -213,6 +210,7 @@ endmodule
                 | CfgValueKind::IdtMod { .. }
                 | CfgValueKind::Slew { .. }
                 | CfgValueKind::LastCrossing { .. }
+                | CfgValueKind::Transition { .. }
         ) {
             operators += 1;
             assert_eq!(
@@ -224,7 +222,7 @@ endmodule
         }
     }
     assert_eq!(
-        operators, 4,
+        operators, 5,
         "the fixture must reach every stateful operator it names"
     );
 }
