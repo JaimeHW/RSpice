@@ -607,29 +607,34 @@ endmodule
     );
 }
 
-/// A task name that reaches upward is refused by what it is, never by the
-/// symbol the parser stood in for it.
 #[test]
-fn an_upward_task_name_is_refused_in_source_terms() {
+fn hierarchical_task_calls_preserve_the_enclosing_instances_storage() {
+    let source = r#"module main;
+        integer result;
+        task set(input integer x); result = x; endtask
+        task reset; main.set(0); endtask
+        generate begin : handlers
+            task add; main.set(result+1); endtask
+        end endgenerate
+        child c();
+        initial begin main.reset; #2 $display("%0d", result); end
+    endmodule
+    module child;
+        initial begin #1 main.set(41); handlers.add; end
+    endmodule"#;
+    let report = testbench(&[("tb.v", source)], &HdlTestbenchOptions::default());
+    assert_eq!(stdout(&report), "42\n");
     let error = super::run_digital_testbench(
         &[(
             "tb.v".into(),
-            "module main;
-  task passed; $display(\"PASSED\"); endtask
-  child c();
-endmodule
-module child;
-  initial main.passed;
-endmodule
-"
-            .into(),
+            source.replace("handlers.add;", "handlers.unknown;"),
         )],
-        &super::HdlTestbenchOptions::default(),
+        &HdlTestbenchOptions::default(),
     )
-    .expect_err("an upward task name is not supported yet");
+    .expect_err("no task under handlers with this name");
     let text = error.to_string();
     assert!(
-        text.contains("an upward task name (section 12.6) is not supported yet"),
+        text.contains("hierarchical task name") || text.contains("unknown"),
         "{text}"
     );
     assert!(!text.contains("rspice_reference"), "{text}");

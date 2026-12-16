@@ -1165,7 +1165,12 @@ fn lower_with_analog_variables(
             )
         })
         .collect();
-    routines::bind_downward_names(digital, &mut root_routines, &mut instance_routines);
+    routines::bind_hierarchical_names(
+        digital,
+        root_name,
+        &mut root_routines,
+        &mut instance_routines,
+    );
     let stand_ins = routines::bind_top_level_names(
         digital,
         &mut routine_count,

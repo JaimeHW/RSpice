@@ -178,12 +178,12 @@ pub(super) fn signatures(
     table
 }
 
-/// Give each scope's table the routines of the scopes below it that its
-/// hierarchical names reach (IEEE 1364-2005 section 12.5): `u1.t(x)` enables
-/// the task `t` of the instance `u1`, with that instance's storage. A name
-/// that reaches no routine stays unbound, and its enable or call is refused.
-pub(super) fn bind_downward_names(
+/// Resolve downward calls and upward references (IEEE 1364-2005 sections
+/// 12.5-6). A generated routine is a qualified member of its enclosing
+/// module. An instance owns a separate table and separate static storage.
+pub(super) fn bind_hierarchical_names(
     digital: &AnalyzedDigital,
+    root_name: &str,
     root: &mut RoutineTable,
     instances: &mut [RoutineTable],
 ) {
@@ -191,25 +191,53 @@ pub(super) fn bind_downward_names(
         .instances
         .iter()
         .enumerate()
-        .map(|(index, instance)| (instance.path.as_str(), index))
+        .map(|(i, instance)| (instance.path.as_str(), i))
         .collect();
-    let scopes = std::iter::once((String::new(), &digital.routine_names)).chain(
+    let scopes = std::iter::once(("", &digital.routine_names)).chain(
         digital
             .instances
             .iter()
-            .map(|instance| (format!("{}.", instance.path), &instance.routine_names)),
+            .map(|instance| (instance.path.as_str(), &instance.routine_names)),
     );
+    let resolve = |prefix: &str, segments: &[SmolStr]| -> Option<&RoutineSignature> {
+        let (head, tail) = segments.split_first()?;
+        let mut scope = prefix;
+        loop {
+            let current = path_index.get(scope).copied();
+            let module = current.map_or(root_name, |i| digital.instances[i].module.as_str());
+            let table = current.map_or(&*root, |i| &instances[i]);
+            // Prefer a relative descent, then an explicit name of this
+            // instance or its module. The closest enclosing scope wins.
+            let qualifies = head == module
+                || !scope.is_empty() && scope.rsplit('.').next() == Some(head.as_str());
+            for parts in std::iter::once(segments).chain(qualifies.then_some(tail)) {
+                if let Some(signature) = table.get(parts.join(".").as_str()) {
+                    return Some(signature);
+                }
+                let mut path = scope.to_owned();
+                for (i, part) in parts.iter().take(parts.len().saturating_sub(1)).enumerate() {
+                    if !path.is_empty() {
+                        path.push('.');
+                    }
+                    path.push_str(part);
+                    if let Some(target) = path_index.get(path.as_str())
+                        && let Some(signature) =
+                            instances[*target].get(parts[i + 1..].join(".").as_str())
+                    {
+                        return Some(signature);
+                    }
+                }
+            }
+            if scope.is_empty() {
+                return None;
+            }
+            scope = scope.rsplit_once('.').map_or("", |(parent, _)| parent);
+        }
+    };
     let mut bound = Vec::new();
     for (scope, (prefix, names)) in scopes.enumerate() {
         for (symbol, segments) in names {
-            let Some((name, path)) = segments.split_last() else {
-                continue;
-            };
-            let path = format!("{prefix}{}", path.join("."));
-            let Some(&target) = path_index.get(path.as_str()) else {
-                continue;
-            };
-            if let Some(signature) = instances[target].get(name) {
+            if let Some(signature) = resolve(prefix, segments) {
                 bound.push((scope, symbol.clone(), signature.clone()));
             }
         }
@@ -960,14 +988,9 @@ impl ProcessLowerer<'_> {
             .filter(|signature| signature.kind == DigitalRoutineKind::Task)
             .cloned()
         else {
-            // A dotted name the parser replaced with a reference symbol is
-            // bound only when it reaches a task below this scope or in
-            // another top-level module; the symbol itself is never shown.
+            // Report the failed source lookup without exposing parser symbols.
             let message = if crate::ast::is_reference_symbol(&enable.name) {
-                "a hierarchical task name reaches only a task of an instance below this \
-                 scope or of another top-level module (IEEE 1364-2005 section 12.5); an \
-                 upward task name (section 12.6) is not supported yet"
-                    .to_owned()
+                "the hierarchical task name does not resolve to a task in this design (IEEE 1364-2005 sections 12.5 and 12.6)".to_owned()
             } else {
                 format!("`{}` is not a task of this scope", enable.name)
             };
