@@ -2,11 +2,11 @@
 {
   "schema_version": 7,
   "source_tree_digest": "68e8bfdf7d1650ac63f02506e705a4292390a6e9a910579f79dcfccaf0cf75f4",
-  "generator_digest": "723fe7a617d47dea194722f9b41e95a79467f1244d77ef18ba350cbc78bb8c7a",
-  "bundle_digest": "c11fee08a29f13d9b90846d541669c67ea1bf2bb5c87bc4293294862d9f12204",
+  "generator_digest": "9f70e752f54e8911da107756fc850bf0ec13184e30ff63069b84921b333f7961",
+  "bundle_digest": "2a84d8c6d3e3921f8a4661de8db6d67d9a2e62ca1055096240342407d44077fc",
   "device_count": 60,
   "file_count": 544,
-  "source_bytes": 53234473,
+  "source_bytes": 53234337,
   "devices": [
     {
       "module_name": "DIODE_CMC",
@@ -42,7 +42,7 @@
       "feature_name": "veriloga-model-epfl-hemt-10a",
       "package_name": "rspice-veriloga-model-epfl-hemt-10a",
       "file_count": 6,
-      "source_bytes": 79706,
+      "source_bytes": 79686,
       "workspace": {
         "abi_version": 3,
         "variable_count": 199,
@@ -771,7 +771,7 @@
       "feature_name": "veriloga-model-bsimbulk",
       "package_name": "rspice-veriloga-model-bsimbulk",
       "file_count": 6,
-      "source_bytes": 1075817,
+      "source_bytes": 1075759,
       "workspace": {
         "abi_version": 3,
         "variable_count": 1913,
@@ -987,7 +987,7 @@
       "feature_name": "veriloga-model-bsimsoi-e2aff994",
       "package_name": "rspice-veriloga-model-bsimsoi-e2aff994",
       "file_count": 6,
-      "source_bytes": 1624463,
+      "source_bytes": 1624405,
       "workspace": {
         "abi_version": 3,
         "variable_count": 2293,
@@ -2257,8 +2257,8 @@
     },
     {
       "relative_path": "models/bsimbulk/src/bsimbulk__bsimbulk__0f953aae/stamp.rs",
-      "bytes": 435527,
-      "blake3": "dfebb0204e7ec5ddf9a5790de1fcbc8b70493a79ab0ffa0c907abfc38b58e48b"
+      "bytes": 435469,
+      "blake3": "b7ccc129903e82f9822ed8fcdb99b33e4e519dd5e8ba7b7e0f1350c775d6c18e"
     },
     {
       "relative_path": "models/bsimbulk/src/bsimbulk__bsimbulk__0f953aae/state.rs",
@@ -2617,8 +2617,8 @@
     },
     {
       "relative_path": "models/bsimsoi-e2aff994/src/bsimsoi__bsimsoi__e2aff994/stamp.rs",
-      "bytes": 822562,
-      "blake3": "93f62e04f168888df340c1537abcd14044038b5090edef1e5185ea348147208e"
+      "bytes": 822504,
+      "blake3": "f8e4057b6a4c54431af58f46695ad6144fe2f12b6c92c5f92274ea65b21a128c"
     },
     {
       "relative_path": "models/bsimsoi-e2aff994/src/bsimsoi__bsimsoi__e2aff994/state.rs",
@@ -2842,8 +2842,8 @@
     },
     {
       "relative_path": "models/epfl-hemt-10a/src/epfl_hemt__epfl_hemt_10a__671606cd/stamp.rs",
-      "bytes": 31183,
-      "blake3": "e088f627f7add62ad8893fc7618e5c0abeb98f360d8d862576de862105919048"
+      "bytes": 31163,
+      "blake3": "438290707c28194fa2c15a6661e81e38613f10cc68e96f49e4a7cd60e5e530d1"
     },
     {
       "relative_path": "models/epfl-hemt-10a/src/epfl_hemt__epfl_hemt_10a__671606cd/state.rs",
