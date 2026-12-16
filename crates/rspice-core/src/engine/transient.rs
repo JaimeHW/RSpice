@@ -14228,6 +14228,11 @@ impl Engine {
             // edge's landing proposed (`BreakpointManager::replace_edge_completions`).
             let mut edge_completion_resume = None;
             if restarts_step {
+                if !landed_device_event
+                    && model_discontinuity == crate::circuit::ModelDiscontinuity::Step
+                {
+                    breakpoints.finish_withdrawn_edge(t, proposal_before_event_cut);
+                }
                 edge_completion_resume = breakpoints.edge_completion_resume(t);
                 let approach = veriloga_refinement_approach_step;
                 if let Some(step) = approach {

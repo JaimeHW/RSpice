@@ -742,15 +742,25 @@ impl BreakpointManager {
     #[doc(hidden)]
     pub fn edge_completion_resume(&self, time: Value) -> Option<Value> {
         self.edge_crossing
-            .filter(|crossing| {
-                // A mixed event can finish at the first accepted point
-                // inside its realization. The model withdraws the request
-                // there. Resume the interrupted proposal just as at the
-                // nominal completion, even after a checkpoint on the edge.
-                self.coincides(time, crossing.completion)
-                    || (time < crossing.completion && !self.is_edge_completion(crossing.completion))
-            })
+            .filter(|crossing| self.coincides(time, crossing.completion))
             .and_then(|crossing| crossing.resume)
+    }
+
+    /// A mixed event can finish at the first accepted point inside its
+    /// realization. If the model withdrew its request there, move the
+    /// completion to that point and resume the interrupted proposal. A
+    /// separate root landing has its own restart and must not call this.
+    #[doc(hidden)]
+    pub fn finish_withdrawn_edge(&mut self, time: Value, proposal: Value) {
+        if let Some(crossing) = self.edge_crossing
+            && time < crossing.completion
+            && !self.is_edge_completion(crossing.completion)
+        {
+            self.edge_crossing = Some(EdgeCrossing {
+                completion: time,
+                resume: Some(proposal),
+            });
+        }
     }
 
     /// Whether the step leaving the accepted point `time` is inside the
@@ -958,8 +968,11 @@ impl BreakpointManager {
     fn restart_after(&mut self, time: Value, approach: Option<Value>) -> Option<Value> {
         // Landing on the completion of the edge being crossed: the restart it
         // cut is what the stepper was taking.
-        let resume = self.edge_completion_resume(time);
-        self.edge_crossing = None;
+        let resume = self
+            .edge_crossing
+            .take()
+            .filter(|crossing| self.coincides(time, crossing.completion))
+            .and_then(|crossing| crossing.resume);
         let mut next = self.next_after(time).filter(|next| next - time > 0.0);
         let edge_landing = next.filter(|next| self.is_edge_completion(*next));
         if let Some(completion) = edge_landing {
@@ -1218,18 +1231,17 @@ impl BreakpointManager {
                     return (proposed_dt, false);
                 }
 
-                if self.edge_crossing.is_some() {
-                    self.remember_edge_proposal(bp, proposed_dt);
-                }
                 if current_time + proposed_dt >= bp {
                     self.saved_delta_before_breakpoint = Some(proposed_dt);
                     self.just_passed_breakpoint = false;
+                    self.cut_for_edge_completion(bp, proposed_dt);
                     (time_to_bp, true)
                 } else if self.equalize_pre_breakpoint_steps
                     && current_time + BREAKPOINT_EQUALIZATION_FACTOR * proposed_dt > bp
                 {
                     self.saved_delta_before_breakpoint = Some(proposed_dt);
                     self.just_passed_breakpoint = false;
+                    self.cut_for_edge_completion(bp, proposed_dt);
                     (time_to_bp / 2.0, false)
                 } else {
                     (proposed_dt, false)
@@ -1239,9 +1251,9 @@ impl BreakpointManager {
         }
     }
 
-    /// Remember the latest proposal toward a completion. A model may
-    /// finish its step early, before the nominal completion cuts a step.
-    fn remember_edge_proposal(&mut self, breakpoint: Value, proposed: Value) {
+    /// Remember `proposed` as the step to resume with when `breakpoint`, the
+    /// completion of the edge being crossed, cut it.
+    fn cut_for_edge_completion(&mut self, breakpoint: Value, proposed: Value) {
         let tolerance = self.tolerance;
         let inclusive = self.inclusive_tolerance;
         if let Some(crossing) = self.edge_crossing.as_mut()
@@ -1757,6 +1769,8 @@ mod breakpoint_manager_tests {
                 assert_eq!(manager.edge_completion_resume(time), None);
                 manager.replace_runtime_breakpoints([]);
                 manager.replace_edge_completions([]);
+                assert_eq!(manager.edge_completion_resume(time), None);
+                manager.finish_withdrawn_edge(time, proposal);
                 assert_eq!(manager.edge_completion_resume(time), Some(proposal));
                 assert_eq!(manager.mark_external_breakpoint_solved(time, dt), proposal);
                 assert_eq!(manager.edge_completion_resume(time), None);
