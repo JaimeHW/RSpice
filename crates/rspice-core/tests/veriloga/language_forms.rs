@@ -487,6 +487,121 @@ fn inverse_hyperbolic_gain_matches_dc_slope() {
     }
 }
 
+#[test]
+fn inline_ac_table_matches_temporary() {
+    for (arg, pre) in [(r#"2+ac_stim("ac")"#, ""), ("t", r#"t=2+ac_stim("ac");"#)] {
+        let model = Model::new(&format!(
+            r#"module dut(p); inout p; electrical p; real t;
+               analog begin {pre} V(p)<+$table_model({arg},"0 0;3 6"); end endmodule"#
+        ));
+        let deck = netlist(&model, "X1 p dut\nRp p 0 1k\n");
+        let gains = ac(&deck, &[1.0, 10.0], "p");
+        assert_eq!(gains.len(), 2);
+        for gain in gains {
+            assert!((gain - 2.0).norm() < 1e-8, "{arg} returned {gain}");
+        }
+        let dc = Engine::default().run_dc_op(&deck).unwrap();
+        assert_close(dc.try_voltage_named("p").unwrap(), 4.0, 1e-10, "table bias");
+        let tran = Engine::default().run_tran(&deck, 1e-6, 1e-7).unwrap();
+        let p = tran
+            .node_names
+            .iter()
+            .position(|name| name.eq_ignore_ascii_case("p"))
+            .unwrap();
+        assert!(!tran.voltages[p].is_empty());
+        for &sample in &tran.voltages[p] {
+            assert_close(sample, 4.0, 1e-10, "table in transient");
+        }
+    }
+}
+
+/// Cover all 144 compositions from the AC audit with independent analytic
+/// transfers evaluated at both frequencies, including the imaginary parts.
+#[test]
+fn inline_ac_transfer_matches_closed_form() {
+    const FREQ: [f64; 2] = [1.0, 10.0];
+    let s = FREQ.map(|f| Complex64::new(0.0, 2.0 * PI * f));
+    let unit = [Complex64::new(1.0, 0.0); 2];
+    let mut cases = std::collections::HashSet::new();
+    for (name, inner, bias, transfer) in [
+        ("direct", "@", 2.0, unit),
+        ("ddt", "ddt(@)", 0.0, s),
+        ("idt", "idt(@,3)", 3.0, s.map(|s| 1.0 / s)),
+        (
+            "delay",
+            "absdelay(@,0.025)",
+            2.0,
+            s.map(|s| (-0.025 * s).exp()),
+        ),
+        (
+            "laplace",
+            "laplace_nd(@,{1},{1,0.2})",
+            2.0,
+            s.map(|s| 1.0 / (1.0 + 0.2 * s)),
+        ),
+        (
+            "delayderiv",
+            "ddt(absdelay(@,0.025))",
+            0.0,
+            s.map(|s| s * (-0.025 * s).exp()),
+        ),
+        (
+            "table",
+            r#"$table_model(@,"0 0;3 6")"#,
+            4.0,
+            unit.map(|v| 2.0 * v),
+        ),
+        ("integral", "idt(ddt(@),0)", 0.0, unit),
+        (
+            "lapldiff",
+            "laplace_nd(ddt(@),{1},{1,0.2})",
+            0.0,
+            s.map(|s| s / (1.0 + 0.2 * s)),
+        ),
+    ] {
+        for (stim, input) in [(false, "V(a)"), (true, r#"(2+ac_stim("ac"))"#)] {
+            let call = inner.replace('@', input);
+            let external = if stim { 0.0 } else { 1.0 };
+            for temporary in [false, true] {
+                let (pre, value) = if temporary {
+                    (format!("t={call};"), "t")
+                } else {
+                    (String::new(), call.as_str())
+                };
+                for (tag, outer, slope, feedthrough) in [
+                    ("plain", "@", 1.0, 0.0),
+                    ("nonlin", "(1+@)*(1+@)", 2.0 * (1.0 + bias), 0.0),
+                    ("scale", "@*V(a)", 2.0, external * bias),
+                    ("star", "(@)*(@)", 2.0 * bias, 0.0),
+                ] {
+                    let id = format!("{name}/{stim}/{temporary}/{tag}");
+                    assert!(cases.insert(id.clone()), "duplicate {id}");
+                    let rhs = outer.replace('@', &format!("({value})"));
+                    let model = Model::new(&format!(
+                        "module dut(a,y); inout a,y; electrical a,y; real t;
+                         analog begin {pre} V(y)<+{rhs}; end endmodule"
+                    ));
+                    let deck = netlist(
+                        &model,
+                        &format!("X1 a y dut\nVa a 0 dc 2 ac {external}\nR1 y 0 1k\n"),
+                    );
+                    let gains = ac(&deck, &FREQ, "y");
+                    assert_eq!(gains.len(), FREQ.len(), "{id}");
+                    for (i, gain) in gains.into_iter().enumerate() {
+                        let expected = slope * transfer[i] + feedthrough;
+                        assert!(
+                            (gain - expected).norm() < 1e-7 * expected.norm().max(1.0),
+                            "{id} at {} Hz: {rhs} gave {gain}, expected {expected}",
+                            FREQ[i]
+                        );
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(cases.len(), 144);
+}
+
 /// `ac_stim` drives the AC sweep: magnitude one by default, the given
 /// magnitude and phase (in radians) otherwise, into a potential or out of a
 /// node as a current. It is zero in a transient run.

@@ -32,6 +32,53 @@ pub(crate) fn ac_stimulus_part(name: &str) -> Option<bool> {
 }
 
 impl SemanticAnalyzer {
+    pub(super) fn materializes_ac_stimulus(&self, call: &CallExpr) -> bool {
+        call.name == "ac_stim"
+            && !call.resolved_builtin
+            && self.user_function_for_call(call).is_none()
+            && !self.digital_function_names.contains(&call.name)
+    }
+
+    /// Keep the synthetic processes in a single assignment at the call site.
+    /// The grouped small-signal pass then differentiates the enclosing
+    /// expression at its DC bias, including nonlinear and stateful operators.
+    /// The static noise projection sees only the user's actual noise terms.
+    pub(super) fn materialize_ac_stimulus(
+        &mut self,
+        call: &CallExpr,
+        module: &mut AnalyzedModule,
+        sink: &mut Vec<AnalyzedStatement>,
+    ) -> CompileResult<Expression> {
+        let span = call.span;
+        let name = loop {
+            self.local_counter += 1;
+            let name = SmolStr::from(format!("$rspice$ac_stim$value${}", self.local_counter));
+            if !self.block_local_canonical_name_is_taken(module, &name) {
+                break name;
+            }
+        };
+        self.register_function_temp(module, name.clone(), VarType::Real, span)?;
+        // Resolve the intrinsic once. Its operands still pass through normal
+        // assignment lowering, including any side effects and active guard.
+        let value = Expression::Call(CallExpr {
+            resolved_builtin: true,
+            ..call.clone()
+        });
+        self.analyze_assignment(
+            &AssignmentStmt {
+                target: LValue::Variable {
+                    name: name.clone(),
+                    span,
+                },
+                value,
+                span,
+            },
+            module,
+            sink,
+        )?;
+        Ok(Expression::Identifier(Identifier { name, span }))
+    }
+
     /// Lower `ac_stim(...)` to the processes the module docs describe, or to
     /// zero when it names an analysis other than AC.
     pub(super) fn lower_ac_stimulus(&mut self, call: &CallExpr) -> CompileResult<Expression> {
@@ -63,6 +110,16 @@ impl SemanticAnalyzer {
                 );
             }
         };
+        for argument in [operand(1), operand(2)].into_iter().flatten() {
+            if matches!(argument, Expression::ArrayLiteral(_))
+                || self.infer_type(argument)? == ValueType::String
+            {
+                return invalid(
+                    "ac_stim magnitude and phase must be numeric scalars".into(),
+                    argument.span(),
+                );
+            }
+        }
         let magnitude = match operand(1) {
             Some(magnitude) => self.lower_expression(magnitude)?,
             None => Self::number_expr(1.0, span),

@@ -7678,6 +7678,9 @@ impl SemanticAnalyzer {
                 })?
             }
             Expression::Call(call) => {
+                if self.materializes_ac_stimulus(call) {
+                    return self.materialize_ac_stimulus(call, module, sink);
+                }
                 if self.may_have_origin_pole(call)
                     && let Some(output) = self.materialize_implicit_laplace(call, module, sink)?
                 {
@@ -7962,6 +7965,7 @@ impl SemanticAnalyzer {
             Expression::Call(call) => {
                 (call.name == "idt" && call.args.len() == 1)
                     || self.is_resettable_integral(call)
+                    || self.materializes_ac_stimulus(call)
                     || self.may_have_origin_pole(call)
                     || self
                         .user_function_for_call(call)

@@ -14,6 +14,83 @@ use support::DeviceFixture;
 
 const FREQUENCIES: [f64; 5] = [0.01, 0.3, 1.0, 3.0, 50.0];
 
+#[test]
+fn ac_stimulus_follows_guards_and_keeps_correlated_noise_separate() {
+    let source = module(
+        "a,b,c",
+        "real n, u;",
+        r#"n=white_noise(4,"shared");
+           u=ac_stim("ac",3,1.5707963267948966);
+           I(a)<+n + u-u + (V(c)>0 ? sin(2+ac_stim("ac",2,1.5707963267948966)) : 0);
+           I(b)<+2*n + u+u + ac_stim("tran",7);"#,
+    );
+    let fixture = DeviceFixture::compile(&source);
+    let mut device = fixture.device("X", &[1, 2, 3]);
+    assert!(device.has_ac_stimulus());
+    for control in [1.0, -1.0, 1.0] {
+        let bias = [0.0, 0.0, control];
+        device.update_all_voltages(&bias);
+        device.try_set_analysis_type(1).unwrap();
+        let stimulus = device.try_ac_stimulus(&bias).unwrap();
+        let mut gains = [Complex64::default(); 2];
+        for injection in stimulus.injections_at(1.0).unwrap() {
+            assert_eq!(injection.node_neg, 0);
+            gains[injection.node_pos - 1] += injection.gain;
+        }
+        // A positive flow out of the terminal is a negative RHS injection.
+        let a = if control > 0.0 {
+            -2.0 * 2.0_f64.cos()
+        } else {
+            0.0
+        };
+        assert!(
+            (gains[0] - Complex64::new(0.0, a)).norm() < 1e-12,
+            "{gains:?}"
+        );
+        assert!(
+            (gains[1] - Complex64::new(0.0, -6.0)).norm() < 1e-12,
+            "{gains:?}"
+        );
+
+        device.try_set_analysis_type(3).unwrap();
+        let noise = device.try_noise_processes_at_frequency(&bias, 1.0).unwrap();
+        assert_eq!(noise.len(), 1);
+        assert_eq!(noise[0].name, "shared");
+        assert_eq!(noise[0].psd, 4.0);
+        let mut gains = [Complex64::default(); 2];
+        for injection in &noise[0].injections {
+            assert_eq!(injection.node_neg, 0);
+            gains[injection.node_pos - 1] += injection.gain;
+        }
+        assert_eq!(gains, [Complex64::new(-1.0, 0.0), Complex64::new(-2.0, 0.0)]);
+    }
+}
+
+#[test]
+fn invalid_ac_stimulus_reports_the_authored_operand() {
+    use rspice_veriloga::{VerilogACompiler, compile_diagnostics};
+    for (call, offending) in [
+        ("ac_stim(7)", "7"),
+        (r#"ac_stim("ac","bad")"#, r#""bad""#),
+        (r#"ac_stim("ac",2,"bad")"#, r#""bad""#),
+        (r#"ac_stim("ac",2,0,1)"#, r#"ac_stim("ac",2,0,1)"#),
+    ] {
+        let source =
+            format!("module m(a); inout a; electrical a; analog I(a)<+sin(2+{call}); endmodule");
+        let error = VerilogACompiler::default()
+            .compile_runtime(&source, None)
+            .unwrap_err();
+        let diagnostics = compile_diagnostics(&source, &error);
+        assert_eq!(diagnostics.len(), 1, "{error}");
+        assert_eq!(diagnostics[0].code, "VA-SEM-INVALID-ANALOG-OPERATOR");
+        let span = diagnostics[0].span.as_ref().unwrap();
+        assert_eq!(
+            &source[span.byte_start as usize..span.byte_end as usize],
+            offending
+        );
+    }
+}
+
 type Admittance = BTreeMap<(usize, usize), Complex64>;
 
 fn module(ports: &str, declarations: &str, body: &str) -> String {
