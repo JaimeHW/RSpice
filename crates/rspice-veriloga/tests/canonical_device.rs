@@ -1202,6 +1202,22 @@ fn generated_portable_transcendentals_preserve_default_and_stamp_bits() {
         body.push_str(&format!("if (mode=={i}) I(x)<+{op}({arg}+V(x));"));
         expected.push(bits);
     }
+    // MPFR-256 at exact binary64 inputs. Multiplying rounded intermediate
+    // products, including x*sqrt(x), changes the final bit on these cases.
+    for (x, p, bits) in [
+        ("0.05", "1.5", 0x3f86_e5b7_d166_57e2),
+        ("0.03", "3", 0x3efc_4fc1_df33_00dd),
+        ("0.01", "4", 0x3e45_798e_e230_8c3a),
+        ("0.03", "5", 0x3e5a_1788_7bc7_c917),
+        ("0.03", "6", 0x3e09_0c5a_106d_dfc4),
+        ("0.03", "7", 0x3db8_0bdb_94e4_5bef),
+        ("0.03", "8", 0x3d67_159f_992d_250e),
+    ] {
+        let i = expected.len();
+        params.push_str(&format!("parameter real y{i}=pow({x},{p});"));
+        body.push_str(&format!("if (mode=={i}) I(x)<+pow(abs({x}+V(x)),{p});"));
+        expected.push(bits);
+    }
     let source = format!(
         "module t(x); inout x; electrical x;
         parameter integer mode=0; {params}

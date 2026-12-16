@@ -17,9 +17,9 @@
 //!
 //! ## Powers
 //!
-//! `pow(x, k)` for a constant `k` becomes multiplication or `sqrt` where it can.
-//! The corpus emits `.powf()` for exponents like 2 and 0.5 thousands of times
-//! over, and a `powf` call is roughly twenty times a multiply.
+//! Constant powers use the same exact shortcuts as the shared scalar kernel.
+//! A product of rounded intermediates can shift a residual by many ulps
+//! when a model subtracts two nearby values.
 //!
 //! ## Elimination is dominator-scoped
 //!
@@ -448,8 +448,8 @@ impl Optimizer {
 
     /// Rewrite `pow(x, k)` for a constant `k` into cheaper operations.
     ///
-    /// The result keeps its own id, so nothing referring to it has to change;
-    /// only the intermediate products are new, and they are appended before it.
+    /// The result keeps its own id. A half power can insert a square root
+    /// just before it to normalize the sign of zero.
     fn lower_power(&mut self, value: ValueId, emitted: &mut Vec<CfgInstruction>) -> bool {
         let CfgValueKind::Binary {
             op: CfgBinaryOp::Pow,
@@ -488,30 +488,14 @@ impl Optimizer {
             };
             return true;
         }
-        if exponent == 1.5 && self.nonnegative_or_nan(base, &mut 64) {
-            let root = self.push_unary(emitted, CfgUnaryOp::Sqrt, base);
-            self.values[usize::from(value)].kind = CfgValueKind::Binary {
-                op: CfgBinaryOp::Mul,
-                left: base,
-                right: root,
-            };
-            return true;
-        }
-
-        // Multiply chains only while they stay shorter than the call they
-        // replace; past that a `powf` is both smaller and more accurate.
-        let integral = exponent.round();
-        if integral != exponent || !(2.0..=8.0).contains(&integral) {
+        // A square has just one rounding. Higher powers and x*sqrt(x)
+        // introduce intermediate roundings that the portable kernel avoids.
+        if exponent != 2.0 {
             return false;
-        }
-        let count = integral as usize;
-        let mut product = base;
-        for _ in 1..count - 1 {
-            product = self.push(emitted, CfgBinaryOp::Mul, product, base);
         }
         self.values[usize::from(value)].kind = CfgValueKind::Binary {
             op: CfgBinaryOp::Mul,
-            left: product,
+            left: base,
             right: base,
         };
         true
@@ -983,18 +967,6 @@ impl Optimizer {
 
     fn real_constant(&mut self, constant: f64) -> ValueId {
         self.new_value(CfgValueType::Real, CfgValueKind::RealConstant(constant))
-    }
-
-    fn push(
-        &mut self,
-        emitted: &mut Vec<CfgInstruction>,
-        op: CfgBinaryOp,
-        left: ValueId,
-        right: ValueId,
-    ) -> ValueId {
-        let id = self.new_value(CfgValueType::Real, CfgValueKind::Binary { op, left, right });
-        emitted.push(CfgInstruction { result: id });
-        id
     }
 
     fn push_unary(
