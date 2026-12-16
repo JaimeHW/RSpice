@@ -182,54 +182,41 @@ pub struct ProjectSourceExport {
     pub files: Vec<VirtualSourceFile>,
 }
 
-/// Check every edge against the actual exported names. An include must name
-/// the same file both on a case-sensitive filesystem and on Windows. The
-/// chosen directory must stay within the export even for a failed lookup.
-fn verify_export_paths(
-    prefix: &str,
-    roots: &[String],
-    closure: &rspice_veriloga::VirtualSourceClosure,
-) -> Result<(), String> {
-    use rspice_veriloga::SourceDocumentOrigin;
-    use std::collections::HashMap;
+/// Project preprocessing records include edges, but a table or noise spectrum
+/// contributes only its selected document. Replay those lookups through the
+/// same preprocessor before shortening a file-backed bundle's paths.
+struct ExportPaths<'a> {
+    prefix: &'a str,
+    roots: &'a [String],
+    files: std::collections::HashMap<String, &'a rspice_veriloga::VirtualSourceDependency>,
+    limits: rspice_veriloga::SourceProviderLimits,
+}
 
-    fn relative<'a>(path: &'a str, prefix: &str) -> &'a str {
-        if path == prefix.trim_end_matches('/') {
-            ""
-        } else {
-            path.strip_prefix(prefix).unwrap_or(path)
-        }
-    }
-    let files: HashMap<_, _> = closure
-        .dependency_closure
-        .iter()
-        .filter(|doc| doc.origin == SourceDocumentOrigin::Provider)
-        .map(|doc| relative(&doc.logical_path, prefix))
-        .map(|path| (path.to_lowercase(), path))
-        .collect();
-    for path in files.keys() {
-        for (at, _) in path.match_indices('/') {
-            if files.contains_key(&path[..at]) {
-                return Err(format!(
-                    "Cannot export '{path}' because a directory name collides with a file."
-                ));
+impl<'a> ExportPaths<'a> {
+    fn lookup(
+        &self,
+        including: &str,
+        requested: &str,
+        prefix: &str,
+    ) -> Result<Option<&'a rspice_veriloga::VirtualSourceDependency>, String> {
+        fn relative<'p>(path: &'p str, prefix: &str) -> &'p str {
+            if path == prefix.trim_end_matches('/') {
+                ""
+            } else {
+                path.strip_prefix(prefix).unwrap_or(path)
             }
         }
-    }
-    for edge in &closure.include_graph {
-        let requested = &edge.requested_path;
-        let source = relative(&edge.including_path, prefix);
+        let source = relative(including, prefix);
         let refusal = |detail: &str| {
-            format!("Cannot export the include '{requested}' from '{source}' losslessly. {detail}")
+            format!("Cannot export '{requested}' from '{source}' losslessly. {detail}")
         };
         if requested.starts_with('/') || requested.contains(['\\', ':']) {
             return Err(refusal("Use a relative path with forward slashes."));
         }
         let parent = source.rsplit_once('/').map_or("", |(parent, _)| parent);
         let directories = std::iter::once(parent)
-            .chain(roots.iter().map(|root| relative(root, prefix)))
+            .chain(self.roots.iter().map(|root| relative(root, prefix)))
             .chain(std::iter::once(""));
-        let mut winner = None;
         for directory in directories {
             let mut parts: Vec<_> = directory
                 .split('/')
@@ -246,24 +233,137 @@ fn verify_export_paths(
                     _ => parts.push(part),
                 }
             }
-            let candidate = parts.join("/");
-            if let Some(&actual) = files.get(&candidate.to_lowercase()) {
-                if candidate != actual {
+            let candidate = format!("{prefix}{}", parts.join("/"));
+            if let Some(&actual) = self.files.get(&candidate.to_lowercase()) {
+                if candidate != actual.logical_path {
                     return Err(refusal(&format!(
-                        "The spelling differs in case from '{actual}'."
+                        "The spelling differs in case from '{}'.",
+                        actual.logical_path
                     )));
                 }
-                winner = Some(actual);
-                break;
+                return Ok(Some(actual));
             }
         }
-        let expected = relative(&edge.included_path, prefix);
-        // A built-in is selected only when no exported file wins.
-        if winner != files.get(&expected.to_lowercase()).copied() {
-            return Err(refusal(&format!(
-                "The exported search would no longer select '{expected}'."
-            )));
+        Ok(None)
+    }
+}
+
+impl rspice_veriloga::SourceProvider for ExportPaths<'_> {
+    fn limits(&self) -> rspice_veriloga::SourceProviderLimits {
+        self.limits
+    }
+
+    fn load_root(
+        &self,
+        root: &std::path::Path,
+    ) -> Result<rspice_veriloga::SourceDocument, rspice_veriloga::PreprocessorError> {
+        let file = self
+            .files
+            .get(&root.to_string_lossy().to_lowercase())
+            .ok_or_else(|| {
+                rspice_veriloga::PreprocessorError::new(
+                    "Missing export root",
+                    Some(root.to_path_buf()),
+                    0,
+                )
+            })?;
+        Ok(rspice_veriloga::SourceDocument::provided(
+            &file.logical_path,
+            &file.source,
+        ))
+    }
+
+    fn resolve_include(
+        &self,
+        including: Option<&std::path::Path>,
+        _paths: &[std::path::PathBuf],
+        requested: &str,
+    ) -> Result<Option<rspice_veriloga::SourceDocument>, rspice_veriloga::PreprocessorError> {
+        let source = including
+            .and_then(std::path::Path::to_str)
+            .unwrap_or_default();
+        let error = |message: String| {
+            rspice_veriloga::PreprocessorError::new(
+                message,
+                including.map(std::path::Path::to_path_buf),
+                0,
+            )
+        };
+        let original = self.lookup(source, requested, "").map_err(&error)?;
+        if !self.prefix.is_empty() {
+            let relocated = self
+                .lookup(source, requested, self.prefix)
+                .map_err(&error)?;
+            if original.map(|f| &f.logical_path) != relocated.map(|f| &f.logical_path) {
+                return Err(error(format!(
+                    "Cannot export '{requested}' from '{source}' without changing the selected file."
+                )));
+            }
         }
+        Ok(original
+            .map(|doc| rspice_veriloga::SourceDocument::provided(&doc.logical_path, &doc.source)))
+    }
+}
+
+/// Check every edge against the actual exported names. An include must name
+/// the same file both on a case-sensitive filesystem and on Windows. The
+/// chosen directory must stay within the export even for a failed lookup.
+fn verify_export_paths(
+    prefix: &str,
+    roots: &[String],
+    closure: &rspice_veriloga::VirtualSourceClosure,
+    resources: Option<&VerilogACompiler>,
+) -> Result<(), String> {
+    use rspice_veriloga::SourceDocumentOrigin;
+    let limits = project_virtual_compile_limits();
+    let paths = ExportPaths {
+        prefix,
+        roots,
+        files: closure
+            .dependency_closure
+            .iter()
+            .filter(|doc| doc.origin == SourceDocumentOrigin::Provider)
+            .map(|doc| (doc.logical_path.to_lowercase(), doc))
+            .collect(),
+        limits: rspice_veriloga::SourceProviderLimits {
+            max_dependencies: closure.dependency_closure.len(),
+            max_total_source_bytes: closure
+                .dependency_closure
+                .iter()
+                .map(|file| file.source.len())
+                .sum(),
+            max_include_depth: limits.max_include_depth,
+            max_expanded_bytes: limits.max_expanded_bytes,
+        },
+    };
+    for path in paths.files.keys() {
+        for (at, _) in path.match_indices('/') {
+            if paths.files.contains_key(&path[..at]) {
+                return Err(format!(
+                    "Cannot export '{path}' because a directory name collides with a file."
+                ));
+            }
+        }
+    }
+    for edge in &closure.include_graph {
+        let winner = paths.lookup(&edge.including_path, &edge.requested_path, prefix)?;
+        // A built-in is selected only when no exported file wins.
+        let expected = paths.files.get(&edge.included_path.to_lowercase()).copied();
+        if winner.map(|f| &f.logical_path) != expected.map(|f| &f.logical_path) {
+            return Err(format!(
+                "Cannot export the include '{}' from '{}' losslessly. The exported search would no longer select '{}'.",
+                edge.requested_path, edge.including_path, edge.included_path
+            ));
+        }
+    }
+    if let Some(compiler) = resources {
+        let root = closure
+            .dependency_closure
+            .first()
+            .ok_or("Missing export root")?;
+        compiler
+            .provider_source_dependencies(&paths, std::path::Path::new(&root.logical_path))
+            .map_err(|error| error.to_string())?;
     }
     Ok(())
 }
@@ -308,7 +408,8 @@ pub fn export_project_veriloga_source(
     }
     let profile = resolve_veriloga_build_profile(bundle)?.profile;
     let sealed = project_bundle_as_virtual_with_profile(bundle, &profile)?;
-    let (text, closure) = VerilogACompiler::new(profile.compiler_options())
+    let compiler = VerilogACompiler::new(profile.compiler_options());
+    let (text, closure) = compiler
         .preprocess_virtual_source(&sealed, project_virtual_compile_limits())
         .map_err(|error| error.to_string())?;
     let syntax = parse_syntax(sealed.root_path(), &text)?;
@@ -346,12 +447,16 @@ pub fn export_project_veriloga_source(
     }
     // Some requests rely on the entire logical path from the bundle root,
     // even when every reached file sits under one common directory.
-    if let Err(error) = verify_export_paths(prefix, sealed.include_paths(), &closure) {
+    // Only file-dependent operators need the extra pass. The compiler
+    // chooses the actual names, including nested macros and string parameters.
+    let resources =
+        (text.contains("$table_model") || text.contains("noise_table")).then_some(&compiler);
+    if let Err(error) = verify_export_paths(prefix, sealed.include_paths(), &closure, resources) {
         if prefix.is_empty() {
             return Err(error);
         }
         prefix = "";
-        verify_export_paths(prefix, sealed.include_paths(), &closure)?;
+        verify_export_paths(prefix, sealed.include_paths(), &closure, resources)?;
     }
     let relocate = |path: &str| {
         if path == prefix.trim_end_matches('/') {

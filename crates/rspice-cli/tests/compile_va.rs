@@ -72,6 +72,100 @@ fn exported_lookups_keep_bundle_root_and_local_shadows_or_refuse_the_card() {
 }
 
 #[test]
+fn exported_table_and_noise_lookups_survive_bundle_prefix_shortening() {
+    use rspice_design::project_sources::{
+        ProjectSourceBundle, ProjectSourceDependency, ProjectSourceFile, ProjectSourceOwner,
+        project_veriloga_bundle_source_key,
+    };
+    use rspice_simulation::project_veriloga::source_profile::export_project_veriloga_source;
+    let project = rspice_vocabulary::product::ProjectId::new();
+    let root = "proj/models/amp.va";
+    let source = |grid: &str, noise: &str| {
+        format!(
+            r#"module amp(x,y);
+        inout x,y; electrical x,y;
+        parameter string path="{grid}";
+        analog begin
+            I(y)<+V(y)-$table_model(V(x),path,"1L");
+            I(y)<+noise_table("{noise}","measured");
+        end
+    endmodule
+    "#
+        )
+    };
+    let grid = "proj/models/curve.tbl";
+    let noise = "proj/models/noise.dat";
+    let mut bundle = ProjectSourceBundle::try_new(
+        ProjectSourceOwner::ProjectWide,
+        root,
+        source(grid, noise),
+        [
+            ProjectSourceFile::try_new(grid, "0 0\n2 6\n").unwrap(),
+            ProjectSourceFile::try_new(noise, "1 1e-13\n10 1e-12\n").unwrap(),
+        ],
+        [grid, noise].map(|file| ProjectSourceDependency::try_new(root, file).unwrap()),
+    )
+    .unwrap();
+    bundle.set_file(Some(std::path::Path::new(root)), None);
+    let export = |bundle: &ProjectSourceBundle| {
+        let key = project_veriloga_bundle_source_key(project, bundle, "amp").unwrap();
+        export_project_veriloga_source(
+            project,
+            bundle,
+            &format!(".veriloga \"{key}\" gain"),
+            "cell",
+        )
+    };
+    for (grid_path, noise_path, expected, dir_name) in [
+        (
+            grid,
+            "noise.dat",
+            "cell/proj/models/amp.va",
+            "export_root_table",
+        ),
+        (
+            "curve.tbl",
+            noise,
+            "cell/proj/models/amp.va",
+            "export_root_noise",
+        ),
+        ("curve.tbl", "noise.dat", "cell/amp.va", "export_local_data"),
+    ] {
+        bundle
+            .replace_file_content(root, source(grid_path, noise_path))
+            .unwrap();
+        let out = export(&bundle).unwrap();
+        assert_eq!(out.files.len(), 3);
+        assert!(
+            out.files.iter().any(|file| file.logical_path == expected),
+            "{out:?}"
+        );
+        let dir = common::test_dir(dir_name);
+        for file in out.files {
+            let path = dir.join(file.logical_path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, file.source).unwrap();
+        }
+        run_usage(
+            &dir,
+            [&out.directive, "X1 x y gain"],
+            "Vx x 0 1\n.op",
+            &[("y", 3.)],
+        );
+    }
+    for (grid_path, noise_path, wrong) in [
+        ("CURVE.tbl", "noise.dat", "CURVE.tbl"),
+        ("curve.tbl", "NOISE.dat", "NOISE.dat"),
+    ] {
+        bundle
+            .replace_file_content(root, source(grid_path, noise_path))
+            .unwrap();
+        let refusal = export(&bundle).unwrap_err();
+        assert!(refusal.contains(wrong), "{refusal}");
+    }
+}
+
+#[test]
 fn saved_project_profiles_survive_relocation_worker_compile_and_source_export() {
     use rspice_design::project_sources::{
         ProjectSourceBundle, ProjectSourceDependency, ProjectSourceFile, ProjectSourceOwner,
