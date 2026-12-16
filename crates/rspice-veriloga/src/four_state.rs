@@ -77,7 +77,7 @@ impl FourStateBit {
 ///
 /// A literal is stored as one entry per bit, so an unbounded width is an
 /// unbounded allocation driven by source text.
-pub const MAX_FOUR_STATE_WIDTH: u32 = 65_536;
+pub const MAX_FOUR_STATE_WIDTH: u32 = 131_072;
 
 /// Width given to an unsized four-state literal (`'bx`) when nothing wider
 /// asks for it.

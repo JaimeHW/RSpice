@@ -163,7 +163,7 @@ pub(in crate::semantic) fn terminal(
                 msb: integer(msb, constants, time_scale)?,
                 lsb: integer(lsb, constants, time_scale)?,
             };
-            if range.width() > MAX_DIGITAL_VECTOR_WIDTH {
+            if range.width() > MAX_PHYSICAL_LANES {
                 return Err(error(
                     "physical branch selection exceeds the lane limit",
                     span,

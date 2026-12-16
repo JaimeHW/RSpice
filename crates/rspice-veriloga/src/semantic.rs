@@ -556,12 +556,9 @@ const PORT_WITHOUT_DIRECTION_CODE: &str = "VA-SEM-PORT-NO-DIRECTION";
 /// Diagnostic code for a parameter whose default is outside its range.
 const DEFAULT_OUTSIDE_RANGE_CODE: &str = "VA-SEM-DEFAULT-OUTSIDE-RANGE";
 
-/// Widest packed vector this front end will resolve.
-///
-/// Nothing materializes a bit per entry yet, but a declared width becomes an
-/// allocation the moment a later wave lowers one, and the bound belongs with
-/// the declaration that produced it.
-pub(crate) const MAX_DIGITAL_VECTOR_WIDTH: u32 = 65_536;
+/// One limit for packed literals, operands, and the signal that holds them.
+/// The width is a bit count, independent of physical lanes or array depth.
+pub(crate) const MAX_DIGITAL_VECTOR_WIDTH: u32 = crate::four_state::MAX_FOUR_STATE_WIDTH;
 
 pub(crate) mod ac_stimulus;
 mod analog_events;

@@ -96,7 +96,7 @@ impl ConnectionScope {
             }
             None => bounds,
         };
-        if selected.width() > MAX_DIGITAL_VECTOR_WIDTH {
+        if selected.width() > MAX_PHYSICAL_LANES {
             return Err(error(
                 "physical port connection exceeds the lane limit",
                 span,

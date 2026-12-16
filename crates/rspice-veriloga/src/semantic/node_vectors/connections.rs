@@ -311,7 +311,7 @@ impl ConnectionScope {
                     let msb = self.coordinate(&select.msb)?;
                     let lsb = self.coordinate(&select.lsb)?;
                     let range = VectorBounds { msb, lsb };
-                    if range.width() > MAX_DIGITAL_VECTOR_WIDTH {
+                    if range.width() > MAX_PHYSICAL_LANES {
                         return Err(error(
                             "physical port connection exceeds the lane limit",
                             span,
@@ -341,7 +341,7 @@ impl ConnectionScope {
                 _ => output.push(actual.clone()),
             }
         }
-        if output.len() > MAX_DIGITAL_VECTOR_WIDTH as usize {
+        if output.len() > MAX_PHYSICAL_LANES as usize {
             return Err(error(
                 "physical port connection exceeds the lane limit",
                 span,
@@ -367,7 +367,7 @@ impl ConnectionScope {
                         ));
                     }
                     let count = self.coordinate(&replication.count)?;
-                    if count <= 0 || count > i64::from(MAX_DIGITAL_VECTOR_WIDTH) {
+                    if count <= 0 || count > i64::from(MAX_PHYSICAL_LANES) {
                         return Err(error(
                             "port concatenation repetition must be positive and bounded",
                             replication.count.span(),
@@ -379,7 +379,7 @@ impl ConnectionScope {
                         .len()
                         .checked_mul(count as usize)
                         .and_then(|length| length.checked_add(output.len()));
-                    if length.is_none_or(|length| length > MAX_DIGITAL_VECTOR_WIDTH as usize) {
+                    if length.is_none_or(|length| length > MAX_PHYSICAL_LANES as usize) {
                         return Err(error(
                             "physical port concatenation exceeds the lane limit",
                             replication.count.span(),

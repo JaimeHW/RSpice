@@ -78,7 +78,7 @@ impl ConnectionScope {
                 actual.span(),
             ));
         }
-        if output.len().saturating_add(range.width() as usize) > MAX_DIGITAL_VECTOR_WIDTH as usize {
+        if output.len().saturating_add(range.width() as usize) > MAX_PHYSICAL_LANES as usize {
             return Err(error(
                 "real bus connection exceeds the lane limit",
                 actual.span(),

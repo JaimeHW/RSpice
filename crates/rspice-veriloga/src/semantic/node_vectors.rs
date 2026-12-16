@@ -10,6 +10,9 @@ pub(super) use connections::{ConnectionScope, bind as bind_connections};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
+/// Each physical lane adds a separate node and associated solver state.
+const MAX_PHYSICAL_LANES: u32 = 65_536;
+
 #[derive(Debug, Clone)]
 pub(crate) struct NodeVector {
     pub bounds: VectorBounds,
@@ -88,9 +91,9 @@ fn bounds(
         msb: integer(&range.msb, constants, time_scale)?,
         lsb: integer(&range.lsb, constants, time_scale)?,
     };
-    if result.width() > MAX_DIGITAL_VECTOR_WIDTH {
+    if result.width() > MAX_PHYSICAL_LANES {
         return Err(error(
-            format!("physical vector width exceeds {MAX_DIGITAL_VECTOR_WIDTH} lanes"),
+            format!("physical vector width exceeds {MAX_PHYSICAL_LANES} lanes"),
             range.span,
         ));
     }

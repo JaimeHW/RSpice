@@ -30,7 +30,7 @@ impl ConnectionScope {
                 "a mixed bus connection requires scalar physical or four-state digital lanes; real values cannot be concatenated",
                 actual.span(),
             ))?;
-            if width > MAX_DIGITAL_VECTOR_WIDTH {
+            if width > MAX_PHYSICAL_LANES {
                 return Err(error(
                     "physical port connection exceeds the lane limit",
                     actual.span(),
@@ -96,7 +96,7 @@ impl ConnectionScope {
                 }
                 ArrayLiteralElement::Replication(replication) => {
                     let count = self.coordinate(&replication.count)?;
-                    if count < 0 || count > i64::from(MAX_DIGITAL_VECTOR_WIDTH) {
+                    if count < 0 || count > i64::from(MAX_PHYSICAL_LANES) {
                         return Err(error(
                             "port concatenation repetition must be nonnegative and bounded",
                             replication.span,
@@ -110,7 +110,7 @@ impl ConnectionScope {
                     )?;
                     let count = count as usize;
                     let length = repeated.len().checked_mul(count);
-                    if length.is_none_or(|length| length > MAX_DIGITAL_VECTOR_WIDTH as usize) {
+                    if length.is_none_or(|length| length > MAX_PHYSICAL_LANES as usize) {
                         return Err(error(
                             "physical port concatenation exceeds the lane limit",
                             replication.span,
@@ -135,7 +135,7 @@ impl ConnectionScope {
             if lanes
                 .len()
                 .checked_add(added.len())
-                .is_none_or(|length| length > MAX_DIGITAL_VECTOR_WIDTH as usize)
+                .is_none_or(|length| length > MAX_PHYSICAL_LANES as usize)
             {
                 return Err(error(
                     "physical port concatenation exceeds the lane limit",
