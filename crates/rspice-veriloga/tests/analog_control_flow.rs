@@ -375,3 +375,97 @@ fn mixed_signs_recover_unsigned_32_bit_results_at_real_conversion() {
         check(&mut device, input, expected, 0.);
     }
 }
+
+fn mixed_case(
+    declarations: &str,
+    body: &str,
+    mut source_bit: impl FnMut(&str, i64) -> char,
+) -> f64 {
+    use rspice_veriloga_runtime::array_index::PACKED_CHUNK_BITS;
+    let f = DeviceFixture::compile_with(
+        &format!(
+            "module dut(p); inout p; electrical p;
+            {declarations}
+            analog begin {body} end endmodule"
+        ),
+        rspice_veriloga::CompilerOptions {
+            enable_ams: true,
+            ..Default::default()
+        },
+    );
+    let mut device = f.device("X", &[1]);
+    let hir = &f.canonical_ir.hir;
+    for selection in &hir.discrete_selections {
+        assert!(
+            selection.encoded,
+            "case operands must retain all four bit states"
+        );
+        let mut encoded = 0_u32;
+        for pos in 0..selection.width {
+            let bit = source_bit(&selection.signal, selection.lsb + i64::from(pos));
+            if matches!(bit, '1' | 'x') {
+                encoded |= 1 << pos;
+            }
+            if matches!(bit, '0' | '1') {
+                encoded |= 1 << (pos + PACKED_CHUNK_BITS);
+            }
+        }
+        let [number, valid] = *hir
+            .discrete_inputs
+            .iter()
+            .find(|pair| pair[0] == selection.value)
+            .unwrap();
+        device
+            .sample_discrete_state(usize::from(number), encoded.into())
+            .unwrap();
+        device
+            .sample_discrete_state(usize::from(valid), 1.)
+            .unwrap();
+    }
+    device.update_voltages(&[0.]);
+    device.try_evaluate().unwrap()[0]
+}
+
+#[test]
+fn case_comparisons_extend_unbased_fills_without_changing_sized_literals() {
+    for width in [1, 4, 37] {
+        for bit in ['0', '1', 'x', 'z'] {
+            let body = format!(
+                "case (data) '{bit}: a=1; default: a=0; endcase
+                 case ('{bit}) data: b=1; default: b=0; endcase
+                 I(p)<+a+b+(data==='{bit})+('{bit}===data)+(data!=='{bit})*10+('{bit}!==data)*10+
+                    (data===1'b{bit})*100+(data==={width}'b{full})*1000+
+                    ('{bit}==={width}'b{full})*10000;",
+                full = bit.to_string().repeat(width)
+            );
+            let declarations = format!("reg [{}:0] data; integer a,b;", width - 1);
+            let one_bit = width == 1 || bit == '0';
+            assert_eq!(
+                mixed_case(&declarations, &body, |_, _| bit),
+                11004. + if one_bit { 100. } else { 0. },
+                "{width} bits of {bit}"
+            );
+            let mismatch = if bit == '0' { '1' } else { '0' };
+            assert_eq!(
+                mixed_case(&declarations, &body, |_, _| mismatch),
+                10020.,
+                "{width} bits of {mismatch}"
+            );
+        }
+    }
+}
+
+#[test]
+fn packed_memory_case_reads_keep_selected_unknown_bits() {
+    let value = mixed_case(
+        "reg [3:0] data[0:1]; integer a;",
+        "case (data[1][1:0]) 'z: a=1; default: a=0; endcase
+         I(p)<+(data[0][0]===1'bx)+10*(data[1][0]===1'bz)+100*(data[0][0]!==data[1][0])+1000*a;",
+        |name, pos| match (name, pos) {
+            ("data[0]", 0) => 'x',
+            ("data[1]", 0 | 1) => 'z',
+            _ => '0',
+        },
+    );
+    assert_eq!(value, 1111.);
+}
