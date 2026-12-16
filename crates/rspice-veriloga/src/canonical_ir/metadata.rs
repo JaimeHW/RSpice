@@ -322,7 +322,8 @@ use smol_str::SmolStr;
 /// Version 212 reserves digital scheduling metadata for runtime transition delays.
 /// Version 213 separates standalone IEEE keyword and parameter semantics,
 /// expands packed widths and updates digital elaboration and binding.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 213;
+/// Version 215 adds indexed activation slots for automatic arrays.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 215;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

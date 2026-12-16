@@ -124,7 +124,7 @@ package. Cargo consumers of the generated models get it via the runtime.
 ### Capability matrix
 
 This snapshot covers RSpice 0.1.0 as of 2026-12-16 with
-[canonical IR 213](src/canonical_ir/metadata.rs) and
+[canonical IR 215](src/canonical_ir/metadata.rs) and
 [browser JIT ABI 22, emitter 72](src/wasm_jit/mod.rs). For a particular run, record the
 target, build features and [reported backend](../rspice-core/tests/veriloga/execution_backends.rs).
 
