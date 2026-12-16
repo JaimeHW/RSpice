@@ -243,7 +243,7 @@ pub enum Commands {
     /// Display netlist information without simulating
     Info(InfoArgs),
 
-    /// Compile a Verilog-A or Verilog-AMS module
+    /// Check a Verilog-A, Verilog-AMS or supported digital module
     ///
     /// Check the interface by default. Use --backend native to construct an
     /// executable with default parameters. Use run to simulate the circuit.
@@ -839,8 +839,11 @@ pub enum CompileVaBackend {
     Native,
 }
 
-/// Arguments for the `compile-va` subcommand
+/// Arguments for the compile-va subcommand.
 #[derive(Args, Debug)]
+#[command(
+    after_help = "The default checks the source and reports the module interface. Use --show-usage for netlist cards. A successful check can still fail executable construction, parameter binding or analysis.\n\nUse --backend native to require native JIT construction at the module defaults. Use rspice run on a deck to exercise actual parameters, mixed events and analysis support. Browser WebAssembly and offline Rust generation have separate qualification paths.\n\nVerilog-AMS 2.4, IEEE 1364-2005 digital and IEEE 1800-2017 SystemVerilog are supported in subsets. See crates/rspice-veriloga/README.md for syntax, extensions and limits."
+)]
 pub struct CompileVaArgs {
     /// Verilog-A, Verilog-AMS, Verilog or supported SystemVerilog source file
     #[arg(value_name = "FILE")]

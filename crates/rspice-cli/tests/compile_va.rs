@@ -1728,3 +1728,66 @@ fn a_module_built_from_spice_primitives_compiles_as_a_run_reads_it() {
         .unwrap();
     assert!(output.status.success(), "{output:?}");
 }
+
+#[test]
+fn compile_help_distinguishes_source_checks_native_qualification_and_deck_execution() {
+    let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
+        .args(["compile-va", "--help"])
+        .output()
+        .unwrap();
+    common::passed(&output);
+    let help = String::from_utf8(output.stdout).unwrap();
+    let normalized = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    for term in [
+        "module interface",
+        "--backend native",
+        "rspice run",
+        "offline Rust",
+        "supported in subsets",
+    ] {
+        assert!(normalized.contains(term), "{normalized}");
+    }
+}
+
+#[test]
+fn runtime_only_event_validation_reports_the_source_and_a_working_replacement() {
+    let root = common::test_dir("clock_subscription");
+    let module = root.join("sample.vams");
+    let deck = root.join("sample.cir");
+    let source = "module top(p); inout p; electrical p; reg data; real count;\ninitial data=0;\nanalog begin\n @($time ^ data) count=count+1;\n V(p)<+count;\nend\nendmodule\n";
+    std::fs::write(&module, source).unwrap();
+    std::fs::write(
+        &deck,
+        "Signal subscription\n.va \"sample.vams\"\nR1 x 0 1k\nX1 x top\n.tran 1p 5p\n.end\n",
+    )
+    .unwrap();
+    common::passed(&common::quiet_json_errors(&[
+        "compile-va",
+        module.to_str().unwrap(),
+    ]));
+    let run = || common::quiet_json_errors(&["run", deck.to_str().unwrap(), "--no-store"]);
+    let refused = run();
+    assert!(!refused.status.success());
+    let report = common::stderr_document(&refused);
+    let diagnostic = &report["error"]["diagnostics"][0];
+    assert!(
+        diagnostic["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("sample.vams"),
+        "{report}"
+    );
+    assert_eq!(diagnostic["line"], 4, "{report}");
+    assert_eq!(diagnostic["column"], 4, "{report}");
+    let message = diagnostic["message"].as_str().unwrap();
+    assert!(
+        message.contains("host state")
+            && message.contains("signal change")
+            && message.contains("timer"),
+        "{message}"
+    );
+    for replacement in ["data", "timer(1p, 1p)"] {
+        std::fs::write(&module, source.replace("$time ^ data", replacement)).unwrap();
+        common::passed(&run());
+    }
+}

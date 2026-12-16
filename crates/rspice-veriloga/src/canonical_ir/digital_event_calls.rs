@@ -203,7 +203,7 @@ pub(super) fn dependencies(
         return Err("analog event expression cannot capture process state".into());
     }
     if requires_host(function) {
-        return Err("analog event expressions must be pure and independent of host state".into());
+        return Err("analog event expressions must be pure and independent of host state. Subscribe to a signal change or use @(timer(...)) for scheduled sampling".into());
     }
     let direct = digital_validate::expression_dependencies(function, result)?;
     let order = callees(function, routines)?;
@@ -225,7 +225,7 @@ pub(super) fn dependencies(
         let body = &routine.function;
         if requires_host(body) {
             return Err(format!(
-                "analog event function `{}` must be pure and independent of host state",
+                "analog event function `{}` must be pure and independent of host state. Subscribe to a signal change or use @(timer(...)) for scheduled sampling",
                 routine.name
             ));
         }
