@@ -4117,8 +4117,33 @@ impl SemanticAnalyzer {
             }
             AnalogStatement::While(while_stmt) => {
                 self.dynamic_analog_operator_guard_depth += 1;
-                let condition =
-                    self.lower_expression_with_side_effects(&while_stmt.condition, module, sink);
+                // A test that extracts a function body or a conversion into
+                // statements has to execute those statements at every visit,
+                // including the final false test. Emit the same source test
+                // at entry and on the sole back edge. Pure expressions keep
+                // their direct loop-header representation.
+                let mut retest = None;
+                let condition = if self
+                    .expression_contains_output_function_call(&while_stmt.condition)
+                {
+                    self.local_counter += 1;
+                    let name: SmolStr = format!("$rspice$while_test{}", self.local_counter).into();
+                    let span = while_stmt.condition.span();
+                    self.register_function_temp(module, name.clone(), VarType::Real, span)?;
+                    let update = AnalogStatement::Assignment(AssignmentStmt {
+                        target: LValue::Variable {
+                            name: name.clone(),
+                            span,
+                        },
+                        value: while_stmt.condition.clone(),
+                        span,
+                    });
+                    let initial = self.analyze_statement(&update, module, sink);
+                    retest = Some(update);
+                    initial.map(|()| Expression::Identifier(Identifier { name, span }))
+                } else {
+                    self.lower_expression_with_side_effects(&while_stmt.condition, module, sink)
+                };
                 let result =
                     condition.and_then(|condition| match self.eval_const_invariant(&condition) {
                         Some(0.0) => Ok(()), // statically dead loop
@@ -4149,7 +4174,7 @@ impl SemanticAnalyzer {
                             let condition = self.fold_guard_into_condition(condition);
                             let outermost = self.open_loop_contributions();
                             let (body, regions) =
-                                self.analyze_loop_body(&while_stmt.body, None, module)?;
+                                self.analyze_loop_body(&while_stmt.body, retest.as_ref(), module)?;
                             let contributions = self.take_loop_contributions(outermost);
                             self.record_region(AnalyzedRegion::Loop {
                                 condition: unguarded,

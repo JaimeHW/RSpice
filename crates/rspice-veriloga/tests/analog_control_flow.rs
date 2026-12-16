@@ -243,3 +243,43 @@ fn case_search_stops_at_the_first_matching_label() {
         check(&mut f.device("X", &[1, 2]), 0., want, 0.);
     }
 }
+
+#[test]
+fn while_recomputes_calls_and_conversion_operands_at_each_test() {
+    let countto = "integer i,j;
+        analog function integer countto;
+            input v; integer v,t;
+            begin t=0; while(t<v) t=t+1; countto=t; end
+        endfunction";
+    for condition in [
+        "$rtoi(i*1.1)",
+        "$clog2(i+2)",
+        "countto(i)",
+        "$rtoi(1.1*countto(i))",
+    ] {
+        let f = model(
+            countto,
+            &format!("i=0; while({condition}<3 && i<5) i=i+1; I(p)<+i;"),
+        );
+        check(&mut f.device("X", &[1, 2]), 0., 3., 0.);
+    }
+    for condition in ["$rtoi(i*1.1)", "$clog2(i+2)"] {
+        let f = model(
+            countto,
+            &format!("for(i=0;{condition}<3 && i<5;i=i+1) j=i; I(p)<+i;"),
+        );
+        check(&mut f.device("X", &[1, 2]), 0., 3., 0.);
+    }
+}
+
+#[test]
+fn while_tests_have_exactly_one_final_false_evaluation_per_entry() {
+    let f = model(
+        BUMP,
+        "i=0; j=0; while(bump(i)<V(u) && j<5) j=j+1; I(p)<+10*i+j;",
+    );
+    let mut device = f.device("X", &[1, 2]);
+    for (input, expected) in [(0., 10.), (3., 32.), (2., 21.), (1., 10.)] {
+        check(&mut device, input, expected, 0.);
+    }
+}
