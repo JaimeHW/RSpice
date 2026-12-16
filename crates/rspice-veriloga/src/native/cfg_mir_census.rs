@@ -104,7 +104,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::census_models::{CensusModel, SHIPPED_CENSUS_MODELS, shipped_census_models_matching};
-use super::cfg_census::{OperatingPoint, deviation};
+use super::cfg_census::{BIASES, OperatingPoint, census_points, deviation, synthetic_parameters};
 use super::double_double::{DoubleDouble, lift_inputs};
 use super::mir_postfix::PlanWalk;
 use crate::canonical_ir::cfg_lower::CfgModel;
@@ -119,17 +119,6 @@ use crate::jit::plan_program::PlanProgram;
 use crate::native::aarch64::image::A64_SEGMENT_THRESHOLD_BYTES;
 use crate::native::abi::EvalContext;
 use crate::native::model::NativeModel;
-
-/// The three operating points, drawn once and used by both passes.
-///
-/// The error lane and the two compiled plans have to stand at the *same* bias
-/// or the bound measures a different computation from the one it is a floor
-/// under. `OperatingPoint::new` is a pure function of these two numbers and the
-/// module's shape, so two constructions from the same pair are the same point;
-/// naming the pairs once is what makes that checkable rather than coincidental.
-/// They are also the points `cfg_census` draws, so a deviation reported here
-/// and one reported there are readings at one bias.
-const CENSUS_POINTS: [(u64, u8); 3] = [(0x0005_EED1, 0), (0x00C0_FFEE, 2), (0x0000_BEEF, 0)];
 
 /// How many units in the last place one operation of reassociation is allowed
 /// to move an entry.
@@ -1051,7 +1040,7 @@ impl ReferenceSpread {
 
 /// Compile both plans for one module and compare every entry they share.
 #[allow(clippy::too_many_lines)]
-fn census_model(shipped: &CensusModel, tally: &mut Tally) -> Option<String> {
+fn census_model(shipped: &CensusModel, tally: &mut Tally, stress: bool) -> Option<String> {
     let module = &shipped.name;
     let model = &shipped.model;
     let artifact = &shipped.canonical_ir;
@@ -1114,36 +1103,23 @@ fn census_model(shipped: &CensusModel, tally: &mut Tally) -> Option<String> {
         .max(mir_storage.state_candidate_valid)
         .max(cfg_storage.state_candidate_valid)
         + 8;
-    let parameter_defaults: Vec<Option<f64>> = artifact
-        .mir
-        .parameters
-        .iter()
-        .map(|parameter| parameter.default)
-        .collect();
     let branch_unknowns =
         crate::jit::plan_builder::canonical_branch_unknown_runtime_map(model, &artifact.mir)
             .unwrap_or_else(|error| panic!("{module}: branch unknown map: {error}"));
     let mut storage = Storage::for_model(model);
-    let mut points: Vec<OperatingPoint> = CENSUS_POINTS
-        .into_iter()
-        .map(|(seed, analysis)| {
-            OperatingPoint::new(
-                seed,
-                analysis,
-                &parameter_defaults,
-                model.num_terminals,
-                model.internal_nodes,
-                &branch_unknowns,
-                state_len,
-                model.event_state_variables.len(),
-            )
-            .with_initial_step()
-            // The CFG plan's prelude publishes into these, and every value
-            // entry it covers returns one of them. A census that ran that
-            // plan without them would write through a null pointer.
-            .with_prelude_slots(cfg_storage.prelude_slots)
-        })
-        .collect();
+    // Both plans and both error references use the same resolved parameters,
+    // all-given mask in stress mode, initial step and biases as the CFG census.
+    let mut points = census_points(
+        model,
+        &artifact.mir,
+        &branch_unknowns,
+        state_len,
+        model.event_state_variables.len(),
+        BIASES,
+        stress,
+    )
+    // The CFG plan publishes entries through the prelude slots.
+    .map(|point| point.with_prelude_slots(cfg_storage.prelude_slots));
 
     let positions = entry_positions(model);
     tally.entries += positions.len();
@@ -1574,6 +1550,7 @@ fn cfg_entry_ssa(
 #[ignore = "release qualification; run with --release --features native -- --ignored --nocapture"]
 fn the_cfg_built_plan_agrees_with_the_shipped_plan_within_the_reassociation_bound() {
     let filter = std::env::var("RSPICE_CFG_CENSUS_FILTER").ok();
+    let stress = synthetic_parameters();
     let mut tally = Tally::default();
     let mut failures = Vec::new();
     let mut total_compile_seconds = 0.0_f64;
@@ -1583,7 +1560,7 @@ fn the_cfg_built_plan_agrees_with_the_shipped_plan_within_the_reassociation_boun
     for shipped in shipped_census_models_matching(filter.as_deref()).map(CensusModel::for_postfix) {
         let started = std::time::Instant::now();
         tally.models += 1;
-        if let Some(failure) = census_model(&shipped, &mut tally) {
+        if let Some(failure) = census_model(&shipped, &mut tally, stress) {
             println!("cfg-mir model={} failed={failure}", shipped.name);
             failures.push(failure);
         }
@@ -1708,7 +1685,7 @@ fn census_source(name: &str, source: &str) -> (Option<String>, Tally) {
         from_cache: false,
     };
     let mut tally = Tally::default();
-    let refusal = census_model(&shipped, &mut tally);
+    let refusal = census_model(&shipped, &mut tally, false);
     (refusal, tally)
 }
 
@@ -1724,8 +1701,26 @@ fn a_reference_refusal_skips_the_point_and_is_not_a_preparation_failure() {
     );
     assert!(refusal.is_none(), "{refusal:?}");
     assert_eq!(tally.preparation_errors, 0);
-    assert_eq!(tally.reference_refused, CENSUS_POINTS.len());
+    assert_eq!(tally.reference_refused, BIASES.len());
     assert_eq!(tally.comparisons, 0, "a refused point compares nothing");
+}
+
+#[test]
+fn dependent_parameter_defaults_give_finite_ddx_inputs_at_every_bias() {
+    let (failure, tally) = census_source(
+        "dependent",
+        "module dependent(p,n); inout p,n; electrical p,n;
+        parameter real a=3, b=2*a, c=b+1;
+        real y; analog begin
+        y=ddx(log(($param_given(c) ? -1.0 : c-6.0)*(1.0+V(p,n)*V(p,n))),V(p,n));
+        I(p,n)<+y;
+        end endmodule",
+    );
+    assert!(failure.is_none(), "{failure:?}");
+    assert_eq!(tally.preparation_errors, 0);
+    assert_eq!(tally.reference_refused, 0);
+    assert!(tally.entries > 0);
+    assert_eq!(tally.comparisons, BIASES.len() * tally.entries);
 }
 
 /// A prelude the walker refuses part way, at an analog task, publishes zero
@@ -1783,7 +1778,7 @@ fn failed_preparation_cannot_produce_a_numerical_comparison() {
             from_cache: false,
         };
         let mut tally = Tally::default();
-        let refusal = census_model(&shipped, &mut tally);
+        let refusal = census_model(&shipped, &mut tally, false);
         if let Some(stage) = stage {
             let refusal = refusal.expect("a failed preparation is a failed row");
             assert!(refusal.contains(stage), "{refusal}");
