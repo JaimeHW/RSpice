@@ -617,8 +617,12 @@ pub(crate) fn lower<'a>(
             index,
         });
         if switches.contains(key) {
-            let switch =
-                super::switch_branches::SwitchState::allocate(target, &branch.state, branch.span);
+            let switch = super::switch_branches::SwitchState::allocate(
+                target,
+                &branch.state,
+                branch.span,
+                shorts.contains(key) && !branch.source,
+            );
             if private.contains(key) {
                 target.private_switches.push(PrivateSwitch {
                     kind: switch.kind_slot(),

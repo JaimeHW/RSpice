@@ -217,6 +217,8 @@ fn loop_targets_and_probes_share_identity_and_orientation() {
 fn branch_guard_retains_source_order_and_skips_invalid_arithmetic() {
     for (body, off, on, switches) in [
         ("if(V(g)>0.5) V(a)<+ln(V(g))+2;", 5., 2., 1),
+        ("if(V(g)>0.5) V(a)<+0; else I(a)<+1e-3;", 4., 0., 1),
+        ("if(V(g)>0.5) V(a)<+0; if(V(g)>0.8) V(a)<+0;", 5., 0., 1),
         ("if(abs(V(g))>0.5) V(a)<+2;", 5., 2., 1),
         ("k=V(g); if(k) begin k=0; V(a)<+2; end else k=1;", 5., 2., 1),
         (

@@ -15,10 +15,16 @@ pub(super) struct SwitchState {
     value: (SmolStr, usize),
     kind: (SmolStr, usize),
     span: Span,
+    zero_potential_only: bool,
 }
 
 impl SwitchState {
-    pub(super) fn allocate(module: &mut AnalyzedModule, node: &str, span: Span) -> Self {
+    pub(super) fn allocate(
+        module: &mut AnalyzedModule,
+        node: &str,
+        span: Span,
+        zero_potential_only: bool,
+    ) -> Self {
         let mut suffix = 0;
         let names = loop {
             let names =
@@ -51,7 +57,12 @@ impl SwitchState {
         module.variables[kind.1].is_state = true;
         module.event_state_variables.push(kind.1);
         module.switch_branch_variables.push(kind.1);
-        Self { value, kind, span }
+        Self {
+            value,
+            kind,
+            span,
+            zero_potential_only,
+        }
     }
 
     /// The event-state slot holding the branch's source kind.
@@ -86,20 +97,6 @@ impl SwitchState {
     ) -> CompileResult<Vec<AnalyzedAssignment>> {
         let span = contribution.span;
         let kind = SemanticAnalyzer::number_expr(f64::from(!contribution.is_current), span);
-        let same_kind =
-            SemanticAnalyzer::binary_expr(BinaryOp::Eq, read(&self.kind, span), kind.clone());
-        // A kind change discards the old numerical contribution, but never
-        // the evaluation and domain checks of an executed source statement.
-        let retained = SemanticAnalyzer::binary_expr(
-            BinaryOp::CheckedValue,
-            read(&self.value, span),
-            select(
-                same_kind,
-                read(&self.value, span),
-                SemanticAnalyzer::number_expr(0.0, span),
-                span,
-            ),
-        );
         let (rhs, guard) = match (
             flat,
             contribution.expression_guard,
@@ -119,6 +116,36 @@ impl SwitchState {
             }
             _ => (contribution.expression.clone(), None),
         };
+        // On a voltage-only switch whose writes are all literal zero, the
+        // prologue's retained zero is valid for every path. Keep the kind
+        // write and its guard: an executed zero still closes the switch.
+        if self.zero_potential_only {
+            let expression = match guard {
+                Some(condition) => select(condition, kind, read(&self.kind, span), span),
+                None => kind,
+            };
+            return Ok(vec![assignment(
+                &self.kind,
+                expression,
+                AnalogSiteId(contribution.site.0 + 1),
+                contribution.expression_guard,
+                span,
+            )]);
+        }
+        let same_kind =
+            SemanticAnalyzer::binary_expr(BinaryOp::Eq, read(&self.kind, span), kind.clone());
+        // A kind change discards the old numerical contribution, but never
+        // the evaluation and domain checks of an executed source statement.
+        let retained = SemanticAnalyzer::binary_expr(
+            BinaryOp::CheckedValue,
+            read(&self.value, span),
+            select(
+                same_kind,
+                read(&self.value, span),
+                SemanticAnalyzer::number_expr(0.0, span),
+                span,
+            ),
+        );
         let value =
             SemanticAnalyzer::binary_expr(BinaryOp::Add, retained, flow_probes::signed(rhs, sign));
         Ok([&self.value, &self.kind]
