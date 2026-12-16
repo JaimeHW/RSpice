@@ -390,7 +390,7 @@ impl HbVerilogADevice {
     /// An elapsed-time observation does not have a unique value on a
     /// lattice of independent phases.
     pub(super) fn requires_single_period(&self) -> bool {
-        self.reads_time
+        self.reads_time || !self.forcing.is_empty()
     }
 
     pub(super) fn integral_inputs(&self) -> impl Iterator<Item = (usize, &str)> {
