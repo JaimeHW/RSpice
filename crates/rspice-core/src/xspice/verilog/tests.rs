@@ -2782,6 +2782,8 @@ fn standalone_packed_rows_are_unsigned_slices_in_declaration_order() {
           data=0;
           for(i=1;i<=n;i=i+1) data[i]=i+8;
           data[2][1]=0;
+          i=32'h40000003;
+          data[i]=0;
           #1 $display("%h %h %h %h %b",data,output_rows,data[1:2],data[3-:2],data[0]);
         end
       endmodule

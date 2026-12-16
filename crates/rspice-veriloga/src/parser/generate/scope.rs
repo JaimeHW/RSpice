@@ -1,7 +1,13 @@
 //! Concrete declarations and lexical substitutions in generated scopes.
 use super::*;
 
-pub(super) type Shadow = (SmolStr, Option<SmolStr>, Option<i64>, Option<SmolStr>);
+pub(super) type Shadow = (
+    SmolStr,
+    Option<SmolStr>,
+    Option<i64>,
+    Option<SmolStr>,
+    Option<super::packed::Shape>,
+);
 
 impl Unroller<'_> {
     pub(super) fn expand_scoped_declarations(&mut self, items: &Module, out: &mut Module) {
@@ -167,13 +173,17 @@ impl Unroller<'_> {
                 let scoped = self.scoped_names.remove(&name);
                 let index = self.bindings.remove(&name);
                 let string = self.strings.remove(&name);
-                (name, scoped, index, string)
+                let packed = self.packed.remove(&name);
+                (name, scoped, index, string, packed)
             })
             .collect()
     }
 
     pub(super) fn restore(&mut self, shadows: Vec<Shadow>) {
-        for (name, scoped, index, string) in shadows.into_iter().rev() {
+        for (name, scoped, index, string, packed) in shadows.into_iter().rev() {
+            if let Some(shape) = packed {
+                self.packed.insert(name.clone(), shape);
+            }
             if let Some(scoped) = scoped {
                 self.scoped_names.insert(name.clone(), scoped);
             }

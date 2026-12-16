@@ -37,6 +37,7 @@
 //! storage, branches and analog functions remain independent per occurrence.
 
 mod hierarchy;
+mod packed;
 mod scope;
 
 use super::Parser;
@@ -334,7 +335,10 @@ impl Parser<'_> {
 /// `next_process_id` is the parser's own counter, so a process copied out of a
 /// loop body gets an identity no source-level process was given.
 pub(super) fn expand(module: &mut Module, next_process_id: &mut u32) -> Result<(), ParseError> {
-    if module.generates.is_empty() && module.hierarchical_names.is_empty() {
+    if module.generates.is_empty()
+        && module.hierarchical_names.is_empty()
+        && module.packed_rows.is_empty()
+    {
         return expand_instance_arrays(module);
     }
     let hierarchy = hierarchy::Bindings::new(module);
@@ -347,6 +351,8 @@ pub(super) fn expand(module: &mut Module, next_process_id: &mut u32) -> Result<(
     let constants = module_constants(module);
 
     let mut unroller = Unroller {
+        packed: Default::default(),
+        packed_error: Default::default(),
         genvar_names: genvars
             .iter()
             .map(|name| (name.clone(), name.clone()))
@@ -376,6 +382,14 @@ pub(super) fn expand(module: &mut Module, next_process_id: &mut u32) -> Result<(
         module.pending_hierarchical_references = pending;
         unroller.hierarchy.authored.clear();
         unroller.rewrite_items(module);
+    }
+    if !module.packed_rows.is_empty() {
+        unroller.packed = packed::flatten(module, &unroller.constants)?;
+        unroller.scoped_names.clear();
+        unroller.rewrite_items(module);
+        if let Some(error) = unroller.packed_error.into_inner() {
+            return Err(error);
+        }
     }
     module.hierarchical_scopes = unroller.hierarchy.scopes;
     scope::sort_analog_items(module);
@@ -469,6 +483,8 @@ pub(super) fn substitute_string_parameters(module: &mut Module, values: HashMap<
     hierarchy.authored.clear();
     let mut next_process_id = 0;
     let mut unroller = Unroller {
+        packed: Default::default(),
+        packed_error: Default::default(),
         genvars: Vec::new(),
         genvar_names: HashMap::new(),
         constants: module_constants(module),
@@ -524,6 +540,8 @@ fn absorb(module: &mut Module, expanded: Module) {
 }
 
 struct Unroller<'a> {
+    packed: HashMap<SmolStr, packed::Shape>,
+    packed_error: std::cell::RefCell<Option<ParseError>>,
     /// Names declared `genvar`, so a loop over anything else is refused.
     genvars: Vec<SmolStr>,
     genvar_names: HashMap<SmolStr, SmolStr>,
@@ -1214,6 +1232,9 @@ impl Unroller<'_> {
             | Expression::NullArgument(_)
             | Expression::AnalogOperator(AnalogOperator::LimiterArgument { .. }) => {}
         }
+        if !self.packed.is_empty() {
+            self.flatten_read(expression);
+        }
     }
 
     fn substitute_digital(&self, digital: &mut DigitalExpr) {
@@ -1294,6 +1315,9 @@ impl Unroller<'_> {
                 }
             }
         }
+        if !self.packed.is_empty() {
+            self.flatten_write(target);
+        }
     }
 
     fn substitute_statement(&mut self, statement: &mut DigitalStatement) {
@@ -1308,14 +1332,7 @@ impl Unroller<'_> {
                         declaration.items.iter().map(|item| item.name.clone())
                     }))
                     .collect();
-                let shadows: Vec<_> = names
-                    .into_iter()
-                    .map(|name| {
-                        let net = self.scoped_names.remove(&name);
-                        let index = self.bindings.remove(&name);
-                        (name, net, index)
-                    })
-                    .collect();
+                let shadows = self.hide(names);
                 for declaration in &mut block.variables {
                     self.substitute_variables(declaration, false);
                 }
@@ -1326,14 +1343,7 @@ impl Unroller<'_> {
                 for inner in &mut block.statements {
                     self.substitute_statement(inner);
                 }
-                for (name, net, index) in shadows.into_iter().rev() {
-                    if let Some(net) = net {
-                        self.scoped_names.insert(name.clone(), net);
-                    }
-                    if let Some(index) = index {
-                        self.bindings.insert(name, index);
-                    }
-                }
+                self.restore(shadows);
             }
             DigitalStatement::BlockingAssign(assign)
             | DigitalStatement::NonblockingAssign(assign) => self.substitute_assign(assign),

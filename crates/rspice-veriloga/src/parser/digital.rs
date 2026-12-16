@@ -349,6 +349,42 @@ impl Parser<'_> {
         }))
     }
 
+    // Icarus also accepts two packed dimensions on module-scope nets
+    // and regs in standalone 1364 mode. Preserve the AMS grammar.
+    fn parse_inner_packed_range(
+        &mut self,
+        module: Option<&Module>,
+    ) -> Result<Option<VectorRange>, ParseError> {
+        if self.language == SourceLanguage::VerilogAms || module.is_none_or(|m| m.name.is_empty()) {
+            return Ok(None);
+        }
+        self.parse_optional_vector_range()
+    }
+
+    fn record_packed_range(
+        module: &mut Module,
+        inner: Option<VectorRange>,
+        items: &[DigitalDeclItem],
+    ) -> Result<(), ParseError> {
+        if let Some(inner) = inner {
+            for item in items {
+                if !item.dimensions.is_empty()
+                    || module.ports.iter().any(|port| port.name == item.name)
+                {
+                    return Err(ParseError::new(
+                        ParseErrorKind::UnsupportedConstruct {
+                            context: "two-dimensional packed data".into(),
+                            found: "combined unpacked dimensions or a port declaration".into(),
+                        },
+                        item.span,
+                    ));
+                }
+                module.packed_rows.insert(item.name.clone(), inner.clone());
+            }
+        }
+        Ok(())
+    }
+
     /// Read the comma-separated names of a net or variable declaration,
     /// each with optional unpacked dimensions and an optional initializer.
     pub(super) fn parse_digital_decl_items(&mut self) -> Result<Vec<DigitalDeclItem>, ParseError> {
@@ -486,6 +522,7 @@ impl Parser<'_> {
         });
         let signedness = self.parse_signedness();
         let range = self.parse_optional_vector_range()?;
+        let inner = self.parse_inner_packed_range(Some(module))?;
         if let Some(keyword) = expansion
             && range.is_none()
         {
@@ -513,6 +550,7 @@ impl Parser<'_> {
             None
         };
         let mut items = self.parse_digital_decl_items()?;
+        Self::record_packed_range(module, inner, &items)?;
         Self::retain_discrete_discipline(
             module,
             discipline,
@@ -725,8 +763,10 @@ impl Parser<'_> {
         };
         let signedness = self.parse_signedness();
         let range = self.parse_optional_vector_range()?;
+        let inner = self.parse_inner_packed_range(module.as_deref())?;
         let items = self.parse_digital_decl_items()?;
         if let Some(module) = module {
+            Self::record_packed_range(module, inner, &items)?;
             Self::retain_discrete_discipline(
                 module,
                 discipline,

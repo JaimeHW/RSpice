@@ -315,7 +315,7 @@ impl Unroller<'_> {
         // so it is rewritten in place.
         let mut routines = std::mem::take(&mut module.digital_routines);
         for routine in &mut routines {
-            self.substitute_statement(&mut routine.body);
+            self.substitute_routine(routine);
         }
         module.digital_routines = routines;
         for parameter in &mut module.parameters {

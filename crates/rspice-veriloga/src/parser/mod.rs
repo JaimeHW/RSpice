@@ -895,6 +895,7 @@ impl<'a> Parser<'a> {
             return Ok(module);
         }
         let template = (!module.generates.is_empty()
+            || !module.packed_rows.is_empty()
             || !module.hierarchical_names.is_empty()
             || generate::declares_instance_arrays(&module))
         .then(|| {

@@ -447,6 +447,9 @@ pub struct Module {
     pub(crate) reserved_identifiers: std::sync::Arc<std::collections::HashSet<SmolStr>>,
     /// Non-ANSI empty header positions accept only omitted connections.
     pub(crate) empty_ports: Vec<SmolStr>,
+    /// Inner packed ranges of module-scope two-dimensional digital
+    /// declarations. The outer range remains on the net or reg.
+    pub(crate) packed_rows: std::collections::HashMap<SmolStr, VectorRange>,
     /// Provider data carried through generate expansion and instance specialization.
     pub(crate) noise_resources: Option<std::sync::Arc<crate::noise_spectrum::Resources>>,
     /// Structured source references, interned under collision-free AST symbols.
@@ -672,6 +675,7 @@ impl Module {
             hierarchical_names: Default::default(),
             reserved_identifiers: Default::default(),
             empty_ports: Vec::new(),
+            packed_rows: Default::default(),
             noise_resources: None,
             hierarchical_scopes: Default::default(),
             pending_hierarchical_references: Default::default(),
