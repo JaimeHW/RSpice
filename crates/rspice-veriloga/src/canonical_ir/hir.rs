@@ -696,13 +696,13 @@ pub struct HirCorrespondenceSpan {
 ///
 /// ## What is deliberately not covered
 ///
-/// A `case` arm's structured condition is `selector == match` while its executed
-/// counterpart is `__guardN == match`: two different expressions, not two copies
-/// of one, so no site pairs them. Pure localparam definitions and `$bound_step`
+/// A `case` selector that needs a snapshot has one assignment in both
+/// copies. Its arms compare the same temporary in both representations
+/// and pair like ordinary conditionals. Pure localparam definitions and `$bound_step`
 /// resets exist only in the executed copy and pair with nothing in the body.
 /// Module variable initializers have explicit initialization regions in both
 /// representations and participate in correspondence like ordinary assignments.
-/// Neither gap is silent: [`Self::executed`] returns `None`, and
+/// An unpaired operator is detectable: [`Self::executed`] returns `None`, and
 /// [`crate::canonical_ir::state::CfgStateAllocation`] refuses the model by name.
 ///
 /// A named block's local initializer is *not* in that list. It is a step of the

@@ -4790,11 +4790,15 @@ endmodule
         let runtime = VerilogACompiler::default()
             .compile_runtime(
                 "module fallback_observation_oracle(p,n); inout p,n; electrical p,n;
+                 integer k; parameter integer enabled=1;
                  real x,y; analog begin x=V(p,n)*V(p,n); y=ddx(x,V(p,n));
                  $finish(y>0 ? 1 : 2);
-                 case (ddt(V(p,n))>0.0)
-                   1: I(p,n)<+y; default: I(p,n)<+2.0*y;
-                 endcase end endmodule",
+                 if (enabled) begin
+                   k=0; while (k<2 && k<V(p,n)) k=k+1;
+                   case (ddt(V(p,n)*k)>0.0)
+                     1: I(p,n)<+y; default: I(p,n)<+2.0*y;
+                   endcase
+                 end end endmodule",
                 Some(name),
             )
             .unwrap();

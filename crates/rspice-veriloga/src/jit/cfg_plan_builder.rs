@@ -2188,20 +2188,19 @@ module cfg_default_plan(p, n);
 endmodule
 "#;
 
-    /// A `ddt` inside a `case` selector, which is one of the sites
-    /// `HirExecutedCorrespondence` does not cover: the canonical operator has no
-    /// executed counterpart, so [`CfgStateAllocation`](crate::canonical_ir::CfgStateAllocation)
-    /// cannot name its state record and the CFG route refuses the module.
-    ///
-    /// A real refusal from a real source, not an injected one. If a later lane
-    /// covers that site the CFG route will start building this module, and this
-    /// test will say so rather than going quietly green.
-    const OPERATOR_IN_A_CASE_SELECTOR: &str = r#"
+    /// The guarded ddt reads a loop-carried value. The native CFG
+    /// hoister can speculate two-arm merges but cannot move a loop out
+    /// of the guard. Keep a real source fixture for the fallback route.
+    const GUARDED_LOOP_OPERAND: &str = r#"
 module cfg_plan_fallback(p, n);
   inout p, n;
   electrical p, n;
-  analog begin
-    case (ddt(V(p, n)) > 0.0)
+  parameter integer enabled=1;
+  integer k;
+  analog if (enabled) begin
+    k=0;
+    while (k<2 && k<V(p,n)) k=k+1;
+    case (ddt(V(p, n)*k) > 0.0)
       1: I(p, n) <+ V(p, n);
       default: I(p, n) <+ 2.0 * V(p, n);
     endcase
@@ -2794,19 +2793,30 @@ endmodule
         }
     }
 
+    #[test]
+    fn a_case_selector_pairs_its_history_for_the_cfg_route() {
+        let (model, artifact) = compile(
+            "module selector(p,n); inout p,n; electrical p,n;
+             analog case (ddt(V(p,n))>0.0)
+                 1: I(p,n)<+V(p,n);
+                 0: I(p,n)<+2.0*V(p,n);
+             endcase endmodule",
+        );
+        let (plan, refused) = build_default_model_plan_reported(&model, &artifact).unwrap();
+        assert!(refused.is_none(), "{refused:?}");
+        assert_eq!(plan.stamp_values[0].borrow().form_name(), "block");
+    }
+
     /// A module the CFG route refuses takes the postfix plan whole — every
     /// field, not the fields that happened to lower — and says which class
     /// refused it.
     #[test]
     fn a_module_the_cfg_route_refuses_takes_the_postfix_plan_whole() {
-        let (model, artifact) = compile(OPERATOR_IN_A_CASE_SELECTOR);
+        let (model, artifact) = compile(GUARDED_LOOP_OPERAND);
         let (plan, refused) =
             build_default_model_plan_reported(&model, &artifact).expect("the default plan builds");
-        let refused = refused.expect(
-            "a canonical operator in a case selector has no executed counterpart, so the CFG \
-             route cannot name its state record",
-        );
-        assert_eq!(refused.class, CfgPlanRefusal::StateAllocation);
+        let refused = refused.expect("a guarded ddt cannot speculate a loop-carried value");
+        assert_eq!(refused.class, CfgPlanRefusal::Lowering);
         assert_eq!(refused.module, "cfg_plan_fallback");
 
         for (field, form) in forms(&plan) {
