@@ -1,4 +1,4 @@
-//! Deviation census between the CFG-built plan and the shipped MIR-built plan.
+//! Deviation census between the CFG-built plan and the MIR reference plan.
 //!
 //! [`cfg_census`](super::cfg_census) measures the CFG route against the
 //! reference interpreter, which is the semantic authority; its module
@@ -13,13 +13,17 @@
 //! Two whole plans for one module, compiled by the same backend and executed at
 //! the same operating point:
 //!
-//! * the shipped plan from
+//! * the postfix reference plan from
 //!   [`build_model_plan_with_canonical_ir`](crate::jit::plan_builder::build_model_plan_with_canonical_ir),
 //!   every value entry a postfix stream;
 //! * the CFG plan from
 //!   [`build_model_plan_from_canonical_cfg`], whose `stamp_values`,
 //!   `jacobians`, `reactive_jacobians`, `noise_psd` and `noise_exponents` are
 //!   block programs.
+//!
+//! A runtime model that integrates several charges per row must first
+//! emit its integrated CFG image. The comparison then uses each authored
+//! `ddt` site's history on both sides, the equations MIR can represent.
 //!
 //! Both go through [`x64::compile_model_plan`](crate::native::x64::compile_model_plan)
 //! and both are then driven through `NativeModel`'s own entry runners, so the
@@ -99,7 +103,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use super::census_models::{CensusModel, shipped_census_models_matching};
+use super::census_models::{CensusModel, SHIPPED_CENSUS_MODELS, shipped_census_models_matching};
 use super::cfg_census::{OperatingPoint, deviation};
 use super::double_double::{DoubleDouble, lift_inputs};
 use super::mir_postfix::PlanWalk;
@@ -1052,11 +1056,7 @@ fn census_model(shipped: &CensusModel, tally: &mut Tally) -> Option<String> {
     let model = &shipped.model;
     let artifact = &shipped.canonical_ir;
 
-    // The production plan, and there is no longer a scope that could make it
-    // anything else: this census used to ask for the noise slice the default
-    // plan declined to use, so that the gap would be visible on the day it
-    // closed. W-F13a closed it, so what the columns below compare against the
-    // shipped plan is what every backend builds.
+    // Both plans see the same per-site equations, including the noise slice.
     let cfg_plan = match build_model_plan_from_canonical_cfg(model, artifact) {
         Ok(plan) => plan,
         Err(refused) => {
@@ -1081,7 +1081,7 @@ fn census_model(shipped: &CensusModel, tally: &mut Tally) -> Option<String> {
     // built plan is a module production cannot construct at all. bsimcmg_va's
     // 417 MB image was the second and this census read it as the first.
     //
-    // Still not a panic — aborting here would take the other forty-two modules'
+    // Still not a panic — aborting here would take the other modules'
     // measurements with it — but the run fails at the end.
     let cfg_native = match crate::native::x64::compile_model_plan(model, &cfg_plan.plan) {
         Ok(native) => native,
@@ -1578,7 +1578,9 @@ fn the_cfg_built_plan_agrees_with_the_shipped_plan_within_the_reassociation_boun
     let mut failures = Vec::new();
     let mut total_compile_seconds = 0.0_f64;
     let mut total_census_seconds = 0.0_f64;
-    for shipped in shipped_census_models_matching(filter.as_deref()) {
+    // Use the same per-site charge equations on both sides of this
+    // comparison. Only CFG can express the integrated runtime equations.
+    for shipped in shipped_census_models_matching(filter.as_deref()).map(CensusModel::for_postfix) {
         let started = std::time::Instant::now();
         tally.models += 1;
         if let Some(failure) = census_model(&shipped, &mut tally) {
@@ -1633,7 +1635,7 @@ fn the_cfg_built_plan_agrees_with_the_shipped_plan_within_the_reassociation_boun
         tally.walker_refusals,
     );
     if filter.is_none() {
-        assert_eq!(tally.models, 43, "the shipped census is 43 modules");
+        assert_eq!(tally.models, SHIPPED_CENSUS_MODELS);
     }
     // The walker is the reference's other half, and a reference that does not
     // reproduce the machine code is not one. This is asserted rather than
@@ -1699,6 +1701,7 @@ fn census_source(name: &str, source: &str) -> (Option<String>, Tally) {
     let shipped = CensusModel {
         name: name.into(),
         path: format!("{name}.va").into(),
+        compiler: crate::VerilogACompiler::default(),
         model: runtime.model,
         canonical_ir: runtime.canonical_ir,
         compile_seconds: 0.0,
@@ -1773,6 +1776,7 @@ fn failed_preparation_cannot_produce_a_numerical_comparison() {
         let shipped = CensusModel {
             name: "preparation".into(),
             path: "preparation.va".into(),
+            compiler: crate::VerilogACompiler::default(),
             model: runtime.model,
             canonical_ir: runtime.canonical_ir,
             compile_seconds: 0.0,

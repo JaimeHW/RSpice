@@ -115,17 +115,70 @@ pub(crate) fn shipped_model_root() -> PathBuf {
 pub(crate) struct CensusModel {
     pub name: String,
     /// The source the module was declared in, for the messages a census
-    /// panics with.
-    // Only the machine-code identity census reads it, and Windows compiles
-    // that census out.
-    #[cfg_attr(windows, allow(dead_code))]
+    /// panics with and for rebuilding a postfix reference.
     pub path: PathBuf,
+    pub(super) compiler: VerilogACompiler,
     pub model: CompiledModel,
     pub canonical_ir: CanonicalIrArtifact,
     /// Seconds spent obtaining the two artifacts, whether by compiling them
     /// or by reading them back.
     pub compile_seconds: f64,
     pub from_cache: bool,
+}
+
+impl CensusModel {
+    /// A postfix plan pairs the authored MIR's `ddt` sites with the bytecode
+    /// slots. The CFG-only charge rewrite can turn several sites into one
+    /// lane, so comparing postfix lowerings needs the bytecode immediately
+    /// before that rewrite. Never put this reference in the runtime cache.
+    pub(super) fn for_postfix(self) -> Self {
+        self.postfix_and_integrated_prelude().0
+    }
+
+    /// Retain the production prelude when it integrates row charges.
+    /// The encoding censuses must measure this version even though the
+    /// authored postfix entries require a per-site reference.
+    pub(super) fn postfix_and_integrated_prelude(
+        mut self,
+    ) -> (Self, Option<super::model_plan::NativePrelude>) {
+        if self.model.row_charges.is_none() {
+            return (self, None);
+        }
+        let started = Instant::now();
+        // Require the shipped, integrated model to actually build by its
+        // only allowed route before deriving the per-site reference.
+        let integrated = crate::jit::cfg_plan_builder::build_model_plan_from_canonical_cfg(
+            &self.model,
+            &self.canonical_ir,
+        )
+        .unwrap_or_else(|error| panic!("{}: integrated CFG plan: {error}", self.name));
+        super::x64::compile_model_plan(&self.model, &integrated.plan)
+            .unwrap_or_else(|error| panic!("{}: integrated CFG codegen: {error}", self.name));
+        let prelude = integrated.plan.prelude.expect("integrated CFG prelude");
+        let mut model = self
+            .compiler
+            .compile_file_module_with_metadata_and_control(
+                &self.path,
+                Some(&self.name),
+                &crate::NoPipelineControl,
+            )
+            .unwrap_or_else(|error| panic!("{}: postfix bytecode: {error}", self.name))
+            .model;
+        crate::canonical_compat::validate_canonical_artifact_layout_for_model(
+            &model,
+            &self.canonical_ir,
+        )
+        .unwrap_or_else(|error| panic!("{}: postfix layout: {error}", self.name));
+        VerilogACompiler::renumber_state_slots(
+            &mut model,
+            &self.canonical_ir,
+            &crate::NoPipelineControl,
+        )
+        .unwrap_or_else(|error| panic!("{}: postfix state slots: {error}", self.name));
+        self.model = model;
+        self.compile_seconds += started.elapsed().as_secs_f64();
+        (self, Some(prelude))
+    }
 }
 
 /// Every shipped module, in the order the censuses have always seen them.
@@ -211,6 +264,16 @@ impl Iterator for ShippedCensusModels {
         let pending = self.pending.next()?;
         let started = Instant::now();
 
+        // The generator's front end: includes resolve beside the including
+        // file, then to the built-in standard headers, never through the
+        // model root (`rust_backend::builtins`). Keep this profile on cache
+        // hits too, since a postfix comparison may need it.
+        let compiler = VerilogACompiler::new(CompilerOptions {
+            defines: pending.defines.clone(),
+            undefines: pending.undefines.clone(),
+            discard_output_tasks: true,
+            ..CompilerOptions::default()
+        });
         let entry_file = self
             .cache
             .as_ref()
@@ -221,6 +284,7 @@ impl Iterator for ShippedCensusModels {
             return Some(CensusModel {
                 name: pending.module,
                 path: pending.path,
+                compiler,
                 model,
                 canonical_ir,
                 compile_seconds: started.elapsed().as_secs_f64(),
@@ -228,16 +292,6 @@ impl Iterator for ShippedCensusModels {
             });
         }
 
-        // The generator's front end: includes resolve beside the including
-        // file, then to the built-in standard headers, never through the
-        // model root (`rust_backend::builtins`).
-        let options = CompilerOptions {
-            defines: pending.defines.clone(),
-            undefines: pending.undefines.clone(),
-            discard_output_tasks: true,
-            ..CompilerOptions::default()
-        };
-        let compiler = VerilogACompiler::new(options);
         let runtime = compiler
             .compile_file_runtime_with_metadata_and_control(
                 &pending.path,
@@ -265,6 +319,7 @@ impl Iterator for ShippedCensusModels {
         Some(CensusModel {
             name: pending.module,
             path: pending.path,
+            compiler,
             model: runtime.model,
             canonical_ir: runtime.canonical_ir,
             compile_seconds,

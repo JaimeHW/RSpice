@@ -20,7 +20,7 @@
 //! `#[ignore]`d: this is release-qualification work. Run it with
 //! `--release --features native -- --ignored --nocapture`.
 
-use super::census_models::shipped_census_models;
+use super::census_models::{CensusModel, SHIPPED_CENSUS_MODELS, shipped_census_models};
 
 /// The corpus this census covers, pinned.
 ///
@@ -61,27 +61,22 @@ use super::census_models::shipped_census_models;
 /// are measured against MIR's by [`super::cfg_mir_census`], which is the census
 /// that answers for them.
 ///
-/// # `CENSUS_PROGRAMS` is stale, and this is what is known about it
+/// # The sixty-model census, measured uncached on 2026-12-16
 ///
-/// Measured 1,972,515 on 2026-09-03 against the 1,972,391 pinned here, with
-/// `CENSUS_EXECUTIONS` reproducing exactly and `select_only_failures=0` — so the
-/// agreement this census exists to assert holds, and what has drifted is the
-/// corpus-size guard beside it.
+/// Since the 43-model pin at `c2ae3da5f`, derivative shadows are emitted
+/// only at writes that need them (`ecff61b544`) and contributions on the
+/// same branch can share an equation. The old plan fields now account for
+/// 1,218,450 programs on those 43 models. The four BSIM-CMG, nine PSP and
+/// four Mextram releases added since then contribute another 249,434.
 ///
-/// It is not the CFG plan flip: that lane changed no file
-/// `build_model_plan_with_canonical_ir` reaches, and
-/// [`super::code_identity`] measured the two modules that still take the
-/// postfix plan compiling to byte-identical images across it. The 124 programs
-/// arrived between `c2ae3da5f`, which set this number, and the flip; the
-/// reaching-definition snapshot (`98da47cea`) is the candidate, because it adds
-/// postfix programs and is the change the identity digest also moved for. That
-/// lane re-baselined the digest and not this.
-///
-/// Re-stamping it without running that down is the one move a drift detector
-/// must not make, so it stays at the measured-and-explained value until someone
-/// does.
-const CENSUS_PROGRAMS: usize = 1_972_391;
-const CENSUS_EXECUTIONS: usize = 5_072_907;
+/// Two runs over all 60 models isolated the missing plan fields. Including
+/// limiter corrections (`58545e7a07`), noise replay and injection gains
+/// (`a4c89a32ec`) adds 376,324 programs and 785,688 executions. The complete
+/// set has 1,596,636 conditional programs and 1,374,875 executable ones,
+/// each exercised with three fills. Both runs had zero disagreements and
+/// zero select-only failures.
+const CENSUS_PROGRAMS: usize = 1_844_208;
+const CENSUS_EXECUTIONS: usize = 4_124_625;
 use crate::jit::expr::{NativeOp, NativeProgram};
 use crate::jit::plan_builder::build_model_plan_with_canonical_ir;
 use crate::jit::plan_program::PlanProgram;
@@ -308,6 +303,20 @@ fn value_programs(plan: &crate::jit::model_plan::NativeModelPlan) -> Vec<&Native
             .flatten()
             .map(|entry| postfix(entry, "a noise exponent")),
     );
+    programs.extend(
+        plan.limiter_corrections
+            .iter()
+            .flatten()
+            .map(|entry| postfix(entry, "a limiter correction")),
+    );
+    push_assignments(&plan.noise.replay, &mut programs);
+    programs.extend(
+        plan.noise
+            .gains
+            .iter()
+            .flatten()
+            .map(|entry| postfix(entry, "a noise injection gain")),
+    );
     programs
 }
 
@@ -424,18 +433,87 @@ fn compare_program(
 }
 
 #[test]
+fn postfix_census_preserves_two_ddt_sites_on_one_integrated_row() {
+    // BSIM-CMG has both the intrinsic and parasitic gate charges on one
+    // row. A bias-selected weight makes the runtime integrate their sum.
+    let path = std::env::temp_dir().join(format!("rspice-postfix-{}.va", std::process::id()));
+    std::fs::write(
+        &path,
+        r#"`ifdef GATE_CHARGES
+        module charges(g,s,d); inout g,s,d; electrical g,s,d;
+          analog begin
+            I(g,s) <+ (V(d,s)>0 ? 2.0 : 4.0)*ddt(V(g,s)) + ddt(V(g,d));
+            I(d,s) <+ V(g)>0 ? 1.0 : 2.0;
+          end
+        endmodule
+        `endif"#,
+    )
+    .unwrap();
+    let compiler = crate::VerilogACompiler::new(crate::CompilerOptions {
+        defines: vec![("GATE_CHARGES".into(), None)],
+        ..Default::default()
+    });
+    let runtime = compiler
+        .compile_file_runtime_with_metadata_and_control(
+            &path,
+            Some("charges"),
+            &crate::NoPipelineControl,
+        )
+        .unwrap();
+    let slots = |model: &crate::codegen::CompiledModel| {
+        model.stamp_programs[0]
+            .value_program
+            .instructions
+            .iter()
+            .filter_map(|op| match op {
+                crate::codegen::Instruction::DdtState(slot) => Some(*slot),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(runtime.model.row_charges.is_some());
+    assert_eq!(slots(&runtime.model).len(), 1);
+    let reference = CensusModel {
+        name: "charges".into(),
+        path,
+        compiler,
+        model: runtime.model,
+        canonical_ir: runtime.canonical_ir,
+        compile_seconds: 0.0,
+        from_cache: false,
+    }
+    .for_postfix();
+    std::fs::remove_file(&reference.path).unwrap();
+    let sites = slots(&reference.model);
+    assert_eq!(sites.len(), 2);
+    assert_ne!(sites[0], sites[1]);
+    let plan =
+        build_model_plan_with_canonical_ir(&reference.model, &reference.canonical_ir).unwrap();
+    let mut tally = Tally::default();
+    let storages = [
+        (HostStorage::for_model(&reference.model, -0.4), 0),
+        (HostStorage::for_model(&reference.model, 0.7), 0),
+    ];
+    for (index, program) in value_programs(&plan).into_iter().enumerate() {
+        compare_program("charges", index, program, &storages, &mut tally);
+    }
+    assert!(tally.split_conditionals > 0 && tally.executions >= 2);
+}
+
+#[test]
 #[ignore = "release qualification; run with --release --features native -- --ignored --nocapture"]
 fn branch_lowering_agrees_with_the_select_form_across_the_shipped_census() {
     let mut tally = Tally::default();
     let mut total_compile_seconds = 0.0_f64;
     let mut total_census_seconds = 0.0_f64;
-    for shipped in shipped_census_models() {
+    for shipped in shipped_census_models().map(CensusModel::for_postfix) {
         let module = &shipped.name;
         let census_started = std::time::Instant::now();
         let plan = build_model_plan_with_canonical_ir(&shipped.model, &shipped.canonical_ir)
             .unwrap_or_else(|error| panic!("{module}: native plan: {error}"));
         tally.models += 1;
         let before = tally.programs;
+        let before_executions = tally.executions;
         let started = std::time::Instant::now();
         let storages = [
             (HostStorage::for_model(&shipped.model, 0.0), 0_u8),
@@ -451,8 +529,9 @@ fn branch_lowering_agrees_with_the_select_form_across_the_shipped_census() {
             compare_program(module, index, program, &storages, &mut tally);
         }
         eprintln!(
-            "branch-agreement model={module} programs={} ops={ops} seconds={:.1}",
+            "branch-agreement model={module} programs={} ops={ops} executions={} seconds={:.1}",
             tally.programs - before,
+            tally.executions - before_executions,
             started.elapsed().as_secs_f64()
         );
         let census_seconds = census_started.elapsed().as_secs_f64();
@@ -478,7 +557,7 @@ fn branch_lowering_agrees_with_the_select_form_across_the_shipped_census() {
         tally.executions,
         tally.select_only_failures,
     );
-    assert_eq!(tally.models, 43, "the shipped census is 43 modules");
+    assert_eq!(tally.models, SHIPPED_CENSUS_MODELS);
     assert!(
         tally.split_conditionals > 0 && tally.executions > 0,
         "the census must actually exercise the branch form"
