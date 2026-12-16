@@ -329,7 +329,8 @@ jobs:
           cargo test --locked -p rspice-veriloga --no-default-features --test rust_codegen_feature
           cargo test --locked -p rspice-veriloga --no-default-features --features native,wasm-jit --test rust_codegen_feature
       - name: Execute generated Verilog-A WebAssembly with Wasmi
-        run: cargo test --locked -p rspice-veriloga --no-default-features --features native,wasm-jit --lib wasm_jit::tests::
+        run: |
+          cargo test --locked -p rspice-veriloga --no-default-features --features native,wasm-jit --lib wasm_jit::tests::
       - name: Test remaining workspace crates
         run: >-
           cargo test --locked --workspace --no-fail-fast --features rspice-output/durable-file
