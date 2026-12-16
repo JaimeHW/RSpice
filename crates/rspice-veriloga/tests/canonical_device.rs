@@ -23,6 +23,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[path = "support/portable_math.rs"]
 mod portable_math;
+#[path = "support/portable_vectors.rs"]
+mod portable_vectors;
 mod support;
 
 use support::model_root;
@@ -1181,6 +1183,40 @@ assert!(!ctx.evaluation_failed());
         run_generated_main(expression, &state, &stamp, &noise, &main)
             .unwrap_or_else(|report| panic!("{report}"));
     }
+}
+
+#[test]
+fn generated_portable_transcendentals_preserve_default_and_stamp_bits() {
+    let mut params = String::new();
+    let mut body = String::new();
+    let mut expected = Vec::new();
+    for (i, &(op, arg, bits)) in portable_vectors::INPUTS.iter().enumerate() {
+        params.push_str(&format!("parameter real y{i}={op}({arg});"));
+        body.push_str(&format!("if (mode=={i}) I(x)<+{op}({arg}+V(x));"));
+        expected.push(bits);
+    }
+    let source = format!(
+        "module t(x); inout x; electrical x;
+        parameter integer mode=0; {params}
+        analog begin {body} end endmodule"
+    );
+    let name = "portable math";
+    let (state, stamp, noise) = generated_parts(&source, name);
+    let main = format!(
+        r#"
+        let mut instance=device::state::Instance::new(&[0]);
+        instance.finalize_parameters().unwrap();
+        let ctx=runtime::GeneratedEvalContext {{ voltages:&[0.0],temperature:300.0 }};
+        for (i,bits) in {expected:?}.into_iter().enumerate() {{
+            instance.set_parameter("mode",i as f64).unwrap();
+            assert_eq!(instance.params.values[i+1].to_bits(),bits,"default {{i}}");
+            let mut sink=[0.0;12];
+            instance.stamp(&ctx,&mut runtime::GeneratedStamper {{sink:Some(&mut sink)}});
+            assert_eq!(sink[9].to_bits(),bits,"stamp {{i}}");
+        }}"#
+    );
+    run_generated_main(name, &state, &stamp, &noise, &main)
+        .unwrap_or_else(|report| panic!("{report}"));
 }
 
 #[test]

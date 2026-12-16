@@ -1507,6 +1507,10 @@ fn binary_error(error: wasmparser::BinaryReaderError) -> WasmJitError {
 }
 
 #[cfg(test)]
+#[path = "../../tests/support/portable_vectors.rs"]
+mod portable_vectors;
+
+#[cfg(test)]
 mod tests {
     use super::{
         WASM_JIT_ABI_VERSION, WASM_JIT_EMITTER_VERSION, WASM_JIT_PROBE_SIZE_BUDGET_BYTES,
@@ -6561,6 +6565,38 @@ endmodule
                 0.0,
                 "stamp {stamp} published a contribution while inactive"
             );
+        }
+    }
+
+    #[test]
+    fn portable_transcendentals_preserve_wasmi_result_bits() {
+        use super::abi::FRAME_RESULT_OFFSET;
+
+        for &(op, arg, bits) in super::portable_vectors::INPUTS {
+            for input in [arg, "p+V(x)"] {
+                let source = format!(
+                    "module t(x); inout x; electrical x;
+                    parameter real p=1.0; analog I(x)<+{op}({input}); endmodule"
+                );
+                for postfix in [false, true] {
+                    let mut h = FusedKernelHarness::for_source_with_plan(&source, "t", postfix);
+                    h.reset();
+                    h.write_f64(FusedKernelHarness::VOLTAGES as usize, 0.0);
+                    h.write_f64(
+                        FusedKernelHarness::PARAMETERS as usize,
+                        arg.parse().unwrap(),
+                    );
+                    h.call_assignments();
+                    h.call_prelude();
+                    assert_eq!(h.call(&h.stamp_value_export(0)), 0);
+                    let value = h.read_f64(FRAME_RESULT_OFFSET as usize);
+                    assert_eq!(
+                        value.to_bits(),
+                        bits,
+                        "{source}, p={arg}, postfix={postfix}"
+                    );
+                }
+            }
         }
     }
 

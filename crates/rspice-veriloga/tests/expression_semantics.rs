@@ -1,8 +1,32 @@
 use rspice_veriloga::device::VerilogADevice;
 
+#[path = "support/portable_vectors.rs"]
+mod portable_vectors;
 mod support;
 
 use support::DeviceFixture;
+
+#[test]
+fn portable_transcendentals_preserve_literal_parameter_and_live_input_bits() {
+    for &(op, arg, bits) in portable_vectors::INPUTS {
+        for expression in [
+            format!("{op}({arg})"),
+            "fixed".into(),
+            format!("{op}(p+V(x))"),
+        ] {
+            let source = format!(
+                "module t(x); inout x; electrical x;
+                parameter real p={arg},fixed={op}(p);
+                analog I(x)<+{expression}; endmodule"
+            );
+            let fixture = DeviceFixture::compile(&source);
+            let mut device = fixture.device("X", &[1]);
+            device.update_voltages(&[0.0]);
+            let measured = device.try_evaluate().unwrap();
+            assert_eq!(measured[0].to_bits(), bits, "{op}({arg}), {expression}");
+        }
+    }
+}
 
 #[test]
 fn scratch_writes_do_not_differentiate_an_earlier_constant_sqrt() {
