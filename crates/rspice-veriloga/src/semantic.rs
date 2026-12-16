@@ -40,16 +40,115 @@ enum OperatorRewrite<'a> {
     Unary(UnaryExpr),
 }
 
+/// Keep source validation even when a literal decides the result. Only a
+/// fully lowered operation may discard its unreachable right-hand side.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LogicalPass {
+    Preserve,
+    Materialize,
+    Lower,
+}
+
+impl SemanticAnalyzer {
+    /// VAMS 2.4 section 4.2.3 exempts expressions containing analog operators.
+    /// Scan once per tree, including a long chain with an operator at its head.
+    fn logical_pass(&self, expression: &Expression, pass: LogicalPass) -> LogicalPass {
+        let mut result = pass;
+        visit_expression(expression, &mut |value| {
+            if result == LogicalPass::Preserve {
+                return;
+            }
+            let analog = match value {
+                Expression::AnalogOperator(_) | Expression::NoiseSource(_) => true,
+                Expression::Call(call) if self.user_function_for_call(call).is_none() => {
+                    self.functions
+                        .get(&call.name)
+                        .is_some_and(|f| f.is_analog_operator)
+                        || matches!(
+                            call.name.as_str(),
+                            "limexp"
+                                | "ac_stim"
+                                | "white_noise"
+                                | "flicker_noise"
+                                | "noise_table"
+                                | "noise_table_log"
+                        )
+                }
+                Expression::SystemFunction(call) => {
+                    matches!(call.name.as_str(), "$limit" | "$table_model")
+                }
+                _ => false,
+            };
+            if analog {
+                result = LogicalPass::Preserve;
+            }
+        });
+        result
+    }
+}
+
+/// Write a left-associated logical chain as a right-nested conditional.
+/// Both conditional paths are already iterative, including long chains
+/// containing inout calls. Every evaluated operand is visited exactly once.
+fn short_circuit(binary: &BinaryExpr) -> Expression {
+    let and = binary.op == BinaryOp::And;
+    let mut result =
+        SemanticAnalyzer::not_expr(SemanticAnalyzer::not_expr((*binary.right).clone()));
+    let mut left = binary.left.as_ref();
+    let mut span = binary.span;
+    loop {
+        let previous = match left {
+            Expression::Binary(previous) if previous.op == binary.op => Some(previous),
+            _ => None,
+        };
+        let operand = previous.map_or(left, |b| b.right.as_ref()).clone();
+        let condition = if and {
+            SemanticAnalyzer::not_expr(operand)
+        } else {
+            operand
+        };
+        result = Expression::Conditional(ConditionalExpr {
+            condition: Box::new(condition),
+            then_expr: Box::new(exact_integer_expression(i64::from(!and), span)),
+            else_expr: Box::new(result),
+            span,
+        });
+        let Some(previous) = previous else {
+            return result;
+        };
+        left = &previous.left;
+        span = previous.span;
+    }
+}
+
 /// Share the postorder traversal between function materialization and ordinary
 /// lowering. Both preserve association and visit the left operand first.
 fn rewrite_operator_tree(
     expr: &Expression,
+    logical: LogicalPass,
     mut rewrite: impl FnMut(OperatorRewrite<'_>) -> CompileResult<Expression>,
 ) -> CompileResult<Expression> {
     let mut pending = vec![(expr, false)];
     let mut values = Vec::new();
     while let Some((expression, children_rewritten)) = pending.pop() {
         let node = match expression {
+            // Rewrite before either operand is materialized. The normal
+            // conditional lowering gates both a call's prelude and its result.
+            Expression::Binary(binary)
+                if logical != LogicalPass::Preserve
+                    && !children_rewritten
+                    && matches!(binary.op, BinaryOp::And | BinaryOp::Or) =>
+            {
+                let mut value = rewrite(OperatorRewrite::Leaf(&short_circuit(binary)))?;
+                if logical == LogicalPass::Lower
+                    && let Expression::Number(left) = binary.left.as_ref()
+                    && (left.value != 0.0) == (binary.op == BinaryOp::Or)
+                {
+                    value = exact_integer_expression(i64::from(left.value != 0.0), binary.span);
+                }
+                values.push(value);
+                continue;
+            }
             Expression::Binary(binary) if !children_rewritten => {
                 pending.push((expression, true));
                 pending.push((&binary.right, false));
@@ -92,10 +191,11 @@ fn rewrite_operator_tree(
 fn resolve_integer_operator_tree(
     expr: &Expression,
     authored: bool,
+    logical: LogicalPass,
     mut leaf: impl FnMut(&Expression) -> CompileResult<(Expression, ValueType)>,
 ) -> CompileResult<Expression> {
     let mut types: Vec<(ValueType, bool)> = Vec::new();
-    rewrite_operator_tree(expr, |node| {
+    rewrite_operator_tree(expr, logical, |node| {
         let (expression, value_type, wide) = match node {
             OperatorRewrite::Leaf(expression) => {
                 let (expression, value_type) = leaf(expression)?;
@@ -7175,13 +7275,17 @@ impl SemanticAnalyzer {
         sink: &mut Vec<AnalyzedStatement>,
     ) -> CompileResult<Expression> {
         if matches!(expr, Expression::Binary(_) | Expression::Unary(_)) {
-            rewrite_operator_tree(expr, |node| match node {
-                OperatorRewrite::Leaf(expression) => {
-                    self.materialize_non_operator_function_calls(expression, module, sink)
-                }
-                OperatorRewrite::Binary(binary) => Ok(Expression::Binary(binary)),
-                OperatorRewrite::Unary(unary) => Ok(Expression::Unary(unary)),
-            })
+            rewrite_operator_tree(
+                expr,
+                self.logical_pass(expr, LogicalPass::Materialize),
+                |node| match node {
+                    OperatorRewrite::Leaf(expression) => {
+                        self.materialize_non_operator_function_calls(expression, module, sink)
+                    }
+                    OperatorRewrite::Binary(binary) => Ok(Expression::Binary(binary)),
+                    OperatorRewrite::Unary(unary) => Ok(Expression::Unary(unary)),
+                },
+            )
         } else {
             self.materialize_non_operator_function_calls(expr, module, sink)
         }
@@ -7714,7 +7818,7 @@ impl SemanticAnalyzer {
                     || self.may_have_origin_pole(call)
                     || self
                         .user_function_for_call(call)
-                        .is_some_and(|func| self.function_needs_materialization(func))
+                        .is_some_and(|func| self.function_should_materialize(func))
                     || call
                         .args
                         .iter()
@@ -7924,15 +8028,20 @@ impl SemanticAnalyzer {
     /// Operator chains retain their authored association and left-to-right
     /// lowering order without reserving a semantic-analysis frame per operand.
     fn lower_operator_expression(&mut self, expr: &Expression) -> CompileResult<Expression> {
-        resolve_integer_operator_tree(expr, true, |expression| {
-            if self.is_string_operand(expression) {
-                let index = self.string_comparison_operand(expression)?;
-                return Ok((index, ValueType::String));
-            }
-            let expression = self.lower_non_operator_expression(expression)?;
-            let value_type = self.infer_type(&expression)?;
-            Ok((expression, value_type))
-        })
+        resolve_integer_operator_tree(
+            expr,
+            true,
+            self.logical_pass(expr, LogicalPass::Lower),
+            |expression| {
+                if self.is_string_operand(expression) {
+                    let index = self.string_comparison_operand(expression)?;
+                    return Ok((index, ValueType::String));
+                }
+                let expression = self.lower_non_operator_expression(expression)?;
+                let value_type = self.infer_type(&expression)?;
+                Ok((expression, value_type))
+            },
+        )
     }
 
     /// Fold a closed numeric scalar default in its declared assignment context,
@@ -8098,7 +8207,7 @@ impl SemanticAnalyzer {
             }
             return Ok(Expression::ArrayLiteral(array));
         }
-        resolve_integer_operator_tree(expr, false, |expression| {
+        resolve_integer_operator_tree(expr, false, LogicalPass::Preserve, |expression| {
             if let Expression::SystemFunction(function) = expression
                 && let Some(resolved) = self.lower_module_query_function(function)?
             {

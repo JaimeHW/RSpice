@@ -3962,6 +3962,34 @@ endmodule
     }
 
     #[test]
+    fn wasm_guarded_arithmetic_skips_only_untaken_operands() {
+        use super::abi::FRAME_RESULT_OFFSET;
+        for (operator, expected) in [("i!=0 &&", 0.), ("i==0 ||", 1.)] {
+            for postfix in [false, true] {
+                let source = format!(
+                    "module guarded(u,p); inout u,p; electrical u,p;
+                    integer i; analog begin i=V(u); I(p)<+({operator} (7/i>1)); end endmodule"
+                );
+                let mut harness =
+                    FusedKernelHarness::for_source_with_plan(&source, "guarded", postfix);
+                harness.reset();
+                let value = harness.stamp_value_export(0);
+                for (voltage, result) in [(0., expected), (1., 1.), (5., 0.)] {
+                    harness.write_f64(FusedKernelHarness::VOLTAGES as usize, voltage);
+                    harness.call_assignments();
+                    harness.call_prelude();
+                    assert_eq!(harness.call(&value), 0);
+                    assert_eq!(
+                        harness.read_f64(FRAME_RESULT_OFFSET as usize),
+                        result,
+                        "{operator}, postfix={postfix}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn wasm_runtime_repeat_preserves_count_and_conductance() {
         use super::abi::FRAME_RESULT_OFFSET;
         let source = "module repeated(u,p); inout u,p; electrical u,p;

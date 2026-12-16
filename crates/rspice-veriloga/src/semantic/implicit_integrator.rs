@@ -168,7 +168,7 @@ fn expand_static_guard(
     statements: &[AnalyzedStatement],
 ) -> CompileResult<Expression> {
     if matches!(expression, Expression::Binary(_) | Expression::Unary(_)) {
-        return rewrite_operator_tree(expression, |node| match node {
+        return rewrite_operator_tree(expression, LogicalPass::Preserve, |node| match node {
             OperatorRewrite::Leaf(expression) => expand_static_guard(expression, statements),
             OperatorRewrite::Binary(binary) => Ok(Expression::Binary(binary)),
             OperatorRewrite::Unary(unary) => Ok(Expression::Unary(unary)),

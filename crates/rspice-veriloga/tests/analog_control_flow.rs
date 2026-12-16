@@ -146,3 +146,75 @@ fn user_functions_keep_their_cutoffs_coefficients_and_derivatives() {
         }
     }
 }
+
+const BUMP: &str = "integer i,j,k;
+    analog function integer bump;
+        inout v; integer v;
+        begin v=v+1; bump=v; end
+    endfunction";
+
+#[test]
+fn logical_operators_guard_the_operand_and_its_effects() {
+    for (operator, skipped) in [("i!=0 &&", 0.), ("i==0 ||", 1.), ("i==0 ? 1 :", 1.)] {
+        for operand in ["bump(j)", "(j==0 && bump(j))", "(!j && (i==0 || bump(j)))"] {
+            let f = model(
+                BUMP,
+                &format!("i=V(u); j=0; k={operator} {operand}; I(p)<+10*j+k;"),
+            );
+            let mut device = f.device("X", &[1, 2]);
+            check(&mut device, 0., skipped, 0.);
+            check(&mut device, 1., 11., 0.);
+            check(&mut device, 0., skipped, 0.);
+        }
+        for operand in ["(7/i>1)", "(a[2+i]>1)"] {
+            let f = model(
+                "real a[0:1]; integer i,k;",
+                &format!("i=V(u); a[0]=1; a[1]=2; k={operator} {operand}; I(p)<+k;"),
+            );
+            check(&mut f.device("X", &[1, 2]), 0., skipped, 0.);
+        }
+    }
+}
+
+#[test]
+fn logical_operators_report_faults_on_the_taken_path() {
+    for expression in [
+        "i==0 && 7/i",
+        "i!=0 || 7/i",
+        "i==0 && a[2+i]",
+        "i!=0 || a[2+i]",
+    ] {
+        let f = model(
+            "integer i; real a[0:1];",
+            &format!("i=V(u); I(p)<+({expression});"),
+        );
+        let mut device = f.device("X", &[1, 2]);
+        device.update_voltages(&[0., 0.]);
+        assert!(device.try_evaluate().is_err(), "{expression}");
+    }
+}
+
+#[test]
+fn logical_operators_with_analog_operators_keep_both_operands_live() {
+    let f = model(
+        BUMP,
+        "i=V(u); j=0; k=i && (ddx(V(u),V(u))+bump(j)); I(p)<+10*j+k;",
+    );
+    let mut device = f.device("X", &[1, 2]);
+    check(&mut device, 0., 10., 0.);
+    check(&mut device, 1., 11., 0.);
+}
+
+#[test]
+fn long_logical_chains_skip_the_last_failing_operand() {
+    for (operator, condition, expected) in [(" && ", "1", 0.), (" || ", "0", 1.)] {
+        let chain = format!(
+            "{}{}{}7/i",
+            (condition.to_owned() + operator).repeat(512),
+            if expected == 0. { "0" } else { "1" },
+            operator
+        );
+        let f = model("integer i;", &format!("i=0; I(p)<+({chain});"));
+        check(&mut f.device("X", &[1, 2]), 0., expected, 0.);
+    }
+}
