@@ -3560,6 +3560,21 @@ for value in [-1.0e-300, 1.0e-300, -5.0, 1.0e6] {
 }
 
 #[test]
+fn repeated_parameter_metadata_keeps_exceptions_and_compiles() {
+    let (state, stamp, noise) = generated_parts(
+        "module metadata(p,n); inout p,n; electrical p,n;
+         parameter real a=1,b=2,c=3; parameter integer d=4;
+         analog I(p,n)<+(V(p,n)< -1 ? a : b+c+d); endmodule",
+        "uniform metadata",
+    );
+    let compact: String = state.split_whitespace().collect();
+    assert!(compact.contains("PARAMETER_ARRAY_FLAGS:[bool;4]=[false;4]"));
+    assert!(compact.contains("PARAMETER_INTEGER_FLAGS:[bool;4]=[false,false,false,true,]"));
+    compile("uniform metadata", &state, &stamp, &noise)
+        .unwrap_or_else(|report| panic!("uniform metadata failed:\n{report}"));
+}
+
+#[test]
 fn zero_parameter_generated_state_defines_empty_scope_metadata() {
     let (state, stamp, noise) = generated_parts(
         r#"
