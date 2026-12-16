@@ -126,11 +126,11 @@ fn a_representable_large_value_converges_before_overflow() {
     d.update_voltages(&[709.0]);
     for _ in 0..50 {
         let current = d.try_evaluate_with_mode(Mode::NewtonLimited).unwrap()[0];
+        assert!(current.is_finite());
         if d.limiter_converged() {
             close(current, 709.0_f64.exp());
             return;
         }
-        assert!(current.is_finite());
     }
     panic!("exp(709) is representable");
 }

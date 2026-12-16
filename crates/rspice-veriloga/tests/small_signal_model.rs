@@ -62,7 +62,10 @@ fn ac_stimulus_follows_guards_and_keeps_correlated_noise_separate() {
             assert_eq!(injection.node_neg, 0);
             gains[injection.node_pos - 1] += injection.gain;
         }
-        assert_eq!(gains, [Complex64::new(-1.0, 0.0), Complex64::new(-2.0, 0.0)]);
+        assert_eq!(
+            gains,
+            [Complex64::new(-1.0, 0.0), Complex64::new(-2.0, 0.0)]
+        );
     }
 }
 
