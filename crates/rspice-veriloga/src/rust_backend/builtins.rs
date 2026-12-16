@@ -85,6 +85,7 @@ const GENERATOR_SOURCE_DIGEST_INPUTS: &[&str] = &[
     "src/connect.rs",
     "src/connection_artifact.rs",
     "src/connection_configuration.rs",
+    "src/derivative_rules.rs",
     "src/disciplines.rs",
     "src/error.rs",
     "src/expr_converter.rs",
