@@ -12,6 +12,7 @@
 //! This is an internal contract between this crate's compiler and its own
 //! generated code, not a stable ABI. It may change with any release.
 
+use rspice_veriloga_runtime::PortableMath as _;
 use std::cell::UnsafeCell;
 
 use crate::array_index::{checked_array_slot, checked_rounded_i64};
@@ -1706,105 +1707,97 @@ pub extern "C" fn rspice_limexp(x: f64) -> f64 {
 /// External helper function for CMC-style limited exponential.
 #[unsafe(export_name = "rspice_limited_exp")]
 pub extern "C" fn rspice_limited_exp(x: f64) -> f64 {
-    const LIMIT: f64 = 80.0;
-    const LOW_VALUE: f64 = 1.804851387e-35;
-    if x > LIMIT {
-        LIMIT.exp() * (1.0 + x - LIMIT)
-    } else if x < -LIMIT {
-        LOW_VALUE
-    } else {
-        x.exp()
-    }
+    rspice_veriloga_runtime::rspice_limited_exp(x)
 }
 
 /// External helper function for exponential.
 #[unsafe(export_name = "rspice_exp")]
 pub extern "C" fn rspice_exp(x: f64) -> f64 {
-    x.exp()
+    x.va_exp()
 }
 
 /// External helper function for natural logarithm.
 #[unsafe(export_name = "rspice_log")]
 pub extern "C" fn rspice_log(x: f64) -> f64 {
-    x.ln()
+    x.va_ln()
 }
 
 /// External helper function for base-10 logarithm.
 #[unsafe(export_name = "rspice_log10")]
 pub extern "C" fn rspice_log10(x: f64) -> f64 {
-    x.log10()
+    x.va_log10()
 }
 
 /// External helper function for sine.
 #[unsafe(export_name = "rspice_sin")]
 pub extern "C" fn rspice_sin(x: f64) -> f64 {
-    x.sin()
+    x.va_sin()
 }
 
 /// External helper function for cosine.
 #[unsafe(export_name = "rspice_cos")]
 pub extern "C" fn rspice_cos(x: f64) -> f64 {
-    x.cos()
+    x.va_cos()
 }
 
 /// External helper function for tangent.
 #[unsafe(export_name = "rspice_tan")]
 pub extern "C" fn rspice_tan(x: f64) -> f64 {
-    x.tan()
+    x.va_tan()
 }
 
 /// External helper function for hyperbolic sine.
 #[unsafe(export_name = "rspice_sinh")]
 pub extern "C" fn rspice_sinh(x: f64) -> f64 {
-    x.sinh()
+    x.va_sinh()
 }
 
 /// External helper function for hyperbolic cosine.
 #[unsafe(export_name = "rspice_cosh")]
 pub extern "C" fn rspice_cosh(x: f64) -> f64 {
-    x.cosh()
+    x.va_cosh()
 }
 
 /// External helper function for hyperbolic tangent.
 #[unsafe(export_name = "rspice_tanh")]
 pub extern "C" fn rspice_tanh(x: f64) -> f64 {
-    x.tanh()
+    x.va_tanh()
 }
 
 /// External helper function for inverse hyperbolic sine.
 #[unsafe(export_name = "rspice_asinh")]
 pub extern "C" fn rspice_asinh(x: f64) -> f64 {
-    x.asinh()
+    x.va_asinh()
 }
 
 /// External helper function for inverse hyperbolic cosine.
 #[unsafe(export_name = "rspice_acosh")]
 pub extern "C" fn rspice_acosh(x: f64) -> f64 {
-    x.acosh()
+    x.va_acosh()
 }
 
 /// External helper function for inverse hyperbolic tangent.
 #[unsafe(export_name = "rspice_atanh")]
 pub extern "C" fn rspice_atanh(x: f64) -> f64 {
-    x.atanh()
+    x.va_atanh()
 }
 
 /// External helper function for arcsine.
 #[unsafe(export_name = "rspice_asin")]
 pub extern "C" fn rspice_asin(x: f64) -> f64 {
-    x.asin()
+    x.va_asin()
 }
 
 /// External helper function for arccosine.
 #[unsafe(export_name = "rspice_acos")]
 pub extern "C" fn rspice_acos(x: f64) -> f64 {
-    x.acos()
+    x.va_acos()
 }
 
 /// External helper function for arctangent.
 #[unsafe(export_name = "rspice_atan")]
 pub extern "C" fn rspice_atan(x: f64) -> f64 {
-    x.atan()
+    x.va_atan()
 }
 
 /// External helper function for floor.
@@ -1822,19 +1815,19 @@ pub extern "C" fn rspice_ceil(x: f64) -> f64 {
 /// External helper function for power.
 #[unsafe(export_name = "rspice_pow")]
 pub extern "C" fn rspice_pow(base: f64, exponent: f64) -> f64 {
-    base.powf(exponent)
+    base.va_powf(exponent)
 }
 
 /// External helper function for two-argument arctangent.
 #[unsafe(export_name = "rspice_atan2")]
 pub extern "C" fn rspice_atan2(y: f64, x: f64) -> f64 {
-    y.atan2(x)
+    y.va_atan2(x)
 }
 
 /// External helper function for Euclidean norm.
 #[unsafe(export_name = "rspice_hypot")]
 pub extern "C" fn rspice_hypot(left: f64, right: f64) -> f64 {
-    left.hypot(right)
+    left.va_hypot(right)
 }
 
 /// One-rounding product ratio for derivative expressions.

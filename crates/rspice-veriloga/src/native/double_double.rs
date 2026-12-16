@@ -74,6 +74,7 @@
 //! so rather than leaving it to be assumed.
 
 use crate::canonical_ir::{CfgEvalInputs, CfgScalar};
+use rspice_veriloga_runtime::PortableMath as _;
 
 /// Dekker's splitting constant, `2^27 + 1`.
 const SPLIT: f64 = 134_217_729.0;
@@ -348,7 +349,7 @@ impl DoubleDouble {
     /// `atan2`'s Newton step needs.
     fn sin_cos(self) -> (Self, Self) {
         if Self::reduction_exhausted(self.hi) {
-            let (sine, cosine) = self.hi.sin_cos();
+            let (sine, cosine) = self.hi.va_sin_cos();
             return (Self::from_f64(sine), Self::from_f64(cosine));
         }
         let quadrant = (self.hi / PI_OVER_2.hi).round();
@@ -371,10 +372,10 @@ impl DoubleDouble {
     fn atan2_of(self, rhs: Self) -> Self {
         let (y, x) = (self, rhs);
         if x.is_zero() && y.is_zero() {
-            return Self::from_f64(f64::atan2(y.hi, x.hi));
+            return Self::from_f64(f64::va_atan2(y.hi, x.hi));
         }
         if !x.hi.is_finite() || !y.hi.is_finite() {
-            return Self::from_f64(f64::atan2(y.hi, x.hi));
+            return Self::from_f64(f64::va_atan2(y.hi, x.hi));
         }
         if x.is_zero() {
             return if y.is_negative() {
@@ -397,7 +398,7 @@ impl DoubleDouble {
         let radius = y.square().add(x.square()).sqrt();
         let sine = y.div(radius);
         let cosine = x.div(radius);
-        let mut angle = Self::from_f64(f64::atan2(y.hi, x.hi));
+        let mut angle = Self::from_f64(f64::va_atan2(y.hi, x.hi));
         for _ in 0..2 {
             let (s, c) = angle.sin_cos();
             angle = if cosine.hi.abs() > sine.hi.abs() {
@@ -488,7 +489,7 @@ impl DoubleDouble {
             return Self::from_f64(1.0);
         }
         if self.is_zero() || !self.hi.is_finite() || !rhs.hi.is_finite() {
-            return Self::from_f64(self.hi.powf(rhs.hi));
+            return Self::from_f64(self.hi.va_powf(rhs.hi));
         }
         let integral = rhs.lo == 0.0 && rhs.hi.fract() == 0.0 && rhs.hi.abs() <= 4096.0;
         if integral {
@@ -502,7 +503,7 @@ impl DoubleDouble {
 
     fn hypot(self, rhs: Self) -> Self {
         if !self.hi.is_finite() || !rhs.hi.is_finite() {
-            return Self::from_f64(f64::hypot(self.hi, rhs.hi));
+            return Self::from_f64(f64::va_hypot(self.hi, rhs.hi));
         }
         let largest = self.hi.abs().max(rhs.hi.abs());
         if largest == 0.0 {
@@ -512,15 +513,15 @@ impl DoubleDouble {
         // overflow or flush a legitimate operand to zero.
         let exponent = i32::try_from((largest.to_bits() >> 52) & 0x7ff).unwrap_or(1023) - 1023;
         if !(-500..=500).contains(&exponent) {
-            return Self::from_f64(f64::hypot(self.hi, rhs.hi));
+            return Self::from_f64(f64::va_hypot(self.hi, rhs.hi));
         }
-        let scale = 2.0_f64.powi(-exponent);
+        let scale = 2.0_f64.va_powi(-exponent);
         let scaled = self
             .scale(scale)
             .square()
             .add(rhs.scale(scale).square())
             .sqrt();
-        scaled.scale(2.0_f64.powi(exponent))
+        scaled.scale(2.0_f64.va_powi(exponent))
     }
 
     fn atan2(self, rhs: Self) -> Self {
@@ -550,9 +551,9 @@ impl DoubleDouble {
         }
         let value = excess.add(Self::from_f64(1.0));
         if !(-1000.0..=1000.0).contains(&multiple) {
-            return Self::from_f64(self.hi.exp());
+            return Self::from_f64(self.hi.va_exp());
         }
-        value.scale(2.0_f64.powi(multiple as i32))
+        value.scale(2.0_f64.va_powi(multiple as i32))
     }
 
     // Newton on `exp` from the `f64` logarithm: sixteen correct digits become
@@ -566,7 +567,7 @@ impl DoubleDouble {
     // iteration converges on the first step.
     fn ln(self) -> Self {
         if self.hi <= 0.0 || !self.hi.is_finite() {
-            return Self::from_f64(self.hi.ln());
+            return Self::from_f64(self.hi.va_ln());
         }
         if self.hi == 1.0 && self.lo == 0.0 {
             return Self::from_f64(0.0);
@@ -581,7 +582,7 @@ impl DoubleDouble {
             reduced = reduced.scale(2.0);
             doublings -= 1.0;
         }
-        let mut estimate = Self::from_f64(reduced.hi.ln());
+        let mut estimate = Self::from_f64(reduced.hi.va_ln());
         for _ in 0..2 {
             let correction = reduced
                 .mul(estimate.negated().exp())
@@ -834,7 +835,7 @@ impl CfgScalar for DoubleDouble {
     }
 
     fn powf(self, rhs: Self) -> Self {
-        Self::powf(self, rhs).carrying(self.real.powf(rhs.real))
+        Self::powf(self, rhs).carrying(self.real.va_powf(rhs.real))
     }
 
     fn sum_products_div(terms: &[[Self; 2]], divisor: Self) -> Self {
@@ -874,23 +875,23 @@ impl CfgScalar for DoubleDouble {
     }
 
     fn hypot(self, rhs: Self) -> Self {
-        Self::hypot(self, rhs).carrying(f64::hypot(self.real, rhs.real))
+        Self::hypot(self, rhs).carrying(f64::va_hypot(self.real, rhs.real))
     }
 
     fn atan2(self, rhs: Self) -> Self {
-        Self::atan2(self, rhs).carrying(f64::atan2(self.real, rhs.real))
+        Self::atan2(self, rhs).carrying(f64::va_atan2(self.real, rhs.real))
     }
 
     fn exp(self) -> Self {
-        Self::exp(self).carrying(self.real.exp())
+        Self::exp(self).carrying(self.real.va_exp())
     }
 
     fn ln(self) -> Self {
-        Self::ln(self).carrying(self.real.ln())
+        Self::ln(self).carrying(self.real.va_ln())
     }
 
     fn log10(self) -> Self {
-        Self::log10(self).carrying(self.real.log10())
+        Self::log10(self).carrying(self.real.va_log10())
     }
 
     fn sqrt(self) -> Self {
@@ -902,51 +903,51 @@ impl CfgScalar for DoubleDouble {
     }
 
     fn sin(self) -> Self {
-        Self::sin(self).carrying(self.real.sin())
+        Self::sin(self).carrying(self.real.va_sin())
     }
 
     fn cos(self) -> Self {
-        Self::cos(self).carrying(self.real.cos())
+        Self::cos(self).carrying(self.real.va_cos())
     }
 
     fn tan(self) -> Self {
-        Self::tan(self).carrying(self.real.tan())
+        Self::tan(self).carrying(self.real.va_tan())
     }
 
     fn sinh(self) -> Self {
-        Self::sinh(self).carrying(self.real.sinh())
+        Self::sinh(self).carrying(self.real.va_sinh())
     }
 
     fn cosh(self) -> Self {
-        Self::cosh(self).carrying(self.real.cosh())
+        Self::cosh(self).carrying(self.real.va_cosh())
     }
 
     fn tanh(self) -> Self {
-        Self::tanh(self).carrying(self.real.tanh())
+        Self::tanh(self).carrying(self.real.va_tanh())
     }
 
     fn asin(self) -> Self {
-        Self::asin(self).carrying(self.real.asin())
+        Self::asin(self).carrying(self.real.va_asin())
     }
 
     fn acos(self) -> Self {
-        Self::acos(self).carrying(self.real.acos())
+        Self::acos(self).carrying(self.real.va_acos())
     }
 
     fn atan(self) -> Self {
-        Self::atan(self).carrying(self.real.atan())
+        Self::atan(self).carrying(self.real.va_atan())
     }
 
     fn asinh(self) -> Self {
-        Self::asinh(self).carrying(self.real.asinh())
+        Self::asinh(self).carrying(self.real.va_asinh())
     }
 
     fn acosh(self) -> Self {
-        Self::acosh(self).carrying(self.real.acosh())
+        Self::acosh(self).carrying(self.real.va_acosh())
     }
 
     fn atanh(self) -> Self {
-        Self::atanh(self).carrying(self.real.atanh())
+        Self::atanh(self).carrying(self.real.va_atanh())
     }
 
     fn floor(self) -> Self {

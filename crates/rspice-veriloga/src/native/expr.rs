@@ -28,6 +28,7 @@ use crate::integer_runtime::{
     integer_binary, real_to_integer, shift_count,
 };
 use crate::vm::{CURRENT_PAIR_GROUND, terminal_pair_current_index};
+use rspice_veriloga_runtime::PortableMath as _;
 use rspice_veriloga_runtime::{LIMEXP_MAX, LIMEXP_THRESHOLD, LIMITED_EXP_THRESHOLD};
 use smol_str::SmolStr;
 use std::collections::HashMap;
@@ -9669,9 +9670,9 @@ pub(crate) fn constant_extremum(op: ExtremumOp, left: f64, right: f64) -> f64 {
 
 pub(crate) fn constant_binary_math(op: BinaryMathOp, left: f64, right: f64) -> f64 {
     match op {
-        BinaryMathOp::Pow => left.powf(right),
-        BinaryMathOp::Atan2 => left.atan2(right),
-        BinaryMathOp::Hypot => left.hypot(right),
+        BinaryMathOp::Pow => left.va_powf(right),
+        BinaryMathOp::Atan2 => left.va_atan2(right),
+        BinaryMathOp::Hypot => left.va_hypot(right),
         BinaryMathOp::Mod => left % right,
     }
 }
@@ -9697,23 +9698,23 @@ pub(crate) fn runtime_integer_operation(op: IntegerBinaryOp) -> RuntimeIntegerBi
 
 pub(crate) fn constant_unary_math(op: UnaryMathOp, value: f64) -> f64 {
     match op {
-        UnaryMathOp::Exp => value.exp(),
-        UnaryMathOp::Log => value.ln(),
-        UnaryMathOp::Log10 => value.log10(),
-        UnaryMathOp::Sin => value.sin(),
-        UnaryMathOp::Cos => value.cos(),
-        UnaryMathOp::Tan => value.tan(),
-        UnaryMathOp::Sinh => value.sinh(),
-        UnaryMathOp::Cosh => value.cosh(),
-        UnaryMathOp::Tanh => value.tanh(),
-        UnaryMathOp::Asinh => value.asinh(),
-        UnaryMathOp::Acosh => value.acosh(),
-        UnaryMathOp::Atanh => value.atanh(),
+        UnaryMathOp::Exp => value.va_exp(),
+        UnaryMathOp::Log => value.va_ln(),
+        UnaryMathOp::Log10 => value.va_log10(),
+        UnaryMathOp::Sin => value.va_sin(),
+        UnaryMathOp::Cos => value.va_cos(),
+        UnaryMathOp::Tan => value.va_tan(),
+        UnaryMathOp::Sinh => value.va_sinh(),
+        UnaryMathOp::Cosh => value.va_cosh(),
+        UnaryMathOp::Tanh => value.va_tanh(),
+        UnaryMathOp::Asinh => value.va_asinh(),
+        UnaryMathOp::Acosh => value.va_acosh(),
+        UnaryMathOp::Atanh => value.va_atanh(),
         UnaryMathOp::Limexp => constant_limexp(value),
-        UnaryMathOp::LimitedExp => constant_limited_exp(value),
-        UnaryMathOp::Asin => value.asin(),
-        UnaryMathOp::Acos => value.acos(),
-        UnaryMathOp::Atan => value.atan(),
+        UnaryMathOp::LimitedExp => rspice_veriloga_runtime::rspice_limited_exp(value),
+        UnaryMathOp::Asin => value.va_asin(),
+        UnaryMathOp::Acos => value.va_acos(),
+        UnaryMathOp::Atan => value.va_atan(),
         UnaryMathOp::Floor => value.floor(),
         UnaryMathOp::Ceil => value.ceil(),
     }
@@ -9721,18 +9722,6 @@ pub(crate) fn constant_unary_math(op: UnaryMathOp, value: f64) -> f64 {
 
 fn constant_limexp(value: f64) -> f64 {
     rspice_veriloga_runtime::rspice_limexp(value)
-}
-
-fn constant_limited_exp(value: f64) -> f64 {
-    const LIMIT: f64 = 80.0;
-    const LOW_VALUE: f64 = 1.804851387e-35;
-    if value > LIMIT {
-        LIMIT.exp() * (1.0 + value - LIMIT)
-    } else if value < -LIMIT {
-        LOW_VALUE
-    } else {
-        value.exp()
-    }
 }
 
 pub(crate) fn constant_dynamic_variable_slot(
@@ -13867,13 +13856,13 @@ endmodule
                 "limited-exp-linear",
                 Instruction::LimitedExp,
                 85.0,
-                constant_limited_exp(85.0),
+                rspice_veriloga_runtime::rspice_limited_exp(85.0),
             ),
             (
                 "limited-exp-negative",
                 Instruction::LimitedExp,
                 -85.0,
-                constant_limited_exp(-85.0),
+                rspice_veriloga_runtime::rspice_limited_exp(-85.0),
             ),
             ("asin", Instruction::Asin, 0.25, 0.25_f64.asin()),
             ("asin-domain-nan", Instruction::Asin, 2.0, 2.0_f64.asin()),

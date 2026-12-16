@@ -22,6 +22,7 @@
 //! itself there.
 
 use super::cfg_eval::CfgScalar;
+use rspice_veriloga_runtime::PortableMath as _;
 
 /// The perturbation. Small enough that `h²` underflows, so the truncation term
 /// is not merely small but absent.
@@ -50,21 +51,21 @@ impl ComplexStep {
     }
 
     fn modulus(self) -> f64 {
-        self.re.hypot(self.im)
+        self.re.va_hypot(self.im)
     }
 
     fn argument(self) -> f64 {
-        self.im.atan2(self.re)
+        self.im.va_atan2(self.re)
     }
 
     /// `e^z` in polar form.
     fn exponential(self) -> Self {
-        let magnitude = self.re.exp();
-        Self::new(magnitude * self.im.cos(), magnitude * self.im.sin())
+        let magnitude = self.re.va_exp();
+        Self::new(magnitude * self.im.va_cos(), magnitude * self.im.va_sin())
     }
 
     fn logarithm(self) -> Self {
-        Self::new(self.modulus().ln(), self.argument())
+        Self::new(self.modulus().va_ln(), self.argument())
     }
 
     fn reciprocal(self) -> Self {
@@ -125,7 +126,7 @@ impl CfgScalar for ComplexStep {
             // integer power does, but the negative-axis logarithm adds π to
             // the phase. Even sin(2π)'s rounding error overwhelms the step.
             if rhs.im != 0.0 || rhs.re.fract() != 0.0 {
-                return Self::new(self.re.powf(rhs.re), f64::NAN);
+                return Self::new(self.re.va_powf(rhs.re), f64::NAN);
             }
             let magnitude = self.neg().logarithm().mul(rhs).exponential();
             return if rhs.re % 2.0 == 0.0 {
@@ -138,7 +139,7 @@ impl CfgScalar for ComplexStep {
             // Preserve the real CFG's zero-base conventions, including
             // signed infinities. Neither a pole nor a varying exponent at
             // 0^0 provides an analytic neighbourhood for the oracle.
-            let real = self.re.powf(rhs.re);
+            let real = self.re.va_powf(rhs.re);
             if !real.is_finite() || (rhs.re == 0.0 && rhs.im != 0.0) {
                 return Self::new(real, f64::NAN);
             }
@@ -168,7 +169,7 @@ impl CfgScalar for ComplexStep {
         if denominator.re == 0.0 {
             // The cut itself: `atan2(0, x<0)` is π from one side and −π from
             // the other, so there is no derivative to report, only the value.
-            return Self::from_f64(self.re.atan2(rhs.re));
+            return Self::from_f64(self.re.va_atan2(rhs.re));
         }
         let half = self.div(denominator).atan();
         half.add(half)
@@ -194,8 +195,8 @@ impl CfgScalar for ComplexStep {
         let magnitude = self.modulus().sqrt();
         let half_argument = self.argument() / 2.0;
         Self::new(
-            magnitude * half_argument.cos(),
-            magnitude * half_argument.sin(),
+            magnitude * half_argument.va_cos(),
+            magnitude * half_argument.va_sin(),
         )
     }
 
@@ -207,15 +208,15 @@ impl CfgScalar for ComplexStep {
 
     fn sin(self) -> Self {
         Self::new(
-            self.re.sin() * self.im.cosh(),
-            self.re.cos() * self.im.sinh(),
+            self.re.va_sin() * self.im.va_cosh(),
+            self.re.va_cos() * self.im.va_sinh(),
         )
     }
 
     fn cos(self) -> Self {
         Self::new(
-            self.re.cos() * self.im.cosh(),
-            -self.re.sin() * self.im.sinh(),
+            self.re.va_cos() * self.im.va_cosh(),
+            -self.re.va_sin() * self.im.va_sinh(),
         )
     }
 
@@ -225,15 +226,15 @@ impl CfgScalar for ComplexStep {
 
     fn sinh(self) -> Self {
         Self::new(
-            self.re.sinh() * self.im.cos(),
-            self.re.cosh() * self.im.sin(),
+            self.re.va_sinh() * self.im.va_cos(),
+            self.re.va_cosh() * self.im.va_sin(),
         )
     }
 
     fn cosh(self) -> Self {
         Self::new(
-            self.re.cosh() * self.im.cos(),
-            self.re.sinh() * self.im.sin(),
+            self.re.va_cosh() * self.im.va_cos(),
+            self.re.va_sinh() * self.im.va_sin(),
         )
     }
 
@@ -255,9 +256,9 @@ impl CfgScalar for ComplexStep {
     /// answer at second order.
     fn atan(self) -> Self {
         let Self { re: a, im: b } = self;
-        let real = 0.5 * (2.0 * a).atan2(1.0 - a * a - b * b);
+        let real = 0.5 * (2.0 * a).va_atan2(1.0 - a * a - b * b);
         let denominator = a * a + (b - 1.0) * (b - 1.0);
-        let imaginary = 0.25 * (4.0 * b / denominator).ln_1p();
+        let imaginary = 0.25 * (4.0 * b / denominator).va_ln_1p();
         Self::new(real, imaginary)
     }
 

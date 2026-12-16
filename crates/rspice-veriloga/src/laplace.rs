@@ -26,6 +26,7 @@
 //! the same accepted/candidate transaction boundary as the circuit solver.
 
 use num_complex::Complex64;
+use rspice_veriloga_runtime::PortableMath as _;
 use rspice_veriloga_runtime::arithmetic::ArithmeticError;
 use rspice_veriloga_runtime::polynomial::bounded_complex_polynomial_ratio;
 use serde::{Deserialize, Serialize};
@@ -495,7 +496,7 @@ impl StateSpaceFilter {
                 new_poly[i] += coeff;
                 new_poly[i + 1] -= coeff * *root;
                 new_bound[i] += magnitude_bound[i];
-                new_bound[i + 1] += magnitude_bound[i] * root.norm();
+                new_bound[i + 1] += magnitude_bound[i] * root.re.va_hypot(root.im);
             }
             if new_poly
                 .iter()
@@ -860,7 +861,7 @@ impl StateSpaceFilter {
         }
         let budget = tolerance / error;
         let factor = if second_order {
-            budget.cbrt()
+            budget.va_cbrt()
         } else {
             budget.sqrt()
         };
@@ -1311,8 +1312,8 @@ impl StateSpaceFilter {
     pub fn frequency_response(&self, freq_hz: f64) -> Result<(f64, f64), LaplaceError> {
         let (real, imag) = self.frequency_response_rectangular(freq_hz)?;
         let response = Complex64::new(real, imag);
-        let magnitude = response.norm();
-        let phase = response.arg();
+        let magnitude = response.re.va_hypot(response.im);
+        let phase = response.im.va_atan2(response.re);
         if !magnitude.is_finite() || !phase.is_finite() {
             return Err(LaplaceError::InvalidEvaluation(
                 "frequency response magnitude or phase is non-finite".into(),

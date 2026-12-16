@@ -19,6 +19,7 @@ use crate::codegen::{BytecodeProgram, Instruction};
 use crate::integer_runtime::{IntegerBinaryOperation, integer_binary, real_to_integer};
 use crate::small_signal::Cut;
 use crate::timing_contract::{NormalizedSlewRates, normalize_slew_rates};
+use rspice_veriloga_runtime::PortableMath as _;
 
 /// Convert an event-control operand to the Verilog-AMS `integer` it must be.
 ///
@@ -40,18 +41,6 @@ fn event_integer_operand(name: &str, value: f64) -> Result<i32, VmError> {
         )));
     }
     Ok(converted)
-}
-
-fn limited_exp(value: f64) -> f64 {
-    const LIMIT: f64 = 80.0;
-    const LOW_VALUE: f64 = 1.804851387e-35;
-    if value > LIMIT {
-        LIMIT.exp() * (1.0 + value - LIMIT)
-    } else if value < -LIMIT {
-        LOW_VALUE
-    } else {
-        value.exp()
-    }
 }
 
 /// Stack-based virtual machine for bytecode execution.
@@ -625,7 +614,7 @@ impl<'a> Vm<'a> {
             Instruction::Sub => self.binary_op(|a, b| a - b)?,
             Instruction::Mul => self.binary_op(|a, b| a * b)?,
             Instruction::Div => self.binary_op(|a, b| a / b)?,
-            Instruction::Pow => self.binary_op(|a, b| a.powf(b))?,
+            Instruction::Pow => self.binary_op(|a, b| a.va_powf(b))?,
             Instruction::Mod => self.binary_op(|a, b| a % b)?,
             Instruction::Shl => self.integer_binary_op(IntegerBinaryOperation::Shl)?,
             Instruction::Shr => self.integer_binary_op(IntegerBinaryOperation::Shr)?,
@@ -637,15 +626,15 @@ impl<'a> Vm<'a> {
             Instruction::Neg => self.unary_op(|a| -a)?,
             Instruction::Abs => self.unary_op(|a| a.abs())?,
             Instruction::Sqrt => self.unary_op(|a| a.sqrt())?,
-            Instruction::Exp => self.unary_op(|a| a.exp())?,
-            Instruction::Log => self.unary_op(|a| a.ln())?,
-            Instruction::Log10 => self.unary_op(|a| a.log10())?,
-            Instruction::Sin => self.unary_op(|a| a.sin())?,
-            Instruction::Cos => self.unary_op(|a| a.cos())?,
-            Instruction::Tan => self.unary_op(|a| a.tan())?,
-            Instruction::Sinh => self.unary_op(|a| a.sinh())?,
-            Instruction::Cosh => self.unary_op(|a| a.cosh())?,
-            Instruction::Tanh => self.unary_op(|a| a.tanh())?,
+            Instruction::Exp => self.unary_op(|a| a.va_exp())?,
+            Instruction::Log => self.unary_op(|a| a.va_ln())?,
+            Instruction::Log10 => self.unary_op(|a| a.va_log10())?,
+            Instruction::Sin => self.unary_op(|a| a.va_sin())?,
+            Instruction::Cos => self.unary_op(|a| a.va_cos())?,
+            Instruction::Tan => self.unary_op(|a| a.va_tan())?,
+            Instruction::Sinh => self.unary_op(|a| a.va_sinh())?,
+            Instruction::Cosh => self.unary_op(|a| a.va_cosh())?,
+            Instruction::Tanh => self.unary_op(|a| a.va_tanh())?,
 
             // Two-argument functions
             Instruction::Min => self.binary_op(rspice_veriloga_runtime::rspice_min)?,
@@ -656,17 +645,19 @@ impl<'a> Vm<'a> {
             // belongs to the workspace, not to this interpreter — see
             // `rspice_veriloga_runtime::rspice_limexp`.
             Instruction::Limexp => self.unary_op(rspice_veriloga_runtime::rspice_limexp)?,
-            Instruction::LimitedExp => self.unary_op(limited_exp)?,
+            Instruction::LimitedExp => {
+                self.unary_op(rspice_veriloga_runtime::rspice_limited_exp)?
+            }
 
             // Inverse trigonometric functions
-            Instruction::Asin => self.unary_op(|a| a.asin())?,
-            Instruction::Acos => self.unary_op(|a| a.acos())?,
-            Instruction::Atan => self.unary_op(|a| a.atan())?,
-            Instruction::Asinh => self.unary_op(|a| a.asinh())?,
-            Instruction::Acosh => self.unary_op(|a| a.acosh())?,
-            Instruction::Atanh => self.unary_op(|a| a.atanh())?,
-            Instruction::Atan2 => self.binary_op(|y, x| y.atan2(x))?,
-            Instruction::Hypot => self.binary_op(f64::hypot)?,
+            Instruction::Asin => self.unary_op(|a| a.va_asin())?,
+            Instruction::Acos => self.unary_op(|a| a.va_acos())?,
+            Instruction::Atan => self.unary_op(|a| a.va_atan())?,
+            Instruction::Asinh => self.unary_op(|a| a.va_asinh())?,
+            Instruction::Acosh => self.unary_op(|a| a.va_acosh())?,
+            Instruction::Atanh => self.unary_op(|a| a.va_atanh())?,
+            Instruction::Atan2 => self.binary_op(|y, x| y.va_atan2(x))?,
+            Instruction::Hypot => self.binary_op(f64::va_hypot)?,
             Instruction::SumProductsDiv(terms) => {
                 let count = terms.checked_mul(2).and_then(|n| n.checked_add(1)).ok_or(
                     VmError::InvalidInstruction("sum-products quotient count overflow"),
@@ -689,7 +680,7 @@ impl<'a> Vm<'a> {
             Instruction::Ceil => self.unary_op(|a| a.ceil())?,
 
             // Power function (2-argument: base^exponent)
-            Instruction::FnPow => self.binary_op(|base, exp| base.powf(exp))?,
+            Instruction::FnPow => self.binary_op(|base, exp| base.va_powf(exp))?,
 
             // Conditional: if cond != 0, use then_val, else else_val
             Instruction::IfElse => {
@@ -2196,9 +2187,11 @@ mod tests {
         ])
         .expect("acosh instruction");
 
-        assert_eq!(asinh.to_bits(), tiny.asinh().to_bits());
-        assert_eq!(atanh.to_bits(), tiny.atanh().to_bits());
-        assert_eq!(acosh.to_bits(), acosh_input.acosh().to_bits());
+        // 256-bit MPFR references for the exact binary64 inputs. Some host
+        // libraries miss one ulp even for the nearly linear cases.
+        assert_eq!(asinh.to_bits(), tiny.to_bits());
+        assert_eq!(atanh.to_bits(), tiny.to_bits());
+        assert_eq!(acosh.to_bits(), 0x3e56_a09e_667f_3bcc);
         assert_ne!(
             asinh.to_bits(),
             (tiny + (tiny * tiny + 1.0).sqrt()).ln().to_bits(),

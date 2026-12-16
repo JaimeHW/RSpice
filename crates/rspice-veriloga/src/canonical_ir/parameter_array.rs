@@ -1,3 +1,4 @@
+use rspice_veriloga_runtime::PortableMath as _;
 use std::collections::{HashMap, HashSet};
 
 use smol_str::SmolStr;
@@ -679,14 +680,18 @@ impl<'expressions, 'budget> ConstantEvaluator<'expressions, 'budget> {
                     self.evaluate_at_depth(*value, next_depth)?.as_f64().sqrt(),
                 )),
                 ("exp", [value]) => Ok(ConstantValue::Real(
-                    self.evaluate_at_depth(*value, next_depth)?.as_f64().exp(),
+                    self.evaluate_at_depth(*value, next_depth)?
+                        .as_f64()
+                        .va_exp(),
                 )),
                 ("ln", [value]) => Ok(ConstantValue::Real(
-                    self.evaluate_at_depth(*value, next_depth)?.as_f64().ln(),
+                    self.evaluate_at_depth(*value, next_depth)?.as_f64().va_ln(),
                 )),
                 // LRM 2.4 section 4.3.2: `log` is the decimal logarithm.
                 ("log" | "log10", [value]) => Ok(ConstantValue::Real(
-                    self.evaluate_at_depth(*value, next_depth)?.as_f64().log10(),
+                    self.evaluate_at_depth(*value, next_depth)?
+                        .as_f64()
+                        .va_log10(),
                 )),
                 ("floor", [value]) => Ok(ConstantValue::Real(
                     self.evaluate_at_depth(*value, next_depth)?.as_f64().floor(),
@@ -705,7 +710,7 @@ impl<'expressions, 'budget> ConstantEvaluator<'expressions, 'budget> {
                 ("pow", [left, right]) => Ok(ConstantValue::Real(
                     self.evaluate_at_depth(*left, next_depth)?
                         .as_f64()
-                        .powf(self.evaluate_at_depth(*right, next_depth)?.as_f64()),
+                        .va_powf(self.evaluate_at_depth(*right, next_depth)?.as_f64()),
                 )),
                 _ => Err(format!(
                     "call '{name}' is not a supported constant function"
@@ -800,7 +805,7 @@ fn constant_pow(left: ConstantValue, right: ConstantValue) -> Result<ConstantVal
                 .map(ConstantValue::Integer)
                 .ok_or_else(|| "integer exponentiation overflows".to_string())
         }
-        _ => Ok(ConstantValue::Real(left.as_f64().powf(right.as_f64()))),
+        _ => Ok(ConstantValue::Real(left.as_f64().va_powf(right.as_f64()))),
     }
 }
 

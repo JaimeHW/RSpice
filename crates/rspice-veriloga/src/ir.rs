@@ -15,6 +15,7 @@ use crate::metrics::{
     NoPipelineControl, PipelineCancelled, PipelineControl, code_generation_checkpoint,
 };
 use crate::semantic::AnalyzedModule;
+use rspice_veriloga_runtime::PortableMath as _;
 use serde::{Deserialize, Serialize};
 use smol_str::SmolStr;
 use std::collections::{HashMap, HashSet};
@@ -3793,7 +3794,7 @@ pub mod autodiff {
                         BinaryOp::Sub => SimplifiedConstant::Value(left - right),
                         BinaryOp::Mul => SimplifiedConstant::Value(left * right),
                         BinaryOp::Div => SimplifiedConstant::Value(left / right),
-                        BinaryOp::Pow => SimplifiedConstant::Value(left.powf(right)),
+                        BinaryOp::Pow => SimplifiedConstant::Value(left.va_powf(right)),
                         _ => SimplifiedConstant::Other,
                     }
                 } else {
@@ -6305,7 +6306,7 @@ pub mod autodiff {
         let lower = arena.push(Node::Const(-LIMIT));
         let low = arena.push(Node::Binary(BinaryOp::Lt, inner, lower));
 
-        let saturated = arena.push(Node::Const(LIMIT.exp()));
+        let saturated = arena.push(Node::Const(rspice_veriloga_runtime::LIMEXP_MAX));
         let zero = arena.push(Node::Const(0.0));
         let exp = arena.push_call(IrFunction::Exp, &[inner]);
         let below = arena.push(Node::Conditional(low, zero, exp));
@@ -6369,7 +6370,7 @@ pub mod autodiff {
                         BinaryOp::Sub => Some(l - r),
                         BinaryOp::Mul => Some(l * r),
                         BinaryOp::Div => Some(l / r),
-                        BinaryOp::Pow => Some(l.powf(r)),
+                        BinaryOp::Pow => Some(l.va_powf(r)),
                         _ => None,
                     };
                     return match folded {

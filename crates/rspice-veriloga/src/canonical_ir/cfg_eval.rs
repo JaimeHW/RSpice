@@ -16,6 +16,7 @@
 //! design: every block may read them and none owns them. So a read that finds
 //! no value asks whether the value is a leaf before reporting it undefined.
 
+use rspice_veriloga_runtime::PortableMath as _;
 use rspice_veriloga_runtime::{LIMEXP_MAX, LIMEXP_THRESHOLD, LIMITED_EXP_THRESHOLD};
 use smol_str::SmolStr;
 use std::collections::{HashMap, HashSet};
@@ -233,22 +234,22 @@ impl CfgScalar for f64 {
         self % rhs
     }
     fn powf(self, rhs: Self) -> Self {
-        self.powf(rhs)
+        self.va_powf(rhs)
     }
     fn hypot(self, rhs: Self) -> Self {
-        f64::hypot(self, rhs)
+        self.va_hypot(rhs)
     }
     fn atan2(self, rhs: Self) -> Self {
-        f64::atan2(self, rhs)
+        self.va_atan2(rhs)
     }
     fn exp(self) -> Self {
-        f64::exp(self)
+        self.va_exp()
     }
     fn ln(self) -> Self {
-        f64::ln(self)
+        self.va_ln()
     }
     fn log10(self) -> Self {
-        f64::log10(self)
+        self.va_log10()
     }
     fn sqrt(self) -> Self {
         f64::sqrt(self)
@@ -257,40 +258,40 @@ impl CfgScalar for f64 {
         f64::abs(self)
     }
     fn sin(self) -> Self {
-        f64::sin(self)
+        self.va_sin()
     }
     fn cos(self) -> Self {
-        f64::cos(self)
+        self.va_cos()
     }
     fn tan(self) -> Self {
-        f64::tan(self)
+        self.va_tan()
     }
     fn sinh(self) -> Self {
-        f64::sinh(self)
+        self.va_sinh()
     }
     fn cosh(self) -> Self {
-        f64::cosh(self)
+        self.va_cosh()
     }
     fn tanh(self) -> Self {
-        f64::tanh(self)
+        self.va_tanh()
     }
     fn asin(self) -> Self {
-        f64::asin(self)
+        self.va_asin()
     }
     fn acos(self) -> Self {
-        f64::acos(self)
+        self.va_acos()
     }
     fn atan(self) -> Self {
-        f64::atan(self)
+        self.va_atan()
     }
     fn asinh(self) -> Self {
-        f64::asinh(self)
+        self.va_asinh()
     }
     fn acosh(self) -> Self {
-        f64::acosh(self)
+        self.va_acosh()
     }
     fn atanh(self) -> Self {
-        f64::atanh(self)
+        self.va_atanh()
     }
     fn floor(self) -> Self {
         f64::floor(self)

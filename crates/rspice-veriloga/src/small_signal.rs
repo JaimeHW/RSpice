@@ -31,6 +31,7 @@ use crate::laplace::StateSpaceFilter;
 use crate::vm::VmError;
 use crate::zfilter::ZiFilter;
 use num_complex::Complex64;
+use rspice_veriloga_runtime::PortableMath as _;
 use rspice_veriloga_runtime::arithmetic::IdtModOrigin;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -430,7 +431,8 @@ impl Transfer {
                         "absdelay phase overflows at {frequency_hz} Hz and delay {delay}"
                     )));
                 }
-                Ok(Complex64::from_polar(1.0, phase))
+                let (sin, cos) = phase.va_sin_cos();
+                Ok(Complex64::new(cos, sin))
             }
         }
     }

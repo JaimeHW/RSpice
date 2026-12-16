@@ -58,7 +58,7 @@ use crate::native::assignment::shareable_batch_ranges;
 use crate::native::expr::{BinaryMathOp, IntegerBinaryOp, UnaryMathOp, runtime_integer_operation};
 use crate::native::expr::{CompareOp, ExtremumOp, LogicalOp, NativeOp, NativeProgram, VoltageNode};
 use crate::native::{EvalContext, JitError, JitResult, NativeStampKernelIo};
-use rspice_veriloga_runtime::{LIMEXP_MAX, LIMEXP_THRESHOLD};
+use rspice_veriloga_runtime::{LIMEXP_MAX, LIMEXP_THRESHOLD, LIMITED_EXP_THRESHOLD};
 
 const MODEL: &str = "native-x64";
 const VOLTAGES_OFFSET: i32 = std::mem::offset_of!(EvalContext, voltages) as i32;
@@ -2802,9 +2802,9 @@ impl FunctionCompiler {
         let low_done = self.encoder.jmp_rel32_placeholder();
 
         self.patch_rel32_to_current(high_jump)?;
+        self.emit_literal_binary_op(target, LIMITED_EXP_THRESHOLD, BinaryOp::Sub);
         self.emit_literal_binary_op(target, 1.0, BinaryOp::Add);
-        self.emit_literal_binary_op(target, 80.0, BinaryOp::Sub);
-        self.emit_literal_binary_op(target, 80.0_f64.exp(), BinaryOp::Mul);
+        self.emit_literal_binary_op(target, LIMEXP_MAX, BinaryOp::Mul);
 
         self.patch_rel32_to_current(exp_done)?;
         self.patch_rel32_to_current(low_done)?;
@@ -5397,6 +5397,7 @@ mod tests {
     use crate::native::{EvalContext, rspice_limexp, rspice_limited_exp};
     use crate::vm::{CrossDetector, DelayBuffer, SlewFilter, TransitionFilter};
     use crate::zfilter::ZiFilter;
+    use rspice_veriloga_runtime::PortableMath as _;
 
     #[test]
     fn literal_layout_is_deduplicated_aligned_and_stable_before_emission() {
@@ -14337,39 +14338,39 @@ mod tests {
     }
 
     fn runtime_exp(value: f64) -> f64 {
-        std::hint::black_box(value).exp()
+        std::hint::black_box(value).va_exp()
     }
 
     fn runtime_log(value: f64) -> f64 {
-        std::hint::black_box(value).ln()
+        std::hint::black_box(value).va_ln()
     }
 
     fn runtime_log10(value: f64) -> f64 {
-        std::hint::black_box(value).log10()
+        std::hint::black_box(value).va_log10()
     }
 
     fn runtime_sin(value: f64) -> f64 {
-        std::hint::black_box(value).sin()
+        std::hint::black_box(value).va_sin()
     }
 
     fn runtime_cos(value: f64) -> f64 {
-        std::hint::black_box(value).cos()
+        std::hint::black_box(value).va_cos()
     }
 
     fn runtime_tan(value: f64) -> f64 {
-        std::hint::black_box(value).tan()
+        std::hint::black_box(value).va_tan()
     }
 
     fn runtime_sinh(value: f64) -> f64 {
-        std::hint::black_box(value).sinh()
+        std::hint::black_box(value).va_sinh()
     }
 
     fn runtime_cosh(value: f64) -> f64 {
-        std::hint::black_box(value).cosh()
+        std::hint::black_box(value).va_cosh()
     }
 
     fn runtime_tanh(value: f64) -> f64 {
-        std::hint::black_box(value).tanh()
+        std::hint::black_box(value).va_tanh()
     }
 
     fn runtime_limexp(value: f64) -> f64 {
@@ -14377,40 +14378,31 @@ mod tests {
     }
 
     fn runtime_limited_exp(value: f64) -> f64 {
-        const LIMIT: f64 = 80.0;
-        const LOW_VALUE: f64 = 1.804851387e-35;
-        let value = std::hint::black_box(value);
-        if value > LIMIT {
-            LIMIT.exp() * (1.0 + value - LIMIT)
-        } else if value < -LIMIT {
-            LOW_VALUE
-        } else {
-            value.exp()
-        }
+        rspice_veriloga_runtime::rspice_limited_exp(std::hint::black_box(value))
     }
 
     fn runtime_asin(value: f64) -> f64 {
-        std::hint::black_box(value).asin()
+        std::hint::black_box(value).va_asin()
     }
 
     fn runtime_acos(value: f64) -> f64 {
-        std::hint::black_box(value).acos()
+        std::hint::black_box(value).va_acos()
     }
 
     fn runtime_atan(value: f64) -> f64 {
-        std::hint::black_box(value).atan()
+        std::hint::black_box(value).va_atan()
     }
 
     fn runtime_asinh(value: f64) -> f64 {
-        std::hint::black_box(value).asinh()
+        std::hint::black_box(value).va_asinh()
     }
 
     fn runtime_acosh(value: f64) -> f64 {
-        std::hint::black_box(value).acosh()
+        std::hint::black_box(value).va_acosh()
     }
 
     fn runtime_atanh(value: f64) -> f64 {
-        std::hint::black_box(value).atanh()
+        std::hint::black_box(value).va_atanh()
     }
 
     fn runtime_floor(value: f64) -> f64 {
@@ -14422,11 +14414,11 @@ mod tests {
     }
 
     fn runtime_pow(left: f64, right: f64) -> f64 {
-        std::hint::black_box(left).powf(std::hint::black_box(right))
+        std::hint::black_box(left).va_powf(std::hint::black_box(right))
     }
 
     fn runtime_atan2(left: f64, right: f64) -> f64 {
-        std::hint::black_box(left).atan2(std::hint::black_box(right))
+        std::hint::black_box(left).va_atan2(std::hint::black_box(right))
     }
 
     fn runtime_mod(left: f64, right: f64) -> f64 {

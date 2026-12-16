@@ -15,6 +15,7 @@ use crate::integer_runtime::{IntegerBinaryOperation, integer_binary, real_to_int
 use crate::numeric_literal::parse_integer_literal;
 use crate::source::Span;
 use crate::types::{FunctionRegistry, ParameterRange as TypedParameterRange, ValueType};
+use rspice_veriloga_runtime::PortableMath as _;
 use smol_str::SmolStr;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -11249,7 +11250,7 @@ impl SemanticAnalyzer {
                 let exponent = u32::try_from(right).ok()?;
                 left.checked_pow(exponent).map(ConstantValue::Integer)
             }
-            _ => Some(ConstantValue::Real(left.as_f64().powf(right.as_f64()))),
+            _ => Some(ConstantValue::Real(left.as_f64().va_powf(right.as_f64()))),
         }
     }
 
@@ -11435,15 +11436,17 @@ impl SemanticAnalyzer {
                     }
                     ("abs", [value]) => Some(ConstantValue::Real(value.as_f64().abs())),
                     ("sqrt", [value]) => Some(ConstantValue::Real(value.as_f64().sqrt())),
-                    ("exp", [value]) => Some(ConstantValue::Real(value.as_f64().exp())),
+                    ("exp", [value]) => Some(ConstantValue::Real(value.as_f64().va_exp())),
                     // LRM 2.4 section 4.3.2: `ln` is natural, `log` decimal.
-                    ("ln", [value]) => Some(ConstantValue::Real(value.as_f64().ln())),
-                    ("log" | "log10", [value]) => Some(ConstantValue::Real(value.as_f64().log10())),
+                    ("ln", [value]) => Some(ConstantValue::Real(value.as_f64().va_ln())),
+                    ("log" | "log10", [value]) => {
+                        Some(ConstantValue::Real(value.as_f64().va_log10()))
+                    }
                     ("floor", [value]) => Some(ConstantValue::Real(value.as_f64().floor())),
                     ("ceil", [value]) => Some(ConstantValue::Real(value.as_f64().ceil())),
                     ("min", [a, b]) => Some(Self::constant_min(*a, *b)),
                     ("max", [a, b]) => Some(Self::constant_max(*a, *b)),
-                    ("pow", [a, b]) => Some(ConstantValue::Real(a.as_f64().powf(b.as_f64()))),
+                    ("pow", [a, b]) => Some(ConstantValue::Real(a.as_f64().va_powf(b.as_f64()))),
                     _ => None,
                 }
             }

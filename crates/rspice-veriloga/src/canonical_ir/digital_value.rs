@@ -43,6 +43,7 @@
 use crate::four_state::{FourStateBit, FourStateLiteral};
 use num_bigint::{BigInt, BigUint, Sign};
 use num_traits::{FromPrimitive, ToPrimitive};
+use rspice_veriloga_runtime::PortableMath as _;
 use serde::{Deserialize, Serialize};
 
 /// Number of value bits carried by one plane word.
@@ -1452,7 +1453,7 @@ pub fn real_arithmetic(op: RealArithmeticOp, left: f64, right: f64) -> f64 {
         RealArithmeticOp::Mul => left * right,
         RealArithmeticOp::Div => left / right,
         RealArithmeticOp::Mod => left % right,
-        RealArithmeticOp::Pow => left.powf(right),
+        RealArithmeticOp::Pow => left.va_powf(right),
     }
 }
 
@@ -1627,28 +1628,28 @@ impl DigitalMathFunction {
         let x = arguments.first().copied().unwrap_or(f64::NAN);
         let y = arguments.get(1).copied().unwrap_or(f64::NAN);
         match self {
-            Self::Ln => x.ln(),
-            Self::Log10 => x.log10(),
-            Self::Exp => x.exp(),
+            Self::Ln => x.va_ln(),
+            Self::Log10 => x.va_log10(),
+            Self::Exp => x.va_exp(),
             Self::Sqrt => x.sqrt(),
             Self::Floor => x.floor(),
             Self::Ceil => x.ceil(),
-            Self::Sin => x.sin(),
-            Self::Cos => x.cos(),
-            Self::Tan => x.tan(),
-            Self::Asin => x.asin(),
-            Self::Acos => x.acos(),
-            Self::Atan => x.atan(),
-            Self::Sinh => x.sinh(),
-            Self::Cosh => x.cosh(),
-            Self::Tanh => x.tanh(),
-            Self::Asinh => x.asinh(),
-            Self::Acosh => x.acosh(),
-            Self::Atanh => x.atanh(),
+            Self::Sin => x.va_sin(),
+            Self::Cos => x.va_cos(),
+            Self::Tan => x.va_tan(),
+            Self::Asin => x.va_asin(),
+            Self::Acos => x.va_acos(),
+            Self::Atan => x.va_atan(),
+            Self::Sinh => x.va_sinh(),
+            Self::Cosh => x.va_cosh(),
+            Self::Tanh => x.va_tanh(),
+            Self::Asinh => x.va_asinh(),
+            Self::Acosh => x.va_acosh(),
+            Self::Atanh => x.va_atanh(),
             Self::Truncate => x.trunc(),
-            Self::Pow => x.powf(y),
-            Self::Atan2 => x.atan2(y),
-            Self::Hypot => x.hypot(y),
+            Self::Pow => x.va_powf(y),
+            Self::Atan2 => x.va_atan2(y),
+            Self::Hypot => x.va_hypot(y),
             Self::Abs => x.abs(),
             Self::Min => x.min(y),
             Self::Max => x.max(y),
