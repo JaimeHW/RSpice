@@ -16898,14 +16898,12 @@ D1 D 0 DMOD
             assert_eq!(leaving_order, 1, "{dialect:?}");
         }
         // A landing point that can already hold its producer's change — a
-        // Verilog-A event body, a behavioral expression's clock, a discrete
-        // value an analog block reads after the activation — is solved at
+        // Verilog-A model event or a behavioral expression's clock — is solved at
         // order one in the default dialect; both reference dialects keep
         // their order on every landing.
         for landing in [
             BreakpointLanding::AnalogModelEvent,
             BreakpointLanding::ExpressionClock,
-            BreakpointLanding::DiscreteRead,
         ] {
             assert!(
                 Engine::breakpoint_landing_forces_order_one(SpiceDialect::BestAvailable, landing),

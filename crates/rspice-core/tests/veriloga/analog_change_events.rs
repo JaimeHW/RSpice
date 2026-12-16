@@ -350,3 +350,152 @@ fn analog_clog2_refuses_unknown_bits_even_below_the_highest_one() {
         );
     }
 }
+
+fn endpoint(result: &TransientResult, node: &str, time: f64) -> f64 {
+    let node = result
+        .node_names
+        .iter()
+        .position(|n| n.eq_ignore_ascii_case(node))
+        .unwrap();
+    let sample = result
+        .time
+        .iter()
+        .position(|t| (*t - time).abs() < 1e-18)
+        .unwrap_or_else(|| panic!("missing endpoint at {time:e} in {:?}", result.time));
+    result.voltages[node][sample]
+}
+
+/// 1 mA for 10 ps delivers 10 fC. Integrating the newly settled value
+/// backwards over the step that reached a digital edge would add charge
+/// before the pulse and lose charge on the step onto the falling edge.
+#[test]
+fn digital_pulse_charge_depends_on_duration_only() {
+    use rspice_core::backends::{AnalogBackend, BackendRecorder, DigitalBackend};
+    let runtime = if cfg!(feature = "veriloga-native") {
+        AnalogBackend::NativeJit
+    } else {
+        AnalogBackend::Interpreter
+    };
+    let pulse = 10e-12;
+    let tau: f64 = 1e9 * 1e-12;
+    let charged = -1e-3 * 1e9 * (-pulse / tau).exp_m1();
+    for (digital, assign) in [
+        ("", "@(k) s=k;"),
+        ("", "@(posedge k) s=1; @(negedge k) s=0;"),
+        ("", "@(k==1) s=k;"),
+        ("", "s=k;"),
+        ("always @(k) s=k;", ""),
+        ("", "@(timer(2n)) s=1; @(timer(2.01n)) s=0;"),
+    ] {
+        for (contribution, load, high, end) in [
+            ("V(p)<+idt(s*1e9,0.0);", "Rp p 0 1k", 0.01, 0.01),
+            (
+                "I(p)<+-s*1e-3;",
+                "Rp p 0 1G\nCp p 0 1p",
+                charged,
+                charged * (-(6e-9 - 2.01e-9) / tau).exp(),
+            ),
+        ] {
+            let source = Source::new(&format!(
+                "`timescale 1ns/1ps\nmodule pulse(p);
+                 inout p; electrical p;
+                 reg k=0; real s=0;
+                 initial begin #2 k=1; #0.010 k=0; end
+                 {digital}
+                 analog begin {assign} {contribution} end
+                 endmodule"
+            ));
+            let netlist = Netlist::parse(&format!(
+                "* pulse charge\n.va \"{}\" module=pulse\nX1 p pulse\n{load}\n.end\n",
+                source.path()
+            ))
+            .unwrap();
+            for step in [500e-12, 100e-12, 37e-12] {
+                let recorder = BackendRecorder::new();
+                let _recording = recorder.install();
+                let result = Engine::default().run_tran(&netlist, 6e-9, step).unwrap();
+                let backends = recorder.snapshot().unwrap();
+                assert_eq!(backends.analog, [runtime]);
+                assert_eq!(backends.digital, [DigitalBackend::VerilogHost]);
+                for (time, expected, tolerance) in
+                    [(2e-9, 0., 1e-8), (2.01e-9, high, 1e-7), (6e-9, end, 1e-7)]
+                {
+                    let observed = endpoint(&result, "p", time);
+                    assert!(
+                        (observed - expected).abs() < tolerance,
+                        "{digital} {assign} {contribution} step {step:e} t={time:e}: {observed} vs {expected}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Save immediately at each edge with a pending right limit. The restart
+/// must keep the integral up to the edge and the event assignment after it.
+#[test]
+fn digital_pulse_charge_and_count_survive_a_checkpoint_on_either_edge() {
+    for start_ps in [1987, 2000, 2013] {
+        let source = Source::new(&format!(
+            "`timescale 1ps/1ps\nmodule pulse(p,q);
+             inout p,q; electrical p,q;
+             reg k=0; real s=0, count=0;
+             initial begin #{start_ps} k<=1; #10 k<=0; end
+             analog begin
+               @(k) begin s=k; count=count+1; end
+               V(p)<+idt(s*1e9,0);
+               V(q)<+count;
+             end endmodule"
+        ));
+        let netlist = Netlist::parse(&format!(
+            "* pulse resume\n.va \"{}\" module=pulse\nX1 p q pulse\nRp p 0 1k\nRq q 0 1k\n.end\n",
+            source.path()
+        ))
+        .unwrap();
+        let edges = [start_ps, start_ps + 10].map(|ps| f64::from(ps) * 1e-12);
+        let engine = Engine::default();
+        let (result, saved) = engine
+            .run_tran_checkpoint_schedule_with_startup_mode_and_abort(
+                &netlist,
+                6e-9,
+                0.5e-9,
+                TransientStartupMode::OperatingPoint,
+                &edges,
+                &rspice_core::NoAbort,
+            )
+            .unwrap();
+        assert_eq!(saved.len(), 2);
+        assert_eq!(endpoint(&result, "p", edges[0]), 0.);
+        assert!((endpoint(&result, "p", edges[1]) - 0.01).abs() < 1e-8);
+        assert_eq!(endpoint(&result, "q", edges[0]), 0.);
+        assert_eq!(endpoint(&result, "q", edges[1]), 1.);
+        assert_eq!(endpoint(&result, "q", 6e-9), 2.);
+        for (at, point) in edges.into_iter().zip(saved) {
+            let checkpoint = &point.checkpoint;
+            assert!((checkpoint.time - at).abs() < 1e-18);
+            let bytes = checkpoint
+                .to_bytes(rspice_core::engine::TransientCheckpointEncoding::Packed)
+                .unwrap();
+            let restored = TransientCheckpoint::from_bytes(&bytes).unwrap();
+            let (resumed, _) = engine
+                .run_tran_resume_with_abort(
+                    &netlist,
+                    &restored,
+                    6e-9,
+                    0.5e-9,
+                    &rspice_core::NoAbort,
+                )
+                .unwrap();
+            assert!((endpoint(&resumed, "p", 6e-9) - 0.01).abs() < 1e-8);
+            assert_eq!(endpoint(&resumed, "q", 6e-9), 2.);
+            assert_eq!(endpoint(&resumed, "q", edges[1]), 1.);
+            assert!((endpoint(&resumed, "p", edges[1]) - 0.01).abs() < 1e-8);
+            for (index, &time) in resumed.time.iter().enumerate() {
+                let integral = (time - edges[0]).clamp(0., 10e-12) * 1e9;
+                let count = edges.iter().filter(|&&edge| edge < time - 1e-18).count();
+                assert!((resumed.voltages[0][index] - integral).abs() < 1e-8);
+                assert_eq!(resumed.voltages[1][index], count as f64);
+            }
+        }
+    }
+}

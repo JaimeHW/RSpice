@@ -712,15 +712,6 @@ impl CircuitData {
             .filter_map(MixedSignalHost::read_step_completion)
     }
 
-    /// Whether some instance's analog block reads a discrete value as it
-    /// stands after a timepoint's digital activity. See
-    /// `MixedSignalHost::analog_reads_discrete_after_activity`.
-    pub(crate) fn mixed_analog_reads_discrete_after_activity(&self) -> bool {
-        self.mixed_signal_hosts
-            .iter()
-            .any(MixedSignalHost::analog_reads_discrete_after_activity)
-    }
-
     /// Whether an event at the accepted point reached a converter on a net
     /// a module shares with code models: an inout port's converter, or one
     /// a code model drives beside a module port. A connect D/A changes from

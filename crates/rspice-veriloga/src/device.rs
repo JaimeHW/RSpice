@@ -3217,6 +3217,13 @@ impl VerilogADevice {
         context.configure_event_state_variables(&model.event_state_variables)?;
         context.configure_system_calls(&model.analog_system_calls);
         if let Some(artifact) = canonical_artifact {
+            context.configure_digital_events(
+                artifact
+                    .hir
+                    .discrete_edges
+                    .iter()
+                    .map(|edge| usize::from(edge.value)),
+            )?;
             let slots = crate::analog_occurrences::counter_slots(&model, artifact)?;
             if !slots.is_empty() {
                 context.analog_occurrences = Some(Box::new(
@@ -3880,12 +3887,13 @@ impl VerilogADevice {
     /// runs, and nothing is cloned, when it deferred none.
     ///
     /// A transient trial solves the left limit of its endpoint: its `timer`,
-    /// `cross` and `above` events ran no body
+    /// `cross`, `above` and discrete edge or change events ran no body
     /// ([`crate::vm::VmContext::gate_analog_event`]). The events take effect
     /// at the point, so their bodies run once here, on a copy evaluated again
     /// with the same inputs and every event firing in place: each body reads
     /// `$abstime`, the analog values and every operator output at their left
-    /// limit there. Only what the bodies leave is kept — the event-state lane,
+    /// limit there, with the settled discrete values for event reads.
+    /// Only what the bodies leave is kept — the event-state lane,
     /// the task and assignment journals, a `$discontinuity` and the next
     /// timer — so the trial's equations and the operator histories it commits
     /// are the left limit's, while its tasks, a `$finish` among them, and a

@@ -14,9 +14,9 @@ pub(super) enum BreakpointLanding {
     /// Every drive holds, at the landing point, the value it had up to it.
     /// A default-dialect landing solves its independent sources at their
     /// left limit; a built-in D/A converter holds its level from before an
-    /// edge on the edge's own point, and a mixed module's analog read of a
-    /// discrete value outside an event body reads the value from before the
-    /// activation there; ramps, PWL corners and converter transitions only
+    /// edge on the edge's own point. A mixed module processes digital events
+    /// separately from the incoming solve, so their assignments act on the
+    /// outgoing step. Ramps, PWL corners and converter transitions only
     /// turn there. Whatever changes at the breakpoint changes in the step
     /// that leaves it, so the landing interval is smooth.
     Smooth,
@@ -24,11 +24,9 @@ pub(super) enum BreakpointLanding {
     /// `cross`/`above` root, a scheduled `transition`/`zi_*` corner, or the
     /// stop time of a deck where a `@(final_step)` body writes a value a
     /// contribution reads (`CircuitData::veriloga_final_step_feeds_equations`).
-    /// The language places the event at its own timepoint, so its body runs
-    /// in the landing solve and the point already holds the event's outcome.
-    /// The device does not say whether a `timer` or `cross` body steps a
-    /// contribution, so every such landing is solved at order one; a
-    /// `@(final_step)` body that only runs tasks keeps the order.
+    /// A timer or crossing runs in the deferred event pass. Its breakpoint
+    /// shares this channel with corners that may affect the landing solve,
+    /// so the stepper conservatively uses order one for the whole channel.
     AnalogModelEvent,
     /// A behavioral expression's own clock owns the landing point: a B-source
     /// or capacitor expression of `time`, or a switch's control expression.
@@ -38,12 +36,6 @@ pub(super) enum BreakpointLanding {
     /// the breakpoint. The clock does not say which of its times step and
     /// which only turn a corner, so every one of them is solved at order one.
     ExpressionClock,
-    /// A discrete activation lands while a mixed module's analog equations
-    /// read a discrete value as it stands after that activation (a value an
-    /// analog event body reads, or an edge an analog event waits on, that
-    /// reaches a contribution), so they can already hold the new value at
-    /// the landing point.
-    DiscreteRead,
 }
 
 /// Where a step lands, for [`Engine::classify_breakpoint_landing`].
@@ -776,12 +768,8 @@ impl Engine {
         breakpoints: &BreakpointManager,
         clock: LandingClock,
     ) -> BreakpointLanding {
-        match clock.model_event {
-            Some(true) => return BreakpointLanding::AnalogModelEvent,
-            Some(false) if Self::mixed_analog_reads_discrete_after_activity(circuit) => {
-                return BreakpointLanding::DiscreteRead;
-            }
-            _ => {}
+        if clock.model_event == Some(true) {
+            return BreakpointLanding::AnalogModelEvent;
         }
         if clock.step_time == clock.stop_time && circuit.veriloga_final_step_feeds_equations() {
             // `@(final_step)` runs in the solve that lands on the stop time.
@@ -791,18 +779,6 @@ impl Engine {
             return BreakpointLanding::ExpressionClock;
         }
         BreakpointLanding::Smooth
-    }
-
-    fn mixed_analog_reads_discrete_after_activity(circuit: &crate::circuit::CircuitData) -> bool {
-        #[cfg(feature = "veriloga")]
-        {
-            circuit.mixed_analog_reads_discrete_after_activity()
-        }
-        #[cfg(not(feature = "veriloga"))]
-        {
-            let _ = circuit;
-            false
-        }
     }
 
     #[inline]

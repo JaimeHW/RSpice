@@ -193,6 +193,125 @@ endmodule
     }
 }
 
+/// A rejected Newton trial has no visible calls or clock updates. Replaying
+/// it with a different analog input samples the accepted left limit exactly
+/// once, even though the timer and both computed clock edges coincide.
+#[test]
+fn coincident_digital_and_timer_events_replay_transactionally() {
+    use rspice_core::xspice::event_scheduler::SchedulerLimits;
+    use rspice_core::xspice::verilog::MixedSignalHost;
+    use rspice_veriloga::vm::IntegrationCoefficients;
+    use rspice_veriloga_runtime::AnalogTaskArgument;
+    let source = r#"
+`timescale 1ns/1ps
+module latch(a);
+ inout a; electrical a;
+ reg [1:0] k=0;
+ real held=0, count=0;
+ initial #1 k<=3;
+ analog begin
+   @(posedge k[0] or posedge k[1] or timer(1n)) begin
+     count=count+1;
+     held=V(a)+k;
+     $display("held %g %g",held,count);
+   end
+   I(a)<+held;
+ end
+endmodule"#;
+    let mut host =
+        MixedSignalHost::compile(source, None, "latch", &[1], SchedulerLimits::default()).unwrap();
+    let trial = |host: &mut MixedSignalHost, time: f64, step: f64, input: f64, expected: f64| {
+        host.begin_trial(
+            time,
+            step,
+            IntegrationCoefficients::inactive(),
+            time == 0.,
+            false,
+        )
+        .unwrap();
+        for _ in 0..3 {
+            let mut rhs = 0.;
+            host.stamp(&[input], |_, _, _| {}, |_, value| rhs += value)
+                .unwrap();
+            assert_eq!(rhs, expected);
+            assert!(!host.settle_analog_bridges(&[input]).unwrap());
+        }
+    };
+    trial(&mut host, 0., 0., 0., 0.);
+    host.accept_trial().unwrap();
+    trial(&mut host, 1e-9, 1e-9, 7., 0.);
+    host.reject_trial().unwrap();
+    assert_eq!(host.read_digital("k").unwrap(), "00");
+    host.visit_accepted_analog_tasks(&mut |_| panic!("rejected task escaped"))
+        .unwrap();
+    trial(&mut host, 1e-9, 1e-9, 2., 0.);
+    host.accept_trial().unwrap();
+    assert_eq!(host.read_digital("k").unwrap(), "11");
+    let mut calls = Vec::new();
+    host.visit_accepted_analog_tasks(&mut |e| calls.push(e.call))
+        .unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].time, 1e-9);
+    assert!(
+        calls[0]
+            .arguments
+            .ends_with(&[AnalogTaskArgument::Real(5.), AnalogTaskArgument::Real(1.)])
+    );
+    trial(&mut host, 1.001e-9, 1e-12, 0., -5.);
+    host.accept_trial().unwrap();
+    host.visit_accepted_analog_tasks(&mut |_| panic!("duplicate event call"))
+        .unwrap();
+}
+
+/// An edge at the stop time still executes. There is no outgoing step on
+/// which to observe it, so check task time and settled data independently.
+#[test]
+fn stop_time_edge_reports_the_settled_value_but_adds_no_charge() {
+    use rspice_core::SimulationConfig;
+    use rspice_core::config::{HdlOutputCollector, HdlStream};
+    let source = Source::new(
+        r#"
+`timescale 1ns/1ps
+module last(p);
+ inout p; electrical p;
+ reg k=0;
+ reg [3:0] data=0;
+ real s=0;
+ initial begin #2 k<=1; data<=9; end
+ analog begin
+   @(posedge k) begin
+     s=data;
+     $display("sample %g %g",s,$abstime);
+   end
+   V(p)<+idt(s*1e9,0);
+ end
+endmodule"#,
+    );
+    let netlist = Netlist::parse(&format!(
+        "* last edge\n.va \"{}\" module=last\nX1 p last\nRp p 0 1k\n.end\n",
+        source.path()
+    ))
+    .unwrap();
+    let collector = std::sync::Arc::new(HdlOutputCollector::new());
+    let mut config = SimulationConfig::default();
+    config.hdl.output = Some(collector.clone());
+    let result = Engine::new(config)
+        .run_tran(&netlist, 2e-9, 0.5e-9)
+        .unwrap();
+    assert!((result.time.last().unwrap() - 2e-9).abs() < 1e-18);
+    assert_eq!(voltage(&result, "p", 2e-9), 0.);
+    let records = collector.take();
+    let printed: Vec<_> = records
+        .iter()
+        .filter(|r| r.stream == HdlStream::Stdout)
+        .collect();
+    assert_eq!(printed.len(), 1, "{records:?}");
+    assert!((printed[0].seconds - 2e-9).abs() < 1e-18);
+    let parts: Vec<_> = printed[0].text.split_whitespace().collect();
+    assert_eq!(parts[..2], ["sample", "9"]);
+    assert_eq!(parts[2].parse::<f64>().unwrap(), 2e-9);
+}
+
 #[test]
 fn authored_threshold_subscription_drives_xspice_at_its_physical_crossing() {
     let source = Source::new(
@@ -2419,16 +2538,21 @@ endmodule"#;
     };
     evaluate(&mut host, 0., 0., 0.);
     host.accept_trial().unwrap();
-    evaluate(&mut host, 100e-12, 100e-12, 111.);
+    evaluate(&mut host, 100e-12, 100e-12, 0.);
     host.reject_trial().unwrap();
     evaluate(&mut host, 50e-12, 50e-12, 0.);
     host.accept_trial().unwrap();
     // Both polarities occurred. Each guard runs once at the coupled point,
-    // and the selection finishes high despite the first pulse.
-    evaluate(&mut host, 100e-12, 50e-12, 111.);
+    // and the selection finishes high despite the first pulse. The trial
+    // landing on either edge still stamps the pre-event contribution.
+    evaluate(&mut host, 100e-12, 50e-12, 0.);
     host.accept_trial().unwrap();
-    evaluate(&mut host, 150e-12, 50e-12, 111.);
+    evaluate(&mut host, 101e-12, 1e-12, 111.);
     host.accept_trial().unwrap();
-    evaluate(&mut host, 200e-12, 50e-12, 122.);
+    evaluate(&mut host, 150e-12, 49e-12, 111.);
+    host.accept_trial().unwrap();
+    evaluate(&mut host, 200e-12, 50e-12, 111.);
+    host.accept_trial().unwrap();
+    evaluate(&mut host, 201e-12, 1e-12, 122.);
     host.accept_trial().unwrap();
 }

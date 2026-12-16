@@ -6963,10 +6963,9 @@ endmodule
 /// **An analog `@(posedge d)` on a discrete signal fires at the edge's tick.**
 ///
 /// Verilog-AMS LRM 2.4 section 7.3.6.2 runs the guarded statement at the real
-/// promotion of the digital time. Each counter is the number of edges at or
-/// before a timepoint: the accepted point on the edge's tick already holds
-/// the new count, every point before it the old one, and no edge is counted
-/// twice. The RC loading the outputs makes the step controller reject
+/// promotion of the digital time. The incoming solve holds the old count
+/// through that point and the first outgoing sample sees the new count.
+/// No edge is counted twice. The RC load makes the step controller reject
 /// timepoints around each jump, and a rejected trial must take its edge back.
 #[test]
 fn an_analog_edge_event_on_a_digital_signal_fires_at_the_edge_tick() {
@@ -6993,7 +6992,7 @@ fn an_analog_edge_event_on_a_digital_signal_fires_at_the_edge_tick() {
         for node in ["up", "down"] {
             let values = waveform(&result, node);
             for (time, value) in result.time.iter().zip(&values) {
-                let expected = edges.iter().filter(|edge| **edge <= *time + 1e-18).count();
+                let expected = edges.iter().filter(|edge| **edge < *time - 1e-18).count();
                 assert!(
                     (value - expected as f64).abs() < 1e-9,
                     "{node} at {time:e} s with max step {max_step:e}: {value}, expected \
@@ -7604,7 +7603,7 @@ fn a_discrete_step_charges_a_netlist_capacitor_from_the_edge() {
 /// sampling at the edge itself captures the value before it, a sampler with
 /// no hold time, so its output moves one period later. An `@(posedge d)` body
 /// runs because of the edge and reads what it settled: `v = d` there is 1 at
-/// the edge.
+/// the edge, and its output steps immediately after the edge.
 #[test]
 fn instantaneous_reads_and_samplers_take_the_left_limit_and_event_bodies_the_new_value() {
     let result = discrete_edge_run(
@@ -7648,29 +7647,29 @@ fn instantaneous_reads_and_samplers_take_the_left_limit_and_event_bodies_the_new
         20.0e-9,
     );
     let out = waveform(&result, "out");
-    assert_eq!(
-        at_discrete_edge(&result, &out),
-        1.0,
+    assert_eq!(at_discrete_edge(&result, &out), 0.0);
+    let next = result.time.iter().position(|&t| t > DISCRETE_EDGE).unwrap();
+    assert!(result.time[next] - DISCRETE_EDGE <= 1.0e-12 + 1e-18);
+    assert!(
+        out[next..].iter().all(|&v| v == 1.0),
         "the event body reads 1"
     );
 }
 
-/// **A step landing on a discrete activation keeps its integration order
-/// unless the analog equations read the value the activation settled.**
+/// **A step landing on a discrete activation keeps its integration order.**
 ///
 /// A read outside an event body takes its left limit at the activation, so
 /// the landing interval is smooth and is solved at the order in force; an
 /// `@(posedge d)` body that only runs tasks reaches no equation either. An
 /// event body that writes a value a contribution reads changes the equations
-/// at the landing point itself, and that landing is solved at order one, as
-/// every analog event body's is. An RC (tau = 10 ns) behind a 20 MHz sine
+/// from the first instant after the landing. An RC (tau = 10 ns) behind a 20 MHz sine
 /// shares the run with each module, whose own node it never sees. On each
 /// step that lands on an activation, the RC's error against its analytic
 /// response, less the previous point's error carried by the trapezoidal
 /// factor, is what the landing step added: within `h^3/12 |v'''|` for the
 /// trapezoidal rule, about `h^2/2 |v''|` for backward Euler.
 #[test]
-fn a_discrete_landing_restarts_only_for_a_settled_read_that_reaches_a_contribution() {
+fn a_discrete_landing_keeps_the_trapezoidal_bound_even_when_an_event_steps_a_contribution() {
     let (tau, w) = (1.0e-8, 2.0 * std::f64::consts::PI * 20.0e6);
     let wt = w * tau;
     let amplitude = 1.0 / (1.0 + wt * wt).sqrt();
@@ -7731,17 +7730,16 @@ fn a_discrete_landing_restarts_only_for_a_settled_read_that_reaches_a_contributi
     let feeds = worst("landing_event_feeds", "@(posedge d) v = d;\nV(aux) <+ v;");
     // The bound is the leading term; the next is smaller by about h * w, an
     // eighth at the 1 ns step.
-    for (case, ratio) in [("left-limit read", left), ("task-only event body", tasks)] {
+    for (case, ratio) in [
+        ("left-limit read", left),
+        ("task-only event body", tasks),
+        ("event assignment feeding a contribution", feeds),
+    ] {
         assert!(
             ratio <= 1.25,
             "{case}: a landing step erred {ratio:.3} times the trapezoidal bound"
         );
     }
-    assert!(
-        feeds > 10.0,
-        "an event body that feeds a contribution is landed at order one, whose error is \
-         {feeds:.3} times the trapezoidal bound"
-    );
 }
 
 /// **`.SAVE I(x)` on a runtime Verilog-A instance reports its current.**

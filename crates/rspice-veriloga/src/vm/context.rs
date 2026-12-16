@@ -334,6 +334,10 @@ pub struct VmContext {
     /// lane, including ordinary variables whose entry reads retain a value.
     /// Locals defined before every read do not need this per-trial copy.
     event_state_indices: Vec<usize>,
+    /// Compact state positions of mixed-host digital event flags. The host
+    /// owns the settled samples. Only a deferred event pass sees a raised
+    /// flag on a nonzero transient step.
+    digital_event_slots: Vec<usize>,
     /// Compact accepted-state slots owned by ordinary procedural entry inputs.
     evaluation_input_slots: Vec<usize>,
     /// Compiler-owned AD descendants of immutable procedural entry inputs.
@@ -512,6 +516,7 @@ impl Clone for VmContext {
             analysis_initialized,
             numerical_evaluation_valid,
             event_state_indices,
+            digital_event_slots,
             evaluation_input_slots,
             evaluation_input_derivatives,
             event_state_derivatives,
@@ -576,6 +581,7 @@ impl Clone for VmContext {
             analysis_initialized: analysis_initialized.clone(),
             numerical_evaluation_valid: numerical_evaluation_valid.clone(),
             event_state_indices: event_state_indices.clone(),
+            digital_event_slots: digital_event_slots.clone(),
             evaluation_input_slots: evaluation_input_slots.clone(),
             evaluation_input_derivatives: evaluation_input_derivatives.clone(),
             event_state_derivatives: event_state_derivatives.clone(),
@@ -643,6 +649,7 @@ impl Clone for VmContext {
             analysis_initialized,
             numerical_evaluation_valid,
             event_state_indices,
+            digital_event_slots,
             evaluation_input_slots,
             evaluation_input_derivatives,
             event_state_derivatives,
@@ -708,6 +715,7 @@ impl Clone for VmContext {
         self.numerical_evaluation_valid
             .clone_from(numerical_evaluation_valid);
         self.event_state_indices.clone_from(event_state_indices);
+        self.digital_event_slots.clone_from(digital_event_slots);
         self.evaluation_input_slots
             .clone_from(evaluation_input_slots);
         self.evaluation_input_derivatives
@@ -831,6 +839,7 @@ impl Default for VmContext {
             analysis_initialized: false,
             numerical_evaluation_valid: false,
             event_state_indices: Vec::new(),
+            digital_event_slots: Vec::new(),
             evaluation_input_slots: Vec::new(),
             evaluation_input_derivatives: Vec::new(),
             event_state_derivatives: Vec::new(),
@@ -1139,6 +1148,7 @@ impl VmContext {
             analysis_initialized: false,
             numerical_evaluation_valid: false,
             event_state_indices: Vec::new(),
+            digital_event_slots: Vec::new(),
             evaluation_input_slots: Vec::new(),
             evaluation_input_derivatives: Vec::new(),
             event_state_derivatives: Vec::new(),
@@ -1240,6 +1250,7 @@ impl VmContext {
 
         self.event_state_indices.clear();
         self.event_state_indices.extend_from_slice(indices);
+        self.digital_event_slots.clear();
         self.evaluation_input_slots.clear();
         self.evaluation_input_derivatives.clear();
         self.event_state_derivatives.clear();
@@ -1248,6 +1259,24 @@ impl VmContext {
             .extend(indices.iter().map(|&index| self.variables[index]));
         self.evaluation_state_inputs
             .clone_from(&self.accepted_event_variables);
+        Ok(())
+    }
+
+    pub(crate) fn configure_digital_events(
+        &mut self,
+        indices: impl Iterator<Item = usize>,
+    ) -> Result<(), VmError> {
+        for index in indices {
+            let slot = self
+                .event_state_indices
+                .binary_search(&index)
+                .map_err(|_| {
+                    VmError::InvalidRuntimeConfiguration(format!(
+                        "digital event flag {index} has no accepted state slot"
+                    ))
+                })?;
+            self.digital_event_slots.push(slot);
+        }
         Ok(())
     }
 
@@ -2294,6 +2323,15 @@ impl VmContext {
         } else {
             0
         };
+        // Both JITs read the compact inputs. The VM reads the variable
+        // vector seeded from them below. Keep the settled samples intact
+        // for the event pass, including a coincident timer or crossing.
+        if self.event_deferral == EVENT_DEFER {
+            for &slot in &self.digital_event_slots {
+                let flag = &mut self.evaluation_state_inputs[slot];
+                *flag = gate_analog_event(&mut self.event_deferral, *flag);
+            }
+        }
         self.apply_transition_input_step_origin();
         self.prepare_procedural_replay();
         for &index in &self.event_state_derivatives {
@@ -2327,7 +2365,7 @@ impl VmContext {
         for (&index, &accepted) in self
             .event_state_indices
             .iter()
-            .zip(&self.accepted_event_variables)
+            .zip(&self.evaluation_state_inputs)
         {
             if let Some(variable) = self.variables.get_mut(index) {
                 *variable = accepted;
@@ -2606,6 +2644,11 @@ impl VmContext {
         }
         self.event_lane_after.clear();
         let mut stepped = false;
+        // Edge flags are trial inputs. A task-only wake must neither
+        // request an outgoing step nor leave a flag in committed history.
+        for &slot in &self.digital_event_slots {
+            pass.variables[self.event_state_indices[slot]] = 0.0;
+        }
         for &index in &self.event_state_indices {
             let after = pass.variables[index];
             // A digital wakeup's counter steps nothing the equations read.

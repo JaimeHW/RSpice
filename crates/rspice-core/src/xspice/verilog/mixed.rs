@@ -2937,8 +2937,9 @@ impl MixedSignalHost {
     /// Whether the analog equations read a discrete value as it stands after
     /// the digital activity of a timepoint: a value an analog event body
     /// reads, or an edge an analog event waits on, whose slot reaches a
-    /// contribution (`VerilogADevice::equations_read_variable`). Either steps
-    /// that contribution at the activation's own point; every other read
+    /// contribution (`VerilogADevice::equations_read_variable`). The event
+    /// pass sees the settled sample at the activation. Its contribution first
+    /// acts on the outgoing step. Every other discrete read
     /// takes its left limit there ([`DiscreteAnalogInput::reads_left_limit`]),
     /// and an event body that only runs tasks steps nothing. A real that a
     /// code model samples off the analog solution is continuous at the
@@ -7396,12 +7397,10 @@ endmodule
         (host, 1.0e-9, due)
     }
 
-    /// Which analog reads of a discrete value can step the equations at the
-    /// activation's own point: one an event body or an edge flag makes of the
-    /// settled value, when it reaches a contribution. A read outside an event
-    /// body takes its left limit there, and a task reaches no equation.
+    /// Only an event body or an edge flag can feed the settled value to a
+    /// contribution through the event pass. A task reaches no equation.
     #[test]
-    fn only_a_settled_read_that_reaches_a_contribution_steps_an_activation() {
+    fn only_a_settled_read_that_reaches_a_contribution_feeds_the_event_pass() {
         let steps = |analog: &str| {
             let source = format!(
                 "module m(p, n);\n  inout p, n;\n  electrical p, n;\n  reg d;\n  real v;\n  \
