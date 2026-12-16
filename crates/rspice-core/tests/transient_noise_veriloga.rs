@@ -911,6 +911,70 @@ endmodule
     }
 
     #[test]
+    fn circular_noise_tracks_the_wrapped_integral_of_the_same_seeded_process() {
+        let file = ModelFile::new(
+            "circular",
+            r#"
+`include "disciplines.vams"
+module circular(raw, y, n);
+  inout raw, y, n; electrical raw, y, n;
+  real x;
+  analog begin
+    x = white_noise(1e-18, "a");
+    I(raw, n) <+ V(raw, n) + x;
+    I(y, n) <+ V(y, n) - idtmod(1e13*x, 0.25, 1.0, -0.5);
+  end
+endmodule
+"#,
+        );
+        let deck = format!(
+            "circular noise\nx1 p q 0 circular\n.va \"{}\" circular\n.tran 1n 48n NOISEFMAX=500meg NOISESEED=7\n.end\n",
+            file.deck_path()
+        );
+        for step in [0.4e-9, 1.0e-9] {
+            let result = run(&deck, 48e-9, step);
+            let raw = held_samples(&result, "p", NT);
+            let out = held_samples(&result, "q", NT);
+            let mut phase = 0.25;
+            let mut wraps = 0;
+            for k in 1..=48 {
+                let candidate = phase - raw[&k] * NT * 1e13;
+                if !(-0.5..0.5).contains(&candidate) {
+                    wraps += 1;
+                }
+                phase = (candidate + 0.5).rem_euclid(1.0) - 0.5;
+                assert!(
+                    (out[&k] - phase).abs() < 1e-9,
+                    "phase {k}: {} vs {phase}",
+                    out[&k]
+                );
+            }
+            assert!(wraps >= 2, "expected repeated wrap crossings");
+        }
+    }
+
+    #[test]
+    fn circular_noise_tracks_only_a_stationary_deterministic_phase() {
+        let error = refused(
+            "drifting",
+            r#"
+`include "disciplines.vams"
+module drifting(p, n);
+  inout p, n; electrical p, n;
+  analog I(p, n) <+ V(p,n) - idtmod(1e6 + white_noise(1e-18, "a"), 0.25, 1.0);
+endmodule
+"#,
+            "x1 p 0 drifting",
+        );
+        assert_shaping_refusal(
+            &error,
+            "analysis.tran.noise.non_rational_shaping",
+            "drifting",
+        );
+        assert!(error.to_string().contains("deterministic phase"), "{error}");
+    }
+
+    #[test]
     fn absdelay_tracks_bias_refresh_without_restarting_the_history() {
         let file = ModelFile::new(
             "delaygain",

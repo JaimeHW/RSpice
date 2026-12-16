@@ -200,7 +200,7 @@ pub struct SmallSignalTape {
     /// The branch origin each `idtmod` evaluated this run, by state slot: a
     /// small-signal evaluation freezes the integral at its initial condition
     /// and keeps no candidate, and its modulus tangent needs the wrap count.
-    origins: Vec<(usize, IdtModOrigin)>,
+    origins: Vec<(usize, IdtModOrigin, f64)>,
     /// A circular integral is locally linear only on a stationary, open
     /// branch. Keep the witness on this run, separate from the accepted
     /// history and from AC/noise, which have their own evaluation policy.
@@ -208,8 +208,18 @@ pub struct SmallSignalTape {
     /// Call index, transition width and direct-assignment constraint of
     /// each sampled cut. These do not affect the AC transfer itself.
     pub(crate) zi_timing: Vec<(usize, f64, bool)>,
-    /// Call index, initial phase, modulus and offset of each circular cut.
-    pub(crate) circular: Vec<(usize, f64, f64, f64)>,
+    /// Each circular call needs its own physical slot and branch for
+    /// transient noise, even when AC combines identical integrator gains.
+    circular: Vec<(usize, CircularCut)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CircularCut {
+    slot: usize,
+    phase: f64,
+    modulus: f64,
+    offset: f64,
+    stationary: bool,
 }
 
 impl SmallSignalTape {
@@ -245,9 +255,12 @@ impl SmallSignalTape {
             self.circular_blocker
                 .get_or_insert("idtmod with a nonzero integrand at the operating point");
         }
-        match self.origins.iter_mut().find(|(kept, _)| *kept == slot) {
-            Some((_, kept)) => kept.clone_from(origin),
-            None => self.origins.push((slot, origin.clone())),
+        match self.origins.iter_mut().find(|(kept, ..)| *kept == slot) {
+            Some((_, kept, integrand)) => {
+                kept.clone_from(origin);
+                *integrand = input;
+            }
+            None => self.origins.push((slot, origin.clone(), input)),
         }
     }
 
@@ -267,8 +280,8 @@ impl SmallSignalTape {
     pub(crate) fn origin(&self, slot: usize) -> Option<&IdtModOrigin> {
         self.origins
             .iter()
-            .find(|(kept, _)| *kept == slot)
-            .map(|(_, origin)| origin)
+            .find(|(kept, ..)| *kept == slot)
+            .map(|(_, origin, _)| origin)
     }
 
     pub(crate) fn zi_cut(
@@ -293,8 +306,21 @@ impl SmallSignalTape {
         offset: f64,
     ) -> f64 {
         if wrapped {
-            self.circular
-                .push((self.cuts.len(), phase, modulus, offset));
+            let stationary = self
+                .origins
+                .iter()
+                .find(|(kept, ..)| *kept == slot)
+                .is_some_and(|(_, _, integrand)| *integrand == 0.0);
+            self.circular.push((
+                self.cuts.len(),
+                CircularCut {
+                    slot,
+                    phase,
+                    modulus,
+                    offset,
+                    stationary,
+                },
+            ));
         }
         self.cut(Cut::Integral(Some(slot)), derivative)
     }
@@ -973,6 +999,7 @@ impl SmallSignalDynamics {
 pub(crate) struct Calls {
     transfers: Vec<Transfer>,
     zi_timing: Vec<(usize, f64, bool)>,
+    circular: Vec<(usize, CircularCut)>,
     /// Each call's cut, which names its operator site, and its class.
     cuts: Vec<(Cut, usize)>,
     /// Each call's input with every cut output held at zero.
@@ -1682,6 +1709,7 @@ impl Calls {
             transfers,
             cuts: calls,
             zi_timing: base.tape.zi_timing.clone(),
+            circular: base.tape.circular.clone(),
             inputs,
             feeds,
             entries,

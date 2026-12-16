@@ -11330,6 +11330,7 @@ impl VerilogADevice {
             )?)
         };
         let mut realizations = Vec::with_capacity(plan.processes.len());
+        let mut circular_owners = std::collections::BTreeMap::new();
         let mut slots = entries.iter();
         for (process, evaluated) in plan.processes.iter().enumerate() {
             let place = |entry: usize| {
@@ -11376,6 +11377,16 @@ impl VerilogADevice {
                                     evaluated.injections.len(),
                                 )?
                             {
+                                for slot in history.circular_slots() {
+                                    if circular_owners
+                                        .insert(slot, process)
+                                        .is_some_and(|owner| owner != process)
+                                    {
+                                        return Err(VmError::NonRationalOperator(
+                                            "idtmod driven by multiple independent noise processes",
+                                        ));
+                                    }
+                                }
                                 TransientNoiseTransfer::History(history)
                             } else {
                                 TransientNoiseTransfer::Rational(

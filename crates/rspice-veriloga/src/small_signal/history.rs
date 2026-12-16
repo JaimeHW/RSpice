@@ -2,7 +2,7 @@
 //! evaluation order, so a candidate can feed each operator from the same
 //! held source and the earlier outputs without mutating accepted histories.
 
-use super::{Calls, Cut, DescriptorIndex, Place, SmallSignalDescriptor, Transfer};
+use super::{Calls, CircularCut, Cut, DescriptorIndex, Place, SmallSignalDescriptor, Transfer};
 use crate::vm::VmError;
 use num_complex::Complex64;
 use std::collections::VecDeque;
@@ -122,6 +122,7 @@ struct Stage {
     terms: Terms,
     transfer: Transfer,
     zi_timing: (f64, bool),
+    circular: Option<CircularCut>,
     history: VecDeque<Interval>,
     accepted: f64,
     prior_input: f64,
@@ -166,6 +167,7 @@ impl Calls {
             .iter()
             .zip(&used)
             .any(|((cut, _), &live)| live && matches!(cut, Cut::Delay { .. } | Cut::Zi(_)))
+            && !self.circular.iter().any(|&(call, _)| used[call])
         {
             return Ok(None);
         }
@@ -176,6 +178,16 @@ impl Calls {
                 continue;
             }
             let mut transfer = self.transfers[class].clone();
+            let circular = self
+                .circular
+                .iter()
+                .find(|&&(call, _)| call == i)
+                .map(|&(_, branch)| branch);
+            if circular.is_some_and(|branch| !branch.stationary) {
+                return Err(VmError::NonRationalOperator(
+                    "idtmod with a moving or unknown deterministic phase",
+                ));
+            }
             let mut zi_timing = (0.0, false);
             if let Transfer::Laplace(_, filter) = &mut transfer {
                 filter.reset();
@@ -199,6 +211,7 @@ impl Calls {
                 },
                 transfer,
                 zi_timing,
+                circular,
                 history: VecDeque::new(),
                 accepted: 0.0,
                 prior_input: 0.0,
@@ -247,6 +260,12 @@ fn with_spans<R>(len: usize, visit: impl FnOnce(&mut [Span]) -> R) -> R {
 }
 
 impl NoiseHistory {
+    pub(crate) fn circular_slots(&self) -> impl Iterator<Item = usize> + '_ {
+        self.stages
+            .iter()
+            .filter_map(|stage| stage.circular.map(|branch| branch.slot))
+    }
+
     /// Newly active processes have no input history before their activation.
     pub fn start_at(&mut self, time: f64) -> Result<(), VmError> {
         for stage in &mut self.stages {
@@ -334,7 +353,8 @@ impl NoiseHistory {
         let close = |a: f64, b: f64| a == b || (a - b).abs() <= reltol * a.abs().max(b.abs());
         self.stages.len() == other.stages.len()
             && self.stages.iter().zip(&other.stages).all(|(left, right)| {
-                close(left.terms.input, right.terms.input)
+                left.circular == right.circular
+                    && close(left.terms.input, right.terms.input)
                     && left.terms.prior.len() == right.terms.prior.len()
                     && left
                         .terms
@@ -388,11 +408,25 @@ impl NoiseHistory {
                     },
                     *delay,
                 ),
-                Transfer::Integral => Span {
-                    start: stage.accepted,
-                    before_end: stage.accepted + input.end * dt,
-                    end: stage.accepted + input.end * dt,
-                },
+                Transfer::Integral => {
+                    // The deterministic branch already contributes its
+                    // initial phase. Inject only the wrapped displacement.
+                    let increment = 0.5 * (input.start + input.before_end) * dt;
+                    let end = if let Some(branch) = stage.circular {
+                        let raw = (branch.phase + stage.accepted) + increment;
+                        let phase = rspice_veriloga_runtime::arithmetic::IdtModOrigin::ZERO
+                            .wrapped_value(raw, branch.modulus, branch.offset)
+                            .map_err(|error| VmError::InvalidNumericResult(error.into()))?;
+                        phase - branch.phase
+                    } else {
+                        stage.accepted + increment
+                    };
+                    Span {
+                        start: stage.accepted,
+                        before_end: end,
+                        end,
+                    }
+                }
                 Transfer::Derivative => Span::held((input.end - stage.prior_input) / dt),
                 Transfer::Laplace(_, filter) => {
                     let (d, end) = filter
@@ -523,6 +557,7 @@ mod tests {
                 },
                 transfer: transfer.clone(),
                 zi_timing: (0.0, false),
+                circular: None,
                 history: VecDeque::new(),
                 accepted: 0.0,
                 prior_input: 0.0,
@@ -543,6 +578,26 @@ mod tests {
         path.evaluate(time, source, |_, value| result = value)
             .unwrap();
         result
+    }
+
+    #[test]
+    fn circular_history_handles_both_wrap_directions_and_ignores_rejected_trials() {
+        let mut path = path(&[Transfer::Integral]);
+        path.stages[0].circular = Some(CircularCut {
+            slot: 0,
+            phase: 0.25,
+            modulus: 1.0,
+            offset: -0.5,
+            stationary: true,
+        });
+        let _rejected = probe(&path, 1.0, 10.5);
+        // .25 + .25 is the exact excluded upper edge, so wraps to -.5.
+        assert_eq!(probe(&path, 0.5, 0.5), -0.75);
+        path.commit(0.5, 0.5).unwrap();
+        let _rejected = probe(&path, 1.0, -100.25);
+        assert_eq!(probe(&path, 0.75, -0.5), 0.125);
+        path.commit(0.75, -0.5).unwrap();
+        assert_eq!(probe(&path, 1.0, 8.5), -0.75);
     }
 
     #[test]

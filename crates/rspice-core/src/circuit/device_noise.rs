@@ -139,8 +139,13 @@ impl NoiseShaping {
             Self::Rational(shaping) => shaping.outputs_at(sample, train, amplitude, &mut visit),
             #[cfg(feature = "veriloga")]
             Self::History(history) => {
+                // The gain graph produces RHS entries, whereas the circuit
+                // stamps a current *out* of its positive row. Express both
+                // the stream and the output in the model's sign convention.
+                // These signs cancel for linear operators. A wrap about a
+                // nonzero phase must see the same input as its raw branch.
                 if history
-                    .evaluate(time, amplitude * train_sample(train, sample), &mut visit)
+                    .evaluate(time, -amplitude * train_sample(train, sample), |i, value| visit(i, -value))
                     .is_err()
                 {
                     // Mark the candidate invalid for the nonlinear solver.
@@ -522,7 +527,7 @@ impl TransientDeviceNoise {
                 }
                 #[cfg(feature = "veriloga")]
                 Some(NoiseShaping::History(history)) => history
-                    .commit(time, *amplitude * train_sample(train, sample))
+                    .commit(time, -*amplitude * train_sample(train, sample))
                     .map_err(|error| format!("transient noise history at {time:e} s: {error}"))?,
                 None => {}
             }
