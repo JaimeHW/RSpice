@@ -807,10 +807,9 @@ impl BuiltinVerilogADevices {
         }
 
         for (state, device) in rollback.states.iter_mut().zip(self.devices.get()) {
-            let captured = device.kind.capture_rollback_state();
-            state.values.clone_from(&captured.values);
-            state.flags.clone_from(&captured.flags);
-            state.analog_effects.clone_from(&captured.analog_effects);
+            // The registry returns an owned image. Move every field, including
+            // idtmod, filter trials and the journal, without a second copy.
+            *state = device.kind.capture_rollback_state();
         }
         let mut offset = 0;
         for device in self.devices.get() {
@@ -4236,6 +4235,15 @@ mod tests {
             );
         }
         let mut reused = devices.capture_rollback_state();
+        // Reusing a same-length image must replace every operator lane even
+        // when the new models have a different set of stateful operators.
+        reused.states[0].idtmod.push(Default::default());
+        reused.states[0].histories = Some(
+            rspice_veriloga_runtime::histories::GeneratedHistories::new([0; 8], &[])
+                .unwrap()
+                .with_delay(&[false])
+                .capture_trial(),
+        );
         for device in devices.devices.get_mut() {
             let mut state = device.kind.capture_rollback_state();
             let journal = state.analog_effects.get_or_insert_with(Default::default);
