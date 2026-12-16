@@ -635,6 +635,44 @@ impl ZiFilter {
         self.candidate = None;
     }
 
+    /// Start a newly active noise path on its original absolute clock.
+    /// Noise before activation, including the operating point, is zero.
+    pub(crate) fn start_noise(
+        &mut self,
+        time: f64,
+        transition: f64,
+        direct: bool,
+    ) -> Result<(), ZiFilterError> {
+        self.reset_analysis();
+        if time > self.first_transition {
+            self.next_sample_index = ((time - self.first_transition) / self.period).floor() as u64;
+            if compare_sample_time(time, self.next_sample_time()?, self.period)
+                == SampleComparison::After
+            {
+                self.next_sample_index =
+                    self.next_sample_index.checked_add(1).ok_or_else(|| {
+                        ZiFilterError::InvalidEvaluation("noise sample index exhausted".into())
+                    })?;
+            }
+        }
+        self.eval_with_transition_constraint(0.0, time, true, transition, direct)?;
+        self.commit(time)
+    }
+
+    /// The same sample or visible ramp as a trial evaluation, without
+    /// copying either delay line or publishing a candidate.
+    pub(crate) fn noise_output(
+        &self,
+        input: f64,
+        time: f64,
+        transition: f64,
+    ) -> Result<f64, ZiFilterError> {
+        match self.classify_time_readonly(time)? {
+            SamplePosition::At if transition == 0.0 => self.sample_output(input),
+            _ => self.visible_output(time),
+        }
+    }
+
     /// Evaluate at `time` with the present `input`. Repeated calls at the same
     /// timepoint recompute the candidate from committed history and are
     /// idempotent.

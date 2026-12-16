@@ -972,6 +972,7 @@ impl SmallSignalDynamics {
 #[derive(Default)]
 pub(crate) struct Calls {
     transfers: Vec<Transfer>,
+    zi_timing: Vec<(usize, f64, bool)>,
     /// Each call's cut, which names its operator site, and its class.
     cuts: Vec<(Cut, usize)>,
     /// Each call's input with every cut output held at zero.
@@ -1667,6 +1668,7 @@ impl Calls {
         Ok(Self {
             transfers,
             cuts: calls,
+            zi_timing: base.tape.zi_timing.clone(),
             inputs,
             feeds,
             entries,

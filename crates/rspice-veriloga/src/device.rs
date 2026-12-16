@@ -5113,6 +5113,12 @@ impl VerilogADevice {
         !self.context.delay_buffers.is_empty()
     }
 
+    /// A sampled hold can have unity gain at every frequency. Noise through
+    /// such a path still needs a clock in transient analysis.
+    pub fn has_sampled_filters(&self) -> bool {
+        !self.context.zi_filters.is_empty()
+    }
+
     /// Validate an accepted-state commit without mutating this instance.
     pub fn validate_advance_state(&self) -> Result<(), VmError> {
         self.validate_initialization_ready()?;

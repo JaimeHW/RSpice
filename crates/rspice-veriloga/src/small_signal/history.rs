@@ -20,6 +20,9 @@ pub enum TransientNoiseTransfer {
 #[derive(Clone, Copy, Debug, Default)]
 struct Span {
     start: f64,
+    /// Interpolation approaches this value at the far end. A zero-width
+    /// zi sample is visible exactly there, never smeared over the interval.
+    before_end: f64,
     end: f64,
 }
 
@@ -27,6 +30,7 @@ impl Span {
     fn held(value: f64) -> Self {
         Self {
             start: value,
+            before_end: value,
             end: value,
         }
     }
@@ -45,14 +49,14 @@ fn coincident(a: f64, b: f64) -> bool {
 
 impl Interval {
     fn interpolate(&self, time: f64) -> f64 {
-        if self.value.start == self.value.end || time <= self.begin {
+        if self.value.start == self.value.before_end || time <= self.begin {
             return self.value.start;
         }
         if time >= self.end {
-            return self.value.end;
+            return self.value.before_end;
         }
         let weight = (time - self.begin) / (self.end - self.begin);
-        (1.0 - weight) * self.value.start + weight * self.value.end
+        (1.0 - weight) * self.value.start + weight * self.value.before_end
     }
 }
 
@@ -62,7 +66,7 @@ fn delayed(history: &VecDeque<Interval>, current: Interval, delay: f64) -> Span 
     let first = history.front().unwrap_or(&current).begin + delay;
     let read = |time: f64, right: bool| {
         if (time < first && !coincident(time, first)) || (!right && coincident(time, first)) {
-            return 0.0;
+            return (0.0, 0.0);
         }
         let index = history.partition_point(|interval| {
             let edge = interval.end + delay;
@@ -72,14 +76,18 @@ fn delayed(history: &VecDeque<Interval>, current: Interval, delay: f64) -> Span 
                 edge < time
             }
         });
-        history
-            .get(index)
-            .unwrap_or(&current)
-            .interpolate(time - delay)
+        let interval = history.get(index).unwrap_or(&current);
+        if coincident(interval.end + delay, time) {
+            return (interval.value.before_end, interval.value.end);
+        }
+        let value = interval.interpolate(time - delay);
+        (value, value)
     };
+    let (before_end, end) = read(current.end, false);
     Span {
-        start: read(current.begin, true),
-        end: read(current.end, false),
+        start: read(current.begin, true).1,
+        before_end,
+        end,
     }
 }
 
@@ -94,6 +102,7 @@ impl Terms {
         let mut result = Span::held(self.input * source);
         for &(index, weight) in &self.prior {
             result.start += values[index].start * weight;
+            result.before_end += values[index].before_end * weight;
             result.end += values[index].end * weight;
         }
         result
@@ -112,6 +121,7 @@ impl Terms {
 struct Stage {
     terms: Terms,
     transfer: Transfer,
+    zi_timing: (f64, bool),
     history: VecDeque<Interval>,
     accepted: f64,
     prior_input: f64,
@@ -155,7 +165,7 @@ impl Calls {
             .cuts
             .iter()
             .zip(&used)
-            .any(|((cut, _), &live)| live && matches!(cut, Cut::Delay { .. }))
+            .any(|((cut, _), &live)| live && matches!(cut, Cut::Delay { .. } | Cut::Zi(_)))
         {
             return Ok(None);
         }
@@ -166,10 +176,16 @@ impl Calls {
                 continue;
             }
             let mut transfer = self.transfers[class].clone();
-            match &mut transfer {
-                Transfer::Laplace(_, filter) => filter.reset(),
-                Transfer::Zi(_, _) => return Err(VmError::NonRationalOperator(super::ZI)),
-                _ => {}
+            let mut zi_timing = (0.0, false);
+            if let Transfer::Laplace(_, filter) = &mut transfer {
+                filter.reset();
+            } else if let Transfer::Zi(_, _) = &transfer {
+                let &(_, width, direct) = self
+                    .zi_timing
+                    .iter()
+                    .find(|&&(call, _, _)| call == i)
+                    .ok_or(VmError::InvalidInstruction("missing sampled noise timing"))?;
+                zi_timing = (width, direct);
             }
             index[i] = stages.len();
             stages.push(Stage {
@@ -182,6 +198,7 @@ impl Calls {
                         .collect(),
                 },
                 transfer,
+                zi_timing,
                 history: VecDeque::new(),
                 accepted: 0.0,
                 prior_input: 0.0,
@@ -231,8 +248,17 @@ fn with_spans<R>(len: usize, visit: impl FnOnce(&mut [Span]) -> R) -> R {
 
 impl NoiseHistory {
     /// Newly active processes have no input history before their activation.
-    pub fn start_at(&mut self, time: f64) {
+    pub fn start_at(&mut self, time: f64) -> Result<(), VmError> {
+        for stage in &mut self.stages {
+            if let Transfer::Zi(_, filter) = &mut stage.transfer {
+                let (width, direct) = stage.zi_timing;
+                filter
+                    .start_noise(time, width, direct)
+                    .map_err(|error| VmError::InvalidRuntimeConfiguration(error.to_string()))?;
+            }
+        }
         self.time = time;
+        Ok(())
     }
 
     /// Validate this time-domain representation against the independently
@@ -249,39 +275,57 @@ impl NoiseHistory {
             .collect())
     }
 
-    /// The shifted noise clocks reaching any delayed stage, including
-    /// cascaded paths. Bound expansion even when paths reconverge.
-    pub fn delay_offsets(&self, limit: usize) -> Result<Vec<f64>, VmError> {
-        let mut clocks: Vec<Vec<f64>> = Vec::new();
-        let mut delayed = Vec::new();
+    /// Operator clocks as (first edge, period). A zero period designates a
+    /// single activation edge. A sampled filter starts a new clock, while a
+    /// delay shifts every clock reaching its input, including ramp corners.
+    pub fn clocks(&self, nt: f64, limit: usize) -> Result<Vec<(f64, f64)>, VmError> {
+        use std::collections::BTreeSet;
+        type Clocks = BTreeSet<(u64, u64)>;
+        let mut prior: Vec<Clocks> = Vec::with_capacity(self.stages.len());
+        let mut scheduled = Clocks::new();
+        let overflow =
+            || VmError::InvalidRuntimeConfiguration("too many transient noise clocks".into());
         for stage in &self.stages {
-            let mut offsets = Vec::new();
-            if stage.terms.input != 0.0 {
-                offsets.push(0.0);
-            }
-            for &(source, _) in &stage.terms.prior {
-                offsets.extend_from_slice(&clocks[source]);
-                offsets.sort_unstable_by(f64::total_cmp);
-                offsets.dedup();
-                if offsets.len() > limit {
-                    return Err(VmError::InvalidRuntimeConfiguration(
-                        "too many delayed noise clocks".into(),
-                    ));
+            let mut clocks = Clocks::new();
+            if let Transfer::Zi(_, filter) = &stage.transfer {
+                let (_, _, period, first) = filter.definition();
+                clocks.insert((first.to_bits(), period.to_bits()));
+                let width = stage.zi_timing.0;
+                if width > 0.0 && width < period {
+                    clocks.insert(((first + width).to_bits(), period.to_bits()));
                 }
-            }
-            if let Transfer::Delay(delay) = stage.transfer {
-                for offset in &mut offsets {
-                    *offset += delay;
-                    if *offset > 0.0 {
-                        delayed.push(*offset);
+            } else {
+                if stage.terms.input != 0.0 {
+                    clocks.insert((0, nt.to_bits()));
+                    if self.time > 0.0 {
+                        clocks.insert((self.time.to_bits(), 0));
                     }
                 }
+                for &(source, _) in &stage.terms.prior {
+                    clocks.extend(&prior[source]);
+                    if clocks.len() > limit {
+                        return Err(overflow());
+                    }
+                }
+                if let Transfer::Delay(delay) = stage.transfer {
+                    clocks = clocks
+                        .into_iter()
+                        .map(|(first, period)| ((f64::from_bits(first) + delay).to_bits(), period))
+                        .collect();
+                }
             }
-            clocks.push(offsets);
+            if matches!(stage.transfer, Transfer::Delay(_) | Transfer::Zi(_, _)) {
+                scheduled.extend(&clocks);
+                if scheduled.len() > limit {
+                    return Err(overflow());
+                }
+            }
+            prior.push(clocks);
         }
-        delayed.sort_unstable_by(f64::total_cmp);
-        delayed.dedup();
-        Ok(delayed)
+        Ok(scheduled
+            .into_iter()
+            .map(|(first, period)| (f64::from_bits(first), f64::from_bits(period)))
+            .collect())
     }
 
     /// A refresh can change output weights, never the state transition that
@@ -300,6 +344,11 @@ impl NoiseHistory {
                         .all(|(&(i, x), &(j, y))| i == j && close(x, y))
                     && match (&left.transfer, &right.transfer) {
                         (Transfer::Delay(a), Transfer::Delay(b)) => a == b,
+                        (Transfer::Zi(i, a), Transfer::Zi(j, b)) => {
+                            i == j
+                                && a.definition() == b.definition()
+                                && left.zi_timing == right.zi_timing
+                        }
                         (Transfer::Derivative, Transfer::Derivative)
                         | (Transfer::Integral, Transfer::Integral) => true,
                         (Transfer::Laplace(id, a), Transfer::Laplace(other_id, b))
@@ -341,6 +390,7 @@ impl NoiseHistory {
                 ),
                 Transfer::Integral => Span {
                     start: stage.accepted,
+                    before_end: stage.accepted + input.end * dt,
                     end: stage.accepted + input.end * dt,
                 },
                 Transfer::Derivative => Span::held((input.end - stage.prior_input) / dt),
@@ -350,10 +400,24 @@ impl NoiseHistory {
                         .map_err(|err| VmError::InvalidNumericResult(err.to_string()))?;
                     Span {
                         start: stage.accepted + d * (input.start - stage.prior_input),
+                        before_end: end + d * (input.before_end - input.end),
                         end,
                     }
                 }
-                Transfer::Zi(_, _) => return Err(VmError::NonRationalOperator(super::ZI)),
+                Transfer::Zi(_, filter) => {
+                    let end = filter
+                        .noise_output(input.end, time, stage.zi_timing.0)
+                        .map_err(|error| VmError::InvalidNumericResult(error.to_string()))?;
+                    Span {
+                        start: stage.accepted,
+                        before_end: if stage.zi_timing.0 == 0.0 {
+                            stage.accepted
+                        } else {
+                            end
+                        },
+                        end,
+                    }
+                }
             };
             values[i] = output;
         }
@@ -398,7 +462,9 @@ impl NoiseHistory {
                         if *delay > 0.0 {
                             if let Some(previous) = stage.history.back_mut()
                                 && previous.value.start == input.start
+                                && previous.value.before_end == input.start
                                 && previous.value.end == input.start
+                                && input.start == input.before_end
                                 && input.start == input.end
                             {
                                 previous.end = time;
@@ -416,6 +482,13 @@ impl NoiseHistory {
                             .step(input.end, time - self.time)
                             .map_err(|err| VmError::InvalidNumericResult(err.to_string()))?;
                         filter.commit();
+                    }
+                    Transfer::Zi(_, filter) => {
+                        let (width, direct) = stage.zi_timing;
+                        filter
+                            .eval_with_transition_constraint(input.end, time, true, width, direct)
+                            .and_then(|_| filter.commit(time))
+                            .map_err(|error| VmError::InvalidNumericResult(error.to_string()))?;
                     }
                     _ => {}
                 }
@@ -449,6 +522,7 @@ mod tests {
                     }
                 },
                 transfer: transfer.clone(),
+                zi_timing: (0.0, false),
                 history: VecDeque::new(),
                 accepted: 0.0,
                 prior_input: 0.0,
@@ -469,6 +543,26 @@ mod tests {
         path.evaluate(time, source, |_, value| result = value)
             .unwrap();
         result
+    }
+
+    #[test]
+    fn sampled_recurrence_visits_each_accepted_edge_once_without_smearing() {
+        let filter =
+            crate::zfilter::ZiFilter::new_with_timing(vec![1.0, 2.0], vec![1.0, -0.5], 1.0, 0.5)
+                .unwrap();
+        let mut path = path(&[Transfer::Zi(0, Box::new(filter)), Transfer::Delay(0.25)]);
+        path.start_at(0.0).unwrap();
+        // Each stage has one clock, together they exceed a one-clock limit.
+        assert!(path.clocks(1.0, 1).is_err());
+        assert_eq!(path.clocks(1.0, 2).unwrap(), vec![(0.5, 1.0), (0.75, 1.0)]);
+        let _rejected = probe(&path, 0.5, 400.0);
+        path.commit(0.5, 2.0).unwrap();
+        assert_eq!(probe(&path, 0.6, 1.0), 0.0);
+        assert_eq!(probe(&path, 0.75, 1.0), 2.0);
+        let _rejected = probe(&path, 1.5, 100.0);
+        path.commit(1.5, 3.0).unwrap();
+        assert_eq!(probe(&path, 1.625, -1.0), 2.0);
+        assert_eq!(probe(&path, 1.75, -1.0), 3.0 + 2.0 * 2.0 + 0.5 * 2.0);
     }
 
     #[test]
