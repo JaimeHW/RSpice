@@ -200,3 +200,63 @@ fn runtime_continuation_names_missing_histories() {
     );
     let _ = std::fs::remove_file(path);
 }
+
+#[test]
+fn runtime_envelope_advances_one_pole_and_its_feedthrough() {
+    for (test, expr, zero) in [
+        ("env_pole", "laplace_nd(V(in),'{1.0},'{1.0,1e-7})", 0.0),
+        (
+            "env_zero",
+            "laplace_nd(V(in),'{1.0,5e-8},'{1.0,1e-7})",
+            5e-8,
+        ),
+    ] {
+        check_slow_lines(test, expr, |i, jw| {
+            // (1+τs)y=(1+zs)u under backward Euler in slow time.
+            let mut y = 0.;
+            for m in 1..=i {
+                let u = RATE * STEP * m as f64;
+                y = (STEP * (u + zero * RATE) + 1e-7 * y) / (STEP + 1e-7);
+            }
+            [
+                Complex64::from(y),
+                Complex64::new(0., -0.5) * (1. + zero * jw) / (1. + 1e-7 * jw),
+            ]
+        });
+    }
+}
+
+#[test]
+fn runtime_continuation_reconstructs_one_pole_state_before_transient() {
+    use super::HbConfig;
+    let (path, deck) = operator_deck(
+        "env_restart_pole",
+        "SIN(0.3 1 1meg)",
+        "laplace_nd(V(in),'{1.0,5e-8},'{1.0,1e-7})",
+    );
+    let netlist = Netlist::parse(&deck.replace("DC 0 SIN", "DC 0.3 SIN")).unwrap();
+    let result = Engine::new(SimulationConfig::default())
+        .run_envelope_with_abort(
+            &netlist,
+            HbConfig::new(F0).with_harmonics(4),
+            &[],
+            1.0 / F0,
+            1.0 / (F0 * 500.),
+            &NoAbort,
+        )
+        .unwrap();
+    let tran = result.continued_transient();
+    let output = tran.try_voltage_waveform_named("out").unwrap();
+    let omega = std::f64::consts::TAU * F0;
+    let gain = Complex64::new(1., omega * 5e-8) / Complex64::new(1., omega * 1e-7);
+    assert!(output.len() >= 500);
+    for (&t, &actual) in tran.time.iter().zip(output) {
+        let (sin, cos) = (omega * t).sin_cos();
+        let expected = 0.3 + gain.re * sin + gain.im * cos;
+        assert!(
+            (actual - expected).abs() < 0.01,
+            "time={t}, {actual} vs {expected}"
+        );
+    }
+    let _ = std::fs::remove_file(path);
+}
