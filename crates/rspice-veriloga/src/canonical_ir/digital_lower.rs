@@ -4024,7 +4024,10 @@ impl ProcessLowerer<'_> {
             Expression::Digital(crate::ast::DigitalExpr::FourState(literal))
                 if literal.value.is_unbased_fill())
         };
-        let width = if operands().any(fill) {
+        // If any case expression is real every operand is compared in
+        // the real domain, including integral selectors and earlier labels.
+        let real = operands().any(|value| self.is_real_expression(value));
+        let width = if !real && operands().any(fill) {
             operands()
                 .map(|value| self.self_width(value))
                 .max()
@@ -4036,60 +4039,57 @@ impl ProcessLowerer<'_> {
             width: if fill(value) { width } else { 0 },
             ..Context::SELF_DETERMINED
         };
-        let selector = self.sized(block, &case.selector, context(&case.selector));
+        let selector = if real {
+            self.real_expression(block, &case.selector)
+        } else {
+            self.sized(block, &case.selector, context(&case.selector))
+        };
         let join = self.builder.create_block();
         let mut current = block;
 
         for item in &case.items {
-            let mut matched: Option<ValueId> = None;
+            if item.labels.is_empty() {
+                continue;
+            }
+            let arm = self.builder.create_block();
+            // Labels can call functions with side effects. Jump directly to
+            // the arm on a match instead of evaluating all the labels first.
             for label in &item.labels {
-                // Section 9.5 extends every case expression to the width of the
-                // widest, and the extension is section 5.4.2's: signed when the
-                // selector and *this* label both are. Decided per label rather
-                // than once for the arm, because two labels of one arm may be
-                // classified differently and each is its own comparison.
-                let signed = self.comparison_is_signed(&case.selector, label);
-                let label_value = self.sized(current, label, context(label));
-                let test = self.builder.push(
-                    current,
-                    CfgValueType::FourState { width: 1 },
+                let comparison = if real {
+                    let right = self.real_expression(current, label);
+                    CfgValueKind::DigitalRealCompare {
+                        op: RealCompareOp::Eq,
+                        left: selector,
+                        right,
+                    }
+                } else {
+                    let signed = self.comparison_is_signed(&case.selector, label);
+                    let label = self.sized(current, label, context(label));
                     CfgValueKind::DigitalCaseMatch {
                         selector,
-                        label: label_value,
+                        label,
                         kind: match_kind,
                         signed,
+                    }
+                };
+                let test =
+                    self.builder
+                        .push(current, CfgValueType::FourState { width: 1 }, comparison);
+                let next = self.builder.create_block();
+                self.builder.set_terminator(
+                    current,
+                    CfgTerminator::Branch {
+                        condition: test,
+                        then_target: arm,
+                        then_args: Vec::new(),
+                        else_target: next,
+                        else_args: Vec::new(),
                     },
                 );
-                matched = Some(match matched {
-                    None => test,
-                    Some(previous) => self.builder.push(
-                        current,
-                        CfgValueType::FourState { width: 1 },
-                        CfgValueKind::DigitalLogical {
-                            op: LogicalOp::Or,
-                            left: previous,
-                            right: test,
-                        },
-                    ),
-                });
+                self.builder.seal_block(next);
+                current = next;
             }
-            let Some(matched) = matched else {
-                continue;
-            };
-            let arm = self.builder.create_block();
-            let next = self.builder.create_block();
-            self.builder.set_terminator(
-                current,
-                CfgTerminator::Branch {
-                    condition: matched,
-                    then_target: arm,
-                    then_args: Vec::new(),
-                    else_target: next,
-                    else_args: Vec::new(),
-                },
-            );
             self.builder.seal_block(arm);
-            self.builder.seal_block(next);
             let arm_exit = self.statement(arm, &item.statement);
             self.builder.set_terminator(
                 arm_exit,
@@ -4098,7 +4098,6 @@ impl ProcessLowerer<'_> {
                     args: Vec::new(),
                 },
             );
-            current = next;
         }
 
         let default_exit = match &case.default {
