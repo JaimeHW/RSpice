@@ -34,8 +34,10 @@
 //! per-emission numbering and the canonical per-site numbering genuinely
 //! disagreed for them. The compiler now renumbers at
 //! `compile_file_runtime_with_metadata_and_control`, which is the entry this census's model
-//! provider reads, so the models arriving here are already in the per-site
-//! numbering and the mapping is the identity. A module reporting `moved > 0`
+//! provider reads. For models integrating row charges the compiler then
+//! replaces the per-site instructions with one history per row. Pair those
+//! models just before this rewrite and independently check that reapplying
+//! it reproduces the runtime's programs. A module reporting `moved > 0`
 //! means the renumbering did not reach it, and that is a failure rather than a
 //! measurement.
 //!
@@ -57,10 +59,55 @@
 
 use super::census_models::{SHIPPED_CENSUS_MODELS, shipped_census_models_matching};
 use super::cfg_census::{PrefixShape, integration_emission_contexts, prefix_shape};
+use crate::canonical_ir::state::CanonicalStateOperator;
 use crate::canonical_ir::{CanonicalStateFamily, CanonicalStateLayout};
 use crate::codegen::state_renumbering::{
-    StateSlotMapping, renumber_state_slots_to_canonical_sites,
+    StateSlotMapping, for_each_program_mut, renumber_state_slots_to_canonical_sites,
 };
+
+/// Compare every program, including sites suppressed by a row rewrite and
+/// the charge/derivative programs appended to the stamp. Stream directly
+/// into the hash to avoid a second serialized copy of a compact model.
+fn program_digest(model: &mut crate::codegen::CompiledModel) -> blake3::Hash {
+    let mut digest = blake3::Hasher::new();
+    for_each_program_mut(model, &mut |program| {
+        serde_json::to_writer(&mut digest, program).expect("serialize bytecode program");
+    });
+    digest.finalize()
+}
+
+/// A noise gain has no separate MIR expression. Its state reads must all
+/// belong to the originating equation, even though renumbering alone would
+/// accept a slot claimed by any rooted program in the same module.
+fn paired_noise_gains(model: &crate::codegen::CompiledModel) -> usize {
+    let mut paired = 0;
+    for source in &model.noise_sources {
+        for injection in &source.injections {
+            let mut reads_state = false;
+            for instruction in &injection.gain_program.instructions {
+                for operator in CanonicalStateOperator::ALL {
+                    let Some(slot) = operator.bytecode_slot(instruction) else {
+                        continue;
+                    };
+                    let index = injection.program_idx;
+                    let owner = &model.stamp_programs[index].value_program;
+                    assert!(
+                        owner
+                            .instructions
+                            .iter()
+                            .any(|op| operator.bytecode_slot(op) == Some(slot)),
+                        "{}: noise gain reads {operator:?} slot {slot} outside stamp {index}",
+                        model.name
+                    );
+                    reads_state = true;
+                    break;
+                }
+            }
+            paired += usize::from(reads_state);
+        }
+    }
+    paired
+}
 
 /// Whether every shipped module's emitted state slots can be told which
 /// canonical site owns them, and whether the compiler has already put them
@@ -87,9 +134,14 @@ fn the_canonical_bytecode_state_pairing_is_censused_over_the_shipped_corpus() {
     let mut interleaving = 0_usize;
     let mut refusals: Vec<String> = Vec::new();
 
-    for shipped in shipped_census_models_matching(filter.as_deref()) {
-        let module = &shipped.name;
-        let runtime = &shipped;
+    for mut shipped in shipped_census_models_matching(filter.as_deref()) {
+        let integrated = shipped
+            .model
+            .row_charges
+            .is_some()
+            .then(|| program_digest(&mut shipped.model));
+        let runtime = shipped.for_postfix();
+        let module = &runtime.name;
         let artifact = &runtime.canonical_ir;
         models += 1;
 
@@ -108,11 +160,13 @@ fn the_canonical_bytecode_state_pairing_is_censused_over_the_shipped_corpus() {
 
         let unreached = mapping.unreached();
         let moved = mapping.moved();
+        let gains = paired_noise_gains(&runtime.model);
+        let unpaired = mapping.unrooted.len() != gains;
 
         total_programs += mapping.programs;
         total_state_programs += mapping.state_programs;
         total_paired += mapping.paired_units;
-        if !mapping.mismatches.is_empty() || !mapping.unrooted.is_empty() {
+        if !mapping.mismatches.is_empty() || unpaired || !mapping.unnumbered.is_empty() {
             models_with_mismatch += 1;
         }
         if !unreached.is_empty() {
@@ -133,7 +187,7 @@ fn the_canonical_bytecode_state_pairing_is_censused_over_the_shipped_corpus() {
 
         println!(
             "pairing model={module} programs={} state_programs={} paired_units={} \
-                 unrooted_state={} mismatches={} conflicts={} unnumbered={} \
+                 unrooted_state={} paired_gains={gains} mismatches={} conflicts={} unnumbered={} \
                  allocated={} mapped={} unreached={} moved={} \
                  per_site={per_site} per_emission={} shape={shape:?}",
             mapping.programs,
@@ -149,8 +203,13 @@ fn the_canonical_bytecode_state_pairing_is_censused_over_the_shipped_corpus() {
             moved,
             tags.len(),
         );
-        for mismatch in mapping.mismatches.iter().chain(&mapping.unrooted) {
+        for mismatch in &mapping.mismatches {
             println!("  pairing-mismatch model={module} {mismatch}");
+        }
+        if unpaired {
+            for detail in &mapping.unrooted {
+                println!("  pairing-unrooted model={module} {detail}");
+            }
         }
         for conflict in &mapping.conflicts {
             println!("  pairing-conflict model={module} {conflict}");
@@ -163,7 +222,8 @@ fn the_canonical_bytecode_state_pairing_is_censused_over_the_shipped_corpus() {
         }
         if !mapping.mismatches.is_empty()
             || !mapping.conflicts.is_empty()
-            || !mapping.unrooted.is_empty()
+            || !mapping.unnumbered.is_empty()
+            || unpaired
         {
             refusals.push(module.clone());
         }
@@ -180,6 +240,15 @@ fn the_canonical_bytecode_state_pairing_is_censused_over_the_shipped_corpus() {
             "renumbering {module} a second time moved {moved_again} slots, so the pass is not \
              idempotent"
         );
+        if let Some(expected) = integrated {
+            crate::VerilogACompiler::plan_charges(&mut again, artifact);
+            assert!(again.row_charges.is_some(), "{module} lost row integration");
+            assert_eq!(
+                program_digest(&mut again),
+                expected,
+                "renumbering and integrating {module} must reproduce its runtime bytecode"
+            );
+        }
     }
 
     println!(
