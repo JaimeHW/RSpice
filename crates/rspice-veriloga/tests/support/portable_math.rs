@@ -10,6 +10,18 @@ pub fn rustc() -> Command {
     let library = LIB.get_or_init(|| {
         let executable = std::env::current_exe().unwrap();
         let target = executable.parent().unwrap().join("fixture-math");
+        // These fixtures invoke the host rustc directly. Cargo's default
+        // target can be a different architecture during cross builds.
+        let host = Command::new("rustc")
+            .args(["--print", "host-tuple"])
+            .output()
+            .expect("query rustc host target");
+        assert!(
+            host.status.success(),
+            "{}",
+            String::from_utf8_lossy(&host.stderr)
+        );
+        let host = std::str::from_utf8(&host.stdout).unwrap().trim();
         let cargo = Command::new(env!("CARGO"))
             .current_dir(env!("CARGO_MANIFEST_DIR"))
             .args([
@@ -19,6 +31,8 @@ pub fn rustc() -> Command {
                 "--release",
                 "-p",
                 "fpmath",
+                "--target",
+                host,
                 "--target-dir",
             ])
             .arg(&target)
@@ -29,11 +43,11 @@ pub fn rustc() -> Command {
             "{}",
             String::from_utf8_lossy(&cargo.stderr)
         );
-        target.join("release/libfpmath.rlib")
+        target.join(host).join("release/libfpmath.rlib")
     });
     let mut command = Command::new("rustc");
-    command
-        .arg("--extern")
-        .arg(format!("fpmath={}", library.display()));
+    let mut argument = std::ffi::OsString::from("fpmath=");
+    argument.push(library);
+    command.arg("--extern").arg(argument);
     command
 }
