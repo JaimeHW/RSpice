@@ -155,6 +155,34 @@ endmodule
 }
 
 #[test]
+fn bare_printtimescale_uses_the_enclosing_instance_inside_named_blocks() {
+    let printed = both_orders(
+        r#"`timescale 1us/1ns
+module top;
+  child u();
+endmodule
+`timescale 1ns/1ps
+module child;
+  initial begin : outer
+    begin : inner
+      $display("%m");
+      $printtimescale;
+      $printtimescale(top);
+    end
+  end
+endmodule
+"#,
+    );
+    assert_eq!(
+        printed,
+        "top.u.outer.inner
+Time scale of (top.u) is 1ns / 1ps
+Time scale of (top) is 1us / 1ns
+"
+    );
+}
+
+#[test]
 fn a_scope_named_through_an_escaped_module_name_is_the_child() {
     // `\a.u ` is named `a.u`; inside it, `u` is the child instance, not the
     // module with the prefix taken off. Icarus prints the child's time scale.

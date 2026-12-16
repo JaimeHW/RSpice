@@ -42,7 +42,7 @@ use std::sync::Arc;
 
 use rspice_veriloga::canonical_ir::cfg::{CfgFunction, CfgValueKind};
 use rspice_veriloga::canonical_ir::digital::{
-    CanonicalDigitalPlan, DigitalRadix, DigitalSourceLine, DigitalSystemArgument,
+    CanonicalDigitalPlan, DigitalRadix, DigitalScopeKind, DigitalSourceLine, DigitalSystemArgument,
     DigitalSystemCall, DigitalSystemCallId, DigitalSystemCallKind, DigitalSystemLane,
     DigitalValueClass,
 };
@@ -894,17 +894,24 @@ impl HdlEffects {
                 self.time_format = self.time_format_from(site, args)?;
             }
             DigitalSystemCallKind::PrintTimeScale => {
-                let scope = match site.arguments.first() {
-                    Some(DigitalSystemArgument::Scope(scope)) => *scope,
-                    _ => site.scope,
-                };
-                let scope =
-                    plan.scopes
-                        .get(scope.index())
-                        .ok_or(DigitalEvalError::SystemCallFailed {
-                            site: site.id,
-                            detail: "the named scope is not declared".into(),
-                        })?;
+                // IEEE 1364-2005 section 17.4.2 uses the enclosing module for
+                // a bare call. The finer lexical scope still belongs to %m.
+                let scope = match site.arguments.as_slice() {
+                    [] => std::iter::successors(plan.scopes.get(site.scope.index()), |scope| {
+                        scope.parent.and_then(|id| plan.scopes.get(id.index()))
+                    })
+                    .take(plan.scopes.len())
+                    .find(|scope| scope.kind == DigitalScopeKind::Module),
+                    [DigitalSystemArgument::Scope(id)] => plan
+                        .scopes
+                        .get(id.index())
+                        .filter(|scope| scope.kind == DigitalScopeKind::Module),
+                    _ => None,
+                }
+                .ok_or_else(|| DigitalEvalError::SystemCallFailed {
+                    site: site.id,
+                    detail: "$printtimescale requires a declared module instance".into(),
+                })?;
                 let text = format!(
                     "Time scale of ({}) is {} / {}\n",
                     scope.path,
