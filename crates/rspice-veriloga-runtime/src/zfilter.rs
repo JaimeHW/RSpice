@@ -20,6 +20,9 @@
 #[cfg(any(feature = "serde", test))]
 use serde::{Deserialize, Deserializer, Serialize};
 
+mod layout;
+pub use layout::{ZiPolynomialLayout, ZiRuntimeLayout};
+
 const TIME_ULPS: f64 = 8.0;
 
 /// Platform-uniform ceiling for one Zi helper invocation. The four fixed
