@@ -22,29 +22,17 @@
 //!
 //! ## What the default card does not reach
 //!
-//! Every model here is instantiated at its bare defaults, which is what makes
-//! the numbers comparable across revisions. It also means a model whose
-//! capacitance parameters default to zero stores no charge and stamps nothing
-//! reactive — VBIC is the clearest case, with `cje` defaulting to `0.0`. For
-//! those models the reactive gate confirms only that nothing is stamped where
-//! nothing is stored, which is worth asserting and is not coverage of the
-//! charge path. Reaching it needs a per-model card, which these do not carry.
+//! The matrix sweeps use the default cards. Some of those cards store no
+//! charge (VBIC, for example, defaults cje to zero). A separate closed-form
+//! check exercises current, charge, noise, AC and transient on a biased R2.
 //!
-//! ## Known deviations
-//!
-//! The backend these run against is scheduled for replacement
-//! (`design/VERILOGA_BACKEND_PLAN.md`), and the deviations recorded below are
-//! its defects, not this gate's tolerances. They are listed rather than fixed
-//! because the emitter that would have to be repaired is deleted in Phase 6;
-//! the new one must clear the list without exemptions.
-//!
-//! The list is checked in both directions. A model that starts deviating is a
-//! failure, and so is a listed model that stops — an allowlist nobody prunes
-//! stops describing anything.
+//! Each known numerical limitation belongs to a specific bias, matrix cell
+//! and cause. Both new and stale findings fail the sweep, including a change
+//! of location that would leave the total count unchanged.
 
 #![cfg(feature = "veriloga-builtins-base")]
 
-use rspice_conformance::suites::veriloga::golden::GoldenHarness;
+use rspice_conformance::suites::veriloga::golden::{GoldenHarness, StampAuditEntry};
 use rspice_core::constants::GMIN;
 use rspice_core::device::veriloga_builtins::{GeneratedSimulationParameters, builtins};
 
@@ -54,37 +42,6 @@ const PROBE_POINTS: usize = 4;
 
 /// Relative agreement required of an entry the difference resolved tightly.
 const JACOBIAN_TOLERANCE: f64 = 1.0e-5;
-
-/// A model whose stamped Jacobian is known to disagree with the difference.
-struct KnownDeviation {
-    model: &'static str,
-    /// Worst relative disagreement measured on the current backend, rounded up.
-    relative_error: f64,
-    /// Significant entries the difference could not verify at all.
-    unverified_significant: usize,
-    why: &'static str,
-}
-
-const KNOWN_DEVIATIONS: &[KnownDeviation] = &[
-    KnownDeviation {
-        model: "hisimsotb_va",
-        relative_error: 1.0,
-        unverified_significant: 0,
-        why: "same zero-bias kink, with the stamped entry exactly zero",
-    },
-    KnownDeviation {
-        model: "EPFL_HEMT_10a",
-        relative_error: 1.0e-5,
-        unverified_significant: 10,
-        why: "equilibrium entries the difference cannot resolve",
-    },
-];
-
-fn known(model: &str) -> Option<&'static KnownDeviation> {
-    KNOWN_DEVIATIONS
-        .iter()
-        .find(|deviation| deviation.model == model)
-}
 
 /// Relative agreement required of a reactive entry the difference resolved
 /// tightly.
@@ -101,151 +58,280 @@ const CAPACITANCE_TOLERANCE: f64 = 1.0e-3;
 /// volt, and well over what the recovery's own cancellation leaves behind.
 const CHARGE_SIGNIFICANCE: f64 = 1.0e-24;
 
-/// A model whose stamped reactive block is known to disagree with the
-/// difference, or whose charge the oracle cannot recover.
-struct KnownCapacitanceDeviation {
-    model: &'static str,
-    relative_error: f64,
-    unverified_significant: usize,
-    why: &'static str,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Block {
+    Conductance,
+    Charge,
 }
 
-/// Measured 2026-11-14, all 60 models, with the charge recovered at 1e24 and
-/// 1e26 (see `CHARGE_RECOVERY_SCALES`).
-///
-/// **Coverage gaps only. There is no capacitance defect in the corpus**: every
-/// model reports zero failures against the strict tolerance, so no entry here
-/// relaxes it.
-///
-/// This list previously named two "defect clusters" — the `bjt505` family
-/// stamping `9.294565833142348e-16` against a difference of
-/// `2.096719149589923e-15`, and the `bsimsoi` family disagreeing in sign,
-/// `-1.44e-15` against `+3.25e-15`. Neither was real. Both were the oracle
-/// differencing across a *kink*, and both dissolved the day it learned to
-/// recognise one.
-///
-/// Every one of those failures sat at probe point 0, which is exact
-/// equilibrium, and compact models put their numerical-safety guards exactly
-/// there. Mextram's epilayer is the clearest case: inside
-/// `abs(Vc1c2) < 1e-5 * Vt` it swaps `xi_w = Ec / (Ec + Vc1c2)` for the limit
-/// form `pav / (pav + 1)`. The two agree in value at the boundary and not in
-/// slope, so the function is continuous and not differentiable, and the step
-/// ladder's smallest step is a thousand times wider than the guard. The device
-/// stamps the derivative of the branch it is in, which is what Newton needs; the
-/// central difference straddles the boundary and converges — smoothly, with a
-/// convincing error bar — on the average of two one-sided slopes that were never
-/// the same number. The shortfall was equal and opposite across the two columns,
-/// which is the signature of a `Vc1c2` term, and that is exactly what the guard
-/// switches on.
-///
-/// The oracle now detects this directly: a one-sided slope gap that is large
-/// against the entry and *does not shrink* when the step falls fourfold is a
-/// kink, and such entries are reported as coverage gaps rather than failures.
-/// Curvature shrinks with the step and a genuinely dropped term is smooth, so
-/// neither can hide behind it — see `AUDIT_DISCONTINUITY_PERSISTENCE`. The gap
-/// counts below rose by exactly the number of formerly-failing entries in each
-/// model, which is the reclassification and not new blindness.
-const KNOWN_CAPACITANCE_DEVIATIONS: &[KnownCapacitanceDeviation] = &[
-    KnownCapacitanceDeviation {
-        model: "bjt505_va",
-        relative_error: CAPACITANCE_TOLERANCE,
-        unverified_significant: 4,
-        why: "the epilayer kink at equilibrium, where Mextram's \
-              `abs(Vc1c2) < 1e-5 * Vt` guard (505p5p0_va/evaluate.inc:120) leaves \
-              the charge continuous but not differentiable",
-    },
-    KnownCapacitanceDeviation {
-        model: "bjt505t_va",
-        relative_error: CAPACITANCE_TOLERANCE,
-        unverified_significant: 4,
-        why: "the same four epilayer-kink entries; the body is shared",
-    },
-    KnownCapacitanceDeviation {
-        model: "bjtd505_va",
-        relative_error: CAPACITANCE_TOLERANCE,
-        unverified_significant: 4,
-        why: "the same four epilayer-kink entries",
-    },
-    KnownCapacitanceDeviation {
-        model: "bjtd505t_va",
-        relative_error: CAPACITANCE_TOLERANCE,
-        unverified_significant: 4,
-        why: "the same four epilayer-kink entries",
-    },
-    KnownCapacitanceDeviation {
-        model: "bjt504va",
-        relative_error: CAPACITANCE_TOLERANCE,
-        unverified_significant: 4,
-        why: "Mextram 504's epilayer kink at equilibrium: the same \
-              `abs(Vc1c2) < 1e-5 * Vt` guard (vacode_504.12.1/evaluate.inc:143)",
-    },
-    KnownCapacitanceDeviation {
-        model: "bjt504tva",
-        relative_error: CAPACITANCE_TOLERANCE,
-        unverified_significant: 4,
-        why: "the same four epilayer-kink entries; the body is shared",
-    },
-    KnownCapacitanceDeviation {
-        model: "bjtd504va",
-        relative_error: CAPACITANCE_TOLERANCE,
-        unverified_significant: 4,
-        why: "the same four epilayer-kink entries",
-    },
-    KnownCapacitanceDeviation {
-        model: "bjtd504tva",
-        relative_error: CAPACITANCE_TOLERANCE,
-        unverified_significant: 4,
-        why: "the same four epilayer-kink entries",
-    },
-    // Probe point 2 is in accumulation. There PSP 102.5.0's release patch
-    // starts `mig` at 1e-40, PSP 103.4.0's own value, so `V(NOIR) / mig` gives
-    // the noise node NOI a 1e40 S conductance: `scale * q` rounds away beside
-    // it at any finite scale, and NOI's row has no oracle at that point.
-    KnownCapacitanceDeviation {
-        model: "PSPNQS102EVA",
-        relative_error: CAPACITANCE_TOLERANCE,
-        unverified_significant: 5,
-        why: "row NOI in accumulation, pinned by a 1e40 S conductance",
-    },
-    KnownCapacitanceDeviation {
-        model: "bsimsoi__18c250bc",
-        relative_error: CAPACITANCE_TOLERANCE,
-        unverified_significant: 3,
-        why: "coverage gaps only; the former sign disagreement was a kink, not \
-              an absent capacitance",
-    },
-    KnownCapacitanceDeviation {
-        model: "bsimsoi_va",
-        relative_error: CAPACITANCE_TOLERANCE,
-        unverified_significant: 3,
-        why: "coverage gaps only; same kink as bsimsoi__18c250bc",
-    },
-];
-
-fn known_capacitance(model: &str) -> Option<&'static KnownCapacitanceDeviation> {
-    KNOWN_CAPACITANCE_DEVIATIONS
-        .iter()
-        .find(|deviation| deviation.model == model)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Finding {
+    /// The measured one-sided slopes stay distinct as the step shrinks.
+    Kink,
+    /// No adjacent pair on the difference ladder was finite.
+    Unresolved,
+    /// Finite samples disagreed beyond the usable uncertainty.
+    Imprecise,
+    /// The numerical slope and stamp disagree at HiSIM's Vds == 0 guard.
+    ZeroVds,
 }
 
-/// Whether a model's audit came out clean enough to have no allowance at all.
-///
-/// `aborted` counts the evaluations that failed at any probe point. A point
-/// that aborted was never audited, so whatever it would have found is unknown,
-/// and an allowance must not be read as stale on the strength of the points
-/// that happened to survive.
-fn meets_the_gate(aborted: usize, gaps: usize, strict: usize) -> bool {
-    aborted == 0 && gaps == 0 && strict == 0
+// Probe index, equation row, differentiation column and cause. Probe 0
+// is equilibrium. The remaining points use the model's deterministic seed.
+type Cell = (usize, u32, u32, Finding);
+
+fn expected_cells(model: &str, block: Block) -> (&'static [Cell], &'static str) {
+    use Block::{Charge, Conductance};
+    use Finding::{Kink, Unresolved, ZeroVds};
+    // Mextram 504 and 505 share this epilayer guard. The body and
+    // thermal terminals shift b2, c1 and c2 between variants.
+    const MEXTRAM_GUARD: &str = "epilayer charge slope changes at abs(Vc1c2) < 1e-5 * Vt";
+    match (model, block) {
+        ("EPFL_HEMT_10a", Conductance) => (
+            &[
+                (0, 4, 5, Unresolved),
+                (0, 4, 6, Unresolved),
+                (0, 5, 5, Unresolved),
+                (0, 5, 6, Unresolved),
+                (0, 6, 5, Unresolved),
+                (0, 6, 6, Unresolved),
+                (0, 12, 5, Unresolved),
+                (0, 12, 6, Unresolved),
+                (0, 13, 5, Unresolved),
+                (0, 13, 6, Unresolved),
+            ],
+            "perturbing di or si at equilibrium yields no finite derivative pair",
+        ),
+        ("PSPNQS102EVA", Charge) => (
+            &[
+                (2, 4, 0, Unresolved),
+                (2, 4, 2, Unresolved),
+                (2, 4, 4, Unresolved),
+                (2, 4, 6, Unresolved),
+                (2, 4, 7, Unresolved),
+            ],
+            "in accumulation the 1e40 S NOI shunt masks the charge residual",
+        ),
+        ("bjt504tva" | "bjt505t_va", Charge) => (
+            &[
+                (0, 7, 8, Kink),
+                (0, 7, 9, Kink),
+                (0, 9, 8, Kink),
+                (0, 9, 9, Kink),
+            ],
+            MEXTRAM_GUARD,
+        ),
+        ("bjt504va" | "bjt505_va" | "bjtd504tva" | "bjtd505t_va", Charge) => (
+            &[
+                (0, 6, 7, Kink),
+                (0, 6, 8, Kink),
+                (0, 8, 7, Kink),
+                (0, 8, 8, Kink),
+            ],
+            MEXTRAM_GUARD,
+        ),
+        ("bjtd504va" | "bjtd505_va", Charge) => (
+            &[
+                (0, 5, 6, Kink),
+                (0, 5, 7, Kink),
+                (0, 7, 6, Kink),
+                (0, 7, 7, Kink),
+            ],
+            MEXTRAM_GUARD,
+        ),
+        ("bsimsoi__18c250bc" | "bsimsoi_va", Charge) => (
+            &[(0, 5, 8, Kink), (0, 9, 7, Kink), (0, 9, 8, Kink)],
+            "different one-sided charge slopes at the source/drain reversal",
+        ),
+        ("hisimsotb_va", Conductance) => (
+            &[
+                (0, 11, 11, ZeroVds),
+                (0, 11, 12, ZeroVds),
+                (0, 12, 11, ZeroVds),
+                (0, 12, 12, ZeroVds),
+            ],
+            "hisimsotb.va:3639-3640 forces Idd1 and Idd2 to zero at Vds == 0",
+        ),
+        _ => (&[], "no exception"),
+    }
+}
+
+// At exactly zero Vds the source assigns constants to both carrier
+// currents. Both one-sided slopes still approach the same nonzero value.
+// Pin the zero stamp and the signed limiting conductance in the dp/sp
+// block. Every other cell uses the usual Jacobian threshold.
+fn hisim_zero_vds(harness: &mut GoldenHarness, point: &[f64], entry: &StampAuditEntry) -> bool {
+    const GDS: f64 = 1.803_769_64e-7;
+    let target = if entry.row == entry.col { GDS } else { -GDS };
+    let agrees = |slope: f64| (slope - target).abs() <= GDS * JACOBIAN_TOLERANCE;
+    if entry.stamped != 0.0 || !agrees(entry.numeric) || point.iter().any(|&v| v != 0.0) {
+        return false;
+    }
+    let row = entry.row as usize;
+    let center = harness.device_currents(point).expect("HiSIM equilibrium")[row];
+    [-1e-8, 1e-8].into_iter().all(|step| {
+        let mut moved = point.to_vec();
+        moved[entry.col as usize] += step;
+        let current = harness
+            .device_currents(&moved)
+            .expect("HiSIM one-sided current")[row];
+        agrees((current - center) / step)
+    })
+}
+
+fn matches_cells(audited: usize, actual: &mut [Cell], expected: &[Cell]) -> bool {
+    actual.sort_unstable();
+    audited == PROBE_POINTS && actual == expected
 }
 
 #[test]
 fn an_aborted_point_never_meets_the_gate() {
-    assert!(meets_the_gate(0, 0, 0));
-    assert!(!meets_the_gate(1, 0, 0));
+    assert!(matches_cells(PROBE_POINTS, &mut [], &[]));
+    assert!(!matches_cells(PROBE_POINTS - 1, &mut [], &[]));
+}
+
+#[test]
+fn an_equal_count_cannot_move_an_exception_to_another_bias_cell_or_cause() {
+    let expected = [(0, 2, 3, Finding::Kink)];
+    assert!(matches_cells(PROBE_POINTS, &mut [expected[0]], &expected));
+    for changed in [
+        (1, 2, 3, Finding::Kink),
+        (0, 3, 3, Finding::Kink),
+        (0, 2, 4, Finding::Kink),
+        (0, 2, 3, Finding::Unresolved),
+        (0, 2, 3, Finding::Imprecise),
+        (0, 2, 3, Finding::ZeroVds),
+    ] {
+        assert!(!matches_cells(PROBE_POINTS, &mut [changed], &expected));
+    }
+    assert!(!matches_cells(PROBE_POINTS, &mut [], &expected));
+}
+
+/// A biased electrothermal resistor has a closed-form electrical and
+/// thermal stamp. The R2 v1.0.2 card uses the 2004 Boltzmann constant.
+#[cfg(feature = "veriloga-builtins")]
+#[test]
+fn biased_r2_tracks_joule_heat_thermal_charge_noise_and_the_heating_curve() {
+    use rspice_core::{Engine, Netlist, constants::TEMP_REFERENCE};
+
+    let mut resistor = GoldenHarness::new(
+        "r2_et_cmc",
+        &[
+            ("r".into(), 1e3),
+            ("gth0".into(), 1e-3),
+            ("cth0".into(), 1e-9),
+        ],
+    )
+    .unwrap();
+    let check = |label: &str, actual: f64, expected: f64| {
+        assert!(
+            actual.is_finite() && (actual - expected).abs() <= expected.abs() * 1e-9 + 1e-30,
+            "{label}: {actual:e} against {expected:e}"
+        );
+    };
+    for bias in [0.5, -1.0] {
+        let rise = 2.5;
+        let point = [bias + 0.125, 0.125, rise];
+        let current = resistor.device_currents(&point).unwrap();
+        let stamp = resistor.evaluate(&point).unwrap();
+        check("I(n1)", current[0], bias / 1e3);
+        check("I(n2)", current[1], -bias / 1e3);
+        check(
+            "thermal residual",
+            current[2],
+            rise * 1e-3 - bias * bias / 1e3,
+        );
+        check("electrical conductance", stamp.jacobian[0], 1e-3);
+        check("power slope", stamp.jacobian[6], -2.0 * bias / 1e3);
+        check("thermal conductance", stamp.jacobian[8], 1e-3);
+        check("thermal capacitance", stamp.capacitance[8], 1e-9);
+        check(
+            "stored heat",
+            resistor.stored_charges(&point).unwrap()[2],
+            rise * 1e-9,
+        );
+        let noise = stamp
+            .noise
+            .iter()
+            .find(|n| n.active && n.mechanism == "WHITE_N1_N2_THERMAL")
+            .unwrap();
+        check(
+            "thermal noise",
+            noise.psd,
+            4.0 * 1.38065050e-23 * (TEMP_REFERENCE + rise) / 1e3,
+        );
+
+        // The direct stamp above uses model parameters gth0 and cth0.
+        // An X line only accepts instance parameters. Both decks use
+        // the default 1e6 W/K, external 1 J/K and 1 microohm. This keeps
+        // the 1 us pole and the same signed AC gain of 2 * bias at DC.
+        let deck = Netlist::parse(&format!(
+            "* R2 biased AC\nVin in 0 DC {bias} AC 1\n\
+             XR in 0 dt r2_et_cmc r=1u\nCth dt 0 1\n.end\n"
+        ))
+        .unwrap();
+        let frequencies = [1e3, 1e6 / std::f64::consts::TAU, 1e7];
+        let ac = Engine::default().run_ac(&deck, &frequencies).unwrap();
+        assert_eq!(ac.len(), frequencies.len());
+        for (point, frequency) in ac.iter().zip(frequencies) {
+            let row = point
+                .node_names
+                .iter()
+                .position(|name| name.eq_ignore_ascii_case("dt"))
+                .expect("thermal node");
+            let x = std::f64::consts::TAU * frequency * 1e-6;
+            let expected =
+                num_complex::Complex64::new(2.0 * bias, 0.0) / num_complex::Complex64::new(1.0, x);
+            let actual = point.voltages[row];
+            assert!(
+                (actual - expected).norm() <= 1e-8 * expected.norm(),
+                "thermal AC at {bias} V and {frequency} Hz: {actual} vs {expected}"
+            );
+        }
+    }
+
+    // The 1 V step supplies 1 MW for a 1 K steady rise. Its 1 ps edge
+    // is 1 ppm of the 1 us time constant.
+    let deck = Netlist::parse(
+        "* R2 self heating\nVin in 0 PULSE(0 1 10n 1p 1p 5u 10u)\n\
+        XR in 0 dt r2_et_cmc r=1u\nCth dt 0 1\n.tran 1n 2u\n.end\n",
+    )
+    .unwrap();
+    let run = Engine::default().run_tran(&deck, 2e-6, 1e-9).unwrap();
+    let temperature = run.try_voltage_waveform_named("dt").unwrap();
+    assert_eq!(run.time.len(), temperature.len());
+    assert!(run.time.last().is_some_and(|t| *t >= 1.999e-6));
+    for (&time, &actual) in run.time.iter().zip(temperature) {
+        let expected = 1.0 - (-(time - 10e-9).max(0.) / 1e-6).exp();
+        assert!(
+            (actual - expected).abs() < 5e-4,
+            "rise at {time:e} s: {actual:e} against {expected:e}"
+        );
+    }
+}
+
+// In a Windows debug build one generated HiSIM-HV stamp alone needs
+// 5.4 MiB, beyond libtest's usual 2 MiB. Give the whole sweep the same
+// stack reserve as nightly. No thread is created per model or sample.
+fn catalog_sweep(check: fn()) {
+    if cfg!(all(debug_assertions, not(target_family = "wasm"))) {
+        std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(check)
+            .expect("start generated model sweep")
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    } else {
+        check();
+    }
 }
 
 #[test]
 fn every_builtin_evaluates_finitely_at_its_probe_points() {
+    catalog_sweep(check_finite_probes);
+}
+
+fn check_finite_probes() {
     let mut failures = Vec::new();
 
     for model_name in builtins::builtin_names() {
@@ -337,6 +423,10 @@ fn every_psp102_build_is_finite_in_accumulation() {
 
 #[test]
 fn every_builtin_writes_only_inside_its_stamp_pattern() {
+    catalog_sweep(check_stamp_patterns);
+}
+
+fn check_stamp_patterns() {
     use std::collections::BTreeSet;
     let mut failures = Vec::new();
     let mut checked = 0usize;
@@ -418,214 +508,162 @@ fn every_builtin_writes_only_inside_its_stamp_pattern() {
 
 #[test]
 fn stamped_jacobians_match_a_numerical_derivative_of_the_stamped_currents() {
-    let mut failures = Vec::new();
-    let mut clean = Vec::new();
-
-    for model_name in builtins::builtin_names() {
-        let Ok(mut harness) = GoldenHarness::new(model_name, &[]) else {
-            // Setup failures are the other test's business; reporting them
-            // twice would double-count one problem.
-            continue;
-        };
-        let allowance = known(model_name);
-        let tolerance = allowance.map_or(JACOBIAN_TOLERANCE, |known| known.relative_error);
-        let allowed_gaps = allowance.map_or(0, |known| known.unverified_significant);
-
-        let mut worst = 0.0_f64;
-        let mut gaps = 0usize;
-        let mut entries = 0usize;
-        let mut tight = 0usize;
-        let mut strict = 0usize;
-        let mut aborted = 0usize;
-
-        let Ok(points) = harness.settled_probe_points(PROBE_POINTS) else {
-            continue;
-        };
-        for (index, point) in points.into_iter().enumerate() {
-            let audit = match harness.jacobian_audit(&point) {
-                Ok(audit) => audit,
-                Err(error) => {
-                    aborted += 1;
-                    failures.push(format!(
-                        "{model_name}: point {index}: audit failed: {error}"
-                    ));
-                    continue;
-                }
-            };
-            entries += audit.entries.len();
-            tight += audit.checked().count();
-            gaps += audit.unverified_significant().len();
-            worst = worst.max(audit.worst_relative_error());
-            strict += audit.failures(JACOBIAN_TOLERANCE).len();
-
-            for entry in audit.failures(tolerance).into_iter().take(3) {
-                failures.push(format!(
-                    "{model_name}: point {index}: d(row {})/d(col {}) stamped {:e}, numeric {:e}, relative error {:.3e} (tolerance {tolerance:.1e})",
-                    entry.row, entry.col, entry.stamped, entry.numeric, entry.relative_error
-                ));
-            }
-        }
-
-        eprintln!(
-            "{model_name:<24} entries {entries:>6}  verified {:>5.1}%  gaps {gaps:>4}  strict {strict:>3}  worst {worst:.2e}",
-            if entries == 0 {
-                100.0
-            } else {
-                tight as f64 * 100.0 / entries as f64
-            },
-        );
-
-        if gaps > allowed_gaps {
-            failures.push(format!(
-                "{model_name}: {gaps} significant entries unverifiable, allowance is {allowed_gaps}"
-            ));
-        }
-        // Judged by the same predicate the failure check uses, not by
-        // `worst_relative_error`. The two disagree: `worst` looks only at
-        // entries the difference resolved tightly, so an entry that missed
-        // convergence by a hair can fail the gate while leaving `worst` clean,
-        // and a model can then be dropped from the list and immediately fail.
-        if let Some(allowance) = allowance
-            && meets_the_gate(aborted, gaps, strict)
-        {
-            clean.push((*model_name, allowance.why));
-        }
-    }
-
-    // Reported together rather than as two asserts, so one run says everything
-    // it found instead of only whichever tripped first. These runs are not
-    // cheap.
-    for (model_name, why) in &clean {
-        failures.push(format!(
-            "{model_name}: listed in KNOWN_DEVIATIONS but now meets the gate; \
-             remove the entry so the list keeps describing something ({why})"
-        ));
-    }
-    assert!(
-        failures.is_empty(),
-        "stamped Jacobians must match a numerical derivative of the stamped currents:\n{}",
-        failures.join("\n")
-    );
+    catalog_sweep(|| audit_matrix(Block::Conductance));
 }
 
 #[test]
 fn stamped_reactive_blocks_match_a_numerical_derivative_of_the_stored_charge() {
+    catalog_sweep(|| audit_matrix(Block::Charge));
+}
+
+fn audit_matrix(block: Block) {
+    let tolerance = match block {
+        Block::Conductance => JACOBIAN_TOLERANCE,
+        Block::Charge => CAPACITANCE_TOLERANCE,
+    };
     let mut failures = Vec::new();
-    let mut clean = Vec::new();
     let mut reactive_models = 0usize;
-
-    for model_name in builtins::builtin_names() {
-        let Ok(mut harness) = GoldenHarness::new(model_name, &[]) else {
-            continue;
+    for &model in builtins::builtin_names() {
+        let mut harness = match GoldenHarness::new(model, &[]) {
+            Ok(harness) => harness,
+            Err(error) => {
+                failures.push(format!("{model}: setup: {error}"));
+                continue;
+            }
         };
-        let allowance = known_capacitance(model_name);
-        let tolerance = allowance.map_or(CAPACITANCE_TOLERANCE, |known| known.relative_error);
-        let allowed_gaps = allowance.map_or(0, |known| known.unverified_significant);
-
+        let points = match harness.settled_probe_points(PROBE_POINTS) {
+            Ok(points) => points,
+            Err(error) => {
+                failures.push(format!("{model}: probe points: {error}"));
+                continue;
+            }
+        };
+        let (expected, reason) = expected_cells(model, block);
+        let mut actual = Vec::new();
+        let mut audited = 0usize;
         let mut worst = 0.0_f64;
-        let mut gaps = 0usize;
         let mut entries = 0usize;
         let mut tight = 0usize;
+        let mut gaps = 0usize;
         let mut strict = 0usize;
         let mut stamped_anything = false;
         let mut stored_charge = 0.0_f64;
-        let mut aborted = 0usize;
-
-        let Ok(points) = harness.settled_probe_points(PROBE_POINTS) else {
-            continue;
-        };
         for (index, point) in points.into_iter().enumerate() {
-            match harness.stored_charges(&point) {
-                Ok(charges) => {
-                    stored_charge = charges
-                        .iter()
-                        .filter(|charge| charge.is_finite())
-                        .fold(stored_charge, |worst, charge| worst.max(charge.abs()));
+            let audit = match block {
+                Block::Conductance => harness.jacobian_audit(&point),
+                Block::Charge => {
+                    match harness.stored_charges(&point) {
+                        Ok(charges) => {
+                            stored_charge = charges
+                                .iter()
+                                .filter(|charge| charge.is_finite())
+                                .fold(stored_charge, |worst, charge| worst.max(charge.abs()));
+                        }
+                        Err(error) => {
+                            failures.push(format!(
+                                "{model}: point {index}: charge recovery failed: {error}"
+                            ));
+                        }
+                    }
+                    harness.charge_audit(&point)
                 }
-                Err(error) => {
-                    aborted += 1;
-                    failures.push(format!(
-                        "{model_name}: point {index}: charge recovery failed: {error}"
-                    ));
-                }
-            }
-
-            let audit = match harness.charge_audit(&point) {
+            };
+            let audit = match audit {
                 Ok(audit) => audit,
                 Err(error) => {
-                    aborted += 1;
-                    failures.push(format!(
-                        "{model_name}: point {index}: audit failed: {error}"
-                    ));
+                    failures.push(format!("{model}: point {index}: audit failed: {error}"));
                     continue;
                 }
             };
+            audited += 1;
             entries += audit.entries.len();
             tight += audit.checked().count();
-            gaps += audit.unverified_significant().len();
             worst = worst.max(audit.worst_relative_error());
-            strict += audit.failures(CAPACITANCE_TOLERANCE).len();
-            stamped_anything |= audit
-                .entries
-                .iter()
-                .any(|entry| entry.stamped.abs() > audit.significance_floor);
-
-            for entry in audit.failures(tolerance).into_iter().take(3) {
-                failures.push(format!(
-                    "{model_name}: point {index}: d(q row {})/d(col {}) stamped {:e}, numeric {:e}, relative error {:.3e} (tolerance {tolerance:.1e})",
-                    entry.row, entry.col, entry.stamped, entry.numeric, entry.relative_error
-                ));
+            if block == Block::Charge {
+                stamped_anything |= audit
+                    .entries
+                    .iter()
+                    .any(|e| e.stamped.abs() > audit.significance_floor);
+            }
+            // Guard the actual terminal bias as well as its index. A change
+            // of probe seed must not silently move an exception.
+            if expected.iter().any(|cell| cell.0 == index) {
+                let bias_matches = match index {
+                    0 => point.iter().all(|&v| v == 0.0),
+                    2 if model == "PSPNQS102EVA" => point.starts_with(&[
+                        0.4313543467431362,
+                        -0.11830543643250535,
+                        0.4130854033210739,
+                        0.4178455970530043,
+                    ]),
+                    _ => false,
+                };
+                if !bias_matches {
+                    failures.push(format!("{model}: changed bias at point {index}: {point:?}"));
+                }
+            }
+            for entry in audit.unverified_significant() {
+                gaps += 1;
+                let cause = if entry.discontinuous {
+                    Finding::Kink
+                } else if entry.numeric.is_nan() {
+                    Finding::Unresolved
+                } else {
+                    Finding::Imprecise
+                };
+                actual.push((index, entry.row, entry.col, cause));
+            }
+            for entry in audit.failures(tolerance) {
+                strict += 1;
+                let cell = (index, entry.row, entry.col, Finding::ZeroVds);
+                if expected.contains(&cell) && hisim_zero_vds(&mut harness, &point, &entry) {
+                    actual.push(cell);
+                } else {
+                    failures.push(format!(
+                        "{model}: point {index}: d(row {})/d(col {}) stamped {:e}, numeric {:e}, relative error {:.3e} (tolerance {:.1e})",
+                        entry.row, entry.col, entry.stamped, entry.numeric, entry.relative_error, entry.required_tolerance(tolerance)
+                    ));
+                }
             }
         }
-
-        if stamped_anything {
-            reactive_models += 1;
+        if !matches_cells(audited, &mut actual, expected) {
+            failures.push(format!(
+                "{model}: {audited}/{PROBE_POINTS} points, observed {actual:?}, expected {expected:?} ({reason})"
+            ));
         }
+        let verified = if entries == 0 {
+            100.0
+        } else {
+            tight as f64 * 100.0 / entries as f64
+        };
+        let summary = match block {
+            Block::Conductance => format!("entries {entries:>6}"),
+            Block::Charge => {
+                // A build can select a single resistor. Check that each
+                // model storing charge also stamps a reactive entry.
+                if stamped_anything {
+                    reactive_models += 1;
+                } else if stored_charge > CHARGE_SIGNIFICANCE {
+                    failures.push(format!(
+                        "{model}: stores charge up to {stored_charge:.3e} C but stamps no reactive entry at all"
+                    ));
+                }
+                format!(
+                    "charge {stored_charge:.2e} reactive {}",
+                    if stamped_anything { "yes" } else { " no" }
+                )
+            }
+        };
         eprintln!(
-            "{model_name:<24} charge {stored_charge:.2e} reactive {}  verified {:>5.1}%  gaps {gaps:>4}  strict {strict:>3}  worst {worst:.2e}",
-            if stamped_anything { "yes" } else { " no" },
-            if entries == 0 {
-                100.0
-            } else {
-                tight as f64 * 100.0 / entries as f64
-            },
+            "{model:<24} {summary}  verified {verified:>5.1}%  gaps {gaps:>4}  strict {strict:>3}  worst {worst:.2e}"
         );
-
-        // The non-vacuity check, and the one that catches a whole dropped
-        // capacitance. A model that stores charge must stamp something reactive;
-        // a model that stamps nothing must store nothing. Stated per model
-        // rather than as a corpus-wide count, because a build selecting one
-        // resistor is a legitimate configuration and a corpus-wide count would
-        // either fail it or be too weak to catch anything.
-        if stored_charge > CHARGE_SIGNIFICANCE && !stamped_anything {
-            failures.push(format!(
-                "{model_name}: stores charge up to {stored_charge:.3e} C but stamps \
-                 no reactive entry at all"
-            ));
-        }
-
-        if gaps > allowed_gaps {
-            failures.push(format!(
-                "{model_name}: {gaps} significant reactive entries unverifiable, allowance is {allowed_gaps}"
-            ));
-        }
-        if let Some(allowance) = allowance
-            && meets_the_gate(aborted, gaps, strict)
-        {
-            clean.push((*model_name, allowance.why));
-        }
     }
-
-    eprintln!("{reactive_models} built-ins stamp a reactive block");
-    for (model_name, why) in &clean {
-        failures.push(format!(
-            "{model_name}: listed in KNOWN_CAPACITANCE_DEVIATIONS but now meets the \
-             gate; remove the entry so the list keeps describing something ({why})"
-        ));
+    if block == Block::Charge {
+        eprintln!("{reactive_models} built-ins stamp a reactive block");
     }
     assert!(
         failures.is_empty(),
-        "stamped reactive blocks must match a numerical derivative of the stored charge:\n{}",
+        "{block:?} stamp audit failed:\n{}",
         failures.join("\n")
     );
 }
@@ -723,6 +761,10 @@ const GMIN_INERT: &[&str] = &[
 /// perfectly correct Jacobian for the wrong gmin.
 #[test]
 fn gmin_stepping_reaches_the_devices_that_read_it() {
+    catalog_sweep(check_gmin_stepping);
+}
+
+fn check_gmin_stepping() {
     let mut failures = Vec::new();
     let mut evaluated = Vec::new();
     let mut inert = Vec::new();
