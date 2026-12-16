@@ -60,6 +60,41 @@ The callers are generated code and the engine-side adapter in `rspice-core`.
 - `GeneratedVerilogAInstanceCheckpoint`: the per-instance state a transient
   checkpoint carries.
 
+## Generated control and file tasks
+
+A standalone generated model with `$stop`, `$fatal` or file output exposes
+`dispatch_accepted_analog_tasks(instance, model, Some(&mut callback))`.
+The [generated host tests](../rspice-veriloga/tests/canonical_device/tasks.rs)
+compile and run these models against this crate.
+
+1. For file I/O, install one [transactional file table](src/analog_files.rs)
+   per instance with `set_analog_files` before initialization or restore.
+   The host owns path policy, descriptor allocation and the backing store.
+   Opening a file must stage creation or truncation until `accept`.
+   Numerical probes work on a copy. Missing file support fails the evaluation.
+2. Run initialization before taking speculative solver snapshots. Dispatch its
+   accepted effects once. For subsequent points, evaluate with task recording
+   enabled, validate every participating instance, apply acceptance and
+   dispatch at the accepted boundary. A retry replaces candidate calls.
+   The callback receives the original argument values in execution order.
+   A missing callback returns an error and retains the accepted queue.
+3. Format `$fdisplay`, `$fwrite`, `$fstrobe` and `$fmonitor` in the host.
+   Call `event.files.deliver` with the first argument converted to a `u32`
+   descriptor and the formatted text. Pass `None` for `$fclose`. Report any
+   delivery errors and drain `take_analog_file_warnings` at the same boundary.
+   `$debug`, `$fdebug` and `$fscanf` remain outside this generated path.
+4. Honor the returned `GeneratedTaskStatus`. Its first termination request
+   ends the batch. Retain failures across points. The batch exit code is 3
+   for a fatal request even at diagnostic level 0, and for `$error`.
+   `$stop` and `$finish` end a successful run with code 0.
+5. For file models, use `try_capture_persistent_state` after delivery.
+   File tables that cannot save exact open handles must return an error.
+   The generated state carries the host's UTF-8 checkpoint in a versioned
+   suffix of the numerical event lanes. Other models keep their existing
+   layout. Install a compatible fresh table and call
+   `restore_analysis_continuation_state` to resume without repeating
+   initializers, opens or writes.
+
 ## Persisted identities
 
 Saved schematic bindings and transient checkpoints record these, and a build
