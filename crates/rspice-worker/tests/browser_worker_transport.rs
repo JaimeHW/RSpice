@@ -739,6 +739,12 @@ fn property(object: &JsValue, key: &str) -> JsValue {
 /// module's memory and raw capability exports, and a dispatcher that calls
 /// an installed module's export. Returns the dispatch token to run it with.
 fn install_wasm_jit_models(request: &serde_json::Value) -> u32 {
+    install_counted_wasm_jit_models(request).0
+}
+
+fn install_counted_wasm_jit_models(
+    request: &serde_json::Value,
+) -> (u32, std::rc::Rc<std::cell::Cell<usize>>) {
     let preparation = rspice_worker::prepare_rspice_ui_wasm_jit_request(
         js_sys::JSON::parse(&request.to_string()).unwrap(),
     )
@@ -777,6 +783,8 @@ fn install_wasm_jit_models(request: &serde_json::Value) -> u32 {
             .expect("the model module instantiates");
         installed.set(&property(&artifact, "cacheKey"), &instance.exports());
     }
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = std::rc::Rc::clone(&calls);
     let dispatcher = Closure::<dyn Fn(String, String, u32) -> i32>::new(
         move |cache_key: String, export: String, frame_offset: u32| {
             let entry = property(&installed.get(&cache_key.into()), &export)
@@ -787,6 +795,7 @@ fn install_wasm_jit_models(request: &serde_json::Value) -> u32 {
                 .expect("the model export returns")
                 .as_f64()
                 .expect("a numeric status");
+            count.set(count.get() + 1);
             status as i32
         },
     );
@@ -797,7 +806,10 @@ fn install_wasm_jit_models(request: &serde_json::Value) -> u32 {
             .clone(),
     );
     dispatcher.forget();
-    property(&preparation, "dispatchToken").as_f64().unwrap() as u32
+    (
+        property(&preparation, "dispatchToken").as_f64().unwrap() as u32,
+        calls,
+    )
 }
 
 /// The Verilog-A sources of a manual deck's `.hdl` lines, sealed as the
@@ -902,6 +914,106 @@ fn a_manual_decks_sealed_hdl_runs_in_the_worker() {
     let (deck, runtimes) =
         deck_with_sealed_module("Worker HDL clock", &[("clk.v", CLOCK)], &["clk.v"], "clk");
     assert_sealed_clock_runs_in_the_worker(11, &deck, runtimes);
+}
+
+/// The installed secondary module must actually run during the solve.
+/// Separate circuit rows expose the guard, empty loop, branch identities,
+/// current probe and both orders of the scaled derivatives.
+#[wasm_bindgen_test]
+fn branch_and_derivative_stamps_run_in_the_worker() {
+    let files = [(
+        "audit.va",
+        r#"module audit(g,sw,z,p,t,y,a,f,h,k,l);
+        inout g,sw,z,p,t,y,a,f,h,k,l; electrical g,sw,z,p,t,y,a,f,h,k,l;
+        branch (sw) relay; branch (p) r,s; branch (t) u,v;
+        integer i; parameter integer n=1, empty=0;
+        analog begin
+            if (V(g)>0.5) V(relay)<+0;
+            for (i=0;i<empty;i=i+1) V(z)<+0;
+            for (i=0;i<n;i=i+1) begin
+                V(r)<+2*I(r); V(s)<+3*I(s); I(u)<+1e-3; I(v)<+2e-3;
+            end
+            V(y)<+1000*I(u);
+            V(f)<+ddx(asinh(V(a)*1e200),V(a));
+            V(h)<+ddx(acosh(V(a)*1e200),V(a));
+            V(k)<+ddx(ddx(asinh(V(a)*1e200),V(a)),V(a));
+            V(l)<+ddx(ddx(acosh(V(a)*1e200),V(a)),V(a));
+        end
+    endmodule"#,
+    )];
+    let roots = ["audit.va"];
+    let (key, digest) = deck_key(&files, &roots, "audit");
+    let deck = format!(
+        "Worker branch and derivative stamps
+.veriloga \"{key}\" audit
+X1 g sw z p t y a f h k l audit
+Vg g 0 PULSE(0 1 2n 10p 10p 2n 10n)
+Vdd dd 0 5
+Rsw dd sw 1k
+Rz dd z 1k
+Ip 0 p 1
+Rt t 0 1
+Va a 0 1.25
+.end\n"
+    );
+    let netlist = rspice_core::Netlist::parse(&deck).unwrap();
+    let runtime = sealed_runtime(&netlist, key, digest, &files, &roots, "audit");
+    let set =
+        rspice_simulation::veriloga::PreparedVerilogARuntimeSet::try_new(vec![runtime]).unwrap();
+    let mut request = worker_request_json(
+        41,
+        serde_json::json!({"Transient":{
+            "stop_time": 6e-9, "step_time": 1e-10, "start_time": 0.0,
+            "max_timestep": 1e-10, "uic": false
+        }}),
+        &deck,
+    );
+    request["request"]["request"]["project_veriloga_runtimes"] = serde_json::to_value(set).unwrap();
+    let (token, calls) = install_counted_wasm_jit_models(&request);
+    let response =
+        structured_clone(&rspice_worker::run_prepared_rspice_ui_wasm_jit_request(token).unwrap());
+    assert!(calls.get() > 0, "the solver never dispatched the model");
+    let buffers = property(&response, "buffers")
+        .dyn_into::<js_sys::Array>()
+        .unwrap();
+    let metadata: serde_json::Value =
+        serde_wasm_bindgen::from_value(property(&response, "response")).unwrap();
+    let transient = &metadata["outcome"]["Success"]["Transient"];
+    let traces = transient["waveforms"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{metadata}"));
+    let times = transferred_series(&buffers, &transient["time"]).to_vec();
+    let indices = [1e-9, 3e-9, 5e-9].map(|t| times.iter().position(|&sample| sample >= t).unwrap());
+    for (node, expected) in [
+        ("sw", [5.0, 0.0, 5.0]),
+        ("z", [5.0; 3]),
+        ("p", [1.2; 3]),
+        ("y", [1.0; 3]),
+        ("f", [0.8; 3]),
+        ("h", [0.8; 3]),
+        ("k", [-0.64; 3]),
+        ("l", [-0.64; 3]),
+    ] {
+        let trace = traces
+            .iter()
+            .find(|trace| {
+                trace["y_unit"] == "V"
+                    && trace["name"]
+                        .as_str()
+                        .is_some_and(|name| name.eq_ignore_ascii_case(node))
+            })
+            .unwrap_or_else(|| panic!("missing voltage {node}: {metadata}"));
+        let values = transferred_series(&buffers, &trace["y_values"]).to_vec();
+        assert_eq!(values.len(), times.len());
+        for (index, want) in indices.into_iter().zip(expected) {
+            let got = values[index];
+            assert!(
+                (got - want).abs() < 1e-8 + 1e-7 * want.abs(),
+                "V({node}) at {}: {got}, expected {want}",
+                times[index]
+            );
+        }
+    }
 }
 
 /// A module whose parameter default is an expression of another parameter
