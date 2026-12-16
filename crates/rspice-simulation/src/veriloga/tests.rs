@@ -89,7 +89,10 @@ fn seal_runtime(file: &str, module: &str, source: &str) -> PreparedVerilogARunti
         [rspice_veriloga::VirtualSourceFile::new(file, source)],
     )
     .expect("fixture bundle is well formed");
-    let compilation = rspice_veriloga::VerilogACompiler::default()
+    let compiler = rspice_veriloga::VerilogACompiler::new(
+        crate::compilation::unified_runtime_compiler_options(),
+    );
+    let compilation = compiler
         .compile_virtual_runtime(
             &bundle,
             module,
@@ -121,6 +124,82 @@ fn seal_probe_runtime() -> PreparedVerilogARuntime {
         "rspice_float_roundtrip_probe",
         EXACT_CONSTANT_SOURCE,
     )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn prepared_sdf_inputs_travel_with_the_run_and_are_read_without_the_host_files() {
+    use crate::data_files::PreparedDataFiles;
+    use rspice_core::xspice::verilog::run_digital_testbench;
+    use rspice_core::{NoAbort, ResourceLimits};
+    use std::fs;
+    let dir = std::env::temp_dir().join(format!(
+        "rspice-sdf-{}",
+        rspice_vocabulary::product::AnalysisInstanceId::new()
+    ));
+    fs::create_dir(&dir).unwrap();
+    let source = r#"`timescale 1ns/1ps
+module timed_buf(input a,output z);
+  assign z=a;
+  specify (a=>z)=1; endspecify
+endmodule
+module sealed_sdf;
+  reg a; wire z; timed_buf u(a,z);
+  initial begin
+    $sdf_annotate("project-input.sdf",u,"project-input.cfg","result.log");
+    a=0; #10 a=1; #10 $finish;
+  end
+  always @(posedge z) $display("sealed");
+endmodule"#;
+    let runtime = seal_runtime("sealed_sdf.v", "sealed_sdf", source);
+    let mut altered = runtime.clone();
+    altered.sdf_inputs.paths.clear();
+    assert!(
+        altered
+            .validate()
+            .unwrap_err()
+            .contains("SDF input manifest")
+    );
+    let set = super::PreparedVerilogARuntimeSet::try_new(vec![runtime]).unwrap();
+    let limits = ResourceLimits::default();
+    let prepare = |set| {
+        PreparedDataFiles::capture_with_hdl("timing\n.end\n", Some(&dir), [set], limits, &NoAbort)
+    };
+    fs::write(
+        dir.join("project-input.sdf"),
+        r#"(DELAYFILE (SDFVERSION "3.0")
+ (CELL (CELLTYPE "timed_buf") (INSTANCE) (DELAY (ABSOLUTE (IOPATH a z (1:2:4))))))"#,
+    )
+    .unwrap();
+    fs::write(dir.join("project-input.cfg"), "MTM_SPEC = MAXIMUM;").unwrap();
+    let files = prepare(&set).unwrap();
+    assert_eq!(files.host_paths().len(), 2);
+    fs::write(dir.join("project-input.cfg"), "MTM_SPEC = MINIMUM;").unwrap();
+    assert_ne!(files.digest(), prepare(&set).unwrap().digest());
+    fs::remove_dir_all(&dir).unwrap();
+    let files: PreparedDataFiles =
+        serde_json::from_slice(&serde_json::to_vec(&files).unwrap()).unwrap();
+    files.validate(limits).unwrap();
+    let _held = files.hold(limits).unwrap();
+    let report = run_digital_testbench(
+        &[("sealed_sdf.v".into(), source.into())],
+        &Default::default(),
+    )
+    .unwrap();
+    assert!(
+        report
+            .records
+            .iter()
+            .any(|record| record.tick == 14000 && record.text == "sealed\n"),
+        "{report:?}"
+    );
+    let dynamic = source
+        .replace("reg a;", "reg a; reg [127:0] name;")
+        .replace("\"project-input.sdf\"", "name");
+    let runtime = seal_runtime("dynamic.v", "sealed_sdf", &dynamic);
+    let set = super::PreparedVerilogARuntimeSet::try_new(vec![runtime]).unwrap();
+    let error = prepare(&set).unwrap_err().to_string();
+    assert!(error.contains("literal SDF"), "{error}");
 }
 
 /// A sealed runtime carries its `CompiledModel` in its sealed record and

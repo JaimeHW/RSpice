@@ -112,21 +112,56 @@ impl PreparedDataFiles {
         self.files.is_empty() && self.tables.is_empty()
     }
 
-    /// Find and read every data file `deck`'s code models name.
-    ///
-    /// A relative path is read from `root`, the root deck's directory. With
-    /// no root, a deck that is not a file of its own or that came sealed
-    /// without a file system, any data file is refused. A file that cannot be
-    /// read is refused, naming the instance, the parameter and the path.
+    #[cfg(test)]
     pub(crate) fn capture(
         deck: &str,
         root: Option<&Path>,
         limits: ResourceLimits,
         abort: &dyn AbortSignal,
     ) -> Result<Self, PreparationError> {
+        Self::capture_with_hdl(deck, root, [], limits, abort)
+    }
+
+    /// Find and read data files named by code models and SDF annotations.
+    ///
+    /// A relative path is read from `root`, the root deck's directory. With
+    /// no root, a deck that is not a file of its own or that came sealed
+    /// without a file system, any data file is refused. A file that cannot be
+    /// read is refused, naming the instance, the parameter and the path.
+    pub(crate) fn capture_with_hdl<'a>(
+        deck: &str,
+        root: Option<&Path>,
+        runtimes: impl IntoIterator<Item = &'a crate::veriloga::PreparedVerilogARuntimeSet>,
+        limits: ResourceLimits,
+        abort: &dyn AbortSignal,
+    ) -> Result<Self, PreparationError> {
         let mut files = BTreeMap::<String, SealedDataFile>::new();
         let mut total = 0usize;
-        for named in discover(deck, limits, abort)? {
+        let mut named_files = discover(deck, limits, abort)?;
+        for runtime in runtimes.into_iter().flat_map(|set| set.device_runtimes()) {
+            PreparationError::check_abort(abort)?;
+            if runtime.sdf_inputs.dynamic {
+                return Err(PreparationError::new(
+                    PreparationStage::SourceChecks,
+                    format!(
+                        "Module '{}' uses a dynamic $sdf_annotate input. Prepared runs need literal SDF and configuration file names to carry their bytes to the worker.",
+                        runtime.module_name()
+                    ),
+                ));
+            }
+            named_files.extend(
+                runtime
+                    .sdf_inputs
+                    .paths
+                    .iter()
+                    .map(|path| CodeModelDataFile {
+                        instance: runtime.module_name().to_owned(),
+                        parameter: "$sdf_annotate",
+                        path: path.clone(),
+                    }),
+            );
+        }
+        for named in named_files {
             PreparationError::check_abort(abort)?;
             if files.contains_key(&named.path) {
                 continue;

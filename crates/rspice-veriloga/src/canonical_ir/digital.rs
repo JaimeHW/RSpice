@@ -1259,6 +1259,39 @@ pub struct DigitalPathDelay {
 }
 
 impl DigitalPathDelay {
+    /// Expand the transition list shared by `specify` and SDF. A signed
+    /// SDF increment uses the same transition rules as an absolute path.
+    pub fn transition_values<T: Copy + Ord>(ticks: &[T]) -> Option<[T; 12]> {
+        Some(match *ticks {
+            [t01, t10, t0z, tz1, t1z, tz0, t0x, tx1, t1x, tx0, txz, tzx] => {
+                [t01, t10, t0z, tz1, t1z, tz0, t0x, tx1, t1x, tx0, txz, tzx]
+            }
+            _ => {
+                let [t01, t10, t0z, tz1, t1z, tz0] = match *ticks {
+                    [t] => [t; 6],
+                    [rise, fall] => [rise, fall, rise, rise, fall, fall],
+                    [rise, fall, off] => [rise, fall, off, rise, off, fall],
+                    [t01, t10, t0z, tz1, t1z, tz0] => [t01, t10, t0z, tz1, t1z, tz0],
+                    _ => return None,
+                };
+                [
+                    t01,
+                    t10,
+                    t0z,
+                    tz1,
+                    t1z,
+                    tz0,
+                    t01.min(t0z),
+                    t01.max(tz1),
+                    t10.min(t1z),
+                    t10.max(tz0),
+                    t0z.max(t1z),
+                    tz1.min(tz0),
+                ]
+            }
+        })
+    }
+
     /// The twelve delays in ticks of `10^precision` seconds, or `None` when
     /// one is not a whole number of them or does not fit.
     pub fn ticks_at(self, precision: i8) -> Option<[u64; 12]> {
@@ -1270,6 +1303,38 @@ impl DigitalPathDelay {
         }
         Some(ticks)
     }
+}
+
+/// The authored terminals and declaring scope survive port collapsing.
+/// Back-annotation distinguishes two paths even when the same parent net
+/// drives both input pins or a variable output drives a separate net.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DigitalTimingSite {
+    pub scope: DigitalScopeId,
+    pub target: DigitalTimingTarget,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DigitalTimingTarget {
+    /// A point-to-point receiver stage. Its source is the connected net.
+    Port { index: u32, pin: SmolStr },
+    /// A named output port and the net it drives in the parent scope.
+    Output {
+        pin: SmolStr,
+        signal: DigitalSignalId,
+    },
+    Path {
+        index: u32,
+        source: SmolStr,
+        destination: SmolStr,
+        /// A scalar condition written directly as a pin.
+        condition: Option<SmolStr>,
+    },
+    Check {
+        index: u32,
+        reference: SmolStr,
+        data: Option<SmolStr>,
+    },
 }
 
 /// Every delayed driver and net, every module path and every timing check.
@@ -1285,6 +1350,8 @@ pub struct DigitalDelayPlan {
     pub paths: Vec<DigitalModulePath>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<DigitalTimingCheck>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sites: Vec<DigitalTimingSite>,
 }
 
 impl DigitalDelayPlan {
@@ -1875,6 +1942,7 @@ pub enum DigitalSystemCallKind {
     Dumpall,
     Dumplimit,
     Dumpflush,
+    SdfAnnotate,
 }
 
 impl DigitalSystemCallKind {
@@ -1958,6 +2026,7 @@ impl DigitalSystemCallKind {
             "$dumpall" => Self::Dumpall,
             "$dumplimit" => Self::Dumplimit,
             "$dumpflush" => Self::Dumpflush,
+            "$sdf_annotate" => Self::SdfAnnotate,
             _ => return None,
         })
     }
@@ -2021,6 +2090,7 @@ impl DigitalSystemCallKind {
             Self::Dumpall => "$dumpall".into(),
             Self::Dumplimit => "$dumplimit".into(),
             Self::Dumpflush => "$dumpflush".into(),
+            Self::SdfAnnotate => "$sdf_annotate".into(),
         }
     }
 
@@ -2150,6 +2220,7 @@ impl DigitalSystemCallKind {
             Self::Finish | Self::Stop => (0, Some(1)),
             Self::TimeFormat => (0, Some(4)),
             Self::PrintTimeScale => (0, Some(1)),
+            Self::SdfAnnotate => (1, Some(7)),
             Self::Random | Self::Urandom => (0, Some(1)),
             Self::DistUniform | Self::DistNormal | Self::DistErlang => (3, Some(3)),
             Self::DistExponential | Self::DistPoisson | Self::DistChiSquare | Self::DistT => {
@@ -2206,7 +2277,7 @@ impl DigitalSystemCallKind {
             (Self::Fread, 0) => ArrayOrOutput,
             (Self::Readmemb | Self::Readmemh, 1) => ArrayOutput,
             (Self::Dumpvars, index) if index >= 1 => Reference,
-            (Self::PrintTimeScale, 0) => Reference,
+            (Self::PrintTimeScale, 0) | (Self::SdfAnnotate, 1) => Reference,
             _ => Input,
         }
     }

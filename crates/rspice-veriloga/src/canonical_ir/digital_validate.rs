@@ -1969,6 +1969,60 @@ impl CanonicalDigitalPlan {
     /// Each delay names a declared four-state driver or net once, on a grid
     /// this design's precision divides.
     fn validate_delays(&self) -> IrValidationResult {
+        use super::digital::{DigitalScopeKind, DigitalTimingTarget};
+        for site in &self.delays.sites {
+            if self
+                .scopes
+                .get(site.scope.index())
+                .is_none_or(|scope| scope.kind != DigitalScopeKind::Module)
+            {
+                return Err(error("digital timing site names no module scope"));
+            }
+            let valid = match &site.target {
+                DigitalTimingTarget::Output { pin, signal } => {
+                    !pin.is_empty() && usize::from(*signal) < self.signals.len()
+                }
+                DigitalTimingTarget::Port { index, pin } => {
+                    !pin.is_empty()
+                        && self.delays.paths.get(*index as usize).is_some_and(|path| {
+                            !path.delayed_signal
+                                && path.source != path.destination
+                                && path.condition.is_none()
+                                && path.edge.is_none()
+                        })
+                }
+                DigitalTimingTarget::Path {
+                    index,
+                    source,
+                    destination,
+                    condition,
+                } => {
+                    !source.is_empty()
+                        && !destination.is_empty()
+                        && self.delays.paths.get(*index as usize).is_some_and(|path| {
+                            !path.delayed_signal
+                                && (condition.is_none() || path.condition.is_some())
+                        })
+                }
+                DigitalTimingTarget::Check {
+                    index,
+                    reference,
+                    data,
+                } => {
+                    !reference.is_empty()
+                        && self
+                            .delays
+                            .checks
+                            .get(*index as usize)
+                            .is_some_and(|check| check.data.is_some() == data.is_some())
+                }
+            };
+            if !valid {
+                return Err(error(
+                    "digital timing site disagrees with its path or check",
+                ));
+            }
+        }
         let precision = self.timing.precision_exponent;
         let mut drivers = HashSet::new();
         for delayed in &self.delays.drivers {

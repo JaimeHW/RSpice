@@ -271,9 +271,10 @@ pub fn prepare_headless_run(
     )?;
     // The files the deck's code models read, from beside the root deck. A
     // sealed bundle carries no data file, so its deck can name none.
-    let data_files = PreparedDataFiles::capture(
+    let data_files = PreparedDataFiles::capture_with_hdl(
         &expanded,
         if reads_files { origin.parent() } else { None },
+        [&input.veriloga_runtimes],
         limits,
         abort,
     )?;

@@ -688,6 +688,7 @@ pub struct SemanticAnalyzer {
     digital_function_names: HashSet<SmolStr>,
     /// What a `disable` in this module may name: its named blocks and tasks.
     digital_scope_names: HashSet<SmolStr>,
+    digital_has_sdf: bool,
     /// Dense identity assigned once, before an analyzed expression is cloned
     /// into the flat compatibility stream and the structured CFG body.
     next_noise_process: u32,
@@ -775,6 +776,7 @@ impl SemanticAnalyzer {
             digital_routines: HashMap::new(),
             digital_function_names: HashSet::new(),
             digital_scope_names: HashSet::new(),
+            digital_has_sdf: false,
             next_noise_process: 0,
             implicit_integrators: Vec::new(),
         }

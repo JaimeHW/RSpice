@@ -28,7 +28,7 @@ use rspice_veriloga::canonical_ir::digital::DigitalEdge;
 use rspice_veriloga::four_state::FourStateBit;
 
 /// One module path, its delays and pulse limits in the plan's ticks.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Path {
     edge: Option<DigitalEdge>,
     condition: Option<DigitalSignalId>,
@@ -39,7 +39,7 @@ struct Path {
 
 /// The paths by source and by destination, and each destination's pulse
 /// style.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct PathTables {
     paths: Vec<Path>,
     by_source: BTreeMap<DigitalSignalId, Vec<usize>>,
@@ -73,6 +73,28 @@ pub(super) struct PathDelays {
 }
 
 impl PathDelays {
+    /// Preserve source timestamps and the delivery tick of every pending pulse.
+    pub(super) fn annotate(
+        &mut self,
+        plan: &CanonicalDigitalPlan,
+        drops: super::delays::Drops,
+        changes: &super::sdf::Changes,
+    ) {
+        let kept = plan.delays.paths.iter().enumerate().filter(|(_, path)| {
+            if path.delayed_signal {
+                !drops.checks
+            } else {
+                !drops.paths
+            }
+        });
+        for ((index, _), path) in kept.zip(&mut Arc::make_mut(&mut self.tables).paths) {
+            if let Some(&(ticks, limits)) = changes.paths.get(&index) {
+                path.ticks = ticks;
+                path.limits = limits;
+            }
+        }
+    }
+
     /// The plan's paths that `keep` keeps; `None` when that is none.
     pub(super) fn for_plan(
         plan: &CanonicalDigitalPlan,

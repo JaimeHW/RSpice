@@ -850,6 +850,7 @@ fn lower_with_analog_variables(
     // its own scope and constants.
     let mut paths = Vec::new();
     let mut timing_checks = Vec::new();
+    let mut timing_sites = Vec::new();
     let frames = std::iter::once((
         (&digital.paths, &digital.timing_checks, ""),
         &module_scope,
@@ -875,7 +876,56 @@ fn lower_with_analog_variables(
                 )
             }),
     );
-    for ((frame_paths, frame_checks, instance), scope, port_drivers, constants) in frames {
+    for (frame, ((frame_paths, frame_checks, instance), scope, port_drivers, constants)) in
+        frames.enumerate()
+    {
+        use super::digital::{DigitalScopeId, DigitalTimingSite, DigitalTimingTarget};
+        // Translate frame numbers to module scopes after generate scopes
+        // have been inserted into the hierarchy below.
+        let owner = DigitalScopeId(frame as u32);
+        if frame != 0 {
+            for (pin, parent, direction) in &digital.instances[frame - 1].sdf_pins {
+                let (Some(&source), Some(&local)) = (
+                    elaborated_scope.get(parent.as_str()),
+                    scope.get(pin.as_str()),
+                ) else {
+                    continue;
+                };
+                let target = if *direction == crate::ast::PortDirection::Input {
+                    let index = paths.len() as u32;
+                    // A zero stage until explicitly annotated. Using the same
+                    // scheduler as specify preserves pulse and pending events.
+                    paths.push(super::digital::DigitalModulePath {
+                        source,
+                        destination: local,
+                        edge: None,
+                        condition: None,
+                        ifnone: false,
+                        delay: super::digital::DigitalPathDelay {
+                            transitions: [0; 12],
+                            exponent: timing.precision_exponent,
+                        },
+                        pulse_limits: None,
+                        on_detect: false,
+                        show_cancelled: false,
+                        delayed_signal: false,
+                    });
+                    DigitalTimingTarget::Port {
+                        index,
+                        pin: pin.clone(),
+                    }
+                } else {
+                    DigitalTimingTarget::Output {
+                        pin: pin.clone(),
+                        signal: source,
+                    }
+                };
+                timing_sites.push(DigitalTimingSite {
+                    scope: owner,
+                    target,
+                });
+            }
+        }
         lower_paths(
             frame_paths,
             scope,
@@ -883,9 +933,10 @@ fn lower_with_analog_variables(
             constants,
             (&signals, &elaborated_scope),
             timing.precision_exponent,
-            &mut paths,
+            (&mut paths, &mut timing_sites, owner),
         )
         .map_err(|diagnostic| vec![diagnostic])?;
+        let first = timing_checks.len();
         checks::lower_timing_checks(
             frame_checks,
             (scope, instance, &signals),
@@ -894,6 +945,16 @@ fn lower_with_analog_variables(
             (&mut timing_checks, &mut paths),
         )
         .map_err(|diagnostic| vec![diagnostic])?;
+        for (offset, check) in frame_checks.iter().enumerate() {
+            timing_sites.push(DigitalTimingSite {
+                scope: owner,
+                target: DigitalTimingTarget::Check {
+                    index: (first + offset) as u32,
+                    reference: check.reference.terminal.name.clone(),
+                    data: check.data.as_ref().map(|event| event.terminal.name.clone()),
+                },
+            });
+        }
     }
 
     // ------------------------------------------------------------------
@@ -1047,6 +1108,12 @@ fn lower_with_analog_variables(
             frame
         })
         .collect();
+    for site in &mut timing_sites {
+        site.scope = match site.scope.index() {
+            0 => root_scope.id,
+            frame => frame_scope_frames[frame - 1].id,
+        };
+    }
     calls.scope_references = std::sync::Arc::new(scope_references(
         digital,
         root_name,
@@ -1716,6 +1783,7 @@ fn lower_with_analog_variables(
             nets: net_delays,
             paths,
             checks: timing_checks,
+            sites: timing_sites,
         },
     }
     .seal()
@@ -1894,40 +1962,14 @@ fn path_delay(
         .iter()
         .map(|value| delay_value_ticks(value, constants, precision, "14.3.1"))
         .collect::<Result<Vec<_>, _>>()?;
-    let transitions = match *ticks.as_slice() {
-        [t01, t10, t0z, tz1, t1z, tz0, t0x, tx1, t1x, tx0, txz, tzx] => {
-            [t01, t10, t0z, tz1, t1z, tz0, t0x, tx1, t1x, tx0, txz, tzx]
-        }
-        _ => {
-            let [t01, t10, t0z, tz1, t1z, tz0] = match *ticks.as_slice() {
-                [t] => [t; 6],
-                [rise, fall] => [rise, fall, rise, rise, fall, fall],
-                [rise, fall, off] => [rise, fall, off, rise, off, fall],
-                [t01, t10, t0z, tz1, t1z, tz0] => [t01, t10, t0z, tz1, t1z, tz0],
-                _ => {
-                    return Err(DigitalLoweringDiagnostic::refusal(
-                        "a module path takes one, two, three, six or twelve delays (IEEE \
-                         1364-2005 section 14.3.1)",
-                        span.into(),
-                    ));
-                }
-            };
-            [
-                t01,
-                t10,
-                t0z,
-                tz1,
-                t1z,
-                tz0,
-                t01.min(t0z),
-                t01.max(tz1),
-                t10.min(t1z),
-                t10.max(tz0),
-                t0z.max(t1z),
-                tz1.min(tz0),
-            ]
-        }
-    };
+    let transitions =
+        super::digital::DigitalPathDelay::transition_values(&ticks).ok_or_else(|| {
+            DigitalLoweringDiagnostic::refusal(
+                "a module path takes one, two, three, six or twelve delays (IEEE \
+             1364-2005 section 14.3.1)",
+                span.into(),
+            )
+        })?;
     Ok(super::digital::DigitalPathDelay {
         transitions,
         exponent: precision,
@@ -1970,7 +2012,11 @@ fn lower_paths(
     constants: (&ResolvedConstants, crate::time_scale::ModuleTimeScale),
     (signals, elaborated): (&[DigitalSignal], &HashMap<&str, DigitalSignalId>),
     precision: i8,
-    lowered: &mut Vec<super::digital::DigitalModulePath>,
+    (lowered, sites, owner): (
+        &mut Vec<super::digital::DigitalModulePath>,
+        &mut Vec<super::digital::DigitalTimingSite>,
+        super::digital::DigitalScopeId,
+    ),
 ) -> Result<(), DigitalLoweringDiagnostic> {
     use super::digital::DigitalEdge;
     use crate::ast::{DigitalLValue, EdgeKind};
@@ -2024,6 +2070,15 @@ fn lower_paths(
             .as_ref()
             .map(|name| resolve(name, path.span))
             .transpose()?;
+        sites.push(super::digital::DigitalTimingSite {
+            scope: owner,
+            target: super::digital::DigitalTimingTarget::Path {
+                index: lowered.len() as u32,
+                source: path.source.clone(),
+                destination: path.destination.clone(),
+                condition: path.condition_pin.clone(),
+            },
+        });
         lowered.push(super::digital::DigitalModulePath {
             source,
             destination,

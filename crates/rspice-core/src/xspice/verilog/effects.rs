@@ -62,6 +62,7 @@ use format::{FormatArgument, FormatContext, TimeFormat};
 /// The run options the effects read, fixed for the host's life.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct HdlEffectsConfig {
+    pub delay_select: crate::config::HdlDelaySelect,
     pub plusargs: Vec<String>,
     pub seed: u32,
     /// The run directory, its confinement, and where writes land.
@@ -160,7 +161,7 @@ pub(crate) enum CallOrigin {
 /// The effects half of a running digital design.
 #[derive(Debug)]
 pub(crate) struct HdlEffects {
-    config: Arc<HdlEffectsConfig>,
+    pub(super) config: Arc<HdlEffectsConfig>,
     /// Records not yet released to a sink.
     journal: Vec<HdlOutputRecord>,
     /// The design-global `$random` seed (section 17.9.1).
@@ -175,7 +176,7 @@ pub(crate) struct HdlEffects {
     severities: SeverityCounts,
     design_precision: i8,
     /// Open files and the writes not yet released.
-    files: files::HdlFiles,
+    pub(super) files: files::HdlFiles,
     file_monitors: Vec<FileMonitor>,
     next_monitor_serial: u32,
     /// The monitor-region task whose argument function is running.
@@ -580,7 +581,7 @@ impl HdlEffects {
         }
     }
 
-    fn record(
+    pub(super) fn record(
         &mut self,
         plan: &CanonicalDigitalPlan,
         site: &DigitalSystemCall,
@@ -1373,7 +1374,7 @@ fn integer_of(value: Option<&DigitalScalar>, signed: bool) -> Option<i64> {
 
 /// A string argument: a literal, or a packed value read eight bits per
 /// character with leading NULs dropped.
-fn string_argument(
+pub(super) fn string_argument(
     site: &DigitalSystemCall,
     args: &[DigitalScalar],
     index: usize,

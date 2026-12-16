@@ -121,12 +121,14 @@ pub(crate) fn elaborate_digital_hierarchy(
     root_source: &Module,
     root: &AnalyzedModule,
 ) -> CompileResult<ElaboratedHierarchy> {
+    let (required, sdf) = subtree_features(analyzed, source_modules, Some(&root_source.name));
     let mut elaborator = DigitalElaborator {
         analyzed,
         source_modules,
         instances: Vec::new(),
         occurrences: HashMap::new(),
-        required: digital_subtrees(analyzed, source_modules),
+        required,
+        sdf: sdf || root.digital.has_sdf,
         connections: Default::default(),
         hoisted: Default::default(),
     };
@@ -207,6 +209,14 @@ pub(super) fn digital_subtrees(
     analyzed: &AnalyzedFile,
     sources: &HashMap<SmolStr, &Module>,
 ) -> HashSet<SmolStr> {
+    subtree_features(analyzed, sources, None).0
+}
+
+fn subtree_features(
+    analyzed: &AnalyzedFile,
+    sources: &HashMap<SmolStr, &Module>,
+    root: Option<&SmolStr>,
+) -> (HashSet<SmolStr>, bool) {
     use crate::ast::GenerateConstruct;
     let mut required = HashSet::new();
     let mut parents: HashMap<SmolStr, Vec<SmolStr>> = HashMap::new();
@@ -274,14 +284,27 @@ pub(super) fn digital_subtrees(
             required.insert(name.clone());
         }
     }
-    let mut pending: Vec<_> = required.iter().cloned().collect();
-    while let Some(name) = pending.pop() {
-        for parent in parents.get(&name).into_iter().flatten() {
-            if required.insert(parent.clone()) {
-                pending.push(parent.clone());
+    let include_parents = |set: &mut HashSet<SmolStr>| {
+        let mut pending: Vec<_> = set.iter().cloned().collect();
+        while let Some(name) = pending.pop() {
+            for parent in parents.get(&name).into_iter().flatten() {
+                if set.insert(parent.clone()) {
+                    pending.push(parent.clone());
+                }
             }
         }
-    }
+    };
+    include_parents(&mut required);
+    let sdf = root.is_some_and(|root| {
+        let mut annotated = analyzed
+            .modules
+            .iter()
+            .filter(|(_, module)| module.digital.has_sdf)
+            .map(|(name, _)| name.clone())
+            .collect();
+        include_parents(&mut annotated);
+        annotated.contains(root)
+    });
     // A module that declares nothing of either domain is a scope a digital
     // parent may name; it never makes its parent digital.
     required.extend(
@@ -290,7 +313,7 @@ pub(super) fn digital_subtrees(
             .filter(|(_, module)| declares_nothing(module))
             .map(|(name, _)| name.clone()),
     );
-    required
+    (required, sdf)
 }
 
 /// No ports, declarations or behaviour: only parameters and instances.
@@ -416,6 +439,7 @@ fn element_binding_name(
 }
 
 struct DigitalElaborator<'a> {
+    sdf: bool,
     connections: super::hierarchy_connections::ConnectionModules,
     analyzed: &'a AnalyzedFile,
     source_modules: &'a HashMap<SmolStr, &'a Module>,
@@ -738,7 +762,7 @@ impl DigitalElaborator<'_> {
         let unconnected = child_source
             .unconnected_drive
             .map(|pull| (pull, instance.span));
-        let (signals, mut scope, port_drivers, bit_aliases) = self.bind_ports(
+        let (signals, mut scope, port_drivers, bit_aliases, sdf_pins) = self.bind_ports(
             child,
             parent_scope,
             parent_source,
@@ -776,6 +800,7 @@ impl DigitalElaborator<'_> {
             });
         self.occurrences.insert(path.into(), retained);
         self.instances.push(ElaboratedDigitalInstance {
+            sdf_pins,
             analog_events: child.digital.analog_events.clone(),
             event_assigned_variables: child.digital.event_assigned_variables.clone(),
             immutable_analog_variables: child.digital.immutable_analog_variables.clone(),
@@ -869,10 +894,12 @@ impl DigitalElaborator<'_> {
         Scope,
         Vec<AnalyzedContinuousAssign>,
         Vec<super::digital::ElaboratedDigitalBitAlias>,
+        Vec<(SmolStr, SmolStr, PortDirection)>,
     )> {
         let mut bindings: HashMap<SmolStr, Binding> = HashMap::new();
         let mut port_drivers = Vec::new();
         let mut bit_aliases = Vec::new();
+        let mut sdf_pins = Vec::new();
 
         for (index, port) in child.ports.iter().enumerate() {
             let Some(declared) = child
@@ -1133,6 +1160,17 @@ impl DigitalElaborator<'_> {
                         span,
                     )?;
                     let converts = outer.width != declared.width;
+                    let timed = self.sdf
+                        && declared.width != 0
+                        && outer.width != 0
+                        && port.direction != PortDirection::Inout;
+                    if timed {
+                        sdf_pins.push((
+                            port.name.clone(),
+                            outer.elaborated.clone(),
+                            port.direction,
+                        ));
+                    }
                     if converts && (outer.width == 0 || declared.width == 0) {
                         return Err(semantic_error(
                             SemanticErrorKind::UnsupportedFeature(format!(
@@ -1171,11 +1209,13 @@ impl DigitalElaborator<'_> {
                             is_input_port: false,
                         }
                     } else if declared.width != 0
-                        && (converts
+                        && ((timed && port.direction == PortDirection::Input)
+                            || converts
                             || declared.range.unwrap_or(super::VectorBounds::SCALAR) != outer.range
                             || declared.signedness.is_signed() != outer.signed)
                     {
-                        // Collapse connectivity without erasing the formal's view.
+                        // An SDF receiver can acquire a delay independently of
+                        // every other input attached to the same outer net.
                         // Reusing the outer signal ID would make body selections
                         // and signed operations use the parent's declaration.
                         if port.direction == PortDirection::Input {
@@ -1291,7 +1331,7 @@ impl DigitalElaborator<'_> {
             alias.right = qualify(&alias.right)?;
             bit_aliases.push(alias);
         }
-        Ok((signals, scope, port_drivers, bit_aliases))
+        Ok((signals, scope, port_drivers, bit_aliases, sdf_pins))
     }
 }
 

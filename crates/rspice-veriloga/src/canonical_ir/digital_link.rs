@@ -655,6 +655,24 @@ pub fn link_digital_plans(
                 delay: delayed.delay,
             });
         }
+        for site in &source.delays.sites {
+            use super::digital::DigitalTimingTarget;
+            let mut site = site.clone();
+            site.scope.0 += layout.tables.scopes;
+            match &mut site.target {
+                DigitalTimingTarget::Output { signal, .. } => {
+                    *signal = layout.map.signals[usize::from(*signal)];
+                }
+                DigitalTimingTarget::Port { index: path, .. }
+                | DigitalTimingTarget::Path { index: path, .. } => {
+                    *path = index(*path as usize + plan.delays.paths.len(), "module path")?;
+                }
+                DigitalTimingTarget::Check { index: check, .. } => {
+                    *check = index(*check as usize + plan.delays.checks.len(), "timing check")?;
+                }
+            }
+            plan.delays.sites.push(site);
+        }
         for path in &source.delays.paths {
             let signal = |id: DigitalSignalId| layout.map.signals[usize::from(id)];
             plan.delays.paths.push(super::digital::DigitalModulePath {

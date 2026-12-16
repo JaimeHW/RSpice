@@ -637,6 +637,16 @@ impl ProcessLowerer<'_> {
                 return DigitalSystemArgument::Signal(signal);
             }
         }
+        if DigitalSystemCallKind::from_name(&call.name) == Some(DigitalSystemCallKind::SdfAnnotate)
+            && (crate::ast::is_reference_symbol(&identifier.name)
+                || self.resolved_signal(&identifier.name).is_some())
+        {
+            self.invalid(
+                "argument 2 of `$sdf_annotate` must name a module instance",
+                identifier.span,
+            );
+            return DigitalSystemArgument::Empty;
+        }
         if DigitalSystemCallKind::from_name(&call.name)
             == Some(DigitalSystemCallKind::PrintTimeScale)
             && crate::ast::is_reference_symbol(&identifier.name)

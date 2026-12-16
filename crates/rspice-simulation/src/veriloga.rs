@@ -1,6 +1,7 @@
 //! Sealed Verilog-A/AMS artifacts, compilation and engine registration.
 
 use crate::compilation::unified_runtime_compiler_options;
+use rspice_core::veriloga_store::SdfInputs;
 use rspice_veriloga::canonical_ir::digital::DigitalDelaySelect;
 use sha2::{Digest as _, Sha256};
 
@@ -52,6 +53,8 @@ impl From<PreparedRuntimeError> for String {
 /// prepared directive accidentally.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PreparedVerilogARuntime {
+    #[serde(default, skip_serializing_if = "SdfInputs::is_empty")]
+    pub(crate) sdf_inputs: SdfInputs,
     source_key: String,
     source_digest: rspice_vocabulary::product::ContentDigest,
     artifact_digest: rspice_vocabulary::product::ContentDigest,
@@ -268,6 +271,7 @@ impl PreparedVerilogARuntime {
             delay_select,
         );
         let runtime = Self {
+            sdf_inputs: SdfInputs::of(&report.canonical_ir.digital),
             source_key,
             source_digest,
             artifact_digest,
@@ -313,6 +317,7 @@ impl PreparedVerilogARuntime {
             delay_select,
         );
         let runtime = Self {
+            sdf_inputs: stored.sdf_inputs().clone(),
             source_key,
             source_digest,
             artifact_digest,
@@ -417,6 +422,9 @@ impl PreparedVerilogARuntime {
         self.verify_payload_digest()?;
         let (model, canonical_ir) =
             rspice_core::open_sealed_veriloga_artifact(self.artifact.as_bytes())?;
+        if self.sdf_inputs != SdfInputs::of(&canonical_ir.digital) {
+            return Err("SDF input manifest differs from the sealed Verilog-A runtime".into());
+        }
         if model.name.as_str() != self.module_name {
             return Err(format!(
                 "Verilog-A runtime module '{}' does not match compiled model '{}'",

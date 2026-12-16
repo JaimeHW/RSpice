@@ -61,7 +61,7 @@ use rspice_veriloga::four_state::FourStateBit;
 use serde::{Deserialize, Serialize};
 
 /// One check, its limits in the plan's ticks.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Check {
     kind: Kind,
     reference: DigitalCheckEvent,
@@ -164,7 +164,7 @@ impl Window {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct CheckTables {
     checks: Vec<Check>,
     by_signal: BTreeMap<DigitalSignalId, Vec<usize>>,
@@ -230,6 +230,15 @@ struct Events {
 }
 
 impl TimingChecks {
+    pub(super) fn annotate(&mut self, changes: &super::sdf::Changes) {
+        let table = Arc::make_mut(&mut self.tables);
+        for (&index, &limits) in &changes.checks {
+            let check = &mut table.checks[index];
+            check.limits = limits;
+            check.window = Window::of(check.kind, limits, [0, 0]);
+        }
+    }
+
     /// The plan's checks; `None` for a plan with none.
     pub(super) fn for_plan(plan: &CanonicalDigitalPlan) -> Option<Self> {
         if plan.delays.checks.is_empty() {

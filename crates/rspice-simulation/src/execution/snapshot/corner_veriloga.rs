@@ -42,7 +42,7 @@ impl CornerVerilogARuntimes {
 
     /// Every set a deck of the run may name a source from, beside the run's
     /// own.
-    pub(super) fn sets(&self) -> impl Iterator<Item = &PreparedVerilogARuntimeSet> {
+    pub(in crate::execution) fn sets(&self) -> impl Iterator<Item = &PreparedVerilogARuntimeSet> {
         self.by_sections.iter().map(|(_, set)| set)
     }
 

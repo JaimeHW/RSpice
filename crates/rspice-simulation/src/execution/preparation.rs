@@ -649,9 +649,10 @@ where
         netlist = loads.joined(&netlist);
     }
     // The files the design's code models read, from beside its root sheet.
-    let data_files = crate::data_files::PreparedDataFiles::capture(
+    let data_files = crate::data_files::PreparedDataFiles::capture_with_hdl(
         &netlist,
         root_schematic.current_file().and_then(Path::parent),
+        std::iter::once(&project_veriloga_runtimes).chain(corner_veriloga_runtimes.sets()),
         inputs.execution_limits(),
         abort,
     )
@@ -1116,9 +1117,10 @@ pub fn build_prepared_manual_deck_reading<R, A>(
     )?;
     // The files the deck's code models read, from beside the deck, held
     // only while reading a `.PSS` elaborates it.
-    let data_files = crate::data_files::PreparedDataFiles::capture(
+    let data_files = crate::data_files::PreparedDataFiles::capture_with_hdl(
         &expanded,
         origin.and_then(Path::parent),
+        [&project_veriloga_runtimes],
         inputs.execution_limits(),
         abort,
     )

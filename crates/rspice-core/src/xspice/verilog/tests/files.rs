@@ -8,7 +8,7 @@
 use super::*;
 
 /// A fresh run directory of this test's own.
-fn run_directory(name: &str) -> std::path::PathBuf {
+pub(super) fn run_directory(name: &str) -> std::path::PathBuf {
     let directory =
         std::env::temp_dir().join(format!("rspice-hdl-bench-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&directory);
@@ -16,7 +16,11 @@ fn run_directory(name: &str) -> std::path::PathBuf {
     directory
 }
 
-fn bench_in(directory: &std::path::Path, source: &str, write_files: bool) -> HdlTestbenchReport {
+pub(super) fn bench_in(
+    directory: &std::path::Path,
+    source: &str,
+    write_files: bool,
+) -> HdlTestbenchReport {
     testbench(
         &[("tb.v", source)],
         &HdlTestbenchOptions {
@@ -28,7 +32,7 @@ fn bench_in(directory: &std::path::Path, source: &str, write_files: bool) -> Hdl
 }
 
 /// The text the design wrote to `name`, from its `File` records.
-fn written(report: &HdlTestbenchReport, name: &str) -> String {
+pub(super) fn written(report: &HdlTestbenchReport, name: &str) -> String {
     report
         .records
         .iter()

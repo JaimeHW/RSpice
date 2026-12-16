@@ -4751,9 +4751,10 @@ fn system_calls_outside_the_subset_are_refused_by_name() {
             "`$dumpportsoff` is an extended value change dump",
         ),
         (
-            "$sdf_annotate(\"x.sdf\");",
-            "`$sdf_annotate` is not supported yet: SDF back-annotation",
+            "$sdf_annotate(\"x.sdf\", q + 1);",
+            "argument 2 of `$sdf_annotate` must name a module instance",
         ),
+        ("$sdf_annotate;", "takes 1 to 7 argument(s)"),
         ("q = $display;", "is a system task and returns no value"),
         ("$clog2(q);", "is a system function and returns a value"),
         (
@@ -4779,6 +4780,7 @@ fn every_registered_system_call_is_accepted() {
          \x20   initial begin\n\
          \x20     $display(q); $write(q); $displayb(q); $writeh(q); $strobe(q); $monitoro(q);\n\
          \x20     $monitoron; $monitoroff; $timeformat(-9, 2, \" ns\", 10); $printtimescale;\n\
+         \x20     $sdf_annotate(\"x.sdf\",,,,\"TYPICAL\");\n\
          \x20     $info(\"i\"); $warning(\"w\"); $error(\"e\"); $stop; $finish(0);\n\
          \x20     i = $random; i = $random(i); i = $dist_uniform(i, 0, 9); i = $dist_normal(i, 0, 1);\n\
          \x20     i = $dist_exponential(i, 3); i = $dist_poisson(i, 3); i = $dist_chi_square(i, 3);\n\

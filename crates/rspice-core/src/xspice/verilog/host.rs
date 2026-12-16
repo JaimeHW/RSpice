@@ -70,6 +70,7 @@ mod image;
 mod oscillation;
 mod paths;
 mod repetition;
+mod sdf;
 mod threads;
 pub(crate) use coupled::DeferredHost;
 use coupled::ExchangeHost;
@@ -565,6 +566,8 @@ pub struct DigitalHost {
     /// The timing checks (IEEE 1364-2005 section 15); `None` for a design
     /// with none, or a run that leaves them out.
     checks: Option<checks::TimingChecks>,
+    /// Absent until a successful `$sdf_annotate`. Forks share the overlays.
+    annotations: Option<Arc<sdf::State>>,
     /// The wakeup at the earliest deadline of the timer-based `$timeskew`
     /// and `$fullskew` checks; `None` for a design with none.
     check_timer: Option<TargetId>,
@@ -671,6 +674,7 @@ pub struct DigitalHost {
 /// The interpreter's view of a running host: the signal store, plus the
 /// effects a system call reaches. Every store method is the store's own.
 struct HostEnvironment<'a> {
+    timing: sdf::Runtime<'a>,
     store: &'a mut DigitalSignalStore,
     effects: &'a mut HdlEffects,
     plan: &'a CanonicalDigitalPlan,
@@ -725,6 +729,15 @@ impl DigitalEnvironment for HostEnvironment<'_> {
         args: &[DigitalScalar],
     ) -> Result<DigitalTaskOutcome, DigitalEvalError> {
         let clock = self.store.read_clock();
+        if let Some(call) = self.plan.system_calls.get(site.index())
+            && call.kind
+                == rspice_veriloga::canonical_ir::digital::DigitalSystemCallKind::SdfAnnotate
+        {
+            self.timing
+                .annotate(self.plan, self.effects, call, args, clock)
+                .map_err(|detail| DigitalEvalError::SystemCallFailed { site, detail })?;
+            return Ok(DigitalTaskOutcome::CONTINUE);
+        }
         self.effects
             .system_task(self.plan, site, args, clock, self.origin, self.store)
     }
@@ -813,6 +826,7 @@ impl DigitalHost {
             charge,
             pending,
             checks,
+            annotations: None,
             check_timer,
             drops: delays::Drops::default(),
             external_targets: Vec::new(),
@@ -1904,6 +1918,12 @@ impl DigitalHost {
                 continue;
             };
             let mut environment = HostEnvironment {
+                timing: sdf::Runtime {
+                    state: &mut self.annotations,
+                    pending: &mut self.pending,
+                    checks: &mut self.checks,
+                    drops: self.drops,
+                },
                 store: &mut self.store,
                 effects: &mut self.effects,
                 plan: &self.plan,
@@ -2033,6 +2053,12 @@ impl DigitalHost {
         // same allocation carry the next suspension's arguments back out.
         let resume = self.slots[index].resume.take();
         let mut environment = HostEnvironment {
+            timing: sdf::Runtime {
+                state: &mut self.annotations,
+                pending: &mut self.pending,
+                checks: &mut self.checks,
+                drops: self.drops,
+            },
             store: &mut self.store,
             effects: &mut self.effects,
             plan: &self.plan,

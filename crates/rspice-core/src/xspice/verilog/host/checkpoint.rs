@@ -77,6 +77,18 @@ pub struct HostCheckpoint {
     /// keeps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     specify: Option<SpecifySection>,
+    /// Present for a design that can annotate, even before the first call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sdf: Option<SdfSection>,
+}
+
+const SDF_SECTION_VERSION: u32 = 1;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SdfSection {
+    version: u32,
+    requests: Vec<super::sdf::Request>,
 }
 
 /// The specify section, tagged with its own version: each module path's
@@ -232,6 +244,12 @@ fn check_size(
 }
 
 impl DigitalHost {
+    fn uses_sdf(&self) -> bool {
+        self.plan.system_calls.iter().any(|site| {
+            site.kind == rspice_veriloga::canonical_ir::digital::DigitalSystemCallKind::SdfAnnotate
+        })
+    }
+
     pub(crate) fn validate_checkpoint_time(&self, accepted: f64) -> Result<(), String> {
         use rspice_veriloga::canonical_ir::digital_eval::DigitalEnvironment;
         if self
@@ -292,10 +310,13 @@ impl DigitalHost {
         }
         check_size(
             self.slots.len(),
-            self.delayed_updates
-                .values()
-                .map(Vec::len)
-                .chain([self.event_updates.len(), self.expression_updates.len()]),
+            self.delayed_updates.values().map(Vec::len).chain([
+                self.event_updates.len(),
+                self.expression_updates.len(),
+                self.annotations
+                    .as_ref()
+                    .map_or(0, |state| state.requests.len()),
+            ]),
             limits,
         )?;
         let scheduler = self
@@ -371,6 +392,13 @@ impl DigitalHost {
                     version: PENDING_DRIVES_SECTION_VERSION,
                     updates,
                 }),
+            sdf: self.uses_sdf().then(|| SdfSection {
+                version: SDF_SECTION_VERSION,
+                requests: self
+                    .annotations
+                    .as_ref()
+                    .map_or_else(Vec::new, |state| state.requests.clone()),
+            }),
             specify: {
                 let path_changes = self
                     .pending
@@ -450,6 +478,15 @@ impl DigitalHost {
         }
         // A version 1 image is a version 2 image with one single-frame
         // thread per process and no sections.
+        let annotations = match (&image.sdf, self.uses_sdf()) {
+            (Some(section), true)
+                if image.version >= 2 && section.version == SDF_SECTION_VERSION =>
+            {
+                section.requests.as_slice()
+            }
+            (None, false) => &[],
+            _ => return Err("host SDF section or version differs".into()),
+        };
         let threads: Vec<ThreadImage> = match image.version {
             1 => {
                 if !image.threads.is_empty() || image.effects.is_some() {
@@ -476,7 +513,11 @@ impl DigitalHost {
                 .delayed
                 .iter()
                 .map(|(_, updates)| updates.len())
-                .chain([image.events.len(), image.expressions.len()]),
+                .chain([
+                    image.events.len(),
+                    image.expressions.len(),
+                    annotations.len(),
+                ]),
             limits,
         )?;
         let processes = self.plan.processes.len();
@@ -728,6 +769,7 @@ impl DigitalHost {
             restored.expression_updates.insert(*token, update);
             previous = Some(*token);
         }
+        restored.restore_annotations(annotations)?;
         restored.validate_checkpoint_links(&image.scheduler, &reader)?;
         Ok(restored)
     }

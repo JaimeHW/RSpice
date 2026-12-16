@@ -180,6 +180,46 @@ impl CompiledModuleKey {
     }
 }
 
+/// Input dependencies read by `$sdf_annotate`, retained at compile time so
+/// preparing a run does not reopen its sealed model just to find a file.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SdfInputs {
+    pub paths: Vec<String>,
+    pub dynamic: bool,
+}
+
+impl SdfInputs {
+    pub fn is_empty(&self) -> bool {
+        self.paths.is_empty() && !self.dynamic
+    }
+
+    pub fn of(plan: &rspice_veriloga::canonical_ir::digital::CanonicalDigitalPlan) -> Self {
+        use rspice_veriloga::canonical_ir::digital::{
+            DigitalSystemArgument as Arg, DigitalSystemCallKind,
+        };
+        let mut inputs = Self::default();
+        for site in plan
+            .system_calls
+            .iter()
+            .filter(|site| site.kind == DigitalSystemCallKind::SdfAnnotate)
+        {
+            // Argument 3 is an optional configuration file. The log is an output.
+            for index in [0, 2] {
+                match site.arguments.get(index) {
+                    Some(Arg::String(path)) if !path.is_empty() => {
+                        inputs.paths.push(path.to_string())
+                    }
+                    None | Some(Arg::Empty | Arg::String(_)) => {}
+                    _ => inputs.dynamic = true,
+                }
+            }
+        }
+        inputs.paths.sort_unstable();
+        inputs.paths.dedup();
+        inputs
+    }
+}
+
 /// What a stored module keeps beside its sealed artifact.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredParts {
@@ -192,6 +232,7 @@ struct StoredParts {
     diagnostics: Vec<rspice_veriloga::CompileDiagnostic>,
     card_terminals: Vec<String>,
     has_leaves: bool,
+    sdf_inputs: SdfInputs,
 }
 
 /// One compiled module, as the store keeps it.
@@ -218,6 +259,7 @@ impl StoredModule {
                 diagnostics: report.diagnostics.clone(),
                 card_terminals: card_terminal_names(&report.canonical_ir),
                 has_leaves: !report.canonical_ir.hir.external_leaves.is_empty(),
+                sdf_inputs: SdfInputs::of(&report.canonical_ir.digital),
             },
             sealed: sealed.bytes.into(),
         })
@@ -251,6 +293,10 @@ impl StoredModule {
     /// Whether the module's design builds leaves from the deck's cells.
     pub const fn has_external_leaves(&self) -> bool {
         self.parts.has_leaves
+    }
+
+    pub fn sdf_inputs(&self) -> &SdfInputs {
+        &self.parts.sdf_inputs
     }
 
     /// What the compile's specialist analysis found: the instances the

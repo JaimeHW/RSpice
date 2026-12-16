@@ -34,6 +34,7 @@ use std::collections::HashMap;
 /// to report the unsupported construct.
 #[derive(Debug, Clone, Default)]
 pub struct AnalyzedDigital {
+    pub(crate) has_sdf: bool,
     /// The library binding this module stands for: its `library.cell` is
     /// what `%l` prints at the root (IEEE 1364-2005 section 13.6); `None`
     /// outside a library binding.
@@ -118,6 +119,7 @@ pub struct AnalyzedSpecifyPath {
     pub edge: Option<crate::ast::EdgeKind>,
     /// The one-bit net that holds a state-dependent path's condition.
     pub condition: Option<SmolStr>,
+    pub condition_pin: Option<SmolStr>,
     pub ifnone: bool,
     /// One, two, three, six or twelve delays, in the order written.
     pub delays: Vec<Expression>,
@@ -689,6 +691,8 @@ pub struct ElaboratedDigitalBitAlias {
 /// their processes and drivers separately addressable.
 #[derive(Debug, Clone)]
 pub struct ElaboratedDigitalInstance {
+    /// Local port and connected parent net for receiver-specific SDF delays.
+    pub(crate) sdf_pins: Vec<(SmolStr, SmolStr, crate::ast::PortDirection)>,
     pub analog_events: Vec<super::AnalogEventBinding>,
     pub event_assigned_variables: Vec<SmolStr>,
     pub immutable_analog_variables: Vec<SmolStr>,
@@ -871,6 +875,7 @@ impl SemanticAnalyzer {
     /// branch is caught, and so a digital expression can read an analog
     /// `integer` or `real`.
     pub(super) fn analyze_digital(&mut self, module: &Module, analyzed: &mut AnalyzedModule) {
+        self.digital_has_sdf = false;
         analyzed.digital.time_scale = module.time_scale;
         let discrete_discipline = |name: &SmolStr| {
             self.disciplines
@@ -998,6 +1003,7 @@ impl SemanticAnalyzer {
             })
             .collect();
         analyzed.digital = AnalyzedDigital {
+            has_sdf: self.digital_has_sdf,
             analog_events: Vec::new(),
             driver_updates: Vec::new(),
             event_assigned_variables: Vec::new(),
@@ -1851,6 +1857,20 @@ impl SemanticAnalyzer {
             }
         }
         let mut paths = Vec::new();
+        // The parser drives an internal one-bit net for each condition.
+        // Keep a direct pin's source name for matching SDF COND records.
+        let mut condition_pins = HashMap::new();
+        if module
+            .specify_paths
+            .iter()
+            .any(|path| path.condition.is_some())
+        {
+            for item in module.digital_nets.iter().flat_map(|net| &net.items) {
+                if let Some(Expression::Identifier(pin)) = &item.init {
+                    condition_pins.insert(&item.name, &pin.name);
+                }
+            }
+        }
         for path in &module.specify_paths {
             let mut valid = true;
             // A source may not be an output, nor a destination an input.
@@ -1958,6 +1978,10 @@ impl SemanticAnalyzer {
                         destination: destination.name.clone(),
                         edge: path.edge,
                         condition: path.condition.clone(),
+                        condition_pin: path
+                            .condition
+                            .as_ref()
+                            .and_then(|name| condition_pins.get(name).copied().cloned()),
                         ifnone: path.ifnone,
                         delays: path.delays.clone(),
                         pulse_limits,
@@ -2854,6 +2878,7 @@ impl SemanticAnalyzer {
                 }
             }
             DigitalStatement::SystemTask(task) => {
+                self.digital_has_sdf |= task.name == "$sdf_annotate";
                 self.check_system_call(task, true, signals, index);
             }
             DigitalStatement::ProceduralContinuous(statement) => {
@@ -4070,11 +4095,7 @@ impl SemanticAnalyzer {
             return;
         }
         let Some(kind) = DigitalSystemCallKind::from_name(name) else {
-            let detail = if name == "$sdf_annotate" {
-                "`$sdf_annotate` is not supported yet: SDF back-annotation of `specify` \
-                 timing is not implemented"
-                    .to_string()
-            } else if matches!(
+            let detail = if matches!(
                 name,
                 "$countdrivers"
                     | "$getpattern"
@@ -4161,6 +4182,12 @@ impl SemanticAnalyzer {
                     {
                         self.check_digital_expression(argument, signals, index);
                     }
+                    other if kind == DigitalSystemCallKind::SdfAnnotate => self.record_error_at(
+                        SemanticErrorKind::InvalidExpression(
+                            "argument 2 of `$sdf_annotate` must name a module instance".into(),
+                        ),
+                        other.span(),
+                    ),
                     other if kind == DigitalSystemCallKind::PrintTimeScale => self.record_error_at(
                         SemanticErrorKind::InvalidExpression(
                             "the argument of `$printtimescale` names a module (IEEE \

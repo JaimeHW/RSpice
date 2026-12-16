@@ -1038,6 +1038,7 @@ pub fn run_digital_testbench(
         effects::files::HdlFileTarget::Memory
     };
     host.configure_effects(effects::HdlEffectsConfig {
+        delay_select: options.delay_select,
         plusargs: options.plusargs.clone(),
         seed: options.seed,
         files: effects::files::HdlFileOptions::new(

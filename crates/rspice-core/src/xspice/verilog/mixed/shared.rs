@@ -794,6 +794,7 @@ impl MixedDigitalCoordinator {
         self.lookahead.forget();
         let digital = self.digital.make_mut();
         digital.configure_effects(super::super::effects::HdlEffectsConfig {
+            delay_select: config.delay_select,
             plusargs: config.plusargs.clone(),
             seed: config.seed,
             files: HdlFileOptions::for_run(config, run),
