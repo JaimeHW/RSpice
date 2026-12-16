@@ -5854,3 +5854,69 @@ fn timing_check_conditions_take_any_expression() {
         ]
     );
 }
+
+#[test]
+fn ivtest_extension_and_error_cases_have_working_portable_controls() {
+    // Paired controls for the six programs which Icarus accepts in 2005
+    // mode by ignoring invalid syntax or applying an extension. Keep each
+    // diagnostic specific enough to rule out accidental parse failures.
+    for (case, valid, invalid, detail) in [
+        (
+            "pr478",
+            r#"module m(input x); endmodule"#,
+            r#"module m `protect (input x); `endprotect
+endmodule"#,
+            "legacy `protect",
+        ),
+        (
+            "undef",
+            r#"`define DELTA 5
+`undef DELTA
+`ifndef DELTA
+module m; integer y; initial y=+1; endmodule
+`endif"#,
+            r#"`define DELTA 5
+`undef DELTA
+module m; integer y; initial y=`DELTA+1; endmodule"#,
+            "undefined macro `DELTA",
+        ),
+        (
+            "macro_str_esc",
+            r#"`define TAG "lane"
+module m; initial $display("%s", `TAG); endmodule"#,
+            r#"`define TAG lane
+module m; initial $display("%s", ``TAG); endmodule"#,
+            "double-backtick stringification",
+        ),
+        (
+            "param_test3",
+            r#"module sub #(parameter P=1)(); endmodule
+module m; sub #(3) child(); endmodule"#,
+            r#"module sub(); endmodule
+module m; sub #(3) child(); endmodule"#,
+            "accepts at most 0 parameter overrides",
+        ),
+        (
+            "timing_check_syntax",
+            r#"module m; wire d,c,later,held; reg changed; specify $setup(d,posedge c,1,changed); endspecify endmodule"#,
+            r#"module m; wire d,c,later,held; wire changed; specify $setup(d,posedge c,1,changed); endspecify endmodule"#,
+            "notifier `changed` is not a variable",
+        ),
+        (
+            "timing_check_delayed_signals",
+            r#"module m; wire d,c,later,held; reg changed; specify $setuphold(posedge c,d,1,1,changed,,,later,held); endspecify endmodule"#,
+            r#"module m; wire d,c,later,held; wire changed; specify $setuphold(posedge c,d,1,1,changed,,,later,held); endspecify endmodule"#,
+            "notifier `changed` is not a variable",
+        ),
+    ] {
+        let compiler = VerilogACompiler::default();
+        compiler
+            .compile_canonical_ir_module(valid, Some("m"))
+            .unwrap_or_else(|error| panic!("{case} control: {error}"));
+        let error = compiler
+            .compile_canonical_ir_module(invalid, Some("m"))
+            .expect_err(case)
+            .to_string();
+        assert!(error.contains(detail), "{case}: {error}");
+    }
+}
