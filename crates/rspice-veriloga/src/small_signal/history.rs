@@ -7,6 +7,8 @@ use crate::vm::VmError;
 use num_complex::Complex64;
 use std::collections::VecDeque;
 
+mod checkpoint;
+
 /// Exact frequency descriptor or a causal history for one noise input.
 #[derive(Clone, Debug)]
 pub enum TransientNoiseTransfer {
@@ -134,6 +136,7 @@ struct Stage {
 pub struct NoiseHistory {
     stages: Vec<Stage>,
     outputs: Vec<Terms>,
+    started: f64,
     time: f64,
 }
 
@@ -244,6 +247,7 @@ impl Calls {
         Ok(Some(NoiseHistory {
             stages,
             outputs,
+            started: 0.0,
             time: 0.0,
         }))
     }
@@ -276,6 +280,7 @@ impl NoiseHistory {
                     .map_err(|error| VmError::InvalidRuntimeConfiguration(error.to_string()))?;
             }
         }
+        self.started = time;
         self.time = time;
         Ok(())
     }
@@ -316,8 +321,8 @@ impl NoiseHistory {
             } else {
                 if stage.terms.input != 0.0 {
                     clocks.insert((0, nt.to_bits()));
-                    if self.time > 0.0 {
-                        clocks.insert((self.time.to_bits(), 0));
+                    if self.started > 0.0 {
+                        clocks.insert((self.started.to_bits(), 0));
                     }
                 }
                 for &(source, _) in &stage.terms.prior {
@@ -565,6 +570,7 @@ mod tests {
             .collect();
         NoiseHistory {
             stages,
+            started: 0.0,
             time: 0.0,
             outputs: vec![Terms {
                 input: 0.0,
@@ -578,6 +584,32 @@ mod tests {
         path.evaluate(time, source, |_, value| result = value)
             .unwrap();
         result
+    }
+
+    #[test]
+    fn sampled_delay_checkpoint_restores_the_ramp_and_rejects_an_incomplete_record() {
+        let filter =
+            crate::zfilter::ZiFilter::new_with_timing(vec![1.0, 2.0], vec![1.0, -0.5], 1.0, 0.5)
+                .unwrap();
+        let mut original = path(&[Transfer::Zi(0, Box::new(filter)), Transfer::Delay(0.25)]);
+        original.stages[0].zi_timing = (0.125, false);
+        original.start_at(0.0).unwrap();
+        let mut resumed = original.clone();
+        original.commit(0.5, 2.0).unwrap();
+        original.commit(0.5625, -1.0).unwrap();
+        let words = original.checkpoint_words();
+        assert!(
+            resumed
+                .restore_words(&words[..words.len() - 1], 0.5625, 0.0)
+                .is_err()
+        );
+        assert!(resumed.restore_words(&words, 0.5, 0.0).is_err());
+        resumed.restore_words(&words, 0.5625, 0.0).unwrap();
+        for time in [0.625, 0.75, 0.8125, 0.875, 1.5, 1.625, 1.875] {
+            assert_eq!(probe(&original, time, 3.0), probe(&resumed, time, 3.0));
+            original.commit(time, 3.0).unwrap();
+            resumed.commit(time, 3.0).unwrap();
+        }
     }
 
     #[test]
