@@ -2727,3 +2727,44 @@ fn plain_verilog_escaped_commas_are_signal_name_characters() {
         .is_err()
     );
 }
+
+#[test]
+fn indexed_defparams_follow_parameter_sized_instance_arrays_and_generated_scopes() {
+    let source = r#"
+      module leaf #(parameter v=0)(output [2:0] y); assign y=v; endmodule
+      module bank #(parameter n=1)(output [3*n-1:0] q);
+        leaf #(1) x[n-1:0](q);
+      endmodule
+      module top;
+        wire [8:0] q;
+        if (1) begin: cfg
+          bank b(q);
+        end
+        localparam total=3;
+        defparam top.cfg.b.x[2].v=6, cfg.b.n=total, cfg.b.x[0].v=4;
+        genvar k;
+        for(k=1;k<3;k=k+1) begin: row
+          leaf f();
+          defparam row[k].f.v=k+3;
+        end
+        initial #1 $display("%b %0d %0d",q,row[1].f.v,row[2].f.v);
+      endmodule
+    "#;
+    let options = HdlTestbenchOptions {
+        verilog_mode: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        stdout(&testbench(&[("unit.v", source)], &options)),
+        "110001100 4 5\n"
+    );
+    for invalid in [
+        source.replace("x[2].v", "x[3].v"),
+        source.replace("row[k].f", "row[1].f"),
+    ] {
+        assert!(
+            run_digital_testbench(&[(std::path::PathBuf::from("bad.v"), invalid)], &options)
+                .is_err()
+        );
+    }
+}

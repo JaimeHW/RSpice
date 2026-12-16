@@ -2162,20 +2162,12 @@ fn defparam_targets_outside_its_reach_are_refused_by_name() {
         let message = refused(section);
         assert!(message.contains(expected), "{section}: {message}");
     }
-    let message = parse_error(&hierarchy(
-        PARAMETERIZED,
-        "    wire y;\n     generate if (1) begin : g\n       leaf u(y);\n       \
-         defparam u.P = 3;\n     end endgenerate",
-    ));
-    assert!(
-        message.contains("`defparam`") && message.contains("generate block"),
-        "{message}"
+    let message = refused(
+        "    wire y;\n     generate if (1) begin : g\n       leaf u(y);\n       defparam top.u1.P = 3;\n     end endgenerate",
     );
-    let message = parse_error(&hierarchy(
-        PARAMETERIZED,
-        "    wire y;\n     leaf u1(y);\n     defparam g[0].u.P = 3;",
-    ));
-    assert!(message.contains("an indexed scope"), "{message}");
+    assert!(message.contains("generate block"), "{message}");
+    let message = refused("    wire y;\n     leaf u1(y);\n     defparam g[0].u.P = 3;");
+    assert!(message.contains("g[0]"), "{message}");
     // `top` has an analog block: its own parameters take instance values
     // at run time, where the `defparam` could not win.
     for section in [
