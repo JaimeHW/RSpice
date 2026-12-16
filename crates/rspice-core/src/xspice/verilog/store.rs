@@ -572,7 +572,7 @@ impl StrengthTables {
                 *net = NetResolution::Strength(None);
             }
         }
-        tables.islands = islands::Islands::new(&bridges);
+        tables.islands = islands::Islands::new(&bridges, &plan.bit_aliases);
         for net in &plan.strength.nets {
             if let Some(entry) = tables.nets.get_mut(usize::from(net.signal)) {
                 *entry = NetResolution::of(net.net_type);

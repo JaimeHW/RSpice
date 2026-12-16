@@ -37,6 +37,9 @@ struct Bridge {
 struct Island {
     /// `(signal, storage position)` per node.
     nodes: Vec<(DigitalSignalId, u32)>,
+    /// Bit aliases are electrical identities. The second node owns the
+    /// group's bridge endpoints, with no reduction of drive strength.
+    aliases: Vec<(usize, usize)>,
     bridges: Vec<usize>,
     /// The distinct signals of `nodes`, to re-resolve once each.
     signals: Vec<DigitalSignalId>,
@@ -63,7 +66,13 @@ pub(super) struct BridgeEnd {
 impl Islands {
     /// Join the net bits the switch directions name into islands; bridge `i`
     /// is `ends[i]`.
-    pub(super) fn new(ends: &[BridgeEnd]) -> Self {
+    pub(super) fn new(
+        ends: &[BridgeEnd],
+        aliases: &[rspice_veriloga::canonical_ir::digital::DigitalBitAlias],
+    ) -> Self {
+        if ends.is_empty() {
+            return Self::default();
+        }
         let mut keys: HashMap<(DigitalSignalId, u32), usize> = HashMap::new();
         let mut parent: Vec<usize> = Vec::new();
         let mut node = |key: (DigitalSignalId, u32), parent: &mut Vec<usize>| {
@@ -79,13 +88,30 @@ impl Islands {
             }
             at
         }
+        // Join equivalent bits before walking the switch graph. Remember
+        // representatives separately because a switch is a conditional
+        // strength-reducing path, not a wire alias.
+        for alias in aliases {
+            let left = node((alias.left.signal, alias.left.bit), &mut parent);
+            let right = node((alias.right.signal, alias.right.bit), &mut parent);
+            let a = root(&mut parent, left);
+            let b = root(&mut parent, right);
+            parent[a] = b;
+        }
+        let representatives: Vec<_> = (0..parent.len()).map(|id| root(&mut parent, id)).collect();
+        let representative = |id: usize| representatives.get(id).copied().unwrap_or(id);
         let mut pairs = Vec::with_capacity(ends.len());
         for end in ends {
             let target = node(end.target, &mut parent);
             let source = node(end.source, &mut parent);
             let (a, b) = (root(&mut parent, target), root(&mut parent, source));
             parent[a] = b;
-            pairs.push((target, source));
+            pairs.push((representative(target), representative(source)));
+        }
+        // Do not build islands for ordinary wire groups with no switch.
+        let mut switched = vec![false; parent.len()];
+        for &(target, _) in &pairs {
+            switched[root(&mut parent, target)] = true
         }
         let mut islands = Self::default();
         let mut island_of_root: HashMap<usize, usize> = HashMap::new();
@@ -94,6 +120,9 @@ impl Islands {
         ordered.sort_unstable_by_key(|&(_, id)| id);
         for ((signal, bit), id) in ordered {
             let top = root(&mut parent, id);
+            if !switched[top] {
+                continue;
+            }
             let island = *island_of_root.entry(top).or_insert_with(|| {
                 islands.islands.push(Island::default());
                 islands.islands.len() - 1
@@ -104,6 +133,13 @@ impl Islands {
             if !entry.signals.contains(&signal) {
                 entry.signals.push(signal);
                 islands.by_signal.entry(signal).or_default().push(island);
+            }
+        }
+        for (id, &other) in representatives.iter().enumerate() {
+            if id != other
+                && let (Some((island, member)), Some((_, owner))) = (local[id], local[other])
+            {
+                islands.islands[island].aliases.push((member, owner));
             }
         }
         for (end, (target, source)) in ends.iter().zip(pairs) {
@@ -239,6 +275,21 @@ impl DigitalSignalStore {
             };
             base.push(at_bit(&resolved[at].1));
             base_free.push(at_bit(&resolved[at].2));
+        }
+        // Collect only original contributions. Reading published values
+        // here would feed the previous switch solution back into the next
+        // one and hold disconnected nets at their old value.
+        for &(member, owner) in &island.aliases {
+            if pinned[member] {
+                base[owner] = base[member];
+                base_free[owner] = base_free[member];
+                pinned[owner] = true;
+            } else if !pinned[owner] {
+                base[owner] = base[owner].resolve(base[member]);
+                if charged {
+                    base_free[owner] = base_free[owner].resolve(base_free[member]);
+                }
+            }
         }
         // A switch whose driver has not yet run is off.
         let enables: Vec<FourStateBit> = island
