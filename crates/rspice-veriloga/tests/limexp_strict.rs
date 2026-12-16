@@ -207,6 +207,11 @@ fn a_stateful_limexp_must_be_visited_every_iteration() {
         limexp: LimexpMode::Strict,
         ..Default::default()
     });
-    let error = compiler.compile_runtime("module d(p); inout p; electrical p; analog if (V(p)>0.0) I(p)<+limexp(V(p)); endmodule", None).err().expect("dynamic guard");
+    let error = compiler
+        .compile_runtime(
+            "module d(p); inout p; electrical p; analog if (V(p)>0.0) I(p)<+limexp(V(p)); endmodule",
+            None,
+        )
+        .expect_err("dynamic guard");
     assert!(error.to_string().contains("limexp"), "{error}");
 }

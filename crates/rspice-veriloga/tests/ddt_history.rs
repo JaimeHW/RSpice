@@ -110,7 +110,7 @@ fn charge_corner_settles_and_integrated_current_converges() {
                 let h = if i == 1 { t } else { dt };
                 let current = point(&mut device, t, h, t, i > 2);
                 device.try_advance_state().unwrap();
-                if t < 0.49 || t > 0.51 {
+                if !(0.49..=0.51).contains(&t) {
                     let expected = if t < 0.5 { 1e-6 } else { 2e-6 };
                     assert!(
                         (current - expected).abs() < 1e-13,

@@ -39,7 +39,7 @@ const fn reg(temp: Reg) -> u8 {
     match temp {
         Reg::T0 => RAX,
         Reg::T1 => RDX,
-        Reg::T2 => 8,
+        Reg::T2 => R8,
         Reg::T3 => 9,
         Reg::T4 => 10,
         Reg::T5 => 11,
