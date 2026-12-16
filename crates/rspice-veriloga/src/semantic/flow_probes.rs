@@ -81,15 +81,22 @@ impl BranchResolver<'_> {
         &self,
         contribution: &AnalyzedContribution,
     ) -> (BranchKey, SmolStr, SmolStr, f64) {
-        if let Some(name) = &contribution.declared_branch
+        self.source(&contribution.branch, contribution.declared_branch.as_ref())
+    }
+
+    /// Loop totals must agree with flow probes and equation merging before
+    /// a completed contribution (and hence an analog site) exists.
+    pub(super) fn source(
+        &self,
+        label: &SmolStr,
+        declared: Option<&SmolStr>,
+    ) -> (BranchKey, SmolStr, SmolStr, f64) {
+        if let Some(name) = declared
             && let Some(branch) = self.named(name)
         {
             return branch;
         }
-        let (pos, neg) = contribution
-            .branch
-            .split_once(',')
-            .unwrap_or((&contribution.branch, "0"));
+        let (pos, neg) = label.split_once(',').unwrap_or((label, "0"));
         self.nodes(pos.trim(), neg.trim())
     }
 

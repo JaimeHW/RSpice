@@ -118,6 +118,50 @@ fn branch_matrix_matches_external_load() {
             close(-solved[2], 5e-3 * gate);
         }
     }
+    for prefix in ["", "for(i=0;i<1;i=i+1)", "for(i=0;i<n;i=i+1)"] {
+        let body = format!("{prefix} begin V(a)<+2*I(a); V(b)<+3*I(b); end");
+        let mut circuit = Circuit::new(&body);
+        assert_eq!(circuit.size, 4, "{body}");
+        let (a, b) = circuit.stamp(0., 0., 1.);
+        for (row, resistance) in [(2, 2.), (3, 3.)] {
+            close(a[0][row], 1.);
+            close(a[row][0], 1.);
+            close(a[row][row], -resistance);
+            close(a[row][5 - row], 0.);
+        }
+        let solved = solve(a, b);
+        close(solved[0], 1.2);
+        close(solved[2], 0.6);
+        close(solved[3], 0.4);
+    }
+}
+
+#[test]
+fn loop_targets_and_probes_share_identity_and_orientation() {
+    // Also check a live bound and a while loop, swapping statement order.
+    for (prefix, step) in [
+        ("", ""),
+        ("for(i=0;i<1;i=i+1)", ""),
+        ("for(i=0;i<n;i=i+1)", ""),
+        ("for(i=0;i<V(g);i=i+1)", ""),
+        ("i=0; while(i<n)", "i=i+1;"),
+        ("for(i=0;i<n;i=i+1) for(j=0;j<n;j=j+1)", ""),
+    ] {
+        for (left, right, voltage) in [
+            ("V(a)<+2*I(a);", "V(b)<+3*I(b);", 1.2),
+            ("V(a)<+2*I(a);", "V(p)<+3*I(p);", 1.2),
+            ("V(a)<+2*I(a);", "I(b)<+V(b)/3;", 1.2),
+            ("V(p)<+2*I(p);", "V(0,p)<+3*I(0,p);", 5.),
+        ] {
+            for (first, second) in [(left, right), (right, left)] {
+                let body = format!("{prefix} begin {first} {second} {step} end");
+                let mut circuit = Circuit::new(&body);
+                let (a, b) = circuit.stamp(1., 0., 1.);
+                let solved = solve(a, b);
+                assert!((solved[0] - voltage).abs() < 1e-9, "{body}: {solved:?}");
+            }
+        }
+    }
 }
 
 #[test]

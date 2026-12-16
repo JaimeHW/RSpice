@@ -12,6 +12,7 @@
 //! what a genvar loop is for, and is refused with that advice.
 
 use super::*;
+use crate::branch_identity::BranchIdentity;
 
 /// The contributions of the outermost runtime loop being analyzed.
 #[derive(Debug)]
@@ -26,10 +27,12 @@ pub(super) struct LoopContributions {
 #[derive(Debug)]
 struct LoopAccumulator {
     /// The branch as the compiler keys it, and whether it is a flow.
-    branch: SmolStr,
+    branch: BranchIdentity<SmolStr>,
     is_current: bool,
-    /// The contribution target as the source wrote it.
+    /// The resolved target of the first write and its orientation against
+    /// the canonical branch. Later writes add in this first direction.
     target: BranchAccess,
+    sign: f64,
     /// The hidden variable holding the total.
     variable: SmolStr,
     span: Span,
@@ -104,17 +107,22 @@ impl SemanticAnalyzer {
                 contribution.span,
             )));
         }
-        let (branch, is_current, _) =
+        let (label, is_current, declared) =
             self.resolve_contribution_target(&contribution.target, module, contribution.span)?;
+        let (branch, _, _, sign) = flow_probes::BranchResolver {
+            declared: &module.branches,
+            grounds: &module.ground_nodes,
+        }
+        .source(&label, declared.as_ref());
         let frame = self
             .loop_contributions
-            .as_mut()
+            .as_ref()
             .expect("every runtime loop body opens its contribution totals");
-        if frame
+        let existing = frame
             .accumulators
             .iter()
-            .any(|accumulator| accumulator.branch == branch && accumulator.is_current != is_current)
-        {
+            .find(|accumulator| accumulator.branch == branch);
+        if existing.is_some_and(|accumulator| accumulator.is_current != is_current) {
             return Err(CompileError::Semantic(SemanticError::new(
                 SemanticErrorKind::InvalidContribution(
                     "this loop contributes both a potential and a flow to the same branch; a \
@@ -124,17 +132,12 @@ impl SemanticAnalyzer {
                 contribution.span,
             )));
         }
-        let existing = frame
-            .accumulators
-            .iter()
-            .find(|accumulator| {
-                accumulator.branch == branch && accumulator.is_current == is_current
-            })
-            .map(|accumulator| accumulator.variable.clone());
-        let variable = match existing {
-            Some(variable) => variable,
+        let (variable, direction) = match existing {
+            Some(accumulator) => (accumulator.variable.clone(), sign * accumulator.sign),
             None => {
                 let scope = frame.scope;
+                // Capture vector selectors while their substitutions are in scope.
+                let target = self.resolve_vector_access(&contribution.target)?;
                 let variable = self.declare_loop_accumulator(scope, module, contribution.span)?;
                 self.loop_contributions
                     .as_mut()
@@ -143,11 +146,12 @@ impl SemanticAnalyzer {
                     .push(LoopAccumulator {
                         branch,
                         is_current,
-                        target: contribution.target.clone(),
+                        target,
+                        sign,
                         variable: variable.clone(),
                         span: contribution.span,
                     });
-                variable
+                (variable, 1.)
             }
         };
         let total = Expression::Identifier(Identifier {
@@ -160,7 +164,11 @@ impl SemanticAnalyzer {
                     name: variable,
                     span: contribution.span,
                 },
-                value: Self::binary_expr(BinaryOp::Add, total, contribution.value.clone()),
+                value: Self::binary_expr(
+                    BinaryOp::Add,
+                    total,
+                    flow_probes::signed(contribution.value.clone(), direction),
+                ),
                 span: contribution.span,
             },
             module,

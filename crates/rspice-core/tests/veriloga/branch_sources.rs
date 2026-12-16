@@ -5,6 +5,7 @@ use rspice_core::{Engine, Netlist};
 
 const PULLUP: &str = "V1 v 0 DC 5 AC 1\nR1 v p 1k";
 const GATE: &str = "Vg g 0 DC 0 PWL(0 0 1n 0 2n 1 3n 1 4n 0 6n 0)";
+const FEED: &str = "I1 0 p DC 1 AC 1";
 
 fn close(actual: f64, expected: f64) {
     assert!(
@@ -106,4 +107,75 @@ fn relay_implicit_off_matches_explicit_off() {
             ac(&digital, 1.);
         }
     }
+}
+
+#[test]
+fn loop_preserves_branch_identity_and_currents() {
+    for prefix in ["", "for(i=0;i<1;i=i+1)", "for(i=0;i<n;i=i+1)"] {
+        let parallel = format!(
+            "module dut(p);
+            inout p; electrical p; branch(p) a,b;
+            integer i; parameter integer n=1;
+            analog begin {prefix} begin V(a)<+2*I(a); V(b)<+3*I(b); end end
+            endmodule"
+        );
+        let (_files, netlist) = deck(&parallel, "X1 p dut", FEED);
+        sweep(&netlist, "I1", 1., 2., &[("p", [1.2, 2.4])]);
+        ac(&netlist, 1.2);
+
+        let series = parallel.replace("V(b)<+3*I(b)", "V(a)<+3*I(a)");
+        let (_files, netlist) = deck(&series, "X1 p dut", FEED);
+        sweep(&netlist, "I1", 1., 2., &[("p", [5., 10.])]);
+
+        let observed = format!(
+            "module dut(p,y);
+            inout p,y; electrical p,y; branch(p) a,b;
+            integer i; parameter integer n=1;
+            analog begin {prefix} begin I(a)<+1e-3; I(b)<+2e-3; end
+            V(y)<+1000*I(a); end endmodule"
+        );
+        let load = format!("{FEED}\nRp p 0 1\nRy y 0 1k");
+        let (_files, netlist) = deck(&observed, "X1 p y dut", &load);
+        sweep(
+            &netlist,
+            "I1",
+            1.,
+            2.,
+            &[("y", [1., 1.]), ("p", [0.997, 1.997])],
+        );
+        let reversed = observed
+            .replace("I(a)<+1e-3; I(b)<+2e-3;", "I(b)<+2e-3; I(a)<+1e-3;")
+            .replace("1000*I(a)", "1000*I(b)");
+        let (_files, netlist) = deck(&reversed, "X1 p y dut", &load);
+        sweep(
+            &netlist,
+            "I1",
+            1.,
+            2.,
+            &[("y", [2., 2.]), ("p", [0.997, 1.997])],
+        );
+    }
+}
+
+#[test]
+fn hierarchy_keeps_local_loop_totals_and_ground_aliases_separate() {
+    let source = "module unit(p);
+        inout p; electrical p,earth; ground earth; branch(p) a;
+        integer i; parameter integer n=1;
+        analog for(i=0;i<n;i=i+1) begin
+           V(a)<+2*I(a);
+           V(earth,p)<+I(earth,p);
+           V(p)<+2*I(p);
+        end
+        endmodule
+        module dut(p,q); inout p,q; electrical p,q;
+        unit left(p); unit right(q); endmodule";
+    let (_files, netlist) = deck(source, "X1 p q dut", &format!("{FEED}\nI2 0 q 3"));
+    sweep(
+        &netlist,
+        "I1",
+        1.,
+        2.,
+        &[("p", [1.2, 2.4]), ("q", [3.6, 3.6])],
+    );
 }
