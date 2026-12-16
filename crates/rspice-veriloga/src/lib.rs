@@ -1757,6 +1757,7 @@ impl VerilogACompiler {
         let phase_started = web_time::Instant::now();
         let mut source_file = Parser::new(&tokens)
             .selecting_delays(self.options.delay_select)
+            .allowing_icarus_extensions(self.options.icarus_extensions)
             .parse_all()
             .map_err(|errors| {
                 CompileError::multiple(errors.into_iter().map(CompileError::Parser).collect())

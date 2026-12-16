@@ -285,6 +285,10 @@ impl Parser<'_> {
         self.dynamic_arrays = outer_arrays;
         let body = body?;
         self.expect(end)?;
+        if self.icarus_extensions && self.language == SourceLanguage::Verilog2005 {
+            // Icarus accepts a redundant terminator after a routine.
+            self.match_token(TokenKind::Semicolon);
+        }
         self.parameter_scopes.leave();
         Ok(DigitalRoutine {
             kind,

@@ -78,6 +78,7 @@ pub struct Parser<'a> {
     /// not declared an array keeps the hierarchical reading.
     dynamic_arrays: Vec<SmolStr>,
     parameter_scopes: digital_routines::ParameterScopes,
+    icarus_extensions: bool,
 }
 
 /// Exact declaration provenance avoids interpreting an escaped module
@@ -124,6 +125,7 @@ impl<'a> Parser<'a> {
             elaborates: true,
             dynamic_arrays: Vec::new(),
             parameter_scopes: Default::default(),
+            icarus_extensions: false,
         }
     }
 
@@ -135,6 +137,11 @@ impl<'a> Parser<'a> {
     /// constant function that does not end.
     pub fn reading_syntax_only(mut self) -> Self {
         self.elaborates = false;
+        self
+    }
+
+    pub(crate) fn allowing_icarus_extensions(mut self, enabled: bool) -> Self {
+        self.icarus_extensions = enabled;
         self
     }
 

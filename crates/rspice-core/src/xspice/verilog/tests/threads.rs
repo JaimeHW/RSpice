@@ -608,6 +608,33 @@ endmodule
 }
 
 #[test]
+fn redundant_routine_terminators_require_icarus_plain_verilog_mode() {
+    let source = r#"module top;
+        localparam width = 8;
+        task show;
+            reg [width:1] word;
+            localparam width = 2;
+            begin word = 8'haa; $display("%b", word); end
+        endtask;
+        initial show;
+    endmodule"#;
+    for (verilog_mode, icarus_extensions) in [(true, false), (false, true), (true, true)] {
+        let options = HdlTestbenchOptions {
+            verilog_mode,
+            icarus_extensions,
+            ..Default::default()
+        };
+        let result = run_digital_testbench(&[("tb.v".into(), source.into())], &options);
+        if verilog_mode && icarus_extensions {
+            assert_eq!(stdout(&result.unwrap()), "10101010\n");
+        } else {
+            let error = result.unwrap_err();
+            assert!(error.to_string().contains(';'), "{error}");
+        }
+    }
+}
+
+#[test]
 fn scoped_parameters_bind_at_declaration_and_do_not_acquire_module_ports() {
     let source = r#"module unit;
     localparam width = 8;
