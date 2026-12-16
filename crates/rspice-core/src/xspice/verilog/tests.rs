@@ -2676,3 +2676,34 @@ fn standalone_structural_ports_share_selected_and_concatenated_net_bits() {
         );
     }
 }
+
+#[test]
+fn standalone_switches_jointly_settle_overlapping_inout_aliases() {
+    let source = r#"
+      module link(inout [1:0] ab,input ena);
+        tranif1(ab[1],ab[0],ena);
+      endmodule
+      module top;
+        tri [0:3] line;
+        reg drive, enable;
+        assign line[0]=drive;
+        link l(line[0:1],1'b1);
+        link mid(line[1:2],enable);
+        link r(line[2:3],1'b1);
+        initial begin
+          drive=1; enable=1; #1 $display("%b",line);
+          enable=0; #1 $display("%b",line);
+          drive=0; enable=1; #1 $display("%b",line);
+          drive=1'bz; #1 $display("%b",line);
+        end
+      endmodule
+    "#;
+    let options = HdlTestbenchOptions {
+        verilog_mode: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        stdout(&testbench(&[("unit.v", source)], &options)),
+        "1111\n11zz\n0000\nzzzz\n"
+    );
+}
