@@ -1298,16 +1298,22 @@ fn deck_reconfigures_registered_specializations_without_resetting_root_assignmen
         specialized_artifact,
     )
     .unwrap();
-    for (block, overrides, expected) in [
-        ("high", "", 2.0),
-        ("low", "", 2.0 / 3.0),
-        ("high", "N=1", 1.5),
+    let unrelated = ".subckt unused x y\nRcell x y 1k\n.ends unused\n";
+    for (block, extra, overrides, expected) in [
+        ("high", "", "", 2.0),
+        ("high", unrelated, "", 2.0),
+        ("low", unrelated, "", 2.0 / 3.0),
+        ("high", unrelated, "N=1", 1.5),
     ] {
-        let deck=Netlist::parse(&format!("* retain source assignments\n.options connectrules={block}\n.va \"{}\" top\nX1 p top {overrides}\nRp p 0 1k\n.end\n",source.path())).unwrap();
+        let deck = Netlist::parse(&format!(
+            "* retain source assignments\n.options connectrules={block}\n{extra}.va \"{}\" top\nX1 p top {overrides}\nRp p 0 1k\n.end\n",
+            source.path()
+        ))
+        .unwrap();
         let result = Engine::default().run_tran(&deck, 0.2e-9, 50e-12).unwrap();
         assert!(
             (voltage(&result, "p", 0.1e-9) - expected).abs() < 1e-7,
-            "{block}, {overrides}"
+            "{block}, extra={extra:?}, overrides={overrides}"
         );
     }
     // Replacing a base registration at the same path cannot reuse the derived

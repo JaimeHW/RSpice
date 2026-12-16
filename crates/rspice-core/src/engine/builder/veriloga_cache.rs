@@ -818,6 +818,25 @@ impl CachedVerilogAModel {
         Ok(self.artifact_fingerprint()? == other.artifact_fingerprint()?)
     }
 
+    /// A filesystem registration has no deck cell table or spectrum overrides.
+    /// A deck can still use its selected module and root assignments when
+    /// neither of these deck-wide inputs can change that module.
+    fn accepts_deck_inputs(&self, key: &VerilogASourceKey) -> bool {
+        let has_strings = key.string_overrides.identity().is_some();
+        if key.external_cells.is_none() && !has_strings {
+            return true;
+        }
+        let Some(ir) = self.canonical_ir.as_deref() else {
+            return false;
+        };
+        (key.external_cells.is_none() || ir.hir.external_leaves.is_empty())
+            && (!has_strings
+                || !ir.hir.parameters.iter().any(|parameter| {
+                    parameter.value_type
+                        == rspice_veriloga::canonical_ir::CanonicalValueType::String
+                }))
+    }
+
     /// [`Self::artifact_fingerprint`]'s value, computed at most once.
     pub(super) fn artifact_fingerprint(&self) -> Result<[u8; 32], String> {
         if let Some(fingerprint) = self.artifact_fingerprint.get() {
@@ -2659,12 +2678,24 @@ fn lookup_veriloga_key_with_limits_and_abort(
             && selected_module.is_none()
             && canonical.configuration.is_none()
             && canonical.unit.is_none()
+            && canonical.define_values.is_empty()
+            && canonical.undefines.is_empty()
+            && canonical.include_paths.is_empty()
             && !is_sealed_veriloga_virtual_path(path)
         {
             let mut key = canonical.clone();
             key.session_registration = true;
             key.limexp = Default::default();
-            if cache.get(&key).is_some() {
+            // With an empty source profile, only candidate spectrum
+            // arguments can contribute to the preprocessor digest.
+            key.defines = None;
+            key.string_overrides = Default::default();
+            key.external_cells = None;
+            if cache
+                .get(&key)
+                .and_then(CachedVerilogASource::runtime)
+                .is_some_and(|entry| entry.accepts_deck_inputs(canonical))
+            {
                 registration = Some(key);
             }
         }
@@ -4141,6 +4172,67 @@ mod tests {
                 .limexp,
             LimexpMode::Legacy
         );
+        // The deck-wide table and string arguments do not change this
+        // leaf-free module with no string parameters.
+        use rspice_veriloga::canonical_ir::digital::{DigitalDelaySelect, DigitalRealResolution};
+        let deck = DeckHdl {
+            limexp: LimexpMode::EXTERNAL_DEFAULT,
+            accept_sealed_limexp: true,
+            external_cells: Some(std::sync::Arc::new(vec![rspice_veriloga::ExternalCell {
+                name: "unrelated".into(),
+                ..Default::default()
+            }])),
+            string_overrides: vec![("other".into(), "data".into(), "file.dat".into())].into(),
+            ..Default::default()
+        };
+        let resolve = |deck: &DeckHdl| {
+            lookup_cached_veriloga_with_limits_and_abort(
+                &path,
+                None,
+                deck,
+                ResourceLimits::default(),
+                &crate::NoAbort,
+            )
+        };
+        assert_eq!(
+            resolve(&deck).unwrap().unwrap().model.limexp,
+            LimexpMode::Legacy
+        );
+        let strict = DeckHdl {
+            accept_sealed_limexp: false,
+            ..deck.clone()
+        };
+        assert!(
+            resolve(&strict)
+                .unwrap_err()
+                .to_string()
+                .contains("limexp=legacy")
+        );
+        for changed in [
+            DeckHdl {
+                defines: vec![("FLAG".into(), None)],
+                ..deck.clone()
+            },
+            DeckHdl {
+                undefines: vec!["FLAG".into()],
+                ..deck.clone()
+            },
+            DeckHdl {
+                include_paths: vec![std::env::temp_dir()],
+                ..deck.clone()
+            },
+            DeckHdl {
+                delay_select: DigitalDelaySelect::Max,
+                ..deck.clone()
+            },
+            DeckHdl {
+                wreal_resolution: DigitalRealResolution::Sum,
+                ..deck
+            },
+        ] {
+            assert!(resolve(&changed).unwrap().is_none(), "{changed:?}");
+        }
+
         let mut cache = veriloga_source_cache().write().unwrap();
         cache.remove(&key);
         key.session_registration = true;

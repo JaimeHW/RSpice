@@ -888,6 +888,22 @@ fn measured_files_are_instance_parameters_and_cache_dependencies() {
         analog I(p,n)<+V(p,n)/1000.0 + noise_table(data,"measured"); endmodule"#,
     );
     write_model("sensor_a.dat", "1 1e-13\n10 1e-12");
+    // A registration compiled with just the default file cannot supply
+    // another instance's spectrum or track that spectrum's dependencies.
+    let registered = rspice_veriloga::VerilogACompiler::default()
+        .compile_file_runtime_with_metadata_and_control(
+            std::path::Path::new(&path),
+            None,
+            &rspice_veriloga::NoPipelineControl,
+        )
+        .unwrap();
+    rspice_core::register_precompiled_veriloga_runtime_with_dependencies(
+        &path,
+        &registered.dependencies,
+        registered.model,
+        registered.canonical_ir,
+    )
+    .unwrap();
     let b = write_model("sensor_b.dat", "1 2e-13\n10 2e-12");
     let deck = format!(
         "noise\nIa 0 a dc 0\nIb 0 b dc 0\nX1 a 0 sensor\nX2 b 0 sensor data=\"sensor_b.dat\"\n.va \"{path}\" sensor\n.end\n"
