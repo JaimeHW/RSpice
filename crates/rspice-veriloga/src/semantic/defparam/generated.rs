@@ -201,6 +201,26 @@ pub(super) fn normalize(
         else {
             break;
         };
+        // Named blocks and routines own parameters in this module, not
+        // child instances. Require declaration provenance so an escaped
+        // identifier containing periods cannot masquerade as a scope.
+        if !body.scoped_parameters.is_empty()
+            && keys[position..].iter().all(|key| key.index.is_none())
+        {
+            let mut qualified = keys[position..]
+                .iter()
+                .map(|key| key.name.as_str())
+                .collect::<Vec<_>>()
+                .join(".");
+            qualified.push('.');
+            qualified.push_str(&assignment.path[last].0);
+            if crate::parser::scoped_parameter(body, &qualified) {
+                result
+                    .path
+                    .push((qualified.into(), assignment.path[last].1));
+                return Ok(result);
+            }
+        }
         let start = position;
         while position < keys.len()
             && body
