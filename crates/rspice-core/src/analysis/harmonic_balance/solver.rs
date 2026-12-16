@@ -65,6 +65,15 @@ pub(crate) use generated_veriloga::generated_site_row_name;
 #[cfg(feature = "veriloga")]
 use veriloga::HbVerilogADevice;
 
+#[cfg(feature = "veriloga")]
+pub(crate) fn runtime_site_row_name(
+    instance: &str,
+    site: rspice_veriloga::vm::PeriodicOperatorSite,
+    role: &str,
+) -> String {
+    format!("{instance}:{:?}{}:{role}", site.kind, site.slot)
+}
+
 pub(crate) use devices::ScaledNonnegative;
 pub(crate) use native_bjt::NativeNoiseDevices;
 pub(crate) use periodic_ac::{

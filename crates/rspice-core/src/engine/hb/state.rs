@@ -17,6 +17,7 @@ use std::f64::consts::TAU;
 
 mod generated;
 mod mosfet;
+mod runtime;
 mod transmission_line;
 
 /// Explicit state-completeness contract for an HB-derived Envelope warm start.
@@ -44,8 +45,9 @@ pub enum HbEnvelopeStateGuarantee {
     /// Complete native classic MOS capacitance/charge histories, integrated
     /// along the carrier orbit, with supported BSIM/junction/R/L/C state.
     ExactClassicMosRlcMnaV1,
-    /// Complete physical/SDT state for expression capacitances and the other
-    /// supported devices, with a new charge origin and first-order restart.
+    /// Complete physical state for expression capacitances and runtime
+    /// Verilog-A derivatives and integrals, with a new charge origin and
+    /// first-order restart at the carrier's phase zero.
     ExpressionChargeRestartV1,
     /// Generated Verilog-A compact models started at the carrier's phase
     /// zero as an operating point starts them (each `ddt` from its charge
@@ -279,7 +281,7 @@ impl Engine {
             Some(blockers) => Err(SimulationError::unsupported_capability(
                 "analysis.hb.envelope.continuation",
                 format!(
-                    "HB Envelope continuation is unavailable because the circuit contains {blockers}; the initializer supports R/L/C networks with expression capacitance, fixed mutual inductance, supported diodes/BJTs/JFETs, native classic MOS/BSIM3/BSIM4, generated Verilog-A compact models, lossless delay lines, and independent, controlled or behavioral sources"
+                    "HB Envelope continuation is unavailable because the circuit contains {blockers}; the initializer supports R/L/C networks with expression capacitance, fixed mutual inductance, supported diodes/BJTs/JFETs, native classic MOS/BSIM3/BSIM4, supported runtime and generated Verilog-A models, lossless delay lines, and independent, controlled or behavioral sources"
                 ),
             )),
         }
@@ -410,6 +412,9 @@ impl Engine {
                     && *limitation != HbContinuationLimitation::Bsim4ChargeHistoryNotRetained
                     && *limitation != HbContinuationLimitation::ClassicMosChargeHistoryNotRetained
                     && *limitation != HbContinuationLimitation::TransmissionLineHistoryNotRetained
+                    // The carrier itself does not own transient histories.
+                    // The operator gate and the projection below reconstruct them.
+                    && *limitation != HbContinuationLimitation::VerilogAInternalStateNotRetained
             })
         {
             return Err(SimulationError::Circuit(
@@ -553,6 +558,7 @@ impl Engine {
                     .iter()
                     .flat_map(|device| device.periodic_rate_names().into_iter().flatten()),
             )
+            .chain(Self::hb_runtime_site_row_names(&circuit))
             .chain(Self::hb_generated_site_row_names(&circuit))
             .collect::<Vec<_>>();
         let spectra = operating_point.integral_spectra();
@@ -605,9 +611,10 @@ impl Engine {
                 ),
             )
             .map_err(SimulationError::Circuit)?;
-        Self::hb_seed_generated_continuation(&mut circuit, solutions.last().unwrap(), |name| {
-            spectra.iter().find(|row| row.name == name).map(at_origin)
-        })?;
+        let row_at = |name: &str| spectra.iter().find(|row| row.name == name).map(at_origin);
+        let origin = solutions.last().unwrap();
+        Self::hb_seed_generated_continuation(&mut circuit, origin, row_at)?;
+        Self::hb_seed_runtime_continuation(&mut circuit, origin, row_at)?;
 
         let junction_history = if circuit.diodes.is_empty()
             && circuit.jfets.is_empty()
@@ -795,7 +802,9 @@ impl Engine {
             .any(|line| !line.is_memoryless_two_port())
         {
             HbEnvelopeStateGuarantee::SampledDelayHistoryV1
-        } else if original_circuit.capacitors.has_solution_dependent_values() {
+        } else if original_circuit.capacitors.has_solution_dependent_values()
+            || Self::hb_has_runtime_devices(&original_circuit)
+        {
             HbEnvelopeStateGuarantee::ExpressionChargeRestartV1
         } else if Self::hb_has_generated_devices(&original_circuit) {
             HbEnvelopeStateGuarantee::GeneratedChargeRestartV1

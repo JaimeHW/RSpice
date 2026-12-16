@@ -1118,7 +1118,7 @@ fn laplace_pole_at_origin(device: &crate::device::veriloga::VerilogADevice) -> O
 /// to be the derivative of a charge the module contributes — the compiler's
 /// proof of the weighted F/Q split — and no other operator with state. A
 /// variable kept between time points is history no spectrum carries.
-fn hb_veriloga_operator_refusal(
+pub(in crate::engine) fn hb_veriloga_operator_refusal(
     circuit: &CircuitData,
     analysis: CapabilityAnalysis,
 ) -> Option<UnsupportedCapabilityError> {

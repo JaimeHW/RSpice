@@ -717,7 +717,9 @@ pub(crate) const fn periodic_capability_descriptor(
             small_signal: Inapplicable,
             noise: Restricted(RUNTIME_VERILOGA_NOISE),
             pss_state: Restricted(RUNTIME_VERILOGA_PSS_STATE),
-            envelope: Absent(ENVELOPE_LINEAR_SUBSET),
+            envelope: Restricted(
+                "memoryless equations, derivatives and integrals restarted from the carrier's phase zero",
+            ),
         },
         F::GeneratedVerilogA => PeriodicCapabilityDescriptor {
             // The analysis capability gate refuses every model whose
@@ -1584,6 +1586,13 @@ pub(in crate::engine) fn envelope_gaps(circuit: &CircuitData) -> Vec<CapabilityG
                         family,
                         "legacy GP thermal or excess-phase accepted state",
                     ));
+                } else if family == F::RuntimeVerilogA {
+                    if let Some(reason) = super::analysis_capability::hb_veriloga_operator_refusal(
+                        circuit,
+                        super::CapabilityAnalysis::Envelope,
+                    ) {
+                        gaps.push(CapabilityGap::new(family, reason.detail));
+                    }
                 } else if family == F::GeneratedVerilogA {
                     // The hold that starts a carried `idt` from the carrier
                     // also holds a carried `ddt` at zero, so its charge would

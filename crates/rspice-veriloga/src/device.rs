@@ -5472,6 +5472,75 @@ impl VerilogADevice {
         }
     }
 
+    /// Start a transient at phase zero of a solved periodic orbit.
+    ///
+    /// The caller prepares a fresh transient timepoint at zero with inactive
+    /// integration coefficients. Each carried operator in periodic_operator_sites
+    /// order receives its supplied value during the stamp, so a downstream
+    /// charge sees the actual carrier output even for nested sites. Retain
+    /// the charge of a derivative or the output of an integral and their
+    /// corresponding rates as a single accepted point.
+    pub fn try_seed_periodic_origin(
+        &mut self,
+        solution: &[f64],
+        outputs: &[f64],
+    ) -> Result<(), VmError> {
+        use crate::vm::PeriodicOperatorKind as Kind;
+        let sites = self.periodic_operator_sites();
+        if outputs.len() != sites.len()
+            || outputs.iter().any(|value| !value.is_finite())
+            || self.context.analysis_type != 2
+            || self.context.time != 0.0
+            || self.context.integration_coefficients().active
+            || self.context.state_integration_coefficients().active
+            || self.context.periodic_frame.is_some()
+            || sites
+                .iter()
+                .any(|site| !matches!(site.kind, Kind::Integral | Kind::Derivative))
+        {
+            return Err(VmError::InvalidRuntimeConfiguration(format!(
+                "invalid transient origin or unsupported periodic operator history in '{}'",
+                self.name
+            )));
+        }
+        let mut staged = self.clone();
+        if !sites.is_empty() {
+            staged.try_install_periodic_operator_frame(&sites)?;
+            staged.set_periodic_operator_outputs(outputs, None);
+        }
+        staged.try_stamp(solution, |_, _, _| {}, |_, _| {})?;
+        let ctx = &mut staged.context;
+        if let Some(frame) = ctx.periodic_frame.take() {
+            for ((site, input), &output) in sites.iter().zip(&frame.record.inputs).zip(outputs) {
+                let Some(input) = input.filter(|input| input.is_finite()) else {
+                    return Err(VmError::InvalidNumericResult(format!(
+                        "missing periodic input for {site:?} in '{}'",
+                        self.name
+                    )));
+                };
+                let (value, rate) = if site.kind == Kind::Integral {
+                    (output, input)
+                } else {
+                    (input, output)
+                };
+                let slot = site.slot;
+                if slot >= ctx.state_values.len() {
+                    return Err(VmError::InvalidRuntimeConfiguration(format!(
+                        "missing integration slot for {site:?} in '{}'",
+                        self.name
+                    )));
+                }
+                ctx.state_values[slot] = value;
+                ctx.state_derivatives[slot] = rate;
+                ctx.state_older_candidate[slot] = value;
+                ctx.state_candidate_valid[slot] = crate::vm::INTEGRATION_CANDIDATE_VALID;
+            }
+        }
+        staged.try_advance_state()?;
+        *self = staged;
+        Ok(())
+    }
+
     /// What the last stamp under the frame saw, or `None` without a frame.
     pub fn periodic_operator_record(&self) -> Option<&crate::vm::PeriodicOperatorRecord> {
         self.context

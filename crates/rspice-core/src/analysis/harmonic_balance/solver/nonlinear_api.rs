@@ -181,7 +181,7 @@ impl HbSolver {
                         branch_ordinal,
                         canonical: false,
                     },
-                    &format!("{}:{:?}{}:{role}", device.name, site.kind, site.slot),
+                    &super::runtime_site_row_name(&device.name, site, role),
                 )?;
             }
             ports.push((rows[0], rows[1]));
