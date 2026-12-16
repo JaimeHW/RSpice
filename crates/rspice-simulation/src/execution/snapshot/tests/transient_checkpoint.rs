@@ -75,6 +75,41 @@ fn execute(
     (result, images.into_inner().unwrap())
 }
 
+fn assert_continuation(
+    baseline: &crate::results::SimulationResult,
+    resumed: crate::results::SimulationResult,
+    accepted_time: f64,
+) {
+    let crate::results::SimulationResult::Transient {
+        time: actual_time,
+        waveforms: actual,
+        ..
+    } = resumed
+    else {
+        panic!()
+    };
+    let crate::results::SimulationResult::Transient {
+        time, waveforms, ..
+    } = baseline
+    else {
+        panic!()
+    };
+    let seam = time
+        .in_memory()
+        .unwrap()
+        .iter()
+        .position(|time| *time == accepted_time)
+        .unwrap();
+    assert_eq!(actual_time, time.in_memory().unwrap()[seam..]);
+    assert_eq!(actual.len(), waveforms.len());
+    for (name, waveform) in actual {
+        assert_eq!(
+            waveform.y_values,
+            waveforms[&name].y_values.in_memory().unwrap()[seam..]
+        );
+    }
+}
+
 fn select(input: &mut SnapshotParts, images: Vec<TransientCheckpointEvidence>) {
     input.tasks[0] = input.tasks[0].clone().with_transient_resumes(images);
 }
@@ -132,33 +167,7 @@ fn transient_checkpoint_authored_points_route_immutable_inputs_and_continue_exac
                     .all(|time| *time > images[i].accepted_time())
             );
             let (result, final_images) = execute(task, &resumed.executable_netlist);
-            let crate::results::SimulationResult::Transient {
-                time: actual_time,
-                waveforms: actual,
-                ..
-            } = result
-            else {
-                panic!()
-            };
-            let crate::results::SimulationResult::Transient {
-                time, waveforms, ..
-            } = &baselines[i].0
-            else {
-                panic!()
-            };
-            let seam = time
-                .in_memory()
-                .unwrap()
-                .iter()
-                .position(|time| *time == images[i].accepted_time())
-                .unwrap();
-            assert_eq!(actual_time, time.in_memory().unwrap()[seam..]);
-            for (name, waveform) in actual {
-                assert_eq!(
-                    waveform.y_values,
-                    waveforms[&name].y_values.in_memory().unwrap()[seam..]
-                );
-            }
+            assert_continuation(&baselines[i].0, result, images[i].accepted_time());
             assert_eq!(final_images.last(), baselines[i].1.last());
         }
     }
@@ -369,10 +378,56 @@ fn transient_checkpoint_dependency_windows_and_rebinding_preserve_producer_ident
             }
         }
     }
-    let mut input = experiment();
-    input.executable_netlist = input
-        .executable_netlist
-        .replace(".end", ".tran 1n 20n NOISEFMAX=1e9\n.end");
-    let error = PreparedRunSnapshot::new(input).err().unwrap();
-    assert!(error.message().contains("NOISEFMAX"), "{error}");
+}
+
+#[test]
+fn transient_checkpoint_preserves_seeded_noise_and_rejects_a_changed_noise_law() {
+    // A zero-bias RC gives a nonzero trajectory only if the bridge actually
+    // forwards NOISEFMAX to the transient engine.
+    let deck = |noise: &str| {
+        let mut input = experiment();
+        input.executable_netlist = format!(
+            "Checkpointed thermal noise\nR1 out 0 1k\nC1 out 0 1p\n.tran 1n 20n {noise}\n.end\n"
+        );
+        input
+    };
+    let options = "NOISEFMAX=1e9 NOISESEED=97";
+    let fresh = PreparedRunSnapshot::new(deck(options)).unwrap();
+    let (baseline, images) = execute(&fresh.tasks[0], &fresh.executable_netlist);
+    assert_eq!(images.len(), 3);
+    let crate::results::SimulationResult::Transient { waveforms, .. } = &baseline else {
+        panic!()
+    };
+    assert!(waveforms.values().any(|wave| {
+        wave.y_values
+            .in_memory()
+            .unwrap()
+            .iter()
+            .any(|&v| v.is_finite() && v != 0.0)
+    }));
+
+    let resume = |noise: &str| {
+        let mut input = deck(noise);
+        select(&mut input, vec![images[0].clone()]);
+        PreparedRunSnapshot::new(input)
+    };
+    let continued = resume(options).unwrap();
+    let (result, remaining) = execute(&continued.tasks[0], &continued.executable_netlist);
+    assert_continuation(&baseline, result, images[0].accepted_time());
+    assert_eq!(remaining, &images[1..]);
+
+    for changed in [
+        "NOISEFMAX=1e9 NOISESEED=98",
+        "NOISEFMAX=5e8 NOISESEED=97",
+        "",
+    ] {
+        let error = resume(changed).err().expect("incompatible noise state");
+        assert!(
+            error.message().contains("no selected checkpoint matches"),
+            "{changed}: {error}"
+        );
+        if changed.is_empty() {
+            assert!(error.message().contains("NOISEFMAX"), "{error}");
+        }
+    }
 }
