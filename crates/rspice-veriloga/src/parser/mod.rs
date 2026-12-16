@@ -4567,7 +4567,10 @@ impl<'a> Parser<'a> {
                 text = text.strip_prefix('\\').unwrap_or(&text).to_owned();
                 // These spellings need a structured branch-terminal identity;
                 // accepting them as existing labels would change connectivity.
-                if text == "0" || text.contains(',') {
+                // IEEE 1364 standalone units have no analog branch labels.
+                if text == "0"
+                    || (text.contains(',') && self.language != SourceLanguage::Verilog2005)
+                {
                     return Err(self.unsupported_current("escaped ground or comma-bearing identifier requires structured branch labels"));
                 }
             }
