@@ -116,8 +116,31 @@ impl CfgScalar for ComplexStep {
     }
 
     fn powf(self, rhs: Self) -> Self {
-        if self.re == 0.0 && self.im == 0.0 {
-            return Self::from_f64(0.0);
+        if self.re < 0.0 {
+            // A varying exponent has no real neighbourhood here. A fixed
+            // integer power does, but the negative-axis logarithm adds π to
+            // the phase. Even sin(2π)'s rounding error overwhelms the step.
+            if rhs.im != 0.0 || rhs.re.fract() != 0.0 {
+                return Self::new(self.re.powf(rhs.re), f64::NAN);
+            }
+            let magnitude = self.neg().logarithm().mul(rhs).exponential();
+            return if rhs.re % 2.0 == 0.0 {
+                magnitude
+            } else {
+                magnitude.neg()
+            };
+        }
+        if self.re == 0.0 {
+            // Preserve the real CFG's zero-base conventions, including
+            // signed infinities. Neither a pole nor a varying exponent at
+            // 0^0 provides an analytic neighbourhood for the oracle.
+            let real = self.re.powf(rhs.re);
+            if !real.is_finite() || (rhs.re == 0.0 && rhs.im != 0.0) {
+                return Self::new(real, f64::NAN);
+            }
+            if self.im == 0.0 || rhs.re == 0.0 {
+                return Self::from_f64(real);
+            }
         }
         self.logarithm().mul(rhs).exponential()
     }
@@ -477,6 +500,56 @@ mod tests {
             CfgScalar::powf(ComplexStep::from_f64(base), ComplexStep::seed(exponent)).derivative();
         let expected = base.powf(exponent) * base.ln();
         assert!((by_exponent - expected).abs() <= 1.0e-12 * expected.abs());
+    }
+
+    #[test]
+    fn negative_bases_preserve_real_integer_powers_without_an_imaginary_offset() {
+        for (base, exponent, expected, slope) in [
+            (-1.0, 2.0, 1.0, -2.0),
+            (-2.0, 3.0, -8.0, 12.0),
+            (-2.0, -3.0, -0.125, -0.1875),
+        ] {
+            let exponent = ComplexStep::from_f64(exponent);
+            let unseeded = ComplexStep::from_f64(base).powf(exponent);
+            let seeded = ComplexStep::seed(base).powf(exponent);
+            assert_eq!(unseeded.im, 0.0);
+            assert_eq!(unseeded.re, seeded.re);
+            assert!((seeded.re - expected).abs() < 1e-13);
+            assert!((seeded.derivative() - slope).abs() < 1e-13);
+        }
+    }
+
+    #[test]
+    fn nonreal_powers_do_not_report_a_complex_phase_as_a_derivative() {
+        let base = ComplexStep::from_f64(-0.2);
+        let invalid = base.powf(ComplexStep::from_f64(-1.35));
+        assert!(invalid.re.is_nan());
+        assert!(invalid.derivative().is_nan());
+        let varying = base.powf(ComplexStep::seed(2.0));
+        assert_eq!(varying.re, (-0.2_f64).powf(2.0));
+        assert!(varying.derivative().is_nan());
+    }
+
+    #[test]
+    fn zero_base_powers_keep_the_real_cfg_value_and_flag_poles() {
+        for base in [0.0, -0.0] {
+            for exponent in [-3.0, -2.0, 0.0, 0.5, 2.0] {
+                let expected = CfgScalar::powf(base, exponent);
+                let value = ComplexStep::from_f64(base).powf(ComplexStep::from_f64(exponent));
+                assert_eq!(value.re.to_bits(), expected.to_bits());
+                assert_eq!(value.derivative().is_nan(), !expected.is_finite());
+            }
+        }
+        let zero = ComplexStep::from_f64(0.0);
+        let seeded = ComplexStep::seed(0.0);
+        assert_eq!(seeded.powf(zero), ComplexStep::from_f64(1.0));
+        assert!(zero.powf(seeded).derivative().is_nan());
+        assert!(
+            seeded
+                .powf(ComplexStep::from_f64(-1.0))
+                .derivative()
+                .is_nan()
+        );
     }
 
     /// The step must not perturb the primal at all: a path that branched
