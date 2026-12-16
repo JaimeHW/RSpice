@@ -119,6 +119,7 @@ pub struct FamilyFeatures {
     pub faer_parallel: bool,
     pub veriloga: bool,
     pub veriloga_native: bool,
+    pub digital_oracle: bool,
     pub veriloga_wasm_jit: bool,
     pub veriloga_builtins_base: bool,
     pub veriloga_builtins_noise: bool,
@@ -220,6 +221,7 @@ macro_rules! family_features {
             faer_parallel "faer-parallel"
             veriloga "veriloga"
             veriloga_native "veriloga-native"
+            digital_oracle "digital-oracle"
             veriloga_wasm_jit "veriloga-wasm-jit"
             veriloga_builtins_base "veriloga-builtins-base"
             veriloga_builtins_noise "veriloga-builtins-noise"
@@ -392,6 +394,7 @@ mod tests {
         assert_eq!(stated.faer_parallel, cfg!(feature = "faer-parallel"));
         assert_eq!(stated.veriloga, cfg!(feature = "veriloga"));
         assert_eq!(stated.veriloga_native, cfg!(feature = "veriloga-native"));
+        assert_eq!(stated.digital_oracle, cfg!(feature = "digital-oracle"));
         assert_eq!(
             stated.veriloga_wasm_jit,
             cfg!(feature = "veriloga-wasm-jit")

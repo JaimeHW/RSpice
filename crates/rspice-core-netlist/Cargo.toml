@@ -19,6 +19,7 @@ faer-parallel = [
 ]
 veriloga = ["rspice-core-base/veriloga"]
 veriloga-native = ["veriloga", "rspice-core-base/veriloga-native"]
+digital-oracle = ["veriloga-native", "rspice-core-base/digital-oracle"]
 veriloga-wasm-jit = ["veriloga", "rspice-core-base/veriloga-wasm-jit"]
 veriloga-builtins-base = [
     "dep:rspice-veriloga-models",

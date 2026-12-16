@@ -26,6 +26,11 @@ veriloga-native = [
     "rspice-core-base/veriloga-native",
     "rspice-core-netlist/veriloga-native",
 ]
+digital-oracle = [
+    "veriloga-native",
+    "rspice-core-base/digital-oracle",
+    "rspice-core-netlist/digital-oracle",
+]
 veriloga-wasm-jit = [
     "veriloga",
     "rspice-core-base/veriloga-wasm-jit",

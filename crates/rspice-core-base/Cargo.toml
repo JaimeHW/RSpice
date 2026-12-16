@@ -19,6 +19,7 @@ faer-parallel = [
 ]
 veriloga = []
 veriloga-native = []
+digital-oracle = ["veriloga", "veriloga-native"]
 veriloga-wasm-jit = []
 veriloga-builtins-base = []
 veriloga-builtins-noise = []

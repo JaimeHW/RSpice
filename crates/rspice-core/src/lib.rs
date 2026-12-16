@@ -265,6 +265,8 @@ mod family_features_tests {
         assert_eq!(stated.parallel, cfg!(feature = "parallel"));
         assert_eq!(stated.veriloga, cfg!(feature = "veriloga"));
         assert_eq!(stated.veriloga_native, cfg!(feature = "veriloga-native"));
+        assert_eq!(stated.digital_oracle, cfg!(feature = "digital-oracle"));
+        assert!(!stated.digital_oracle || stated.veriloga_native);
         assert_eq!(
             stated.veriloga_builtins,
             cfg!(feature = "veriloga-builtins")
