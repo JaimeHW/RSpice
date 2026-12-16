@@ -466,6 +466,19 @@ const fn qpss_admissible_generated() -> CellSupport {
     }
 }
 
+const fn envelope_admissible_veriloga() -> CellSupport {
+    CellSupport::Restricted {
+        gate: InstanceGate::HbAdmissibleVerilogA,
+        token: HB_VERILOGA_OPERATOR,
+        condition: "runtime Verilog-A memoryless equations, charge derivatives and independently carried ddt and idt. The initial carrier fixes an integral's DC output, then slow-time integration advances it with the signed carrier coefficients",
+        evidence: &[
+            "tests/veriloga/veriloga_hb/envelope.rs::runtime_envelope_carries_charge_and_derivative_history_in_slow_time",
+            "tests/veriloga/veriloga_hb/envelope.rs::runtime_envelope_integrates_slow_bias_after_the_initial_carrier",
+            "tests/veriloga/veriloga_hb/envelope.rs::runtime_envelope_refuses_unrepresented_history_by_name",
+        ],
+    }
+}
+
 const ENVELOPE_GENERATED_EVIDENCE: &[&str] = &[
     "tests/generated/generated_envelope.rs::a_generated_vbic_follows_the_same_envelope_in_both_dialects",
     "tests/generated/generated_envelope.rs::a_generated_ekv_follows_its_transient_through_both_envelopes",
@@ -785,10 +798,7 @@ pub const fn capability_cell(
             F::VerilogARuntime if matches!(analysis, A::QuasiPeriodic) => {
                 qpss_admissible_veriloga()
             }
-            F::VerilogARuntime => CellSupport::Refused {
-                token: PERIODIC_VERILOGA,
-                reason: periodic_veriloga_reason(analysis, false),
-            },
+            F::VerilogARuntime => envelope_admissible_veriloga(),
             F::VerilogAGenerated if matches!(analysis, A::QuasiPeriodic) => {
                 qpss_admissible_generated()
             }
@@ -806,7 +816,6 @@ const fn periodic_veriloga_reason(analysis: CapabilityAnalysis, generated: bool)
             "runtime Verilog-A devices without exact HB charge/noise capability metadata"
         }
         (A::Hb | A::QuasiPeriodic, true) => "generated Verilog-A compact-model equations",
-        (A::Envelope, false) => "Verilog-A integration state is not part of an envelope",
         (_, false) => "runtime Verilog-A equations have no periodic small-signal formulation",
         (_, true) => "generated Verilog-A compact-model equations",
     }
@@ -1017,6 +1026,9 @@ fn hb_operator_reason(operator: &str, analysis: CapabilityAnalysis) -> Option<&'
         // `ddt` becomes jω or an unknown of its own; `idt`, `laplace_*` and
         // `absdelay` become unknowns of their own tied by 1/(jω), H(jω) and
         // e^(-jωτ).
+        "laplace_*" | "absdelay" if matches!(analysis, CapabilityAnalysis::Envelope) => {
+            "whose slow-time filter or delay history is not represented by the envelope"
+        }
         "ddt" | "idt" | "laplace_*" | "absdelay" => return None,
         "transition" | "slew" | "cross" | "last_crossing" | "above" | "timer" => {
             "which schedules events in time that a harmonic-balance spectrum does not carry; \
@@ -1028,7 +1040,12 @@ fn hb_operator_reason(operator: &str, analysis: CapabilityAnalysis) -> Option<&'
         "zi_*" => "a sampled-data filter whose discrete state the spectrum does not carry",
         // Each sample reads its own instant; the sampler refuses a read that
         // is not periodic over the analysis period before solving.
-        "$abstime" if matches!(analysis, CapabilityAnalysis::QuasiPeriodic) => {
+        "$abstime"
+            if matches!(
+                analysis,
+                CapabilityAnalysis::QuasiPeriodic | CapabilityAnalysis::Envelope
+            ) =>
+        {
             "whose absolute time is undefined on a lattice of independent tone phases"
         }
         "$abstime" => return None,

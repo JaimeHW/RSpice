@@ -8,6 +8,9 @@ use crate::analysis::quasi_periodic::{
     solve::{JacobianEntry, envelope},
 };
 
+mod operators;
+use operators::EnvelopeEquations;
+
 impl HbSolver {
     /// Resolve a sided source event in the retained Fourier basis. The
     /// structural event equations must be prepared from the physical circuit,
@@ -31,7 +34,7 @@ impl HbSolver {
         }
         let storage = self.envelope_storage()?;
         envelope::event::transition(
-            self,
+            &mut EnvelopeEquations::new(self),
             previous,
             rows,
             config,
@@ -74,22 +77,28 @@ impl HbSolver {
         Ok(storage)
     }
 
-    /// The slow-time storage of one exact periodic network. A generated
+    /// The slow-time storage of one exact periodic network. A Verilog-A
     /// model's carried `ddt` holds `y - jω u = 0` at its output row; with
     /// the envelope's slow time `τ` it is `y - (jω + d/dτ) u = 0`, so the
     /// row stores its input with coefficient -1.
     fn envelope_network_storage(network: &ExactPeriodicNetwork) -> Result<JacobianEntry, Error> {
         match network {
-            #[cfg(feature = "veriloga-builtins-base")]
+            #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
             ExactPeriodicNetwork::VerilogAOperator {
                 input,
                 output,
                 transfer: HbOperatorTransfer::Derivative,
                 ..
             } => Ok((*output, *input, -1.0)),
-            // The row of a carried `idt`, `y - u/(jω) = 0`, has no constant
-            // slow-time storage.
-            #[cfg(feature = "veriloga-builtins-base")]
+            // The initial carrier holds an integration constant or an input
+            // mean. In slow time its output follows (jω + d/dτ)y = u.
+            #[cfg(feature = "veriloga")]
+            ExactPeriodicNetwork::VerilogAOperator {
+                output,
+                transfer: HbOperatorTransfer::Integral | HbOperatorTransfer::MeanFreeIntegral,
+                ..
+            } => Ok((*output, *output, 1.0)),
+            #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
             ExactPeriodicNetwork::VerilogAOperator { name, .. } => {
                 Err(Error::InvalidCircuit(format!(
                     "multirate Envelope does not carry the slow-time state of operator '{name}'"
@@ -118,7 +127,14 @@ impl HbSolver {
             return Err(Error::Aborted);
         }
         let storage = self.envelope_storage()?;
-        envelope::initialize(self, time, initial, &storage, limits, abort)
+        envelope::initialize(
+            &mut EnvelopeEquations::new(self),
+            time,
+            initial,
+            &storage,
+            limits,
+            abort,
+        )
     }
 
     /// Advance carrier coefficients directly in slow time. `sources` is the
@@ -145,7 +161,15 @@ impl HbSolver {
         }
         let storage = self.envelope_storage()?;
         envelope::step(
-            self, previous, time, method, config, sources, &storage, limits, abort,
+            &mut EnvelopeEquations::new(self),
+            previous,
+            time,
+            method,
+            config,
+            sources,
+            &storage,
+            limits,
+            abort,
         )
     }
 }
