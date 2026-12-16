@@ -2565,3 +2565,39 @@ fn plain_real_parameters_retain_ieee_payloads_and_time_width() {
         Err(DigitalRunError::Compile { .. })
     ));
 }
+
+#[test]
+fn standalone_localparam_evaluation_respects_wildcard_functions_and_specialized_repetition() {
+    let source = r#"
+      module calc #(parameter n=77);
+        function [1:0] high(input [2:0] arg);
+          casez (arg)
+            3'b1??: high=2;
+            3'b01?: high=1;
+            default: high=0;
+          endcase
+        endfunction
+        localparam HIT=high(3'b01x), MISS=high(3'bx10);
+        localparam WORD={4'b1000,{n{1'b0}}};
+        localparam UNIT={1'b1,{n{1'b0}}};
+        reg [3:0] quotient;
+        initial begin
+          quotient=WORD/UNIT;
+          $display("%b %b %b",HIT,MISS,quotient);
+        end
+      endmodule
+      module top; calc #(104) u(); endmodule
+    "#;
+    let options = HdlTestbenchOptions {
+        verilog_mode: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        stdout(&testbench(&[("unit.v", source)], &options)),
+        "01 00 1000\n"
+    );
+    let invalid = source.replace("calc #(104)", "calc #(-1)");
+    assert!(
+        run_digital_testbench(&[(std::path::PathBuf::from("bad.v"), invalid)], &options).is_err()
+    );
+}
