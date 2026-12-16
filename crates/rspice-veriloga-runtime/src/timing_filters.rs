@@ -252,7 +252,7 @@ impl TransitionFilter {
                 output: input,
                 time,
                 active: None,
-                pending: Arc::new(VecDeque::new()),
+                pending: state.pending,
                 initialized: true,
             };
             return Ok((
@@ -302,7 +302,9 @@ impl TransitionFilter {
             };
             state.input = input;
             if delay == 0.0 {
-                Arc::make_mut(&mut state.pending).clear();
+                if !state.pending.is_empty() {
+                    Arc::make_mut(&mut state.pending).clear();
+                }
                 input_coefficient = Self::apply_transition(&mut state, event)?;
             } else {
                 let pending = Arc::make_mut(&mut state.pending);
@@ -338,10 +340,11 @@ impl TransitionFilter {
             };
         }
         state.time = time;
+        let output = state.output;
         Ok((
-            state.clone(),
+            state,
             StatefulEvaluation {
-                output: state.output,
+                output,
                 input_coefficient,
             },
             refinement,
@@ -498,14 +501,14 @@ impl TransitionFilter {
         fall_time: f64,
     ) -> Result<f64, String> {
         Self::validate_operands(input, time, delay, rise_time, fall_time)?;
-        self.candidate = TransitionState {
-            input,
-            output: input,
-            time,
-            active: None,
-            pending: Arc::new(VecDeque::new()),
-            initialized: true,
-        };
+        self.candidate.input = input;
+        self.candidate.output = input;
+        self.candidate.time = time;
+        self.candidate.active = None;
+        if !self.candidate.pending.is_empty() {
+            self.candidate.pending = Arc::new(VecDeque::new());
+        }
+        self.candidate.initialized = true;
         self.candidate_refinement = None;
         self.candidate_valid = true;
         Ok(input)
@@ -536,7 +539,15 @@ impl TransitionFilter {
         if !self.candidate_valid {
             return Ok(());
         }
-        Self::validate_checkpoint(&Self::checkpoint_from_state(&self.candidate))?;
+        let state = &self.candidate;
+        Self::validate_state(
+            state.input,
+            state.output,
+            state.time,
+            state.initialized,
+            state.active,
+            state.pending.iter(),
+        )?;
         if self.candidate.time != accepted_time {
             return Err(format!(
                 "transition candidate time {} does not equal accepted time {accepted_time}",
@@ -595,21 +606,36 @@ impl TransitionFilter {
     }
 
     pub fn validate_checkpoint(checkpoint: &TransitionCheckpoint) -> Result<(), String> {
-        if [checkpoint.input, checkpoint.output, checkpoint.time]
-            .iter()
-            .any(|value| !value.is_finite())
-        {
+        Self::validate_state(
+            checkpoint.input,
+            checkpoint.output,
+            checkpoint.time,
+            checkpoint.initialized,
+            checkpoint.active,
+            checkpoint.pending.iter(),
+        )
+    }
+
+    // The speculative queue is shared with the accepted state. Validation
+    // can visit it directly without materializing a persistent checkpoint.
+    fn validate_state<'a>(
+        input: f64,
+        output: f64,
+        time: f64,
+        initialized: bool,
+        active: Option<TransitionSegmentCheckpoint>,
+        pending: impl ExactSizeIterator<Item = &'a PendingTransitionCheckpoint>,
+    ) -> Result<(), String> {
+        if [input, output, time].iter().any(|value| !value.is_finite()) {
             return Err("transition accepted state is not finite".into());
         }
-        if checkpoint.time < 0.0 {
+        if time < 0.0 {
             return Err("transition accepted time is negative".into());
         }
-        if !checkpoint.initialized
-            && (checkpoint.active.is_some() || !checkpoint.pending.is_empty())
-        {
+        if !initialized && (active.is_some() || pending.len() != 0) {
             return Err("uninitialized transition contains active or pending state".into());
         }
-        if let Some(active) = checkpoint.active
+        if let Some(active) = active
             && ([
                 active.origin_time,
                 active.origin_value,
@@ -618,13 +644,13 @@ impl TransitionFilter {
             ]
             .iter()
             .any(|value| !value.is_finite())
-                || active.end_time <= checkpoint.time
+                || active.end_time <= time
                 || active.end_time <= active.origin_time)
         {
             return Err("transition active segment has invalid corners".into());
         }
-        let mut previous = checkpoint.time;
-        for event in &checkpoint.pending {
+        let mut previous = time;
+        for event in pending {
             if [
                 event.start_time,
                 event.destination,
@@ -1000,6 +1026,22 @@ mod tests {
         rise: 0.5,
         fall: 0.5,
     };
+
+    #[test]
+    fn empty_transition_queue_is_shared_across_newton_retries() {
+        let mut filter = TransitionFilter::new();
+        let queue = filter.candidate.pending.clone();
+        for x in [1., 2., 0.] {
+            filter.eval_operating_point(x, 0., 0., 1., 1.).unwrap();
+            assert!(std::sync::Arc::ptr_eq(&queue, &filter.candidate.pending));
+        }
+        filter.promote_operating_point_candidate();
+        for x in [0., 1., 2.] {
+            filter.eval(x, 1., 0., 1., 1.).unwrap();
+            filter.validate_commit(1.).unwrap();
+            assert!(std::sync::Arc::ptr_eq(&queue, &filter.candidate.pending));
+        }
+    }
 
     #[test]
     fn transition_candidate_reports_branch_exact_input_coefficient() {
