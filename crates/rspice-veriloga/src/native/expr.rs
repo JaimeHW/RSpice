@@ -9951,6 +9951,7 @@ mod tests {
         };
         let analyzed = AnalyzedModule {
             elaboration_warnings: Vec::new(),
+            coupled_laplace_sites: Default::default(),
             physical_nodes: Default::default(),
             hierarchical_connections: false,
             name: module_name.into(),

@@ -1348,6 +1348,7 @@ impl SemanticAnalyzer {
         self.digital_selector_constants = DigitalConstants::from_module(module);
         let mut analyzed = AnalyzedModule {
             elaboration_warnings: Vec::new(),
+            coupled_laplace_sites: Default::default(),
             physical_nodes,
             hierarchical_connections: false,
             name: module.name.clone(),

@@ -129,6 +129,11 @@ impl SemanticAnalyzer {
         // x' = A^T x + C^T u, y = x[last] + D u. Each row needs at most
         // the preceding state, the dynamic output and the input. Each
         // unknown uses the same charge and history as an implicit idt.
+        // The private ddt states share this call's span. Record only poles
+        // that remain after exact cancellation, never an ordinary filter.
+        module
+            .coupled_laplace_sites
+            .insert((span.source.raw(), span.start, span.end), call.name.clone());
         let order = realization.c.len();
         let mut states = Vec::with_capacity(order);
         for _ in 0..order {

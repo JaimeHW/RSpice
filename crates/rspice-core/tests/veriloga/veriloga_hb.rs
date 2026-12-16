@@ -268,6 +268,11 @@ fn harmonic_balance_refuses_each_operator_family_by_name() {
             "I(out) <+ 1.0e-3 * laplace_nd(V(in), '{1.0}, '{0.0, 1.0e-6});",
             true,
         ),
+        (
+            "laplace_np",
+            "I(out) <+ 1.0e-3 * laplace_np(V(in), '{1.0}, '{0.0, 0.0});",
+            true,
+        ),
     ] {
         let module = "va_hb_refused";
         let name = format!(

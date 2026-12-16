@@ -951,6 +951,12 @@ impl<'a> HierarchyElaborator<'a> {
                 },
             );
         }
+        self.flattened.coupled_laplace_sites.extend(
+            child
+                .coupled_laplace_sites
+                .iter()
+                .map(|(&span, name)| (span, name.clone())),
+        );
         for node in &child.internal_nodes {
             let name = self.fresh_name(&node.name);
             let index = self.flattened.internal_nodes.len();

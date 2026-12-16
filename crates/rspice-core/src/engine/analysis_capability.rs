@@ -996,6 +996,16 @@ fn written_operator(device: &crate::device::veriloga::VerilogADevice, operator: 
 #[cfg(feature = "veriloga")]
 fn laplace_pole_at_origin(device: &crate::device::veriloga::VerilogADevice) -> Option<String> {
     use rspice_veriloga::vm::PeriodicOperatorKind;
+    // Origin poles realized as private ddt equations have no local
+    // Laplace filter. HB still excludes these, even when a DC feedback
+    // path outside the filter can determine its integration constant.
+    if let Some(origin) = device
+        .analog_operator_origins()
+        .iter()
+        .find(|origin| origin.family == "ddt" && origin.operator.starts_with("laplace_"))
+    {
+        return Some(written_origin(origin));
+    }
     let site = device
         .periodic_operator_sites()
         .into_iter()

@@ -1398,7 +1398,18 @@ impl VerilogACompiler {
                     | canonical_ir::HirExprKind::Call { name, .. } => name,
                     _ => return None,
                 };
-                let location = locate(written.span).map(|(file, line)| (base_name(file), line));
+                // Keep the actual state family and slot, but report the
+                // operator as written before the coupled-state lowering.
+                let span = written.span;
+                let name = if name == "ddt" {
+                    executable
+                        .coupled_laplace_sites
+                        .get(&(span.source_file_id, span.start, span.end))
+                        .unwrap_or(name)
+                } else {
+                    name
+                };
+                let location = locate(span).map(|(file, line)| (base_name(file), line));
                 Some(codegen::AnalogOperatorOrigin {
                     operator: name
                         .strip_prefix('$')

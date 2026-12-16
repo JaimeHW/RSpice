@@ -76,6 +76,8 @@ pub struct SemanticWarningSite {
 pub struct AnalyzedModule {
     /// Source-located findings produced only after selecting a concrete hierarchy.
     pub elaboration_warnings: Vec<SemanticWarning>,
+    /// Authored names by source span of the ddt equations realizing origin poles.
+    pub(crate) coupled_laplace_sites: std::collections::BTreeMap<(u32, u32, u32), SmolStr>,
     pub(crate) physical_nodes: super::node_vectors::PhysicalNodes,
     /// Automatic connect bodies were materialized from this source's rules.
     pub hierarchical_connections: bool,
