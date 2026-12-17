@@ -5,6 +5,8 @@ import runpy
 import sys
 import tempfile
 import unittest
+
+import yaml
 from pathlib import Path
 
 
@@ -92,34 +94,15 @@ def workflow_job_body(workflow: str, job: str) -> str:
 
 
 def workflow_step_body(job: str, name: str) -> str:
-    """The YAML of one step of a job, up to the next step's `- name:`."""
-    body = job.split(f"- name: {name}\n", 1)
-    if len(body) != 2:
-        raise AssertionError(f"job has no step named {name!r}")
-    return body[1].split("- name:", 1)[0]
+    steps = yaml.load(job, Loader=yaml.BaseLoader)["steps"]
+    [command] = [step["run"] for step in steps if step.get("name") == name]
+    return command
 
 
-def folded_run_command(step: str) -> str:
-    """The command in a step's `run: >-` scalar, without what follows the block.
-
-    The block ends at a blank line, a dedent, or a comment. Splitting on the
-    next `- name:` instead leaves any comment written above the following step
-    inside the text, and one apostrophe in such a comment is enough to make
-    `shlex` report an unterminated quote over the whole command.
-    """
-    tail = step.split("run: >-", 1)[1].split("\n")[1:]
-    indent = None
-    collected = []
-    for line in tail:
-        if not line.strip() or line.lstrip().startswith("#"):
-            break
-        width = len(line) - len(line.lstrip())
-        if indent is None:
-            indent = width
-        if width < indent:
-            break
-        collected.append(line.strip())
-    return " ".join(collected)
+def workflows():
+    # Preserve YAML 1.2 strings such as the 'on' key and the 'false' action input.
+    for path in sorted((ROOT / ".github/workflows").glob("*.y*ml")):
+        yield path.name, yaml.load(path.read_bytes(), Loader=yaml.BaseLoader)
 
 
 def cfg_predicates(source: str) -> list[str]:
@@ -288,7 +271,7 @@ class BrowserJitGateTests(unittest.TestCase):
 class CiConfigurationTests(unittest.TestCase):
     def test_veriloga_followup_ci_contract(self):
         ci = read_text(".github/workflows/ci.yml")
-        nightly = read_text(".github/workflows/nightly.yml")
+        nightly = read_text(".github/workflows/nightly-qualification.yml")
         native = workflow_job_body(ci, "test-linux-native")
         followup = workflow_job_body(nightly, "veriloga-followup")
         release = workflow_job_body(nightly, "release-build")
@@ -307,9 +290,11 @@ class CiConfigurationTests(unittest.TestCase):
 
     def test_veriloga_release_capture_requires_all_raw_files_in_ordinal_order(self):
         import hashlib
-        release = workflow_job_body(read_text(".github/workflows/nightly.yml"), "release-build")
-        self.assertIn("--bin rspice-app --bin rspice --bin rspice-veriloga-golden", release)
-        self.assertIn("rspice-conformance/veriloga-builtins", release)
+        release = workflow_job_body(read_text(".github/workflows/nightly-qualification.yml"), "release-build")
+        self.assertIn("--bin rspice-app --bin rspice", release)
+        self.assertIn("rspice-app/generated-veriloga-catalog,rspice-cli/generated-veriloga-catalog", release)
+        self.assertIn("--features veriloga-builtins --bin rspice-veriloga-golden", release)
+        self.assertNotIn("rspice-conformance/veriloga-builtins", release)
         self.assertIn('capture --out "${{ runner.temp }}/veriloga-golden"', release)
         self.assertRegex(release, r"veriloga_capture\.py [^\n]+\s+[a-f0-9]{64}\b")
         gate = runpy.run_path(str(ROOT / "tools/ci/veriloga_capture.py"))
@@ -385,7 +370,7 @@ class CiConfigurationTests(unittest.TestCase):
 
     def test_veriloga_release_sar_requires_all_wires_and_exact_ticks(self):
         command = "python tools/ci/veriloga_audit.py --sar target/release/rspice"
-        release = read_text(".github/workflows/nightly.yml").split("\n  release-build:", 1)[1]
+        release = read_text(".github/workflows/nightly-qualification.yml").split("\n  release-build:", 1)[1]
         self.assertIn(f"run: {command}", release)
         gate = runpy.run_path(str(ROOT / "tools/ci/veriloga_audit.py"))
         lines = ["$timescale 1 ns $end", "$var wire 1 e eoc $end"]
@@ -453,97 +438,81 @@ class CiConfigurationTests(unittest.TestCase):
             )
 
     def test_github_actions_are_pinned_to_full_commit_shas(self) -> None:
-        workflows = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
+        def check(value):
+            if isinstance(value, list):
+                for item in value:
+                    check(item)
+            elif isinstance(value, dict):
+                action = value.get("uses", "")
+                if action and not action.startswith("./"):
+                    self.assertRegex(action, r"^[^@]+@[0-9a-f]{40}$")
+                for item in value.values():
+                    check(item)
 
-        for workflow_path in workflows:
-            workflow = workflow_path.read_text(encoding="utf-8")
-            for action in re.findall(r"uses:\s*([^#\s]+)", workflow):
-                if action.startswith("./"):
-                    continue
-                with self.subTest(workflow=workflow_path.name, action=action):
-                    self.assertIn("@", action)
-                    ref = action.rsplit("@", 1)[1]
-                    self.assertRegex(
-                        ref,
-                        r"^[0-9a-f]{40}$",
-                        "third-party actions must be pinned to immutable commits",
-                    )
+        for path, workflow in workflows():
+            with self.subTest(path=path):
+                check(workflow)
+        for path in (ROOT / ".github/actions").glob("*/action.y*ml"):
+            check(yaml.load(path.read_bytes(), Loader=yaml.BaseLoader))
 
     def test_workflows_set_minimum_token_permissions(self) -> None:
-        read_only_workflows = [
-            ".github/workflows/ci.yml",
-            ".github/workflows/nightly.yml",
-            ".github/workflows/security.yml",
-            ".github/workflows/coverage.yml",
-            ".github/workflows/native-release.yml",
-        ]
-
-        for workflow_path in read_only_workflows:
-            with self.subTest(workflow=workflow_path):
-                workflow = read_text(workflow_path)
-                self.assertRegex(workflow, r"(?m)^permissions:\n  contents: read\n")
+        publish = {"packages", "id-token"}
+        attest = {"attestations", "id-token"}
+        allowed = {
+            ("engine-component-release.yml", "publish"): publish,
+            ("publish-component-release.yml", "publish"): publish,
+            ("native-release.yml", "publish"): {"contents"},
+            ("native-release.yml", "attest"): attest,
+            ("nightly.yml", "attest"): attest,
+        }
+        for path, workflow in workflows():
+            self.assertEqual(workflow["permissions"], {"contents": "read"}, path)
+            for key, job in workflow["jobs"].items():
+                with self.subTest(workflow=path, job=key):
+                    permissions = job.get("permissions", workflow["permissions"])
+                    self.assertIsInstance(permissions, dict)
+                    for scope, value in permissions.items():
+                        if value not in ("read", "none"):
+                            self.assertEqual(value, "write")
+                            self.assertIn(scope, allowed.get((path, key), set()))
+                            self.assertFalse({"pull_request", "workflow_call"} & set(workflow["on"]))
 
     def test_rust_caches_key_on_the_dependency_build_and_save_only_from_main(self) -> None:
-        """Every rust-cache step follows the rule ci.yml states at its first.
-
-        rust-cache's own key hashes every workspace Cargo.toml and the
-        runner's environment; with it the store was rewritten on each
-        manifest edit, several times a day, and the nightly's caches were
-        evicted before the next night. Each step is therefore keyed on the
-        dependency fingerprint the step before it computes, saves from main
-        only, and a step that only reads names a key another step saves.
-        """
-        fingerprint = (
-            "      - name: Fingerprint the dependency build\n"
-            "        id: deps\n"
-            "        shell: bash\n"
-            "        run: >-\n"
-            "          echo \"digest=$({ grep -E '^(source|checksum) = ' Cargo.lock;\n"
-            "          awk '/^\\[/ { p = /^\\[profile\\./ } p' Cargo.toml;\n"
-            "          cat .cargo/config.toml rust-toolchain.toml; } | git hash-object --stdin)\"\n"
-            "          >> \"$GITHUB_OUTPUT\"\n"
-        )
-        step = re.compile(
-            re.escape(fingerprint)
-            + r"(?:      #[^\n]*\n)*"
-            + r"      - uses: Swatinem/rust-cache@[0-9a-f]{40} # v2\n"
-            + r"        with:\n"
-            + r"((?:          [^\n]*\n)+)"
-        )
-        digest = "-${{ steps.deps.outputs.digest }}"
-        saved: set[str] = set()
-        reads: list[tuple[str, str]] = []
-        for workflow_path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
-            workflow = workflow_path.read_text(encoding="utf-8")
-            blocks = step.findall(workflow)
-            with self.subTest(workflow=workflow_path.name):
-                self.assertEqual(len(blocks), workflow.count("uses: Swatinem/rust-cache@"))
-            for block in blocks:
-                options = dict(line.strip().split(": ", 1) for line in block.splitlines())
-                key = options.get("shared-key", "")
-                with self.subTest(workflow=workflow_path.name, key=key):
-                    self.assertEqual(options.get("add-rust-environment-hash-key"), "false")
-                    self.assertTrue(key.endswith(digest))
-                    prefix = key[: -len(digest)]
-                    save_if = options.get("save-if", "")
-                    # `cond && 'a' || 'b'`: the step saves `a` where save-if
-                    # repeats `cond`, and reads `b` elsewhere.
-                    chosen = re.findall(r"&& '([a-z0-9-]+)'", prefix)
-                    fallback = re.findall(r"\|\| '([a-z0-9-]+)'", prefix)
-                    if not chosen:
-                        chosen = [prefix.split("-${{", 1)[0]]
-                    if save_if == "false":
-                        names_read, names_saved = chosen + fallback, []
-                    elif save_if == "${{ github.ref == 'refs/heads/main' }}":
-                        names_read, names_saved = [], chosen + fallback
+        action = yaml.load(read_text(".github/actions/rust/action.yml"), Loader=yaml.BaseLoader)
+        setup, cache, bindgen = action["runs"]["steps"]
+        self.assertIn("git hash-object --stdin", setup["run"])
+        self.assertIn("rust-toolchain.toml", setup["run"])
+        self.assertIn("Cargo.lock", bindgen["run"])
+        self.assertEqual(cache["with"]["add-rust-environment-hash-key"], "false")
+        self.assertIn("steps.deps.outputs.digest", cache["with"]["shared-key"])
+        self.assertEqual(cache["with"]["save-if"],
+                         "${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && inputs.save == 'true' }}")
+        saved, read = set(), set()
+        for path, workflow in workflows():
+            for job in workflow["jobs"].values():
+                for step in job.get("steps", []):
+                    self.assertNotIn("Swatinem/rust-cache@", step.get("uses", ""), path)
+                    if step.get("uses") != "./.github/actions/rust":
+                        continue
+                    options = step.get("with", {})
+                    key = options.get("cache", "")
+                    if not key:
+                        continue
+                    save = options.get("save", "true")
+                    if save in ("false", "true"):
+                        (read if save == "false" else saved).add(key)
                     else:
-                        self.assertTrue(save_if.startswith("${{ github.ref == 'refs/heads/main' && "))
-                        names_read, names_saved = fallback, chosen
-                    reads.extend((workflow_path.name, name) for name in names_read)
-                    saved.update(names_saved)
-        for workflow_name, name in reads:
-            with self.subTest(workflow=workflow_name, reads=name):
-                self.assertIn(name, saved)
+                        self.assertEqual(save, "${{ runner.arch == 'ARM64' }}")
+                        self.assertEqual(key, "${{ runner.arch == 'ARM64' && 'mixed-corpus' || 'test-linux' }}")
+                        saved.add("mixed-corpus")
+                        read.add("test-linux")
+        self.assertIn("test-linux", saved)
+        self.assertFalse(read - saved, f"caches without a writer: {read - saved}")
+
+    def test_yaml_rejects_unquoted_module_filters(self):
+        for module in ("native::", "generated_veriloga_runtime::"):
+            with self.assertRaises(yaml.YAMLError):
+                yaml.load(f"run: cargo test {module} -- --exact", Loader=yaml.BaseLoader)
 
     def test_no_shipping_crate_depends_on_the_conformance_crate(self) -> None:
         """Nothing a user installs may depend on rspice-conformance.
@@ -747,7 +716,7 @@ class CiConfigurationTests(unittest.TestCase):
             for step_name in step_names:
                 with self.subTest(step=step_name):
                     step = workflow_step_body(job, step_name)
-                    command = shlex.split(folded_run_command(step))
+                    command = shlex.split(step)
 
                     self.assertEqual(
                         command[:5],

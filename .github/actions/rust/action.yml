@@ -1,0 +1,63 @@
+name: Rust workspace
+description: Install the workspace toolchain and optionally restore a dependency build
+inputs:
+  target:
+    description: Extra compilation target
+  components:
+    description: Comma-separated rustup components
+  cache:
+    description: Shared dependency build name, omitted on uncached runners
+  save:
+    description: Allow this job to populate the cache on trusted main builds
+    default: 'true'
+  bindgen:
+    description: Install wasm-bindgen-cli from the workspace lockfile
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      id: deps
+      env:
+        TARGET: ${{ inputs.target }}
+        COMPONENTS: ${{ inputs.components }}
+        CACHE: ${{ inputs.cache }}
+      run: |
+        set -euo pipefail
+        channel=$(awk -F'"' '/^channel = / { print $2 }' rust-toolchain.toml)
+        [[ $channel =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+        flags=()
+        if [[ -n "$TARGET" ]]; then flags+=(--target "$TARGET"); fi
+        if [[ -n "$COMPONENTS" ]]; then flags+=(--component "$COMPONENTS"); fi
+        rustup toolchain install "$channel" --profile minimal "${flags[@]}"
+        echo "$RUNNER_OS $RUNNER_ARCH ${ImageOS:-} ${ImageVersion:-}"
+        rustc -vV
+        cargo -V
+        if [[ -n "$CACHE" ]]; then
+          # Preserve the old keys. Workspace crates are never cached.
+          if [[ $CACHE == supply-tools-* ]]; then
+            digest=$channel
+          else
+            digest=$({
+              grep -E '^(source|checksum) = ' Cargo.lock
+              awk '/^\[/ { p = /^\[profile\./ } p' Cargo.toml
+              cat .cargo/config.toml rust-toolchain.toml
+            } | git hash-object --stdin)
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Rust cache $CACHE-$digest"
+        fi
+    - if: inputs.cache != ''
+      uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
+      with:
+        shared-key: ${{ inputs.cache }}-${{ steps.deps.outputs.digest }}
+        add-rust-environment-hash-key: false
+        cache-targets: ${{ !startsWith(inputs.cache, 'supply-tools-') }}
+        save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && inputs.save == 'true' }}
+    - if: inputs.bindgen == 'true'
+      shell: bash
+      run: |
+        version=$(awk -F'"' '$2 == "wasm-bindgen" && /^name = / {getline; print $2}' Cargo.lock)
+        [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+        cargo install wasm-bindgen-cli --version "=$version" --locked
+        wasm-bindgen --version
