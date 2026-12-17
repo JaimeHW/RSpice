@@ -1196,7 +1196,7 @@ impl AnalysisResultDocument {
         }
 
         let mut catalog = Vec::with_capacity(first.contribution_catalog.len());
-        for identity in &first.contribution_catalog {
+        for identity in first.contribution_catalog.iter() {
             super::check_abort(abort)?;
             catalog.push(NoiseSourceIdentityDocument {
                 device: identity.device.clone(),
@@ -1290,7 +1290,7 @@ impl AnalysisResultDocument {
 
         let payload = NoisePayload {
             contribution_catalog: catalog,
-            mechanisms_unavailable: first.mechanisms_unavailable.clone(),
+            mechanisms_unavailable: first.mechanisms_unavailable.to_vec(),
             contributions,
         };
         Ok(
@@ -4290,8 +4290,8 @@ fn complex_frequency_sweep<T>(
     location: &'static str,
     points: &[T],
     frequency: impl Fn(&T) -> Value,
-    voltages: impl Fn(&T) -> (&Vec<String>, &Vec<Complex64>),
-    currents: impl Fn(&T) -> (&Vec<String>, &Vec<Complex64>),
+    voltages: impl Fn(&T) -> (&[String], &[Complex64]),
+    currents: impl Fn(&T) -> (&[String], &[Complex64]),
     qualifier: Option<SeriesQualifier>,
 ) -> Result<(ResultAxis, Vec<ResultSignal>), ResultDocumentError> {
     complex_frequency_sweep_with_abort(
@@ -4309,8 +4309,8 @@ fn complex_frequency_sweep_with_abort<T>(
     location: &'static str,
     points: &[T],
     frequency: impl Fn(&T) -> Value,
-    voltages: impl Fn(&T) -> (&Vec<String>, &Vec<Complex64>),
-    currents: impl Fn(&T) -> (&Vec<String>, &Vec<Complex64>),
+    voltages: impl Fn(&T) -> (&[String], &[Complex64]),
+    currents: impl Fn(&T) -> (&[String], &[Complex64]),
     qualifier: Option<SeriesQualifier>,
     abort: &dyn crate::AbortSignal,
 ) -> Result<(ResultAxis, Vec<ResultSignal>), ResultDocumentError> {

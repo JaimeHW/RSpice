@@ -4,10 +4,10 @@ use rspice_core::execution::{AnalysisInstanceId, AnalysisKind, AnalysisResultDoc
 
 fn fixture() -> serde_json::Value {
     let points = [AcResult {
-        unlisted_labels: Vec::new(),
+        unlisted_labels: Default::default(),
         frequency: 10.0,
-        node_names: vec!["out".into()],
-        branch_names: vec![],
+        node_names: vec!["out".into()].into(),
+        branch_names: Default::default(),
         voltages: vec![Complex64::new(1.0, 0.0)],
         currents: vec![],
     }];

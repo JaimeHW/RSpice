@@ -647,7 +647,7 @@ impl ControlCircuit {
             // ngspice `gnd!` is a node of its own and has a voltage.
             (Column::Ground, "v(0)".into(), SignalUnit::Volt)
         } else {
-            let names = match &dataset.result {
+            let names: &[String] = match &dataset.result {
                 ControlAnalysisResult::TransferFunction(_)
                 | ControlAnalysisResult::PoleZero(_)
                 | ControlAnalysisResult::Sensitivity(_)

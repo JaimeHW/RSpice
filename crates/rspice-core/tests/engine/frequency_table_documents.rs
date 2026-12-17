@@ -331,7 +331,9 @@ fn malformed_source_coordinates_and_signal_shapes_cannot_be_projected() {
             4 => changed.points[0]
                 .voltages
                 .push(num_complex::Complex64::new(1.0, 0.0)),
-            5 => changed.points[1].node_names[0] = "different".into(),
+            5 => {
+                std::sync::Arc::make_mut(&mut changed.points[1].node_names)[0] = "different".into()
+            }
             _ => changed.columns.clear(),
         }
         assert!(

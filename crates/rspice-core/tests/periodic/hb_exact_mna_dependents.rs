@@ -138,7 +138,7 @@ fn ordinary_ac_oracle() -> Complex64 {
         .expect("ordinary AC completes")
         .pop()
         .expect("one ordinary AC point");
-    assert_eq!(point.branch_names, ["VIN", "VDD"]);
+    assert_eq!(point.branch_names.as_ref(), ["VIN", "VDD"]);
     assert_complex_relative(
         ac_voltage(&point, "gate"),
         Complex64::new(1.0, 0.0),

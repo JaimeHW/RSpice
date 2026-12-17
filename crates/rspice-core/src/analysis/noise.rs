@@ -23,6 +23,7 @@ pub use crate::constants::PhysicalConstants;
 pub(crate) mod correlated;
 use crate::{Complex64, Value};
 pub use correlated::{Bsim4CorrelatedNoiseSample, Bsim4CorrelatedNoiseWaveform};
+use std::sync::Arc;
 
 //=============================================================================
 // Constants
@@ -1183,7 +1184,10 @@ impl NoiseInputQuantity {
     }
 }
 
-/// Noise analysis result at a single frequency
+/// Noise analysis result at a single frequency.
+///
+/// The sweep shares its immutable metadata across frequencies. When constructing
+/// a point directly, convert name and catalog vectors with `.into()`.
 #[derive(Debug, Clone)]
 pub struct NoiseResult {
     /// Selected independent source quantity; absent for output-only execution.
@@ -1191,9 +1195,9 @@ pub struct NoiseResult {
     /// Frequency (Hz)
     pub frequency: Value,
     /// Stable node names aligned with `voltages`.
-    pub node_names: Vec<String>,
+    pub node_names: Arc<[String]>,
     /// Stable branch names aligned with `currents`.
-    pub branch_names: Vec<String>,
+    pub branch_names: Arc<[String]>,
     /// Ordinary complex small-signal node voltages at this frequency.
     pub voltages: Vec<Complex64>,
     /// Ordinary complex small-signal branch currents at this frequency.
@@ -1213,14 +1217,14 @@ pub struct NoiseResult {
     /// Valid contribution identities exported by the device models.  This
     /// catalog is independent of operating-point activation so a valid zero
     /// mechanism remains distinguishable from an unknown mechanism.
-    pub contribution_catalog: Vec<NoiseSourceIdentity>,
+    pub contribution_catalog: Arc<[NoiseSourceIdentity]>,
     /// Generated Verilog-A instances this build compiled without their noise
     /// schedules.  Such an instance contributes nothing and exports no
     /// mechanism, which is a build configuration rather than a deck the
     /// simulator does not understand, so a probe against one is answered with
     /// [`NoiseContributionProbeError::MechanismsUnavailable`] instead of being
     /// mistaken for a device the netlist does not contain.
-    pub mechanisms_unavailable: Vec<String>,
+    pub mechanisms_unavailable: Arc<[String]>,
     /// Individual noise contributions from each source
     pub contributions: Vec<NoiseContribution>,
 }
@@ -2577,8 +2581,8 @@ mod summary_tests {
         NoiseResult {
             input_quantity: None,
             frequency,
-            node_names: Vec::new(),
-            branch_names: Vec::new(),
+            node_names: Default::default(),
+            branch_names: Default::default(),
             voltages: Vec::new(),
             currents: Vec::new(),
             output_noise_density,
@@ -2588,7 +2592,7 @@ mod summary_tests {
                 .iter()
                 .map(|contribution| contribution.identity.clone())
                 .collect(),
-            mechanisms_unavailable: Vec::new(),
+            mechanisms_unavailable: Default::default(),
             contributions,
         }
     }
@@ -2597,8 +2601,8 @@ mod summary_tests {
         NoiseResult {
             input_quantity: None,
             frequency,
-            node_names: Vec::new(),
-            branch_names: Vec::new(),
+            node_names: Default::default(),
+            branch_names: Default::default(),
             voltages: Vec::new(),
             currents: Vec::new(),
             output_noise_density: r1 + d1,
@@ -2607,8 +2611,9 @@ mod summary_tests {
             contribution_catalog: vec![
                 NoiseSourceIdentity::device("r1"),
                 NoiseSourceIdentity::device("d1"),
-            ],
-            mechanisms_unavailable: Vec::new(),
+            ]
+            .into(),
+            mechanisms_unavailable: Default::default(),
             contributions: vec![
                 NoiseContribution {
                     identity: NoiseSourceIdentity::device("r1"),
@@ -2731,8 +2736,8 @@ mod summary_tests {
         let make_result = |frequency| NoiseResult {
             input_quantity: None,
             frequency,
-            node_names: Vec::new(),
-            branch_names: Vec::new(),
+            node_names: Default::default(),
+            branch_names: Default::default(),
             voltages: Vec::new(),
             currents: Vec::new(),
             output_noise_density: 4.0,
@@ -2741,8 +2746,9 @@ mod summary_tests {
             contribution_catalog: vec![
                 NoiseSourceIdentity::mechanism("M1", "rd"),
                 NoiseSourceIdentity::mechanism("M1", "rs"),
-            ],
-            mechanisms_unavailable: Vec::new(),
+            ]
+            .into(),
+            mechanisms_unavailable: Default::default(),
             contributions: vec![
                 NoiseContribution {
                     identity: NoiseSourceIdentity::mechanism("M1", "rd"),

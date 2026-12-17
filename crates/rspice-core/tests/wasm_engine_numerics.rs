@@ -904,15 +904,15 @@ fn integrated_noise_contribution_range_and_ranking_in_wasm() {
         let left = NoiseResult {
             input_quantity: None,
             frequency: 0.0,
-            node_names: Vec::new(),
-            branch_names: Vec::new(),
+            node_names: Default::default(),
+            branch_names: Default::default(),
             voltages: Vec::new(),
             currents: Vec::new(),
             output_noise_density: small + large,
             input_referred_density: small + large,
             input_gain_squared: 1.0,
-            contribution_catalog: Vec::new(),
-            mechanisms_unavailable: Vec::new(),
+            contribution_catalog: Default::default(),
+            mechanisms_unavailable: Default::default(),
             contributions: [("A", small), ("Z", large)]
                 .map(|(name, density)| NoiseContribution {
                     identity: NoiseSourceIdentity::device(name),

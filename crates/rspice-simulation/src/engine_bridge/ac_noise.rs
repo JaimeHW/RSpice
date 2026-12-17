@@ -411,7 +411,7 @@ fn validate_ac_results(
     if first
         .node_names
         .iter()
-        .chain(&first.branch_names)
+        .chain(first.branch_names.iter())
         .any(|name| name.trim().is_empty())
     {
         return Err(SimulationError::SolverError(
@@ -491,7 +491,7 @@ fn validate_noise_results(results: &[NoiseResult]) -> Result<(), SimulationError
     if first
         .node_names
         .iter()
-        .chain(&first.branch_names)
+        .chain(first.branch_names.iter())
         .any(|name| name.trim().is_empty())
     {
         return Err(SimulationError::SolverError(
@@ -720,10 +720,10 @@ R3 n 0 3k
     #[test]
     fn ac_result_shape_mismatch_is_a_terminal_error() {
         let point = rspice_core::analysis::AcResult {
-            unlisted_labels: Vec::new(),
+            unlisted_labels: Default::default(),
             frequency: 1.0e3,
-            node_names: vec!["out".to_owned()],
-            branch_names: Vec::new(),
+            node_names: vec!["out".to_owned()].into(),
+            branch_names: Default::default(),
             voltages: Vec::new(),
             currents: Vec::new(),
         };
@@ -823,15 +823,15 @@ R3 n 0 3k
         let point = NoiseResult {
             input_quantity: None,
             frequency: 1.0e3,
-            node_names: Vec::new(),
-            branch_names: Vec::new(),
+            node_names: Default::default(),
+            branch_names: Default::default(),
             voltages: Vec::new(),
             currents: Vec::new(),
             output_noise_density: 7.0,
             input_referred_density: 11.0,
             input_gain_squared: 1.0,
-            contribution_catalog: vec![thermal.clone(), flicker.clone()],
-            mechanisms_unavailable: Vec::new(),
+            contribution_catalog: vec![thermal.clone(), flicker.clone()].into(),
+            mechanisms_unavailable: Default::default(),
             contributions: vec![
                 NoiseContribution {
                     identity: thermal,
@@ -880,15 +880,15 @@ R3 n 0 3k
         let point = NoiseResult {
             input_quantity: None,
             frequency: 1.0e3,
-            node_names: Vec::new(),
-            branch_names: Vec::new(),
+            node_names: Default::default(),
+            branch_names: Default::default(),
             voltages: Vec::new(),
             currents: Vec::new(),
             output_noise_density: 1.0,
             input_referred_density: 1.0,
             input_gain_squared: 1.0,
-            contribution_catalog: vec![thermal.clone()],
-            mechanisms_unavailable: Vec::new(),
+            contribution_catalog: vec![thermal.clone()].into(),
+            mechanisms_unavailable: Default::default(),
             contributions: vec![NoiseContribution {
                 identity: thermal,
                 noise_type: NoiseSourceType::Thermal,
@@ -899,7 +899,7 @@ R3 n 0 3k
         };
         let mut second = point.clone();
         second.frequency = 2.0e3;
-        second.contribution_catalog = vec![NoiseSourceIdentity::mechanism("M2", "thermal")];
+        second.contribution_catalog = vec![NoiseSourceIdentity::mechanism("M2", "thermal")].into();
 
         let error = collect_noise_series(&[point, second], true, &NoAbort)
             .expect_err("catalog drift must not produce sparse zero-filled contributor traces");

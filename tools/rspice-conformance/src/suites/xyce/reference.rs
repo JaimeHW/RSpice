@@ -2870,6 +2870,8 @@ impl XyceTestRunner {
             }
             branch_names.push(branch.device_name.clone());
         }
+        let node_names: std::sync::Arc<[String]> = node_names.into();
+        let branch_names: std::sync::Arc<[String]> = branch_names.into();
         let project_coefficient =
             |kind: &str, name: &str, coefficients: &[Complex64], signed_harmonic: isize| {
                 let harmonic = signed_harmonic.unsigned_abs();
@@ -2922,7 +2924,7 @@ impl XyceTestRunner {
                 .collect::<Result<Vec<_>, String>>()?;
             let frequency = signed_harmonic as Value * result.fundamental_freq;
             let ac_result = AcResult {
-                unlisted_labels: Vec::new(),
+                unlisted_labels: Default::default(),
                 frequency,
                 node_names: node_names.clone(),
                 branch_names: branch_names.clone(),

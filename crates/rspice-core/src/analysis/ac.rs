@@ -5,6 +5,7 @@ use crate::Value;
 use crate::abort_signal::{AbortSignal, NoAbort};
 use crate::analysis::frequency_grid::FrequencyGridError;
 use crate::netlist::FreqVariation;
+use std::sync::Arc;
 
 /// Endpoint tolerance scale for the sweep loop; ngspice's acan.c derives
 /// it from CKTreltol (default 1e-3) so the final multiplicative step
@@ -374,15 +375,18 @@ fn ensure_not_aborted(abort: &dyn AbortSignal) -> Result<(), FrequencyGridError>
     }
 }
 
-/// AC analysis result at a single frequency
+/// AC analysis result at a single frequency.
+///
+/// The sweep shares its immutable metadata across frequencies. When constructing
+/// a point directly, convert name and label vectors with `.into()`.
 #[derive(Debug, Clone)]
 pub struct AcResult {
     /// Frequency
     pub frequency: Value,
     /// Stable node names aligned with `voltages`
-    pub node_names: Vec<String>,
+    pub node_names: Arc<[String]>,
     /// Stable branch names aligned with `currents`
-    pub branch_names: Vec<String>,
+    pub branch_names: Arc<[String]>,
     /// Complex node voltages
     pub voltages: Vec<Complex64>,
     /// Complex branch currents
@@ -392,7 +396,7 @@ pub struct AcResult {
     /// `X1:ip`, the current the meter `X1:p` lists. A lookup finds it; a
     /// listing of the sweep's columns leaves it out. Empty when no branch is
     /// one.
-    pub unlisted_labels: Vec<bool>,
+    pub unlisted_labels: Arc<[bool]>,
 }
 
 impl AcResult {
@@ -424,7 +428,7 @@ impl AcResult {
                 .iter()
                 .filter_map(|&index| self.currents.get(index).copied())
                 .collect(),
-            unlisted_labels: Vec::new(),
+            unlisted_labels: Default::default(),
         })
     }
 

@@ -1243,7 +1243,7 @@ mod tests {
         branches: &[(&str, Complex64)],
     ) -> AcResult {
         AcResult {
-            unlisted_labels: Vec::new(),
+            unlisted_labels: Default::default(),
             frequency,
             node_names: nodes.iter().map(|(name, _)| (*name).to_string()).collect(),
             branch_names: branches
@@ -1539,14 +1539,14 @@ mod tests {
         );
 
         let mut missing_branch = first.clone();
-        missing_branch.branch_names.clear();
+        missing_branch.branch_names = Default::default();
         missing_branch.currents.clear();
         let error = ac_signals(&[first.clone(), missing_branch])
             .expect_err("missing AC current must not become a zero");
         assert!(error.to_string().contains("missing [I(V1)]"));
 
         let mut unnamed = first;
-        unnamed.node_names[0] = "V( )".to_string();
+        std::sync::Arc::make_mut(&mut unnamed.node_names)[0] = "V( )".to_string();
         let error = ac_signals(&[unnamed])
             .expect_err("empty canonical AC names must not fall back to ordinals");
         assert!(error.to_string().contains("empty node name"));

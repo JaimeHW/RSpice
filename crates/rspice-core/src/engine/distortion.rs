@@ -8,6 +8,7 @@
 
 mod refinement;
 use refinement::{DerivativeEstimate, OperatorSample, refine};
+use std::sync::Arc;
 
 use super::{Engine, SimulationError};
 use crate::abort_signal::AbortSignal;
@@ -81,8 +82,8 @@ impl Engine {
             frequencies.len(),
             response_count.saturating_mul(response_values),
         )?;
-        let node_names = circuit.node_names_sorted();
-        let branch_names = circuit.branch_names_sorted();
+        let node_names: Arc<[String]> = circuit.node_names_sorted().into();
+        let branch_names: Arc<[String]> = circuit.branch_names_sorted().into();
         let mut points = Vec::with_capacity(frequencies.len());
 
         for (index, &f1) in frequencies.iter().enumerate() {
@@ -242,8 +243,8 @@ impl VolterraContext<'_> {
         f1: Value,
         h1: &[Complex64],
         fundamental_f1: AcResult,
-        node_names: &[String],
-        branch_names: &[String],
+        node_names: &Arc<[String]>,
+        branch_names: &Arc<[String]>,
     ) -> Result<DistortionPointResult, SimulationError> {
         let forcing_2f1 = self.second_order_forcing(2.0 * f1, h1, h1)?;
         let h11 = self.solve_forcing(2.0 * f1, &forcing_2f1)?;
@@ -294,8 +295,8 @@ impl VolterraContext<'_> {
         h1: &[Complex64],
         rhs_f2: &[Complex64],
         fundamental_f1: AcResult,
-        node_names: &[String],
-        branch_names: &[String],
+        node_names: &Arc<[String]>,
+        branch_names: &Arc<[String]>,
     ) -> Result<DistortionPointResult, SimulationError> {
         let h2 = self.solve(f2, rhs_f2)?;
         let h2_conjugate = conjugate_vector(&h2);
@@ -698,8 +699,8 @@ fn normalize_real_direction(
 #[derive(Clone, Copy)]
 struct DistortionNaming<'a> {
     num_nodes: usize,
-    node_names: &'a [String],
-    branch_names: &'a [String],
+    node_names: &'a Arc<[String]>,
+    branch_names: &'a Arc<[String]>,
 }
 
 fn make_product_result(
@@ -764,10 +765,10 @@ fn make_ac_result(
         2.0 * PI * frequency,
     );
     AcResult {
-        unlisted_labels: Vec::new(),
+        unlisted_labels: Default::default(),
         frequency,
-        node_names: node_names.to_vec(),
-        branch_names: branch_names.to_vec(),
+        node_names: node_names.clone(),
+        branch_names: branch_names.clone(),
         voltages,
         currents,
     }

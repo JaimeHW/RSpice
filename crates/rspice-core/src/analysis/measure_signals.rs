@@ -8350,10 +8350,10 @@ mod tests {
         let netlist = Netlist::parse("* sweep projection\n.MEAS AC_CONT a FIND TIME AT=1.5\n.MEAS NOISE_CONT n FIND TIME AT=1.5\n.END\n").unwrap();
         let mut limits = ResourceLimits::default().with(|limits| limits.max_result_values = 13);
         let point = |frequency| AcResult {
-            unlisted_labels: Vec::new(),
+            unlisted_labels: Default::default(),
             frequency,
-            node_names: vec!["out".into()],
-            branch_names: Vec::new(),
+            node_names: vec!["out".into()].into(),
+            branch_names: Default::default(),
             voltages: vec![crate::Complex64::new(1.0, 0.0)],
             currents: Vec::new(),
         };
@@ -11381,10 +11381,10 @@ mod tests {
     #[test]
     fn ac_series_exposes_derived_real_quantities() {
         let point = |freq: f64, voltage: crate::Complex64| AcResult {
-            unlisted_labels: Vec::new(),
+            unlisted_labels: Default::default(),
             frequency: freq,
-            node_names: vec!["out".to_string()],
-            branch_names: vec![],
+            node_names: vec!["out".to_string()].into(),
+            branch_names: Default::default(),
             voltages: vec![voltage],
             currents: vec![],
         };
@@ -11409,10 +11409,10 @@ mod tests {
     #[test]
     fn ac_series_rejects_missing_branch_values_instead_of_zero_filling() {
         let point = |frequency, current| AcResult {
-            unlisted_labels: Vec::new(),
+            unlisted_labels: Default::default(),
             frequency,
-            node_names: vec!["out".to_string()],
-            branch_names: vec!["V1".to_string()],
+            node_names: vec!["out".to_string()].into(),
+            branch_names: vec!["V1".to_string()].into(),
             voltages: vec![crate::Complex64::new(1.0, 0.0)],
             currents: vec![current],
         };
@@ -11440,16 +11440,16 @@ mod tests {
     #[test]
     fn ac_series_rejects_changed_signal_names_with_the_same_shape() {
         let first = AcResult {
-            unlisted_labels: Vec::new(),
+            unlisted_labels: Default::default(),
             frequency: 1.0,
-            node_names: vec!["out".to_string()],
-            branch_names: Vec::new(),
+            node_names: vec!["out".to_string()].into(),
+            branch_names: Default::default(),
             voltages: vec![crate::Complex64::new(1.0, 0.0)],
             currents: Vec::new(),
         };
         let mut changed = first.clone();
         changed.frequency = 2.0;
-        changed.node_names[0] = "other".to_string();
+        std::sync::Arc::make_mut(&mut changed.node_names)[0] = "other".to_string();
 
         let error = AcSweepSeries::from_sweep(&[first, changed])
             .err()
@@ -11472,10 +11472,10 @@ mod tests {
         )
         .expect("hierarchical current equation parses");
         let point = |frequency, current| AcResult {
-            unlisted_labels: Vec::new(),
+            unlisted_labels: Default::default(),
             frequency,
-            node_names: Vec::new(),
-            branch_names: vec!["X1.V1".to_string()],
+            node_names: Default::default(),
+            branch_names: vec!["X1.V1".to_string()].into(),
             voltages: Vec::new(),
             currents: vec![current],
         };
@@ -11504,10 +11504,10 @@ mod tests {
         )
         .expect("AC_CONT deck parses");
         let point = |frequency, real, imaginary| AcResult {
-            unlisted_labels: Vec::new(),
+            unlisted_labels: Default::default(),
             frequency,
-            node_names: vec!["out".to_string()],
-            branch_names: Vec::new(),
+            node_names: vec!["out".to_string()].into(),
+            branch_names: Default::default(),
             voltages: vec![crate::Complex64::new(real, imaginary)],
             currents: Vec::new(),
         };
@@ -11540,10 +11540,10 @@ mod tests {
         use crate::config::SpiceDialect;
         let pole = crate::Complex64::new(0.5, -0.5);
         let ac = |frequency| AcResult {
-            unlisted_labels: Vec::new(),
+            unlisted_labels: Default::default(),
             frequency,
-            node_names: vec!["out".to_string()],
-            branch_names: vec!["V1".to_string()],
+            node_names: vec!["out".to_string()].into(),
+            branch_names: vec!["V1".to_string()].into(),
             voltages: vec![pole],
             currents: vec![pole],
         };
@@ -11597,10 +11597,10 @@ mod tests {
     fn a_differential_phase_measure_reads_the_decks_unit() {
         use crate::config::SpiceDialect;
         let ac = |frequency| AcResult {
-            unlisted_labels: Vec::new(),
+            unlisted_labels: Default::default(),
             frequency,
-            node_names: vec!["in".to_string(), "out".to_string()],
-            branch_names: Vec::new(),
+            node_names: vec!["in".to_string(), "out".to_string()].into(),
+            branch_names: Default::default(),
             voltages: vec![
                 crate::Complex64::new(1.0, 0.0),
                 crate::Complex64::new(0.5, -0.5),
@@ -11661,10 +11661,10 @@ mod tests {
         )
         .expect("AC accepted-row MINVAL deck parses");
         let point = |frequency, real| AcResult {
-            unlisted_labels: Vec::new(),
+            unlisted_labels: Default::default(),
             frequency,
-            node_names: vec!["out".to_string()],
-            branch_names: Vec::new(),
+            node_names: vec!["out".to_string()].into(),
+            branch_names: Default::default(),
             voltages: vec![crate::Complex64::new(real, 0.0)],
             currents: Vec::new(),
         };
@@ -11712,10 +11712,10 @@ mod tests {
         )
         .expect("AC interface deck parses");
         let point = |frequency, real, imaginary| AcResult {
-            unlisted_labels: Vec::new(),
+            unlisted_labels: Default::default(),
             frequency,
-            node_names: vec!["1".to_string()],
-            branch_names: Vec::new(),
+            node_names: vec!["1".to_string()].into(),
+            branch_names: Default::default(),
             voltages: vec![crate::Complex64::new(real, imaginary)],
             currents: Vec::new(),
         };
@@ -11776,10 +11776,10 @@ mod tests {
         )
         .expect("Xyce AC ground-decibel deck parses");
         let point = |frequency| AcResult {
-            unlisted_labels: Vec::new(),
+            unlisted_labels: Default::default(),
             frequency,
-            node_names: vec!["1".to_string()],
-            branch_names: Vec::new(),
+            node_names: vec!["1".to_string()].into(),
+            branch_names: Default::default(),
             voltages: vec![crate::Complex64::new(1.0, 0.0)],
             currents: Vec::new(),
         };
@@ -11982,10 +11982,10 @@ mod tests {
         )
         .expect("differential voltage equation deck parses");
         let point = |frequency, a: crate::Complex64, b: crate::Complex64| AcResult {
-            unlisted_labels: Vec::new(),
+            unlisted_labels: Default::default(),
             frequency,
-            node_names: vec!["a".to_string(), "b".to_string()],
-            branch_names: Vec::new(),
+            node_names: vec!["a".to_string(), "b".to_string()].into(),
+            branch_names: Default::default(),
             voltages: vec![a, b],
             currents: Vec::new(),
         };
@@ -12046,10 +12046,10 @@ mod tests {
         ))
         .expect("AC ERROR deck parses");
         let point = |frequency, magnitude| AcResult {
-            unlisted_labels: Vec::new(),
+            unlisted_labels: Default::default(),
             frequency,
-            node_names: vec!["out".to_string()],
-            branch_names: Vec::new(),
+            node_names: vec!["out".to_string()].into(),
+            branch_names: Default::default(),
             voltages: vec![crate::Complex64::new(magnitude, 0.0)],
             currents: Vec::new(),
         };
@@ -12092,10 +12092,10 @@ mod tests {
         )
         .expect("AC equations parse");
         let point = |frequency, voltage, current| AcResult {
-            unlisted_labels: Vec::new(),
+            unlisted_labels: Default::default(),
             frequency,
-            node_names: vec!["out".to_string()],
-            branch_names: vec!["V1".to_string()],
+            node_names: vec!["out".to_string()].into(),
+            branch_names: vec!["V1".to_string()].into(),
             voltages: vec![voltage],
             currents: vec![current],
         };
@@ -12168,10 +12168,10 @@ mod tests {
         )
         .expect("AC equation reference deck parses");
         let point = |frequency, magnitude| AcResult {
-            unlisted_labels: Vec::new(),
+            unlisted_labels: Default::default(),
             frequency,
-            node_names: vec!["out".to_string()],
-            branch_names: Vec::new(),
+            node_names: vec!["out".to_string()].into(),
+            branch_names: Default::default(),
             voltages: vec![crate::Complex64::new(magnitude, 0.0)],
             currents: Vec::new(),
         };
@@ -12248,11 +12248,11 @@ mod tests {
             output_noise_density: 4.0,
             input_referred_density: 9.0,
             input_gain_squared: 4.0 / 9.0,
-            contribution_catalog: Vec::new(),
-            mechanisms_unavailable: Vec::new(),
+            contribution_catalog: Default::default(),
+            mechanisms_unavailable: Default::default(),
             contributions: Vec::new(),
-            node_names: vec!["out".to_string()],
-            branch_names: vec!["V1".to_string()],
+            node_names: vec!["out".to_string()].into(),
+            branch_names: vec!["V1".to_string()].into(),
             voltages: vec![voltage],
             currents: vec![current],
         }
@@ -12275,8 +12275,9 @@ mod tests {
                 NoiseSourceIdentity::device("R4"),
                 NoiseSourceIdentity::mechanism("Q1", "IB"),
                 NoiseSourceIdentity::mechanism("Q1", "FN"),
-            ],
-            mechanisms_unavailable: Vec::new(),
+            ]
+            .into(),
+            mechanisms_unavailable: Default::default(),
             contributions: vec![
                 NoiseContribution {
                     identity: NoiseSourceIdentity::device("r4"),
@@ -12300,8 +12301,8 @@ mod tests {
                     percentage: 0.0,
                 },
             ],
-            node_names: Vec::new(),
-            branch_names: Vec::new(),
+            node_names: Default::default(),
+            branch_names: Default::default(),
             voltages: Vec::new(),
             currents: Vec::new(),
         }
@@ -12328,13 +12329,13 @@ mod tests {
             crate::Complex64::new(1.0, 0.0),
             crate::Complex64::new(0.0, 0.0),
         );
-        first.node_names = vec!["1".to_string()];
+        first.node_names = vec!["1".to_string()].into();
         let mut second = noise_point(
             20.0,
             crate::Complex64::new(3.0, 4.0),
             crate::Complex64::new(0.0, 0.0),
         );
-        second.node_names = vec!["1".to_string()];
+        second.node_names = vec!["1".to_string()].into();
         let sweep = vec![first, second];
 
         let traces = evaluate_noise_equation_measurements(&netlist, &sweep)
@@ -12489,7 +12490,7 @@ mod tests {
             noise_point_with_contributions(20.0, 2.0),
         ];
         for point in &mut sweep {
-            for identity in &mut point.contribution_catalog {
+            for identity in std::sync::Arc::make_mut(&mut point.contribution_catalog) {
                 identity.device = format!("X1.{}", identity.device);
             }
             for contribution in &mut point.contributions {
@@ -12507,7 +12508,8 @@ mod tests {
     #[test]
     fn noise_series_rejects_frequency_dependent_contribution_catalogs() {
         let mut changed = noise_point_with_contributions(20.0, 2.0);
-        changed.contribution_catalog.pop();
+        changed.contribution_catalog =
+            changed.contribution_catalog[..changed.contribution_catalog.len() - 1].into();
         let error =
             NoiseSweepSeries::from_sweep(&[noise_point_with_contributions(10.0, 1.0), changed])
                 .err()

@@ -83,7 +83,7 @@ fn level2_core_ac_resolves_the_material_tangent_at_dc_bias() {
                         point.frequency,
                         point.voltages[p]
                     );
-                    assert_eq!(point.branch_names, ["V1", "L1"]);
+                    assert_eq!(point.branch_names.as_ref(), ["V1", "L1"]);
                     assert_eq!(point.currents.len(), 2);
                     assert!((point.currents[0] + point.currents[1]).norm() < 1e-12);
                     assert!((point.currents[1] - (1.0 - expected)).norm() < 1e-10);
@@ -128,7 +128,7 @@ fn shared_level2_ac_uses_all_ampere_turns_and_the_authored_core_coupling() {
                     voltage("p")
                 );
                 assert!((voltage("s") - 2.0 * expected).norm() < 1e-10);
-                assert_eq!(point.branch_names, ["V1", "L1", "L2"]);
+                assert_eq!(point.branch_names.as_ref(), ["V1", "L1", "L2"]);
                 assert_eq!(point.currents.len(), 3);
                 assert!((point.currents[0] + point.currents[1]).norm() < 1e-12);
                 assert!((point.currents[2] + expected / 2.0).norm() < 1e-10);

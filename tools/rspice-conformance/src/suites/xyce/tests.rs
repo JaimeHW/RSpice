@@ -2272,8 +2272,8 @@ fn noise_measurement_output_traces_preserve_live_occurrence_state() {
         .map(|index| rspice_core::analysis::NoiseResult {
             input_quantity: None,
             frequency: index as Value + 1.0,
-            node_names: vec!["d".to_string(), "e".to_string()],
-            branch_names: Vec::new(),
+            node_names: vec!["d".to_string(), "e".to_string()].into(),
+            branch_names: Default::default(),
             voltages: vec![
                 num_complex::Complex64::new(d[index], 0.0),
                 num_complex::Complex64::new(e[index], 0.0),
@@ -2282,8 +2282,8 @@ fn noise_measurement_output_traces_preserve_live_occurrence_state() {
             output_noise_density: 0.0,
             input_referred_density: 0.0,
             input_gain_squared: 1.0,
-            contribution_catalog: Vec::new(),
-            mechanisms_unavailable: Vec::new(),
+            contribution_catalog: Default::default(),
+            mechanisms_unavailable: Default::default(),
             contributions: Vec::new(),
         })
         .collect::<Vec<_>>();
@@ -5827,10 +5827,10 @@ R2 b 0 2
     )
     .expect("AC accessor deck parses");
     let result = AcResult {
-        unlisted_labels: Vec::new(),
+        unlisted_labels: Default::default(),
         frequency: 1.0,
-        node_names: vec!["a".to_string(), "b".to_string()],
-        branch_names: vec!["v1".to_string()],
+        node_names: vec!["a".to_string(), "b".to_string()].into(),
+        branch_names: vec!["v1".to_string()].into(),
         voltages: vec![Complex64::new(1.0, 0.0), Complex64::new(3.0, 4.0)],
         currents: vec![Complex64::new(-3.0, -4.0)],
     };
@@ -5915,10 +5915,10 @@ R1 a 0 1
     )
     .expect("AC expression accessor deck parses");
     let result = AcResult {
-        unlisted_labels: Vec::new(),
+        unlisted_labels: Default::default(),
         frequency: 1.0,
-        node_names: vec!["a".to_string()],
-        branch_names: vec!["v1".to_string()],
+        node_names: vec!["a".to_string()].into(),
+        branch_names: vec!["v1".to_string()].into(),
         voltages: vec![Complex64::new(2.0, 0.25)],
         currents: vec![Complex64::new(-2.0, -0.25)],
     };
@@ -5949,10 +5949,10 @@ R1 a 0 1k
     )
     .expect("AC source parameter deck parses");
     let result = AcResult {
-        unlisted_labels: Vec::new(),
+        unlisted_labels: Default::default(),
         frequency: 1.0,
-        node_names: vec!["a".to_string()],
-        branch_names: Vec::new(),
+        node_names: vec!["a".to_string()].into(),
+        branch_names: Default::default(),
         voltages: vec![Complex64::new(0.0, 0.0)],
         currents: Vec::new(),
     };
@@ -7525,10 +7525,10 @@ R2 b 0 3
     )
     .expect("AC device parameter deck parses");
     let result = AcResult {
-        unlisted_labels: Vec::new(),
+        unlisted_labels: Default::default(),
         frequency: 1.0,
-        node_names: vec!["a".to_string(), "b".to_string()],
-        branch_names: Vec::new(),
+        node_names: vec!["a".to_string(), "b".to_string()].into(),
+        branch_names: Default::default(),
         voltages: vec![Complex64::new(1.0, 0.0), Complex64::new(0.0, 0.0)],
         currents: Vec::new(),
     };
@@ -17706,10 +17706,10 @@ R1 node 0 1k
         probes: vec!["V(node)".to_string()],
     };
     let results = vec![AcResult {
-        unlisted_labels: Vec::new(),
+        unlisted_labels: Default::default(),
         frequency: 10.0,
-        node_names: vec!["node".to_string()],
-        branch_names: Vec::new(),
+        node_names: vec!["node".to_string()].into(),
+        branch_names: Default::default(),
         voltages: vec![Complex64::new(1.25, -0.5)],
         currents: Vec::new(),
     }];

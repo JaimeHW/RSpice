@@ -528,10 +528,10 @@ fn missing_declared_port_node_fails_instead_of_becoming_zero_volts() {
         &[1.0],
         |_| {
             Ok::<_, String>(vec![AcResult {
-                unlisted_labels: Vec::new(),
+                unlisted_labels: Default::default(),
                 frequency: 1.0,
-                node_names: vec!["different".to_string()],
-                branch_names: Vec::new(),
+                node_names: vec!["different".to_string()].into(),
+                branch_names: Default::default(),
                 voltages: vec![Complex64::new(0.5, 0.0)],
                 currents: Vec::new(),
             }])

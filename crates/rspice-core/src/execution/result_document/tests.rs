@@ -99,18 +99,18 @@ fn device_report() -> DeviceOpReport {
 fn ac_points() -> Vec<AcResult> {
     vec![
         AcResult {
-            unlisted_labels: Vec::new(),
+            unlisted_labels: Default::default(),
             frequency: 1.0e3,
-            node_names: vec!["out".to_owned()],
-            branch_names: vec!["v1".to_owned()],
+            node_names: vec!["out".to_owned()].into(),
+            branch_names: vec!["v1".to_owned()].into(),
             voltages: vec![Complex64::new(1.0, -0.5)],
             currents: vec![Complex64::new(-1.0e-3, 2.0e-4)],
         },
         AcResult {
-            unlisted_labels: Vec::new(),
+            unlisted_labels: Default::default(),
             frequency: 1.0e4,
-            node_names: vec!["out".to_owned()],
-            branch_names: vec!["v1".to_owned()],
+            node_names: vec!["out".to_owned()].into(),
+            branch_names: vec!["v1".to_owned()].into(),
             voltages: vec![Complex64::new(0.25, -0.75)],
             currents: vec![Complex64::new(-2.0e-3, 5.0e-4)],
         },
@@ -330,29 +330,29 @@ fn noise_points() -> Vec<NoiseResult> {
         NoiseResult {
             input_quantity: None,
             frequency: 1.0e3,
-            node_names: vec!["out".to_owned()],
-            branch_names: vec!["v1".to_owned()],
+            node_names: vec!["out".to_owned()].into(),
+            branch_names: vec!["v1".to_owned()].into(),
             voltages: vec![Complex64::new(1.0, 0.0)],
             currents: vec![Complex64::new(-1.0e-3, 0.0)],
             output_noise_density: 4.0e-18,
             input_referred_density: 8.0e-18,
             input_gain_squared: 0.5,
-            contribution_catalog: vec![NoiseSourceIdentity::device("r1")],
-            mechanisms_unavailable: vec!["x1".to_owned()],
+            contribution_catalog: vec![NoiseSourceIdentity::device("r1")].into(),
+            mechanisms_unavailable: vec!["x1".to_owned()].into(),
             contributions: vec![contribution(NoiseSourceIdentity::device("r1"), 4.0e-18)],
         },
         NoiseResult {
             input_quantity: None,
             frequency: 1.0e4,
-            node_names: vec!["out".to_owned()],
-            branch_names: vec!["v1".to_owned()],
+            node_names: vec!["out".to_owned()].into(),
+            branch_names: vec!["v1".to_owned()].into(),
             voltages: vec![Complex64::new(0.5, 0.0)],
             currents: vec![Complex64::new(-2.0e-3, 0.0)],
             output_noise_density: 2.0e-18,
             input_referred_density: 4.0e-18,
             input_gain_squared: 0.5,
-            contribution_catalog: vec![NoiseSourceIdentity::device("r1")],
-            mechanisms_unavailable: vec!["x1".to_owned()],
+            contribution_catalog: vec![NoiseSourceIdentity::device("r1")].into(),
+            mechanisms_unavailable: vec!["x1".to_owned()].into(),
             // The contributor drops out at this frequency, so the document
             // must record absence rather than a zero contribution.
             contributions: Vec::new(),
@@ -382,10 +382,10 @@ fn port_noise_assembly() -> crate::analysis::s_param::PortNoiseAssembly {
 
 fn distortion_result() -> DistortionAnalysisResult {
     let response = |frequency: f64, value: Complex64| AcResult {
-        unlisted_labels: Vec::new(),
+        unlisted_labels: Default::default(),
         frequency,
-        node_names: vec!["out".to_owned()],
-        branch_names: Vec::new(),
+        node_names: vec!["out".to_owned()].into(),
+        branch_names: Default::default(),
         voltages: vec![value],
         currents: Vec::new(),
     };
@@ -1899,7 +1899,8 @@ fn noise_document_sums_a_repeated_mechanism_under_its_identity() {
         input_contribution: output * 2.0,
         percentage,
     };
-    points[0].contribution_catalog = vec![NoiseSourceIdentity::mechanism("q1", "flicker_b2_e1")];
+    points[0].contribution_catalog =
+        vec![NoiseSourceIdentity::mechanism("q1", "flicker_b2_e1")].into();
     points[0].contributions = vec![flicker(3.0e-18, 75.0), flicker(1.0e-18, 25.0)];
     let document = AnalysisResultDocument::from_noise(instance(AnalysisKind::Noise), &points)
         .unwrap()

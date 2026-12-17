@@ -358,7 +358,7 @@ fn run_base_analysis(
                     )
                 })?;
             Ok((
-                result.node_names,
+                result.node_names.to_vec(),
                 result
                     .voltages
                     .into_iter()

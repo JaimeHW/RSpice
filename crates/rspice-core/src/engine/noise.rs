@@ -2,6 +2,7 @@ mod bjt;
 mod input;
 pub(in crate::engine) use bjt::BjtNoiseProjection;
 use input::NoiseInputReference;
+use std::sync::Arc;
 mod port;
 pub(super) use port::{PortNoiseWorkspace, PreparedPortNoise, validate_port_noise_frequencies};
 
@@ -3518,13 +3519,15 @@ impl Engine {
                 crate::analysis::NoiseSourceIdentity::mechanism(&bjt.name, mechanism)
             }));
         }
-        let unique_catalog = unique_noise_catalog(contribution_catalog);
-        let mechanisms_unavailable = Self::generated_noise_schedules_missing(&circuit);
+        let unique_catalog: Arc<[NoiseSourceIdentity]> =
+            unique_noise_catalog(contribution_catalog).into();
+        let mechanisms_unavailable: Arc<[String]> =
+            Self::generated_noise_schedules_missing(&circuit).into();
 
         let num_nodes = circuit.num_nodes();
         let size = circuit.matrix_size();
-        let node_names = circuit.node_names_sorted();
-        let branch_names = circuit.branch_names_sorted();
+        let node_names: Arc<[String]> = circuit.node_names_sorted().into();
+        let branch_names: Arc<[String]> = circuit.branch_names_sorted().into();
 
         if output_pos > num_nodes {
             return Err(SimulationError::Circuit(format!(
@@ -4013,6 +4016,54 @@ mod tests {
     use super::ComplexBinAccumulator;
     use crate::Netlist;
     use crate::circuit::ResistorValues;
+
+    #[test]
+    fn noise_metadata_is_shared_within_each_sweep() {
+        use std::sync::Arc;
+
+        let netlist =
+            Netlist::parse("Noise metadata\nV1 in 0 0 AC 1\nR1 in out 1k\nC1 out 0 1n\n.end\n")
+                .unwrap();
+        let engine = Engine::default();
+        let solve = |frequencies: &[f64]| {
+            engine
+                .run_noise_named_with_input_source_and_abort(
+                    &netlist,
+                    "out",
+                    Some("0"),
+                    "V1",
+                    frequencies,
+                    300.15,
+                    &crate::abort_signal::NoAbort,
+                )
+                .unwrap()
+        };
+        let frequencies: Vec<_> = (1..=257).map(|i| i as f64 * 1e3).collect();
+        let sweep = solve(&frequencies);
+        let first = &sweep[0];
+        assert_eq!(sweep.len(), frequencies.len());
+        assert!(!first.contribution_catalog.is_empty());
+        for (point, &frequency) in sweep.iter().zip(&frequencies) {
+            assert_eq!(point.frequency, frequency);
+            assert!(Arc::ptr_eq(&first.node_names, &point.node_names));
+            assert!(Arc::ptr_eq(&first.branch_names, &point.branch_names));
+            assert!(Arc::ptr_eq(
+                &first.contribution_catalog,
+                &point.contribution_catalog
+            ));
+            assert!(Arc::ptr_eq(
+                &first.mechanisms_unavailable,
+                &point.mechanisms_unavailable
+            ));
+            assert!(point.output_noise_density > 0.0);
+        }
+        let other = solve(&frequencies[..2]);
+        assert_eq!(first.contribution_catalog, other[0].contribution_catalog);
+        assert!(!Arc::ptr_eq(
+            &first.contribution_catalog,
+            &other[0].contribution_catalog
+        ));
+    }
 
     #[test]
     fn noise_catalog_retains_first_spelling_and_distinct_mechanisms() {

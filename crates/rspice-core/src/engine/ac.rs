@@ -17,6 +17,7 @@ use crate::solver::{ComplexMatrix, SolverError, StaticMatrix};
 use crate::{CircuitData, Complex64, Netlist, NodeId, Value};
 use std::collections::VecDeque;
 use std::f64::consts::PI;
+use std::sync::Arc;
 
 /// An AC sweep and the `device:param` values of its bias point.
 type AcSweepWithBias = (Vec<AcResult>, Vec<(String, Value)>);
@@ -431,9 +432,9 @@ struct XspiceAcOutputElement<'a> {
 struct AcKept {
     nodes: Vec<usize>,
     branches: Vec<usize>,
-    node_names: Vec<String>,
-    branch_names: Vec<String>,
-    unlisted_labels: Vec<bool>,
+    node_names: Arc<[String]>,
+    branch_names: Arc<[String]>,
+    unlisted_labels: Arc<[bool]>,
 }
 
 /// The columns an AC sweep can list, before a save list chooses among them.
@@ -479,7 +480,7 @@ impl AcKept {
                 .map(|&branch| columns.branch_names[branch].clone())
                 .collect(),
             unlisted_labels: if columns.unlisted_labels.is_empty() {
-                Vec::new()
+                Default::default()
             } else {
                 branches
                     .iter()
@@ -3290,7 +3291,9 @@ impl Engine {
             unlisted_labels,
             ..
         } = columns;
-        let node_names = nodes.into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+        let node_names: Arc<[String]> = nodes.into_iter().map(|(name, _)| name).collect();
+        let branch_names: Arc<[String]> = branch_names.into();
+        let unlisted_labels: Arc<[bool]> = unlisted_labels.into();
         // Whether a Verilog-A `ac_stim` drives this sweep beside the sources.
         #[cfg(feature = "veriloga")]
         let stimulated = circuit.veriloga_devices().has_ac_stimulus();
@@ -3568,6 +3571,44 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ac_metadata_is_shared_per_sweep_for_full_and_saved_columns() {
+        let netlist = Netlist::parse(
+            "AC metadata\nV1 in 0 0 AC 1\nR1 in out 1k\nC1 out 0 1n\n.save V(out) I(V1)\n.end\n",
+        )
+        .unwrap();
+        let engine = Engine::default();
+        for count in [3, 257] {
+            let frequencies: Vec<_> = (1..=count).map(|i| i as f64 * 1e3).collect();
+            let full = engine.run_ac(&netlist, &frequencies).unwrap();
+            let saved = engine
+                .run_ac_keeping_saves_with_abort(&netlist, &frequencies, &NoAbort)
+                .unwrap();
+            assert_eq!(full[0].node_names.len(), 2);
+            assert_eq!(saved[0].node_names.len(), 1);
+            assert_eq!(saved[0].branch_names.len(), 1);
+            assert!(!Arc::ptr_eq(&full[0].branch_names, &saved[0].branch_names));
+            for sweep in [&full, &saved] {
+                assert_eq!(sweep.len(), frequencies.len());
+                let first = &sweep[0];
+                let out = first
+                    .node_names
+                    .iter()
+                    .position(|n| n.eq_ignore_ascii_case("out"))
+                    .unwrap();
+                for (point, &frequency) in sweep.iter().zip(&frequencies) {
+                    assert_eq!(point.frequency, frequency);
+                    assert!(Arc::ptr_eq(&first.node_names, &point.node_names));
+                    assert!(Arc::ptr_eq(&first.branch_names, &point.branch_names));
+                    assert!(Arc::ptr_eq(&first.unlisted_labels, &point.unlisted_labels));
+                    let expected =
+                        Complex64::new(1.0, 0.0) / Complex64::new(1.0, 2.0 * PI * frequency * 1e-6);
+                    assert!((point.voltages[out] - expected).norm() < 1e-7);
+                }
+            }
+        }
+    }
 
     #[cfg(feature = "parallel")]
     #[test]
@@ -4435,7 +4476,7 @@ mod tests {
             .run_ac(&netlist, &[1.0e3])
             .expect("AC solve succeeds");
         let point = &result[0];
-        assert_eq!(point.branch_names, ["V1", "C1"]);
+        assert_eq!(point.branch_names.as_ref(), ["V1", "C1"]);
         let current = point.currents[1];
         let omega_c = 2.0 * PI * 1.0e3 * 1.0e-6;
         let expected = Complex64::new(0.0, omega_c) / Complex64::new(1.0, omega_c * 1.0e3);
