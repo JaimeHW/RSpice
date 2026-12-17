@@ -3901,7 +3901,7 @@ fn evaluate_equation_measurements_with_observations(
             return Err(EquationMeasurementEvaluationError::Aborted);
         }
         let starts_segment = segment_starts.binary_search(&row).is_ok();
-        for program_index in 0..programs.len() {
+        for (program_index, outgoing_signal) in outgoing.iter().copied().enumerate() {
             let Some(program) = programs.get_mut(program_index) else {
                 break;
             };
@@ -3967,7 +3967,7 @@ fn evaluate_equation_measurements_with_observations(
             };
             // The interval just integrated ended on the incoming value.
             // The next one leaves the very same time on its outgoing value.
-            if let Some(&right) = outgoing[program_index].and_then(|values| values.get(row))
+            if let Some(&right) = outgoing_signal.and_then(|values| values.get(row))
                 && let LiveMeasureState::IntegralStatistic {
                     previous: Some((_, value)),
                     ..
