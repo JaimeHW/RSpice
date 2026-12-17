@@ -210,9 +210,48 @@ const UNSATISFIABLE_TRANSIENT: &str = "\
  .end
 ";
 
-fn assert_rejected_newton_iterate_is_not_published(dialect: SpiceDialect) {
+#[test]
+fn xyce_nox_uses_the_candidate_time_for_behavioral_convergence() {
+    let mut counts = Vec::new();
+    for (nox, ramp) in [(false, "TIME*1e6"), (true, "TIME*1e6"), (true, "V(input)")] {
+        let source = if ramp == "V(input)" {
+            "Vin input 0 PWL(0 0 1u 1)"
+        } else {
+            ""
+        };
+        let netlist = Netlist::parse(&format!(
+            "* behavioral ramp\n{source}\nB1 out 0 V={ramp}+0.1*V(out)\nR1 out 0 1k\n.tran 10n 1u\n.end\n"
+        )).unwrap();
+        let engine = Engine::new(SimulationConfig {
+            spice_dialect: SpiceDialect::Xyce,
+            transient_nonlinear_nox: Some(nox),
+            ..SimulationConfig::default()
+        });
+        let result = engine.run_tran(&netlist, 1e-6, 1e-7).unwrap();
+        assert_eq!(result.time.last().copied(), Some(1e-6));
+        for (&time, &out) in result
+            .time
+            .iter()
+            .zip(result.try_voltage_waveform_named("out").unwrap())
+        {
+            assert!(
+                (out - time * 1e6 / 0.9).abs() < 1e-8,
+                "{ramp}, NOX={nox}: {out} at {time}"
+            );
+        }
+        assert_eq!(engine.convergence_quality().timestep_reductions, 0);
+        counts.push(result.time.len());
+    }
+    assert!(
+        counts[1] <= 2 * counts[0].max(counts[2]),
+        "point counts {counts:?}"
+    );
+}
+
+fn assert_rejected_newton_iterate_is_not_published(dialect: SpiceDialect, nox: bool) {
     let netlist = Netlist::parse(UNSATISFIABLE_TRANSIENT).expect("contract deck parses");
     let mut config = SimulationConfig::default().with_spice_dialect(dialect);
+    config.transient_nonlinear_nox = Some(nox);
     config.transient_max_iterations = 2;
     config.transient_nonlinear_max_iterations = Some(2);
     config.transient_initial_timestep = Some(1.0e-6);
@@ -243,8 +282,9 @@ fn every_dialect_rejects_nonconverged_newton_points() {
         SpiceDialect::Ngspice,
         SpiceDialect::Xyce,
     ] {
-        assert_rejected_newton_iterate_is_not_published(dialect);
+        assert_rejected_newton_iterate_is_not_published(dialect, false);
     }
+    assert_rejected_newton_iterate_is_not_published(SpiceDialect::Xyce, true);
 }
 
 fn gmin_rescue_fixture() -> (Engine, Netlist) {
