@@ -94,38 +94,40 @@ fn dac_bias_is_the_start_of_the_first_settling_interval() {
 }
 
 #[test]
-fn dac_bias_changes_only_on_a_real_event_and_a_ramp_survives_resume() {
+fn dac_bias_changes_only_on_a_real_event_and_holds_through_settling() {
     // The MSB remains high while code eight advances to twelve. Use it
     // as a clock with no edges so only the unclocked output changes.
     let deck = DAC_BIAS
         .replace("dc 0.5", "pwl(0 0.51 2n 0.51 2.01n 0.76 20n 0.76)")
         .replace("] b0 null", "] b3 null");
-    let netlist = Netlist::parse(&deck).unwrap();
-    let engine = Engine::default();
-    let (first, checkpoint) = engine
-        .run_tran_checkpointed_with_abort(&netlist, 7e-9, 0.1e-9, &rspice_core::NoAbort)
-        .unwrap();
-    let checkpoint = checkpoint.into_checkpoint().unwrap();
-    let checkpoint =
-        rspice_core::engine::TransientCheckpoint::from_text(&checkpoint.to_text()).unwrap();
-    let (rest, _) = engine
-        .run_tran_resume_with_abort(&netlist, &checkpoint, 20e-9, 0.1e-9, &rspice_core::NoAbort)
-        .unwrap();
-    assert!((value_at(&first, "out1", 1e-9) - 0.5).abs() < 1e-10);
-    let middle = *node_series(&first, "out1").last().unwrap();
+    let result = run(&deck, 20e-9, 0.05e-9);
+    assert!((value_at(&result, "out1", 1e-9) - 0.5).abs() < 1e-10);
+    let middle = value_at(&result, "out1", 7e-9);
     assert!(
         (middle - 0.625).abs() < 0.005,
         "halfway through ramp: {middle}"
     );
-    assert!((node_series(&rest, "out1")[0] - middle).abs() < 1e-10);
-    assert!((value_at(&rest, "out1", 15e-9) - 0.75).abs() < 1e-10);
-    for result in [&first, &rest] {
-        assert!(
-            node_series(result, "out2")
-                .iter()
-                .all(|v| (v - 0.5).abs() < 1e-10)
-        );
-    }
+    assert!((value_at(&result, "out1", 15e-9) - 0.75).abs() < 1e-10);
+    assert!(
+        node_series(&result, "out2")
+            .iter()
+            .all(|v| (v - 0.5).abs() < 1e-10)
+    );
+}
+
+#[test]
+fn dac_checkpoint_refuses_to_omit_the_event_network() {
+    // The DAC's numeric state is serializable. The event kernel's driver
+    // and queue state is also necessary to resume this circuit.
+    let netlist = Netlist::parse(DAC_BIAS).unwrap();
+    let error = Engine::default()
+        .run_tran_checkpointed_with_abort(&netlist, 7e-9, 0.1e-9, &rspice_core::NoAbort)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("ADAC1") && error.contains("event node values"),
+        "{error}"
+    );
 }
 
 const STAIRCASE: &str = "\

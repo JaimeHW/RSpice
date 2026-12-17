@@ -127,8 +127,9 @@ fn timer_occurrences_survive_restart_before_and_after_the_edge() {
         r#"
 module timer_occurrences(y, z, p);
     inout y, z, p; electrical y, z, p;
-    integer a=0, b=0, c=0;
+    integer a,b,c;
     analog begin
+        @(initial_step("tran")) begin a=0; b=0; c=0; end
         @(timer(2n,0,20p)) a=a+1;
         @(timer(2n,-1n)) b=b+1;
         @(timer(2n,1n,20p)) c=c+1;

@@ -951,6 +951,7 @@ mod tests {
         ctx.set_input("in", InputValue::DigitalVector(vec![DigitalValue::one()]));
         ctx.set_input_digital("clk", DigitalValue::zero());
         MultiBitDac.init(&mut ctx).unwrap();
+        let mut restored = ctx.clone();
         MultiBitDac.evaluate(&mut ctx).unwrap();
         ctx.advance_state();
         assert_eq!(ctx.state_prev(DAC_LATCHED), 1.0);
@@ -972,6 +973,22 @@ mod tests {
         assert_eq!(ctx.state(DAC_TARGET), 0.0);
         assert_eq!(ctx.state(DAC_START_TIME), 2.0);
         assert_eq!(ctx.state(DAC_START_VALUE), 0.5);
+
+        // Serialize only the numeric DAC image. The external event inputs
+        // belong to the circuit and are supplied separately on both paths.
+        ctx.advance_state();
+        restored
+            .restore_checkpoint_state(&ctx.checkpoint_state())
+            .unwrap();
+        for image in [&mut ctx, &mut restored] {
+            image.set_input_digital("clk", DigitalValue::one());
+            image.set_input("in", InputValue::DigitalVector(vec![DigitalValue::one()]));
+            image.set_evaluation_phase(EvaluationPhase::AcceptedStep);
+            image.time = 2.5;
+            MultiBitDac.evaluate(image).unwrap();
+            assert_eq!(image.state(DAC_OUT), 0.25);
+            assert_eq!(image.state(DAC_LATCHED), 0.0);
+        }
     }
 
     fn transfer(width: usize, coding: Coding) -> Transfer {
