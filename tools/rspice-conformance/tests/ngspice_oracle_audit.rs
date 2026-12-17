@@ -104,6 +104,10 @@ struct DiffLine {
 #[ignore = "requires NGSPICE_SOURCE_ROOT and RSPICE_NGSPICE_EXE; report-only unless NGSPICE_ORACLE_AUDIT_FAIL_ON_DRIFT=1"]
 fn audit_checked_out_against_live_ngspice() {
     let Some(config) = audit_config_from_env() else {
+        assert!(
+            !env_bool("NGSPICE_ORACLE_AUDIT_FAIL_ON_DRIFT"),
+            "strict oracle audit needs NGSPICE_SOURCE_ROOT and RSPICE_NGSPICE_EXE"
+        );
         println!(
             "Skipping ngspice oracle audit; set NGSPICE_SOURCE_ROOT and RSPICE_NGSPICE_EXE to opt in."
         );
@@ -117,10 +121,16 @@ fn audit_checked_out_against_live_ngspice() {
         report.errors
     );
     if config.fail_on_drift {
+        assert_eq!(report.skipped, 0, "a required oracle was unavailable");
         assert_eq!(
             report.drifted, 0,
             "ngspice oracle audit found {} drifted checked-in .out file(s)",
             report.drifted
+        );
+        assert_eq!(
+            report.passed,
+            config.cases.len(),
+            "missing live comparisons"
         );
     }
 }
@@ -468,6 +478,14 @@ fn run_audit(config: &AuditConfig) -> AuditReport {
             }
         };
 
+        if config.fail_on_drift {
+            assert!(source_out.is_file(), "missing upstream reference for {rel}");
+            assert_eq!(
+                fs::read(&checked_cir).expect("read checked-in deck"),
+                fs::read(&source_cir).expect("read upstream deck"),
+                "checked-in deck differs from upstream for {rel}"
+            );
+        }
         if source_out.exists() {
             match fs::read(&source_out) {
                 Ok(source_bytes) if source_bytes == expected_bytes => {}
@@ -500,7 +518,7 @@ fn run_audit(config: &AuditConfig) -> AuditReport {
             }
         };
 
-        let comparison = compare_outputs(&expected, &live.stdout);
+        let comparison = compare_live_case(rel, &expected, &live.stdout);
         if comparison.passed {
             report.passed += 1;
             println!(
@@ -636,6 +654,36 @@ fn unique_temp_path(cir_path: &Path, suffix: &str) -> PathBuf {
             .expect("system time before unix epoch")
             .as_nanos()
     ))
+}
+
+fn compare_live_case(case: &str, expected: &str, live: &str) -> Comparison {
+    if case != "polezero/simplepz.cir" {
+        return compare_outputs(expected, live);
+    }
+    // ngspice 46 src/misc/printnum.c:get_num_width reserves a character
+    // for the minus sign. Its own reference has six decimal places for
+    // this pole, the executable prints five. Restore only the missing
+    // trailing zero on the negative real pole. Never round either value.
+    let mut normalized = String::new();
+    for token in live.split_inclusive(char::is_whitespace) {
+        if let Some((mantissa, exponent)) = token.split_once('e')
+            && let Some((whole, digits)) = mantissa.split_once('.')
+            && whole.starts_with('-')
+            && digits.len() == 5
+            && digits.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            normalized.push_str(mantissa);
+            normalized.push_str("0e");
+            normalized.push_str(exponent);
+        } else {
+            normalized.push_str(token);
+        }
+    }
+    let mut comparison = compare_outputs(expected, &normalized);
+    comparison.passed &= comparison.expected_row_counts == [1]
+        && comparison.live_row_counts == [1]
+        && comparison.expected_filtered_lines == 1;
+    comparison
 }
 
 fn compare_outputs(expected: &str, live: &str) -> Comparison {
@@ -894,6 +942,28 @@ Index   time            v(out)
         normalize_check_lines(content),
         vec!["0\t1.000000e-04\t2.000000e+03"]
     );
+}
+
+#[test]
+fn polezero_audit_accepts_only_the_lossless_precision_difference() {
+    let case = "polezero/simplepz.cir";
+    let path = workspace_ngspice_corpus_dir()
+        .join(case)
+        .with_extension("out");
+    let expected = fs::read_to_string(path).unwrap();
+    let live = expected.replace("-5.000000e+08", "-5.00000e+08");
+    assert_ne!(live, expected);
+    assert!(compare_live_case(case, &expected, &live).passed);
+    assert!(!compare_live_case("other.cir", &expected, &live).passed);
+    for invalid in [
+        live.replace("-5.00000", "-5.00001"),
+        live.replace("-5.00000", "-5.0000x"),
+        live.replace("Rows : 1", "Rows : 0"),
+        live.replace("-5.00000e+08", ""),
+        "No. of Data Rows : 1\n".to_string(),
+    ] {
+        assert!(!compare_live_case(case, &expected, &invalid).passed);
+    }
 }
 
 #[test]

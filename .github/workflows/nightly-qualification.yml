@@ -129,10 +129,10 @@ jobs:
         shell: bash
         run: |
           cargo test --locked --release -p rspice-conformance --no-run \
-            --test execution_corpora --test panic_gate --test ngspice_regression --test process_kits \
+            --test execution_corpora --test panic_gate --test ngspice_regression --test process_kits --test ngspice_oracle_audit \
             --message-format=json-render-diagnostics > "$RUNNER_TEMP/tests.json"
           mkdir -p target/release/nightly
-          for suite in execution_corpora panic_gate ngspice_regression process_kits; do
+          for suite in execution_corpora panic_gate ngspice_regression process_kits ngspice_oracle_audit; do
             exe=$(jq -ers --arg suite "$suite" '
               [.[] | select(.reason == "compiler-artifact" and .target.kind == ["test"]
                            and .target.name == $suite and .executable) | .executable]
@@ -216,6 +216,60 @@ jobs:
           path: conformance.log
           if-no-files-found: error
           retention-days: 7
+
+  live-ngspice:
+    name: Live ngspice 46 and independent oracle capture
+    needs: conformance-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nightly-corpus-tests
+          path: target/release
+      - name: Build the same ngspice release as the reference decks
+        id: oracle
+        shell: bash
+        run: |
+          chmod +x target/release/nightly/{ngspice_oracle_audit,execution_corpora}
+          echo "CARGO_MANIFEST_DIR=$PWD/tools/rspice-conformance" >> "$GITHUB_ENV"
+          cd "$RUNNER_TEMP"
+          curl --fail --retry 3 -sSL -o ngspice.tar.gz https://distfiles.macports.org/ngspice/ngspice-46.tar.gz
+          echo 'a0d1699af1940b06649276dcd6ff5a566c8c0cad01b2f7b5e99dedbb4d64c19b  ngspice.tar.gz' | sha256sum --check
+          tar -xf ngspice.tar.gz
+          cd ngspice-46
+          ./configure --without-x --without-readline --prefix="$RUNNER_TEMP/install"
+          make -j"$(nproc)"
+          make install
+          "$RUNNER_TEMP/install/bin/ngspice" --version
+          echo "NGSPICE_SOURCE_ROOT=$PWD" >> "$GITHUB_ENV"
+          echo "RSPICE_NGSPICE_EXE=$RUNNER_TEMP/install/bin/ngspice" >> "$GITHUB_ENV"
+      - name: Reject missing comparisons or drift from checked-in ngspice output
+        env:
+          NGSPICE_ORACLE_AUDIT_FAIL_ON_DRIFT: "1"
+          NGSPICE_ORACLE_AUDIT_CASES: polezero/simplepz.cir
+        shell: bash
+        run: |
+          target/release/nightly/ngspice_oracle_audit --ignored --exact audit_checked_out_against_live_ngspice --nocapture 2>&1 | tee audit.log
+          grep -Fx 'ngspice oracle audit summary: 1 total | 1 passed | 0 drifted | 0 skipped | 0 errors' audit.log
+      - name: Capture DC, AC, transient and noise against independent circuits
+        if: ${{ !cancelled() && steps.oracle.outcome == 'success' }}
+        shell: bash
+        run: |
+          target/release/nightly/execution_corpora --ignored --exact analysis_oracle_capture_matches_independent_linear_circuits --nocapture 2>&1 | tee capture.log
+          grep -F 'test result: ok. 1 passed; 0 failed;' capture.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.oracle.outcome == 'success' }}
+        with:
+          name: live-ngspice
+          path: |
+            audit.log
+            capture.log
+          retention-days: 7
+          if-no-files-found: error
 
   veriloga-corpus:
     name: Verilog-A corpus gates (Linux)
@@ -414,8 +468,8 @@ jobs:
           python3 tools/ci/checked_tests.py
           --require generated=every_shipped_model_reaches_its_fixture_or_names_its_refusal --
           cargo test --locked --release -p rspice-core --features veriloga,veriloga-builtins
-          --test generated every_shipped_model_reaches_its_fixture_or_names_its_refusal
-          -- --ignored --test-threads=1
+          --test generated -- every_shipped_model_reaches_its_fixture_or_names_its_refusal
+          --ignored --test-threads=1
 
   browser-jit-shipped-sources:
     name: Every shipped model through the browser JIT (Node)
