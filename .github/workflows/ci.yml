@@ -12,8 +12,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: ci-${{ (github.event_name == 'pull_request' || github.event_name == 'push' && github.ref == 'refs/heads/main') && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -37,6 +37,11 @@ jobs:
         with:
           components: rustfmt,clippy
       # Independent checks must still report failures after a sibling fails.
+      - name: Compare proposed scope with full execution
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/ci/workflow_results.py classify
       - name: Format
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: python3 tools/ci/check_formatting.py
@@ -662,6 +667,10 @@ jobs:
     name: Test Verilog-A native JIT (${{ matrix.label }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
+    outputs:
+      row0: ${{ steps.evidence.outputs.row0 }}
+      row1: ${{ steps.evidence.outputs.row1 }}
+      row2: ${{ steps.evidence.outputs.row2 }}
     strategy:
       fail-fast: false
       matrix:
@@ -744,6 +753,13 @@ jobs:
           --min-dense-speedup 1.50
           --min-speedup 3.00
           --min-full-stamp-speedup 2.00
+      - name: Record completed matrix row
+        id: evidence
+        shell: bash
+        env:
+          LABEL: ${{ matrix.label }}
+        run: |
+          echo "row${{ strategy.job-index }}=$LABEL" >> "$GITHUB_OUTPUT"
 
   check-macos-desktop:
     name: Check & test desktop UI/CLI (macOS ARM64)
@@ -1068,6 +1084,9 @@ jobs:
     name: Check generated Verilog-A (${{ matrix.label }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    outputs:
+      row0: ${{ steps.evidence.outputs.row0 }}
+      row1: ${{ steps.evidence.outputs.row1 }}
     strategy:
       fail-fast: false
       matrix:
@@ -1108,6 +1127,13 @@ jobs:
           --target ${{ matrix.target }}
           --no-default-features
           --features veriloga-builtins
+      - name: Record completed matrix row
+        id: evidence
+        shell: bash
+        env:
+          LABEL: ${{ matrix.label }}
+        run: |
+          echo "row${{ strategy.job-index }}=$LABEL" >> "$GITHUB_OUTPUT"
 
   native-feature-lint:
     name: Lint native all-features union
@@ -1157,6 +1183,15 @@ jobs:
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
+    outputs:
+      row0: ${{ steps.evidence.outputs.row0 }}
+      row1: ${{ steps.evidence.outputs.row1 }}
+      row2: ${{ steps.evidence.outputs.row2 }}
+      row3: ${{ steps.evidence.outputs.row3 }}
+      row4: ${{ steps.evidence.outputs.row4 }}
+      row5: ${{ steps.evidence.outputs.row5 }}
+      row6: ${{ steps.evidence.outputs.row6 }}
+      row7: ${{ steps.evidence.outputs.row7 }}
     strategy:
       fail-fast: false
       matrix:
@@ -1217,8 +1252,54 @@ jobs:
           ${{ matrix.targets }}
           --message-format short -- -D warnings
       - name: Test host feature shard
+        id: host
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' && matrix.target == '' }}
         run: >-
           ${{ matrix.package == 'rspice-core' && 'python3 tools/ci/checked_tests.py --require rspice_core --' || '' }}
           cargo test --locked -p ${{ matrix.package }} ${{ matrix.features }}
           ${{ matrix.package == 'rspice-conformance' && '--lib' || matrix.package == 'rspice-core' && '--lib --tests' || '' }}
+      - name: Record completed matrix row
+        id: evidence
+        shell: bash
+        env:
+          LABEL: ${{ matrix.label }}
+        run: |
+          [[ "${{ steps.host.outcome }}" == "${{ matrix.target && 'skipped' || 'success' }}" ]]
+          echo "row${{ strategy.job-index }}=$LABEL" >> "$GITHUB_OUTPUT"
+
+  result:
+    name: RSpice CI result
+    if: always()
+    needs:
+      - quality
+      - format-features
+      - clippy
+      - test-linux
+      - test-linux-veriloga
+      - test-libraries
+      - test-ui
+      - generated-veriloga
+      - test-linux-native
+      - test-windows
+      - test-macos-x64-native
+      - test-aarch64-native
+      - check-macos-desktop
+      - wasm
+      - wasm-tests
+      - wasm-ui-size
+      - veriloga-mobile
+      - native-feature-lint
+      - surface-gates
+      - feature-matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require every expected result
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          python3 -c 'import yaml' || python3 -m pip install --user PyYAML==6.0.3
+          python3 tools/ci/workflow_results.py ci.yml

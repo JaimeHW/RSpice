@@ -6,8 +6,10 @@ import sys
 import tempfile
 import unittest
 
-import yaml
 from pathlib import Path
+
+import yaml
+import workflow_results
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -513,6 +515,115 @@ class CiConfigurationTests(unittest.TestCase):
         for module in ("native::", "generated_veriloga_runtime::"):
             with self.assertRaises(yaml.YAMLError):
                 yaml.load(f"run: cargo test {module} -- --exact", Loader=yaml.BaseLoader)
+
+    def test_result_jobs_fail_closed(self):
+        for path, workflow in workflows():
+            if path not in ("ci.yml", "security.yml"):
+                continue
+            jobs = workflow["jobs"]
+            result = jobs["result"]
+            self.assertEqual(result["if"], "always()")
+            self.assertEqual(set(result["needs"]), jobs.keys() - {"result"})
+            for event in ("push", "pull_request"):
+                needs = {}
+                for name in result["needs"]:
+                    review_skip = name == "dependency-review" and event == "push"
+                    needs[name] = {"result": "skipped" if review_skip else "success"}
+                    job = jobs[name]
+                    if "strategy" in job:
+                        rows = job["strategy"]["matrix"]["include"]
+                        self.assertEqual(len(rows), len({row["label"] for row in rows}))
+                        self.assertEqual(job["strategy"]["fail-fast"], "false")
+                        outputs = {f"row{i}": row["label"] for i, row in enumerate(rows)}
+                        self.assertEqual(job["outputs"].keys(), outputs.keys())
+                        needs[name]["outputs"] = outputs
+                workflow_results.verify(workflow, event, needs)
+                for name in list(needs):
+                    with self.subTest(path=path, job=name, event=event):
+                        item = needs.pop(name)
+                        with self.assertRaises(ValueError):
+                            workflow_results.verify(workflow, event, needs)
+                        for state in ("skipped", "cancelled", "failure", "success"):
+                            if state != item["result"]:
+                                with self.assertRaises(ValueError):
+                                    workflow_results.verify(workflow, event, {**needs, name: {"result": state}})
+                        if "outputs" in item:
+                            missing = dict(item["outputs"])
+                            missing.pop("row0")
+                            with self.assertRaises(ValueError):
+                                workflow_results.verify(workflow, event, {**needs, name: {**item, "outputs": missing}})
+                        needs[name] = item
+
+    def test_only_modifying_the_ci_guide_is_a_reduction_candidate(self):
+        guide = {"filename": ".github/CI.md", "status": "modified"}
+        self.assertEqual(workflow_results.proposed_scope([guide]), "guide only")
+        for files in ([], [guide, guide], [{**guide, "status": "removed"}],
+                      [{**guide, "status": "renamed", "previous_filename": "README.md"}]):
+            self.assertEqual(workflow_results.proposed_scope(files), "full")
+        for path in ("README.md", "Cargo.lock", ".github/workflows/ci.yml", "build.rs", "app/src/ui.rs"):
+            self.assertEqual(workflow_results.proposed_scope([{**guide, "filename": path}]), "full")
+        for event, payload in [("workflow_dispatch", {}), ("push", {"ref": "refs/tags/v1"}),
+                               ("push", {"ref": "refs/heads/main", "before": "0" * 40})]:
+            self.assertEqual(workflow_results.classify(event, payload, "a" * 40), "full")
+
+    def test_native_failures_and_independent_assertions_are_isolated(self):
+        jobs = dict(workflows())["ci.yml"]["jobs"]
+        for key in ("test-windows", "test-aarch64-native"):
+            steps = jobs[key]["steps"]
+            for step in steps:
+                self.assertLessEqual(sum(line.strip().startswith("cargo ") for line in
+                                         step.get("run", "").splitlines()), 1)
+            native = [step for step in steps if "rspice_veriloga=native::" in step.get("run", "")]
+            self.assertEqual(len(native), 2)
+            for step in native:
+                self.assertIn("!cancelled()", step["if"])
+                self.assertNotIn("continue-on-error", step)
+        for key, prerequisite, labels in (
+            ("test-linux", "toolchain", ["Oracle-free corpora"]),
+            ("test-ui", "toolchain", ["Test generated Verilog-A GUI"]),
+            ("wasm-ui-size", "workbench", ["Qualify browser engine", "Qualify browser cancellation"]),
+        ):
+            for label in labels:
+                [step] = [s for s in jobs[key]["steps"] if s.get("name", "").startswith(label)]
+                self.assertIn("!cancelled()", step["if"])
+                self.assertIn(f"steps.{prerequisite}.outcome == 'success'", step["if"])
+
+    def test_cargo_members_and_format_combinations(self):
+        import json
+        import shlex
+        import subprocess
+        metadata = json.loads(subprocess.check_output(
+            ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"], cwd=ROOT))
+        packages = {p["name"]: p for p in metadata["packages"]}
+        ui = {name for name in packages if name == "rspice-app" or name.startswith("rspice-app-")}
+        core = {"rspice-core", "rspice-core-base", "rspice-core-devices", "rspice-core-netlist"}
+        docs = dict(workflows())
+        jobs = docs["ci.yml"]["jobs"]
+        groups = docs["coverage.yml"]["jobs"]["rust-coverage"]["strategy"]["matrix"]["include"]
+        commands = {g["group"]: shlex.split(g["packages"]) for g in groups}
+
+        def values(command, flag):
+            return {command[i + 1] for i, word in enumerate(command) if word == flag}
+
+        self.assertEqual(values(commands["core"], "-p"), core)
+        self.assertTrue({"--lib", "--tests"} <= set(commands["core"]))
+        self.assertEqual(values(commands["ui"], "-p"), ui)
+        exclusions = core | ui | {"rspice-conformance", "rspice-veriloga-model*"}
+        self.assertEqual(values(commands["libraries"], "--exclude"), exclusions)
+        for key in ("test-ui", "test-windows", "check-macos-desktop", "wasm", "test-libraries"):
+            all_commands = " ".join(step.get("run", "") for step in jobs[key]["steps"])
+            args = shlex.split(all_commands)
+            if key == "test-libraries":
+                self.assertEqual(values(args, "--exclude"), exclusions)
+            else:
+                self.assertEqual({p for p in values(args, "-p") if p.startswith("rspice-app")}, ui)
+        commands = jobs["format-features"]["steps"][-1]["run"].splitlines()
+        tested = {arg for command in commands for arg in values(shlex.split(command), "--features")}
+        indirect = {"project-results", "result-validation-observation", "test-support"}
+        self.assertEqual({name for combo in tested for name in combo.split(",")},
+                         set(packages["rspice-formats"]["features"]) - indirect)
+        self.assertEqual({combo for combo in tested if "," in combo},
+                         {"native-bundle,result-waveform", "result-digital,fst", "result-waveform,fst"})
 
     def test_no_shipping_crate_depends_on_the_conformance_crate(self) -> None:
         """Nothing a user installs may depend on rspice-conformance.

@@ -11,6 +11,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: security-${{ (github.event_name == 'pull_request' || github.event_name == 'push' && github.ref == 'refs/heads/main') && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
@@ -67,6 +71,26 @@ jobs:
       - name: Upload SBOMs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          retention-days: 7
           name: cyclonedx-sboms
           path: target/sbom/*.json
           if-no-files-found: error
+
+  result:
+    name: RSpice Security result
+    if: always()
+    needs:
+      - dependency-review
+      - rust-supply-chain
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require every expected result
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          python3 -c 'import yaml' || python3 -m pip install --user PyYAML==6.0.3
+          python3 tools/ci/workflow_results.py security.yml
