@@ -112,12 +112,21 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y xvfb xauth xdotool mesa-vulkan-drivers imagemagick
+          sudo apt-get install -y xvfb xauth xdotool libxkbcommon-x11-0 mesa-vulkan-drivers imagemagick
           xvfb-run -a -s '-screen 0 1600x1000x24' bash -euo pipefail <<'SCRIPT'
             "$APP_DIR/rspice-app" >gui-evidence/studio.log 2>&1 &
             pid=$!
-            trap "kill $pid || true" EXIT
-            window=$(timeout 90 xdotool search --sync --onlyvisible --all --limit 1 --pid "$pid" --name "RSpice")
+            cleanup() {
+              cat gui-evidence/studio.log
+              kill "$pid" 2>/dev/null || true
+            }
+            trap cleanup EXIT
+            for _ in {1..90}; do
+              kill -0 "$pid"
+              window=$(xdotool search --onlyvisible --all --limit 1 --pid "$pid" --name RSpice || true)
+              if [[ -n "$window" ]]; then break; fi
+              sleep 1
+            done
             test -n "$window"
             sleep 3
             xdotool getwindowname "$window" | tee gui-evidence/window.log

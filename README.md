@@ -444,6 +444,10 @@ workbench checks in Nightly. Android and iOS ARM64 checks compile the portable
 solver and generated models. Device interaction and mobile browser support
 remain unqualified.
 
+On Linux, the desktop app needs a graphics driver and keyboard support for
+the active display server. On Debian and Ubuntu, install `libxkbcommon-x11-0`
+for X11 sessions, including Xvfb.
+
 ## License
 
 RSpice is source-available under the [RSpice License](LICENSE). The standard
