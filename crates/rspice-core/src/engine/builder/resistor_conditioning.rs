@@ -77,15 +77,34 @@ fn one_sided_link_preserves_current_in_saved_fast_and_rebuilt_sweeps() {
         );
     }
     // A numeric resistor sweep can change the matrix size between points.
-    let points = engine
-        .run_dc_sweep(&deck, "R2", 1e-9, 2.000000001, 1.)
-        .unwrap();
-    assert_eq!(points.len(), 3);
-    for (resistance, result) in points {
-        close(
-            result.try_dc_observable_named("I(R2)").unwrap(),
-            12. / (1e8 + resistance),
-        );
+    // The output schema must be independent of the direction of the sweep.
+    for (start, stop, step) in [(0.001, 2.001, 1.), (2.001, 0.001, -1.)] {
+        let points = engine
+            .run_dc_sweep2_spec_keeping_saves_with_report_and_abort(
+                &deck,
+                "R2",
+                &DcSweepSpec::linear(start, stop, step),
+                None,
+                &NoAbort,
+            )
+            .unwrap();
+        assert_eq!(points.len(), 3);
+        for point in points {
+            let resistance = point.sweep_value;
+            let standalone = Netlist::parse(&format!(
+                "standalone\nV1 vin 0 12\nR2 vin b {resistance:e}\nR3 b 0 100Meg\n.end\n"
+            ))
+            .unwrap();
+            let op = engine.run_dc_op(&standalone).unwrap();
+            assert_eq!(point.result.branch_names, ["V1", "R2"]);
+            let current = point.result.branch_current_named("R2").unwrap();
+            close(current, 12. / (1e8 + resistance));
+            close(current, op.try_dc_observable_named("I(R2)").unwrap());
+            close(
+                point.result.try_voltage_named("B").unwrap(),
+                op.try_voltage_named("B").unwrap(),
+            );
+        }
     }
 }
 

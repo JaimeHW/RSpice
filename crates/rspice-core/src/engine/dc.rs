@@ -145,6 +145,10 @@ struct DcSweepLifecycle {
     threshold_findings: std::collections::BTreeMap<String, (Value, usize, String)>,
     /// What each point keeps when the sweep honours the deck's save list.
     kept: Option<DcSweepKept>,
+    /// A rebuilt deck can cross a resistor's nodal/branch boundary. Count
+    /// representations per build, not per point on a fixed-source sweep.
+    builds: usize,
+    resistor_branches: std::collections::BTreeMap<String, usize>,
 }
 
 /// What a DC sweep keeps of each point when it honours the deck's save list:
@@ -195,6 +199,8 @@ impl DcSweepLifecycle {
             finished: false,
             sweep_label: String::new(),
             kept: None,
+            builds: 0,
+            resistor_branches: Default::default(),
             restart: false,
             threshold_findings: std::collections::BTreeMap::new(),
         })
@@ -279,10 +285,14 @@ impl DcSweepLifecycle {
     }
 
     fn restore_rebuilt_point_start(
-        &self,
+        &mut self,
         circuit: &mut CircuitData,
         abort: &dyn AbortSignal,
     ) -> Result<(), SimulationError> {
+        self.builds += 1;
+        for name in &circuit.resistor_branches.names {
+            *self.resistor_branches.entry(name.clone()).or_default() += 1;
+        }
         if self.next_public_point == 0 {
             Engine::deliver_initial_analog_tasks(circuit, abort)?;
         }
@@ -319,13 +329,68 @@ impl DcSweepLifecycle {
         Ok(())
     }
 
-    fn ensure_complete(&self) -> Result<(), SimulationError> {
+    fn finish(
+        mut self,
+        points: &mut [DcSweepPointResult],
+        engine: &Engine,
+        abort: &dyn AbortSignal,
+    ) -> Result<(), SimulationError> {
         self.report_threshold_findings();
         if !self.finished && self.next_public_point != self.total_public_points {
             return Err(SimulationError::Circuit(format!(
                 "DC sweep lifecycle accepted {} public point(s), expected {}",
                 self.next_public_point, self.total_public_points
             )));
+        }
+        // Only a change of resistor representation is reconciled here.
+        // Every such device already publishes its physical lead current in
+        // either form. Keep its column in the same position throughout the
+        // sweep, even when no branch unknown was needed at the first point.
+        self.resistor_branches
+            .retain(|_, count| *count != self.builds);
+        if self.resistor_branches.is_empty() {
+            return Ok(());
+        }
+        let columns = self
+            .resistor_branches
+            .keys()
+            .filter_map(|name| {
+                let signal = format!("I({name})");
+                self.kept
+                    .as_ref()
+                    .is_none_or(|k| k.saves.selects(&signal))
+                    .then_some((name, signal))
+            })
+            .collect::<Vec<_>>();
+        let mut retained = 0usize;
+        for point in points {
+            if abort.is_aborted() {
+                return Err(SimulationError::Aborted);
+            }
+            let result = &mut point.result;
+            let mut index = 0;
+            result.branch_currents.retain(|_| {
+                let keep = !self
+                    .resistor_branches
+                    .contains_key(&result.branch_names[index]);
+                index += 1;
+                keep
+            });
+            result
+                .branch_names
+                .retain(|name| !self.resistor_branches.contains_key(name));
+            for &(name, ref signal) in &columns {
+                let current = result.try_dc_observable_named(signal).ok_or_else(|| {
+                    SimulationError::Circuit(format!(
+                        "DC sweep point {} is missing resistor current {signal}",
+                        point.sweep_value
+                    ))
+                })?;
+                result.branch_names.push(name.clone());
+                result.branch_currents.push(current);
+            }
+            retained = retained.saturating_add(dc_sweep_point_value_count(point));
+            engine.ensure_result_values(retained)?;
         }
         Ok(())
     }
@@ -1538,7 +1603,7 @@ impl Engine {
             circuit.begin_veriloga_equilibrium_analysis(veriloga_analysis)
         }
         .map_err(SimulationError::Circuit)?;
-        let (analysis_initial_step, analysis_final_step) = if let Some(state) = &lifecycle {
+        let (analysis_initial_step, analysis_final_step) = if let Some(state) = &mut lifecycle {
             Self::ensure_analysis_capability(&circuit, super::CapabilityAnalysis::Dc)?;
             state.restore_rebuilt_point_start(&mut circuit, abort)?;
             #[cfg(feature = "veriloga")]
@@ -2004,7 +2069,7 @@ impl Engine {
                 sweep2.source
             )));
         }
-        lifecycle.ensure_complete()?;
+        lifecycle.finish(&mut results, &engine, abort)?;
         Ok(results)
     }
 
@@ -2129,7 +2194,7 @@ impl Engine {
         let mut lifecycle = DcSweepLifecycle::new(sweep_points.len())?;
         lifecycle.kept = keep_saves.then(|| DcSweepKept::of(netlist)).flatten();
         lifecycle.restart = spec.restart;
-        let results = self.run_dc_sweep_points_with_lifecycle_and_abort(
+        let mut results = self.run_dc_sweep_points_with_lifecycle_and_abort(
             netlist,
             source_name,
             &sweep_points,
@@ -2137,7 +2202,7 @@ impl Engine {
             linearize,
             abort,
         )?;
-        lifecycle.ensure_complete()?;
+        lifecycle.finish(&mut results, &engine, abort)?;
         Ok(results)
     }
 
