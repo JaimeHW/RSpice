@@ -1,5 +1,6 @@
 """Coordinate and evidence-integrity regressions for real-browser qualification."""
 
+import gzip
 import json
 from pathlib import Path
 import tempfile
@@ -15,7 +16,7 @@ from check_browser_workbench import (
     results_storage, run_saved_project, segments_named, stored_window_pair,
     verify_clock_rejection, verify_exported_samples, verify_quota_stop,
 )
-from check_browser_release import ReleaseHandler, startup_ready, verify_worker_urls
+from check_browser_release import ReleaseHandler, stage_release, startup_ready, verify_worker_urls
 from check_wasm_jit_browser import qualification_worker
 
 
@@ -63,6 +64,35 @@ class BrowserWorkbenchTests(unittest.TestCase):
             self.assertFalse(startup_ready({**ready, **changed}))
         with self.assertRaisesRegex(AssertionError, "startup failed"):
             startup_ready({**ready, "error": "startup failed"})
+
+    def test_staged_release_binds_the_compressed_worker_and_bootstrap_to_one_identity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory)
+            package = source / "pkg"
+            package.mkdir()
+            (source / "index.html").write_text('<script>load("__RSPICE_ASSET_ROOT__")</script>')
+            for file in ("import-worker.js", "simulation-worker.js", "wasm-loader.js"):
+                (source / file).write_bytes(file.encode())
+            for name in ("rspice-ui", "rspice-ui-worker", "rspice-ui-import-worker"):
+                (package / (name + ".js")).write_bytes(b"binding")
+                (package / (name + "_bg.wasm")).write_bytes(name.encode())
+
+            def stage(name):
+                root = source / name
+                stage_release(source, root)
+                cohort = json.loads((root / "build.json").read_text())["ide_executable_asset_sha256"]
+                site = root / "ide" / "assets" / cohort
+                self.assertIn("/ide/assets/" + cohort, (root / "ide/index.html").read_text())
+                self.assertIn("'sha256-", (root / "_headers").read_text())
+                self.assertEqual(gzip.decompress((site / "rspice-ui-worker_bg.wasm.gz").read_bytes()),
+                                 b"rspice-ui-worker")
+                return "https://example.test/ide/assets/" + cohort + "/"
+
+            previous = stage("before")
+            (source / "simulation-worker.js").write_text("changed")
+            current = stage("after")
+            with self.assertRaisesRegex(AssertionError, "packaged asset cohort"):
+                verify_worker_urls({"simulation_worker": previous + "simulation-worker.js"}, current)
 
     def test_release_workers_share_the_exact_packaged_cohort(self):
         base = "https://example.test/ide/assets/" + "a" * 64 + "/"
@@ -180,7 +210,7 @@ class BrowserWorkbenchTests(unittest.TestCase):
             browser = Mock(output=Path(directory))
             with (patch("check_browser_workbench.choose_command") as choose,
                   patch("check_browser_workbench.edit_transient") as edit,
-                  patch("check_browser_workbench.controls", return_value=[{"label": "Run 1 complete · 0.198 s", "value": ""}]),
+                  patch("check_browser_workbench.controls", return_value=[{"label": "Run 1 complete Â· 0.198 s", "value": ""}]),
                   patch("check_browser_workbench.unsaved", return_value=False),
                   patch("check_browser_workbench.canonical_projects",
                         return_value={"source.rspiceproj": raw}) as read):

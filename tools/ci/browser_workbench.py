@@ -124,7 +124,7 @@ def key_actions(sequence):
 class WorkbenchBrowser:
     def __init__(self, web_root: Path, output: Path, driver: str | None = None,
                  browser: str | None = None, software_webgpu: bool = False,
-                 request_handler=http.server.SimpleHTTPRequestHandler):
+                 request_handler=http.server.SimpleHTTPRequestHandler, *, navigate_on_start=True):
         self.web_root = web_root.resolve()
         self.output = output.resolve()
         self.output.mkdir(parents=True, exist_ok=True)
@@ -135,6 +135,7 @@ class WorkbenchBrowser:
             raise RuntimeError("A matching ChromeDriver is required; pass --driver")
         self.browser = browser or find_chromium()
         self.software_webgpu = software_webgpu
+        self.navigate_on_start = navigate_on_start
         self.request_handler = request_handler
         self.session = None
         self.process = None
@@ -214,7 +215,8 @@ class WorkbenchBrowser:
                 window.__rspiceQualificationErrors.push(String(event.reason));
             });
         """})
-        self.navigate(self.origin)
+        if self.navigate_on_start:
+            self.navigate(self.origin)
 
     def command(self, method, path, payload=None):
         data = None if payload is None else json.dumps(payload).encode()

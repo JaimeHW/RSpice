@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+import gzip
 import hashlib
 import http.server
 import json
@@ -13,6 +14,40 @@ import subprocess
 import urllib.parse
 
 from browser_workbench import WorkbenchBrowser, wait_for
+
+
+def stage_release(source, root):
+    """Build a disposable static-host fixture from the uninstrumented production images."""
+    assets = {name: (source / name).read_bytes()
+              for name in ("simulation-worker.js", "import-worker.js", "wasm-loader.js")}
+    for module in ("rspice-ui", "rspice-ui-worker", "rspice-ui-import-worker"):
+        assets[module + ".js"] = (source / "pkg" / (module + ".js")).read_bytes()
+        wasm = module + "_bg.wasm"
+        assets[wasm + ".gz"] = gzip.compress((source / "pkg" / wasm).read_bytes(), compresslevel=6, mtime=0)
+    identity = hashlib.sha256()
+    for name, data in sorted(assets.items()):
+        identity.update(name.encode("ascii") + b"\0" + hashlib.sha256(data).digest())
+    cohort = identity.hexdigest()
+    page = (source / "index.html").read_text(encoding="utf-8")
+    if page.count("__RSPICE_ASSET_ROOT__") != 1:
+        raise ValueError("Expected exactly one release asset placeholder")
+    page = page.replace("__RSPICE_ASSET_ROOT__", f"/ide/assets/{cohort}")
+    # Authorize the exact inline bootstrap scripts and Wasm compilation. The
+    # compressed files are fetched as bytes and decompressed by wasm-loader.js.
+    hashes = " ".join("'sha256-" + base64.b64encode(hashlib.sha256(body.encode()).digest()).decode() + "'"
+                      for body in re.findall(r"<script[^>]*>(.*?)</script>", page, re.S))
+    headers = ("/*\n  Content-Security-Policy: default-src 'self'; worker-src 'self'; "
+               f"script-src 'self' 'wasm-unsafe-eval' {hashes}; "
+               "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:\n"
+               "/ide/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n")
+    root.mkdir(parents=True)
+    target = root / "ide" / "assets" / cohort
+    target.mkdir(parents=True)
+    for name, data in assets.items():
+        (target / name).write_bytes(data)
+    (root / "ide/index.html").write_text(page, encoding="utf-8", newline="\n")
+    (root / "_headers").write_text(headers, encoding="utf-8")
+    (root / "build.json").write_text(json.dumps({"ide_executable_asset_sha256": cohort}), encoding="utf-8")
 
 
 class ReleaseHandler(http.server.SimpleHTTPRequestHandler):
@@ -99,12 +134,15 @@ def release_inputs(root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--stage", type=Path, help="Stage a production build into a new --web-root")
     parser.add_argument("--web-root", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--driver", default=os.environ.get("CHROMEDRIVER"))
     parser.add_argument("--browser", default=os.environ.get("CHROME"))
     parser.add_argument("--software-webgpu", action="store_true")
     args = parser.parse_args()
+    if args.stage:
+        stage_release(args.stage, args.web_root)
     build = json.loads((args.web_root / "build.json").read_text(encoding="utf-8"))
     identity = build.get("ide_executable_asset_sha256", "")
     if not re.fullmatch(r"[0-9a-f]{64}", identity):
@@ -119,7 +157,8 @@ def main():
               "harness": {name: hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
                           for name in ("check_browser_release.py", "browser_workbench.py")}}
     with WorkbenchBrowser(args.web_root, args.output, args.driver, args.browser,
-                          args.software_webgpu, request_handler=ReleaseHandler) as browser:
+                          args.software_webgpu, request_handler=ReleaseHandler,
+                          navigate_on_start=False) as browser:
         try:
             report["browser"] = browser.capabilities
             asset_url = f"{browser.origin}/ide/assets/{identity}/"
