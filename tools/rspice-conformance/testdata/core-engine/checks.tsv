@@ -43,7 +43,7 @@ C41	F13	gshunt_pn.cir,gshunt_n.cir	PNOISE GSHUNT	PSD equals ordinary output ASD 
 C42	F13	gshunt_qn.cir,gshunt_n.cir	QPNOISE GSHUNT	PSD equals ordinary output ASD squared	0.001	1e-30	FAIL	FAIL	46	NOT_RUN	-
 C43	F19	meas_cap.cir	integrated current	charge 1e-9 C at original Tmax	0.02	1e-16	FAIL	FAIL	47	NOT_RUN	-
 C44	F17	fft_dist.cir	uninterrupted FFT	complete THD1 -20 dB	0.001	1e-10	PASS	PASS	52	NOT_RUN	-
-C45	F17	fft_dist.cir	resume at 1 ms to 2 ms	complete restored THD1 -20 dB or explicit incomplete-history with unavailable metric	0.001	1e-10	FAIL	FAIL	55	NOT_RUN	-
+C45	F17	fft_dist.cir	resume at 1 ms to 2 ms	complete restored THD1 -20 dB and unavailable THD1 only for a legacy checkpoint with missing history	0.001	1e-10	FAIL	FAIL	55	NOT_RUN	-
 C46	P03	xyce0.cir	NOX off	V(out) at 1 us equals 1/0.9 V	0.001	1e-10	PASS	PASS	57	NOT_RUN	-
 C47	P03	xyce1.cir	NOX on	V(out) at 1 us equals 1/0.9 V	0.001	1e-10	PASS	PASS	58	NOT_RUN	-
 C48	P03	xycep.cir	NOX with PWL	V(out) at 1 us equals 1/0.9 V	0.001	1e-10	PASS	PASS	59	NOT_RUN	-

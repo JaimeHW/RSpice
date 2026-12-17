@@ -54,7 +54,7 @@ STOPS = {
     5e-6: "meas_cap",
     1e-5: "pat",
     1e-3: "test1 test2 rc_pac.pss-001 prefix.tran-001",
-    2e-3: "fft_dist.tran-001 resume.tran-001 fft_zero.tran-001 meas_const.tran-001 meas_zeroonly",
+    2e-3: "fft_dist.tran-001 resume.tran-001 legacy.tran-001 fft_zero.tran-001 meas_const.tran-001 meas_zeroonly",
     8e-3: "rc_four.tran-001",
 }
 
@@ -98,16 +98,24 @@ def run(exe, work):
     tables, logs, errors, reports, codes = {}, {}, {}, {}, {}
     jobs = [(p.stem, p, []) for p in sorted(work.glob("*.cir"))]
     jobs += [("prefix", Path("fft_dist.cir"), ["--checkpoint", "part.chk", "--tran-stop", "1m"]),
-             ("resume", Path("fft_dist.cir"), ["--resume", "part.chk"])]
+             ("resume", Path("fft_dist.cir"), ["--resume", "part.chk"]),
+             ("legacy", Path("fft_dist.cir"), ["--resume", "legacy.chk"])]
     for key, deck, flags in jobs:
         if key.startswith("xyce"):
             flags = ["--spice-dialect", "xyce"]
         if key == "mcrep":
             flags = ["--monte-carlo", "10", "--seed", "37", "--mc-spread", ".1", "--mc-param", "x"]
-        spectral = key in ("fft_dist", "prefix", "resume", "meas_const", "meas_zeroonly", "fft_zero")
+        spectral = key in ("fft_dist", "prefix", "resume", "legacy", "meas_const", "meas_zeroonly", "fft_zero")
         if spectral:
             flags += ["--meas-file", key + ".json"]
         try:
+            if key == "legacy":
+                # Reproduce a pre-FFT-history checkpoint. Remove only the
+                # optional v1 tail, preserving the same solver state and seam.
+                prefix = (work / "part.chk").read_bytes()
+                before, marker, _ = prefix.partition(b"\nfft_history 1 ")
+                require(marker and before.startswith(b"RSPICE-CHECKPOINT "), "missing FFT history tail")
+                (work / "legacy.chk").write_bytes(before + b"\n")
             args = [exe, "run", deck.name, "--no-store", "-f", "csv", "-o", key + ".csv", *flags]
             proc = subprocess.run(args, cwd=work, capture_output=True, timeout=45)
             logs[key] = (proc.stdout + proc.stderr).decode(errors="replace")
@@ -141,12 +149,9 @@ def unavailable(report, names, code, reason, log):
 
 
 def fft(rows, report, code, log, key):
+    require(rows, "missing FFT output")
     row = rows[0]
     require(float(row["stop_time_s"]) == (0.001 if key == "prefix" else 0.002), "wrong FFT window")
-    if key == "resume" and row["status"] == "incomplete-history":
-        require(len(rows) == 1 and row["record_kind"] == "unavailable" and not row["thd_db"], row["status"])
-        unavailable(report, ["THD1"], code, r"incomplete[- ]history|missing samples", log)
-        return "explicit incomplete-history"
     require(code == 0 and report["passed"] == 1 and report["failed"] == 0
             and len(rows) == 513 and all(r["status"] == "complete" and r["record_kind"] == "bin"
             and int(r["bin_index"]) == i and math.isfinite(float(r["magnitude"])) for i, r in enumerate(rows)),
@@ -154,6 +159,14 @@ def fft(rows, report, code, log, key):
     item, = report["measurements"]
     require(item["name"] == "THD1" and item["passed"] is True and item["error"] is None, item)
     return [measure(log, "THD1"), item["value"]]
+
+
+def incomplete_fft(rows, report, code, log):
+    require(len(rows) == 1, "expected one unavailable FFT record")
+    row = rows[0]
+    require(float(row["stop_time_s"]) == .002 and row["status"] == "incomplete-history"
+            and row["record_kind"] == "unavailable" and not row["thd_db"], row["status"])
+    unavailable(report, ["THD1"], code, r"incomplete[- ]history|missing samples", log)
 
 
 def evaluate(checks, tables, logs, errors, reports, codes):
@@ -182,28 +195,27 @@ def evaluate(checks, tables, logs, errors, reports, codes):
         try:
             keys = [Path(f).stem for f in row["fixtures"].split(",") if f.endswith(".cir")]
             if id_ in ("X07", "C45"):
-                keys = ["prefix", "resume"] if id_ == "C45" else ["prefix"]
+                keys = ["prefix", "resume", "legacy"] if id_ == "C45" else ["prefix"]
             for key in keys:
                 if key in errors:
                     raise ValueError(f"{key}: {errors[key]}")
             a = actual()
             b = target() if callable(target) else target
-            if id_ == "C45" and a == "explicit incomplete-history":
-                status, detail = "PASS", a
-            else:
-                if not isinstance(a, list):
-                    a, b = [a], [b]
-                rel, tol = (float(row[k]) if row[k] != "-" else 0 for k in ("rtol", "atol"))
-                if number == -1:
-                    rel = 1e-5
-                if number in (23, 24, 25, 26, 27):
-                    rel = tol = 0
-                if len(a) == len(b) and a and all(
-                    math.isfinite(abs(x)) and math.isfinite(abs(y)) and abs(x-y) <= max(tol, rel*abs(y))
-                    for x, y in zip(a, b)
-                ):
-                    status = "PASS"
-                detail = f"{a} expected {b}"
+            if id_ == "C45":
+                incomplete_fft(tables["legacy.fft"], reports["legacy"], codes["legacy"], logs["legacy"])
+            if not isinstance(a, list):
+                a, b = [a], [b]
+            rel, tol = (float(row[k]) if row[k] != "-" else 0 for k in ("rtol", "atol"))
+            if number == -1:
+                rel = 1e-5
+            if number in (23, 24, 25, 26, 27):
+                rel = tol = 0
+            if len(a) == len(b) and a and all(
+                math.isfinite(abs(x)) and math.isfinite(abs(y)) and abs(x-y) <= max(tol, rel*abs(y))
+                for x, y in zip(a, b)
+            ):
+                status = "PASS"
+            detail = f"{a} expected {b}"
         except (KeyError, TypeError, IndexError, ValueError, ArithmeticError) as err:
             detail = str(err)
         results[id_] = row | {"candidate": status, "evidence": " ".join(detail.split())}
