@@ -14,7 +14,9 @@ use crate::{CircuitData, Netlist, Value};
 
 mod parameter_sweep;
 mod result;
+mod saved;
 pub use result::{DcSweepAxis, DcSweepResult};
+use saved::{ResistorFields, SavedLayout};
 
 const DC_SWEEP_CONTINUATION_MAX_SUBDIVISIONS: usize = 128;
 const DC_SWEEP_RESULT_PREALLOC_LIMIT: usize = 4096;
@@ -158,10 +160,10 @@ impl DcSweepKept {
     /// What `netlist`'s save list keeps of each point, or `None` when every
     /// point keeps everything.
     fn of(netlist: &Netlist) -> Option<Self> {
-        (!netlist.reads_every_signal_of(crate::netlist::OutputAnalysisKind::Dc, "dc")).then(|| {
-            Self {
-                saves: netlist.saves.clone(),
-            }
+        (netlist.control_script.is_none()
+            && !netlist.reads_every_signal_of(crate::netlist::OutputAnalysisKind::Dc, "dc"))
+        .then(|| Self {
+            saves: netlist.saves.clone(),
         })
     }
 
@@ -843,6 +845,7 @@ impl Engine {
         circuit: &mut CircuitData,
         solution: &[Value],
         result: &mut SimulationResult,
+        saved: Option<&SavedLayout<'_>>,
     ) -> Result<(), SimulationError> {
         let node_voltage = |node: usize| {
             if node == 0 {
@@ -911,59 +914,56 @@ impl Engine {
         // A nodal resistor has no MNA branch unknown, so evaluate its lead
         // current directly from the converged terminal voltages and the
         // conductance actually installed in this circuit instance.
-        result
-            .dc_observables
-            .reserve(circuit.resistors.names.len().saturating_mul(4));
-        for (index, ((name, stamp), conductance)) in circuit
-            .resistors
-            .names
-            .iter()
-            .zip(&circuit.resistors.stamps)
-            .zip(&circuit.resistors.conductances)
-            .enumerate()
-        {
-            let voltage = node_voltage(stamp.pp.row) - node_voltage(stamp.nn.row);
-            let current = voltage * conductance;
-            let power = voltage * current;
-            // Parameter probes must describe the exact device installed in
-            // this circuit, not re-evaluate its source expression after the
-            // solve. Ordinary resistors retain their raw/base instance value
-            // separately from the electrically effective conductance. Xyce
-            // LEVEL=2 thermal resistors report the material resistance from
-            // the accepted load.
-            let reported_resistance = circuit
-                .resistors
-                .thermal
-                .get(index)
-                .and_then(Option::as_ref)
-                .map(|state| state.output_resistance)
-                .unwrap_or(circuit.resistors.reported_resistances[index]);
-            result.push_dc_observable(joined_name(name, ":R", ""), reported_resistance);
-            result.push_dc_observable(joined_name("I(", name, ")"), current);
-            result.push_dc_observable(joined_name("P(", name, ")"), power);
-            result.push_dc_observable(joined_name("W(", name, ")"), power);
-        }
+        ResistorFields::publish(
+            saved.map(|layout| &layout.nodal),
+            &circuit.resistors.names,
+            result,
+            |index| {
+                let stamp = &circuit.resistors.stamps[index];
+                let conductance = circuit.resistors.conductances[index];
+                let voltage = node_voltage(stamp.pp.row) - node_voltage(stamp.nn.row);
+                let current = voltage * conductance;
+                let power = voltage * current;
+                // Parameter probes must describe the exact device installed in
+                // this circuit, not re-evaluate its source expression after the
+                // solve. Ordinary resistors retain their raw/base instance value
+                // separately from the electrically effective conductance. Xyce
+                // LEVEL=2 thermal resistors report the material resistance from
+                // the accepted load.
+                let reported_resistance = circuit
+                    .resistors
+                    .thermal
+                    .get(index)
+                    .and_then(Option::as_ref)
+                    .map(|state| state.output_resistance)
+                    .unwrap_or(circuit.resistors.reported_resistances[index]);
+                [reported_resistance, current, power, power]
+            },
+        );
 
         // Zero and near-zero resistors use an explicit MNA branch. Preserve
         // the same positive-to-negative lead convention and use the actual
         // solved branch current rather than dividing by a tiny resistance.
-        for index in 0..circuit.resistor_branches.names.len() {
-            let name = &circuit.resistor_branches.names[index];
-            let voltage = node_voltage(circuit.resistor_branches.node_pos[index])
-                - node_voltage(circuit.resistor_branches.node_neg[index]);
-            let branch_ordinal = circuit.resistor_branches.branch_indices[index];
-            // Explicit resistor branches are allocated after the node slots
-            // and use the same one-based branch ordinal as every MNA branch.
-            let current = solution[circuit.num_nodes() + branch_ordinal - 1];
-            let power = voltage * current;
-            result.push_dc_observable(
-                format!("{name}:R"),
-                circuit.resistor_branches.reported_resistances[index],
-            );
-            result.push_dc_observable(format!("I({name})"), current);
-            result.push_dc_observable(format!("P({name})"), power);
-            result.push_dc_observable(format!("W({name})"), power);
-        }
+        ResistorFields::publish(
+            saved.map(|layout| &layout.branch),
+            &circuit.resistor_branches.names,
+            result,
+            |index| {
+                let voltage = node_voltage(circuit.resistor_branches.node_pos[index])
+                    - node_voltage(circuit.resistor_branches.node_neg[index]);
+                let branch_ordinal = circuit.resistor_branches.branch_indices[index];
+                // Explicit resistor branches are allocated after the node slots
+                // and use the same one-based branch ordinal as every MNA branch.
+                let current = solution[circuit.num_nodes() + branch_ordinal - 1];
+                let power = voltage * current;
+                [
+                    circuit.resistor_branches.reported_resistances[index],
+                    current,
+                    power,
+                    power,
+                ]
+            },
+        );
 
         // Native diodes are nodal nonlinear devices, so they do not allocate
         // an MNA branch unknown.  Their accepted lead current is nevertheless
@@ -1182,7 +1182,7 @@ impl Engine {
         solution: &[Value],
     ) -> Result<Vec<(String, Value)>, SimulationError> {
         let mut result = SimulationResult::new(0, 0);
-        Self::populate_dc_observables(netlist, circuit, solution, &mut result)?;
+        Self::populate_dc_observables(netlist, circuit, solution, &mut result, None)?;
         Ok(result
             .dc_observables
             .into_iter()
@@ -1725,7 +1725,7 @@ impl Engine {
         result.branch_names = branch_names;
 
         populate_public_dc_solution(&circuit, &solution, &mut result)?;
-        Self::populate_dc_observables(netlist, &mut circuit, &solution, &mut result)?;
+        Self::populate_dc_observables(netlist, &mut circuit, &solution, &mut result, None)?;
         let device_op_report = circuit
             .device_op_report_for_solution(&solution)
             .map_err(SimulationError::Circuit)?;
@@ -2340,6 +2340,10 @@ impl Engine {
 
         let sorted_node_names = circuit.node_names_sorted();
         let branch_names = circuit.branch_names_sorted();
+        let mut saved = lifecycle
+            .kept
+            .as_ref()
+            .map(|_| SavedLayout::new(&circuit, &netlist.saves));
 
         let node_hints = if lifecycle.next_public_point == 0 {
             self.collect_node_voltage_hints(netlist, &circuit)
@@ -2510,7 +2514,13 @@ impl Engine {
                     .collect();
                 result.branch_names = branch_names.clone();
                 populate_public_dc_solution(&circuit, &solution, &mut result)?;
-                Self::populate_dc_observables(netlist, &mut circuit, &solution, &mut result)?;
+                Self::populate_dc_observables(
+                    netlist,
+                    &mut circuit,
+                    &solution,
+                    &mut result,
+                    saved.as_ref(),
+                )?;
 
                 let mut point = DcSweepPointResult {
                     sweep_value,
@@ -2519,8 +2529,8 @@ impl Engine {
                         .device_op_report_for_solution(&solution)
                         .map_err(SimulationError::Circuit)?,
                 };
-                if let Some(kept) = &lifecycle.kept {
-                    kept.keep(&mut point);
+                if let Some(layout) = &mut saved {
+                    layout.keep(&mut point);
                 }
                 retained_values =
                     retained_values.saturating_add(dc_sweep_point_value_count(&point));
