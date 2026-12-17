@@ -54,6 +54,26 @@ fn diagonal_resolution_depends_on_local_ratio_and_hits_both_ends() {
 }
 
 #[test]
+fn interior_links_carry_the_same_current_after_end_links_are_promoted() {
+    let deck = Netlist::parse(
+        "three strong links\nV1 vin 0 12 AC 1\nR1 vin a 100Meg\n\
+         R2b b x 1n\nR2a a b 1n\nR2c x y 1n\nR3 y 0 100Meg\n.end\n",
+    )
+    .unwrap();
+    let engine = Engine::default();
+    let dc = engine.run_dc_op(&deck).unwrap();
+    let ac = engine.run_ac(&deck, &[1e3]).unwrap().remove(0);
+    for name in ["R2A", "R2B", "R2C"] {
+        close(dc.branch_current_named(name).unwrap(), 6e-8);
+        let branch = ac.branch_names.iter().position(|n| n == name).unwrap();
+        close(ac.currents[branch].re, 5e-9);
+    }
+    for node in ["A", "B", "X", "Y"] {
+        close(dc.try_voltage_named(node).unwrap(), 6.);
+    }
+}
+
+#[test]
 fn one_sided_link_preserves_current_in_saved_fast_and_rebuilt_sweeps() {
     let deck = Netlist::parse(
         "one weak load\nV1 vin 0 12\nR2 vin b 1n\nR3 b 0 100Meg\n.save I(R2) V(b)\n.end\n",

@@ -15,88 +15,120 @@ fn at_risk(strong: Value, weak: Value) -> bool {
     strong * (Value::EPSILON * 1e6) > weak
 }
 
-fn wide_range(conductances: &[Value], abort: &dyn AbortSignal) -> Result<bool, SimulationError> {
-    let mut min = Value::INFINITY;
-    let mut max = 0.0_f64;
-    for chunk in conductances.chunks(4096) {
-        if abort.is_aborted() {
-            return Err(SimulationError::Aborted);
-        }
-        for &g in chunk {
-            if g != 0.0 && g.is_finite() {
-                min = min.min(g.abs());
-                max = max.max(g.abs());
+impl CircuitData {
+    fn vulnerable_links(
+        &self,
+        conductances: &[Value],
+        promote: &mut Vec<usize>,
+        abort: &dyn AbortSignal,
+    ) -> Result<(), SimulationError> {
+        let mut min = Value::INFINITY;
+        let mut max = 0.0_f64;
+        for chunk in conductances.chunks(4096) {
+            if abort.is_aborted() {
+                return Err(SimulationError::Aborted);
+            }
+            for &g in chunk {
+                if g != 0.0 && g.is_finite() {
+                    min = min.min(g.abs());
+                    max = max.max(g.abs());
+                }
             }
         }
-        if at_risk(max, min) {
-            return Ok(true);
+        if !at_risk(max, min) {
+            return Ok(());
         }
-    }
-    Ok(false)
-}
 
-impl CircuitData {
+        // Build adjacency only for potentially strong links. Ground has
+        // no equation and a shunt has no mutual stamp to cancel.
+        let r = &self.resistors;
+        let mut weakest = vec![Value::INFINITY; self.num_nodes() + 1];
+        let mut links = rustc_hash::FxHashMap::<usize, Vec<usize>>::default();
+        for (i, stamp) in r.stamps.iter().enumerate() {
+            if i.is_multiple_of(1024) && abort.is_aborted() {
+                return Err(SimulationError::Aborted);
+            }
+            let (p, n) = (stamp.pp.row, stamp.nn.row);
+            let g = conductances[i].abs();
+            if p == n || g == 0. || !g.is_finite() {
+                continue;
+            }
+            weakest[p] = weakest[p].min(g);
+            weakest[n] = weakest[n].min(g);
+            // Thermal states and compact-device internals have their own
+            // update and reporting contracts.
+            if p != 0
+                && n != 0
+                && at_risk(g, min)
+                && r.thermal[i].is_none()
+                && r.device_owners[i].is_none()
+                && [r.conductances[i], r.small_signal_conductances[i]]
+                    .iter()
+                    .all(|x| x.is_finite() && x.recip().is_finite())
+            {
+                links.entry(p).or_default().push(i);
+                links.entry(n).or_default().push(i);
+            }
+        }
+
+        // Eliminating a chain of strong links transfers the weak conductance
+        // through the chain. Visit the weakest incident conductances first:
+        // any link they cannot cross is also safe for all later visits.
+        let mut starts: Vec<_> = links
+            .keys()
+            .copied()
+            .filter(|&n| at_risk(max, weakest[n]))
+            .collect();
+        starts.sort_unstable_by(|&a, &b| weakest[a].total_cmp(&weakest[b]));
+        let mut stack = Vec::new();
+        for start in starts {
+            let weak = weakest[start];
+            stack.push(start);
+            while let Some(node) = stack.pop() {
+                let Some(edges) = links.remove(&node) else {
+                    continue;
+                };
+                if abort.is_aborted() {
+                    return Err(SimulationError::Aborted);
+                }
+                for index in edges {
+                    let g = conductances[index].abs();
+                    if at_risk(g, weak) {
+                        let stamp = r.stamps[index];
+                        let (p, n) = (stamp.pp.row, stamp.nn.row);
+                        let other = if p == node { n } else { p };
+                        if !links.contains_key(&other) {
+                            continue;
+                        }
+                        log::trace!(
+                            "{} on nodes {p}/{n} has {g} S beside {weak} S",
+                            r.names[index]
+                        );
+                        promote.push(index);
+                        stack.push(other);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn condition_resistors(
         &mut self,
         max_unknowns: usize,
         abort: &dyn AbortSignal,
     ) -> Result<(), SimulationError> {
         let r = &self.resistors;
-        // The usual case only reads two dense columns. Don't compare a DC
-        // value with an AC one: they never share a diagonal.
-        if r.len() < 2
-            || (!wide_range(&r.conductances, abort)?
-                && !wide_range(&r.small_signal_conductances, abort)?)
-        {
+        if r.len() < 2 {
             return Ok(());
         }
-        let mut weakest = vec![[Value::INFINITY; 2]; self.num_nodes() + 1];
-        let values = |i: usize| {
-            [
-                r.conductances[i].abs(),
-                r.small_signal_conductances[i].abs(),
-            ]
-        };
-        for (i, stamp) in r.stamps.iter().enumerate() {
-            if i.is_multiple_of(1024) && abort.is_aborted() {
-                return Err(SimulationError::Aborted);
-            }
-            if stamp.pp.row != stamp.nn.row {
-                for node in [stamp.pp.row, stamp.nn.row] {
-                    for (weak, g) in weakest[node].iter_mut().zip(values(i)) {
-                        if g > 0.0 {
-                            *weak = weak.min(g);
-                        }
-                    }
-                }
-            }
-        }
+        // The usual case only reads two dense columns. Don't compare a DC
+        // value with an AC one: they never share a diagonal.
         let mut promote = Vec::new();
-        for (i, stamp) in r.stamps.iter().enumerate() {
-            if i.is_multiple_of(1024) && abort.is_aborted() {
-                return Err(SimulationError::Aborted);
-            }
-            let (p, n) = (stamp.pp.row, stamp.nn.row);
-            // Ground has no equation and a shunt has no mutual stamp to
-            // cancel. Thermal states and compact-device internals have their
-            // own update and reporting contracts.
-            if p == 0 || n == 0 || p == n || r.thermal[i].is_some() || r.device_owners[i].is_some()
-            {
-                continue;
-            }
-            let g = values(i);
-            if (0..2).any(|j| at_risk(g[j], weakest[p][j].min(weakest[n][j])))
-                && g.iter().all(|x| x.is_finite() && x.recip().is_finite())
-            {
-                log::trace!(
-                    "{} on nodes {p}/{n} has [DC, AC] conductances {g:?} S beside {:?}/{:?} S",
-                    r.names[i],
-                    weakest[p],
-                    weakest[n],
-                );
-                promote.push(i);
-            }
-        }
+        self.vulnerable_links(&r.conductances, &mut promote, abort)?;
+        self.vulnerable_links(&r.small_signal_conductances, &mut promote, abort)?;
+        promote.sort_unstable();
+        promote.dedup();
         if promote.is_empty() {
             return Ok(());
         }
