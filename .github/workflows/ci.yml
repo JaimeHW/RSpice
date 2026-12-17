@@ -24,7 +24,7 @@ env:
 
 jobs:
   quality:
-    name: Format, tooling & workspace Clippy
+    name: Format, manifests & tooling
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -35,49 +35,7 @@ jobs:
       - name: Install Rust toolchain
         id: toolchain
         run: rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal --component rustfmt --component clippy
-      # Each Rust cache is keyed on what decides its dependency build: the
-      # external crates Cargo.lock pins, the build profiles, the target
-      # rustflags and the toolchain. Workspace manifests stay out of the key,
-      # since rust-cache never stores workspace crates, so the key changes only
-      # when the stored dependencies would. Caches are saved from main alone;
-      # other refs restore main's.
-      - name: Fingerprint the dependency build
-        id: deps
-        shell: bash
-        run: >-
-          echo "digest=$({ grep -E '^(source|checksum) = ' Cargo.lock;
-          awk '/^\[/ { p = /^\[profile\./ } p' Cargo.toml;
-          cat .cargo/config.toml rust-toolchain.toml; } | git hash-object --stdin)"
-          >> "$GITHUB_OUTPUT"
-      - uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
-        with:
-          shared-key: quality-${{ steps.deps.outputs.digest }}
-          add-rust-environment-hash-key: false
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      # Every check below is independent of the others, so each one carries a
-      # condition letting it run after an earlier check has failed. Without
-      # them a job stops at its first failure and the remaining twenty report
-      # nothing, which reads as if they passed -- a rustfmt break once took
-      # actionlint, the configuration tests, the crate boundaries and fifteen
-      # harnesses with it. A failing step still fails the job: the condition
-      # changes what gets reported, never what is enforced.
-      #
-      # `!cancelled()` rather than `always()`, so cancelling a run still stops
-      # it. Each check also requires what it cannot run without, because it
-      # would otherwise fail for a reason that has nothing to do with what it
-      # checks: the six that drive cargo or rustfmt require the toolchain to
-      # have installed, which itself runs only after a checkout, and every
-      # other check requires the checkout.
-      #
-      # The loop this replaced ran `cargo fmt -p` per member under
-      # `set -euo pipefail`, which meant the first unformatted member ended the
-      # step and the members after it were never checked. It also could not be
-      # run on a Windows checkout at all: cargo fmt hands every target of a
-      # package to one rustfmt process, and rspice-core declares enough targets
-      # to exceed the 32767-byte command line, so a violation in the engine was
-      # undetectable outside CI. The script drives rustfmt in batches that fit a
-      # command line, reports every offending file in one pass, and fails when
-      # cargo did not describe every member Cargo.toml declares.
+      # Independent checks must still report failures after a sibling fails.
       - name: Format
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: python3 tools/ci/check_formatting.py
@@ -103,27 +61,11 @@ jobs:
       - name: CI configuration tests
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: python3 tools/ci/test_ci_configuration.py
-      - name: Application crate boundaries and value contracts
+      - name: Application crate boundaries
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: |
           python3 tools/ci/test_app_crate_dependencies.py
           python3 tools/ci/check_app_crate_dependencies.py
-          cargo test --locked -p rspice-results --no-default-features --lib
-          cargo test --locked -p rspice-formats --no-default-features --lib
-          cargo test --locked -p rspice-formats --no-default-features --features native-bundle --lib
-          cargo test --locked -p rspice-formats --no-default-features --features result-csv --lib
-          cargo test --locked -p rspice-formats --no-default-features --features result-vcd --lib
-          cargo test --locked -p rspice-formats --no-default-features --features result-digital --lib
-          cargo test --locked -p rspice-formats --no-default-features --features result-digital,fst --lib
-          cargo test --locked -p rspice-formats --no-default-features --features result-waveform --lib
-          cargo test --locked -p rspice-formats --no-default-features --features result-hdf5 --lib
-          cargo test --locked -p rspice-formats --no-default-features --features native-bundle,result-waveform --lib
-          cargo test --locked -p rspice-formats --no-default-features --features result-waveform,fst --lib
-          cargo test --locked -p rspice-formats --no-default-features --features columnar --lib
-          cargo test --locked -p rspice-formats --no-default-features --features fst --lib
-          cargo test --locked -p rspice-formats --no-default-features --features hdf5 --lib
-          cargo test --locked -p rspice-formats --no-default-features --features spice-raw --lib
-          cargo test --locked -p rspice-vocabulary -p rspice-results -p rspice-hardcopy-contract -p rspice-hardcopy -p rspice-model-library -p rspice-formats -p rspice-simulation-contract -p rspice-simulation -p rspice-design -p rspice-project-contract -p rspice-project --lib
       - name: Engine crate family manifests
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         run: |
@@ -164,6 +106,74 @@ jobs:
       - name: Mixed-deck fingerprint comparison regressions
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         run: python3 tools/ci/test_compare_trifamily_fingerprints.py
+
+  format-features:
+    name: Format features & value contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust toolchain
+        id: toolchain
+        run: rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal --component rustfmt --component clippy
+      - name: Fingerprint the dependency build
+        id: deps
+        shell: bash
+        run: >-
+          echo "digest=$({ grep -E '^(source|checksum) = ' Cargo.lock;
+          awk '/^\[/ { p = /^\[profile\./ } p' Cargo.toml;
+          cat .cargo/config.toml rust-toolchain.toml; } | git hash-object --stdin)"
+          >> "$GITHUB_OUTPUT"
+      - uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
+        with:
+          shared-key: format-features-${{ steps.deps.outputs.digest }}
+          add-rust-environment-hash-key: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Test format combinations and value contracts
+        run: |
+          cargo test --locked -p rspice-results --no-default-features --lib
+          cargo test --locked -p rspice-formats --no-default-features --lib
+          cargo test --locked -p rspice-formats --no-default-features --features native-bundle --lib
+          cargo test --locked -p rspice-formats --no-default-features --features result-csv --lib
+          cargo test --locked -p rspice-formats --no-default-features --features result-vcd --lib
+          cargo test --locked -p rspice-formats --no-default-features --features result-digital --lib
+          cargo test --locked -p rspice-formats --no-default-features --features result-digital,fst --lib
+          cargo test --locked -p rspice-formats --no-default-features --features result-waveform --lib
+          cargo test --locked -p rspice-formats --no-default-features --features result-hdf5 --lib
+          cargo test --locked -p rspice-formats --no-default-features --features native-bundle,result-waveform --lib
+          cargo test --locked -p rspice-formats --no-default-features --features result-waveform,fst --lib
+          cargo test --locked -p rspice-formats --no-default-features --features columnar --lib
+          cargo test --locked -p rspice-formats --no-default-features --features fst --lib
+          cargo test --locked -p rspice-formats --no-default-features --features hdf5 --lib
+          cargo test --locked -p rspice-formats --no-default-features --features spice-raw --lib
+          cargo test --locked -p rspice-vocabulary -p rspice-results -p rspice-hardcopy-contract -p rspice-hardcopy -p rspice-model-library -p rspice-formats -p rspice-simulation-contract -p rspice-simulation -p rspice-design -p rspice-project-contract -p rspice-project --lib
+
+  clippy:
+    name: Workspace Clippy
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust toolchain
+        id: toolchain
+        run: rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal --component rustfmt --component clippy
+      - name: Fingerprint the dependency build
+        id: deps
+        shell: bash
+        run: >-
+          echo "digest=$({ grep -E '^(source|checksum) = ' Cargo.lock;
+          awk '/^\[/ { p = /^\[profile\./ } p' Cargo.toml;
+          cat .cargo/config.toml rust-toolchain.toml; } | git hash-object --stdin)"
+          >> "$GITHUB_OUTPUT"
+      - uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
+        with:
+          shared-key: quality-${{ steps.deps.outputs.digest }}
+          add-rust-environment-hash-key: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Clippy (warnings denied)
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: cargo clippy --locked --workspace --all-targets --message-format short -- -D warnings
@@ -177,6 +187,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust toolchain
+        id: toolchain
         run: rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal --component rustfmt --component clippy
       - name: Fingerprint the dependency build
         id: deps
@@ -192,8 +203,10 @@ jobs:
           add-rust-environment-hash-key: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Test core units and integration tests
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: cargo test --locked -p rspice-core -p rspice-core-base -p rspice-core-netlist -p rspice-core-devices --no-fail-fast
       - name: Conformance suite unit tests
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: >-
           cargo test --locked -p rspice-conformance --lib
           --test ngspice_oracle_audit --test y_device_policy --test dcmatch_analytic
@@ -202,6 +215,7 @@ jobs:
           --test verilog_rnm_agreement --test verilog_mixed_benchmarks
           --no-fail-fast
       - name: Oracle-free corpora (routine tier)
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: >-
           cargo test --locked -p rspice-conformance --release
           --test execution_corpora --test operating_point_aids --test mixed_family_measurements -- --test-threads 1
@@ -349,6 +363,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust toolchain
+        id: toolchain
         run: rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal --component rustfmt --component clippy
       - name: Fingerprint the dependency build
         id: deps
@@ -364,8 +379,10 @@ jobs:
           add-rust-environment-hash-key: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Test UI units and integration tests (Linux)
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: cargo test --locked -p rspice-app -p rspice-app-state -p rspice-app-services -p rspice-app-runs -p rspice-app-workbench -p rspice-app-sheets -p rspice-app-settings -p rspice-app-results -p rspice-app-hardcopy -p rspice-app-cloud -p rspice-app-models -p rspice-app-simulate -p rspice-app-code -p rspice-app-project -p rspice-app-design --no-fail-fast
       - name: Test generated Verilog-A GUI contracts
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: >-
           cargo test --locked -p rspice-app -p rspice-app-services -p rspice-design
           --features generated-veriloga-catalog
@@ -605,10 +622,12 @@ jobs:
         run: cargo test --locked -p rspice-app -p rspice-app-state -p rspice-app-services -p rspice-app-runs -p rspice-app-workbench -p rspice-app-sheets -p rspice-app-settings -p rspice-app-results -p rspice-app-hardcopy -p rspice-app-cloud -p rspice-app-models -p rspice-app-simulate -p rspice-app-code -p rspice-app-project -p rspice-app-design --lib
       - name: Verilog-A native JIT units (debug)
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
-        run: cargo test --locked -p rspice-veriloga --features native --lib native:: -- --test-threads=1
+        run: >-
+          cargo test --locked -p rspice-veriloga --features native --lib native:: -- --test-threads=1
       - name: Verilog-A native JIT units (release)
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
-        run: cargo test --locked -p rspice-veriloga --release --features native --lib native:: -- --test-threads=1
+        run: >-
+          cargo test --locked -p rspice-veriloga --release --features native --lib native:: -- --test-threads=1
       - name: Verilog-A native JIT contract tests
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: cargo test --locked -p rspice-veriloga --features native-bytecode-contract-tests --test native_contract -- --test-threads=1
@@ -761,12 +780,14 @@ jobs:
         if: ${{ !cancelled() && steps.arch.outcome == 'success' }}
         env:
           RUSTFLAGS: -D warnings
-        run: cargo test --locked -p rspice-veriloga --features native --lib native:: -- --test-threads=1
+        run: >-
+          cargo test --locked -p rspice-veriloga --features native --lib native:: -- --test-threads=1
       - name: Verilog-A native JIT units (release)
         if: ${{ !cancelled() && steps.arch.outcome == 'success' }}
         env:
           RUSTFLAGS: -D warnings
-        run: cargo test --locked -p rspice-veriloga --release --features native --lib native:: -- --test-threads=1
+        run: >-
+          cargo test --locked -p rspice-veriloga --release --features native --lib native:: -- --test-threads=1
       - name: Test macOS hardened-runtime JIT entitlements
         if: runner.os == 'macOS'
         shell: bash
@@ -990,10 +1011,12 @@ jobs:
         id: bindgen
         run: cargo install wasm-bindgen-cli --version 0.2.126 --locked
       - name: Test cloud transport in a browser window
+        if: ${{ !cancelled() && steps.bindgen.outcome == 'success' }}
         env:
           WASM_BINDGEN_USE_BROWSER: '1'
         run: cargo test --locked -p rspice-cloud-client --lib --target wasm32-unknown-unknown
       - name: Test core GP, pole-zero and control contracts in a WebAssembly worker
+        if: ${{ !cancelled() && steps.bindgen.outcome == 'success' }}
         env:
           WASM_BINDGEN_USE_DEDICATED_WORKER: '1'
           WASM_BINDGEN_TEST_TIMEOUT: '180'
@@ -1002,6 +1025,7 @@ jobs:
           --release --no-default-features --features veriloga-wasm-jit
           --test small_signal
       - name: Test engine numerics in a WebAssembly worker
+        if: ${{ !cancelled() && steps.bindgen.outcome == 'success' }}
         env:
           WASM_BINDGEN_USE_DEDICATED_WORKER: '1'
           WASM_BINDGEN_TEST_TIMEOUT: '900'
@@ -1010,10 +1034,12 @@ jobs:
           --release --no-default-features --features veriloga-wasm-jit
           --test wasm_engine_numerics
       - name: Test UI clocks in a browser window
+        if: ${{ !cancelled() && steps.bindgen.outcome == 'success' }}
         env:
           WASM_BINDGEN_USE_BROWSER: '1'
         run: cargo test --locked -p rspice-app-state --target wasm32-unknown-unknown --test browser_clock
       - name: Test UI clocks in a dedicated worker
+        if: ${{ !cancelled() && steps.bindgen.outcome == 'success' }}
         env:
           WASM_BINDGEN_USE_DEDICATED_WORKER: '1'
         run: cargo test --locked -p rspice-app-state --target wasm32-unknown-unknown --test browser_clock
@@ -1023,6 +1049,7 @@ jobs:
           WASM_BINDGEN_USE_BROWSER: '1'
         run: cargo test --locked -p rspice-app-state --target wasm32-unknown-unknown --test browser_store
       - name: Test worker structured-clone transport in Node
+        if: ${{ !cancelled() && steps.bindgen.outcome == 'success' }}
         run: |
           node --version
           cargo test --locked -p rspice-worker --target wasm32-unknown-unknown --test browser_worker_transport
@@ -1041,8 +1068,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust toolchain
+        id: toolchain
         run: rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal --target wasm32-unknown-unknown
       - name: Fingerprint the dependency build
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         id: deps
         shell: bash
         run: >-
@@ -1056,10 +1085,16 @@ jobs:
           add-rust-environment-hash-key: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build production browser UI image
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        id: ui
         run: cargo build --locked --profile web-release -p rspice-app --bin rspice-app --features generated-veriloga-catalog --target wasm32-unknown-unknown
       - name: Install pinned wasm-bindgen CLI
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        id: bindgen
         run: cargo install wasm-bindgen-cli --version 0.2.126 --locked
       - name: Generate production browser UI bindings
+        if: ${{ !cancelled() && steps.ui.outcome == 'success' && steps.bindgen.outcome == 'success' }}
+        id: ui-js
         run: >-
           wasm-bindgen --target web --out-name rspice-ui
           --out-dir crates/rspice-app/web/pkg
@@ -1067,23 +1102,29 @@ jobs:
       # rspice.app's static host refuses any file over 25 MiB, and the deploy
       # ships each module gzip -9 compressed: the cap is that limit, not a budget.
       - name: Report browser UI image size
+        if: ${{ !cancelled() && steps.ui-js.outcome == 'success' }}
         run: >-
           python3 tools/ci/check_wasm_artifact_size.py
           crates/rspice-app/web/pkg/rspice-ui_bg.wasm
           --label rspice-ui
           --max-gzip 26214400
       - name: Build production browser worker image
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        id: worker
         run: >-
           cargo build --locked --profile web-release -p rspice-worker
           --bin rspice-worker --features generated-veriloga-catalog
           --target wasm32-unknown-unknown
       - name: Generate production browser worker bindings
+        if: ${{ !cancelled() && steps.worker.outcome == 'success' && steps.bindgen.outcome == 'success' }}
+        id: worker-js
         run: >-
           wasm-bindgen --target web
           --out-name rspice-ui-worker
           --out-dir crates/rspice-app/web/pkg
           target/wasm32-unknown-unknown/web-release/rspice-worker.wasm
       - name: Report browser worker image size
+        if: ${{ !cancelled() && steps.worker-js.outcome == 'success' }}
         run: >-
           python3 tools/ci/check_wasm_artifact_size.py
           crates/rspice-app/web/pkg/rspice-ui-worker_bg.wasm
@@ -1091,49 +1132,64 @@ jobs:
           --max-gzip 26214400
       # The import worker reads picked result files; the page starts it for an import.
       - name: Build production browser import worker image
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        id: import
         run: >-
           cargo build --locked --profile web-release -p rspice-worker
           --bin rspice-import-worker --target wasm32-unknown-unknown
       - name: Generate production browser import worker bindings
+        if: ${{ !cancelled() && steps.import.outcome == 'success' && steps.bindgen.outcome == 'success' }}
+        id: import-js
         run: >-
           wasm-bindgen --target web
           --out-name rspice-ui-import-worker
           --out-dir crates/rspice-app/web/pkg
           target/wasm32-unknown-unknown/web-release/rspice-import-worker.wasm
       - name: Report browser import worker image size
+        if: ${{ !cancelled() && steps.import-js.outcome == 'success' }}
         run: >-
           python3 tools/ci/check_wasm_artifact_size.py
           crates/rspice-app/web/pkg/rspice-ui-import-worker_bg.wasm
           --label rspice-ui-import-worker
           --max-gzip 26214400
       - name: Qualify browser WASM JIT solver bridge in Chromium
+        if: ${{ !cancelled() && steps.ui-js.outcome == 'success' && steps.worker-js.outcome == 'success' && steps.import-js.outcome == 'success' }}
         run: python3 tools/ci/check_wasm_jit_browser.py
       - name: Qualify a deck's Monte Carlo study in the Chromium worker
+        if: ${{ !cancelled() && steps.ui-js.outcome == 'success' && steps.worker-js.outcome == 'success' && steps.import-js.outcome == 'success' }}
         run: python3 tools/ci/check_browser_monte_carlo.py
       - name: Build instrumented browser workbench
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        id: instrumented
         run: >-
           cargo build --locked --profile web-release -p rspice-app
           --bin rspice-app --features browser-qualification,generated-veriloga-catalog
           --target wasm32-unknown-unknown
       - name: Generate browser workbench bindings
+        if: ${{ !cancelled() && steps.instrumented.outcome == 'success' && steps.bindgen.outcome == 'success' }}
+        id: workbench
         run: >-
           wasm-bindgen --target web --out-name rspice-ui
           --out-dir crates/rspice-app/web/pkg
           target/wasm32-unknown-unknown/web-release/rspice-app.wasm
       - name: Qualify browser review and recovery workflow
+        if: ${{ !cancelled() && steps.workbench.outcome == 'success' && steps.worker-js.outcome == 'success' && steps.import-js.outcome == 'success' }}
         run: >-
           python3 tools/ci/check_browser_workbench.py --software-webgpu
           --output "${{ runner.temp }}/rspice-workbench-${{ github.run_id }}-${{ github.run_attempt }}"
       - name: Qualify the browser accessibility mirror
+        if: ${{ !cancelled() && steps.workbench.outcome == 'success' && steps.worker-js.outcome == 'success' && steps.import-js.outcome == 'success' }}
         run: >-
           python3 tools/ci/check_browser_accessibility.py --software-webgpu
           --output "${{ runner.temp }}/rspice-accessibility-${{ github.run_id }}-${{ github.run_attempt }}"
       - name: Qualify browser engine failure and retry
+        if: ${{ !cancelled() && steps.workbench.outcome == 'success' && steps.worker-js.outcome == 'success' && steps.import-js.outcome == 'success' }}
         run: >-
           python3 tools/ci/check_browser_engine_recovery.py --software-webgpu
           --web-root crates/rspice-app/web
           --output "${{ runner.temp }}/rspice-engine-recovery-${{ github.run_id }}-${{ github.run_attempt }}"
       - name: Qualify browser cancellation during engine startup
+        if: ${{ !cancelled() && steps.workbench.outcome == 'success' && steps.worker-js.outcome == 'success' && steps.import-js.outcome == 'success' }}
         run: >-
           python3 tools/ci/check_browser_engine_recovery.py --software-webgpu --cancel-startup
           --web-root crates/rspice-app/web
@@ -1281,6 +1337,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust toolchain
+        id: toolchain
         run: >-
           rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal --component clippy
           ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
@@ -1291,7 +1348,7 @@ jobs:
           ${{ matrix.targets }}
           --message-format short -- -D warnings
       - name: Test host feature shard
-        if: matrix.target == ''
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' && matrix.target == '' }}
         run: >-
           cargo test --locked -p ${{ matrix.package }} ${{ matrix.features }}
           ${{ matrix.package == 'rspice-conformance' && '--lib' || '' }}
