@@ -26,10 +26,11 @@ runs:
         set -euo pipefail
         channel=$(awk -F'"' '/^channel = / { print $2 }' rust-toolchain.toml)
         [[ $channel =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-        flags=()
-        if [[ -n "$TARGET" ]]; then flags+=(--target "$TARGET"); fi
-        if [[ -n "$COMPONENTS" ]]; then flags+=(--component "$COMPONENTS"); fi
-        rustup toolchain install "$channel" --profile minimal "${flags[@]}"
+        # macOS ships Bash 3.2, where nounset rejects empty arrays.
+        set -- --profile minimal
+        if [[ -n "$TARGET" ]]; then set -- "$@" --target "$TARGET"; fi
+        if [[ -n "$COMPONENTS" ]]; then set -- "$@" --component "$COMPONENTS"; fi
+        rustup toolchain install "$channel" "$@"
         echo "$RUNNER_OS $RUNNER_ARCH ${ImageOS:-} ${ImageVersion:-}"
         rustc -vV
         cargo -V
