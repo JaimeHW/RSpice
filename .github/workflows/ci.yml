@@ -793,7 +793,7 @@ jobs:
   wasm:
     name: Check (wasm32)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       RUSTFLAGS: -D warnings -C link-arg=-zstack-size=8388608
     steps:
