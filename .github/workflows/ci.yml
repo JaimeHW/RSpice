@@ -528,7 +528,7 @@ jobs:
       - name: Check
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         env:
-          RUSTFLAGS: -D warnings
+          RUSTFLAGS: -D warnings -C link-arg=/DEBUG:NONE
         run: cargo check --locked --workspace
       - name: Verify portable Verilog math bit patterns
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
@@ -539,7 +539,7 @@ jobs:
       - name: Qualify portable generated Verilog-A shard
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         env:
-          RUSTFLAGS: -D warnings
+          RUSTFLAGS: -D warnings -C link-arg=/DEBUG:NONE
         run: cargo check --locked -p rspice-core --no-default-features --features veriloga-model-diode-cmc,veriloga-builtins-noise
       - name: Unit tests
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
@@ -688,29 +688,29 @@ jobs:
       - name: Verify portable Verilog math bit patterns
         if: ${{ !cancelled() && steps.arch.outcome == 'success' }}
         env:
-          RUSTFLAGS: -D warnings
+          RUSTFLAGS: -D warnings ${{ runner.os == 'Windows' && '-C link-arg=/DEBUG:NONE' || '' }}
         run: '${{ runner.os == ''Windows'' && ''python'' || ''python3'' }} tools/ci/checked_tests.py --require rspice_veriloga_runtime=math::tests:: -- cargo test --locked -p rspice-veriloga-runtime --lib -- math::tests::'
       - name: Test native branch stamps and derivatives
         if: ${{ !cancelled() && steps.arch.outcome == 'success' }}
         env:
-          RUSTFLAGS: -D warnings
+          RUSTFLAGS: -D warnings ${{ runner.os == 'Windows' && '-C link-arg=/DEBUG:NONE' || '' }}
         run: cargo test --locked -p rspice-veriloga --features native --test branch_matrix --test expression_semantics -- --test-threads=1
       - name: Verilog-A native JIT units (debug)
         if: ${{ !cancelled() && steps.arch.outcome == 'success' }}
         env:
-          RUSTFLAGS: -D warnings
+          RUSTFLAGS: -D warnings ${{ runner.os == 'Windows' && '-C link-arg=/DEBUG:NONE' || '' }}
         run: >-
           ${{ runner.os == 'Windows' && 'python' || 'python3' }} tools/ci/checked_tests.py --require rspice_veriloga=native:: -- cargo test --locked -p rspice-veriloga --features native --lib -- native:: --test-threads=1
       - name: Verilog-A native JIT units (release)
         if: ${{ !cancelled() && steps.arch.outcome == 'success' }}
         env:
-          RUSTFLAGS: -D warnings
+          RUSTFLAGS: -D warnings ${{ runner.os == 'Windows' && '-C link-arg=/DEBUG:NONE' || '' }}
         run: >-
           ${{ runner.os == 'Windows' && 'python' || 'python3' }} tools/ci/checked_tests.py --require rspice_veriloga=native:: -- cargo test --locked -p rspice-veriloga --release --features native --lib -- native:: --test-threads=1
       - name: Test macOS hardened-runtime JIT entitlements
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.arch.outcome == 'success' }}
         env:
-          RUSTFLAGS: -D warnings
+          RUSTFLAGS: -D warnings ${{ runner.os == 'Windows' && '-C link-arg=/DEBUG:NONE' || '' }}
         run: >-
           python3 tools/ci/checked_tests.py --require rspice_veriloga
           --hardened native::runtime::aarch64_tests::registered_dwarf_cfi_unwinds_through_generated_helper_frame --
@@ -718,7 +718,7 @@ jobs:
       - name: Test public host-native qualification report
         if: ${{ !cancelled() && steps.arch.outcome == 'success' }}
         env:
-          RUSTFLAGS: -D warnings
+          RUSTFLAGS: -D warnings ${{ runner.os == 'Windows' && '-C link-arg=/DEBUG:NONE' || '' }}
         run: cargo test --locked -p rspice-veriloga --features native --test runtime_compile_report -- --test-threads=1
       - name: Test core transient suite through the native JIT
         if: ${{ !cancelled() && steps.arch.outcome == 'success' }}
@@ -727,7 +727,7 @@ jobs:
         if: ${{ !cancelled() && steps.arch.outcome == 'success' }}
         shell: bash
         env:
-          RUSTFLAGS: -D warnings
+          RUSTFLAGS: -D warnings ${{ runner.os == 'Windows' && '-C link-arg=/DEBUG:NONE' || '' }}
           RUST_MIN_STACK: "67108864"
           # The cache always keeps the newest image. Evict prior models between rows.
           RSPICE_VERILOGA_NATIVE_CACHE_MAX_BYTES: "1"
@@ -778,6 +778,8 @@ jobs:
     name: Check (wasm32)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      RUSTFLAGS: -D warnings -C link-arg=-zstack-size=8388608
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -786,72 +788,38 @@ jobs:
         with:
           target: wasm32-unknown-unknown
       - name: Check rspice-app
-        env:
-          RUSTFLAGS: -D warnings
         run: cargo check --locked -p rspice-app --features generated-veriloga-catalog --target wasm32-unknown-unknown
       - name: Check rspice-app-state
-        env:
-          RUSTFLAGS: -D warnings
         run: cargo check --locked -p rspice-app-state --target wasm32-unknown-unknown
       - name: Check rspice-app-services
-        env:
-          RUSTFLAGS: -D warnings
         run: cargo check --locked -p rspice-app-services --target wasm32-unknown-unknown
       - name: Check rspice-app-runs
-        env:
-          RUSTFLAGS: -D warnings
         run: cargo check --locked -p rspice-app-runs --target wasm32-unknown-unknown
       - name: Check rspice-app-workbench
-        env:
-          RUSTFLAGS: -D warnings
         run: cargo check --locked -p rspice-app-workbench --target wasm32-unknown-unknown
       - name: Check rspice-app-sheets
-        env:
-          RUSTFLAGS: -D warnings
         run: cargo check --locked -p rspice-app-sheets --target wasm32-unknown-unknown
       - name: Check rspice-app-settings
-        env:
-          RUSTFLAGS: -D warnings
         run: cargo check --locked -p rspice-app-settings --target wasm32-unknown-unknown
       - name: Check rspice-app-results
-        env:
-          RUSTFLAGS: -D warnings
         run: cargo check --locked -p rspice-app-results --target wasm32-unknown-unknown
       - name: Check rspice-app-hardcopy
-        env:
-          RUSTFLAGS: -D warnings
         run: cargo check --locked -p rspice-app-hardcopy --target wasm32-unknown-unknown
       - name: Check rspice-app-cloud
-        env:
-          RUSTFLAGS: -D warnings
         run: cargo check --locked -p rspice-app-cloud --target wasm32-unknown-unknown
       - name: Check rspice-app-models
-        env:
-          RUSTFLAGS: -D warnings
         run: cargo check --locked -p rspice-app-models --target wasm32-unknown-unknown
       - name: Check rspice-app-simulate
-        env:
-          RUSTFLAGS: -D warnings
         run: cargo check --locked -p rspice-app-simulate --target wasm32-unknown-unknown
       - name: Check rspice-app-code
-        env:
-          RUSTFLAGS: -D warnings
         run: cargo check --locked -p rspice-app-code --target wasm32-unknown-unknown
       - name: Check rspice-app-project
-        env:
-          RUSTFLAGS: -D warnings
         run: cargo check --locked -p rspice-app-project --target wasm32-unknown-unknown
       - name: Check rspice-app-design
-        env:
-          RUSTFLAGS: -D warnings
         run: cargo check --locked -p rspice-app-design --target wasm32-unknown-unknown
       - name: Check rspice-worker
-        env:
-          RUSTFLAGS: -D warnings
         run: cargo check --locked -p rspice-worker --bin rspice-worker --target wasm32-unknown-unknown
       - name: Check rspice-simulation tests
-        env:
-          RUSTFLAGS: -D warnings
         run: |
           cargo check --locked -p rspice-simulation --tests --target wasm32-unknown-unknown
           cargo check --locked -p rspice-simulation --features browser-worker --tests --target wasm32-unknown-unknown
@@ -864,20 +832,12 @@ jobs:
               --lib --tests --target wasm32-unknown-unknown
           done
       - name: Check rspice-publication-contract
-        env:
-          RUSTFLAGS: -D warnings
         run: cargo check --locked -p rspice-publication-contract --target wasm32-unknown-unknown
       - name: Check rspice-viewer
-        env:
-          RUSTFLAGS: -D warnings
         run: cargo check --locked -p rspice-viewer --target wasm32-unknown-unknown
       - name: Check rspice-results-store
-        env:
-          RUSTFLAGS: -D warnings
         run: cargo check --locked -p rspice-results-store --target wasm32-unknown-unknown
       - name: Qualify generated Verilog-A shard in WebAssembly
-        env:
-          RUSTFLAGS: -D warnings
         run: >-
           cargo check --locked -p rspice-core
           --target wasm32-unknown-unknown
@@ -902,6 +862,8 @@ jobs:
           cache: wasm-tests
           target: wasm32-unknown-unknown
           bindgen: true
+      - name: Browser and driver versions
+        run: firefox --version && geckodriver --version && node --version
       - name: Test cloud transport in a browser window
         if: ${{ !cancelled() && steps.bindgen.outcome == 'success' }}
         env:
@@ -969,16 +931,14 @@ jobs:
           cache: wasm-ui-size
           target: wasm32-unknown-unknown
           bindgen: true
+      - name: Browser and driver versions
+        run: google-chrome --version && chromedriver --version
       - name: Build production browser UI image
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         id: ui
         run: cargo build --locked --profile web-release -p rspice-app --bin rspice-app --features generated-veriloga-catalog --target wasm32-unknown-unknown
-      - name: Install pinned wasm-bindgen CLI
-        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
-        id: bindgen
-        run: cargo install wasm-bindgen-cli --version 0.2.126 --locked
       - name: Generate production browser UI bindings
-        if: ${{ !cancelled() && steps.ui.outcome == 'success' && steps.bindgen.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ui.outcome == 'success' }}
         id: ui-js
         run: >-
           wasm-bindgen --target web --out-name rspice-ui
@@ -1001,7 +961,7 @@ jobs:
           --bin rspice-worker --features generated-veriloga-catalog
           --target wasm32-unknown-unknown
       - name: Generate production browser worker bindings
-        if: ${{ !cancelled() && steps.worker.outcome == 'success' && steps.bindgen.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.worker.outcome == 'success' }}
         id: worker-js
         run: >-
           wasm-bindgen --target web
@@ -1023,7 +983,7 @@ jobs:
           cargo build --locked --profile web-release -p rspice-worker
           --bin rspice-import-worker --target wasm32-unknown-unknown
       - name: Generate production browser import worker bindings
-        if: ${{ !cancelled() && steps.import.outcome == 'success' && steps.bindgen.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.import.outcome == 'success' }}
         id: import-js
         run: >-
           wasm-bindgen --target web
@@ -1057,7 +1017,7 @@ jobs:
           --bin rspice-app --features browser-qualification,generated-veriloga-catalog
           --target wasm32-unknown-unknown
       - name: Generate browser workbench bindings
-        if: ${{ !cancelled() && steps.instrumented.outcome == 'success' && steps.bindgen.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.instrumented.outcome == 'success' }}
         id: workbench
         run: >-
           wasm-bindgen --target web --out-name rspice-ui
@@ -1068,6 +1028,11 @@ jobs:
         run: >-
           python3 tools/ci/check_browser_workbench.py --software-webgpu
           --output "${{ runner.temp }}/rspice-workbench-${{ github.run_id }}-${{ github.run_attempt }}"
+      - name: Exercise drawing sheet orientation and undo in Chromium
+        if: ${{ !cancelled() && steps.workbench.outcome == 'success' && steps.worker-js.outcome == 'success' && steps.import-js.outcome == 'success' }}
+        run: >-
+          python3 tools/ci/check_browser_workbench.py --drawing-sheet --software-webgpu
+          --output "${{ runner.temp }}/rspice-drawing-sheet-${{ github.run_id }}-${{ github.run_attempt }}"
       - name: Qualify the browser accessibility mirror
         if: ${{ !cancelled() && steps.workbench.outcome == 'success' && steps.worker-js.outcome == 'success' && steps.import-js.outcome == 'success' }}
         run: >-
@@ -1092,6 +1057,7 @@ jobs:
           name: browser-workbench
           path: |
             ${{ runner.temp }}/rspice-release-${{ github.run_id }}-${{ github.run_attempt }}
+            ${{ runner.temp }}/rspice-drawing-sheet-${{ github.run_id }}-${{ github.run_attempt }}
             ${{ runner.temp }}/rspice-workbench-${{ github.run_id }}-${{ github.run_attempt }}
             ${{ runner.temp }}/rspice-accessibility-${{ github.run_id }}-${{ github.run_attempt }}
             ${{ runner.temp }}/rspice-engine-recovery-${{ github.run_id }}-${{ github.run_attempt }}
