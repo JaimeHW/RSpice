@@ -47,24 +47,30 @@ class Selection(unittest.TestCase):
 class Census(unittest.TestCase):
     def test_exact_device_pairs(self):
         devices = [{"package_name": n, "module_name": n, "folder_name": n} for n in "ab"]
-        records = [{"event": "inventory", "test": "jit", "debug_assertions": False,
+        def check(data):
+            check_native_census.check(data, devices, test="jit", arch="x86_64", host="linux")
+
+        records = [{"schema": "rspice-native-shipped-census", "schema_version": 1,
+                    "architecture": "x86_64", "os": "linux", "required_feature": "native",
+                    "event": "inventory", "test": "jit", "debug_assertions": False,
                     "declared": ["a", "b"], "selected": ["a", "b"]}]
         for n in "ab":
             records.extend([{"event": "started", "model": n, "package": n, "module": n, "variant": n},
                             {"event": "finished", "model": n, "status": "passed"}])
         records.append({"event": "summary", "test": "jit", "complete": True, "declared_count": 2,
                         "attempted": 2, "passed": 2, "failed": 0, "failed_models": []})
-        check_native_census.check(records, devices)
-        for i, edits in [(0, {"debug_assertions": True}), (3, {"package": "extra"}),
+        check(records)
+        for i, edits in [(0, {"architecture": "wrong"}), (0, {"test": "other"}),
+                         (0, {"debug_assertions": True}), (3, {"package": "extra"}),
                          (3, {"package": "a", "module": "a", "variant": "a"}),
                          (2, {"status": "failed"}), (4, {"model": "a"}), (-1, {"complete": False})]:
             changed = copy.deepcopy(records)
             changed[i].update(edits)
             with self.assertRaises(ValueError):
-                check_native_census.check(changed, devices)
+                check(changed)
         for malformed in (records[:-1], records + records, [{}] * len(records)):
             with self.assertRaises((KeyError, ValueError)):
-                check_native_census.check(malformed, devices)
+                check(malformed)
 
 
 if __name__ == "__main__":

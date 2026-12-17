@@ -2,11 +2,13 @@
 """Stream the complete libtest log and reject missing or partial release censuses."""
 
 import json
+import os
+import platform
 import sys
 from pathlib import Path
 
 
-def check(records, devices):
+def check(records, devices, *, test, arch, host):
     expected = {(d["package_name"], d["module_name"], d["folder_name"]) for d in devices}
     count = len(devices)
     if not count or len(expected) != count or len(records) != 2 * count + 2:
@@ -18,7 +20,13 @@ def check(records, devices):
     names = inventory["declared"]
     if (
         inventory["event"] != "inventory"
-        or inventory["debug_assertions"]
+        or inventory["schema"] != "rspice-native-shipped-census"
+        or inventory["schema_version"] != 1
+        or inventory["architecture"] != arch
+        or inventory["os"] != host
+        or inventory["test"] != test
+        or inventory["required_feature"] != "native"
+        or inventory["debug_assertions"] is not False
         or inventory["selected"] != names
         or len(names) != count
         or len(set(names)) != count
@@ -42,12 +50,12 @@ def check(records, devices):
     if (
         summary["event"] != "summary"
         or summary["test"] != inventory["test"]
-        or not summary["complete"]
+        or summary["complete"] is not True
         or summary["declared_count"] != count
         or summary["attempted"] != count
         or summary["passed"] != count
-        or summary["failed"]
-        or summary["failed_models"]
+        or summary["failed"] != 0
+        or summary["failed_models"] != []
     ):
         raise ValueError(f"incomplete native census: {summary}")
 
@@ -65,4 +73,9 @@ if __name__ == "__main__":
     with manifest.open(encoding="utf-8") as source:
         next(source)  # generated-file banner
         devices = json.load(source)["devices"]
-    check([json.loads(data) for data in payloads], devices)
+    machine = (os.environ.get("RUNNER_ARCH") or platform.machine()).lower()
+    arch = {"amd64": "x86_64", "x64": "x86_64", "arm64": "aarch64"}.get(machine, machine)
+    host = {"win32": "windows", "darwin": "macos"}.get(sys.platform, sys.platform)
+    test = (sys.argv[1] if len(sys.argv) > 1
+            else "shipped_models_compile_and_execute_through_the_public_native_jit")
+    check([json.loads(data) for data in payloads], devices, test=test, arch=arch, host=host)
