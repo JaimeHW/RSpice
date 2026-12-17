@@ -459,14 +459,14 @@ pub fn evaluate_generated_last_crossing(
     Ok(candidate)
 }
 
-/// Evaluate a generated timer and return its event level and next exact event.
+/// Evaluate a timer from its current arguments and the accepted lower endpoint.
+/// Request the exact nominal breakpoint, which is inside every permitted
+/// time_tol. Coalescing early would require a separate consumed occurrence
+/// per site to avoid opening that event again on subsequent steps.
 ///
-/// A non-positive period denotes a one-shot timer. The event is level-true
-/// throughout repeated Newton evaluations of the same candidate timepoint,
-/// but is excluded once that timepoint becomes the lower endpoint of the next
-/// step. `time_tol` is an event-coalescing tolerance, while a small
-/// scale-aware floating-point tolerance protects endpoint comparisons. The
-/// portable VM evaluates its timers through this function too.
+/// The interval is open on the accepted side and closed on the trial side.
+/// Newton retries and restarts can therefore reconstruct the same occurrence
+/// without mutating or checkpointing a second copy of the schedule.
 pub fn evaluate_generated_timer(
     start_time: Value,
     period: Value,
@@ -482,48 +482,70 @@ pub fn evaluate_generated_timer(
         || !current_time.is_finite()
         || !timestep.is_finite()
         || enable == 0.0
-        || period < 0.0
+        || timestep < 0.0
     {
         return (false, None);
     }
 
-    let scale = start_time.abs().max(current_time.abs());
-    let numeric_tol = (16.0 * Value::EPSILON * scale).max(Value::MIN_POSITIVE);
-    let event_tol = time_tol.max(0.0).max(numeric_tol);
-    let horizon = current_time + event_tol;
-    let previous_time = current_time - timestep.max(0.0);
-    let scheduled = if horizon + numeric_tol < start_time {
-        None
-    } else if period > 0.0 {
-        let cycles = ((horizon - start_time) / period).floor().max(0.0);
-        let candidate = start_time + cycles * period;
-        candidate.is_finite().then_some(candidate)
-    } else {
-        Some(start_time)
+    // Apply the same roundoff allowance to either endpoint, even for a
+    // one-ULP step. Never let it span adjacent periodic occurrences.
+    let endpoint = |time: Value| {
+        let roundoff = 16.0 * Value::EPSILON * time.abs();
+        time + if period > 0.0 {
+            roundoff.min(0.25 * period)
+        } else {
+            roundoff
+        }
     };
-    let fired = scheduled.is_some_and(|event_time| {
-        event_time <= horizon
-            && if timestep > numeric_tol {
-                event_time > previous_time + numeric_tol
-            } else {
-                (current_time - event_time).abs() <= event_tol
-            }
-    });
-    let next_event = if horizon + numeric_tol < start_time {
-        Some(start_time)
-    } else if period > 0.0 {
-        let cycles = ((horizon - start_time) / period).floor().max(0.0) + 1.0;
-        let next = start_time + cycles * period;
-        (next.is_finite() && next > current_time + numeric_tol).then_some(next)
+    let horizon = endpoint(current_time);
+    if start_time > horizon {
+        return (false, Some(start_time));
+    }
+    let (event, next) = if period > 0.0 {
+        let mut cycle = ((horizon - start_time) / period).floor();
+        // A nearly integral quotient can round up across the breakpoint.
+        if start_time + cycle * period > horizon {
+            cycle -= 1.0;
+        }
+        let next = start_time + (cycle + 1.0) * period;
+        (
+            start_time + cycle * period,
+            (next.is_finite() && next > horizon).then_some(next),
+        )
     } else {
-        None
+        // Verilog-AMS 2.4 section 5.10.3.3 specifies one shot for period <= 0.
+        (start_time, None)
     };
-    (fired, next_event)
+    let fired = event >= 0.0
+        && event <= horizon
+        && (event > endpoint(current_time - timestep) || (current_time == 0.0 && event == 0.0));
+    (fired, next)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timer_recomputes_the_schedule_from_the_accepted_endpoint() {
+        let timer = |start, period, enable, t, dt| {
+            evaluate_generated_timer(start, period, 0.2, enable, t, dt)
+        };
+        let first = timer(1.0, 0.5, 1.0, 1.0, 0.1);
+        assert_eq!(first, (true, Some(1.5)));
+        // Repeat Newton and reject this proposal for a smaller step.
+        assert_eq!(timer(1.0, 0.5, 1.0, 1.0, 0.1), first);
+        assert_eq!(timer(1.0, 0.5, 1.0, 0.95, 0.05), (false, Some(1.0)));
+        assert_eq!(timer(1.0, 0.5, 1.0, 1.0, 0.05), first);
+        let ulp = Value::EPSILON;
+        assert_eq!(timer(1.0, 0.5, 1.0, 1.0 + ulp, ulp), (false, Some(1.5)));
+        assert_eq!(timer(1.0, 0.5, 1.0, 1.0, 0.0), (false, Some(1.5)));
+        assert_eq!(timer(1.0, 0.5, 0.0, 1.5, 0.1), (false, None));
+        assert_eq!(timer(1.0, 0.5, 1.0, 1.6, 0.1), (false, Some(2.0)));
+        assert_eq!(timer(1.0, 0.25, 1.0, 1.7, 0.1), (false, Some(1.75)));
+        assert_eq!(timer(1.8, -1.0, 1.0, 1.75, 0.05), (false, Some(1.8)));
+        assert_eq!(timer(1.8, -1.0, 1.0, 1.8, 0.05), (true, None));
+    }
 
     #[test]
     fn last_crossing_interpolates_both_directions_from_accepted_history() {
