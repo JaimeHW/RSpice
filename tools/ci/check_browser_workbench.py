@@ -143,7 +143,7 @@ def edit_transient(browser, *edits):
 
     wait_for(lambda: field("Stop time") is not None, "the transient's Stop time")
     for label, value in edits:
-        browser.click(label, "textInput", keyboard=(("a", ("",)), (value, ()), ("", ())))
+        browser.click(label, "textInput", keyboard=(("a", ("î€‰",)), (value, ()), ("î€‡", ())))
         wait_for(lambda: field(label) == value, f"the transient's {label} set to {value}")
 
 
@@ -293,7 +293,7 @@ def results_storage(rendered):
         return next(iter(values), None)
 
     memory, kept = stated(MEMORY), stated(STORAGE)
-    return f"{memory} · {kept}" if memory and kept else None
+    return f"{memory} Â· {kept}" if memory and kept else None
 
 
 def segments_named(project):
@@ -392,7 +392,7 @@ def results_survive_reload(browser):
     browser.click("Schematic canvas", "canvas")
     palette_stays_open(browser, "once the saved project is read back")
     after = stated_storage(browser, KEPT, "the reopened run's results read from this browser's storage")
-    if after.split(" · ")[-1] != before.split(" · ")[-1]:
+    if after.split(" Â· ")[-1] != before.split(" Â· ")[-1]:
         raise AssertionError(f"The reopened store states other results than it kept: {before!r}, then {after!r}")
     held(after)
     browser.click("Expand console", "button")
@@ -436,7 +436,7 @@ def palette_stays_open(browser, when):
 
 
 def clear_result_history(browser, delete=None):
-    """Delete the runs of the result history, through Results > History > Clear result history…,
+    """Delete the runs of the result history, through Results > History > Clear result historyâ€¦,
     the one place it is offered. `delete`, when given, is the confirmation the reader must see."""
     browser.click("Results", "menuItem")
     wait_for(lambda: any(c["label"] == "History" and c["role"] == "menuItem"
@@ -457,7 +457,7 @@ def clear_result_history(browser, delete=None):
 
 
 def exported_dataset(browser):
-    """The reopened run's samples, as Export result dataset… writes them to a CSV download."""
+    """The reopened run's samples, as Export result datasetâ€¦ writes them to a CSV download."""
     # A dataset exported before was read already; the one this export writes is the only one.
     for earlier in browser.downloads.glob("*.csv"):
         earlier.replace(earlier.with_name(earlier.name + ".read"))
@@ -475,9 +475,9 @@ def exported_dataset(browser):
         if plot["toggled"] != "true":
             browser.click(plot["label"], "checkBox")
     browser.capture("results-plotted")
-    # The Results toolbar has an Export… of its own; the form's is the one the form brings.
-    toolbar = {c["id"] for c in controls(browser.snapshot()) if c["label"] == "Export…"}
-    browser.click("Export result dataset…", "button")
+    # The Results toolbar has an Exportâ€¦ of its own; the form's is the one the form brings.
+    toolbar = {c["id"] for c in controls(browser.snapshot()) if c["label"] == "Exportâ€¦"}
+    browser.click("Export result datasetâ€¦", "button")
     rendered = wait_for(lambda: [c for c in controls(browser.snapshot())
                                  if c["role"] == "dialog" and c["label"] == "Export result dataset"]
                         and controls(browser.snapshot()), "the export result dataset form")
@@ -487,10 +487,10 @@ def exported_dataset(browser):
     if every:
         browser.click(every[0]["label"], every[0]["role"])
     browser.capture("results-export-form")
-    primary = [c for c in controls(browser.snapshot()) if c["label"] == "Export…"
+    primary = [c for c in controls(browser.snapshot()) if c["label"] == "Exportâ€¦"
                and c["role"] == "button" and c["id"] not in toolbar]
     if len(primary) != 1:
-        raise AssertionError(f"Expected the form to bring one Export… button; got {primary}")
+        raise AssertionError(f"Expected the form to bring one Exportâ€¦ button; got {primary}")
     click_control(browser, primary[0])
 
     def download():
@@ -960,6 +960,30 @@ def wait_until_ready(browser):
              "the reopened project's file read back", 120)
 
 
+def drawing_sheet(browser):
+    """Exercise a sheet-local override and undo it through normal canvas input."""
+    wait_until_ready(browser)
+    browser.click("Schematic canvas", "canvas")
+    browser.click("Schematic", "button")
+
+    def check(orientation, inheritance, capture):
+        def matches():
+            fields = [control for control in controls(browser.snapshot()) if control["role"] == "comboBox"]
+            return all([field["value"] for field in fields if field["label"] == label] == [value]
+                       for label, value in (("Orientation", orientation), ("Format from", inheritance)))
+
+        wait_for(matches, f"{orientation} orientation inherited from {inheritance}")
+        browser.capture(capture)
+
+    check("Landscape", "Project default", "sheet-default")
+    browser.click("Orientation", "comboBox")
+    browser.click("Portrait", "button")
+    check("Portrait", "This sheet", "sheet-portrait")
+    browser.keys("z", modifiers=("\ue009",))
+    check("Landscape", "Project default", "sheet-undo")
+    return {"drawing_sheet_orientation_and_undo": "passed"}
+
+
 def run(browser):
     wait_until_ready(browser)
     browser.capture("startup")
@@ -986,6 +1010,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--web-root", type=Path, default=Path("crates/rspice-app/web"))
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--drawing-sheet", action="store_true", help="Check sheet editing in an isolated session")
     parser.add_argument("--driver")
     parser.add_argument("--browser")
     parser.add_argument("--software-webgpu", action="store_true",
@@ -1008,7 +1033,7 @@ def main():
         }
         try:
             environment["webgpu"] = browser.webgpu_adapter()
-            result = run(browser)
+            result = drawing_sheet(browser) if args.drawing_sheet else run(browser)
             browser.assert_no_errors()
             (browser.output / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
         except BaseException as error:

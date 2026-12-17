@@ -93,6 +93,8 @@ class DrawingSheetQualificationTests(unittest.TestCase):
         self.assertRegex(workflow, r"(?m)^permissions:\n  contents: read$")
         self.assertNotIn("--allow-dirty", workflow)
         for action in re.findall(r"uses:\s*([^#\s]+)", workflow):
+            if action == "./.github/actions/rust":
+                continue
             reference = action.rsplit("@", 1)[-1]
             self.assertRegex(reference, r"^[0-9a-f]{40}$")
 
