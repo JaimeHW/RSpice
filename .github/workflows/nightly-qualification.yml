@@ -10,7 +10,6 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   RUST_BACKTRACE: "1"
-  RUST_TOOLCHAIN: "1.94.0"
 
 jobs:
   conformance:
@@ -23,30 +22,12 @@ jobs:
     # are independent, and a red one must not leave the rest unrun.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install Rust toolchain
-        run: rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal
-      # Each Rust cache is keyed on what decides its dependency build: the
-      # external crates Cargo.lock pins, the build profiles, the target
-      # rustflags and the toolchain. Workspace manifests stay out of the key,
-      # since rust-cache never stores workspace crates, so the key changes only
-      # when the stored dependencies would. Caches are saved from main alone;
-      # other refs restore main's.
-      - name: Fingerprint the dependency build
-        id: deps
-        shell: bash
-        run: >-
-          echo "digest=$({ grep -E '^(source|checksum) = ' Cargo.lock;
-          awk '/^\[/ { p = /^\[profile\./ } p' Cargo.toml;
-          cat .cargo/config.toml rust-toolchain.toml; } | git hash-object --stdin)"
-          >> "$GITHUB_OUTPUT"
-      # Reads the per-push test-linux cache, which holds the release and
-      # debug rspice-conformance dependency builds these gates share; only
-      # the release rspice-core suites' dependencies build here.
-      - uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
         with:
-          shared-key: test-linux-${{ steps.deps.outputs.digest }}
-          add-rust-environment-hash-key: false
-          save-if: false
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache: test-linux
+          save: false
       - name: Install independent Verilog reference simulators
         run: |
           sudo apt-get update
@@ -129,61 +110,102 @@ jobs:
         run: >-
           cargo test --locked -p rspice-conformance --release
           --test gf180mcu_devices -- --nocapture
-      - name: Oracle-free corpora (release, full depth)
-        # ISCAS85 and the ngspice example decks carry no reference data, so
-        # this gates execution rather than conformance: every deck must load,
-        # build, and either complete or refuse cleanly against its
-        # execution-manifest.tsv.
-        #
-        # EXTENDED=1 is what makes this a nightly step rather than a CI one.
-        # The whole ISCAS85 corpus is marked extended — its smallest circuit
-        # is 160 gates over a 45nm BSIM4 card and its largest is ~89k netlist
-        # lines — so without the flag the simulations are skipped entirely and
-        # only discovery and manifest integrity are checked. The deck budget
-        # is raised to match; the 120 s default is sized for paranoia.
-        if: ${{ !cancelled() }}
+
+  # Build all the long-running targets once. The Linux checkout and the
+  # watchdog executable retain their absolute Cargo paths in each consumer.
+  conformance-build:
+    name: Build release corpus tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache: test-linux
+          save: false
+      - name: Stage the exact test executables Cargo produced
+        shell: bash
+        run: |
+          cargo test --locked --release -p rspice-conformance --no-run \
+            --test execution_corpora --test panic_gate --test ngspice_regression \
+            --message-format=json-render-diagnostics > "$RUNNER_TEMP/tests.json"
+          mkdir -p target/release/nightly
+          for suite in execution_corpora panic_gate ngspice_regression; do
+            exe=$(jq -ers --arg suite "$suite" '
+              [.[] | select(.reason == "compiler-artifact" and .target.kind == ["test"]
+                           and .target.name == $suite and .executable) | .executable]
+              | if length == 1 then .[0] else error("missing or ambiguous test target") end
+            ' "$RUNNER_TEMP/tests.json")
+            cp "$exe" "target/release/nightly/$suite"
+          done
+          test -x target/release/rspice-ngspice-case-runner
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-corpus-tests
+          path: |
+            target/release/nightly
+            target/release/rspice-ngspice-case-runner
+          if-no-files-found: error
+          retention-days: 1
+
+  conformance-run:
+    name: Release corpus (${{ matrix.suite }})
+    needs: conformance-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: iscas85
+            target: execution_corpora
+            required: iscas85_corpus_meets_its_execution_contracts
+          - suite: paranoia
+            target: execution_corpora
+            required: paranoia_corpus_meets_its_execution_contracts
+          - suite: panic
+            target: panic_gate
+            required: no_vendored_deck_panics_during_ingestion_or_planning
+          - suite: ngspice
+            target: ngspice_regression
+            required: test_full_ngspice_suite_summary
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nightly-corpus-tests
+          path: target/release
+      - name: Check discovery and execute serially with the original watchdogs
+        shell: bash
+        working-directory: tools/rspice-conformance
         env:
           RSPICE_EXECUTION_EXTENDED: "1"
           RSPICE_EXECUTION_DECK_TIMEOUT_MS: "900000"
-        run: >-
-          cargo test --locked -p rspice-conformance --release
-          --test execution_corpora -- --nocapture --test-threads 1
-      - name: Corpus panic gate (release, full depth)
-        # Rule 2 of the engineering contract — authored input never panics —
-        # over every vendored deck rather than only the ones a reference suite
-        # has data for. Ingestion, planning, coordinate materialization and
-        # authored-output resolution run in process under `catch_unwind`; the
-        # solve stays with the subprocess-isolated regression runners, which is
-        # where a solver crash is already attributable.
-        #
-        # It is a nightly step for the same reason the corpora above are: the
-        # sweep is thousands of decks and elaborates most of them, which is
-        # minutes rather than seconds. The per-push tier gets the same claim
-        # over a deterministic slice, through `rspice-core`'s `no_panic_corpus`
-        # target. `--nocapture` so the deck and per-corpus counts reach the
-        # log; a gate that silently swept nothing must not look like a pass.
-        if: ${{ !cancelled() }}
-        run: >-
-          cargo test --locked -p rspice-conformance --release
-          --test panic_gate -- --nocapture
-      - name: ngspice conformance report
-        id: ngspice
-        # Serial test threads: each deck spawns a case-runner subprocess with
-        # a hard per-case timeout; parallel threads oversubscribe the runner
-        # and trip the caps. Explicit bash enables pipefail so tee cannot hide
-        # a crashed test process behind a successful aggregate row.
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: >-
-          cargo test --locked -p rspice-conformance --release --test ngspice_regression
-          -- --nocapture --test-threads 1 | tee conformance.log
+          RSPICE_EXECUTION_VERBOSE: "1"
+          REQUIRED: ${{ matrix.required }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          export CARGO_MANIFEST_DIR="$PWD"
+          bin="$GITHUB_WORKSPACE/target/release/nightly/$TARGET"
+          chmod +x "$bin" "$GITHUB_WORKSPACE/target/release/rspice-ngspice-case-runner"
+          args=()
+          if [[ "$TARGET" == execution_corpora ]]; then args=(--exact "$REQUIRED"); fi
+          "$bin" "${args[@]}" --list > "$RUNNER_TEMP/discovered"
+          grep -Fx "$REQUIRED: test" "$RUNNER_TEMP/discovered"
+          "$bin" "${args[@]}" --nocapture --test-threads 1 2>&1 | tee "$GITHUB_WORKSPACE/conformance.log"
+          grep -E '^test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored;' "$GITHUB_WORKSPACE/conformance.log"
       - name: Upload conformance log
-        if: ${{ !cancelled() && steps.ngspice.outcome != 'skipped' }}
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: conformance-log
+          name: conformance-log-${{ matrix.suite }}
           path: conformance.log
           if-no-files-found: error
+          retention-days: 7
 
   veriloga-corpus:
     name: Verilog-A corpus gates (Linux)
@@ -193,23 +215,12 @@ jobs:
     # are independent, and a red one must not leave the rest unrun.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install Rust toolchain
-        run: rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal
-      - name: Fingerprint the dependency build
-        id: deps
-        shell: bash
-        run: >-
-          echo "digest=$({ grep -E '^(source|checksum) = ' Cargo.lock;
-          awk '/^\[/ { p = /^\[profile\./ } p' Cargo.toml;
-          cat .cargo/config.toml rust-toolchain.toml; } | git hash-object --stdin)"
-          >> "$GITHUB_OUTPUT"
-      # Reads the per-push test-linux cache: the release rspice-conformance
-      # dependency set, which veriloga-builtins leaves unchanged.
-      - uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
         with:
-          shared-key: test-linux-${{ steps.deps.outputs.digest }}
-          add-rust-environment-hash-key: false
-          save-if: false
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache: test-linux
+          save: false
       - name: Corpus golden gates on every generated model
         # The four correctness gates: finite evaluation at every probe point,
         # gmin reaching the devices that read it, stamped Jacobians against a
@@ -357,22 +368,11 @@ jobs:
     # beside the corpus gates so they keep their time.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install Rust toolchain
-        run: rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal
-      - name: Fingerprint the dependency build
-        id: deps
-        shell: bash
-        run: >-
-          echo "digest=$({ grep -E '^(source|checksum) = ' Cargo.lock;
-          awk '/^\[/ { p = /^\[profile\./ } p' Cargo.toml;
-          cat .cargo/config.toml rust-toolchain.toml; } | git hash-object --stdin)"
-          >> "$GITHUB_OUTPUT"
-      - uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
         with:
-          shared-key: generated-hb-models-${{ steps.deps.outputs.digest }}
-          add-rust-environment-hash-key: false
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-on-failure: true
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache: generated-hb-models
       - name: Build the walk over every shipped model
         id: build
         run: >-
@@ -399,25 +399,14 @@ jobs:
       WASM_BINDGEN_TEST_TIMEOUT: "3000"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install Rust toolchain
-        run: rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal --target wasm32-unknown-unknown
-      - name: Fingerprint the dependency build
-        id: deps
-        shell: bash
-        run: >-
-          echo "digest=$({ grep -E '^(source|checksum) = ' Cargo.lock;
-          awk '/^\[/ { p = /^\[profile\./ } p' Cargo.toml;
-          cat .cargo/config.toml rust-toolchain.toml; } | git hash-object --stdin)"
-          >> "$GITHUB_OUTPUT"
-      # Reads the per-push wasm-tests cache for its pinned wasm-bindgen-cli
-      # install; no per-push job builds the release wasm32 suite.
-      - uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
         with:
-          shared-key: wasm-tests-${{ steps.deps.outputs.digest }}
-          add-rust-environment-hash-key: false
-          save-if: false
-      - name: Install pinned wasm-bindgen CLI
-        run: cargo install wasm-bindgen-cli --version 0.2.126 --locked
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache: wasm-tests
+          save: false
+          target: wasm32-unknown-unknown
+          bindgen: true
       - name: Build the walk over every shipped source
         id: build
         run: >-
@@ -442,28 +431,12 @@ jobs:
       RSPICE_TRI_FAMILY_EMIT: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install Rust toolchain
-        run: rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal
-      - name: Fingerprint the dependency build
-        id: deps
-        shell: bash
-        run: >-
-          echo "digest=$({ grep -E '^(source|checksum) = ' Cargo.lock;
-          awk '/^\[/ { p = /^\[profile\./ } p' Cargo.toml;
-          cat .cargo/config.toml rust-toolchain.toml; } | git hash-object --stdin)"
-          >> "$GITHUB_OUTPUT"
-      # Reads the per-push test-linux-native cache, which holds the
-      # Verilog-A engine dependency set these suites build.
-      - uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
         with:
-          shared-key: test-linux-native-${{ steps.deps.outputs.digest }}
-          add-rust-environment-hash-key: false
-          save-if: false
-      # Serial test threads and --nocapture for both runs: the comparison is
-      # over printed lines, and a key printed by two threads at once is a
-      # difference in the log rather than in the engine. The `tri_family`
-      # folder also holds four suites this comparison has never covered; the
-      # skips keep both runs to its transient and event suites and hardening.
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache: test-linux-native
+          save: false
       - name: Mixed suites, default features (parallel reductions)
         shell: bash
         run: >-
@@ -554,7 +527,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust toolchain
         run: >-
-          rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" --profile minimal
           ${{ matrix.route == 'worker' && '--target wasm32-unknown-unknown' || '' }}
       - name: Fingerprint the dependency build
         id: deps
@@ -692,29 +665,12 @@ jobs:
       RSPICE_VERILOG_ORACLES_REQUIRED: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install Rust toolchain
-        run: rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal
-      - name: Fingerprint the dependency build
-        id: deps
-        shell: bash
-        run: >-
-          echo "digest=$({ grep -E '^(source|checksum) = ' Cargo.lock;
-          awk '/^\[/ { p = /^\[profile\./ } p' Cargo.toml;
-          cat .cargo/config.toml rust-toolchain.toml; } | git hash-object --stdin)"
-          >> "$GITHUB_OUTPUT"
-      # Reads the per-push test-linux cache: the release rspice-conformance
-      # dependency set the ivtest runner and suite build.
-      - uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
         with:
-          shared-key: test-linux-${{ steps.deps.outputs.digest }}
-          add-rust-environment-hash-key: false
-          save-if: false
-      # Icarus Verilog and its ivtest suite are GPL. The job builds the v13_0
-      # source tag outside the repository for this run only; nothing of it is
-      # redistributed, and the repository keeps only test names and RSpice's
-      # outcomes (tests/verilog/ivtest-manifest.tsv). The suite's gold files
-      # are pinned to that release, so the simulator is built from the same
-      # tag rather than taken from the distribution.
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache: test-linux
+          save: false
       - name: Build Icarus Verilog v13_0 from its source tag
         run: |
           sudo apt-get update
@@ -762,8 +718,9 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install Rust toolchain
-        run: rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
       - name: Check all 1,241 observations with cold and warm caches
         run: python3 tools/ci/veriloga_audit.py --followup full --followup-out target/followup-report
       - name: Verify the original December 16 evidence independently
@@ -792,8 +749,9 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install Rust toolchain
-        run: rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.14"

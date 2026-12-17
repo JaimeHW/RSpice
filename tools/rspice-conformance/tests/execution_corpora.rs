@@ -183,6 +183,13 @@ fn run_corpus(corpus: ExecutionCorpus) {
     );
 
     let results = runner.run_corpus();
+    if !config().skip_extended {
+        assert!(
+            results.iter().map(|row| &row.name).eq(&decks),
+            "{} extended run did not cover precisely the discovered decks",
+            corpus.label()
+        );
+    }
     let stats = ExecutionStatistics::collect(&results);
     report(corpus, &stats, &results, decks.len());
 

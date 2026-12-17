@@ -68,12 +68,21 @@ impl TestRunner {
                 hard_case_timeout_ms(self.config())
             };
 
-            results.push(run_case_with_watchdog_with_timeout(
+            let result = run_case_with_watchdog_with_timeout(
                 &self.test_dir,
                 self.config(),
                 &path,
                 hard_timeout_ms,
-            ));
+            );
+            eprintln!(
+                "deck={subdir}/{} passed={} duration_ms={} error={:?} mismatches={}",
+                result.name,
+                result.passed,
+                result.duration_ms,
+                result.error,
+                result.mismatches.len()
+            );
+            results.push(result);
         }
         results
     }
