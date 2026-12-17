@@ -1452,14 +1452,24 @@ impl Engine {
                 if !from.is_finite() || !to.is_finite() || from == to {
                     continue;
                 }
-                let first = levels.partition_point(|&(v, _)| v <= from.min(to));
+                let first = levels.partition_point(|&(v, _)| v < from.min(to));
                 for &(level, inclusive) in &levels[first..] {
-                    // Corners and zero-duration edges are already PWL clocks.
-                    if level >= from.max(to) {
+                    if level > from.max(to) {
                         break;
                     }
-                    Self::check_source_breakpoint_collection(clocks, abort, max_points)?;
                     let high = |v| v > level || (inclusive && v == level);
+                    if high(from) == high(to) {
+                        continue;
+                    }
+                    Self::check_source_breakpoint_collection(clocks, abort, max_points)?;
+                    // A continuous PWL corner can switch a comparator even
+                    // when the next segment immediately switches it back.
+                    // Mark the authored knot as an expression clock so the
+                    // landing step resolves the changed current as well.
+                    if level == from || level == to {
+                        clocks.add(if level == from { start } else { stop });
+                        continue;
+                    }
                     let mut left = start.abs().to_bits(); // canonicalize negative zero
                     let mut right = stop.to_bits();
                     // Use the source's actual interpolation and rounding,

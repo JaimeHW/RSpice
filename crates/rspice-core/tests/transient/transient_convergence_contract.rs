@@ -268,7 +268,7 @@ fn a_single_inclusive_pwl_touch_has_no_resolvable_pulse_area() {
         let result = Engine::default().run_tran(&netlist, 1e-3, 10e-6).unwrap();
         let out = result.try_voltage_waveform_named("out").unwrap();
         // The comparator is true at one instant. A 10 nV allowance covers
-        // 10 fs at 1 A, far below the width of any resolved integration step.
+        // 10 fs at 1 A, allowing for numerical resolution at the touch.
         assert!(
             out.iter().all(|v| v.abs() < 1e-8),
             "{condition}, V(out)={:?}",
