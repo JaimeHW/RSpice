@@ -23,7 +23,7 @@ def stream(command, artifacts):
                     artifacts[Path(item["executable"]).resolve()] = item["target"]["name"]
                 continue
             print(line, end="", flush=True)
-            yield line.rstrip()
+            yield line.rstrip("\r\n")
         if process.wait():
             raise subprocess.CalledProcessError(process.returncode, command)
 

@@ -33,6 +33,12 @@ class Selection(unittest.TestCase):
             with self.subTest(required=required, output=lines), self.assertRaises(ValueError):
                 verify(lines, self.artifacts, required, [])
 
+    @patch("checked_tests.subprocess.check_output", return_value="model::panic: test\n")
+    def test_serial_uncaptured_panic(self, _):
+        lines = [self.output[0], "test model::panic - should panic ... ", "panic details", "ok",
+                 "test result: ok. 1 passed; 0 failed; 0 ignored;"]
+        verify(lines, self.artifacts, {"pkg": ["model::panic"]}, ["--nocapture", "--test-threads=1"])
+
     def test_nonzero_after_passing_subtotal(self):
         with self.assertRaises(subprocess.CalledProcessError):
             list(stream([sys.executable, "-c", f"print({self.output[-1]!r}); exit(7)"], {}))
