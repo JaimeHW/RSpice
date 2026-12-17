@@ -866,7 +866,17 @@ impl Engine {
                         device_name, parameter_name
                     ))
                 })?;
-            Self::apply_device_step_value(&mut element.kind, Some(parameter_name), *value)?;
+            // A .DC source binding can add a DC component to a purely AC
+            // or transient card. Ordinary .STEP validation still runs when
+            // a device parameter is first set.
+            if parameter_name == "DC"
+                && let ElementKind::VoltageSource(spec) | ElementKind::CurrentSource(spec) =
+                    &mut element.kind
+            {
+                *spec = spec.clone().with_dc_value(*value);
+            } else {
+                Self::apply_device_step_value(&mut element.kind, Some(parameter_name), *value)?;
+            }
         }
         for ((model_name, parameter_name), value) in &overlay.model_parameters {
             let model = netlist

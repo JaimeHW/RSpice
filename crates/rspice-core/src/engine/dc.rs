@@ -1904,6 +1904,15 @@ impl Engine {
             || sweep2.source.eq_ignore_ascii_case("TEMPER");
         let outer_is_parameter = Self::netlist_has_numeric_parameter(netlist, &sweep2.source);
         let outer_device_parameter = self.dc_sweep_parameter_override(netlist, &sweep2.source)?;
+        // A second numeric axis must enter the same parse as the first.
+        // Evaluating the outer binding against the authored inner default
+        // could select a different conditional or even divide by zero.
+        let defer_outer = outer_is_parameter
+            && netlist.source_text.is_some()
+            && matches!(
+                self.dc_sweep_variable(netlist, source_name)?,
+                DcSweepVariable::Parameter(_)
+            );
 
         let mut results = Vec::new();
         let mut retained_values = 0usize;
@@ -1914,6 +1923,15 @@ impl Engine {
             }
             let swept = if outer_is_temp {
                 Self::temperature_point_netlist(netlist, outer_value)
+            } else if defer_outer {
+                let mut swept = netlist.clone();
+                let mut parameters = netlist.ast_overlay().parameters.clone();
+                parameters.insert(sweep2.source.to_ascii_uppercase(), outer_value);
+                swept.retain_overlay_parameters(parameters);
+                // Use the same definition of a bound name as parameter replay.
+                any_outer_parameter_binding |=
+                    netlist.params.has_any_parameter_binding(&sweep2.source);
+                swept
             } else if outer_is_parameter {
                 let (swept, bindings) = Self::create_perturbed_netlist_with_limits_and_abort(
                     netlist,
@@ -2011,6 +2029,12 @@ impl Engine {
                 return match &mut element.kind {
                     ElementKind::VoltageSource(spec) | ElementKind::CurrentSource(spec) => {
                         *spec = spec.clone().with_dc_value(value);
+                        // The inner sweep can replay the root source. Keep this
+                        // binding over the replay, including any source-only plan.
+                        netlist.retain_device_parameter(
+                            (source_name.to_ascii_uppercase(), "DC".into()),
+                            value,
+                        );
                         Ok(())
                     }
                     _ => Err(SimulationError::Circuit(format!(
@@ -3199,6 +3223,93 @@ mod tests {
             (0.3..0.9).contains(&voltage),
             "expected a forward diode drop, got {voltage:.17e}"
         );
+    }
+
+    #[test]
+    fn nested_dc_replays_source_and_scoped_parameters_at_each_coordinate() {
+        use crate::netlist::{DcSecondSweep, DcSweepSpec};
+
+        // Compare both continuation and independent points against expanded
+        // OPs. The subcircuit's local loss must shadow the root's loss.
+        let deck = |level: &str, scale: i32| {
+            Netlist::parse(&format!(
+                "nested divider\n.param loss=999 scale={scale} load={{2*scale}}\n\
+                 V1 in 0 {level}\n\
+                 .subckt divider a b params: loss=1000\n\
+                 R1 a b {{loss}}\nR2 b 0 {{load}}\n.ends\n\
+                 X1 in out divider\n.op\n.end\n"
+            ))
+            .unwrap()
+        };
+        let engine = Engine::default();
+        let outer = DcSecondSweep::linear("V1".to_owned(), 2., 1., -1.);
+        for restart in [false, true] {
+            let mut inner = DcSweepSpec::linear(1000., 500., -500.);
+            inner.restart = restart;
+            let points = engine
+                .run_dc_sweep2_spec_with_report_and_abort(
+                    &deck("AC 1", 750),
+                    "scale",
+                    &inner,
+                    Some(&outer),
+                    &NoAbort,
+                )
+                .unwrap();
+            assert_eq!(points.len(), 4);
+            for (point, (level, scale)) in
+                points
+                    .iter()
+                    .zip([("2", 1000), ("2", 500), ("1", 1000), ("1", 500)])
+            {
+                let op = engine.run_dc_op(&deck(level, scale)).unwrap();
+                assert_voltage(&point.result, "out", op.try_voltage_named("out").unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn nested_dc_rejects_an_unbound_outer_axis() {
+        let netlist =
+            Netlist::parse("unbound outer\n.param a=1\nV1 out 0 {a}\nR1 out 0 1k\n.end\n").unwrap();
+        let result = Engine::default().run_dc_sweep2_spec_with_report_and_abort(
+            &netlist,
+            "a",
+            &crate::netlist::DcSweepSpec::linear(3., 4., 1.),
+            Some(&crate::netlist::DcSecondSweep::linear(
+                "missing".into(),
+                1.,
+                2.,
+                1.,
+            )),
+            &NoAbort,
+        );
+        assert!(result.unwrap_err().to_string().contains("missing"));
+    }
+
+    #[test]
+    fn nested_dc_never_evaluates_an_intermediate_parameter_pair() {
+        let netlist = Netlist::parse(
+            "two parameters\n.param a=1 b=2\nV1 out 0 {1/(b-a)}\nR1 out 0 1k\n.end\n",
+        )
+        .unwrap();
+        let points = Engine::default()
+            .run_dc_sweep2_spec_with_report_and_abort(
+                &netlist,
+                "a",
+                &crate::netlist::DcSweepSpec::linear(3., 4., 1.),
+                Some(&crate::netlist::DcSecondSweep::linear(
+                    "b".into(),
+                    1.,
+                    2.,
+                    1.,
+                )),
+                &NoAbort,
+            )
+            .unwrap();
+        assert_eq!(points.len(), 4);
+        for (point, target) in points.iter().zip([-0.5, -1. / 3., -1., -0.5]) {
+            assert_voltage(&point.result, "out", target);
+        }
     }
 
     #[test]

@@ -51,6 +51,16 @@ fn check_sweep(name: &str, node: &str, coordinates: &[f64], expected: &[f64]) {
 }
 
 #[test]
+fn nested_resistance_then_voltage() {
+    check_sweep(
+        "dc2R.cir",
+        "out",
+        &[1000., 2000., 1000., 2000.],
+        &[0.5, 1. / 3., 1., 2. / 3.],
+    );
+}
+
+#[test]
 fn nested_voltage_then_resistance() {
     check_sweep(
         "dc2Rswap.cir",
