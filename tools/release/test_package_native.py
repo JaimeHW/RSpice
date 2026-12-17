@@ -7,6 +7,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 from pathlib import Path
 
@@ -14,10 +15,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from package_native import (  # noqa: E402
     PackageError,
+    TARGETS,
     package_release,
     workspace_version,
 )
 
+import verify_native  # noqa: E402
 
 COMMIT = "0123456789abcdef" * 2 + "01234567"
 EPOCH = 1_700_000_000
@@ -188,6 +191,101 @@ class NativeReleasePackageTests(unittest.TestCase):
                     source_date_epoch=EPOCH,
                     output_directory=root / "dist",
                 )
+
+
+class NativePublisherTests(unittest.TestCase):
+    @staticmethod
+    def checksum(asset):
+        digest = hashlib.sha256(asset.read_bytes()).hexdigest()
+        return f"{digest}  {asset.name}\n".encode()
+
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.assets = Path(root.name) / "assets"
+        self.archives = []
+        version = workspace_version()
+        for target in TARGETS:
+            archive, checksum = NativeReleasePackageTests().package(Path(root.name), target)
+            output = self.assets / f"release-native-{target}"
+            output.mkdir(parents=True)
+            self.archives.append(archive.rename(output / archive.name))
+            checksum.rename(output / checksum.name)
+        sbom = self.assets / "release-sbom"
+        sbom.mkdir()
+        for kind in ("cli", "ui"):
+            asset = sbom / f"rspice-{version}-{kind}.cdx.json"
+            asset.write_bytes(b'{"bomFormat":"CycloneDX"}')
+            asset.with_suffix(".json.sha256").write_bytes(self.checksum(asset))
+
+        env = mock.patch.dict(os.environ, GITHUB_REF=f"refs/tags/v{version}")
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_complete_candidate_can_be_created_and_repaired(self):
+        expected = {
+            f"{architecture}-{suffix}"
+            for architecture in ("x86_64", "aarch64")
+            for suffix in ("pc-windows-msvc", "apple-darwin", "unknown-linux-gnu")
+        }
+        self.assertEqual(set(TARGETS), expected)
+        assets = verify_native.verify(self.assets, COMMIT)
+        self.assertEqual(len(assets), 16)
+        tag = f"v{workspace_version()}"
+        with mock.patch("verify_native.gh") as gh, mock.patch(
+            "verify_native.subprocess.check_output", return_value=""
+        ):
+            verify_native.publish(self.assets, COMMIT)
+            gh.assert_called_once_with("release", "create", tag, *map(str, assets),
+                                       "--verify-tag", "--title", f"RSpice {workspace_version()}",
+                                       "--generate-notes")
+
+        last = assets[-1]
+        def release(*args):
+            if args[1] == "view":
+                return json.dumps({"assets": [{"name": last.name}]})
+            if args[1] == "download":
+                (Path(args[-1]) / last.name).write_bytes(contents)
+        with mock.patch("verify_native.gh", side_effect=release) as gh, mock.patch(
+            "verify_native.subprocess.check_output", return_value=tag
+        ):
+            contents = b"wrong existing immutable asset"
+            with self.assertRaisesRegex(PackageError, "immutable"):
+                verify_native.publish(self.assets, COMMIT)
+            self.assertEqual([call.args[1] for call in gh.call_args_list], ["view", "download"])
+            contents = last.read_bytes()
+            verify_native.publish(self.assets, COMMIT)
+            gh.assert_called_with("release", "upload", tag, *map(str, assets[:-1]))
+
+    def test_incomplete_or_wrong_candidate_never_contacts_destination(self):
+        archive, other = self.archives[:2]
+        sidecar = archive.with_name(archive.name + ".sha256")
+        cases = [
+            (archive, None),
+            (sidecar, None),
+            (self.assets / "release-sbom" / "rspice", b"raw executable"),
+            (other.parent / archive.name, archive.read_bytes()),
+            (sidecar, self.checksum(other)),
+            (sidecar, self.checksum(archive).replace(archive.name.encode(), other.name.encode())),
+            (archive, b"corrupt"),
+        ]
+        with mock.patch("verify_native.subprocess.check_output") as command:
+            for path, content in cases:
+                with self.subTest(path=path):
+                    previous = path.read_bytes() if path.exists() else None
+                    if content is None:
+                        path.unlink()
+                    else:
+                        path.write_bytes(content)
+                    with self.assertRaises(PackageError):
+                        verify_native.publish(self.assets, COMMIT)
+                    if previous is None:
+                        path.unlink()
+                    else:
+                        path.write_bytes(previous)
+            with self.assertRaisesRegex(PackageError, "identity"):
+                verify_native.publish(self.assets, "0" * 40)
+            command.assert_not_called()
 
 
 if __name__ == "__main__":

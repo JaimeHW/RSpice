@@ -24,7 +24,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 REPOSITORY = "https://github.com/JaimeHW/RSpice"
 SEMVER = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
-TARGET = re.compile(r"^[A-Za-z0-9_.-]+$")
+TARGETS = {
+    "x86_64-unknown-linux-gnu": "ubuntu-24.04",
+    "aarch64-unknown-linux-gnu": "ubuntu-24.04-arm",
+    "x86_64-apple-darwin": "macos-15-intel",
+    "aarch64-apple-darwin": "macos-15",
+    "x86_64-pc-windows-msvc": "windows-2025",
+    "aarch64-pc-windows-msvc": "windows-11-arm",
+}
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
 ZIP_EPOCH_FLOOR = 315_532_800  # 1980-01-01, the earliest ZIP timestamp.
 # macOS gives notifications, the Dock and Finder to an application bundle, not to a
@@ -86,7 +93,7 @@ def validate_inputs(
         raise PackageError(f"binary must be a regular file: {binary}")
     if not ui_binary.is_file() or ui_binary.is_symlink():
         raise PackageError(f"UI binary must be a regular file: {ui_binary}")
-    if not TARGET.fullmatch(target):
+    if target not in TARGETS:
         raise PackageError(f"invalid Rust target triple: {target!r}")
     if not SEMVER.fullmatch(version):
         raise PackageError(f"release version must be stable SemVer: {version!r}")
@@ -304,6 +311,11 @@ def atomic_write(path: Path, content: bytes) -> None:
         temporary.unlink(missing_ok=True)
 
 
+def archive_name(version: str, target: str) -> str:
+    extension = "zip" if "windows" in target else "tar.gz"
+    return f"rspice-{version}-{target}.{extension}"
+
+
 def package_release(
     *,
     binary: Path,
@@ -334,17 +346,16 @@ def package_release(
     payloads.sort(key=lambda payload: payload.path)
 
     if "windows" in target:
-        archive_name = f"{prefix}.zip"
         archive_bytes = zip_archive(prefix, payloads, source_date_epoch)
     else:
-        archive_name = f"{prefix}.tar.gz"
         archive_bytes = tar_gzip_archive(prefix, payloads, source_date_epoch)
 
-    archive_path = output_directory / archive_name
-    checksum_path = output_directory / f"{archive_name}.sha256"
+    name = archive_name(version, target)
+    archive_path = output_directory / name
+    checksum_path = output_directory / f"{name}.sha256"
     digest = hashlib.sha256(archive_bytes).hexdigest()
     atomic_write(archive_path, archive_bytes)
-    atomic_write(checksum_path, f"{digest}  {archive_name}\n".encode("ascii"))
+    atomic_write(checksum_path, f"{digest}  {name}\n".encode("ascii"))
     return archive_path, checksum_path
 
 
