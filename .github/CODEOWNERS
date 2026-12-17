@@ -1,7 +1,8 @@
 * @JaimeHW
 
-# Release, dependency, and vulnerability controls require explicit owner review.
+# Release, dependency, and vulnerability controls request owner review on pull requests.
 /.github/workflows/ @JaimeHW
+/.github/actions/ @JaimeHW
 /.github/dependabot.yml @JaimeHW
 /Cargo.lock @JaimeHW
 /deny.toml @JaimeHW

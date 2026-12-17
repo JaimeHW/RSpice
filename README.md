@@ -359,9 +359,11 @@ passes silently. The nightly release run in
 ngspice deck fails or is skipped.
 
 ```bash
-cargo test --release -p rspice-core                                   # unit + integration
-cargo test --release -p rspice-conformance --test ngspice_regression  # ngspice suite
-cargo test --release -p rspice-conformance --test xyce_regression     # Xyce corpus
+# Select the core library explicitly. Its manifest disables automatic unit tests.
+cargo test --locked --release --lib --tests -p rspice-core -p rspice-core-base -p rspice-core-netlist -p rspice-core-devices
+cargo core-lib-test --locked --release                                # units only
+cargo test --locked --release -p rspice-conformance --test ngspice_regression  # ngspice suite
+cargo test --locked --release -p rspice-conformance --test xyce_regression     # Xyce corpus
 ```
 
 Performance is tracked the same way: `rspice-bench` times whole simulator
@@ -436,11 +438,11 @@ simulator corpora with their manifests and notices.
 
 ## Platforms
 
-CI builds Windows, macOS and Linux on x86-64 and AArch64, Android and iOS on
-AArch64, and `wasm32-unknown-unknown` for the browser. Maturity and validation
-depth vary by subsystem: a `.TRAN` on a BSIM4 deck rests on far more evidence
-than a periodic-stability run. Browser use on phones and tablets is not a
-qualified release target.
+[CI](.github/CI.md) runs native checks on Windows, macOS and Linux on x86-64
+and AArch64. It runs browser tests in Firefox and Chromium, with additional
+workbench checks in Nightly. Android and iOS ARM64 checks compile the portable
+solver and generated models. Device interaction and mobile browser support
+remain unqualified.
 
 ## License
 
