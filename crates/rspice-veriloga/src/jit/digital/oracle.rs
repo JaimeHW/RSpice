@@ -34,7 +34,7 @@ use super::runtime::{DigitalKernelScratch, DigitalProgram, Start};
 
 thread_local! {
     #[cfg(test)]
-    pub(crate) static COMPARISONS: Cell<usize> = const { Cell::new(0) };
+    static COMPARISONS: Cell<usize> = const { Cell::new(0) };
 
     /// The answers the run's abort hook gave the compiled kernel, in order,
     /// while it runs under the oracle.
@@ -445,16 +445,41 @@ pub(crate) fn run<E: DigitalEnvironment + ?Sized>(
     compiled
 }
 
+#[cfg(test)]
+fn expected_write() -> Replay {
+    Replay {
+        journal: vec![Call::WriteSignal(
+            DigitalSignalId::from(0usize),
+            FourStateValue::from_u64(1, 1),
+        )],
+        next: Cell::new(0),
+        process: "one digital write".into(),
+    }
+}
+
+#[test]
+fn digital_oracle_compares_compiled_and_interpreted_activations() {
+    let plan = crate::VerilogACompiler::new(crate::CompilerOptions::default())
+        .compile_canonical_ir_module("module dut; reg q; initial q = 1'b1; endmodule", None)
+        .expect("one digital write")
+        .digital;
+    let mut store = expected_write();
+    let before = COMPARISONS.get();
+    crate::canonical_ir::digital_eval::start(&plan, &plan.processes[0], &mut store)
+        .expect("run the digital process");
+    assert_eq!(store.next.get(), 1);
+    let comparisons = COMPARISONS.get() - before;
+    eprintln!("digital oracle: {comparisons} matching compiled/interpreted activations");
+    assert_eq!(comparisons, 1);
+}
+
 #[test]
 #[should_panic(expected = "call 0 differs")]
 fn digital_oracle_rejects_an_incorrect_interpreted_write() {
-    let signal = DigitalSignalId::from(0usize);
-    let mut replay = Replay {
-        journal: vec![Call::WriteSignal(signal, FourStateValue::from_u64(1, 1))],
-        next: Cell::new(0),
-        process: "mismatch fixture".into(),
-    };
-    replay.write_signal(signal, FourStateValue::from_u64(1, 0));
+    expected_write().write_signal(
+        DigitalSignalId::from(0usize),
+        FourStateValue::from_u64(1, 0),
+    );
 }
 
 /// The compiled entry points' check: this program against the interpreter.

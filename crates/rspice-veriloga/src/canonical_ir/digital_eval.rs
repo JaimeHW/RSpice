@@ -4322,24 +4322,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "digital-oracle")]
-    #[test]
-    fn digital_oracle_compares_compiled_and_interpreted_activations() {
-        use crate::jit::digital::oracle::COMPARISONS;
-
-        let plan = crate::VerilogACompiler::new(crate::CompilerOptions::default())
-            .compile_canonical_ir_module("module dut; reg q; initial q = 1'b1; endmodule", None)
-            .expect("one digital write")
-            .digital;
-        let mut store = OneSignal(value("0"));
-        let before = COMPARISONS.get();
-        start(&plan, &plan.processes[0], &mut store).expect("run the digital process");
-        assert_eq!(store.0, value("1"));
-        let comparisons = COMPARISONS.get() - before;
-        eprintln!("digital oracle: {comparisons} matching compiled/interpreted activations");
-        assert_eq!(comparisons, 1);
-    }
-
     /// One signal's value, the smallest environment `apply_write` needs.
     struct OneSignal(FourStateValue);
 
