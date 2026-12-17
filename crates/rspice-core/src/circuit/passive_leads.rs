@@ -1,0 +1,228 @@
+//! Public currents of composite passive devices. The solved branch remains
+//! the physical winding (or plate) current for flux, energy, IC and coupling.
+
+use super::CircuitData;
+use crate::netlist::{Element, ElementProvenance, GeneratedPassiveHelperRole as Role};
+use crate::{Complex64, Value};
+use std::collections::{BTreeMap, HashMap};
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Lead {
+    series: Option<usize>,
+    resistance: Option<usize>,
+    resistor_branch: Option<usize>,
+    capacitance: Option<usize>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct PassiveLeads {
+    branches: BTreeMap<usize, Lead>,
+    capacitors: BTreeMap<usize, Lead>,
+}
+
+impl CircuitData {
+    /// Resolve helper ownership once from the flattened provenance rather
+    /// than parsing private suffixes or looking up names at every sample.
+    pub(crate) fn bind_passive_leads(&mut self, elements: &[Element]) {
+        let mut owners = HashMap::<&str, Lead>::new();
+        let mut helpers = HashMap::new();
+        for element in elements {
+            if let ElementProvenance::GeneratedPassiveHelper { owner, role } = &element.provenance {
+                let lead = owners.entry(owner).or_default();
+                match role {
+                    Role::SeriesInductance => {
+                        lead.series = self.get_branch_by_name(&element.name).map(|n| n - 1);
+                    }
+                    Role::SeriesResistance => {}
+                    Role::ParallelResistance | Role::ParallelCapacitance => {
+                        helpers.insert(element.name.as_str(), owner.as_str());
+                    }
+                }
+            }
+        }
+        for (i, name) in self.resistors.names.iter().enumerate() {
+            if let Some(&owner) = helpers.get(name.as_str()) {
+                owners.get_mut(owner).unwrap().resistance = Some(i);
+            }
+        }
+        for (i, name) in self.resistor_branches.names.iter().enumerate() {
+            if let Some(&owner) = helpers.get(name.as_str()) {
+                owners.get_mut(owner).unwrap().resistor_branch =
+                    Some(self.resistor_branches.branch_indices[i] - 1);
+            }
+        }
+        for (i, name) in self.capacitors.names.iter().enumerate() {
+            if let Some(&owner) = helpers.get(name.as_str()) {
+                owners.get_mut(owner).unwrap().capacitance = Some(i);
+            }
+        }
+        let mut leads = PassiveLeads::default();
+        for (i, name) in self.inductors.names.iter().enumerate() {
+            if let Some(&lead) = owners.get(name.as_str())
+                && (lead.resistance.is_some()
+                    || lead.resistor_branch.is_some()
+                    || lead.capacitance.is_some())
+                && self.get_branch_by_name(name) == Some(self.inductors.branch_indices[i])
+            {
+                leads
+                    .branches
+                    .insert(self.inductors.branch_indices[i] - 1, lead);
+            }
+        }
+        for (i, name) in self.capacitors.names.iter().enumerate() {
+            if let Some(&lead) = owners.get(name.as_str())
+                && self.get_branch_by_name(name) == self.capacitors.ic_branch_indices[i]
+            {
+                if let Some(ordinal) = self.capacitors.ic_branch_indices[i] {
+                    leads.branches.insert(ordinal - 1, lead);
+                } else {
+                    leads.capacitors.insert(i, lead);
+                }
+            }
+        }
+        if !leads.branches.is_empty() || !leads.capacitors.is_empty() {
+            self.passive_leads = Some(Box::new(leads));
+        }
+    }
+
+    pub(crate) fn append_passive_names(&self, names: &mut Vec<String>) {
+        if let Some(leads) = &self.passive_leads {
+            names.extend(
+                leads
+                    .capacitors
+                    .keys()
+                    .map(|&i| self.capacitors.names[i].clone()),
+            );
+        }
+    }
+
+    pub(crate) fn project_dc_passive_currents(
+        &self,
+        solution: &[Value],
+        currents: &mut Vec<Value>,
+    ) {
+        let Some(leads) = &self.passive_leads else {
+            return;
+        };
+        for (&branch, &lead) in &leads.branches {
+            currents[branch] = self.real_lead(lead, solution, currents[branch], false);
+        }
+        currents.extend(
+            leads
+                .capacitors
+                .values()
+                .map(|&lead| self.real_lead(lead, solution, 0., false)),
+        );
+    }
+
+    pub(crate) fn project_ac_passive_currents(
+        &self,
+        solution: &[Complex64],
+        currents: &mut Vec<Complex64>,
+        omega: Value,
+    ) {
+        let Some(leads) = &self.passive_leads else {
+            return;
+        };
+        let voltage = |node: usize| {
+            node.checked_sub(1)
+                .map_or_else(Complex64::default, |i| solution[i])
+        };
+        let cap = |i| self.capacitors.ac_lead_current(i, solution, omega);
+        let terminal = |lead: Lead, mut current: Complex64| {
+            if let Some(index) = lead.series {
+                return solution[self.num_nodes() + index];
+            }
+            if let Some(i) = lead.resistance {
+                let stamp = self.resistors.stamps[i];
+                current += self.resistors.small_signal_conductance(i)
+                    * (voltage(stamp.pp.row) - voltage(stamp.nn.row));
+            }
+            if let Some(i) = lead.resistor_branch {
+                current += solution[self.num_nodes() + i];
+            }
+            if let Some(i) = lead.capacitance {
+                current += cap(i);
+            }
+            current
+        };
+        for (&branch, &lead) in &leads.branches {
+            currents[branch] = terminal(lead, currents[branch]);
+        }
+        currents.extend(
+            leads
+                .capacitors
+                .iter()
+                .map(|(&i, &lead)| terminal(lead, cap(i))),
+        );
+    }
+
+    fn real_lead(&self, lead: Lead, solution: &[Value], mut base: Value, transient: bool) -> Value {
+        if let Some(index) = lead.series {
+            return solution[self.num_nodes() + index];
+        }
+        let voltage = |node: usize| node.checked_sub(1).map_or(0., |i| solution[i]);
+        if let Some(index) = lead.resistance {
+            let stamp = self.resistors.stamps[index];
+            base += self.resistors.output_conductance(index)
+                * (voltage(stamp.pp.row) - voltage(stamp.nn.row));
+        }
+        if let Some(index) = lead.resistor_branch {
+            base += solution[self.num_nodes() + index];
+        }
+        if transient && let Some(index) = lead.capacitance {
+            base += self.capacitors.i_prev[index];
+        }
+        base
+    }
+
+    #[inline]
+    pub(crate) fn transient_lead_current(
+        &self,
+        branch: usize,
+        solution: &[Value],
+        base: Value,
+    ) -> Value {
+        match self
+            .passive_leads
+            .as_ref()
+            .and_then(|p| p.branches.get(&branch))
+        {
+            None => base,
+            Some(&lead) => self.real_lead(lead, solution, base, true),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn capacitor_lead_current(&self, index: usize, solution: &[Value]) -> Value {
+        let base = self.capacitors.i_prev[index];
+        match self
+            .passive_leads
+            .as_ref()
+            .and_then(|p| p.capacitors.get(&index))
+        {
+            None => base,
+            Some(&lead) => self.real_lead(lead, solution, base, true),
+        }
+    }
+
+    pub(crate) fn initial_capacitor_lead_current(&self, index: usize) -> Option<Value> {
+        let base = self.capacitors.i_prev[index];
+        let Some(lead) = self
+            .passive_leads
+            .as_ref()
+            .and_then(|p| p.capacitors.get(&index))
+        else {
+            return Some(base);
+        };
+        if lead.series.is_some() || lead.resistor_branch.is_some() {
+            // Preserve the actual solved current in the initial row.
+            return None;
+        }
+        Some(
+            base + lead.resistance.map_or(0., |i| {
+                self.resistors.output_conductance(i) * self.capacitors.ic[index].unwrap_or_default()
+            }) + lead.capacitance.map_or(0., |i| self.capacitors.i_prev[i]),
+        )
+    }
+}

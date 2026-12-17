@@ -939,7 +939,7 @@ fn statistical_expression_context(
 fn bind_passive_copy_counts(
     elements: &mut [Element],
     abort: &dyn AbortSignal,
-) -> Result<(), SimulationError> {
+) -> Result<bool, SimulationError> {
     use crate::netlist::{ElementProvenance, GeneratedPassiveHelperRole};
     let mut helpers = Vec::new();
     for (index, element) in elements.iter().enumerate() {
@@ -963,7 +963,7 @@ fn bind_passive_copy_counts(
         }
     }
     if helpers.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let mut copies = HashMap::new();
     for (index, element) in elements.iter().enumerate() {
@@ -998,7 +998,7 @@ fn bind_passive_copy_counts(
             upsert_numeric_parameter(instance_params, "M".to_owned(), m);
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 fn upsert_numeric_parameter(parameters: &mut Vec<(String, Value)>, name: String, value: Value) {
@@ -7368,7 +7368,7 @@ impl Engine {
             }
             &effective_model_netlist
         };
-        bind_passive_copy_counts(&mut flat_elements, abort)?;
+        let has_passive_helpers = bind_passive_copy_counts(&mut flat_elements, abort)?;
         let resolution = ModelResolution::new(netlist, abort);
         let netlist = &resolution;
         geometry_scale::scale_instance_geometry(
@@ -12393,6 +12393,9 @@ impl Engine {
         // A device read through its meter answers to its own name.
         for (device, meter) in &lead_meters {
             circuit.name_branch_after(meter, device);
+        }
+        if has_passive_helpers {
+            circuit.bind_passive_leads(&flat_elements);
         }
         // Resolve behavioral source expression references once every node
         // exists.

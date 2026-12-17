@@ -52,6 +52,7 @@ impl CircuitData {
             large_signal_shunt_conductance: 0.0,
             terminal_probe_nodes: HashMap::new(),
             terminal_probe_source_names: HashSet::new(),
+            passive_leads: None,
             veriloga_terminal_meters: Vec::new(),
             veriloga_terminal_labels: Vec::new(),
             veriloga_variable_reads: Vec::new(),

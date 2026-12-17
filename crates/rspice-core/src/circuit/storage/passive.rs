@@ -1947,38 +1947,47 @@ impl Capacitors {
             let Some(branch_ordinal) = branch_ordinal else {
                 continue;
             };
-            let incremental_charge = if self.value_expression(index).is_some() {
-                self.small_signal_charge_partials[index]
-                    .iter()
-                    .map(|(column, derivative)| {
-                        solution.get(*column).copied().unwrap_or_default() * *derivative
-                    })
-                    .sum()
-            } else {
-                let stamp = self.stamps[index];
-                let v_pos = stamp
-                    .pp
-                    .row
-                    .checked_sub(1)
-                    .and_then(|slot| solution.get(slot))
-                    .copied()
-                    .unwrap_or_default();
-                let v_neg = stamp
-                    .nn
-                    .row
-                    .checked_sub(1)
-                    .and_then(|slot| solution.get(slot))
-                    .copied()
-                    .unwrap_or_default();
-                self.effective_capacitances[index] * (v_pos - v_neg)
-            };
             if let Some(current) = branch_ordinal
                 .checked_sub(1)
                 .and_then(|slot| currents.get_mut(slot))
             {
-                *current = Complex64::new(0.0, omega) * incremental_charge;
+                *current = self.ac_lead_current(index, solution, omega);
             }
         }
+    }
+
+    pub(crate) fn ac_lead_current(
+        &self,
+        index: usize,
+        solution: &[Complex64],
+        omega: Value,
+    ) -> Complex64 {
+        let incremental_charge = if self.value_expression(index).is_some() {
+            self.small_signal_charge_partials[index]
+                .iter()
+                .map(|(column, derivative)| {
+                    solution.get(*column).copied().unwrap_or_default() * *derivative
+                })
+                .sum()
+        } else {
+            let stamp = self.stamps[index];
+            let v_pos = stamp
+                .pp
+                .row
+                .checked_sub(1)
+                .and_then(|slot| solution.get(slot))
+                .copied()
+                .unwrap_or_default();
+            let v_neg = stamp
+                .nn
+                .row
+                .checked_sub(1)
+                .and_then(|slot| solution.get(slot))
+                .copied()
+                .unwrap_or_default();
+            self.effective_capacitances[index] * (v_pos - v_neg)
+        };
+        Complex64::new(0.0, omega) * incremental_charge
     }
 
     /// Stamp all capacitors for transient analysis using optimized direct stamping

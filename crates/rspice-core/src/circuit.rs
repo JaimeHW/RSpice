@@ -109,6 +109,7 @@ impl CircuitData {
     }
 }
 mod net_kind;
+mod passive_leads;
 mod resistor_conditioning;
 mod scheduler;
 pub(crate) use scheduler::{Activation, ActivationLanes, ModelDiscontinuity};
@@ -652,6 +653,7 @@ pub struct CircuitData {
     /// physical shunts and must not become the implicit ground reference.
     pub(crate) terminal_probe_nodes: HashMap<NodeId, NodeId>,
     pub(crate) terminal_probe_source_names: HashSet<String>,
+    passive_leads: Option<Box<passive_leads::PassiveLeads>>,
     /// Meters on the Verilog-A instance terminals whose currents the deck
     /// names; empty for a deck that names none.
     pub(crate) veriloga_terminal_meters: Vec<VerilogATerminalMeter>,

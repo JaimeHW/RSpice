@@ -2899,7 +2899,7 @@ impl Engine {
                 )
             }
             DerivedTransientBranchCurrentKind::LinearCapacitor => {
-                circuit.capacitors.i_prev[branch.index]
+                circuit.capacitor_lead_current(branch.index, solution)
             }
             DerivedTransientBranchCurrentKind::IndependentCurrentSource => {
                 circuit.current_sources.value_at_time(branch.index, time)
@@ -3061,7 +3061,10 @@ impl Engine {
         derived_branches: &[DerivedTransientBranchCurrent],
     ) -> Result<Vec<Vec<Value>>, SimulationError> {
         let mut currents: Vec<Vec<Value>> = (0..circuit.num_branches())
-            .map(|i| vec![solution.get(num_nodes + i).copied().unwrap_or(0.0)])
+            .map(|i| {
+                let value = solution.get(num_nodes + i).copied().unwrap_or(0.0);
+                vec![circuit.transient_lead_current(i, solution, value)]
+            })
             .collect();
         for &branch in derived_branches {
             let current = if uic_requested
@@ -3289,7 +3292,7 @@ impl Engine {
             }
         }
 
-        // Solved branch unknowns are recorded verbatim. In particular, a
+        // Report solved currents plus any explicit passive shunts. A
         // Xyce IC capacitor's branch is now its physical terminal-KCL current,
         // so post-solving reconstruction would only discard precision. A
         // derived branch follows the solved ones and is evaluated here, after
@@ -3301,7 +3304,10 @@ impl Engine {
             .zip(layout.current_branches())
         {
             *value = match branch.checked_sub(solved_branch_count) {
-                None => solution.get(num_nodes + branch).copied().unwrap_or(0.0),
+                None => {
+                    let value = solution.get(num_nodes + branch).copied().unwrap_or(0.0);
+                    circuit.transient_lead_current(branch, solution, value)
+                }
                 Some(derived) => {
                     let branch = derived_branches.get(derived).ok_or_else(|| {
                         SimulationError::Circuit(format!(
@@ -3570,10 +3576,9 @@ impl Engine {
             {
                 continue;
             }
-            rows.amend_first_current(
-                solved_branch_count + derived_index,
-                circuit.capacitors.i_prev[branch.index],
-            )?;
+            if let Some(current) = circuit.initial_capacitor_lead_current(branch.index) {
+                rows.amend_first_current(solved_branch_count + derived_index, current)?;
+            }
         }
         Ok(())
     }
@@ -7550,7 +7555,12 @@ impl Engine {
                 let Some(branch_ordinal) = branch_ordinal else {
                     continue;
                 };
-                rows.amend_first_current(branch_ordinal - 1, circuit.capacitors.i_prev[capacitor])?;
+                let current = circuit.transient_lead_current(
+                    branch_ordinal - 1,
+                    &solution,
+                    circuit.capacitors.i_prev[capacitor],
+                );
+                rows.amend_first_current(branch_ordinal - 1, current)?;
             }
         }
 

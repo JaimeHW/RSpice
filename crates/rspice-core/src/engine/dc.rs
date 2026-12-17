@@ -1726,6 +1726,8 @@ impl Engine {
 
         populate_public_dc_solution(&circuit, &solution, &mut result)?;
         Self::populate_dc_observables(netlist, &mut circuit, &solution, &mut result, None)?;
+        circuit.append_passive_names(&mut result.branch_names);
+        circuit.project_dc_passive_currents(&solution, &mut result.branch_currents);
         let device_op_report = circuit
             .device_op_report_for_solution(&solution)
             .map_err(SimulationError::Circuit)?;
@@ -2521,6 +2523,8 @@ impl Engine {
                     &mut result,
                     saved.as_ref(),
                 )?;
+                circuit.append_passive_names(&mut result.branch_names);
+                circuit.project_dc_passive_currents(&solution, &mut result.branch_currents);
 
                 let mut point = DcSweepPointResult {
                     sweep_value,
