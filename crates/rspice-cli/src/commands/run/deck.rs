@@ -706,7 +706,7 @@ mod tests {
         .unwrap();
         let op = build_engine(&args, &config, &netlist)
             .unwrap()
-            .run_dc_op(&netlist)
+            .run_dc_op_with_abort(&netlist, &rspice_core::NoAbort)
             .unwrap();
         for node in ["in", "out"] {
             assert!((op.try_voltage_named(node).unwrap() - 40.).abs() < 1e-10);
