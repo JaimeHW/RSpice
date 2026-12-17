@@ -5779,6 +5779,53 @@ D1 A 0 DM DTEMP=150
 .END
 ";
 
+    #[test]
+    fn diode_series_noise_uses_absolute_temp_or_ambient_plus_dtemp() {
+        use crate::engine::{SimulationConfig, SpiceDialect};
+        let noise = |dialect, ambient: f64, tnom: f64, instance: &str| {
+            let net = Netlist::parse(&format!(
+                "Diode thermal noise\nVIN in 0 DC 0 AC 1\nR1 in out 1k noiseless\nD1 out 0 dm {instance}\n\
+                 .model dm D(IS=1f RS=1k CJO=1u)\n.options TNOM={tnom}\n.end\n"
+            )).unwrap();
+            let temperature = ambient + 273.15;
+            let engine = Engine::new(SimulationConfig {
+                spice_dialect: dialect,
+                temperature,
+                ..Default::default()
+            });
+            engine
+                .run_noise_named_with_input_source_and_abort(
+                    &net,
+                    "out",
+                    None,
+                    "VIN",
+                    &[1e6],
+                    temperature,
+                    &crate::NoAbort,
+                )
+                .unwrap()[0]
+                .output_noise_density
+                .sqrt()
+        };
+        let primary = SpiceDialect::BestAvailable;
+        let reference = noise(primary, 27.0, 27.0, "");
+        assert!((reference / 2.03569e-9 - 1.0).abs() < 1e-3);
+        for ambient in [27.0, 57.0] {
+            for tnom in [20.0, 27.0, 40.0] {
+                let run = |instance: &str| noise(primary, ambient, tnom, instance);
+                let at_ambient = run("");
+                for instance in [format!("TEMP={ambient}"), "DTEMP=0".into()] {
+                    assert!((run(&instance) / at_ambient - 1.0).abs() < 1e-9);
+                }
+                let hot = run(&format!("TEMP={}", ambient + 10.0));
+                assert!((run("DTEMP=10") / hot - 1.0).abs() < 1e-9);
+                assert!(hot > at_ambient);
+            }
+        }
+        let ng = |instance| noise(SpiceDialect::Ngspice, 27.0, 27.0, instance);
+        assert!((ng("TEMP=27") / ng("") - (327.15_f64 / 300.15).sqrt()).abs() < 1e-6);
+    }
+
     /// The externalized diode series resistance must heat its thermal noise
     /// by the instance DTEMP exactly as the official binary does.
     #[test]
