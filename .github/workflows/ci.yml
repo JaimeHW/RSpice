@@ -77,6 +77,9 @@ jobs:
       - name: Browser artifact reporting regression tests
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         run: python3 tools/ci/test_wasm_artifact_size.py
+      - name: WebAssembly test discovery fixtures
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        run: python3 tools/ci/test_wasm_tests.py
       - name: Browser workbench harness regressions
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         run: python3 tools/ci/test_browser_workbench.py
@@ -903,50 +906,52 @@ jobs:
         if: ${{ !cancelled() && steps.bindgen.outcome == 'success' }}
         env:
           WASM_BINDGEN_USE_BROWSER: '1'
-        run: cargo test --locked -p rspice-cloud-client --lib --target wasm32-unknown-unknown
+        run: python3 tools/ci/wasm_tests.py rspice-cloud-client
       - name: Test core GP, pole-zero and control contracts in a WebAssembly worker
         if: ${{ !cancelled() && steps.bindgen.outcome == 'success' }}
         env:
           WASM_BINDGEN_USE_DEDICATED_WORKER: '1'
           WASM_BINDGEN_TEST_TIMEOUT: '180'
         run: >-
-          cargo test --locked -p rspice-core --target wasm32-unknown-unknown
-          --release --no-default-features --features veriloga-wasm-jit
-          --test small_signal
+          python3 tools/ci/wasm_tests.py small_signal
       - name: Test engine numerics in a WebAssembly worker
         if: ${{ !cancelled() && steps.bindgen.outcome == 'success' }}
         env:
           WASM_BINDGEN_USE_DEDICATED_WORKER: '1'
           WASM_BINDGEN_TEST_TIMEOUT: '900'
         run: >-
-          cargo test --locked -p rspice-core --target wasm32-unknown-unknown
-          --release --no-default-features --features veriloga-wasm-jit
-          --test wasm_engine_numerics
+          python3 tools/ci/wasm_tests.py wasm_engine_numerics
+      - name: Parser and solver smoke tests in a dedicated worker
+        if: ${{ !cancelled() && steps.bindgen.outcome == 'success' }}
+        env:
+          WASM_BINDGEN_USE_DEDICATED_WORKER: '1'
+          WASM_BINDGEN_TEST_TIMEOUT: '900'
+        run: python3 tools/ci/wasm_tests.py --smoke netlist analyses
       - name: Test UI clocks in a browser window
         if: ${{ !cancelled() && steps.bindgen.outcome == 'success' }}
         env:
           WASM_BINDGEN_USE_BROWSER: '1'
-        run: cargo test --locked -p rspice-app-state --target wasm32-unknown-unknown --test browser_clock
+        run: python3 tools/ci/wasm_tests.py browser_clock
       - name: Test UI clocks in a dedicated worker
         if: ${{ !cancelled() && steps.bindgen.outcome == 'success' }}
         env:
           WASM_BINDGEN_USE_DEDICATED_WORKER: '1'
-        run: cargo test --locked -p rspice-app-state --target wasm32-unknown-unknown --test browser_clock
+        run: python3 tools/ci/wasm_tests.py browser_clock
       - name: Test the browser store against IndexedDB in a browser window
         if: ${{ !cancelled() && steps.bindgen.outcome == 'success' }}
         env:
           WASM_BINDGEN_USE_BROWSER: '1'
-        run: cargo test --locked -p rspice-app-state --target wasm32-unknown-unknown --test browser_store
+        run: python3 tools/ci/wasm_tests.py browser_store
       - name: Test worker structured-clone transport in Node
         if: ${{ !cancelled() && steps.bindgen.outcome == 'success' }}
         run: |
           node --version
-          cargo test --locked -p rspice-worker --target wasm32-unknown-unknown --test browser_worker_transport
+          python3 tools/ci/wasm_tests.py browser_worker_transport
       - name: Test the browser results store against origin-private storage in a dedicated worker
         if: ${{ !cancelled() && steps.bindgen.outcome == 'success' }}
         env:
           WASM_BINDGEN_USE_DEDICATED_WORKER: '1'
-        run: cargo test --locked -p rspice-worker --target wasm32-unknown-unknown --test browser_results_store
+        run: python3 tools/ci/wasm_tests.py browser_results_store
 
   wasm-ui-size:
     name: Browser build & qualification
@@ -1038,6 +1043,12 @@ jobs:
       - name: Qualify a deck's Monte Carlo study in the Chromium worker
         if: ${{ !cancelled() && steps.ui-js.outcome == 'success' && steps.worker-js.outcome == 'success' && steps.import-js.outcome == 'success' }}
         run: python3 tools/ci/check_browser_monte_carlo.py
+      - name: Verify production startup and immutable worker assets
+        if: ${{ !cancelled() && steps.ui-js.outcome == 'success' && steps.worker-js.outcome == 'success' && steps.import-js.outcome == 'success' }}
+        run: >-
+          python3 tools/ci/check_browser_release.py --stage crates/rspice-app/web
+          --web-root "$RUNNER_TEMP/browser-stage" --software-webgpu
+          --output "${{ runner.temp }}/rspice-release-${{ github.run_id }}-${{ github.run_attempt }}"
       - name: Build instrumented browser workbench
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         id: instrumented
@@ -1080,6 +1091,7 @@ jobs:
         with:
           name: browser-workbench
           path: |
+            ${{ runner.temp }}/rspice-release-${{ github.run_id }}-${{ github.run_attempt }}
             ${{ runner.temp }}/rspice-workbench-${{ github.run_id }}-${{ github.run_attempt }}
             ${{ runner.temp }}/rspice-accessibility-${{ github.run_id }}-${{ github.run_attempt }}
             ${{ runner.temp }}/rspice-engine-recovery-${{ github.run_id }}-${{ github.run_attempt }}
