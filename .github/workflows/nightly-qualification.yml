@@ -1004,7 +1004,8 @@ jobs:
   release-build:
     name: Release build (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+    # A cold Windows build alone took 93 minutes before capture and replay.
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
@@ -1023,9 +1024,13 @@ jobs:
           --bin rspice-app --bin rspice
           --features rspice-app/generated-veriloga-catalog,rspice-cli/generated-veriloga-catalog
       - name: Build the capture tool separately
+        # Keep the shipping feature graph for Cargo reuse. The capture binary
+        # needs the full catalog, but none of the circuit or mixed test suites.
         run: >-
-          cargo build --locked --release -p rspice-conformance
-          --features veriloga-builtins --bin rspice-veriloga-golden
+          cargo build --locked --release -p rspice-app -p rspice-cli -p rspice-conformance
+          --no-default-features --features rspice-app/default,rspice-cli/default
+          --features rspice-app/generated-veriloga-catalog,rspice-cli/generated-veriloga-catalog
+          --features rspice-conformance/veriloga-builtins --bin rspice-veriloga-golden
       - name: Capture the complete portable model catalog
         run: target/release/rspice-veriloga-golden${{ runner.os == 'Windows' && '.exe' || '' }} capture --out "${{ runner.temp }}/veriloga-golden"
       - name: Verify the raw cross-platform model capture
