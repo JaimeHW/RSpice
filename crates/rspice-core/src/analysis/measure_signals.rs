@@ -736,7 +736,9 @@ pub fn transient_signal_map(result: &TransientResult) -> HashMap<String, &[Value
         insert_device_op_trace_spellings(&mut signals, trace);
     }
     for trace in &result.store_traces {
-        insert_case_variants(&mut signals, &trace.name, trace.values.as_slice());
+        if trace.limit_probe().is_none() {
+            insert_case_variants(&mut signals, &trace.name, trace.values.as_slice());
+        }
     }
     // Last, so no other trace's case variant shadows a parameter's own name.
     for trace in &result.device_op_traces {
@@ -763,6 +765,19 @@ pub(crate) fn retained_transient_signal_map(result: &TransientResult) -> HashMap
         signals.retain(|_, values| !values.is_empty());
     }
     signals
+}
+
+fn insert_current_limits<'a>(
+    result: &'a TransientResult,
+    signals: &mut HashMap<String, &'a [Value]>,
+) {
+    for trace in &result.store_traces {
+        if let Some(probe) = trace.limit_probe()
+            && trace.values.len() == result.time.len()
+        {
+            signals.insert(outgoing_name(probe), &trace.values);
+        }
+    }
 }
 
 /// One continuous Xyce `PARAM`/`EQN` measurement evaluated at every
@@ -1694,6 +1709,7 @@ pub fn evaluate_tran_equation_measurements(
         InterfaceNodeAliasProjection::new(netlist, OutputAnalysisKind::Tran, result.time.len())?;
     let mut signals = retained_transient_signal_map(result);
     alias_projection.augment(&mut signals)?;
+    insert_current_limits(result, &mut signals);
     let evaluation = evaluate_equation_measurements_with_observations(
         netlist,
         "TRAN",
@@ -2097,6 +2113,7 @@ fn evaluate_tran_output_columns_with_abort(
     })?;
     let printed = if printed::prints_measures(netlist, "TRAN") {
         let mut measure_signals = retained_transient_signal_map(result);
+        insert_current_limits(result, &mut measure_signals);
         alias_projection
             .augment(&mut measure_signals)
             .map_err(|detail| {
@@ -7362,7 +7379,23 @@ pub fn evaluate_tran_measurements_with_abort(
     result: &TransientResult,
     abort: &dyn AbortSignal,
 ) -> Result<Vec<MeasureResult>, SimulationError> {
-    evaluate_tran_measurements_directed(netlist, result, None, abort)
+    evaluate_tran_measurements_with_limits_and_abort(
+        netlist,
+        result,
+        &ResourceLimits::default(),
+        abort,
+    )
+}
+
+/// As [`evaluate_tran_measurements_with_abort`], with the run's budget for
+/// auxiliary outgoing current expression waveforms.
+pub fn evaluate_tran_measurements_with_limits_and_abort(
+    netlist: &Netlist,
+    result: &TransientResult,
+    limits: &ResourceLimits,
+    abort: &dyn AbortSignal,
+) -> Result<Vec<MeasureResult>, SimulationError> {
+    evaluate_tran_measurements_directed(netlist, result, None, limits, abort)
 }
 
 /// [`evaluate_tran_measurements_with_abort`], with the statements of a streamed evaluation
@@ -7371,6 +7404,7 @@ pub(crate) fn evaluate_tran_measurements_directed(
     netlist: &Netlist,
     result: &TransientResult,
     streamed: Option<&Arc<StreamedStatements>>,
+    limits: &ResourceLimits,
     abort: &dyn AbortSignal,
 ) -> Result<Vec<MeasureResult>, SimulationError> {
     if abort.is_aborted() {
@@ -7383,6 +7417,7 @@ pub(crate) fn evaluate_tran_measurements_directed(
         &signals,
         Some(result),
         streamed,
+        limits,
         abort,
     )?;
     for measurement in &mut measurements {
@@ -7603,6 +7638,7 @@ pub(crate) fn evaluate_tran_measurements_with_signals_and_abort(
         source_signals,
         current_result,
         None,
+        &ResourceLimits::default(),
         abort,
     )
 }
@@ -7615,6 +7651,7 @@ fn outgoing_expressions(
     statements: &[&MeasureStatement],
     time: &[Value],
     signals: &HashMap<String, &[Value]>,
+    limits: &ResourceLimits,
     abort: &dyn AbortSignal,
 ) -> Result<Vec<(String, Vec<Value>)>, SimulationError> {
     let expressions = statements
@@ -7643,7 +7680,7 @@ fn outgoing_expressions(
         time,
         &right,
         (&netlist.params).into(),
-        &ResourceLimits::unlimited(),
+        limits,
         abort,
     )
 }
@@ -7654,6 +7691,7 @@ fn evaluate_tran_measurements_with_signals_directed(
     source_signals: &HashMap<String, &[Value]>,
     current_result: Option<&TransientResult>,
     streamed: Option<&Arc<StreamedStatements>>,
+    limits: &ResourceLimits,
     abort: &dyn AbortSignal,
 ) -> Result<Vec<MeasureResult>, SimulationError> {
     if abort.is_aborted() {
@@ -7702,7 +7740,10 @@ fn evaluate_tran_measurements_with_signals_directed(
     for (name, waveform) in &differential_signals {
         insert_case_variants(&mut signals, name, waveform);
     }
-    let outgoing = outgoing_expressions(netlist, &statements, time, &signals, abort)?;
+    if let Some(result) = current_result {
+        insert_current_limits(result, &mut signals);
+    }
+    let outgoing = outgoing_expressions(netlist, &statements, time, &signals, limits, abort)?;
     for (name, waveform) in &outgoing {
         signals.insert(outgoing_name(name), waveform.as_slice());
     }

@@ -1346,6 +1346,25 @@ pub struct TransientStoreTrace {
     pub values: Vec<Value>,
 }
 
+impl TransientStoreTrace {
+    // Store metadata has a printable name. The measure table uses its own
+    // private key to keep these columns out of the SPICE signal namespace.
+    const LIMIT_PREFIX: &'static str = "__RSPICE_OUTGOING__";
+
+    pub(crate) fn current_limit(probe: &str) -> Self {
+        Self {
+            name: format!("{}{probe}", Self::LIMIT_PREFIX),
+            values: vec![0.0],
+        }
+    }
+
+    pub(crate) fn limit_probe(&self) -> Option<&str> {
+        self.name
+            .strip_prefix(Self::LIMIT_PREFIX)
+            .filter(|name| name.starts_with("I(") && name.ends_with(')'))
+    }
+}
+
 /// One calibrated bin in a one-sided transient `.FFT` spectrum.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TransientFftBin {
@@ -2612,7 +2631,7 @@ impl TransientResult {
     pub fn try_store_waveform_named(&self, name: &str) -> Option<&[Value]> {
         self.store_traces
             .iter()
-            .find(|trace| trace.name.eq_ignore_ascii_case(name))
+            .find(|trace| trace.limit_probe().is_none() && trace.name.eq_ignore_ascii_case(name))
             .map(|trace| trace.values.as_slice())
     }
 

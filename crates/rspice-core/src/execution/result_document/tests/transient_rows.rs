@@ -86,6 +86,47 @@ fn digital(state: DigitalState) -> DigitalValue {
 }
 
 #[test]
+fn finite_ramp_limits_are_private_in_both_documents_and_probe_lookup() {
+    let mut result = kept_result();
+    let mut limits = crate::engine::TransientStoreTrace::current_limit("I(V1)");
+    limits.values = vec![0.0, 2.0, 0.0];
+    let private = limits.name.clone();
+    result.store_traces[0] = limits;
+    let signals = crate::analysis::measure_signals::transient_signal_map(&result);
+    assert!(!signals.contains_key(&private));
+    assert!(result.try_store_waveform_named(&private).is_none());
+    let held = AnalysisResultDocument::from_transient(
+        instance(AnalysisKind::Tran),
+        &result,
+        None,
+        Vec::new(),
+    )
+    .unwrap()
+    .build()
+    .unwrap();
+    let saved = held
+        .signals()
+        .iter()
+        .zip(2..)
+        .map(|(signal, column)| (signal.descriptor().clone(), column))
+        .collect();
+    let events = HeldEvents {
+        digital: &result.digital_traces,
+        real: &result.real_traces,
+    };
+    let document = written(&stream(&result, 3, saved), &columns(&result, 0..3), &events);
+    assert_eq!(document, serde_json::to_string(&held).unwrap());
+    assert!(!document.contains(&private));
+    // An authored store whose name merely starts with the prefix is public.
+    let ordinary = format!("{private}:R");
+    result.store_traces[0].name = ordinary.clone();
+    assert!(result.try_store_waveform_named(&ordinary).is_some());
+    assert!(
+        crate::analysis::measure_signals::transient_signal_map(&result).contains_key(&ordinary)
+    );
+}
+
+#[test]
 fn a_document_written_from_its_rows_is_the_held_document_byte_for_byte() {
     let mut result = kept_result();
     result.digital_traces = vec![crate::analysis::transient::DigitalTrace {

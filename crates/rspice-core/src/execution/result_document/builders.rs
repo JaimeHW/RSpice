@@ -996,6 +996,9 @@ impl AnalysisResultDocument {
 
         let mut store_traces = Vec::with_capacity(result.store_traces.len());
         for trace in &result.store_traces {
+            if trace.limit_probe().is_some() {
+                continue;
+            }
             if trace.values.len() != point_count {
                 return Err(source_error(
                     LOCATION,

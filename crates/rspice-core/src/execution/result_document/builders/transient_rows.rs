@@ -249,6 +249,9 @@ impl AnalysisResultDocument {
 
         let mut store_traces = Vec::with_capacity(result.store_traces.len());
         for (trace, &column) in result.store_traces.iter().zip(&rows.store_traces) {
+            if trace.limit_probe().is_some() {
+                continue;
+            }
             let sentinel = sentinels.next(Fill::Column {
                 column,
                 series: trace.name.clone(),

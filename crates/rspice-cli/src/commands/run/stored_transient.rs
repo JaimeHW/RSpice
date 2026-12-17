@@ -952,10 +952,23 @@ impl StoredTransient {
             .rows
             .targets
             .iter()
-            .map(|&target| stream_column(&self.shell, target))
+            .map(|&target| match target {
+                SlotTarget::Store(index) => self
+                    .shell
+                    .store_traces
+                    .get(index)
+                    .map(|trace| trace.values.as_slice()),
+                _ => stream_column(&self.shell, target),
+            })
             .collect::<Vec<_>>();
-        let Some(mut stream) =
-            TranMeasureStream::plan(ctx.netlist, &self.shell, &columns, abort).map_err(failed)?
+        let Some(mut stream) = TranMeasureStream::plan_with_limits(
+            ctx.netlist,
+            &self.shell,
+            &columns,
+            ctx.engine.config().resource_limits,
+            abort,
+        )
+        .map_err(failed)?
         else {
             return Ok(None);
         };

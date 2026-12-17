@@ -689,7 +689,7 @@ pub fn canonical_measure_signal_name(name: &str) -> String {
 
 /// A finite right-hand limit paired with a published (incoming) branch
 /// observation. Its time is the accepted row's exact physical time.
-pub(crate) const OUTGOING_PREFIX: &str = "__RSPICE_OUTGOING__";
+pub(crate) const OUTGOING_PREFIX: &str = "\0RSPICE_MEASURE_OUTGOING\0";
 
 pub(crate) fn outgoing_name(signal: &str) -> String {
     format!("{OUTGOING_PREFIX}{}", canonical_measure_signal_name(signal))

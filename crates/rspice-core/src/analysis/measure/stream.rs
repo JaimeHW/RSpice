@@ -823,6 +823,7 @@ impl AxisFacts {
 /// [`Self::next_pass`] asks for another pass (for a FIND at an earlier result, and for the
 /// legacy TRIG/TARG target, which counts only after its trigger).
 pub struct TranMeasureStream {
+    limits: crate::ResourceLimits,
     /// Each statement's streamed form by its place among the deck's `TRAN` statements; `None`
     /// for a PARAM, which reads the others' results.
     specs: Vec<Option<Spec>>,
@@ -870,6 +871,24 @@ impl TranMeasureStream {
         columns: &[Option<&[Value]>],
         abort: &dyn AbortSignal,
     ) -> Result<Option<Self>, SimulationError> {
+        Self::plan_with_limits(
+            netlist,
+            probe,
+            columns,
+            crate::ResourceLimits::default(),
+            abort,
+        )
+    }
+
+    /// [`Self::plan`] with the run's budget for the auxiliary expressions
+    /// derived over each chunk.
+    pub fn plan_with_limits(
+        netlist: &Netlist,
+        probe: &TransientResult,
+        columns: &[Option<&[Value]>],
+        limits: crate::ResourceLimits,
+        abort: &dyn AbortSignal,
+    ) -> Result<Option<Self>, SimulationError> {
         let statements = measurements_for_analysis(netlist, "TRAN");
         if probe.time.is_empty()
             || statements
@@ -886,7 +905,7 @@ impl TranMeasureStream {
             None;
             statements.len()
         ])));
-        evaluate_tran_measurements_directed(netlist, probe, Some(&hook), abort)?;
+        evaluate_tran_measurements_directed(netlist, probe, Some(&hook), &limits, abort)?;
         let Ok(StreamedStatements::Plan(planned)) = Arc::try_unwrap(hook) else {
             return Ok(None);
         };
@@ -1006,6 +1025,7 @@ impl TranMeasureStream {
             }
         }
         Ok(Some(Self {
+            limits,
             specs: planned,
             earlier,
             row: vec![0.0; needed.len() + derived.len()],
@@ -1062,7 +1082,7 @@ impl TranMeasureStream {
         };
         reads.found.fill(false);
         let hook = Arc::new(StreamedStatements::Chunk(Mutex::new(reads)));
-        evaluate_tran_measurements_directed(netlist, chunk, Some(&hook), abort)?;
+        evaluate_tran_measurements_directed(netlist, chunk, Some(&hook), &self.limits, abort)?;
         let Ok(StreamedStatements::Chunk(reads)) = Arc::try_unwrap(hook) else {
             return Ok(false);
         };
@@ -1246,7 +1266,8 @@ impl TranMeasureStream {
             streamed: results,
             impulse_failures,
         });
-        evaluate_tran_measurements_directed(netlist, span, Some(&hook), abort).map(Some)
+        evaluate_tran_measurements_directed(netlist, span, Some(&hook), &self.limits, abort)
+            .map(Some)
     }
 }
 

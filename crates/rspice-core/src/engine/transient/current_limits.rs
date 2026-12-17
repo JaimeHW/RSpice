@@ -5,7 +5,7 @@ use super::{
     DerivedTransientBranchCurrent, DiodeTransientHistory, Engine, Netlist, SimulationError,
     TransientRows, Value,
 };
-use crate::analysis::measure::{MeasureType, canonical_measure_signal_name, outgoing_name};
+use crate::analysis::measure::{MeasureType, canonical_measure_signal_name};
 use crate::engine::TransientStoreTrace;
 
 pub(super) struct CurrentLimit {
@@ -60,10 +60,7 @@ pub(super) fn plan(
                 trace: traces.len(),
                 outgoing: None,
             });
-            traces.push(TransientStoreTrace {
-                name: outgoing_name(&probe),
-                values: vec![0.0],
-            });
+            traces.push(TransientStoreTrace::current_limit(&probe));
         }
     }
     limits
@@ -161,7 +158,7 @@ mod tests {
                  .meas tran middle INTEG I(C1) FROM={} TO={}\n\
                  .meas tran tail INTEG I(C1) FROM={end} TO={stop}\n\
                  .meas tran balance INTEG {{I(C1)+I(R1)+I(V1)}}\n\
-                 .meas tran difference INTEG {{I(C1)-I(R1)}} FROM={start} TO={end}\n.end",
+                 .meas tran difference INTEG PAR('I(C1)-I(R1)') FROM={start} TO={end}\n.end",
                 start + 2.5e-10,
                 start + 7.5e-10,
             ))
@@ -180,6 +177,14 @@ mod tests {
                 );
             }
             assert_eq!(values.len(), 6);
+            let limits =
+                crate::ResourceLimits::default().with(|limits| limits.max_result_values = 1);
+            assert!(
+                crate::analysis::evaluate_tran_measurements_with_limits_and_abort(
+                    &deck, &result, &limits, &NoAbort,
+                )
+                .is_err()
+            );
             // This continuous ramp has no singular mass. Exercise the
             // finite row-only streaming path across a chunk boundary too.
             let mut finite = result.clone();
@@ -200,15 +205,35 @@ mod tests {
                 .unwrap()
                 .unwrap();
             stream.axis(&finite.time);
-            let needed = stream
-                .columns()
-                .iter()
-                .map(|&i| columns[i].unwrap())
-                .collect::<Vec<_>>();
-            if stream.derives() {
-                assert!(stream.derive(&deck, &finite, &NoAbort).unwrap());
+            let split = finite.time.partition_point(|&t| t <= end);
+            for range in [0..split, split..finite.time.len()] {
+                let needed = stream
+                    .columns()
+                    .iter()
+                    .map(|&i| &columns[i].unwrap()[range.clone()])
+                    .collect::<Vec<_>>();
+                if stream.derives() {
+                    let mut chunk = finite.clone();
+                    let keep = |values: &mut Vec<f64>| {
+                        if !values.is_empty() {
+                            *values = values[range.clone()].to_vec();
+                        }
+                    };
+                    keep(&mut chunk.time);
+                    keep(&mut chunk.step_sizes);
+                    for column in chunk.voltages.iter_mut().chain(&mut chunk.branch_currents) {
+                        keep(column);
+                    }
+                    for trace in &mut chunk.store_traces {
+                        keep(&mut trace.values);
+                    }
+                    for trace in &mut chunk.device_op_traces {
+                        keep(&mut trace.values);
+                    }
+                    assert!(stream.derive(&deck, &chunk, &NoAbort).unwrap());
+                }
+                stream.rows(&finite.time[range], &needed);
             }
-            stream.rows(&finite.time, &needed);
             assert!(!stream.next_pass());
             let streamed = stream.finish(&deck, &finite, &NoAbort).unwrap().unwrap();
             for (m, reference) in streamed.iter().zip(values) {

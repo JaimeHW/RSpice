@@ -1506,9 +1506,10 @@ fn finish_transient_products(
         (Some(post), _) => post.measurements.clone(),
         // A streamed run was measured from its store.
         (None, Some(measured)) => measured.clone(),
-        (None, None) => rspice_core::analysis::evaluate_tran_measurements_with_abort(
+        (None, None) => rspice_core::analysis::evaluate_tran_measurements_with_limits_and_abort(
             ctx.netlist,
             result,
+            &ctx.engine.config().resource_limits,
             &crate::abort::ProcessAbort,
         )
         .map_err(|source| CliError::CoreSimulationError {
