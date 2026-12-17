@@ -931,6 +931,74 @@ fn statistical_expression_context(
     Ok(context)
 }
 
+/// A parallel copy includes all of the owner's parasitics. Use the final
+/// M once, after hierarchy, sweeps and statistical values are resolved.
+/// In particular do not draw M again for each generated component.
+fn bind_passive_copy_counts(
+    elements: &mut [Element],
+    abort: &dyn AbortSignal,
+) -> Result<(), SimulationError> {
+    use crate::netlist::{ElementProvenance, GeneratedPassiveHelperRole};
+    let mut helpers = Vec::new();
+    for (index, element) in elements.iter().enumerate() {
+        if index.is_multiple_of(256) {
+            check_build_abort(abort)?;
+        }
+        if let ElementProvenance::GeneratedPassiveHelper { owner, role } = &element.provenance {
+            if *role == GeneratedPassiveHelperRole::SeriesInductance
+                && let ElementKind::Inductor {
+                    value,
+                    value_expr: None,
+                    ..
+                } = &element.kind
+                && (!value.is_finite() || *value < 0.)
+            {
+                return Err(SimulationError::ParameterDomain(format!(
+                    "Capacitor '{owner}' requires finite nonnegative Lser"
+                )));
+            }
+            helpers.push(index);
+        }
+    }
+    if helpers.is_empty() {
+        return Ok(());
+    }
+    let mut copies = HashMap::new();
+    for (index, element) in elements.iter().enumerate() {
+        if index.is_multiple_of(256) {
+            check_build_abort(abort)?;
+        }
+        if let ElementKind::Capacitor {
+            instance_params, ..
+        }
+        | ElementKind::Inductor {
+            instance_params, ..
+        } = &element.kind
+            && let Some(m) = instance_param(instance_params, &["M", "MULT"])
+        {
+            copies.insert(element.name.to_ascii_uppercase(), m);
+        }
+    }
+    for index in helpers {
+        let helper = &mut elements[index];
+        if let ElementProvenance::GeneratedPassiveHelper { owner, .. } = &helper.provenance
+            && let Some(&m) = copies.get(&owner.to_ascii_uppercase())
+            && let ElementKind::Resistor {
+                instance_params, ..
+            }
+            | ElementKind::Capacitor {
+                instance_params, ..
+            }
+            | ElementKind::Inductor {
+                instance_params, ..
+            } = &mut helper.kind
+        {
+            upsert_numeric_parameter(instance_params, "M".to_owned(), m);
+        }
+    }
+    Ok(())
+}
+
 fn upsert_numeric_parameter(parameters: &mut Vec<(String, Value)>, name: String, value: Value) {
     parameters.retain(|(existing, _)| !existing.eq_ignore_ascii_case(&name));
     parameters.push((name, value));
@@ -7298,6 +7366,7 @@ impl Engine {
             }
             &effective_model_netlist
         };
+        bind_passive_copy_counts(&mut flat_elements, abort)?;
         let resolution = ModelResolution::new(netlist, abort);
         let netlist = &resolution;
         geometry_scale::scale_instance_geometry(

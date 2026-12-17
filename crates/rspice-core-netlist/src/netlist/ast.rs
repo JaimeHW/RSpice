@@ -443,6 +443,7 @@ impl Eq for FrequencyResponse {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GeneratedPassiveHelperRole {
     SeriesResistance,
+    SeriesInductance,
     ParallelResistance,
     ParallelCapacitance,
 }

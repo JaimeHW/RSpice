@@ -865,7 +865,7 @@ fn take_parasitic(params: &mut ElementParamSink<'_>, key: &str) -> Option<(Value
     Some((Value::NAN, Some(params.deferred_params.remove(index).1)))
 }
 
-/// LTspice-style passive parasitics: peel explicit `Rser`/`Rpar`/`Cpar`
+/// LTspice-style passive parasitics: peel explicit `Rser`/`Rpar`/`Cpar`/`Lser`
 /// instance parameters off an R/L/C and synthesize them as real elements
 /// (`Rser` inserts an internal series node `NAME#SER`). Only *explicit*
 /// parameters expand — LTspice's implicit defaults are never imposed on
@@ -889,6 +889,32 @@ fn expand_passive_parasitics(
     };
     let rser_params = helper_params();
     let rpar_params = helper_params();
+
+    // Keep the capacitor's IC on the plate, inside both series elements.
+    // Rpar stays across the plate as in QSPICE. The topology probe with
+    // Rser=Rpar=10 and a 10 ohm feed gives 2/3 V (LTspice gives 1/2 V).
+    if tag.starts_with('C')
+        && let Some((value, value_expr)) = take_parasitic(&mut params, "LSER")
+    {
+        let internal = format!("{tag}#LSER");
+        let outside = std::mem::replace(&mut nodes[0], internal.clone());
+        elements.push(Element {
+            name: format!("L{tag}#SER"),
+            kind: ElementKind::Inductor {
+                value,
+                value_expr,
+                initial_current: None,
+                model: None,
+                instance_params: Vec::new(),
+                deferred_params: Vec::new(),
+            },
+            nodes: vec![outside, internal],
+            provenance: ElementProvenance::GeneratedPassiveHelper {
+                owner: name.to_string(),
+                role: GeneratedPassiveHelperRole::SeriesInductance,
+            },
+        });
+    }
 
     // An inductor's winding resistance is inside both the parallel loss
     // and the terminal capacitance. Capture the outside before splitting.
@@ -1390,6 +1416,16 @@ pub(super) fn parse_capacitor(
         return Err(ParseError::Syntax {
             line: line_num,
             message: "Capacitor requires either a value or a model".to_string(),
+        });
+    }
+    if tail
+        .instance_params
+        .iter()
+        .any(|(key, x)| key.eq_ignore_ascii_case("LSER") && (!x.is_finite() || *x < 0.))
+    {
+        return Err(ParseError::Syntax {
+            line: line_num,
+            message: format!("Capacitor '{name}' requires finite nonnegative Lser"),
         });
     }
 

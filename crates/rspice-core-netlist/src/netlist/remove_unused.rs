@@ -22,10 +22,16 @@ pub(crate) fn filter_elements_with_abort(
         poll_parse_abort(abort, index)?;
         if let ElementProvenance::GeneratedPassiveHelper {
             owner,
-            role: GeneratedPassiveHelperRole::SeriesResistance,
+            role:
+                GeneratedPassiveHelperRole::SeriesResistance
+                | GeneratedPassiveHelperRole::SeriesInductance,
         } = &element.provenance
         {
-            series_helpers_by_owner.insert(owner.to_ascii_uppercase(), index);
+            // Helpers are emitted in external-to-internal order. Only
+            // the first one's positive terminal is an authored node.
+            series_helpers_by_owner
+                .entry(owner.to_ascii_uppercase())
+                .or_insert(index);
         }
     }
 
@@ -145,10 +151,10 @@ fn rejects_series_rewritten_passive(
     else {
         return false;
     };
-    matches!(&series.kind, ElementKind::Resistor { .. })
-        && series.nodes.len() >= 2
-        && series.nodes[1].eq_ignore_ascii_case(&element.nodes[0])
-        && series.nodes[0].eq_ignore_ascii_case(&element.nodes[1])
+    series
+        .nodes
+        .first()
+        .is_some_and(|pos| pos.eq_ignore_ascii_case(&element.nodes[1]))
 }
 
 fn element_device_type(element: &Element) -> Option<(RemoveUnusedDeviceType, usize)> {

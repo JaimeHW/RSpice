@@ -124,6 +124,70 @@ fn an_authored_node_cannot_short_a_private_series_node() {
 }
 
 #[test]
+fn capacitor_parasitics_match_explicit_copies() {
+    compare_ac(
+        &deck("lser.cir"),
+        &deck("lser_actual.cir"),
+        &[1e7, 2e7, 3e7],
+    );
+    let engine = Engine::default();
+    let frequencies = [1e4, 1e6, 1e7];
+    let circuit = |body: &str| {
+        Netlist::parse(&format!(
+            "ESR and ESL\nV1 in 0 DC 1 AC 1 PWL(0 1 1u 2 2u 2)\n\
+             R1 in out 10\n{body}\n.end\n"
+        ))
+        .unwrap()
+    };
+    for copies in [1, 2] {
+        let compact = circuit(&format!(
+            ".subckt cell p params: n=1 rs=1 ls=1n\n\
+             C1 p 0 1u Lser={{ls}} Rser={{rs}} Rpar=10 M={{n}}\n.ends\n\
+             X1 out cell n={copies} rs=10 ls=100n"
+        ));
+        let mut network = String::new();
+        for i in 1..=copies {
+            network.push_str(&format!(
+                "L{i} out a{i} 100n\nRs{i} a{i} p{i} 10\nRp{i} p{i} 0 10\nC{i} p{i} 0 1u\n"
+            ));
+        }
+        let explicit = circuit(&network);
+        let op = engine.run_dc_op(&compact).unwrap();
+        let expected = 2. / (2. + copies as f64);
+        assert!((op.try_voltage_named("out").unwrap() - expected).abs() < 1e-9);
+        assert!((op.branch_current_named("V1").unwrap() + (1. - expected) / 10.).abs() < 1e-9);
+        compare_ac(&compact, &explicit, &frequencies);
+        let noise = |netlist| {
+            let out = engine
+                .build_circuit(netlist)
+                .unwrap()
+                .get_node_by_name("out")
+                .unwrap();
+            engine
+                .run_noise(netlist, out, &frequencies, 300.15)
+                .unwrap()
+        };
+        let reference = noise(&explicit);
+        assert_eq!(reference.len(), frequencies.len());
+        let actual = noise(&compact);
+        assert_eq!(actual.len(), reference.len());
+        for (a, b) in actual.iter().zip(reference) {
+            assert!(b.output_noise_density > 0.);
+            assert!((a.output_noise_density / b.output_noise_density - 1.).abs() < 1e-6);
+        }
+        let final_voltage = |netlist| {
+            let tran = engine.run_tran(netlist, 2e-6, 1e-9).unwrap();
+            *tran
+                .try_voltage_waveform_named("out")
+                .unwrap()
+                .last()
+                .unwrap()
+        };
+        assert!((final_voltage(&compact) - final_voltage(&explicit)).abs() < 1e-5);
+    }
+}
+
+#[test]
 fn multiplied_current_sweep() {
     check_sweep("dcm.cir", "a", &[0., 0.001, 0.002], &[0., 4., 8.]);
 }

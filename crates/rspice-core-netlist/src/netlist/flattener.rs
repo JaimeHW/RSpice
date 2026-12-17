@@ -1095,7 +1095,9 @@ impl<'a> Flattener<'a> {
             match &element.provenance {
                 super::ElementProvenance::GeneratedPassiveHelper {
                     owner,
-                    role: super::GeneratedPassiveHelperRole::SeriesResistance,
+                    role:
+                        super::GeneratedPassiveHelperRole::SeriesResistance
+                        | super::GeneratedPassiveHelperRole::SeriesInductance,
                 } => {
                     // A series helper runs from the external terminal to
                     // the private node shared with its authored owner.
