@@ -78,14 +78,14 @@ jobs:
     with:
       commit: ${{ needs.validate.outputs.commit }}
 
-  publish:
-    name: Publish verified GitHub release
+  attest:
+    name: Attest and verify the qualified release
     needs: [validate, test, conformance, packages]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       actions: read
-      contents: write
+      contents: read
       id-token: write
       attestations: write
     steps:
@@ -116,6 +116,25 @@ jobs:
             gh attestation verify "$asset" --bundle "$BUNDLE" --repo "$GITHUB_REPOSITORY" \
               --source-digest "$COMMIT" --source-ref "$GITHUB_REF"
           done
+
+  publish:
+    name: Publish verified GitHub release
+    needs: [validate, attest]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.validate.outputs.commit }}
+          persist-credentials: false
+      - name: Keep artifacts isolated until every name and digest is verified
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: release-assets
       - name: Create or repair release from verified assets
         env:
           GH_TOKEN: ${{ github.token }}
