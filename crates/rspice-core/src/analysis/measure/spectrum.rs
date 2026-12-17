@@ -4,7 +4,7 @@
 
 use super::MeasureResult;
 use crate::Value;
-use crate::analysis::transient::TransientFftResult;
+use crate::analysis::transient::{TransientFftBin, TransientFftResult};
 use crate::netlist::measure::{FftMetric, MeasureStatement, MeasureType};
 
 /// Xyce's `.FFT` noise floor (N_IO_FFTAnalysis.C:95): SNR reports its
@@ -12,101 +12,147 @@ use crate::netlist::measure::{FftMetric, MeasureStatement, MeasureType};
 /// it.
 const NOISE_FLOOR: Value = 1.0e-10;
 
-/// The value of one `.MEASURE FFT` statement over the run's spectra.
-pub(super) fn evaluate(
-    statement: &MeasureStatement,
-    spectra: &[TransientFftResult],
-) -> MeasureResult {
-    let name = &statement.name;
-    let MeasureType::FftMetric {
-        metric,
-        signal,
-        bin_size,
-        min_freq,
-        max_freq,
-        harmonics,
-    } = &statement.measure_type
-    else {
-        return MeasureResult::failed(
-            name,
-            "a .MEASURE FFT reads ENOB, SFDR, SNR, SNDR or THD, or a PARAM or EQN of them",
-        );
-    };
-    // fixupFFTMeasures binds the last `.FFT` whose output is the measure's.
-    let Some(spectrum) = spectra
-        .iter()
-        .rev()
-        .find(|spectrum| same_output(&spectrum.output_name, signal))
-    else {
-        return MeasureResult::failed(name, &format!("no .FFT statement has the output {signal}"));
-    };
-    if let Err(error) = spectrum.measurement_bins() {
-        return MeasureResult::failed(name, &error);
+/// One entry per selected result, so different windows, transforms and
+/// runs never share a reduction even if the signal names match.
+pub(super) struct Spectra<'a> {
+    spectra: &'a [TransientFftResult],
+    reduced: std::collections::HashMap<usize, Result<Bins<'a>, String>>,
+}
+
+impl<'a> Spectra<'a> {
+    pub(super) fn new(spectra: &'a [TransientFftResult]) -> Self {
+        Self {
+            spectra,
+            reduced: Default::default(),
+        }
     }
-    // Xyce's `mag_` is indexed by bin, DC first.
-    let mut magnitudes = vec![
-        0.0;
-        spectrum
-            .bins
+
+    pub(super) fn evaluate(&mut self, statement: &MeasureStatement) -> MeasureResult {
+        let name = &statement.name;
+        let MeasureType::FftMetric {
+            metric,
+            signal,
+            bin_size,
+            min_freq,
+            max_freq,
+            harmonics,
+        } = &statement.measure_type
+        else {
+            return MeasureResult::failed(
+                name,
+                "a .MEASURE FFT reads ENOB, SFDR, SNR, SNDR or THD, or a PARAM or EQN of them",
+            );
+        };
+        // fixupFFTMeasures binds the last `.FFT` whose output is the measure's.
+        let Some((index, spectrum)) = self
+            .spectra
             .iter()
-            .map(|bin| bin.index + 1)
-            .max()
-            .unwrap_or(0)
-    ];
-    for bin in &spectrum.bins {
-        magnitudes[bin.index] = bin.magnitude;
+            .enumerate()
+            .rev()
+            .find(|(_, spectrum)| same_output(&spectrum.output_name, signal))
+        else {
+            return MeasureResult::failed(
+                name,
+                &format!("no .FFT statement has the output {signal}"),
+            );
+        };
+        let bins = match self.reduced.entry(index).or_insert_with(|| {
+            spectrum.measurement_layout()?;
+            Bins::reduce(
+                &spectrum.bins,
+                spectrum.fundamental_bin,
+                spectrum.point_count,
+            )
+        }) {
+            Ok(bins) => bins,
+            Err(error) => return MeasureResult::failed(name, error),
+        };
+        // fixupFFTMeasure: a frequency names its nearest bin, and MAXFREQ
+        // defaults to half the points.
+        let bin = |frequency: Value| (frequency / spectrum.frequency_resolution).round() as i64;
+        let max_index = max_freq.map_or(bins.points / 2, bin);
+        let value = match metric {
+            FftMetric::Enob => bins.enob(*bin_size as i64),
+            FftMetric::Sfdr => bins.sfdr(min_freq.map(bin), max_index, *bin_size as i64),
+            FftMetric::Snr => bins.snr(max_index),
+            FftMetric::Sndr => bins.sndr(*bin_size as i64),
+            FftMetric::Thd => bins.thd_db(*harmonics, max_index),
+        };
+        MeasureResult::success(name, value)
     }
-    let bins = Bins {
-        magnitudes: &magnitudes,
-        first_harmonic: spectrum.fundamental_bin.max(1) as i64,
-        points: spectrum.point_count as i64,
-    };
-    let scale = magnitudes.iter().copied().fold(0.0, Value::max);
-    if !crate::analysis::fourier::resolved_fundamental(bins.signal(), scale, spectrum.point_count) {
-        return MeasureResult::failed(
-            name,
-            "FFT fundamental is zero or below numerical resolution",
-        );
-    }
-    // fixupFFTMeasure: a frequency names its nearest bin, and MAXFREQ
-    // defaults to half the points.
-    let bin = |frequency: Value| (frequency / spectrum.frequency_resolution).round() as i64;
-    let max_index = max_freq.map_or(bins.points / 2, bin);
-    let value = match metric {
-        FftMetric::Enob => bins.enob(*bin_size as i64),
-        FftMetric::Sfdr => bins.sfdr(min_freq.map(bin), max_index, *bin_size as i64),
-        FftMetric::Snr => bins.snr(max_index),
-        FftMetric::Sndr => bins.sndr(*bin_size as i64),
-        FftMetric::Thd => bins.thd_db(*harmonics, max_index),
-    };
-    MeasureResult::success(name, value)
 }
 
 /// Whether a `.FFT` output and a measure's operand name the same signal.
 fn same_output(output: &str, signal: &str) -> bool {
-    let squeeze = |text: &str| {
+    fn squeeze(text: &str) -> impl Iterator<Item = char> + '_ {
         text.chars()
             .filter(|character| !character.is_whitespace())
             .map(|character| character.to_ascii_uppercase())
-            .collect::<String>()
-    };
-    squeeze(output) == squeeze(signal)
+    }
+    squeeze(output).eq(squeeze(signal))
 }
 
 /// A spectrum's magnitudes from DC up, the bin of its first harmonic and
 /// its point count, indexed as Xyce's FFTAnalysis indexes `mag_`.
 struct Bins<'a> {
-    magnitudes: &'a [Value],
+    bins: &'a [TransientFftBin],
     first_harmonic: i64,
     points: i64,
+    noise: Value,
+    distortion: Value,
+    noise_and_distortion: Value,
+    spur: Value,
 }
 
-impl Bins<'_> {
+impl<'a> Bins<'a> {
+    /// Validate and accumulate the default metric bands in one pass.
+    /// Custom bands use the same borrowed bins, without a scratch vector.
+    fn reduce(
+        bins: &'a [TransientFftBin],
+        fundamental: usize,
+        points: usize,
+    ) -> Result<Self, String> {
+        let mut stats = Self {
+            bins,
+            first_harmonic: fundamental as i64,
+            points: points as i64,
+            noise: 0.0,
+            distortion: 0.0,
+            noise_and_distortion: 0.0,
+            spur: 0.0,
+        };
+        let carrier = stats.signal();
+        let mut scale: Value = 0.0;
+        for (index, bin) in bins.iter().enumerate() {
+            if index != bin.index || !bin.magnitude.is_finite() || bin.magnitude < 0.0 {
+                return Err("FFT has missing, out-of-order or invalid bins".into());
+            }
+            scale = scale.max(bin.magnitude);
+            if index == 0 || index == fundamental || carrier <= 0.0 {
+                continue;
+            }
+            let power = (bin.magnitude / carrier).powi(2);
+            stats.noise_and_distortion += power;
+            if index.is_multiple_of(fundamental) {
+                stats.distortion += power;
+            } else {
+                stats.noise += power;
+            }
+            if index > fundamental {
+                stats.spur = stats.spur.max(bin.magnitude);
+            }
+        }
+        if !crate::analysis::fourier::resolved_fundamental(carrier, scale, points) {
+            return Err("FFT fundamental is zero or below numerical resolution".into());
+        }
+        Ok(stats)
+    }
+
     fn magnitude(&self, index: i64) -> Value {
         usize::try_from(index)
             .ok()
-            .and_then(|index| self.magnitudes.get(index))
-            .copied()
+            .and_then(|index| self.bins.get(index))
+            .map(|bin| bin.magnitude)
             .unwrap_or(0.0)
     }
 
@@ -121,6 +167,9 @@ impl Bins<'_> {
     /// calculateSNDRforMeasFFT: the bins within `bin_size` of the first
     /// harmonic over every other bin above DC.
     fn sndr(&self, bin_size: i64) -> Value {
+        if bin_size == 0 {
+            return -20.0 * self.noise_and_distortion.sqrt().max(NOISE_FLOOR).log10();
+        }
         let (mut signal, mut noise) = (0.0, 0.0);
         for index in 1..=self.points / 2 {
             let power = (self.magnitude(index) / self.signal()).powi(2);
@@ -144,6 +193,9 @@ impl Bins<'_> {
     /// search starts at the first harmonic when MAXFREQ reaches it, and at
     /// the first bin otherwise.
     fn sfdr(&self, min_index: Option<i64>, max_index: i64, bin_size: i64) -> Value {
+        if min_index.is_none() && max_index >= self.points / 2 && bin_size == 0 {
+            return -20.0 * (self.spur / self.signal()).max(NOISE_FLOOR).log10();
+        }
         let lower = match min_index {
             Some(index) => index,
             None if max_index >= self.first_harmonic => self.first_harmonic,
@@ -160,11 +212,15 @@ impl Bins<'_> {
     /// harmonics nor below `max_index`.
     fn snr(&self, max_index: i64) -> Value {
         let limit = max_index.max(self.first_harmonic);
-        let noise = (1..=self.points / 2)
-            .filter(|index| index % self.first_harmonic != 0 || *index > limit)
-            .map(|index| (self.magnitude(index) / self.signal()).powi(2))
-            .collect::<Vec<_>>();
-        -20.0 * noise.iter().sum::<Value>().sqrt().max(NOISE_FLOOR).log10()
+        let noise = if limit >= self.points / 2 {
+            self.noise
+        } else {
+            (1..=self.points / 2)
+                .filter(|index| index % self.first_harmonic != 0 || *index > limit)
+                .map(|index| (self.magnitude(index) / self.signal()).powi(2))
+                .sum::<Value>()
+        };
+        -20.0 * noise.sqrt().max(NOISE_FLOOR).log10()
     }
 
     /// THD::getMeasureResult and calculateTHD: the harmonics up to
@@ -173,16 +229,22 @@ impl Bins<'_> {
     fn thd_db(&self, harmonics: Option<i64>, max_index: i64) -> Value {
         let limit = match harmonics {
             None => max_index,
-            Some(count) if count <= 0 || 2 * count * self.first_harmonic >= self.points => {
+            Some(count)
+                if count <= 0 || count.saturating_mul(self.first_harmonic) >= self.points / 2 =>
+            {
                 self.points / 2
             }
             Some(count) => count * self.first_harmonic,
         };
-        let power = (2..)
-            .map(|order| order * self.first_harmonic)
-            .take_while(|index| *index <= limit.min(self.points / 2))
-            .map(|index| (self.magnitude(index) / self.signal()).powi(2))
-            .sum::<Value>();
+        let power = if limit >= self.points / 2 {
+            self.distortion
+        } else {
+            (2..)
+                .map(|order| order * self.first_harmonic)
+                .take_while(|index| *index <= limit.min(self.points / 2))
+                .map(|index| (self.magnitude(index) / self.signal()).powi(2))
+                .sum::<Value>()
+        };
         let ratio = power.sqrt();
         20.0 * ratio.max(NOISE_FLOOR).log10()
     }
@@ -209,6 +271,12 @@ mod tests {
         };
         let failed = ratios(&result.fft_results);
         assert_eq!(failed.len(), 5);
+        let mut cached = Spectra::new(&result.fft_results);
+        for statement in &deck.measurements {
+            assert!(!cached.evaluate(statement).passed);
+        }
+        assert_eq!(cached.reduced.len(), 1);
+        assert!(cached.reduced[&0].is_err());
         assert!(failed.iter().all(|m| !m.passed
             && m.raw_value.is_none()
             && m.error.as_deref().unwrap().contains("fundamental")));
@@ -234,6 +302,18 @@ mod tests {
             result.fft_results[0].bins[6].magnitude = scale * 0.1;
             let distorted = ratios(&result.fft_results);
             assert!((distorted[0].value.unwrap() + 20.0).abs() < 1e-12);
+            let mut cached = Spectra::new(&result.fft_results);
+            for (statement, expected) in deck.measurements.iter().zip(distorted) {
+                assert_eq!(cached.evaluate(statement).value, expected.value);
+            }
+            assert_eq!(cached.reduced.len(), 1);
+            let Ok(bins) = &cached.reduced[&0] else {
+                panic!("missing reduction");
+            };
+            assert!(std::ptr::eq(
+                bins.bins,
+                result.fft_results[0].bins.as_slice()
+            ));
         }
     }
 
@@ -291,11 +371,19 @@ mod tests {
             1.118726e-03,
             0.0,
         ];
-        let bins = Bins {
-            magnitudes: &magnitudes,
-            first_harmonic: 2,
-            points: 16,
-        };
+        let values = magnitudes
+            .into_iter()
+            .enumerate()
+            .map(|(index, magnitude)| TransientFftBin {
+                index,
+                magnitude,
+                real: magnitude,
+                imaginary: 0.0,
+                frequency: index as Value,
+                phase_degrees: 0.0,
+            })
+            .collect::<Vec<_>>();
+        let bins = Bins::reduce(&values, 2, 16).unwrap();
         let close = |value: Value, xyce: Value| (value - xyce).abs() <= 1.0e-5 * xyce.abs();
         assert!(
             close(bins.thd_db(None, 8), -1.485493e1),

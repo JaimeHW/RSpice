@@ -1522,9 +1522,9 @@ pub struct TransientFftResult {
 }
 
 impl TransientFftResult {
-    /// A result may validly describe missing history. Only a complete,
-    /// contiguous one-sided transform can supply a numerical measurement.
-    pub(crate) fn measurement_bins(&self) -> Result<&[TransientFftBin], String> {
+    /// A result may validly describe missing history. Check the complete
+    /// one-sided layout before validating each bin in the reduction.
+    pub(crate) fn measurement_layout(&self) -> Result<(), String> {
         self.validate_status()?;
         if !self.status.is_complete() {
             return Err("incomplete history: missing samples for the requested FFT window".into());
@@ -1535,12 +1535,7 @@ impl TransientFftResult {
         {
             return Err("FFT fundamental or frequency grid is unavailable".into());
         }
-        if self.bins.iter().enumerate().any(|(index, bin)| {
-            bin.index != index || !bin.magnitude.is_finite() || bin.magnitude < 0.0
-        }) {
-            return Err("FFT has missing, out-of-order or invalid bins".into());
-        }
-        Ok(&self.bins)
+        Ok(())
     }
 
     pub fn validate_status(&self) -> Result<(), String> {

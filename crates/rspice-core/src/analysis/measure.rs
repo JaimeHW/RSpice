@@ -1305,6 +1305,7 @@ impl MeasureEngine {
         params: MeasureParameters<'_>,
         abort: &dyn crate::abort_signal::AbortSignal,
     ) -> Result<Vec<MeasureResult>, crate::SimulationError> {
+        let mut spectra = spectrum::Spectra::new(spectra);
         let mut results = self
             .measurements
             .iter()
@@ -1312,7 +1313,7 @@ impl MeasureEngine {
                 MeasureType::Param { .. } | MeasureType::Equation { .. } => {
                     MeasureResult::failed_for_statement(m, "PARAM expression not yet evaluated")
                 }
-                _ => spectrum::evaluate(m, spectra).check_contract(m),
+                _ => spectra.evaluate(m).check_contract(m),
             })
             .collect::<Vec<_>>();
         for (idx, m) in self.measurements.iter().enumerate() {
