@@ -36,8 +36,8 @@ GRIDS = {
        "silent_hb.pnoise-001 silent_pss.pnoise-001 silent_qpss.qpnoise-001 swpachb.pac-001 swpacpss.pac-001",
     3: "dacrefac dacrefdc dcm dctemp diode_ diode_temp=27 generic_dc half100 half1M lser "
        "lser_actual multi rc_ac rc_noise rc_pnoise.pnoise-001 rc_sens spp vdmos_both vdmos_instance",
-    4: "d1 d2 dc2R dc2Rswap quasi stiff swdrivehb gshunt_pn.hb-001 silent_hb.hb-001",
-    5: "ind_dc quasird stiffb",
+    4: "d1 d2 dc2R dc2Rswap quasi swdrivehb gshunt_pn.hb-001 silent_hb.hb-001",
+    5: "ind_dc quasird",
     6: "rc_hb rc_pnoise.hb-001",
     9: "rc_dc swdriveqpss silent_qpss.qpss-001 gshunt_qn.qpss-001",
     10: "mcrep meas_const.four-001 rc_four.four-001",
@@ -218,10 +218,20 @@ def evaluate(checks, tables, logs, errors, reports, codes):
     check(4, lambda: series("dcm", "I1") + series("dcm", "V(A)") + [op("dcmop", "V(A)")],
           [0, .001, .002, 0, 4, 8, 8])
     check(5, lambda: sum((series("dctemp", c) for c in ("TEMP", "V(IN)", "V(OUT)")), []), [20, 30, 40]*3)
+    # Check the two weak KCL balances in volts so a tiny current cannot
+    # disappear beneath the absolute voltage tolerance.
+    def divider(k, read, load):
+        values = [read(k, c) for c in ("V(VIN)", "V(A)", "V(B)")]
+        if read is op:
+            require(len(tables[k]) == 5, f"{k}: V(A)={values[1]}, expected 5 rows")
+        else:
+            require("Re(I(R2))" in tables[k][0], f"{k}: V(A)={values[1]}, missing I(R2)")
+        return values + [load * read(k, c) for c in ("I(V1)", "I(R2)")]
+
     for i, k in enumerate(("stiff", "stiffb"), 6):
-        check(i, lambda: op(k, "V(A)"), 6)
+        check(i, lambda: divider(k, op, 1e8), [12, 6, 6, -6, 6])
     for i, k in enumerate(("ac1m", "ac1mb"), 8):
-        check(i, lambda: ph(k, "V(A)"), .5)
+        check(i, lambda: divider(k, ph, 1e12), [1, .5, .5, -.5, .5])
     for i, k in enumerate(("test1", "test2"), 10):
         check(i, lambda: v(k, "V(A)", -1), 3/math.e)
     for i, k in enumerate(("half100", "half1M"), 12):

@@ -109,6 +109,7 @@ impl CircuitData {
     }
 }
 mod net_kind;
+mod resistor_conditioning;
 mod scheduler;
 pub(crate) use scheduler::{Activation, ActivationLanes, ModelDiscontinuity};
 mod xspice_dispatch;
@@ -489,6 +490,10 @@ impl ResistorNoiseTemperatureProvenance {
         if let Some(slot) = self.absolute_by_resistor.get_mut(resistor_index) {
             *slot = None;
         }
+        self.trim_ambient();
+    }
+
+    fn trim_ambient(&mut self) {
         while self
             .absolute_by_resistor
             .last()

@@ -54,6 +54,8 @@ mod model_defaults_drift;
 mod model_resolution;
 mod model_safety;
 mod parameter_reference;
+#[cfg(test)]
+mod resistor_conditioning;
 mod resistor_currents;
 mod special_function;
 mod terminal_probes;
@@ -12006,6 +12008,9 @@ impl Engine {
             }
         }
 
+        // Determine the resistor representation before resolving branch
+        // references or freezing any topology, matrix layout or stamp tokens.
+        circuit.condition_resistors(self.config.resource_limits.max_matrix_unknowns, abort)?;
         machine::build_all(
             &mut circuit,
             &machines,

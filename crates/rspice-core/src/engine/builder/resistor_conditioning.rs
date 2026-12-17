@@ -1,0 +1,180 @@
+use crate::netlist::DcSweepSpec;
+use crate::{Engine, Netlist, NoAbort, SimulationConfig, SpiceDialect};
+
+fn close(value: f64, expected: f64) {
+    assert!(
+        (value / expected - 1.0).abs() < 1e-5,
+        "{value} vs {expected}"
+    );
+}
+
+#[test]
+fn diagonal_resolution_depends_on_local_ratio_and_hits_both_ends() {
+    let engine = Engine::default();
+    for (load, link, promoted) in [
+        (1e4, 1e-4, false),
+        (1e4, 1e-6, true),
+        (1e8, 1e-9, true),
+        (1e-4, 1e-21, true),
+        (1e12, 1e-3, true),
+    ] {
+        for reverse in [false, true] {
+            let cards = if reverse {
+                format!("R3 b 0 {load:e}\nR2 b a {link:e}\nR1 vin a {load:e}\nV1 vin 0 12 AC 1")
+            } else {
+                format!("V1 vin 0 12 AC 1\nR1 vin a {load:e}\nR2 a b {link:e}\nR3 b 0 {load:e}")
+            };
+            let deck = Netlist::parse(&format!("divider\n{cards}\n.end\n")).unwrap();
+            let circuit = engine.build_circuit(&deck).unwrap();
+            assert_eq!(circuit.resistor_branches.len(), usize::from(promoted));
+            assert_eq!(circuit.get_branch_by_name("V1"), Some(1));
+            let op = engine.run_dc_op(&deck).unwrap();
+            let ac = engine.run_ac(&deck, &[1e3]).unwrap().remove(0);
+            // Check original element currents and both weak KCL equations,
+            // even when Va and Vb round to exactly the same voltage.
+            let current = 12.0 / (2.0 * load + link);
+            close(-op.branch_current_named("V1").unwrap(), current);
+            close((12.0 - op.try_voltage_named("A").unwrap()) / load, current);
+            close(op.try_voltage_named("B").unwrap() / load, current);
+            if promoted {
+                let sign = if reverse { -1. } else { 1. };
+                close(op.try_dc_observable_named("I(R2)").unwrap(), sign * current);
+                let i = ac
+                    .branch_names
+                    .iter()
+                    .position(|name| name == "R2")
+                    .unwrap();
+                close(ac.currents[i].re, sign * current / 12.);
+            }
+            let a = ac.node_names.iter().position(|name| name == "A").unwrap();
+            close(ac.voltages[a].re, (load + link) / (2. * load + link));
+            assert!(ac.voltages[a].im.abs() < 1e-12);
+        }
+    }
+}
+
+#[test]
+fn one_sided_link_preserves_current_in_saved_fast_and_rebuilt_sweeps() {
+    let deck = Netlist::parse(
+        "one weak load\nV1 vin 0 12\nR2 vin b 1n\nR3 b 0 100Meg\n.save I(R2) V(b)\n.end\n",
+    )
+    .unwrap();
+    let engine = Engine::default();
+    let points = engine
+        .run_dc_sweep2_spec_keeping_saves_with_report_and_abort(
+            &deck,
+            "V1",
+            &DcSweepSpec::linear(1., 3., 1.),
+            None,
+            &NoAbort,
+        )
+        .unwrap();
+    assert_eq!(points.len(), 3);
+    for point in points {
+        close(
+            point.result.try_dc_observable_named("I(R2)").unwrap(),
+            point.sweep_value / 1e8,
+        );
+    }
+    // A numeric resistor sweep can change the matrix size between points.
+    let points = engine
+        .run_dc_sweep(&deck, "R2", 1e-9, 2.000000001, 1.)
+        .unwrap();
+    assert_eq!(points.len(), 3);
+    for (resistance, result) in points {
+        close(
+            result.try_dc_observable_named("I(R2)").unwrap(),
+            12. / (1e8 + resistance),
+        );
+    }
+}
+
+#[test]
+fn ac_only_risk_preserves_dc_model_noise_and_sensitivity() {
+    let deck = Netlist::parse(
+        "AC-only contrast\n.param rv=1k\nV1 in 0 12 AC 1\nR1 in a {rv} AC=1e12\n\
+         R2 a b 1k AC=1m\nR3 b 0 1k AC=1e12\n.end\n",
+    )
+    .unwrap();
+    let engine = Engine::default();
+    let circuit = engine.build_circuit(&deck).unwrap();
+    assert_eq!(circuit.resistor_branches.names, ["R2"]);
+    close(circuit.resistor_branches.resistances[0], 1000.);
+    close(circuit.resistor_branches.small_signal_resistances[0], 1e-3);
+    close(
+        engine
+            .run_dc_op(&deck)
+            .unwrap()
+            .try_voltage_named("A")
+            .unwrap(),
+        8.,
+    );
+    let node = circuit.get_node_by_name("A").unwrap();
+    close(
+        engine
+            .run_sensitivity(&deck, node, "rv", 1e3, None)
+            .unwrap(),
+        -8. / 3000.,
+    );
+    let noise = engine.run_noise(&deck, node, &[1e3], 300.).unwrap();
+    close(
+        noise[0].output_noise_density,
+        4. * crate::constants::K_BOLTZMANN * 300. * 5e11,
+    );
+}
+
+#[test]
+fn conditioning_preserves_device_metadata_and_xyce_load_order() {
+    let deck = Netlist::parse(
+        "contrast\nV1 in 0 12\nR1 in a 100Meg DTEMP=11\n\
+         R2 a b 2n RMOD M=2 TEMP=37 NOISY=0\n\
+         R3 b 0 100Meg TEMP=83\nV2 far 0 1\nR4 far 0 1n\n\
+         .model RMOD R (KF=2e-12 AF=1.3 EF=0.8 TNOM=27)\n.end\n",
+    )
+    .unwrap();
+    for dialect in [SpiceDialect::BestAvailable, SpiceDialect::Xyce] {
+        let engine = Engine::new(SimulationConfig::default().with_spice_dialect(dialect));
+        let circuit = engine.build_circuit(&deck).unwrap();
+        assert_eq!(circuit.get_branch_by_name("V2"), Some(2));
+        assert_eq!(circuit.resistors.names, ["R1", "R3", "R4"]);
+        assert_eq!(circuit.resistors.noise_temperature_offsets[0], 11.);
+        assert!(circuit.resistor_absolute_noise_temperature(1).is_some());
+        let b = &circuit.resistor_branches;
+        assert_eq!(b.names, ["R2"]);
+        assert!(b.absolute_noise_temperatures[0].is_some());
+        assert!(!b.noisy[0]);
+        assert!(b.flicker[0].is_some());
+        close(b.reported_resistances[0], 2e-9);
+        close(b.resistances[0], 1e-9);
+    }
+}
+
+#[test]
+fn unrelated_values_do_not_add_unknowns_and_genuine_singularities_still_fail() {
+    let deck = Netlist::parse(
+        "separate dividers\nV1 in 0 12\nR1 in a 1n\nR2 a 0 1n\n\
+         V2 far 0 2\nR3 far x 100Meg\nR4 x 0 100Meg\n.end\n",
+    )
+    .unwrap();
+    let engine = Engine::default();
+    assert!(
+        engine
+            .build_circuit(&deck)
+            .unwrap()
+            .resistor_branches
+            .is_empty()
+    );
+    let singular = Netlist::parse(
+        "inconsistent ideal loop\nV1 in 0 12\nV2 in 0 1\n\
+         R1 in a 100Meg\nR2 a b 1n\nR3 b 0 100Meg\n.end\n",
+    )
+    .unwrap();
+    assert!(engine.run_dc_op(&singular).is_err());
+    let mut config = SimulationConfig::default();
+    config.resource_limits.max_matrix_unknowns = 5;
+    let limited = Engine::new(config).build_circuit(&singular).unwrap_err();
+    assert!(
+        matches!(limited, crate::SimulationError::ResourceLimit(_)),
+        "{limited}"
+    );
+}
