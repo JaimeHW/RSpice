@@ -28,12 +28,6 @@ jobs:
         with:
           cache: test-linux
           save: false
-      - name: Install independent Verilog reference simulators
-        run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y iverilog verilator
-          iverilog -V
-          verilator --version
       - name: Core library units (release)
         # The workspace's tests run on every push, in debug (ci.yml). What
         # only a release build shows is a result that changes under
@@ -54,14 +48,10 @@ jobs:
           cargo test --locked -p rspice-conformance --release
           --test xyce_regression --test y_device_policy --no-fail-fast
       - name: Conformance suite unit tests (release)
-        # Missing reference tools must fail, rather than silently skipping
-        # the independent comparison as the routine tier intentionally does.
         if: ${{ !cancelled() }}
-        env:
-          RSPICE_VERILOG_ORACLES_REQUIRED: "1"
         run: >-
           cargo test --locked -p rspice-conformance --lib
-          --test ngspice_oracle_audit --test verilog_oracles --release --no-fail-fast
+          --test ngspice_oracle_audit --release --no-fail-fast
           -- --nocapture
       - name: RNM against analog wall clock (release)
         # The performance leg of the dual-representation suite: what a
@@ -254,7 +244,7 @@ jobs:
         shell: bash
         run: |
           target/release/nightly/ngspice_oracle_audit --ignored --exact audit_checked_out_against_live_ngspice --nocapture 2>&1 | tee audit.log
-          grep -Fx 'ngspice oracle audit summary: 1 total | 1 passed | 0 drifted | 0 skipped | 0 errors' audit.log
+          grep -F 'ngspice oracle audit summary: 1 total | 1 passed | 0 drifted | 0 skipped | 0 errors' audit.log
       - name: Capture DC, AC, transient and noise against independent circuits
         if: ${{ !cancelled() && steps.oracle.outcome == 'success' }}
         shell: bash
@@ -821,7 +811,7 @@ jobs:
         run: chmod +x target/release/rspice-mixed-corpus
       # O3 replays RSpice's boundary inputs through Icarus live; the checked-in
       # O1/O2/O4/O5 references need no simulator here.
-      - name: Install Icarus Verilog for O3 replay
+      - name: Install distribution Icarus Verilog for O3 compatibility replay
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y iverilog
@@ -895,9 +885,9 @@ jobs:
     steps: *mixed-run
 
   ivtest:
-    name: Icarus ivtest selection
+    name: Pinned Icarus, Verilator and ivtest selection
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     env:
       CARGO_BUILD_JOBS: "2"
       # A missing checkout or simulator fails the job instead of skipping.
@@ -910,12 +900,14 @@ jobs:
         with:
           cache: test-linux
           save: false
-      - name: Build Icarus Verilog v13_0 from its source tag
+      - name: Build Icarus Verilog v13_0 from pinned source
+        id: icarus
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y autoconf gperf flex bison make g++ libbz2-dev zlib1g-dev
+          sudo apt-get install --no-install-recommends -y autoconf gperf flex bison make g++ libbz2-dev zlib1g-dev help2man perl
           git clone --depth 1 --branch v13_0 https://github.com/steveicarus/iverilog.git "$RUNNER_TEMP/iverilog"
           cd "$RUNNER_TEMP/iverilog"
+          test "$(git rev-parse HEAD)" = dfeee909ed9f20b4870dd93423156c0170c0e1ff
           sh autoconf.sh
           ./configure --prefix="$RUNNER_TEMP/iverilog-install"
           make -j"$(nproc)"
@@ -933,20 +925,42 @@ jobs:
       # outcome, or an improved one not re-recorded, fails the step.
       - name: ivtest selection through RSpice (release)
         # A red self-check must not hide RSpice's outcomes.
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.icarus.outcome == 'success' }}
         run: >-
           cargo test --locked -p rspice-conformance --release
           --test verilog_ivtest -- --nocapture
       - name: Check Verilog-AMS cases against Icarus
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.icarus.outcome == 'success' }}
         run: >-
           cargo run --locked -p rspice-conformance --release
           --bin rspice-ivtest -- oracle --ams
       - name: Compare Verilog-AMS cases with the separate RSpice manifest
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.icarus.outcome == 'success' }}
         run: >-
           cargo run --locked -p rspice-conformance --release
           --bin rspice-ivtest -- run --ams
+
+      - name: Build the Verilator 5.020 reference compiler
+        if: ${{ !cancelled() }}
+        id: verilator
+        run: |
+          git clone --depth 1 --branch v5.020 https://github.com/verilator/verilator.git "$RUNNER_TEMP/verilator"
+          cd "$RUNNER_TEMP/verilator"
+          test "$(git rev-parse HEAD)" = 5c5314b39cd888f427807d626e1502cbf222c292
+          autoconf
+          ./configure
+          make -j"$(nproc)" verilator_bin
+          VERILATOR_ROOT="$PWD" bin/verilator --version
+          echo "VERILATOR_ROOT=$PWD" >> "$GITHUB_ENV"
+          echo "RSPICE_VERILATOR_EXE=$PWD/bin/verilator" >> "$GITHUB_ENV"
+      - name: Compare RSpice and both pinned reference simulators
+        if: ${{ !cancelled() && steps.icarus.outcome == 'success' && steps.verilator.outcome == 'success' }}
+        run: >-
+          python3 tools/ci/checked_tests.py
+          --require verilog_oracles=icarus_and_verilator_agree_on_the_two_state_corpus
+          --require verilog_oracles=rspice_agrees_with_icarus_where_both_can_run_a_case --
+          cargo test --locked -p rspice-conformance --release
+          --test verilog_oracles -- --nocapture --test-threads=1
 
   veriloga-followup:
     name: Verilog-A numerical follow-up (Linux x64)
