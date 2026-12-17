@@ -312,6 +312,39 @@ class NativePublisherTests(unittest.TestCase):
             with self.assertRaisesRegex(PackageError, "test instrumentation"):
                 check_native.graph("rspice-cli", target)
 
+    def test_sboms_include_dependencies_of_the_actual_build_hosts(self):
+        root = self.assets.parent
+        version = workspace_version()
+        models = [dict(name=name, version=version) for name in check_native.catalog()]
+        hosts = [dict(name=target, version="1.0.0") for target in TARGETS]
+        for target, dependency in zip(TARGETS, hosts):
+            output = root / f"native-evidence-{target}"
+            output.mkdir()
+            packages = {
+                package: [[package, version], *[
+                    [item["name"], item["version"]] for item in [*models, dependency]
+                ]]
+                for package in check_native.PRODUCTS
+            }
+            (output / "packages.json").write_text(json.dumps({
+                "target": target, "commit": COMMIT, "packages": packages,
+            }), encoding="utf-8")
+        for package, label in check_native.PRODUCTS.items():
+            document = {
+                "bomFormat": "CycloneDX",
+                "metadata": {"component": {"name": package, "version": version}},
+                "components": models + hosts,
+            }
+            path = root / f"rspice-{version}-{label}.cdx.json"
+            path.write_text(json.dumps(document), encoding="utf-8")
+        check_native.verify_host_graphs(root, root, COMMIT)
+        with self.assertRaisesRegex(PackageError, "mismatched build graph"):
+            check_native.verify_host_graphs(root, root, "0" * 40)
+        document["components"].pop()
+        path.write_text(json.dumps(document), encoding="utf-8")
+        with self.assertRaisesRegex(PackageError, "missing target dependencies"):
+            check_native.verify_host_graphs(root, root, COMMIT)
+
     def test_sbom_must_cover_each_shipped_model_at_its_locked_version(self):
         model = {"name": "rspice-veriloga-model-angelov", "version": workspace_version()}
         package = "rspice-app"

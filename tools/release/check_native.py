@@ -16,6 +16,9 @@ from package_native import ROOT, TARGETS, PackageError, archive_name, workspace_
 from verify_native import verify_identity
 
 
+PRODUCTS = {"rspice-cli": "cli", "rspice-app": "ui"}
+
+
 def catalog() -> set[str]:
     path = ROOT / "crates/rspice-veriloga-models/manifest.txt"
     inventory = json.loads(path.read_text(encoding="utf-8").split("\n", 1)[1])
@@ -68,6 +71,26 @@ def check_sbom(document: dict, package: str, required: set[tuple[str, str]]) -> 
     # --target all includes conditional dependencies beyond the six desktop hosts.
     print(f"{package} SBOM covers {len(required)} required packages, "
           f"{len(components - required)} additional all-target packages")
+
+
+def verify_host_graphs(evidence: Path, dist: Path, commit: str) -> None:
+    # Cross-target Cargo resolution on one machine would miss differences
+    # between the build dependencies of the Linux, Windows and macOS hosts.
+    required = {package: set() for package in PRODUCTS}
+    for target in TARGETS:
+        path = evidence / f"native-evidence-{target}" / "packages.json"
+        report = json.loads(path.read_bytes())
+        if (report["commit"], report["target"]) != (commit, target):
+            raise PackageError(f"mismatched build graph in {path}")
+        for package in PRODUCTS:
+            dependencies = {tuple(pair) for pair in report["packages"][package]}
+            names = {name for name, _ in dependencies}
+            if package not in names or not catalog() <= names:
+                raise PackageError(f"incomplete build graph for {package} in {path}")
+            required[package].update(dependencies)
+    for package, label in PRODUCTS.items():
+        path = dist / f"rspice-{workspace_version()}-{label}.cdx.json"
+        check_sbom(json.loads(path.read_bytes()), package, required[package])
 
 
 def extract(directory: Path, destination: Path, target: str, commit: str) -> Path:
@@ -130,23 +153,25 @@ def main() -> None:
     parser.add_argument("operation", choices=("matrix", "features", "sboms", "smoke"))
     parser.add_argument("--target", choices=TARGETS)
     parser.add_argument("--dist", type=Path)
+    parser.add_argument("--evidence", type=Path)
     args = parser.parse_args()
     if args.operation == "matrix":
         print(json.dumps({"include": [{"target": t, "os": runner} for t, runner in TARGETS.items()]}))
-    elif args.operation == "smoke":
-        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+        return
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    if args.operation == "smoke":
         root = extract(args.dist, Path(os.environ["RUNNER_TEMP"]) / "installed", args.target, commit)
         smoke(root, args.target, commit)
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             print(f"root={root}", file=output)
+    elif args.operation == "features":
+        packages = {name: sorted(graph(name, args.target)) for name in PRODUCTS}
+        args.evidence.mkdir(parents=True, exist_ok=True)
+        (args.evidence / "packages.json").write_text(json.dumps({
+            "commit": commit, "target": args.target, "packages": packages,
+        }, indent=2), encoding="utf-8")
     else:
-        for package, label in (("rspice-cli", "cli"), ("rspice-app", "ui")):
-            if args.operation == "features":
-                graph(package, args.target)
-            else:
-                required = set().union(*(graph(package, target) for target in TARGETS))
-                path = args.dist / f"rspice-{workspace_version()}-{label}.cdx.json"
-                check_sbom(json.loads(path.read_bytes()), package, required)
+        verify_host_graphs(args.evidence, args.dist, commit)
 
 
 if __name__ == "__main__":
