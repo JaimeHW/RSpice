@@ -51,6 +51,10 @@ function Wait-SmokeControl([string]$Pattern, [Windows.Automation.ControlType]$Co
         }
         Start-Sleep -Milliseconds 150
     } while ($timer.Elapsed.TotalSeconds -lt $until)
+    if ($nodes) {
+        $names = @($nodes | ForEach-Object { $_.Current.Name } | Where-Object { $_ } | Select-Object -First 50)
+        Write-SmokeEvent ("Available controls: " + ($names -join ', '))
+    }
     throw "No active control for $Pattern."
 }
 function Open-SmokeHelpMenu($control) {
@@ -63,10 +67,25 @@ function Open-SmokeHelpMenu($control) {
         private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint owner);
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         private static extern bool PostMessageW(IntPtr hwnd, uint message, IntPtr key, IntPtr data);
-        public static void OpenMenu(IntPtr hwnd, uint pid) {
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr hwnd);
+        private static void CheckOwner(IntPtr hwnd, uint pid) {
             uint owner;
             if (GetWindowThreadProcessId(hwnd, out owner) == 0 || owner != pid)
                 throw new InvalidOperationException("The application no longer owns the window.");
+        }
+        public static bool RaiseApp(IntPtr hwnd, uint pid) {
+            CheckOwner(hwnd, pid);
+            // Limit the change to the disposable app window. Avoid interacting
+            // with any other window, including first-run prompts on hosted VMs.
+            if (!SetWindowPos(hwnd, new IntPtr(-1), 0, 0, 0, 0, 0x43)) // TOPMOST, SHOWWINDOW, NOMOVE, NOSIZE
+                throw new InvalidOperationException("Could not show the packaged application.");
+            return SetForegroundWindow(hwnd);
+        }
+        public static void OpenMenu(IntPtr hwnd, uint pid) {
+            CheckOwner(hwnd, pid);
             var down = new IntPtr(0x28); // VK_DOWN, extended scan code 0x50
             if (!PostMessageW(hwnd, 0x100, down, new IntPtr(0x01500001)) ||
                 !PostMessageW(hwnd, 0x101, down, new IntPtr(unchecked((int)0xC1500001))))
@@ -74,6 +93,8 @@ function Open-SmokeHelpMenu($control) {
         }
 '@
     }
+    $raised = [RSpice.SmokeKeys]::RaiseApp($process.MainWindowHandle, $process.Id)
+    Write-SmokeEvent "Requested application foreground: $raised"
     $control.SetFocus()
     $until = $timer.Elapsed.TotalSeconds + 5
     while (-not $control.Current.HasKeyboardFocus) {
