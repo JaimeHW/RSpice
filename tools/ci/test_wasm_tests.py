@@ -1,12 +1,64 @@
 """Selection and completion checks for the WebAssembly runner."""
 
+from pathlib import Path
+import shlex
 import unittest
 from unittest.mock import patch
+
+import yaml
 
 import wasm_tests as wasm
 
 
 class WasmTests(unittest.TestCase):
+    def test_routine_and_scheduled_browser_selections(self):
+        workflows = Path(__file__).resolve().parents[2] / ".github/workflows"
+
+        def calls(workflow, job):
+            data = yaml.load((workflows / workflow).read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+            spec = data["jobs"][job]
+            rows = spec.get("strategy", {}).get("matrix", {}).get("suites", [""])
+            selections = []
+            for step in spec["steps"]:
+                if "tools/ci/wasm_tests.py" not in step.get("run", ""):
+                    continue
+                env = {**spec.get("env", {}), **step.get("env", {})}
+                browser = env.get("WASM_BINDGEN_USE_BROWSER") == "1"
+                worker = env.get("WASM_BINDGEN_USE_DEDICATED_WORKER") == "1"
+                self.assertFalse(browser and worker)
+                if browser or worker:
+                    self.assertTrue(env.get("GECKODRIVER"))
+                mode = "worker" if worker else "window" if browser else "node"
+                for row in rows:
+                    words = shlex.split(step["run"].replace("${{ matrix.suites }}", row))
+                    args = words[words.index("tools/ci/wasm_tests.py") + 1:]
+                    selections.extend((target, mode, "--smoke" in args) for target in args if target != "--smoke")
+            return selections
+
+        routine = ("small_signal", "wasm_engine_numerics")
+        self.assertCountEqual(calls("ci.yml", "wasm-tests"), [
+            *((target, "worker", False) for target in routine),
+            ("netlist", "worker", True), ("analyses", "worker", True),
+            ("rspice-cloud-client", "window", False), ("browser_store", "window", False),
+            ("browser_clock", "window", False), ("browser_clock", "worker", False),
+            ("browser_results_store", "worker", False), ("browser_worker_transport", "node", False),
+        ])
+        self.assertCountEqual(calls("nightly-qualification.yml", "wasm-core"),
+                              [(target, "worker", False) for target in wasm.CORE if target not in routine])
+        self.assertEqual(calls("nightly-qualification.yml", "browser-jit-shipped-sources"),
+                         [("shipped_source_jit", "node", False)])
+
+    def test_core_build_uses_release_worker_features(self):
+        row = ('{"reason":"compiler-artifact","profile":{"test":true},'
+               '"target":{"name":"netlist"},"executable":"tests.wasm"}')
+        with patch("subprocess.check_output", return_value=row) as cargo:
+            self.assertEqual(wasm.build("netlist"), "tests.wasm")
+        command = cargo.call_args.args[0]
+        for flag in ("--locked", "--release", "--no-default-features", "--no-run"):
+            self.assertIn(flag, command)
+        self.assertEqual(command[command.index("--features") + 1], "veriloga-wasm-jit")
+        self.assertEqual(command[command.index("--target") + 1], "wasm32-unknown-unknown")
+
     def test_core_annotations_reconcile_discovery_including_nested_modules(self):
         self.assertIn("gp_phase_regimes::static_private::gp_exact_phase_retains_a_small_reverse_charge_mode_at_private_dc_bias",
                       wasm.core_annotations("small_signal"))
