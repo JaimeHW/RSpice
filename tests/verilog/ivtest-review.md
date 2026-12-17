@@ -1,6 +1,6 @@
 # Reviewing the Icarus selection
 
-Use the [nightly job](../../.github/workflows/nightly.yml) with Icarus v13_0
+Use the [nightly job](../../.github/workflows/nightly-qualification.yml) with Icarus v13_0
 and its matching `ivtest` tree. Set `RSPICE_IVTEST_DIR` to that tree. Run
 `rspice-ivtest oracle` and `rspice-ivtest run`, then repeat both with
 `--ams`. The latter selects the 12 `-gverilog-ams` rows. They are still

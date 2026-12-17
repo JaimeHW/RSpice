@@ -61,14 +61,14 @@ and event history remain outside [envelope and quasi-periodic solves](README.md#
 
 ## Release checks
 
-The [nightly release job](../../.github/workflows/nightly.yml) runs the
+The [nightly release job](../../.github/workflows/nightly-qualification.yml) runs the
 principal CLI examples and [full SAR deck](../../tests/mixed-corpus/c04-sar8/deck/full.tran.cir)
 on Linux, macOS and Windows. The [SAR check](../../tools/ci/veriloga_audit.py)
 compares all 32 conversions, individual bits, end-of-conversion ticks and
 the final time. A separate [catalog check](../../tools/ci/veriloga_capture.py)
 compares the SHA-256 digest of all 60 raw model captures, in filename order.
 The reviewed Windows debug capture at `da6dc69feb` covers 811,615 bytes.
-The [workflow](../../.github/workflows/nightly.yml) pins its digest.
+The [workflow](../../.github/workflows/nightly-qualification.yml) pins its digest.
 Release comparisons on all three platforms remain pending until the
 corresponding jobs pass. The capture covers the sampled model outputs and derivatives.
 It gives no guarantee of bitwise equality for arbitrary circuit waveforms.

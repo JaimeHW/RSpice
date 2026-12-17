@@ -1,7 +1,7 @@
 //! The ivtest selection against `tests/verilog/ivtest-manifest.tsv`.
 //!
-//! Nightly only (`.github/workflows/nightly.yml`, job `ivtest`), where the
-//! workflow builds Icarus Verilog v13_0 from its source tag and points
+//! Nightly only (`.github/workflows/nightly-qualification.yml`, job `ivtest`), where the
+//! workflow builds Icarus Verilog v13_0 from the pinned commit and points
 //! `RSPICE_IVTEST_DIR` at that checkout's `ivtest` directory. Without the
 //! variable the test reports the oracle absent and returns, unless
 //! `RSPICE_VERILOG_ORACLES_REQUIRED=1` makes absence a failure.

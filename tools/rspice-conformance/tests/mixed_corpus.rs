@@ -5,9 +5,9 @@
 //! mismatch rather than recording one route's outcomes under the other's
 //! name. `RSPICE_MIXED_EXTENDED=1` includes the extended analyses. Any cell
 //! that regressed, or improved without being re-recorded, fails the test.
-//! The nightly (`.github/workflows/nightly.yml`, jobs `mixed-corpus-build`
-//! and `mixed-corpus`) runs the same `rspice-mixed-corpus run`, each route
-//! built once and its designs split over shards (`--shard K/N`).
+//! The `mixed-run-*` jobs in `.github/workflows/nightly-qualification.yml`
+//! run the same `rspice-mixed-corpus run` over shards (`--shard K/N`). The
+//! interpreter and browser worker share the x64 interpreter executable.
 //!
 //! The runner runs the cells concurrently at its default `--jobs`;
 //! `RSPICE_MIXED_JOBS=N` overrides it.

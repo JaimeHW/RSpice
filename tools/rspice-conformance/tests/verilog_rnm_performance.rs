@@ -11,7 +11,7 @@
 //! by a different one — so a debug measurement is not a slower version of the
 //! answer, it is a different ratio.
 //!
-//! `.github/workflows/nightly.yml` runs it with `--release --nocapture`. Run it
+//! `.github/workflows/nightly-qualification.yml` runs it with `--release --nocapture`. Run it
 //! by hand the same way:
 //!
 //! ```text
