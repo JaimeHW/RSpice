@@ -92,6 +92,10 @@ mod tests {
         );
         assert_eq!(
             timer_event_evaluation(1.0, -0.5, 0.0, 1.0, 0.0, 0.0),
+            (0.0, Some(1.0))
+        );
+        assert_eq!(
+            timer_event_evaluation(1.0, f64::NAN, 0.0, 1.0, 0.0, 0.0),
             (0.0, None)
         );
     }

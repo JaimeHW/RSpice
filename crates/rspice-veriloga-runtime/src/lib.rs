@@ -3719,8 +3719,62 @@ mod fixed_lane_tests {
         );
         assert_eq!(
             evaluate_generated_timer(1.0, -1.0, 0.0, 1.0, 0.0, 0.0),
-            (false, None)
+            (false, Some(1.0))
         );
+        assert_eq!(
+            evaluate_generated_timer(1.0, -1.0, 0.0, 1.0, 1.0, 1.0),
+            (true, None)
+        );
+    }
+
+    #[test]
+    fn timer_tolerance_does_not_duplicate_or_skip_occurrences() {
+        for period in [-1.0, 0.0, 0.5] {
+            for tolerance in [0.0, 0.02, 0.6] {
+                let count = (0..=225)
+                    .filter(|&i| {
+                        evaluate_generated_timer(
+                            1.0,
+                            period,
+                            tolerance,
+                            1.0,
+                            i as f64 / 100.0,
+                            0.01,
+                        )
+                        .0
+                    })
+                    .count();
+                assert_eq!(count, if period > 0.0 { 3 } else { 1 });
+            }
+        }
+    }
+
+    #[test]
+    fn last_crossing_retains_side_and_first_zero_across_a_plateau() {
+        for sign in [-1.0, 1.0] {
+            for direction in [-1.0, 0.0, 1.0] {
+                let sample = |state, value, t| {
+                    evaluate_generated_last_crossing(state, value, t, direction).unwrap()
+                };
+                let initial = sample(GeneratedCrossState::INITIAL, -sign, 0.0);
+                let zero = sample(initial, 0.0, 1.0);
+                assert_eq!(zero.last_crossing_time, -1.0);
+                // A trial on the opposite side does not consume the edge.
+                let _rejected = sample(zero, sign, 2.0);
+                let touch = sample(zero, -sign, 2.0);
+                assert_eq!(touch.last_crossing_time, -1.0);
+                let zero = sample(touch, 0.0, 3.0);
+                let plateau = sample(zero, 0.0, 4.0);
+                let mut lanes = Vec::new();
+                plateau.append_checkpoint_lanes(&mut lanes);
+                let restored = GeneratedCrossState::from_checkpoint_lanes(&lanes).unwrap();
+                let crossed = sample(restored, sign, 5.0);
+                let expected = if sign * direction >= 0.0 { 3.0 } else { -1.0 };
+                assert_eq!(crossed.last_crossing_time, expected);
+                let touch = sample(sample(crossed, 0.0, 6.0), sign, 7.0);
+                assert_eq!(touch.last_crossing_time, expected);
+            }
+        }
     }
 
     #[test]

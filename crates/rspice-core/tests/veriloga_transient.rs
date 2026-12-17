@@ -121,6 +121,86 @@ fn node_series<'a>(names: &[String], voltages: &'a [Vec<f64>], want: &str) -> &'
 }
 
 #[test]
+fn timer_occurrences_survive_restart_before_and_after_the_edge() {
+    let model = write_model(
+        "timer_occurrences",
+        r#"
+module timer_occurrences(y, z, p);
+    inout y, z, p; electrical y, z, p;
+    integer a=0, b=0, c=0;
+    analog begin
+        @(timer(2n,0,20p)) a=a+1;
+        @(timer(2n,-1n)) b=b+1;
+        @(timer(2n,1n,20p)) c=c+1;
+        V(y)<+a; V(z)<+b; V(p)<+c;
+    end
+endmodule
+"#,
+    );
+    let deck = format!(
+        "* timers\nX1 y z p timer_occurrences\n.va \"{}\" timer_occurrences\n.end\n",
+        deck_path(&model),
+    );
+    let netlist = Netlist::parse(&deck).unwrap();
+    let engine = Engine::default();
+    for split in [1.97e-9, 1.99e-9, 2.01e-9] {
+        let (_, checkpoint) = engine
+            .run_tran_checkpointed_with_abort(&netlist, split, 5e-12, &NoAbort)
+            .unwrap();
+        let checkpoint = checkpoint.into_checkpoint().unwrap();
+        let checkpoint = TransientCheckpoint::from_text(&checkpoint.to_text()).unwrap();
+        let (result, _) = engine
+            .run_tran_resume_with_abort(&netlist, &checkpoint, 3.5e-9, 5e-12, &NoAbort)
+            .unwrap();
+        for (node, expected) in [("y", 1.0), ("z", 1.0), ("p", 2.0)] {
+            let output = node_series(&result.node_names, &result.voltages, node);
+            assert!(
+                (output.last().unwrap() - expected).abs() < 1e-9,
+                "{node} at split {split}"
+            );
+        }
+    }
+    let _ = std::fs::remove_file(model);
+}
+
+#[test]
+fn last_crossing_agrees_with_cross_on_a_touch_and_a_rising_edge() {
+    let model = write_model(
+        "touch_and_cross",
+        r#"
+module touch_and_cross(a, y, z);
+    inout a, y, z; electrical a, y, z;
+    integer n=0;
+    real t;
+    analog begin
+        @(cross(V(a),1)) n=n+1;
+        t=last_crossing(V(a),1);
+        V(y)<+ t<0 ? -1 : 1e9*t;
+        V(z)<+n;
+    end
+endmodule
+"#,
+    );
+    for (end, time, count) in [(-1, -1.0, 0.0), (1, 2.0, 1.0)] {
+        let deck = format!(
+            "* crossing\nX1 a y z touch_and_cross\n.va \"{}\" touch_and_cross\n\
+             Va a 0 PWL(0 -1 2n 0 4n {end})\n.end\n",
+            deck_path(&model),
+        );
+        let netlist = Netlist::parse(&deck).unwrap();
+        let result = Engine::default().run_tran(&netlist, 4e-9, 0.1e-9).unwrap();
+        for (node, expected) in [("y", time), ("z", count)] {
+            let output = node_series(&result.node_names, &result.voltages, node);
+            assert!(
+                (output.last().unwrap() - expected).abs() < 1e-9,
+                "{node} for end {end}"
+            );
+        }
+    }
+    let _ = std::fs::remove_file(model);
+}
+
+#[test]
 fn idtmod_checkpoint_retains_the_integral_when_the_modulus_changes() {
     let model = write_model(
         "circular_checkpoint",
