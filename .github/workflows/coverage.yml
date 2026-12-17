@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  CARGO_TERM_COLOR: always
+  CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: "0"
   CARGO_LLVM_COV_VERSION: "0.8.7"
 
@@ -53,15 +53,41 @@ jobs:
           components: llvm-tools-preview
       - name: Install cargo-llvm-cov
         run: cargo install cargo-llvm-cov --version "$CARGO_LLVM_COV_VERSION" --locked
-      - name: Prepare coverage output directory
-        run: mkdir -p target/coverage
-      - name: Generate lcov report
-        run: >-
-          cargo llvm-cov --locked ${{ matrix.packages }}
-          --no-fail-fast --lcov --output-path target/coverage/lcov.info
-      - name: Upload coverage report
+      - name: Run instrumented tests
+        id: tests
+        shell: bash
+        run: |
+          mkdir -p target/coverage
+          cargo llvm-cov --locked ${{ matrix.packages }} --no-fail-fast --no-report 2>&1 |
+            tee target/coverage/tests.log
+      - name: Export and verify available LCOV data
+        id: report
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+        shell: bash
+        run: |
+          cargo llvm-cov report --lcov --output-path target/coverage/lcov.info
+          case "${{ matrix.group }}" in
+            core)
+              grep -E 'Running unittests .*\(.*rspice_core-[0-9a-f]+' target/coverage/tests.log
+              crates='rspice-core rspice-core-base rspice-core-netlist rspice-core-devices' ;;
+            ui) crates='rspice-app rspice-app-state rspice-app-services' ;;
+            libraries) crates='rspice-veriloga rspice-formats rspice-results' ;;
+            *) exit 1 ;;
+          esac
+          for crate in $crates; do
+            grep -Eq "^SF:(.*/)?crates/$crate/src/" target/coverage/lcov.info ||
+              { echo "::error::Missing LCOV sources for $crate"; exit 1; }
+          done
+      - name: Label incomplete reports
+        if: ${{ !cancelled() && (steps.tests.outcome != 'success' || steps.report.outcome != 'success') }}
+        run: |
+          mkdir -p target/coverage
+          echo 'Incomplete coverage. Inspect the instrumented test and export steps.' |
+            tee target/coverage/INCOMPLETE.txt >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload coverage report and diagnostics
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rust-lcov-${{ matrix.group }}
-          path: target/coverage/lcov.info
+          path: target/coverage/
           if-no-files-found: error
