@@ -29,7 +29,7 @@ pub enum Outcome {
 
 #[derive(Debug)]
 pub struct Published {
-    next: OpenDeck,
+    next: Box<OpenDeck>,
     remap: Vec<(String, String)>,
     stored: bool,
 }
@@ -101,7 +101,7 @@ impl Pending {
             if let Some(manager) = manager {
                 let next = save_stored_deck_as_files(&manager, &deck, &target, messages, &cancel)?;
                 return Ok(Outcome::Published(Published {
-                    next,
+                    next: Box::new(next),
                     remap: Vec::new(),
                     stored: true,
                 }));
@@ -110,7 +110,7 @@ impl Pending {
                 let mut next = deck;
                 save_file_with(&mut next.root, messages, &cancel)?;
                 return Ok(Outcome::Published(Published {
-                    next,
+                    next: Box::new(next),
                     remap: Vec::new(),
                     stored: false,
                 }));
@@ -527,7 +527,7 @@ impl Review {
             }
         }
         Ok(Published {
-            next,
+            next: Box::new(next),
             remap,
             stored: false,
         })
@@ -547,6 +547,7 @@ impl Published {
             remap,
             stored,
         } = self;
+        let next = *next;
         let name = next.root.name();
         relocate(model, next.id, &next.root.path);
         if stored {
