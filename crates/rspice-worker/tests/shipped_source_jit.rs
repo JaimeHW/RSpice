@@ -15,7 +15,7 @@
 #![cfg(target_arch = "wasm32")]
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use rspice_design::project_sources::{
@@ -43,18 +43,9 @@ enum Outcome {
     /// The compile request or the JIT refuses the source, or the engine
     /// refuses the module. The detail says which.
     Refuse,
-    /// The worker traps compiling it. Such a source is not walked, since a
-    /// trap leaves the module's stack and heap unusable for the next one.
-    ///
-    /// The three HiSIM-HV forms trap on memory, not on an instruction the JIT
-    /// emitted: their compiled model holds about a million assignment steps,
-    /// and compiling them takes more than the 4 GiB a wasm32 module can
-    /// address (natively the compile's footprint peaks near 10 GB), so an
-    /// allocation fails and Rust aborts through `unreachable`.
-    Trap,
 }
 
-use Outcome::{Emit, Refuse, Trap};
+use Outcome::{Emit, Refuse};
 
 /// Every shipped model: what the Library calls it, its module, its root file
 /// relative to `models/veriloga`, and the outcome it has today.
@@ -233,19 +224,19 @@ const SOURCES: &[(&str, &str, &str, Outcome)] = &[
         "HiSIM-HV",
         "hisimhv_va",
         "cmc/HiSIM_HV_2.5.1_Release_20230209/HiSIM_HV_2.5.1_VA-Code/hisimhv_va/hisimhv.va",
-        Trap,
+        Emit,
     ),
     (
         "HiSIM-HV n4",
         "hisimhv_n4_va",
         "cmc/HiSIM_HV_2.5.1_Release_20230209/HiSIM_HV_2.5.1_VA-Code/hisimhv_va/hisimhv_n4.va",
-        Trap,
+        Emit,
     ),
     (
         "HiSIM-HV n5",
         "hisimhv_n5_va",
         "cmc/HiSIM_HV_2.5.1_Release_20230209/HiSIM_HV_2.5.1_VA-Code/hisimhv_va/hisimhv_n5.va",
-        Trap,
+        Emit,
     ),
     (
         "Mextram 504",
@@ -691,17 +682,27 @@ fn walk(module: &str, root: &str, imports: &js_sys::Object) -> Walked {
     walked
 }
 
-/// `JIT_WALK_ONLY`, a comma-separated list of names to walk alone, trapping
-/// ones included: how a trap is looked at, one source per process.
+/// `JIT_WALK_ONLY` selects a comma-separated list for a focused local run.
 fn walk_only() -> Option<Vec<String>> {
     let env = property(&property(&js_sys::global(), "process"), "env");
-    property(&env, "JIT_WALK_ONLY")
-        .as_string()
-        .map(|names| names.split(',').map(str::to_owned).collect())
+    property(&env, "JIT_WALK_ONLY").as_string().map(|names| {
+        names
+            .split(',')
+            .map(str::trim)
+            .map(|name| {
+                assert!(
+                    SOURCES.iter().any(|source| source.0 == name),
+                    "unknown JIT_WALK_ONLY source {name:?}"
+                );
+                name.to_owned()
+            })
+            .collect()
+    })
 }
 
-/// The shipped census is exactly the walked list.
-fn shipped_device_count() -> usize {
+/// Some versions share a module name. Compare the full list with repetitions
+/// and ensure each row actually exercises a distinct source.
+fn check_shipped_sources() {
     let manifest = read_file_sync(
         concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -712,34 +713,46 @@ fn shipped_device_count() -> usize {
     .expect("the generated catalog manifest is readable");
     let json = &manifest[manifest.find('{').expect("a JSON manifest")..];
     let manifest: serde_json::Value = serde_json::from_str(json).unwrap();
-    manifest["device_count"].as_u64().unwrap() as usize
+    let mut shipped: Vec<_> = manifest["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|device| device["module_name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        shipped.len(),
+        manifest["device_count"].as_u64().unwrap() as usize
+    );
+    let mut labels = BTreeSet::new();
+    let mut roots = BTreeSet::new();
+    let mut listed = Vec::new();
+    for &(name, module, root, _) in SOURCES {
+        assert!(labels.insert(name), "duplicate source label {name}");
+        assert!(roots.insert(root), "duplicate source file {root}");
+        listed.push(module);
+    }
+    shipped.sort_unstable();
+    listed.sort_unstable();
+    assert_eq!(listed, shipped, "the walk lists every shipped model");
 }
 
 #[wasm_bindgen_test]
 fn every_shipped_source_reaches_its_pinned_browser_jit_outcome() {
-    assert_eq!(
-        SOURCES.len(),
-        shipped_device_count(),
-        "the walk lists every shipped model"
-    );
+    check_shipped_sources();
     let imports = capability_imports();
     let only = walk_only();
     let mut moved = Vec::new();
     for &(name, module, root, expected) in SOURCES {
-        if let Some(only) = &only {
-            if !only.iter().any(|walked| walked == name) {
-                continue;
-            }
-            console_log!("JIT_WALK|{name}|walking");
-        } else if expected == Trap {
-            console_log!("JIT_WALK|{name}|trap|not walked");
+        if let Some(only) = &only
+            && !only.iter().any(|walked| walked == name)
+        {
             continue;
         }
+        console_log!("JIT_WALK|{name}|walking");
         let walked = walk(module, root, &imports);
         let outcome = match walked.outcome {
             Emit => "emit",
             Refuse => "refuse",
-            Trap => "trap",
         };
         console_log!(
             "JIT_WALK|{name}|{outcome}|{} bytes|compile {:.0} ms|instantiate {:.0} ms|{}",
