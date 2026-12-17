@@ -299,6 +299,50 @@ jobs:
           cargo test --locked --release -p rspice-veriloga --features digital-oracle
           --test digital_process_execution
 
+  veriloga-release-probes:
+    name: Verilog-A branch, state and JSON agreement
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      RUST_MIN_STACK: "67108864"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache: test-linux-native
+          save: false
+      - name: Bound on-disk census data on smaller runners
+        shell: bash
+        run: |
+          df -h .
+          # The shared front-end cache exceeds 10 GiB. Preserve space for
+          # the compiler and largest temporary model on constrained hosts.
+          if (( $(df --output=avail -BG . | tail -1 | tr -dc 0-9) < 18 )); then
+            echo "RSPICE_CENSUS_CACHE=0" >> "$GITHUB_ENV"
+          fi
+      - name: Branch lowering agrees with select across the catalog
+        run: >-
+          python3 tools/ci/checked_tests.py --require rspice_veriloga=1 --
+          cargo test --locked --release -p rspice-veriloga --features native --lib --
+          branch_lowering_agrees_with_the_select_form_across_the_shipped_census
+          --ignored --nocapture --test-threads=1
+      - name: Validate every canonical and bytecode state pair
+        if: ${{ !cancelled() }}
+        run: >-
+          python3 tools/ci/checked_tests.py --require rspice_veriloga=1 --
+          cargo test --locked --release -p rspice-veriloga --features native --lib --
+          the_canonical_bytecode_state_pairing_is_censused_over_the_shipped_corpus
+          --ignored --nocapture --test-threads=1
+      - name: Round-trip every shipped fixture in its own process
+        if: ${{ !cancelled() }}
+        run: >-
+          python3 tools/ci/checked_tests.py --require rspice_veriloga=1 --
+          cargo test --locked --release -p rspice-veriloga --features native --lib --
+          every_shipped_model_survives_the_json_the_browser_worker_is_handed
+          --ignored --nocapture --test-threads=1
+
   veriloga-corpus:
     name: Verilog-A corpus gates (Linux)
     runs-on: ubuntu-latest

@@ -174,10 +174,10 @@ pub(crate) fn shipped_census_models_matching(
     substring: Option<&str>,
 ) -> impl Iterator<Item = CensusModel> {
     let substring = substring.map(str::to_string);
-    shipped_census_models_admitting(move |module| {
+    shipped_census_models_admitting(move |case| {
         substring
             .as_deref()
-            .is_none_or(|substring| module.contains(substring))
+            .is_none_or(|substring| case.module.contains(substring))
     })
 }
 
@@ -190,13 +190,22 @@ pub(crate) fn shipped_census_models_matching(
 /// [`RSPICE_NATIVE_SHIPPED_MODEL_FILTER`]: shipped_model_filter
 pub(crate) fn shipped_census_models_for_env_filter() -> impl Iterator<Item = CensusModel> {
     let filter = shipped_model_filter();
-    shipped_census_models_admitting(move |module| {
+    shipped_census_models_admitting(move |case| {
         filter.as_deref().is_none_or(|names| {
             names
                 .split(',')
-                .any(|name| module.eq_ignore_ascii_case(name.trim()))
+                .any(|name| case.module.eq_ignore_ascii_case(name.trim()))
         })
     })
+}
+
+/// Select exactly one manifest fixture. Published module names are not
+/// unique across shipped model revisions, so use the unique fixture alias.
+pub(super) fn single_census_model(alias: &str) -> CensusModel {
+    let mut selected = shipped_census_models_admitting(|case| case.name == alias);
+    let model = selected.next().expect("unknown shipped fixture alias");
+    assert!(selected.next().is_none(), "duplicate shipped fixture alias");
+    model
 }
 
 /// The shared provider, narrowed by whatever its caller admits.
@@ -204,12 +213,12 @@ pub(crate) fn shipped_census_models_for_env_filter() -> impl Iterator<Item = Cen
 /// Narrowing happens here, before anything is compiled, rather than over the
 /// models this yields: a filtered run must not pay for the models it skips.
 fn shipped_census_models_admitting(
-    admits: impl Fn(&str) -> bool,
+    admits: impl Fn(&ShippedModel) -> bool,
 ) -> impl Iterator<Item = CensusModel> {
     let root = shipped_model_root();
     let pending = shipped_catalog()
         .into_iter()
-        .filter(|case| admits(&case.module))
+        .filter(|case| admits(case))
         .collect::<Vec<_>>();
     let cache = CacheDir::open(&root);
     ShippedCensusModels {

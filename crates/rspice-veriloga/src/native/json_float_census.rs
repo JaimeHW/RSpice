@@ -49,7 +49,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::census_models::{
-    SHIPPED_CENSUS_MODELS, shipped_census_models_for_env_filter, shipped_model_filter,
+    CensusModel, SHIPPED_CENSUS_MODELS, shipped_catalog::shipped_catalog,
+    shipped_census_models_for_env_filter, shipped_model_filter, single_census_model,
 };
 use crate::json_float::non_finite_floats;
 
@@ -160,27 +161,71 @@ fn window(text: &str, at: usize) -> String {
 ///     every_shipped_model_survives_the_json_the_browser_worker_is_handed
 /// ```
 ///
-/// The variable is the shipped-model oracle's own — a comma-separated list of
-/// module names — and it narrows the provider before anything is compiled, so
-/// the process holds one model. The summary line names the filter it ran under
-/// (`filter=all` when it is unset), and the corpus-wide assertions below apply
-/// only to an unfiltered run, so a filtered one cannot be mistaken for a
-/// statement about the estate. Cover the corpus by walking the names, one
-/// process each.
-///
-/// Unfiltered, this compiles all shipped modules in a single process, and
-/// the front end is where the memory goes. The shipped-model oracle in
-/// [`crate::native::x64`] measured its peak working sets on this same corpus:
-/// 7.2 GB for bsimcmg, 8.8 GB for bsimbulk, and four more modules still
-/// climbing when a 12 GB watchdog killed them. An unfiltered runner therefore
-/// needs at least 28 GB free for this process alone; below that the host
-/// exhausts its commit charge, which presents as an access violation here or
-/// as a bugcheck on the box rather than as an allocation failure.
+/// Local filters select published module names, which can cover multiple
+/// revisions. A full run uses the catalog's unique aliases and checks them
+/// in separate processes. This bounds front-end memory use and preserves
+/// the ban on user-selected subsets in CI.
 #[test]
-#[ignore = "front-end compiles shipped models; run in release, one model per \
-            process (RSPICE_NATIVE_SHIPPED_MODEL_FILTER)"]
+#[ignore = "release qualification: front-end compiles the shipped catalog"]
 fn every_shipped_model_survives_the_json_the_browser_worker_is_handed() {
-    let filter = shipped_model_filter();
+    if let Some(filter) = shipped_model_filter() {
+        check_round_trips(&filter, shipped_census_models_for_env_filter());
+        return;
+    }
+    let exe = std::env::current_exe().unwrap();
+    let mut completed = std::collections::BTreeSet::new();
+    let mut sealed = 0usize;
+    for case in shipped_catalog() {
+        let output = std::process::Command::new(&exe)
+            .args([
+                "--ignored",
+                "--nocapture",
+                "--exact",
+                "native::json_float_census::json_round_trip_child",
+            ])
+            .env("RSPICE_JSON_CENSUS_ALIAS", case.name)
+            .output()
+            .expect("start JSON census child");
+        let report = String::from_utf8_lossy(&output.stderr);
+        eprint!("{report}");
+        assert!(
+            output.status.success(),
+            "{} failed: {}",
+            case.name,
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let marker = format!("JSON_CENSUS_PASS {} ", case.name);
+        let mut rows = report.lines().filter_map(|line| line.strip_prefix(&marker));
+        sealed += rows
+            .next()
+            .expect("missing child receipt")
+            .parse::<usize>()
+            .unwrap();
+        assert!(
+            rows.next().is_none() && completed.insert(case.name),
+            "duplicate child receipt"
+        );
+    }
+    assert_eq!(completed.len(), SHIPPED_CENSUS_MODELS);
+    assert!(
+        sealed > 1_000_000_000,
+        "the census sealed only {sealed} bytes"
+    );
+    eprintln!(
+        "JSON census: {} distinct models, {sealed} bytes",
+        completed.len()
+    );
+}
+
+#[test]
+#[ignore = "subprocess-only: one unique manifest alias per JSON census child"]
+fn json_round_trip_child() {
+    let alias = std::env::var("RSPICE_JSON_CENSUS_ALIAS").expect("parent-selected fixture");
+    let bytes = check_round_trips(&alias, [single_census_model(&alias)]);
+    eprintln!("JSON_CENSUS_PASS {alias} {bytes}");
+}
+
+fn check_round_trips(filter: &str, selected: impl IntoIterator<Item = CensusModel>) -> usize {
     let mut models = 0_usize;
     let mut carrying_non_finite = 0_usize;
     let mut bare_total = 0_usize;
@@ -188,7 +233,7 @@ fn every_shipped_model_survives_the_json_the_browser_worker_is_handed() {
     let mut failures = Vec::new();
     let mut compile_seconds = 0.0;
 
-    for shipped in shipped_census_models_for_env_filter() {
+    for shipped in selected {
         models += 1;
         compile_seconds += shipped.compile_seconds;
 
@@ -246,37 +291,17 @@ fn every_shipped_model_survives_the_json_the_browser_worker_is_handed() {
         "json-float-census filter={} models={models} carrying_non_finite={carrying_non_finite} \
          bare_total={bare_total} sealed_bytes={sealed_bytes} failures={} \
          compile_seconds={compile_seconds:.2}",
-        filter.as_deref().unwrap_or("all"),
+        filter,
         failures.len()
     );
 
-    match filter.as_deref() {
-        // Only an unfiltered run is a statement about the whole estate.
-        None => {
-            assert_eq!(models, SHIPPED_CENSUS_MODELS);
-            assert!(
-                sealed_bytes > 1_000_000_000,
-                "the corpus sealed only {sealed_bytes} bytes, so the payloads being compared \
-                 are not the shipped ones"
-            );
-        }
-        // A filter naming nothing shipped would otherwise pass by comparing
-        // nothing at all, which is the one way a narrowed run can lie.
-        Some(filter) => {
-            assert!(
-                models > 0,
-                "RSPICE_NATIVE_SHIPPED_MODEL_FILTER={filter} matched no shipped module"
-            );
-            assert!(
-                sealed_bytes > 0,
-                "{filter} sealed no bytes, so nothing was compared"
-            );
-        }
-    }
+    assert!(models > 0, "{filter} matched no shipped module");
+    assert!(sealed_bytes > 0, "{filter} sealed no bytes");
     assert!(
         failures.is_empty(),
         "{} shipped payload(s) do not survive the seal:\n{}",
         failures.len(),
         failures.join("\n")
     );
+    sealed_bytes
 }
