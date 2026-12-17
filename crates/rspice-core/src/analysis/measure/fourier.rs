@@ -7,10 +7,11 @@
 //! The measure's value is the total harmonic distortion of that series.
 
 use crate::Value;
+use crate::analysis::fourier::resolved_fundamental;
 
 /// The total harmonic distortion, in percent, of the last period `1/at` of
 /// `time`/`values` (the window's accepted steps), as Xyce's `FOUR` measure
-/// reports it: harmonics 2 to `num_freq - 1` over the fundamental. `None`
+/// reports it: harmonics 2 to `num_freq - 1` over the fundamental. An error
 /// when `at` is not positive, or the window holds less than one period or
 /// too few steps for a spline, where Xyce leaves the measure at its default
 /// value.
@@ -20,12 +21,13 @@ pub(super) fn xyce_total_harmonic_distortion(
     at: Value,
     num_freq: usize,
     grid_size: usize,
-) -> Option<Value> {
+) -> Result<Value, &'static str> {
+    const SHORT_WINDOW: &str = "the window holds less than one period of AT";
     // Without a fundamental there is no period to read.
     if at <= 0.0 {
-        return None;
+        return Err(SHORT_WINDOW);
     }
-    let end_time = *time.last()?;
+    let end_time = *time.last().ok_or(SHORT_WINDOW)?;
     let period = 1.0 / at;
     // getLastPeriod_: the period that ends at the last step opens on the last
     // step at or before its start.
@@ -34,14 +36,16 @@ pub(super) fn xyce_total_harmonic_distortion(
         last_period_start = 0.0;
         0
     } else if last_period_start > 0.0 {
-        time.iter().rposition(|time| *time <= last_period_start)?
+        time.iter()
+            .rposition(|time| *time <= last_period_start)
+            .ok_or(SHORT_WINDOW)?
     } else {
-        return None;
+        return Err(SHORT_WINDOW);
     };
     let time = &time[start..];
     let values = &values[start..];
     if num_freq < 2 || grid_size == 0 {
-        return None;
+        return Err("the Fourier grid cannot resolve a fundamental");
     }
 
     // interpolateData_ and calculateFT_.
@@ -52,7 +56,11 @@ pub(super) fn xyce_total_harmonic_distortion(
         last_period_start,
         step,
         grid_size,
-    )?;
+    )
+    .ok_or(SHORT_WINDOW)?;
+    let scale = grid
+        .iter()
+        .fold(0.0_f64, |peak, value| peak.max(value.abs()));
     let mut sine = vec![0.0; num_freq];
     let mut cosine = vec![0.0; num_freq];
     for (i, value) in grid.into_iter().enumerate() {
@@ -69,15 +77,37 @@ pub(super) fn xyce_total_harmonic_distortion(
         sine.hypot(cosine)
     };
     let fundamental = magnitude(1);
+    if !resolved_fundamental(fundamental, scale, grid_size) {
+        return Err("the Fourier fundamental is zero or below numerical resolution");
+    }
     let distortion = (2..num_freq)
         .map(|harmonic| (magnitude(harmonic) / fundamental).powi(2))
         .sum::<Value>();
-    Some(100.0 * distortion.sqrt())
+    Ok(100.0 * distortion.sqrt())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dc_offset_cannot_be_used_as_a_carrier() {
+        let time: Vec<_> = (0..=200).map(|i| i as Value / 200.0).collect();
+        for level in [0.0, 1.0, -5.0, 1e-180] {
+            let values = vec![level; time.len()];
+            assert!(
+                xyce_total_harmonic_distortion(&time, &values, 1.0, 10, 200)
+                    .unwrap_err()
+                    .contains("fundamental")
+            );
+            let spectrum = crate::analysis::fourier::FourierAnalysis::new(
+                crate::analysis::fourier::FourierConfig::new(1.0),
+            )
+            .analyze(&time, &values)
+            .unwrap();
+            assert!(spectrum.thd.is_none());
+        }
+    }
 
     /// A fundamental with a tenth-amplitude third harmonic has 10 % THD, and
     /// the series reads only the last period: the half-amplitude fifth
@@ -106,7 +136,7 @@ mod tests {
         assert!((thd - 10.0).abs() < 1.0e-4, "{thd}");
         assert_eq!(
             xyce_total_harmonic_distortion(&time[..900], &values[..900], at, 10, 200),
-            None,
+            Err("the window holds less than one period of AT"),
             "less than one period"
         );
     }

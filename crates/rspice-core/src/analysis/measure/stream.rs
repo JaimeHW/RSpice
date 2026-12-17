@@ -1846,8 +1846,8 @@ impl Measure {
                 state.num_freq,
                 state.grid_size,
             ) {
-                Some(thd) => MeasureResult::success(name, thd),
-                None => MeasureResult::failed(name, "the window holds less than one period of AT"),
+                Ok(thd) => MeasureResult::success(name, thd),
+                Err(error) => MeasureResult::failed(name, error),
             },
             Self::ErrorFunction { accumulator, .. } => accumulator.result(name),
             Self::FileError(state) => match state.finish() {

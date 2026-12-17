@@ -431,7 +431,7 @@ fn write_fourier_output(
                     let thd_percent = result
                         .thd
                         .map(|value| format!("{value:.6}"))
-                        .unwrap_or_default();
+                        .unwrap_or_else(|| "undefined".to_string());
                     for harmonic in &result.harmonics {
                         writeln!(
                         file,

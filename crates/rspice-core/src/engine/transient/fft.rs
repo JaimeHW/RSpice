@@ -847,11 +847,16 @@ fn calculate_metrics(
         SimulationError::Circuit(".FFT fundamental bin is unavailable".to_string())
     })?;
     let fundamental_magnitude = fundamental.magnitude;
-    if !fundamental_magnitude.is_finite() || fundamental_magnitude <= FFT_DB_NOISE_FLOOR {
+    let scale = bins.iter().map(|bin| bin.magnitude).fold(0.0, Value::max);
+    if !crate::analysis::fourier::resolved_fundamental(
+        fundamental_magnitude,
+        scale,
+        (bins.len() - 1) * 2,
+    ) {
         return Err(request_error(
             request_index,
             format!(
-                "FFTOUT metrics require a finite first-harmonic magnitude above {FFT_DB_NOISE_FLOOR:e}; bin {fundamental_bin} has {fundamental_magnitude}"
+                "FFTOUT fundamental is zero or below numerical resolution at bin {fundamental_bin}"
             ),
         ));
     }
@@ -863,9 +868,9 @@ fn calculate_metrics(
         if bin.is_multiple_of(256) && abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
-        distortion_power += bins[bin].magnitude.powi(2);
+        distortion_power += (bins[bin].magnitude / fundamental_magnitude).powi(2);
     }
-    let thd_ratio = distortion_power.sqrt() / fundamental_magnitude;
+    let thd_ratio = distortion_power.sqrt();
     let thd_db = 20.0 * thd_ratio.max(FFT_DB_NOISE_FLOOR).log10();
 
     let mut noise_and_distortion_power = 0.0;
@@ -874,11 +879,11 @@ fn calculate_metrics(
             return Err(SimulationError::Aborted);
         }
         if bin != fundamental_bin {
-            noise_and_distortion_power += value.magnitude.powi(2);
+            noise_and_distortion_power += (value.magnitude / fundamental_magnitude).powi(2);
         }
     }
     let sndr_denominator = noise_and_distortion_power.sqrt().max(FFT_DB_NOISE_FLOOR);
-    let sndr_db = 20.0 * (fundamental_magnitude / sndr_denominator).log10();
+    let sndr_db = -20.0 * sndr_denominator.log10();
     let enob_bits = (sndr_db - 1.76) / 6.02;
 
     let signal_frequency_limit = maximum_metric_bin.max(fundamental_bin);
@@ -888,11 +893,10 @@ fn calculate_metrics(
             return Err(SimulationError::Aborted);
         }
         if bin % fundamental_bin != 0 || bin > signal_frequency_limit {
-            noise_power += value.magnitude.powi(2);
+            noise_power += (value.magnitude / fundamental_magnitude).powi(2);
         }
     }
-    let snr_ratio = fundamental_magnitude / noise_power.sqrt().max(FFT_DB_NOISE_FLOOR);
-    let snr_db = 20.0 * snr_ratio.log10();
+    let snr_db = -20.0 * noise_power.sqrt().max(FFT_DB_NOISE_FLOOR).log10();
 
     let sfdr_lower = if !minimum_was_authored && maximum_metric_bin >= fundamental_bin {
         fundamental_bin
@@ -913,8 +917,10 @@ fn calculate_metrics(
         }
     }
     let sfdr_spur_magnitude = largest_spur.map_or(0.0, |spur| spur.magnitude);
-    let sfdr_db =
-        20.0 * (fundamental_magnitude / sfdr_spur_magnitude.max(FFT_DB_NOISE_FLOOR)).log10();
+    let sfdr_db = -20.0
+        * (sfdr_spur_magnitude / fundamental_magnitude)
+            .max(FFT_DB_NOISE_FLOOR)
+            .log10();
 
     let ranked_len = bins.len().saturating_sub(1).min(FFT_MAX_RANKED_HARMONICS);
     let mut largest_harmonics: Vec<TransientFftHarmonic> = Vec::new();

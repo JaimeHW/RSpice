@@ -32,6 +32,18 @@ use crate::netlist::AnalysisCommand;
 use crate::numerics::compensated_add;
 use std::f64::consts::PI;
 
+/// Ratios require a fundamental distinguishable from roundoff in the
+/// transform. Allow sixteen rounding units per reduction level (products,
+/// real and imaginary sums, and calibration). Scale and fundamental use
+/// the same normalization, so changing volts to millivolts or normalizing
+/// all bins changes neither the decision nor the inferred distortion.
+pub(crate) fn resolved_fundamental(fundamental: Value, scale: Value, samples: usize) -> bool {
+    let levels = samples.max(1).ilog2() + 1;
+    fundamental.is_finite()
+        && scale.is_finite()
+        && fundamental > scale * (16.0 * Value::EPSILON * Value::from(levels))
+}
+
 //=============================================================================
 // Fourier Analysis Settings
 //=============================================================================
@@ -633,7 +645,8 @@ impl FourierAnalysis {
             harmonic_norm = harmonic_norm.hypot(harmonic.magnitude);
         }
 
-        let thd = if fundamental == 0.0 {
+        let scale = harmonic_norm.max(dc.abs()).max(fundamental);
+        let thd = if !resolved_fundamental(fundamental, scale, window_values.len()) {
             None
         } else {
             let value = harmonic_norm / fundamental * 100.0;
@@ -1776,7 +1789,7 @@ impl FourierResult {
 
     /// Get THD in dB.
     ///
-    /// `Ok(None)` preserves undefined THD from an exactly zero fundamental.
+    /// `Ok(None)` preserves undefined THD from an unresolved fundamental.
     /// A defined zero-percent THD is exactly negative infinity in dB.
     pub fn thd_db(&self) -> Result<Option<Value>, FourierError> {
         let Some(thd) = self.thd else {

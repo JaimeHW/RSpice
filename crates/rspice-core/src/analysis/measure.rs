@@ -324,6 +324,16 @@ impl MeasureResult {
 
     /// Apply a statement's verification contracts to a computed result.
     pub(super) fn check_contract(mut self, statement: &MeasureStatement) -> Self {
+        // A failed spectral ratio cannot become an available value through
+        // a default, GOAL or FAILVALUE. Other analyses also represent valid
+        // extended-real quantities, e.g. the dB level of a grounded node.
+        if matches!(
+            statement.measure_type,
+            MeasureType::Fourier { .. } | MeasureType::FftMetric { .. }
+        ) && self.raw_value.is_some_and(|raw| !raw.is_finite())
+        {
+            self = Self::failed(&statement.name, "spectral ratio is non-finite");
+        }
         if let Some(raw_value) = self.raw_value
             && statement.fail_value.is_some()
             && !raw_value.is_finite()
@@ -1611,11 +1621,8 @@ impl MeasureEngine {
                 match fourier::xyce_total_harmonic_distortion(
                     &time, &values, *at, *num_freq, *grid_size,
                 ) {
-                    Some(thd) => MeasureResult::success(&measurement.name, thd),
-                    None => MeasureResult::failed(
-                        &measurement.name,
-                        "the window holds less than one period of AT",
-                    ),
+                    Ok(thd) => MeasureResult::success(&measurement.name, thd),
+                    Err(error) => MeasureResult::failed(&measurement.name, error),
                 }
             }
             MeasureType::OnOff {

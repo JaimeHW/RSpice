@@ -61,6 +61,13 @@ pub(super) fn evaluate(
         first_harmonic: spectrum.fundamental_bin.max(1) as i64,
         points: spectrum.point_count as i64,
     };
+    let scale = magnitudes.iter().copied().fold(0.0, Value::max);
+    if !crate::analysis::fourier::resolved_fundamental(bins.signal(), scale, spectrum.point_count) {
+        return MeasureResult::failed(
+            name,
+            "FFT fundamental is zero or below numerical resolution",
+        );
+    }
     // fixupFFTMeasure: a frequency names its nearest bin, and MAXFREQ
     // defaults to half the points.
     let bin = |frequency: Value| (frequency / spectrum.frequency_resolution).round() as i64;
@@ -116,14 +123,16 @@ impl Bins<'_> {
     fn sndr(&self, bin_size: i64) -> Value {
         let (mut signal, mut noise) = (0.0, 0.0);
         for index in 1..=self.points / 2 {
-            let power = self.magnitude(index).powi(2);
+            let power = (self.magnitude(index) / self.signal()).powi(2);
             if self.within_signal_bins(index, bin_size) {
                 signal += power;
             } else {
                 noise += power;
             }
         }
-        20.0 * (signal / noise).sqrt().log10()
+        // Apply the reporting floor to a dimensionless ratio. A resolved
+        // clean tone remains measurable even at sub-picovolt amplitudes.
+        -20.0 * (noise / signal).sqrt().max(NOISE_FLOOR).log10()
     }
 
     /// calculateENOBforMeasFFT.
@@ -144,7 +153,7 @@ impl Bins<'_> {
             .filter(|index| !self.within_signal_bins(*index, bin_size))
             .map(|index| self.magnitude(index))
             .fold(0.0, Value::max);
-        20.0 * (self.signal() / spur).log10()
+        -20.0 * (spur / self.signal()).max(NOISE_FLOOR).log10()
     }
 
     /// calculateSNR: the first harmonic over the bins that are neither its
@@ -153,14 +162,9 @@ impl Bins<'_> {
         let limit = max_index.max(self.first_harmonic);
         let noise = (1..=self.points / 2)
             .filter(|index| index % self.first_harmonic != 0 || *index > limit)
-            .map(|index| self.magnitude(index).powi(2))
+            .map(|index| (self.magnitude(index) / self.signal()).powi(2))
             .collect::<Vec<_>>();
-        let ratio = if noise.is_empty() {
-            1.0 / NOISE_FLOOR
-        } else {
-            self.signal() / noise.iter().sum::<Value>().sqrt()
-        };
-        20.0 * ratio.log10()
+        -20.0 * noise.iter().sum::<Value>().sqrt().max(NOISE_FLOOR).log10()
     }
 
     /// THD::getMeasureResult and calculateTHD: the harmonics up to
@@ -177,9 +181,9 @@ impl Bins<'_> {
         let power = (2..)
             .map(|order| order * self.first_harmonic)
             .take_while(|index| *index <= limit.min(self.points / 2))
-            .map(|index| self.magnitude(index).powi(2))
+            .map(|index| (self.magnitude(index) / self.signal()).powi(2))
             .sum::<Value>();
-        let ratio = power.sqrt() / self.signal();
+        let ratio = power.sqrt();
         20.0 * ratio.max(NOISE_FLOOR).log10()
     }
 }
@@ -187,6 +191,51 @@ impl Bins<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ratios_require_a_resolved_signal_even_when_a_default_is_supplied() {
+        use crate::{Engine, Netlist, NoAbort};
+        let deck = Netlist::parse(
+            "FFT ratios\nV1 in 0 0\nR1 in 0 1k\n.tran 1u 2m\n\
+             .fft V(in) np=32 format=unorm window=rect freq=1k\n\
+             .meas fft distortion THD V(in)\n.meas fft dynamic SFDR V(in)\n\
+             .meas fft noise SNR V(in)\n.meas fft combined SNDR V(in)\n\
+             .meas fft bits ENOB V(in)\n.end\n",
+        )
+        .unwrap();
+        let mut result = Engine::default().run_tran(&deck, 2e-3, 1e-6).unwrap();
+        let ratios = |spectra: &[TransientFftResult]| {
+            crate::analysis::evaluate_fft_measurements_with_abort(&deck, spectra, &NoAbort).unwrap()
+        };
+        let failed = ratios(&result.fft_results);
+        assert_eq!(failed.len(), 5);
+        assert!(failed.iter().all(|m| !m.passed
+            && m.raw_value.is_none()
+            && m.error.as_deref().unwrap().contains("fundamental")));
+        let mut guarded = deck.measurements[0].clone();
+        guarded.default_value = Some(0.0);
+        guarded.goal = Some(0.0);
+        guarded.fail_value = Some(1.0);
+        let unavailable = failed[0].clone().check_contract(&guarded);
+        assert!(!unavailable.passed && unavailable.value.is_none());
+        assert_eq!(unavailable.failure_limit, Some(1.0));
+        assert_eq!(unavailable.expected, Some(0.0));
+        for scale in [1e-200, 1.0, 1e200] {
+            let bins = &mut result.fft_results[0].bins;
+            bins[2].magnitude = scale;
+            bins[6].magnitude = 0.0;
+            let clean = ratios(&result.fft_results);
+            assert!(
+                clean
+                    .iter()
+                    .all(|m| m.passed && m.value.unwrap().is_finite())
+            );
+            assert_eq!(clean[0].value, Some(-200.0));
+            result.fft_results[0].bins[6].magnitude = scale * 0.1;
+            let distorted = ratios(&result.fft_results);
+            assert!((distorted[0].value.unwrap() + 20.0).abs() < 1e-12);
+        }
+    }
 
     #[test]
     fn missing_history_or_bins_cannot_measure_as_the_distortion_floor() {
