@@ -1108,11 +1108,15 @@ fn validate_write(edit: &mut EditedFile, messages: MessageCatalog) -> Result<(),
         return Err(not_saved(
             messages,
             &name,
-            &"Save the original file rather than replacing a symbolic link.",
+            &messages.text(MessageId::NetlistSaveSymbolicLink),
         ));
     }
     if metadata.permissions().readonly() {
-        return Err(not_saved(messages, &name, &"The destination is read-only."));
+        return Err(not_saved(
+            messages,
+            &name,
+            &messages.text(MessageId::NetlistSaveReadOnlyDestination),
+        ));
     }
     if let Some(stamp) = &edit.disk {
         match read_against(path, stamp, messages) {
@@ -1742,6 +1746,7 @@ struct Resolved {
 fn run_paths(
     chain: &rspice_simulation::netlist_preparation::IncludeSearchChain,
     deck: &OpenDeck,
+    messages: MessageCatalog,
 ) -> Result<HashSet<PathBuf>, String> {
     let mut paths = HashSet::from([file_identity(&deck.root.path)]);
     let mut seen = std::collections::HashMap::new();
@@ -1756,9 +1761,9 @@ fn run_paths(
         if let Some(other) = seen.insert(key, &file.text)
             && other != &file.text
         {
-            return Err(format!(
-                "Two editors disagree about {}. Compare the files before running.",
-                file.path.display()
+            return Err(messages.format(
+                MessageId::NetlistRunConflictingEdits,
+                &[("path", &file.path.display().to_string())],
             ));
         }
     }
@@ -1773,11 +1778,13 @@ fn run_paths(
                 let path = file_identity(candidate.path());
                 path != resolved && dirty.contains(&path)
             }) {
-                return Err(format!(
-                    "{} resolves to {}. The edited file {} is shadowed. Choose the intended file in the include line before running.",
-                    edge.requested_path(),
-                    edge.resolved_path().display(),
-                    other.path().display()
+                return Err(messages.format(
+                    MessageId::NetlistRunShadowedInclude,
+                    &[
+                        ("requested", edge.requested_path()),
+                        ("resolved", &edge.resolved_path().display().to_string()),
+                        ("shadowed", &other.path().display().to_string()),
+                    ],
                 ));
             }
             paths.insert(resolved);
@@ -1841,16 +1848,14 @@ pub fn sync_before_run(
                 if let Some(result) = looks.resolved.take() {
                     let ready = result?;
                     if !deck.same_revision(&ready.deck) || !ready.search.current(model) {
-                        return Err(
-                            "The deck changed while checking files. Press Run again.".to_owned()
-                        );
+                        return Err(messages.text(MessageId::NetlistRunChangedWhileChecking));
                     }
                     paths = ready.paths;
                 } else if reads_away() {
                     let deck = deck.clone();
                     let search = Search::capture(model);
                     looks.resolving = Some(jobs::Job::start(move |_| {
-                        let paths = run_paths(&search.chain(), &deck)?;
+                        let paths = run_paths(&search.chain(), &deck, messages)?;
                         Ok(Resolved {
                             deck,
                             search,
@@ -1858,7 +1863,7 @@ pub fn sync_before_run(
                         })
                     })?);
                 } else {
-                    paths = run_paths(&model.include_search_chain(), deck)?;
+                    paths = run_paths(&model.include_search_chain(), deck, messages)?;
                 }
             }
         }
@@ -2087,9 +2092,9 @@ pub fn save_edited_files(edited: Vec<EditedFile>, messages: MessageCatalog) -> S
                 std::fs::read(&file.path)
                     .is_ok_and(|bytes| <[u8; 32]>::from(sha2::Sha256::digest(bytes)) == digest)
             }) {
-                saved.refusal = Some(format!(
-                    "Run stopped. A newer save of {} did not complete or the file changed again.",
-                    file.path.display()
+                saved.refusal = Some(messages.format(
+                    MessageId::NetlistRunNewerSaveFailed,
+                    &[("path", &file.path.display().to_string())],
                 ));
             }
             None

@@ -79,7 +79,7 @@ fn take_deck(
         && (cx.state.file_save.is_some() || cx.state.save_as_task.is_some())
     {
         cx.wb
-            .prompt("Wait for the file save to finish before running.");
+            .prompt(cx.wb.messages().text(MessageId::NetlistRunWaitsForSave));
         return None;
     }
     // A deck still being read is the deck Run runs once it is read.
@@ -379,7 +379,7 @@ fn save_before_preparing(
             cx.model.record(
                 LogSeverity::Info,
                 LogSource::Netlist,
-                format!("Saving before Run\n{paths}"),
+                messages.format(MessageId::NetlistSavingBeforeRun, &[("paths", &paths)]),
             );
             cx.state.deck_saves.push(saves);
         }
@@ -435,7 +435,10 @@ fn land_deck_saves(cx: &mut Cx<'_, SourceFeature>) {
             cx.model.record(
                 LogSeverity::Info,
                 LogSource::Netlist,
-                format!("Saved before Run · {}", path.display()),
+                cx.wb.messages().format(
+                    MessageId::NetlistSavedBeforeRun,
+                    &[("path", &path.display().to_string())],
+                ),
             );
         }
         if let Some(why) = deck_files::land_saved_before_run(&mut cx.state.netlist, saved) {
@@ -898,7 +901,7 @@ fn queue(cx: &mut Cx<'_, SourceFeature>) {
     }
     if cx.runs.waiting.deck_run.is_none() {
         cx.wb
-            .prompt("Run cancelled. Check the deck and its include paths before running again.");
+            .prompt(cx.wb.messages().text(MessageId::NetlistRunCheckIncludes));
     }
 }
 
@@ -926,9 +929,12 @@ pub fn poll_waiting_deck_run(cx: &mut Cx<'_, SourceFeature>) {
         unchanged
     };
     if !unchanged {
-        let why = "Run cancelled. The deck, its dependencies or the run target changed while compiling. Press Run again.";
+        let why = cx
+            .wb
+            .messages()
+            .text(MessageId::NetlistRunChangedWhileCompiling);
         cx.model
-            .record(LogSeverity::Warning, LogSource::Netlist, why.to_owned());
+            .record(LogSeverity::Warning, LogSource::Netlist, why.clone());
         cx.wb.prompt(why);
         return;
     }

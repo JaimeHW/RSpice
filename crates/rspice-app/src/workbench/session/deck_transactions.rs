@@ -679,7 +679,7 @@ impl AppState {
         if new_project {
             return self
                 .standalone_dirty()
-                .then(|| "Save the current drawing before opening a deck.".to_owned());
+                .then(|| messages.text(MessageId::NetlistSaveDrawingBeforeDeck));
         }
         let reason = self.model.safe_mode.read_only_summary()?;
         Some(messages.format(MessageId::NetlistDeckAddReadOnly, &[("reason", &reason)]))
