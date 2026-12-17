@@ -855,7 +855,7 @@ fn a_deck_without_noise_mechanisms_runs_deterministically() {
 ///
 /// The deck forces the accept. An XSPICE gain block keeps the deck on the
 /// generic node-voltage truncation estimate (no family's charge walk covers
-/// an XSPICE deck), and an ideal behavioral step drives a 1 ps RC between two
+/// an XSPICE deck), and an ideal behavioral step drives a 1 fs RC between two
 /// noise sample boundaries, where no step down to the minimum resolves it.
 /// The noise source whose amplitude is checked is a diode's shot noise, `2qI`,
 /// carried by a ramped current, so the bias moves through the run and the
@@ -867,11 +867,10 @@ fn a_force_accepted_point_refreshes_the_injected_densities() {
     let nt = 1.0 / (2.0 * FMAX);
     let tstop = 10.0 * nt;
     let max_step = 1.0e-8;
-    // The behavioral edge sits halfway between the sample boundaries at 5 and
-    // 6 µs, so no breakpoint announces it. It must not fall inside the first
-    // two steps after a boundary: the noise sample steps there, the predictor
-    // restarts from the point it steps on, and the step after carries no
-    // voltage estimate to reject.
+    // Compare the solved unity-gain output xo. Comparing the grounded PWL
+    // drive x directly schedules its crossing and avoids LTE exhaustion.
+    // Place the edge halfway between the noise samples at 5 and 6 µs, past
+    // the two startup steps where the predictor has no voltage estimate.
     let threshold = (5.5 * nt) / tstop;
     let deck = format!(
         "force-accepted transient noise\n\
@@ -879,7 +878,7 @@ fn a_force_accepted_point_refreshes_the_injected_densities() {
          A9 x xo gainblk\n\
          Rxo xo 0 1k\n\
          .MODEL gainblk gain(gain=1)\n\
-         B1 s 0 V=if(V(x)>{threshold:.12},1,0)\n\
+         B1 s 0 V=if(V(xo)>{threshold:.12},1,0)\n\
          R1 s a 1m\n\
          C1 a 0 1p\n\
          I1 0 d PWL(0 1u {tstop:e} 100u)\n\
