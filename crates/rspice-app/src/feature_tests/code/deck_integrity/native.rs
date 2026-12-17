@@ -1,6 +1,7 @@
 //! File saves through the native task queue and the real frame pump.
 
 use super::*;
+use std::io::Write as _;
 
 fn until_ready(app: &mut RSpiceApp, ready: impl Fn(&RSpiceApp) -> bool) {
     use std::time::{Duration, Instant};
@@ -23,7 +24,8 @@ fn native_save_all_keeps_editing_and_close_cannot_discard_a_newer_revision() {
     let blocked = deck_files::hold_next_file_task();
     let start = std::time::Instant::now();
     app.answer_confirmation(ConfirmationResponse::Yes);
-    eprintln!(
+    let _ = writeln!(
+        std::io::stderr(),
         "Save All dispatch while storage blocked {:?}",
         start.elapsed()
     );
@@ -157,7 +159,11 @@ fn native_check_and_run_resolve_nested_includes_off_the_frame_and_use_exact_edit
     let blocked = deck_files::hold_next_file_task();
     let start = std::time::Instant::now();
     app.execute_command_key(ids::RUN_SIMULATION);
-    eprintln!("Run dispatch while storage blocked {:?}", start.elapsed());
+    let _ = writeln!(
+        std::io::stderr(),
+        "Run dispatch while storage blocked {:?}",
+        start.elapsed()
+    );
     frame(&themed_context(), &mut app, DESKTOP);
     assert!(app.state.runs.preparing_deck.is_some());
     assert_eq!(fs::read_to_string(&nested).unwrap(), MODEL);
@@ -212,7 +218,11 @@ fn native_recovery_preserves_conflicts_and_cannot_revive_a_discarded_checkpoint(
     let blocked = deck_files::hold_next_file_task();
     let start = Instant::now();
     tick(&mut app, now + period);
-    eprintln!("Draft dispatch while storage blocked {:?}", start.elapsed());
+    let _ = writeln!(
+        std::io::stderr(),
+        "Draft dispatch while storage blocked {:?}",
+        start.elapsed()
+    );
     assert_eq!(drafts(), 0);
     drop(blocked);
     let deadline = Instant::now() + period;
@@ -222,7 +232,7 @@ fn native_recovery_preserves_conflicts_and_cannot_revive_a_discarded_checkpoint(
         std::thread::sleep(Duration::from_millis(2));
     }
     assert_eq!(drafts(), 1);
-    app.state.code.deck_drafts = Box::default();
+    *app.state.code.deck_drafts = Default::default();
     // Remove only editor state to model a subsequent launch.
     let clean = deck_files::read_file(&original, app.state.workbench.messages()).unwrap();
     let deck = app.state.code.netlist.open_deck.as_mut().unwrap();
@@ -409,7 +419,8 @@ fn native_nested_file_timings() {
             );
             times.push([draft, save, plan, publish]);
         }
-        eprintln!(
+        let _ = writeln!(
+            std::io::stderr(),
             "{mode} dispatch only [draft, Save All, Save As plan, Save As publish] {times:?}"
         );
     }
@@ -553,7 +564,8 @@ fn native_project_and_run_timings() {
             };
             peak[phase] = peak[phase].max(elapsed);
         }
-        eprintln!(
+        let _ = writeln!(
+            std::io::stderr(),
             "Run {tab} cached={cached} {iteration} dispatch {dispatch:?} peak polls [disk, preparing, final] {peak:?} total {:?}",
             start.elapsed()
         );
@@ -619,7 +631,8 @@ fn native_project_and_run_timings() {
             }
             let elapsed = start.elapsed();
             let bytes = fs::read(&project).unwrap();
-            eprintln!(
+            let _ = writeln!(
+                std::io::stderr(),
                 "{mode} {iteration} project {} bytes dispatch {dispatch:?} peak poll {peak:?} total {elapsed:?}",
                 bytes.len()
             );
