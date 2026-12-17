@@ -38,3 +38,53 @@ fn session_of(host: RunTestHost) -> AppState {
     session.runs = host.runs;
     session
 }
+
+#[test]
+fn source_defaults_choose_the_first_run() {
+    use crate::workbench::app::run_flow_tests::{new_project_driven_by, planned, run_to_its_end};
+    use rspice_app_state::state::ComponentType;
+    use rspice_simulation_contract::analysis_draft::AnalysisDraft;
+    for (kind, expected) in [
+        (ComponentType::VoltageSourceExp, "5u"),
+        (ComponentType::CurrentSourcePwl, "10u"),
+        (ComponentType::CurrentSourceAc, "ac"),
+    ] {
+        let mut user = new_project_driven_by(kind, "");
+        if kind == ComponentType::CurrentSourceAc {
+            let source = user
+                .app
+                .state
+                .model
+                .schematic
+                .document()
+                .components
+                .iter()
+                .find(|c| c.kind == kind)
+                .unwrap()
+                .clone();
+            assert_eq!(
+                rspice_design::schematic::value_label::component_value_label(&source),
+                "AC: 1 A"
+            );
+            user.app
+                .state
+                .model
+                .schematic
+                .session
+                .editor
+                .selection
+                .select_only_component(source.id);
+            user.settle();
+            #[cfg(not(target_arch = "wasm32"))]
+            super::desktop_review::capture(&mut user.app, "source-defaults");
+        }
+        run_to_its_end(&mut user);
+        match planned(&user).as_slice() {
+            [AnalysisDraft::Transient(setup)] => assert_eq!(setup.stop, expected),
+            [AnalysisDraft::Ac(_)] => assert_eq!(expected, "ac"),
+            other => panic!("wrong first analysis for {kind:?}: {other:?}"),
+        }
+        let run = &user.app.state.model.simulation.retained.runs[0];
+        assert!(run.analyses.iter().all(|analysis| analysis.success));
+    }
+}

@@ -1356,7 +1356,7 @@ pub(crate) mod veriloga_interface_tests;
 #[cfg(test)]
 mod part_sweep_flow_tests;
 #[cfg(test)]
-mod run_flow_tests;
+pub(crate) mod run_flow_tests;
 #[cfg(test)]
 pub(crate) mod veriloga_flow_tests;
 

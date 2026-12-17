@@ -60,7 +60,7 @@ fn run_segment(user: &User) -> Option<String> {
         .cloned()
 }
 
-fn run_to_its_end(user: &mut User) {
+pub(crate) fn run_to_its_end(user: &mut User) {
     let before = user.app.state.model.simulation.retained.runs.len();
     assert!(user.app.command_key_enabled(SimulateCommand::Run.key()));
     user.app.execute_command_key(SimulateCommand::Run.key());
@@ -1659,7 +1659,10 @@ fn the_inspector_follows_the_drawing_or_the_plot_pressed_last() {
 
 /// A source and a 1 kΩ load to ground on a new project's top sheet: `kind`
 /// with `params` across the load.
-fn new_project_driven_by(kind: rspice_app_state::state::ComponentType, params: &str) -> User {
+pub(crate) fn new_project_driven_by(
+    kind: rspice_app_state::state::ComponentType,
+    params: &str,
+) -> User {
     use rspice_app_state::state::{ComponentType, Point};
     let (mut user, _) = super::veriloga_flow_tests::new_project();
     let plus = Point::new(200, 200);
@@ -1690,7 +1693,9 @@ fn new_project_driven_by(kind: rspice_app_state::state::ComponentType, params: &
 }
 
 /// The enabled analyses of the active plan, as drafts.
-fn planned(user: &User) -> Vec<rspice_simulation_contract::analysis_draft::AnalysisDraft> {
+pub(crate) fn planned(
+    user: &User,
+) -> Vec<rspice_simulation_contract::analysis_draft::AnalysisDraft> {
     user.app
         .state
         .model
@@ -1698,55 +1703,6 @@ fn planned(user: &User) -> Vec<rspice_simulation_contract::analysis_draft::Analy
         .enabled_analysis_instances()
         .map(|instance| instance.draft().clone())
         .collect()
-}
-
-#[test]
-fn source_defaults_choose_the_first_run() {
-    use rspice_app_state::state::ComponentType;
-    use rspice_simulation_contract::analysis_draft::AnalysisDraft;
-    for (kind, expected) in [
-        (ComponentType::VoltageSourceExp, "5u"),
-        (ComponentType::CurrentSourcePwl, "10u"),
-        (ComponentType::CurrentSourceAc, "ac"),
-    ] {
-        let mut user = new_project_driven_by(kind, "");
-        if kind == ComponentType::CurrentSourceAc {
-            let source = user
-                .app
-                .state
-                .model
-                .schematic
-                .document()
-                .components
-                .iter()
-                .find(|c| c.kind == kind)
-                .unwrap()
-                .clone();
-            assert_eq!(
-                rspice_design::schematic::value_label::component_value_label(&source),
-                "AC: 1 A"
-            );
-            user.app
-                .state
-                .model
-                .schematic
-                .session
-                .editor
-                .selection
-                .select_only_component(source.id);
-            user.settle();
-            #[cfg(not(target_arch = "wasm32"))]
-            crate::feature_tests::desktop_review::capture(&mut user.app, "source-defaults");
-        }
-        run_to_its_end(&mut user);
-        match planned(&user).as_slice() {
-            [AnalysisDraft::Transient(setup)] => assert_eq!(setup.stop, expected),
-            [AnalysisDraft::Ac(_)] => assert_eq!(expected, "ac"),
-            other => panic!("wrong first analysis for {kind:?}: {other:?}"),
-        }
-        let run = &user.app.state.model.simulation.retained.runs[0];
-        assert!(run.analyses.iter().all(|analysis| analysis.success));
-    }
 }
 
 /// The first Run of a new project's plan runs what its drawing asks for: a
