@@ -142,6 +142,9 @@ fn parse_source_spec_impl(
     loop {
         skip_commas(stream);
         let keyword = match &stream.peek().kind {
+            // An X-line can put M in scope. Only a bare M is a scalar
+            // parameter here: M= still starts the source's assignment.
+            TokenKind::Ident(s) if source_multiplier_assignment(stream) => s.to_ascii_uppercase(),
             TokenKind::Ident(s)
                 if dc_value.is_none()
                     && ac_terms.is_none()
@@ -2677,6 +2680,27 @@ mod tests {
         assert!((fall - 0.1e-9).abs() < 1e-20);
         assert!((width - 15e-9).abs() < 1e-20);
         assert!((period - 30e-9).abs() < 1e-20);
+    }
+
+    #[test]
+    fn a_scoped_m_still_allows_an_independent_source_assignment() {
+        let mut scope = ParamContext::new();
+        scope.set("M", 3.0);
+        for (raw, expected) in [
+            ("M", 3.0),
+            ("M m=2", 6.0),
+            ("DC 1 M={M}", 3.0),
+            ("M=2", 0.0),
+        ] {
+            let source = parse_source_spec_text(raw, 1, &scope).unwrap();
+            assert!(
+                matches!(source, SourceSpec::Dc(value) if value == expected),
+                "{raw}"
+            );
+        }
+        scope.set_expression_dialect(crate::config::ExpressionDialect::Xyce);
+        let source = parse_source_spec_text("DC 1 M=2", 1, &scope).unwrap();
+        assert!(matches!(source, SourceSpec::Dc(1.0)));
     }
 
     #[test]

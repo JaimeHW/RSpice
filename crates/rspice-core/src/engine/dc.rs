@@ -3425,6 +3425,18 @@ mod tests {
             .unwrap();
         assert_voltage(&points[1].1, "a", 6.);
 
+        // A declared formal M is an ordinary parameter. Its value reaches
+        // the source expression once, with no second physical X multiplier.
+        let formal = Netlist::parse(
+            "cell\n.subckt cell a params: M=1\nI1 0 a DC 0 M={M}\n.ends\n\
+             X1 a cell M=3\nR1 a 0 1k\n.end\n",
+        )
+        .unwrap();
+        let points = Engine::default()
+            .run_dc_sweep(&formal, "X1.I1", 0., 0.001, 0.001)
+            .unwrap();
+        assert_voltage(&points[1].1, "a", 3.);
+
         let deck = Netlist::parse_with_options(
             "xyce\nI1 0 a 0 M=4\nR1 a 0 1k\n.end\n",
             crate::netlist::NetlistParseOptions {
