@@ -8,12 +8,12 @@ const GENERATED_MODEL: &str = "vbic13";
 const GENERATED_SOURCE_DIGEST: &str = "9e2915958aff0441";
 // Qualified with the built-in VBIC compiled under `__NGSPICE__`, so its
 // SPICE junction limiting runs (0b4a5360f4), and with an internal node no
-// contribution reaches tied to ground (b7f8dc59ee). The v1 pin predates typed
-// parameter, branch, integration and event semantics. Keep an explicit
-// artifact pin; the complete pair/M=2/single-device oracle qualifies each
-// replacement.
+// contribution reaches tied to ground (b7f8dc59ee). Regeneration after noise
+// and instance binding changes (6b79316126) retained the source digest and
+// changed the checkpoint identity. Qualify each replacement with the complete
+// pair/M=2/single-device oracle.
 const GENERATED_CHECKPOINT_IDENTITY: &str =
-    "27eb6713a3e4ace39e34dcec84d3fe0574a269af475ba3855952c7cb3714335b";
+    "ece56ed17fed6391a6c8eb6451ae34e40a22db6b1a3bae630d2f49f9ed9ed12b";
 
 const OWNER_PATH: &str = "Netlists/Certification_Tests/BUG_325_SON/vbic_3T_et_cf.cir";
 const CONTROL_PATH: &str = "Netlists/Certification_Tests/BUG_325_SON/vbic_3T_et_cf_m2.cir";
@@ -226,12 +226,17 @@ impl XyceTestRunner {
                 GENERATED_MODEL,
             )
             .ok_or_else(|| format!("{LABEL} generated {GENERATED_MODEL} is not linked"))?;
+        if descriptor.checkpoint_identity != GENERATED_CHECKPOINT_IDENTITY {
+            return Err(format!(
+                "{LABEL} generated VBIC13 checkpoint identity changed: expected {GENERATED_CHECKPOINT_IDENTITY}, got {}",
+                descriptor.checkpoint_identity
+            ));
+        }
         if descriptor.model_name != GENERATED_MODEL
             || descriptor.module_name != GENERATED_MODEL
             || descriptor.source_digest != GENERATED_SOURCE_DIGEST
             || descriptor.abi_version
                 != rspice_core::device::veriloga_builtins::GENERATED_VERILOGA_DESCRIPTOR_ABI_VERSION
-            || descriptor.checkpoint_identity != GENERATED_CHECKPOINT_IDENTITY
             || descriptor.terminals.len() != 3
             || descriptor
                 .terminals
