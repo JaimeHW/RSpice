@@ -22,6 +22,7 @@ on:
       - crates/rspice-app/**
       - crates/rspice-cli/**
       - crates/rspice-engine-adapter/**
+      - crates/rspice-fonts/**
       - crates/rspice-publication-contract/**
       - crates/rspice-publish/**
       - crates/rspice-viewer/**
@@ -41,19 +42,67 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  scope:
+    name: Identify affected packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      native: ${{ steps.select.outputs.native }}
+      engine: ${{ steps.select.outputs.engine }}
+      renderer: ${{ steps.select.outputs.renderer }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: select
+        shell: bash
+        run: |
+          native=false engine=false renderer=false
+          # HEAD is the PR merge. Keep both sides of moves. Unknown inputs,
+          # dispatches and unavailable change data qualify every package.
+          files="$RUNNER_TEMP/changes"
+          if [[ $GITHUB_EVENT_NAME == pull_request ]] &&
+             git diff --no-renames --name-only -z HEAD^1 HEAD > "$files" && [[ -s $files ]]; then
+            while IFS= read -r -d '' path; do
+              case "$path" in
+                crates/rspice-engine-adapter/*|tools/release/engine-*|.github/workflows/engine-component-release.yml)
+                  engine=true ;;
+                crates/rspice-publish/*|crates/rspice-viewer/*|tools/release/publish-*|.github/workflows/publish-component-release.yml)
+                  renderer=true ;;
+                crates/rspice-publication-contract/*|crates/rspice-fonts/*)
+                  native=true renderer=true ;;
+                crates/rspice-app/*|crates/rspice-cli/*|.github/workflows/native-*|tools/release/*native.py|tools/release/windows_gui_smoke.ps1|tools/ci/veriloga*|assets/brand/*|LICENSE|NOTICE|README.md)
+                  native=true ;;
+                *) native=true engine=true renderer=true ;;
+              esac
+            done < "$files"
+          else
+            native=true engine=true renderer=true
+          fi
+          printf 'native=%s\nengine=%s\nrenderer=%s\n' "$native" "$engine" "$renderer" >> "$GITHUB_OUTPUT"
+
   native:
+    needs: scope
+    if: needs.scope.outputs.native == 'true'
     uses: ./.github/workflows/native-packages.yml
     with:
       commit: ${{ github.sha }}
 
-  components:
-    strategy:
-      fail-fast: false
-      matrix:
-        component: [engine, publish]
+  engine:
+    needs: scope
+    if: needs.scope.outputs.engine == 'true'
     uses: ./.github/workflows/component-package.yml
     with:
-      component: ${{ matrix.component }}
+      component: engine
+
+  renderer:
+    needs: scope
+    if: needs.scope.outputs.renderer == 'true'
+    uses: ./.github/workflows/component-package.yml
+    with:
+      component: publish
 
   correctness:
     if: github.event_name == 'workflow_dispatch' && !inputs.only_packages
