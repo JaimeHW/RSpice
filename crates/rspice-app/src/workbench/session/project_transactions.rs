@@ -1897,10 +1897,10 @@ pub(crate) fn create_example_project(state: &mut AppState, example: Example) -> 
 
 /// Open `name` as a new, unsaved project.
 fn open_example(state: &mut AppState, name: &str) {
-    if let Some(example) = EXAMPLES.into_iter().find(|example| example.name == name) {
-        if let Err(error) = create_example_project(state, example) {
-            state.prompt(error);
-        }
+    if let Some(example) = EXAMPLES.into_iter().find(|example| example.name == name)
+        && let Err(error) = create_example_project(state, example)
+    {
+        state.prompt(error);
     }
 }
 
