@@ -22,7 +22,7 @@ use super::transient::device_noise::processes::{
 use crate::abort_signal::{AbortSignal, NoAbort};
 use crate::analysis::noise::{
     Bsim3FlickerNoise, Bsim4FlickerNoise, CorrelatedNoisePair, NoiseContribution, NoisePort,
-    NoiseResult, NoiseSource, PortNoiseCorrelationResult,
+    NoiseResult, NoiseSource, NoiseSourceIdentity, PortNoiseCorrelationResult,
 };
 #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
 use crate::analysis::noise::{NoiseSourceType, T_NOMINAL};
@@ -87,6 +87,21 @@ pub(in crate::engine) struct CollectedNoiseSources {
     pub(in crate::engine) correlated: Vec<CorrelatedNoisePair>,
     /// Appended noise-node blocks, in BJT_INTERNAL_STATE_DIM units after MNA.
     pub(in crate::engine) private_bjts: Vec<usize>,
+}
+
+// Noise probes compare both components without regard to ASCII case. Keep
+// the components separate so an unlabelled device cannot alias a mechanism.
+fn noise_catalog_key(identity: &NoiseSourceIdentity) -> NoiseSourceIdentity {
+    NoiseSourceIdentity {
+        device: identity.device.to_ascii_lowercase(),
+        mechanism: identity.mechanism.as_ref().map(|s| s.to_ascii_lowercase()),
+    }
+}
+
+fn unique_noise_catalog(mut catalog: Vec<NoiseSourceIdentity>) -> Vec<NoiseSourceIdentity> {
+    let mut seen = HashSet::with_capacity(catalog.len());
+    catalog.retain(|identity| seen.insert(noise_catalog_key(identity)));
+    catalog
 }
 
 /// Complex amplitude represented as `value * 2^exponent`.  Keeping the power
@@ -2305,30 +2320,42 @@ impl Engine {
         if veriloga_device_names.is_empty() {
             return Ok((base_sources.to_vec(), base_absolute_temperatures.to_vec()));
         }
-        let same_identity =
-            |left: &crate::analysis::NoiseSourceIdentity,
-             right: &crate::analysis::NoiseSourceIdentity| {
-                left.device.eq_ignore_ascii_case(&right.device)
-                    && match (&left.mechanism, &right.mechanism) {
-                        (None, None) => true,
-                        (Some(left), Some(right)) => left.eq_ignore_ascii_case(right),
-                        _ => false,
-                    }
-            };
-
         let mut veriloga_sources = Self::try_collect_veriloga_noise_sources(circuit, dc_solution)?;
         Self::configure_noise_physical_constants(&mut veriloga_sources, &mut [], dialect);
+        Ok(Self::merge_refreshed_noise_sources(
+            base_sources,
+            base_absolute_temperatures,
+            &veriloga_device_names,
+            veriloga_sources,
+        ))
+    }
+
+    fn merge_refreshed_noise_sources(
+        base_sources: &[NoiseSource],
+        base_absolute_temperatures: &[Option<Value>],
+        veriloga_device_names: &HashSet<String>,
+        veriloga_sources: Vec<NoiseSource>,
+    ) -> ProbedNoiseSources {
+        // Repeated noise calls may share one mechanism identity. Pop their
+        // indices in original order, retaining each source exactly once.
+        let mut by_identity: HashMap<NoiseSourceIdentity, Vec<usize>> =
+            HashMap::with_capacity(veriloga_sources.len());
+        for (position, source) in veriloga_sources.iter().enumerate().rev() {
+            by_identity
+                .entry(noise_catalog_key(&source.identity))
+                .or_default()
+                .push(position);
+        }
         let mut pending_veriloga_sources =
             veriloga_sources.into_iter().map(Some).collect::<Vec<_>>();
         let mut refreshed_sources = Vec::with_capacity(base_sources.len());
         let mut refreshed_temperatures = Vec::with_capacity(base_absolute_temperatures.len());
         for (source, &absolute_temperature) in base_sources.iter().zip(base_absolute_temperatures) {
             if veriloga_device_names.contains(&source.identity.device.to_ascii_lowercase()) {
-                if let Some(position) = pending_veriloga_sources.iter().position(|candidate| {
-                    candidate.as_ref().is_some_and(|candidate| {
-                        same_identity(&source.identity, &candidate.identity)
-                    })
-                }) {
+                if let Some(position) = by_identity
+                    .get_mut(&noise_catalog_key(&source.identity))
+                    .and_then(Vec::pop)
+                {
                     refreshed_sources.push(
                         pending_veriloga_sources[position]
                             .take()
@@ -2346,7 +2373,7 @@ impl Engine {
             refreshed_sources.push(source);
             refreshed_temperatures.push(None);
         }
-        Ok((refreshed_sources, refreshed_temperatures))
+        (refreshed_sources, refreshed_temperatures)
     }
 
     fn try_probe_final_veriloga_noise_sources(
@@ -3491,22 +3518,7 @@ impl Engine {
                 crate::analysis::NoiseSourceIdentity::mechanism(&bjt.name, mechanism)
             }));
         }
-        let mut unique_catalog = Vec::with_capacity(contribution_catalog.len());
-        for identity in contribution_catalog {
-            if !unique_catalog
-                .iter()
-                .any(|existing: &crate::analysis::NoiseSourceIdentity| {
-                    existing.device.eq_ignore_ascii_case(&identity.device)
-                        && match (&existing.mechanism, &identity.mechanism) {
-                            (None, None) => true,
-                            (Some(left), Some(right)) => left.eq_ignore_ascii_case(right),
-                            _ => false,
-                        }
-                })
-            {
-                unique_catalog.push(identity);
-            }
-        }
+        let unique_catalog = unique_noise_catalog(contribution_catalog);
         let mechanisms_unavailable = Self::generated_noise_schedules_missing(&circuit);
 
         let num_nodes = circuit.num_nodes();
@@ -4000,6 +4012,59 @@ mod tests {
     use super::ComplexBinAccumulator;
     use crate::Netlist;
     use crate::circuit::ResistorValues;
+
+    #[test]
+    fn noise_catalog_retains_first_spelling_and_distinct_mechanisms() {
+        use crate::analysis::NoiseSourceIdentity as Id;
+        let expected = vec![
+            Id::device("X1:R1"),
+            Id::mechanism("M1", "Id"),
+            Id::device("m1"),
+            Id::mechanism("M1", "RD"),
+            Id::device("M1:ID"),
+        ];
+        let mut catalog = expected.clone();
+        catalog.extend([
+            Id::device("x1:r1"),
+            Id::mechanism("m1", "ID"),
+            Id::device("M1"),
+        ]);
+        assert_eq!(super::unique_noise_catalog(catalog), expected);
+    }
+
+    #[test]
+    fn noise_refresh_preserves_duplicates_and_appends_new_sources_in_order() {
+        use crate::analysis::{NoiseSource, NoiseSourceIdentity as Id};
+        let source =
+            |id: Id, value| NoiseSource::thermal(id.device.clone(), 1, 0, value).with_identity(id);
+        let base = [
+            source(Id::device("R1"), 1.0),
+            source(Id::mechanism("X1", "ID"), 2.0),
+            source(Id::device("R2"), 3.0),
+            source(Id::mechanism("X1", "ID"), 4.0),
+            source(Id::mechanism("X1", "OLD"), 5.0),
+        ];
+        let refreshed = vec![
+            source(Id::mechanism("x1", "id"), 6.0),
+            source(Id::mechanism("X1", "FN"), 7.0),
+            source(Id::mechanism("X1", "Id"), 8.0),
+            source(Id::mechanism("X1", "ID"), 9.0),
+        ];
+        let (sources, temperatures) = Engine::merge_refreshed_noise_sources(
+            &base,
+            &[Some(273.0), None, Some(300.0), None, None],
+            &std::collections::HashSet::from(["x1".into()]),
+            refreshed,
+        );
+        assert_eq!(
+            sources.iter().map(|s| s.parameter).collect::<Vec<_>>(),
+            [1.0, 6.0, 3.0, 8.0, 7.0, 9.0]
+        );
+        assert_eq!(
+            temperatures,
+            [Some(273.0), None, Some(300.0), None, None, None]
+        );
+    }
 
     #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
     fn collected_process(gains: &[crate::Complex64]) -> CollectedNoiseProcess {
