@@ -8,7 +8,7 @@ use rspice_core::device::veriloga_builtins::builtins::hicuml2_v320__hicuml2va__2
 use rspice_core::device::veriloga_builtins::{
     GeneratedAnalysisKind, GeneratedEvalContext, GeneratedStamper, GeneratedStaticStampCache,
 };
-#[cfg(feature = "veriloga-builtins")]
+#[cfg(feature = "veriloga-model-ekv3-rf")]
 use rspice_core::device::veriloga_builtins::{builtins, instantiate_builtin};
 #[cfg(any(
     feature = "veriloga-model-pspnqs104va",
@@ -16,7 +16,7 @@ use rspice_core::device::veriloga_builtins::{builtins, instantiate_builtin};
 ))]
 use rspice_core::solver::ComplexMatrix;
 use rspice_core::solver::StaticMatrix;
-#[cfg(feature = "veriloga-builtins")]
+#[cfg(feature = "veriloga-model-ekv3-rf")]
 use rspice_core::{CircuitData, netlist::ParamContext};
 
 #[cfg(feature = "veriloga-model-pspnqs104va")]
@@ -516,44 +516,41 @@ fn generated_cached_potential_branch_stamper_uses_static_axes() {
     assert_eq!(rhs, vec![0.0, 0.0, 0.0]);
 }
 
-#[cfg(feature = "veriloga-builtins")]
+#[cfg(feature = "veriloga-model-ekv3-rf")]
 #[test]
 fn generated_builtin_allocates_internal_nodes_from_metadata() {
-    if !builtins::builtin_names()
-        .iter()
-        .any(|name| name.eq_ignore_ascii_case("internal_res"))
-    {
-        eprintln!("internal_res generated builtin not present; skipping fixture-specific test");
-        return;
-    }
-
-    assert_eq!(builtins::node_count("internal_res"), Some(2));
-    assert_eq!(builtins::total_node_count("internal_res"), Some(3));
+    // Use a shipped model with no collapsible switches. Each internal
+    // terminal in this descriptor must allocate a distinct private node.
+    let external = ["d", "g", "s", "b"].map(String::from);
+    let internal = ["di", "si", "gi", "bi", "bdi", "bsi", "noi"];
+    let count = external.len() + internal.len();
+    assert_eq!(builtins::node_count("ekv3_rf"), Some(external.len()));
+    assert_eq!(builtins::total_node_count("ekv3_rf"), Some(count));
     assert_eq!(
-        builtins::internal_node_names("internal_res"),
-        Some(["x"].as_slice())
+        builtins::internal_node_names("ekv3_rf"),
+        Some(internal.as_slice())
     );
 
     let mut circuit = CircuitData::new();
     let device = instantiate_builtin(
-        "internal_res",
+        "ekv3_rf",
         "X1",
-        &["p".to_string(), "n".to_string()],
+        &external,
         &[],
         &ParamContext::new(),
         &mut circuit,
     )
     .expect("instantiate generated internal-node builtin")
-    .expect("internal_res builtin must instantiate");
+    .expect("EKV3 RF builtin must instantiate");
 
-    assert_eq!(device.nodes.len(), 3);
-    assert_eq!(device.nodes[0], circuit.get_node_by_name("p").unwrap());
-    assert_eq!(device.nodes[1], circuit.get_node_by_name("n").unwrap());
-    assert_eq!(
-        device.nodes[2],
-        circuit.get_node_by_name("X1.__x.internal").unwrap()
-    );
-    assert_eq!(circuit.num_nodes(), 3);
+    assert_eq!(device.nodes.len(), count);
+    assert_eq!(circuit.num_nodes(), count);
+    let names = external
+        .into_iter()
+        .chain(internal.map(|name| format!("X1.__{name}.internal")));
+    for (node, name) in device.nodes.iter().zip(names) {
+        assert_eq!(Some(*node), circuit.get_node_by_name(&name), "{name}");
+    }
 }
 
 #[cfg(all(

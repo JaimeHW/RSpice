@@ -365,7 +365,8 @@ jobs:
         env:
           RUST_MIN_STACK: "67108864"
         run: >-
-          python3 tools/ci/checked_tests.py --require rspice-veriloga-golden=9 --
+          python3 tools/ci/checked_tests.py --require rspice-veriloga-golden=9
+          --require veriloga_golden=every_builtin_evaluates_finitely_at_its_probe_points --
           cargo test --locked --release -p rspice-conformance --features veriloga-builtins
           --bin rspice-veriloga-golden --test veriloga_golden --no-fail-fast -- --test-threads=1
       - name: Generated model routing selectors
@@ -412,8 +413,9 @@ jobs:
         # it mean something.
         if: ${{ !cancelled() }}
         run: >-
-          cargo test --locked --release -p rspice-veriloga --test cfg_derivatives
-          the_whole_corpus_matches_complex_step -- --ignored --nocapture
+          python3 tools/ci/checked_tests.py --require cfg_derivatives=1 --
+          cargo test --locked --release -p rspice-veriloga --test cfg_derivatives --
+          the_whole_corpus_matches_complex_step_at_drawn_bias_points --ignored --nocapture --test-threads=1
       - name: Shipped models execute through the native x64 device route
         # These probes parse and compile every shipped CMC Verilog-A source,
         # construct the production VerilogADevice, and reject any interpreter
@@ -454,9 +456,9 @@ jobs:
         env:
           RUST_MIN_STACK: "67108864"
         run: >-
-          cargo test --locked --release -p rspice-veriloga --features native --lib
-          shipped_model_machine_code_census_digest
-          -- --ignored --nocapture --test-threads=1
+          python3 tools/ci/checked_tests.py --require rspice_veriloga=1 --
+          cargo test --locked --release -p rspice-veriloga --features native --lib --
+          shipped_model_machine_code_census_digest --ignored --nocapture --test-threads=1
       - name: Core library units against the generated catalog
         # Debug, as `cargo test` builds these units everywhere else, so none of
         # the release tree above is shared. The device library's units hold
@@ -518,6 +520,7 @@ jobs:
           --require generated=generated_bsimsoi461_routing::
           --require generated=generated_envelope::
           --require generated=generated_multiplicity::
+          --require generated=generated_builtin_allocates_internal_nodes_from_metadata
           --require generated=compact_model_routing::
           --require generated=generated_hb:: --
           cargo test --locked --release -p rspice-core --features veriloga,veriloga-builtins
