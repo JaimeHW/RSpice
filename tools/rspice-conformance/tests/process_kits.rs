@@ -13,7 +13,8 @@
 //! fetches each, pinned to one release, into `process-kits` in the target
 //! directory (or `RSPICE_PROCESS_KITS_DIR`), and reads it from there after.
 //! A kit that cannot be fetched (no network, no curl, tar or git) is skipped
-//! and the test says which and why.
+//! and the test says which and why. RSPICE_PROCESS_KITS_REQUIRED=1 in the
+//! dedicated job makes either a missing input or a disabled compiler fatal.
 //!
 //! The stored references (`tests/process-kits/`) are ngspice 46 with
 //! `RELTOL=1e-6 VNTOL=1e-9 ABSTOL=1e-15`: at its default tolerances
@@ -26,6 +27,7 @@
 
 use rspice_core::engine::{Engine, SimulationConfig};
 use rspice_core::netlist::Netlist;
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -151,9 +153,51 @@ fn gf180mcu_runs_over_its_corners_and_monte_carlo_as_ngspice_does() {
     check_kit(&kit);
 }
 
+// Acquire both pinned kits before running a strict comparison. The local
+// path retains the ability to run just one kit without fetching the other.
+fn required_kits() -> Option<&'static (PathBuf, PathBuf)> {
+    static KITS: std::sync::OnceLock<(PathBuf, PathBuf)> = std::sync::OnceLock::new();
+    if std::env::var("RSPICE_PROCESS_KITS_REQUIRED").as_deref() != Ok("1") {
+        return None;
+    }
+    Some(KITS.get_or_init(|| {
+        assert!(compiles_verilog_a(), "IHP requires verilog-digital");
+        let sky = fetched_sky130().expect("pinned SKY130 kit");
+        let ihp = fetched_ihp().expect("pinned IHP kit");
+        for path in [
+            sky.join("libs.tech/ngspice/sky130.lib.spice"),
+            ihp.join("libs.tech/ngspice/models/cornerMOSlv.lib"),
+            ihp.join("libs.tech/ngspice/models/cornerRES.lib"),
+            ihp.join("libs.tech/verilog-a/psp103/psp103.va"),
+            ihp.join("libs.tech/verilog-a/r3_cmc/r3_cmc.va"),
+        ] {
+            assert!(
+                path.is_file(),
+                "missing required kit input {}",
+                path.display()
+            );
+        }
+        eprintln!("process kits: {SKY130_RELEASE} IHP {IHP_COMMIT}");
+        (sky, ihp)
+    }))
+}
+
+fn ihp_root() -> Option<PathBuf> {
+    if let Some((_, ihp)) = required_kits() {
+        return Some(ihp.clone());
+    }
+    if !compiles_verilog_a() {
+        println!("IHP SG13G2 skipped: missing Verilog-A compiler (feature verilog-digital)");
+        return None;
+    }
+    fetched_ihp()
+        .inspect_err(|why| println!("IHP SG13G2 skipped: {why}"))
+        .ok()
+}
+
 #[test]
 fn sky130_runs_over_its_corners_and_monte_carlo_as_ngspice_does() {
-    let root = match fetched_sky130() {
+    let root = match required_kits().map_or_else(fetched_sky130, |(sky, _)| Ok(sky.clone())) {
         Ok(root) => root,
         Err(why) => {
             println!("SKY130 skipped: {why}");
@@ -169,18 +213,8 @@ fn sky130_runs_over_its_corners_and_monte_carlo_as_ngspice_does() {
 
 #[test]
 fn ihp_sg13g2_runs_its_own_verilog_a_over_its_corners_and_monte_carlo_as_ngspice_does() {
-    if !compiles_verilog_a() {
-        println!(
-            "IHP SG13G2 skipped: this build has no Verilog-A compiler (feature verilog-digital)"
-        );
+    let Some(root) = ihp_root() else {
         return;
-    }
-    let root = match fetched_ihp() {
-        Ok(root) => root,
-        Err(why) => {
-            println!("IHP SG13G2 skipped: {why}");
-            return;
-        }
     };
     let kit = Kit {
         name: KitName::Ihp,
@@ -194,18 +228,8 @@ fn ihp_sg13g2_runs_its_own_verilog_a_over_its_corners_and_monte_carlo_as_ngspice
 /// sheet-resistance sections.
 #[test]
 fn ihp_sg13g2_resistors_run_its_own_r3_cmc_as_ngspice_does() {
-    if !compiles_verilog_a() {
-        println!(
-            "IHP SG13G2 skipped: this build has no Verilog-A compiler (feature verilog-digital)"
-        );
+    let Some(root) = ihp_root() else {
         return;
-    }
-    let root = match fetched_ihp() {
-        Ok(root) => root,
-        Err(why) => {
-            println!("IHP SG13G2 skipped: {why}");
-            return;
-        }
     };
     let reference = Table::read(&references().join("ihp-sg13g2-resistors.tsv"));
     let mut failures = Vec::new();
@@ -618,7 +642,16 @@ fn fetched_sky130() -> Result<PathBuf, String> {
     if !folder.join(".fetched").is_file() {
         std::fs::create_dir_all(&folder)
             .map_err(|error| format!("{} could not be made: {error}", folder.display()))?;
-        for asset in ["common.tar.zst", "sky130_fd_pr.tar.zst"] {
+        for (asset, digest) in [
+            (
+                "common.tar.zst",
+                "c7c155596a1fd1fcf6d5414dfcffcbbcf4e35b2b33160af97f4340e763c97406",
+            ),
+            (
+                "sky130_fd_pr.tar.zst",
+                "41dc9098541ed3329eba4ec7f5dfd1422eb09e94b623ea1f6dc3895f9ccebf63",
+            ),
+        ] {
             let archive = folder.join(asset);
             let url = format!(
                 "https://github.com/efabless/volare/releases/download/{SKY130_RELEASE}/{asset}"
@@ -628,6 +661,10 @@ fn fetched_sky130() -> Result<PathBuf, String> {
                 .arg(&archive)
                 .arg(&url))
             .and_then(|()| {
+                let bytes = std::fs::read(&archive).map_err(|err| err.to_string())?;
+                if format!("{:x}", Sha256::digest(bytes)) != digest {
+                    return Err(format!("unexpected {asset} digest for {SKY130_RELEASE}"));
+                }
                 run(Command::new(tar())
                     .arg("-xf")
                     .arg(&archive)

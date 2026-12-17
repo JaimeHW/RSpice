@@ -129,10 +129,10 @@ jobs:
         shell: bash
         run: |
           cargo test --locked --release -p rspice-conformance --no-run \
-            --test execution_corpora --test panic_gate --test ngspice_regression \
+            --test execution_corpora --test panic_gate --test ngspice_regression --test process_kits \
             --message-format=json-render-diagnostics > "$RUNNER_TEMP/tests.json"
           mkdir -p target/release/nightly
-          for suite in execution_corpora panic_gate ngspice_regression; do
+          for suite in execution_corpora panic_gate ngspice_regression process_kits; do
             exe=$(jq -ers --arg suite "$suite" '
               [.[] | select(.reason == "compiler-artifact" and .target.kind == ["test"]
                            and .target.name == $suite and .executable) | .executable]
@@ -171,6 +171,9 @@ jobs:
           - suite: ngspice
             target: ngspice_regression
             required: test_full_ngspice_suite_summary
+          - suite: process-kits
+            target: process_kits
+            required: sky130_runs_over_its_corners_and_monte_carlo_as_ngspice_does
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -186,6 +189,8 @@ jobs:
           RSPICE_EXECUTION_EXTENDED: "1"
           RSPICE_EXECUTION_DECK_TIMEOUT_MS: "900000"
           RSPICE_EXECUTION_VERBOSE: "1"
+          RSPICE_PROCESS_KITS_REQUIRED: "1"
+          RSPICE_PROCESS_KITS_DIR: ${{ runner.temp }}/process-kits
           REQUIRED: ${{ matrix.required }}
           TARGET: ${{ matrix.target }}
         run: |
@@ -194,8 +199,13 @@ jobs:
           chmod +x "$bin" "$GITHUB_WORKSPACE/target/release/rspice-ngspice-case-runner"
           args=()
           if [[ "$TARGET" == execution_corpora ]]; then args=(--exact "$REQUIRED"); fi
+          if [[ "$TARGET" == process_kits ]]; then args=(sky130_ ihp_sg13g2_); fi
           "$bin" "${args[@]}" --list > "$RUNNER_TEMP/discovered"
           grep -Fx "$REQUIRED: test" "$RUNNER_TEMP/discovered"
+          if [[ "$TARGET" == process_kits ]]; then
+            grep -Fx "ihp_sg13g2_runs_its_own_verilog_a_over_its_corners_and_monte_carlo_as_ngspice_does: test" "$RUNNER_TEMP/discovered"
+            grep -Fx "ihp_sg13g2_resistors_run_its_own_r3_cmc_as_ngspice_does: test" "$RUNNER_TEMP/discovered"
+          fi
           "$bin" "${args[@]}" --nocapture --test-threads 1 2>&1 | tee "$GITHUB_WORKSPACE/conformance.log"
           grep -E '^test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored;' "$GITHUB_WORKSPACE/conformance.log"
       - name: Upload conformance log
