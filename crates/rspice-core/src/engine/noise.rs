@@ -138,9 +138,22 @@ impl Engine {
         vdmos: &crate::device::Vdmos,
         solution: &[Value],
         noise_sources: &mut Vec<NoiseSource>,
+        absolute_temperatures: &mut HashMap<crate::analysis::NoiseSourceIdentity, Value>,
     ) -> Result<(), SimulationError> {
         const VDMOS_OXIDE_CAPACITANCE: Value = 3.9 * 8.854214871e-12 / 1e-7;
         let op = vdmos.noise_operating_point(solution);
+        let mut thermal = |mechanism: &str, pos, neg, resistance| {
+            let mut source =
+                NoiseSource::thermal(vdmos.name.clone(), pos, neg, resistance).with_identity(
+                    crate::analysis::NoiseSourceIdentity::mechanism(&vdmos.name, mechanism),
+                );
+            if let Some(offset) = vdmos.noise_temperature_offset {
+                source.temperature_offset = offset;
+            } else {
+                absolute_temperatures.insert(source.identity.clone(), vdmos.d1_temperature_kelvin);
+            }
+            source
+        };
         for (mechanism, resistor) in [
             ("RD", op.drain_resistor),
             ("RS", op.source_resistor),
@@ -148,13 +161,7 @@ impl Engine {
             ("RB", op.body_diode_resistor),
         ] {
             if let Some((node_pos, node_neg, resistance)) = resistor {
-                noise_sources.push(
-                    NoiseSource::thermal(vdmos.name.clone(), node_pos, node_neg, resistance)
-                        .with_identity(crate::analysis::NoiseSourceIdentity::mechanism(
-                            &vdmos.name,
-                            mechanism,
-                        )),
-                );
+                noise_sources.push(thermal(mechanism, node_pos, node_neg, resistance));
             }
         }
         if let Some((drain, junction, current)) = op.body_diode_junction
@@ -171,11 +178,7 @@ impl Engine {
         let conductance =
             Self::checked_noise_product(&label, 2.0 / 3.0, op.transconductance.abs())?;
         if let Some(resistance) = Self::noise_resistance_from_conductance(&label, conductance)? {
-            noise_sources.push(
-                NoiseSource::thermal(vdmos.name.clone(), drain, source, resistance).with_identity(
-                    crate::analysis::NoiseSourceIdentity::mechanism(&vdmos.name, "ID"),
-                ),
-            );
+            noise_sources.push(thermal("ID", drain, source, resistance));
         }
         if vdmos.flicker_kf != 0.0 {
             noise_sources.push(Self::semiconductor_flicker_source(
@@ -3032,7 +3035,12 @@ impl Engine {
         // `vdmosnoi.c` leaves both out; a resistor is noisy in every dialect.
         // The body diode's shot noise, 2q·|I|, is QSPICE's alone.
         for vdmos in &circuit.vdmoses.devices {
-            Self::append_vdmos_noise_sources(vdmos, dc_solution, &mut noise_sources)?;
+            Self::append_vdmos_noise_sources(
+                vdmos,
+                dc_solution,
+                &mut noise_sources,
+                &mut absolute_temperatures,
+            )?;
         }
 
         // A ranked contributor row is named after the mechanism its source

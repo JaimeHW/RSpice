@@ -333,7 +333,12 @@ impl<'a> NativeNoiseWaveforms<'a> {
             if self.circuit.device_is_noiseless(&device.name) {
                 continue;
             }
-            Engine::append_vdmos_noise_sources(device, solution, &mut self.elementary)?;
+            Engine::append_vdmos_noise_sources(
+                device,
+                solution,
+                &mut self.elementary,
+                &mut self.temperatures,
+            )?;
         }
         Engine::configure_noise_physical_constants(
             &mut self.elementary,

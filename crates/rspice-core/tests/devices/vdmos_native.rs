@@ -2661,6 +2661,65 @@ const VDMOS_NOISE_NGSPICE46: [[f64; 6]; 6] = [
 ];
 
 #[test]
+fn vdmos_thermal_sources_use_the_instance_temperature() {
+    let run = |temperature, instance: &str, extra: &str| {
+        let net = Netlist::parse(&format!(
+            "VDMOS thermal sources\nVDD vdd 0 12\nVIN g 0 DC 3 AC 1\nRL vdd d 100 noiseless\n\
+             M1 d g 0 0 vd {instance}\n.model vd VDMOS(VTO=2 KP=.5 RG=1k LAMBDA=.01 {extra})\n.end\n"
+        )).unwrap();
+        let engine = Engine::new(SimulationConfig {
+            temperature,
+            ..Default::default()
+        });
+        engine
+            .run_noise_named_with_input_source_and_abort(
+                &net,
+                "d",
+                None,
+                "VIN",
+                &[1e3],
+                temperature,
+                &NoAbort,
+            )
+            .unwrap()
+            .remove(0)
+    };
+    for ambient in [300.15, 400.15] {
+        let asd = run(ambient, "TEMP=127", "").input_referred_density.sqrt();
+        assert!(
+            (asd / 4.71311e-9 - 1.0).abs() < 1e-3,
+            "{ambient} K: {asd:e}"
+        );
+    }
+    // A finite CJO lets body-series resistance noise couple to the output.
+    let all = "RD=1 RS=1 RB=1 CJO=1u";
+    let hot = run(400.15, "", all);
+    for (ambient, instance) in [
+        (300.15, "TEMP=127"),
+        (300.15, "DTEMP=100"),
+        (400.15, "TEMP=127"),
+    ] {
+        let point = run(ambient, instance, all);
+        for name in ["RD", "RS", "RG", "RB", "ID"] {
+            let density = |point: &rspice_core::analysis::NoiseResult| {
+                point
+                    .contributions
+                    .iter()
+                    .find(|c| c.identity.mechanism.as_deref() == Some(name))
+                    .unwrap_or_else(|| panic!("missing {name}"))
+                    .output_contribution
+            };
+            let expected = density(&hot);
+            let actual = density(&point);
+            assert!(
+                expected > 0.0 && (actual / expected - 1.0).abs() < 1e-8,
+                "{name} {instance}: {actual:e} vs {expected:e}"
+            );
+        }
+    }
+}
+
+#[test]
 fn ngspice_vdmos_noise_matches_the_ngspice46_oracle() {
     let deck = "* vdmos noise\n\
                 vdd vdd 0 dc 12\n\

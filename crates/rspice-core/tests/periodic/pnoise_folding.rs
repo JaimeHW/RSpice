@@ -1537,3 +1537,19 @@ fn gshunt_neither_generates_nor_attenuates_periodic_noise() {
         );
     }
 }
+
+#[test]
+fn periodic_thermal_noise_follows_the_devices_temperature() {
+    let (vdmos, _) = stationary_noise_across_carriers(
+        "V1 g 0 DC 3 AC 1\nVDD vdd 0 12\nRL vdd out 100 noiseless\n\
+         M1 out g 0 0 vd TEMP=127\n.model vd VDMOS(VTO=2 KP=.5 RG=1k LAMBDA=.01)",
+    );
+    assert!(vdmos > 0.0);
+    for instance in ["TEMP=77", "DTEMP=50"] {
+        let (diode, _) = stationary_noise_across_carriers(&format!(
+            "V1 in 0 DC 0 AC 1\nR1 in out 1k noiseless\nD1 out 0 dm {instance}\n\
+             .model dm D(IS=1f RS=1k CJO=1u)"
+        ));
+        assert!(diode > 0.0);
+    }
+}

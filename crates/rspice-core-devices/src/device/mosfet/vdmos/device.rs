@@ -343,6 +343,9 @@ pub struct Vdmos {
     pub d1_tnom_kelvin: Value,
     /// Active D1 drain-source diode temperature (K).
     pub d1_temperature_kelvin: Value,
+    /// Thermal noise follows the analysis temperature plus this DTEMP.
+    /// None selects the absolute device temperature given by instance TEMP.
+    pub noise_temperature_offset: Option<Value>,
     /// Boltzmann's constant and the electron charge of the simulator the
     /// card's dialect follows, which its junction laws read.
     physical_constants: PhysicalConstants,
@@ -564,6 +567,7 @@ impl Vdmos {
             d1_xti: 3.0,
             d1_tnom_kelvin: 300.15,
             d1_temperature_kelvin: 300.15,
+            noise_temperature_offset: Some(0.0),
             physical_constants: PhysicalConstants::CODATA_2018,
             d1_bv: 1.0e99,
             d1_ibv: 1.0e-3,

@@ -914,12 +914,19 @@ impl Engine {
             .map(crate::constants::celsius_to_kelvin)
             .unwrap_or(default_tnom_kelvin);
         let temp_kelvin = if let Some(temp_celsius) = instance_param(instance_params, &["TEMP"]) {
+            vdmos.noise_temperature_offset = None;
             crate::constants::celsius_to_kelvin(temp_celsius)
-        } else if let Some(dtemp) = instance_param(instance_params, &["DTEMP"]) {
-            circuit_temperature_kelvin + dtemp
         } else {
-            circuit_temperature_kelvin
+            let dtemp = instance_param(instance_params, &["DTEMP"]).unwrap_or(0.0);
+            vdmos.noise_temperature_offset = Some(dtemp);
+            circuit_temperature_kelvin + dtemp
         };
+        if !temp_kelvin.is_finite() || temp_kelvin <= 0.0 {
+            return Err(SimulationError::Circuit(format!(
+                "VDMOS '{}' TEMP/DTEMP gives an invalid temperature {temp_kelvin} K",
+                element.name
+            )));
+        }
         vdmos.set_temperature(temp_kelvin, tnom_kelvin);
         vdmos.set_bulk_node(_bulk);
 
