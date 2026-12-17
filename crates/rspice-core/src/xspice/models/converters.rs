@@ -828,6 +828,10 @@ impl CodeModel for MultiBitDac {
         Ok(())
     }
 
+    fn starts_from_operating_point(&self) -> bool {
+        true
+    }
+
     fn evaluate(&self, ctx: &mut CmContext) -> CmResult<()> {
         let reading = dac_reading(ctx)?;
         let commit = ctx.evaluation_phase() != EvaluationPhase::RollbackableProbe;
@@ -920,6 +924,40 @@ impl CodeModel for MultiBitDac {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejected_dac_probe_does_not_move_clock_latch_or_settling_history() {
+        use crate::xspice::{AnalysisType, InputValue};
+        let mut ctx = CmContext::new();
+        ctx.analysis = AnalysisType::Transient;
+        ctx.set_port_width("in", 1);
+        ctx.set_param("vmax", 1.0);
+        ctx.set_param("settle", 1.0);
+        ctx.set_input("in", InputValue::DigitalVector(vec![DigitalValue::one()]));
+        ctx.set_input_digital("clk", DigitalValue::zero());
+        MultiBitDac.init(&mut ctx).unwrap();
+        MultiBitDac.evaluate(&mut ctx).unwrap();
+        ctx.advance_state();
+        assert_eq!(ctx.state_prev(DAC_LATCHED), 1.0);
+
+        ctx.time = 2.0;
+        ctx.set_input("in", InputValue::DigitalVector(vec![DigitalValue::zero()]));
+        ctx.set_input_digital("clk", DigitalValue::one());
+        ctx.set_evaluation_phase(EvaluationPhase::RollbackableProbe);
+        MultiBitDac.evaluate(&mut ctx).unwrap();
+        assert_eq!(ctx.int_state(DAC_PREV_CLK), 0);
+        assert_eq!(ctx.state(DAC_LATCHED), 1.0);
+        assert_eq!(ctx.state(DAC_TARGET), 0.5);
+        assert_eq!(ctx.state(DAC_START_TIME), 0.0);
+
+        // Retrying the same edge must still latch the new word.
+        ctx.set_evaluation_phase(EvaluationPhase::AcceptedStep);
+        MultiBitDac.evaluate(&mut ctx).unwrap();
+        assert_eq!(ctx.state(DAC_LATCHED), 0.0);
+        assert_eq!(ctx.state(DAC_TARGET), 0.0);
+        assert_eq!(ctx.state(DAC_START_TIME), 2.0);
+        assert_eq!(ctx.state(DAC_START_VALUE), 0.5);
+    }
 
     fn transfer(width: usize, coding: Coding) -> Transfer {
         Transfer {

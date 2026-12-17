@@ -1009,6 +1009,12 @@ pub trait CodeModel: Send + Sync {
     /// Can be used to allocate internal state, validate parameters, etc.
     fn init(&self, ctx: &mut super::CmContext) -> CmResult<()>;
 
+    /// Whether the converged operating-point state is also this model's
+    /// initial transient history. Other models keep the history set by init.
+    fn starts_from_operating_point(&self) -> bool {
+        false
+    }
+
     /// Evaluate the model
     ///
     /// Called during simulation to compute outputs from inputs.
