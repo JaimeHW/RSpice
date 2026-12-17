@@ -79,6 +79,51 @@ fn dc_temperature_reaches_both_folded_and_behavioral_expressions() {
 }
 
 #[test]
+fn inductor_shunts_span_the_external_terminals() {
+    let engine = Engine::default();
+    let op = engine.run_dc_op(&deck("ind_dc.cir")).unwrap();
+    assert!((op.try_voltage_named("out").unwrap() - 1. / 3.).abs() < 1e-10);
+    assert!((op.branch_current_named("V1").unwrap() + 1. / 15.).abs() < 1e-10);
+    let explicit = Netlist::parse(
+        "explicit parasitics\nV1 in 0 AC 1\nR1 in out 10\nRs out x 10\n\
+         L1 x 0 1n Rser=0\nRp out 0 10\nCp out 0 1n\n.end\n",
+    )
+    .unwrap();
+    compare_ac(&deck("par_topo.cir"), &explicit, &[10., 1e9]);
+}
+
+fn compare_ac(actual: &Netlist, reference: &Netlist, frequencies: &[f64]) {
+    let response = |netlist| {
+        Engine::default()
+            .run_ac(netlist, frequencies)
+            .unwrap()
+            .into_iter()
+            .map(|p| {
+                let out = p.node_names.iter().position(|name| name == "OUT").unwrap();
+                let input = p.branch_names.iter().position(|name| name == "V1").unwrap();
+                (p.voltages[out], p.currents[input])
+            })
+            .collect::<Vec<_>>()
+    };
+    let a = response(actual);
+    let b = response(reference);
+    assert_eq!(a.len(), frequencies.len());
+    assert_eq!(a.len(), b.len());
+    for ((v, i), (v_ref, i_ref)) in a.into_iter().zip(b) {
+        assert!((v - v_ref).norm() < 1e-9);
+        assert!((i - i_ref).norm() < 1e-9);
+    }
+}
+
+#[test]
+fn an_authored_node_cannot_short_a_private_series_node() {
+    let circuit =
+        Netlist::parse("collision\nV1 a 0 1\nL1 a 0 1m Rser=10\nR1 L1#SER 0 1k\n.end\n").unwrap();
+    let error = rspice_core::netlist::flatten_netlist(&circuit).unwrap_err();
+    assert!(error.to_string().contains("L1#SER"), "{error}");
+}
+
+#[test]
 fn multiplied_current_sweep() {
     check_sweep("dcm.cir", "a", &[0., 0.001, 0.002], &[0., 4., 8.]);
 }

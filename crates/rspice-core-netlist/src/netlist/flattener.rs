@@ -1047,15 +1047,19 @@ impl<'a> Flattener<'a> {
         struct Reservation {
             spelling: String,
             owner: String,
+            series: bool,
         }
 
         let mut reservations = HashMap::<String, Reservation>::new();
-        let mut reserve = |node: &str, owner: &str| -> Result<(), ParseWithAbortError> {
+        let mut reserve = |node: &str,
+                           owner: &str,
+                           series: bool|
+         -> Result<(), ParseWithAbortError> {
             if self.ground_policy.is_ground(node) {
                 return Err(ParseError::Syntax {
                     line: 0,
                     message: format!(
-                        "generated dynamic source '{}' attempted to reserve ground as an internal node",
+                        "generated element '{}' attempted to reserve ground as an internal node",
                         owner
                     ),
                 }
@@ -1079,6 +1083,7 @@ impl<'a> Flattener<'a> {
                     Reservation {
                         spelling: node.to_string(),
                         owner: owner.to_string(),
+                        series,
                     },
                 );
             }
@@ -1088,6 +1093,22 @@ impl<'a> Flattener<'a> {
         for (index, element) in elements.iter().enumerate() {
             poll_parse_abort(abort, index)?;
             match &element.provenance {
+                super::ElementProvenance::GeneratedPassiveHelper {
+                    owner,
+                    role: super::GeneratedPassiveHelperRole::SeriesResistance,
+                } => {
+                    // A series helper runs from the external terminal to
+                    // the private node shared with its authored owner.
+                    if let [outside, inside] = element.nodes.as_slice() {
+                        if outside.eq_ignore_ascii_case(inside) {
+                            return Err(ParseError::Syntax {
+                                line: 0,
+                                message: format!("internal series node '{inside}' collides with a terminal of '{owner}'"),
+                            }.into());
+                        }
+                        reserve(inside, owner, true)?;
+                    }
+                }
                 super::ElementProvenance::GeneratedDynamicInternalNode { owner, node, .. }
                 | super::ElementProvenance::GeneratedFrequencyResponseInput {
                     owner, node, ..
@@ -1110,12 +1131,12 @@ impl<'a> Flattener<'a> {
                         }
                         .into());
                     }
-                    reserve(node, owner)?;
+                    reserve(node, owner, false)?;
                 }
                 super::ElementProvenance::GeneratedDynamicStateDerivative { owner, .. } => {
                     for node in &element.nodes {
                         if !self.ground_policy.is_ground(node) {
-                            reserve(node, owner)?;
+                            reserve(node, owner, false)?;
                         }
                     }
                 }
@@ -1130,7 +1151,8 @@ impl<'a> Flattener<'a> {
         for (element_index, element) in elements.iter().enumerate() {
             poll_parse_abort(abort, elements.len().saturating_add(element_index))?;
             let generated_owner = match &element.provenance {
-                super::ElementProvenance::GeneratedDynamicInternalNode { owner, .. }
+                super::ElementProvenance::GeneratedPassiveHelper { owner, .. }
+                | super::ElementProvenance::GeneratedDynamicInternalNode { owner, .. }
                 | super::ElementProvenance::GeneratedDynamicStateDerivative { owner, .. }
                 | super::ElementProvenance::GeneratedFrequencyResponseInput { owner, .. }
                 | super::ElementProvenance::GeneratedFrequencyResponseOutput { owner, .. }
@@ -1146,6 +1168,19 @@ impl<'a> Flattener<'a> {
                 let Some(reservation) = reservations.get(&node.to_ascii_uppercase()) else {
                     return Ok(());
                 };
+                if reservation.series
+                    && element.name.eq_ignore_ascii_case(&reservation.owner)
+                    && element
+                        .nodes
+                        .first()
+                        .is_some_and(|pos| pos.eq_ignore_ascii_case(node))
+                    && element
+                        .nodes
+                        .get(1)
+                        .is_some_and(|neg| !neg.eq_ignore_ascii_case(node))
+                {
+                    return Ok(());
+                }
                 if generated_owner
                     .is_some_and(|owner| owner.eq_ignore_ascii_case(&reservation.owner))
                 {

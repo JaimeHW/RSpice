@@ -890,9 +890,15 @@ fn expand_passive_parasitics(
     let rser_params = helper_params();
     let rpar_params = helper_params();
 
+    // An inductor's winding resistance is inside both the parallel loss
+    // and the terminal capacitance. Capture the outside before splitting.
+    let mut shunt_terminal = None;
     if let Some((rser, rser_expr)) = take_parasitic(&mut params, "RSER") {
         let internal = format!("{tag}#SER");
         let outer_pos = std::mem::replace(&mut nodes[0], internal.clone());
+        if tag.starts_with('L') {
+            shunt_terminal = Some(outer_pos.clone());
+        }
         elements.push(Element {
             name: format!("R{tag}#SER"),
             kind: ElementKind::Resistor {
@@ -910,6 +916,7 @@ fn expand_passive_parasitics(
         });
     }
 
+    let shunt_pos = shunt_terminal.as_ref().unwrap_or(&nodes[0]);
     if let Some((rpar, rpar_expr)) = take_parasitic(&mut params, "RPAR") {
         elements.push(Element {
             name: format!("R{tag}#PAR"),
@@ -920,7 +927,7 @@ fn expand_passive_parasitics(
                 instance_params: rpar_params,
                 deferred_params: Vec::new(),
             },
-            nodes: vec![nodes[0].clone(), nodes[1].clone()],
+            nodes: vec![shunt_pos.clone(), nodes[1].clone()],
             provenance: ElementProvenance::GeneratedPassiveHelper {
                 owner: name.to_string(),
                 role: GeneratedPassiveHelperRole::ParallelResistance,
@@ -939,7 +946,7 @@ fn expand_passive_parasitics(
                 instance_params: Vec::new(),
                 deferred_params: Vec::new(),
             },
-            nodes: vec![nodes[0].clone(), nodes[1].clone()],
+            nodes: vec![shunt_pos.clone(), nodes[1].clone()],
             provenance: ElementProvenance::GeneratedPassiveHelper {
                 owner: name.to_string(),
                 role: GeneratedPassiveHelperRole::ParallelCapacitance,
