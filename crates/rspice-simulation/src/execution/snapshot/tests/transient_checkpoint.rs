@@ -448,9 +448,7 @@ fn transient_checkpoint_typed_noise_draft_runs_and_continues_the_same_realizatio
     stale.executable_netlist = stale
         .executable_netlist
         .replace("NOISESEED=97", "NOISESEED=98");
-    let error = PreparedRunSnapshot::new(stale)
-        .err()
-        .expect("changed noise card");
+    let error = PreparedRunSnapshot::new(stale).expect_err("changed noise card");
     assert!(error.message().contains("NOISESEED"), "{error}");
 
     let run = |input| {
@@ -531,7 +529,7 @@ fn transient_checkpoint_preserves_seeded_noise_and_rejects_a_changed_noise_law()
         "NOISEFMAX=5e8 NOISESEED=97",
         "",
     ] {
-        let error = resume(changed).err().expect("incompatible noise state");
+        let error = resume(changed).expect_err("incompatible noise state");
         assert!(
             error.message().contains("no selected checkpoint matches"),
             "{changed}: {error}"
