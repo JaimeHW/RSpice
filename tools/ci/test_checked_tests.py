@@ -1,0 +1,65 @@
+import copy
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+
+import check_native_census
+from checked_tests import stream, verify
+
+
+class Selection(unittest.TestCase):
+    def setUp(self):
+        self.artifacts = {Path("target/debug/deps/pkg-abc").resolve(): "pkg"}
+        self.output = ["     Running unittests src/lib.rs (target/debug/deps/pkg-abc)",
+                       "test model::one ... ok", "test model::two - should panic ... ok",
+                       "test manual ... ignored, needs input",
+                       "test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured;"]
+
+    @patch("checked_tests.subprocess.check_output", return_value="model::one: test\nmodel::two: test\nmanual: test\n")
+    def test_complete_or_fail_closed(self, _):
+        verify(self.output, self.artifacts, {"pkg": ["model::", "two", "2"]}, [])
+        for required, lines in [
+            ({"pkg": ["missing"]}, self.output),
+            ({"pkg": ["manual"]}, self.output),
+            ({"pkg": ["1"]}, self.output),
+            ({"pkg": [], "other": []}, self.output),
+            ({"pkg": []}, self.output[:-1]),
+            ({"pkg": []}, self.output + self.output),
+            ({"pkg": []}, self.output[:1] + ["test result: ok. 0 passed; 0 failed; 0 ignored;"]),
+            ({"pkg": []}, self.output[:2] + self.output[1:2] + self.output[3:]),
+        ]:
+            with self.subTest(required=required, output=lines), self.assertRaises(ValueError):
+                verify(lines, self.artifacts, required, [])
+
+    def test_nonzero_after_passing_subtotal(self):
+        with self.assertRaises(subprocess.CalledProcessError):
+            list(stream([sys.executable, "-c", f"print({self.output[-1]!r}); exit(7)"], {}))
+
+
+class Census(unittest.TestCase):
+    def test_exact_device_pairs(self):
+        devices = [{"package_name": n, "module_name": n, "folder_name": n} for n in "ab"]
+        records = [{"event": "inventory", "test": "jit", "debug_assertions": False,
+                    "declared": ["a", "b"], "selected": ["a", "b"]}]
+        for n in "ab":
+            records.extend([{"event": "started", "model": n, "package": n, "module": n, "variant": n},
+                            {"event": "finished", "model": n, "status": "passed"}])
+        records.append({"event": "summary", "test": "jit", "complete": True, "declared_count": 2,
+                        "attempted": 2, "passed": 2, "failed": 0, "failed_models": []})
+        check_native_census.check(records, devices)
+        for i, edits in [(0, {"debug_assertions": True}), (3, {"package": "extra"}),
+                         (3, {"package": "a", "module": "a", "variant": "a"}),
+                         (2, {"status": "failed"}), (4, {"model": "a"}), (-1, {"complete": False})]:
+            changed = copy.deepcopy(records)
+            changed[i].update(edits)
+            with self.assertRaises(ValueError):
+                check_native_census.check(changed, devices)
+        for malformed in (records[:-1], records + records, [{}] * len(records)):
+            with self.assertRaises((KeyError, ValueError)):
+                check_native_census.check(malformed, devices)
+
+
+if __name__ == "__main__":
+    unittest.main()

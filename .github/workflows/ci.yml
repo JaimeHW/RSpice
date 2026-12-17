@@ -53,6 +53,9 @@ jobs:
       - name: Test skip gate regression tests
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         run: python3 tools/ci/test_check_test_skips.py
+      - name: Native test selection and census fixtures
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        run: python3 tools/ci/test_checked_tests.py
       - name: CI configuration tests
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: |
@@ -412,12 +415,12 @@ jobs:
         with:
           cache: test-linux-native
       - name: Verify portable Verilog math bit patterns
-        run: 'cargo test --locked -p rspice-veriloga-runtime --lib math::tests::'
+        run: '${{ runner.os == ''Windows'' && ''python'' || ''python3'' }} tools/ci/checked_tests.py --require rspice_veriloga_runtime=math::tests:: -- cargo test --locked -p rspice-veriloga-runtime --lib -- math::tests::'
       - name: Test Verilog-A native JIT units (Linux x64)
         run: |
           cargo test --locked -p rspice-veriloga --features native --test branch_matrix --test expression_semantics -- --test-threads=1
-          cargo test --locked -p rspice-veriloga --features native --lib native:: -- --test-threads=1
-          cargo test --locked -p rspice-veriloga --release --features native --lib native:: -- --test-threads=1
+          python3 tools/ci/checked_tests.py --require rspice_veriloga=native:: -- cargo test --locked -p rspice-veriloga --features native --lib -- native:: --test-threads=1
+          python3 tools/ci/checked_tests.py --require rspice_veriloga=native:: -- cargo test --locked -p rspice-veriloga --release --features native --lib -- native:: --test-threads=1
       # The same gated targets as `test-linux-veriloga`, compiled against the
       # x64 JIT instead of the bytecode interpreter: the two routes lower the
       # same modules through different back ends, so a suite that passes on one
@@ -506,7 +509,7 @@ jobs:
         run: cargo check --locked --workspace
       - name: Verify portable Verilog math bit patterns
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
-        run: 'cargo test --locked -p rspice-veriloga-runtime --lib math::tests::'
+        run: '${{ runner.os == ''Windows'' && ''python'' || ''python3'' }} tools/ci/checked_tests.py --require rspice_veriloga_runtime=math::tests:: -- cargo test --locked -p rspice-veriloga-runtime --lib -- math::tests::'
       - name: Test Verilog-A native branch stamps and derivatives (Windows x64)
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: cargo test --locked -p rspice-veriloga --features native --test branch_matrix --test expression_semantics -- --test-threads=1
@@ -530,11 +533,11 @@ jobs:
       - name: Verilog-A native JIT units (debug)
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: >-
-          cargo test --locked -p rspice-veriloga --features native --lib native:: -- --test-threads=1
+          ${{ runner.os == 'Windows' && 'python' || 'python3' }} tools/ci/checked_tests.py --require rspice_veriloga=native:: -- cargo test --locked -p rspice-veriloga --features native --lib -- native:: --test-threads=1
       - name: Verilog-A native JIT units (release)
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: >-
-          cargo test --locked -p rspice-veriloga --release --features native --lib native:: -- --test-threads=1
+          ${{ runner.os == 'Windows' && 'python' || 'python3' }} tools/ci/checked_tests.py --require rspice_veriloga=native:: -- cargo test --locked -p rspice-veriloga --release --features native --lib -- native:: --test-threads=1
       - name: Verilog-A native JIT contract tests
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: cargo test --locked -p rspice-veriloga --features native-bytecode-contract-tests --test native_contract -- --test-threads=1
@@ -579,29 +582,17 @@ jobs:
         with:
           cache: test-macos-x64-native
       - name: Verify portable Verilog math bit patterns
-        run: 'cargo test --locked -p rspice-veriloga-runtime --lib math::tests::'
+        run: '${{ runner.os == ''Windows'' && ''python'' || ''python3'' }} tools/ci/checked_tests.py --require rspice_veriloga_runtime=math::tests:: -- cargo test --locked -p rspice-veriloga-runtime --lib -- math::tests::'
       - name: Test Verilog-A native JIT units
         run: |
           cargo test --locked -p rspice-veriloga --features native --test branch_matrix --test expression_semantics -- --test-threads=1
-          cargo test --locked -p rspice-veriloga --features native --lib native:: -- --test-threads=1
-          cargo test --locked -p rspice-veriloga --release --features native --lib native:: -- --test-threads=1
+          python3 tools/ci/checked_tests.py --require rspice_veriloga=native:: -- cargo test --locked -p rspice-veriloga --features native --lib -- native:: --test-threads=1
+          python3 tools/ci/checked_tests.py --require rspice_veriloga=native:: -- cargo test --locked -p rspice-veriloga --release --features native --lib -- native:: --test-threads=1
       - name: Test Intel macOS hardened-runtime JIT entitlements
-        shell: bash
-        run: |
-          set -euo pipefail
-          source_binary=$(find target/debug/deps -maxdepth 1 -type f -perm -111 -name 'rspice_veriloga-*' -print -quit)
-          test -n "$source_binary"
-          signed_binary="$RUNNER_TEMP/rspice-veriloga-x64-hardened-jit"
-          cp "$source_binary" "$signed_binary"
-          codesign --force --sign - --options runtime \
-            --entitlements crates/rspice-app/macos/RSpice.entitlements \
-            "$signed_binary"
-          codesign --verify --strict --verbose=2 "$signed_binary"
-          codesign --display --entitlements - "$signed_binary" > "$RUNNER_TEMP/x64-jit-entitlements.txt"
-          grep -Fqx $'\t[Key] com.apple.security.cs.allow-jit' "$RUNNER_TEMP/x64-jit-entitlements.txt"
-          grep -Fqx $'\t[Key] com.apple.security.cs.jit-write-allowlist' "$RUNNER_TEMP/x64-jit-entitlements.txt"
-          test "$(grep -Fxc $'\t\t[Bool] true' "$RUNNER_TEMP/x64-jit-entitlements.txt")" -eq 2
-          "$signed_binary" native::x64::tests::compile_model_with_canonical_ir_executes_mir_stamp_value --exact --test-threads=1
+        run: >-
+          python3 tools/ci/checked_tests.py --require rspice_veriloga
+          --hardened native::x64::tests::compile_model_with_canonical_ir_executes_mir_stamp_value --
+          cargo test --locked -p rspice-veriloga --features native --lib
       - name: Test Verilog-A core transient suite through the native JIT
         run: cargo test --locked -p rspice-core --features veriloga-native --test veriloga_transient -- --test-threads=1
       - name: Test Verilog-A native JIT contracts
@@ -657,7 +648,7 @@ jobs:
         if: ${{ !cancelled() && steps.arch.outcome == 'success' }}
         env:
           RUSTFLAGS: -D warnings
-        run: 'cargo test --locked -p rspice-veriloga-runtime --lib math::tests::'
+        run: '${{ runner.os == ''Windows'' && ''python'' || ''python3'' }} tools/ci/checked_tests.py --require rspice_veriloga_runtime=math::tests:: -- cargo test --locked -p rspice-veriloga-runtime --lib -- math::tests::'
       - name: Test native branch stamps and derivatives
         if: ${{ !cancelled() && steps.arch.outcome == 'success' }}
         env:
@@ -668,31 +659,21 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
         run: >-
-          cargo test --locked -p rspice-veriloga --features native --lib native:: -- --test-threads=1
+          ${{ runner.os == 'Windows' && 'python' || 'python3' }} tools/ci/checked_tests.py --require rspice_veriloga=native:: -- cargo test --locked -p rspice-veriloga --features native --lib -- native:: --test-threads=1
       - name: Verilog-A native JIT units (release)
         if: ${{ !cancelled() && steps.arch.outcome == 'success' }}
         env:
           RUSTFLAGS: -D warnings
         run: >-
-          cargo test --locked -p rspice-veriloga --release --features native --lib native:: -- --test-threads=1
+          ${{ runner.os == 'Windows' && 'python' || 'python3' }} tools/ci/checked_tests.py --require rspice_veriloga=native:: -- cargo test --locked -p rspice-veriloga --release --features native --lib -- native:: --test-threads=1
       - name: Test macOS hardened-runtime JIT entitlements
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          set -euo pipefail
-          source_binary=$(find target/debug/deps -maxdepth 1 -type f -perm -111 -name 'rspice_veriloga-*' -print -quit)
-          test -n "$source_binary"
-          signed_binary="$RUNNER_TEMP/rspice-veriloga-hardened-jit"
-          cp "$source_binary" "$signed_binary"
-          codesign --force --sign - --options runtime \
-            --entitlements crates/rspice-app/macos/RSpice.entitlements \
-            "$signed_binary"
-          codesign --verify --strict --verbose=2 "$signed_binary"
-          codesign --display --entitlements - "$signed_binary" > "$RUNNER_TEMP/jit-entitlements.txt"
-          grep -Fqx $'\t[Key] com.apple.security.cs.allow-jit' "$RUNNER_TEMP/jit-entitlements.txt"
-          grep -Fqx $'\t[Key] com.apple.security.cs.jit-write-allowlist' "$RUNNER_TEMP/jit-entitlements.txt"
-          test "$(grep -Fxc $'\t\t[Bool] true' "$RUNNER_TEMP/jit-entitlements.txt")" -eq 2
-          "$signed_binary" native::runtime::aarch64_tests::registered_dwarf_cfi_unwinds_through_generated_helper_frame --exact --test-threads=1
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.arch.outcome == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: >-
+          python3 tools/ci/checked_tests.py --require rspice_veriloga
+          --hardened native::runtime::aarch64_tests::registered_dwarf_cfi_unwinds_through_generated_helper_frame --
+          cargo test --locked -p rspice-veriloga --features native --lib
       - name: Test public host-native qualification report
         if: ${{ !cancelled() && steps.arch.outcome == 'success' }}
         env:
