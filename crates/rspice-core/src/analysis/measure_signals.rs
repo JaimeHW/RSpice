@@ -1710,6 +1710,18 @@ pub fn evaluate_tran_equation_measurements(
     let mut signals = retained_transient_signal_map(result);
     alias_projection.augment(&mut signals)?;
     insert_current_limits(result, &mut signals);
+    let outgoing = outgoing_expressions(
+        netlist,
+        &measurements_for_analysis(netlist, "TRAN"),
+        &result.time,
+        &signals,
+        &ResourceLimits::default(),
+        &NoAbort,
+    )
+    .map_err(|error| error.to_string())?;
+    for (name, waveform) in &outgoing {
+        signals.insert(outgoing_name(name), waveform);
+    }
     let evaluation = evaluate_equation_measurements_with_observations(
         netlist,
         "TRAN",
@@ -2119,6 +2131,28 @@ fn evaluate_tran_output_columns_with_abort(
             .map_err(|detail| {
                 output_request_error(first_request, OutputAnalysisKind::Tran, 0, None, detail)
             })?;
+        let outgoing = outgoing_expressions(
+            netlist,
+            &measurements_for_analysis(netlist, "TRAN"),
+            &result.time,
+            &measure_signals,
+            &limits,
+            abort,
+        )
+        .map_err(|error| match error {
+            SimulationError::Aborted => OutputProjectionError::Aborted,
+            SimulationError::ResourceLimit(limit) => OutputProjectionError::ResourceLimit(limit),
+            error => output_request_error(
+                first_request,
+                OutputAnalysisKind::Tran,
+                0,
+                None,
+                error.to_string(),
+            ),
+        })?;
+        for (name, waveform) in &outgoing {
+            measure_signals.insert(outgoing_name(name), waveform);
+        }
         printed::printed_real_measure_traces(
             netlist,
             OutputAnalysisKind::Tran,
@@ -8367,6 +8401,35 @@ mod tests {
             },
         )
         .expect("Xyce test netlist parses")
+    }
+
+    #[test]
+    fn finite_ramp_live_equations_and_print_use_the_same_one_sided_integral() {
+        let deck = xyce_netlist(
+            "* compound current\nV1 in 0 PWL(0 0 1u 0 1.001u 1 5u 1)\n\
+             R1 in 0 1k\nC1 in 0 1n\n.tran 0.1u 5u\n\
+             .meas tran charge INTEG I(C1)\n.meas tran qexpr INTEG {2*I(C1)}\n\
+             .meas tran qread EQN {qexpr}\n.print tran charge qexpr qread\n.end",
+        );
+        let result = crate::Engine::default()
+            .run_tran(&deck, 5e-6, 1e-7)
+            .unwrap();
+        let equations = evaluate_tran_equation_measurements(&deck, &result).unwrap();
+        let printed = evaluate_tran_output_requests_with_abort(
+            &deck,
+            &result,
+            ResourceLimits::default(),
+            &NoAbort,
+        )
+        .unwrap();
+        assert_eq!(equations.len(), 1);
+        assert_eq!(printed.len(), 3);
+        assert_eq!(printed[1].2, equations[0].values);
+        assert_eq!(printed[2].2, equations[0].values);
+        assert!((equations[0].values.last().unwrap() - 2e-9).abs() < 1e-14);
+        for (&charge, &doubled) in printed[0].2.iter().zip(&printed[1].2) {
+            assert!((2.0 * charge - doubled).abs() < 1e-14);
+        }
     }
 
     #[test]
