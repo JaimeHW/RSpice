@@ -211,7 +211,10 @@ pub use line::{SourceKind, comment_ranges, comment_start};
 use pspice_stim::*;
 pub(in crate::netlist) use root_scans::RootScansCell;
 use scoping::*;
-pub use source_specs::{independent_source_file_dependency, parse_source_spec_text};
+pub use source_specs::{
+    independent_source_file_dependency, parse_source_spec_text,
+    parse_source_spec_text_with_provenance,
+};
 pub(super) use source_specs::{
     map_source_spec_values, normalize_deferred_source_file_path,
     parse_source_spec_text_with_direction_and_abort,
@@ -3612,16 +3615,30 @@ fn resolve_top_level_deferred_source_specs_with_abort(
                 if !params.expression_references_spectre_statistics(raw_spec) =>
             {
                 Some(
-                    resolve_top_level_source_kind(&element.name, raw_spec, params, true, abort)
-                        .map_err(source_error)?,
+                    resolve_top_level_source_kind(
+                        &element.name,
+                        raw_spec,
+                        params,
+                        true,
+                        &mut element.provenance,
+                        abort,
+                    )
+                    .map_err(source_error)?,
                 )
             }
             ElementKind::CurrentSourceDeferred(raw_spec)
                 if !params.expression_references_spectre_statistics(raw_spec) =>
             {
                 Some(
-                    resolve_top_level_source_kind(&element.name, raw_spec, params, false, abort)
-                        .map_err(source_error)?,
+                    resolve_top_level_source_kind(
+                        &element.name,
+                        raw_spec,
+                        params,
+                        false,
+                        &mut element.provenance,
+                        abort,
+                    )
+                    .map_err(source_error)?,
                 )
             }
             _ => None,
@@ -3842,11 +3859,15 @@ fn resolve_top_level_source_kind(
     raw_spec: &str,
     params: &ParamContext,
     voltage_source: bool,
+    provenance: &mut super::ElementProvenance,
     abort: &dyn AbortSignal,
 ) -> Result<ElementKind, ParseWithAbortError> {
     match parse_source_spec_text_with_direction_and_abort(raw_spec, 0, params, None, abort) {
-        Ok(spec) if voltage_source => Ok(ElementKind::VoltageSource(spec)),
-        Ok(spec) => Ok(ElementKind::CurrentSource(spec)),
+        Ok((spec, _)) if voltage_source => Ok(ElementKind::VoltageSource(spec)),
+        Ok((spec, origin)) => {
+            *provenance = origin;
+            Ok(ElementKind::CurrentSource(spec))
+        }
         Err(ParseWithAbortError::Aborted) => Err(ParseWithAbortError::Aborted),
         Err(ParseWithAbortError::Parse(source_error)) => {
             let Some(expression) = grouped_source_expression(raw_spec) else {

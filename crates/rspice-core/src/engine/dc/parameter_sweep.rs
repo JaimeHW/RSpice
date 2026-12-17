@@ -135,13 +135,15 @@ impl DcParameterSweepPlan {
         // Read again at the observed value, every source must come back as
         // the deck read it (as cloned, so without the ended observation).
         for source in &plan.sources {
-            let reread = plan.read(source, value).ok()?;
+            let (reread, provenance) = plan.read(source, value).ok()?;
             let (ElementKind::VoltageSource(read) | ElementKind::CurrentSource(read)) =
                 &plan.base.elements[source.element].kind
             else {
                 return None;
             };
-            if format!("{reread:?}") != format!("{read:?}") {
+            if provenance != plan.base.elements[source.element].provenance
+                || format!("{reread:?}") != format!("{read:?}")
+            {
                 return None;
             }
         }
@@ -156,15 +158,21 @@ impl DcParameterSweepPlan {
         }
     }
 
-    fn read(&self, source: &ReachedSource, value: Value) -> Result<SourceSpec, SimulationError> {
+    fn read(
+        &self,
+        source: &ReachedSource,
+        value: Value,
+    ) -> Result<(SourceSpec, crate::netlist::ElementProvenance), SimulationError> {
         let mut scope = source.scope.clone();
         self.bind(&mut scope, value);
-        crate::netlist::parse_source_spec_text(&source.text, 0, &scope).map_err(|error| {
-            SimulationError::Netlist(format!(
-                "Failed to read '{}' for parameter {} = {value}: {error}",
-                self.base.elements[source.element].name, self.parameter
-            ))
-        })
+        crate::netlist::parse_source_spec_text_with_provenance(&source.text, 0, &scope).map_err(
+            |error| {
+                SimulationError::Netlist(format!(
+                    "Failed to read '{}' for parameter {} = {value}: {error}",
+                    self.base.elements[source.element].name, self.parameter
+                ))
+            },
+        )
     }
 
     /// The deck at `value`.
@@ -172,7 +180,8 @@ impl DcParameterSweepPlan {
         let mut deck = self.base.clone();
         self.bind(&mut deck.params, value);
         for source in &self.sources {
-            let spec = self.read(source, value)?;
+            let (spec, provenance) = self.read(source, value)?;
+            deck.elements[source.element].provenance = provenance;
             if let ElementKind::VoltageSource(read) | ElementKind::CurrentSource(read) =
                 &mut deck.elements[source.element].kind
             {

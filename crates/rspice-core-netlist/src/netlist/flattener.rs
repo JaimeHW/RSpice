@@ -2168,7 +2168,10 @@ impl<'a> Flattener<'a> {
             kind: new_kind,
             nodes: new_nodes,
             provenance: match &element.provenance {
-                super::ElementProvenance::Authored => super::ElementProvenance::Authored,
+                super::ElementProvenance::Authored
+                | super::ElementProvenance::MultipliedCurrentSource(_) => {
+                    element.provenance.clone()
+                }
                 super::ElementProvenance::ImportedSpef {
                     net,
                     record_id,
@@ -2443,6 +2446,7 @@ impl<'a> Flattener<'a> {
         let mut multiplicity_direction = scalar_direction;
         let source_directions =
             capture_fields.then(|| std::cell::RefCell::new([Derivative::from(0.0); 3]));
+        let mut provenance = element.provenance.clone();
         let mut new_kind = match &element.kind {
             // Passive components
             ElementKind::Resistor {
@@ -2880,6 +2884,7 @@ impl<'a> Flattener<'a> {
                 element_path,
                 true,
                 source_directions.as_ref(),
+                &mut provenance,
                 abort,
             )?,
             ElementKind::CurrentSourceDeferred(raw_spec) => self.resolve_deferred_source_kind(
@@ -2888,6 +2893,7 @@ impl<'a> Flattener<'a> {
                 element_path,
                 false,
                 source_directions.as_ref(),
+                &mut provenance,
                 abort,
             )?,
 
@@ -3200,7 +3206,7 @@ impl<'a> Flattener<'a> {
             name: element.name.clone(),
             kind: new_kind,
             nodes: element.nodes.clone(),
-            provenance: element.provenance.clone(),
+            provenance,
         })
     }
 
@@ -4054,6 +4060,7 @@ impl<'a> Flattener<'a> {
         element_path: &str,
         voltage_source: bool,
         direction: Option<&std::cell::RefCell<[Derivative; 3]>>,
+        provenance: &mut super::ElementProvenance,
         abort: &dyn AbortSignal,
     ) -> Result<ElementKind, ParseWithAbortError> {
         if scope.expression_references_spectre_statistics(raw_spec) {
@@ -4079,8 +4086,11 @@ impl<'a> Flattener<'a> {
         match super::parser::parse_source_spec_text_with_direction_and_abort(
             raw_spec, 0, scope, direction, abort,
         ) {
-            Ok(spec) if voltage_source => Ok(ElementKind::VoltageSource(spec)),
-            Ok(spec) => Ok(ElementKind::CurrentSource(spec)),
+            Ok((spec, _)) if voltage_source => Ok(ElementKind::VoltageSource(spec)),
+            Ok((spec, origin)) => {
+                *provenance = origin;
+                Ok(ElementKind::CurrentSource(spec))
+            }
             Err(ParseWithAbortError::Aborted) => Err(ParseWithAbortError::Aborted),
             Err(ParseWithAbortError::Parse(source_error)) => {
                 let resolution_error = || {
@@ -6150,7 +6160,27 @@ fn apply_element_multiplicity(element: &mut Element, m: Value) {
                 params.push(("M".to_string(), ParametricValue::Resolved(m)));
             }
         }
-        ElementKind::CurrentSource(spec) => scale_source_amplitudes(spec, m),
+        ElementKind::CurrentSource(spec) => {
+            if let super::ElementProvenance::MultipliedCurrentSource(scale) =
+                &mut element.provenance
+            {
+                scale.multiplier *= m;
+            } else {
+                let authored_dc = match spec {
+                    SourceSpec::Dc(dc)
+                    | SourceSpec::DcAc { dc_value: dc, .. }
+                    | SourceSpec::DcTransient { dc_value: dc, .. }
+                    | SourceSpec::DcAcTransient { dc_value: dc, .. } => Some(*dc),
+                    _ => None,
+                };
+                element.provenance =
+                    super::ElementProvenance::MultipliedCurrentSource(super::CurrentSourceScale {
+                        authored_dc,
+                        multiplier: m,
+                    });
+            }
+            scale_source_amplitudes(spec, m);
+        }
         // ngspice folds a CCCS's `m` into its gain (cccspar.c).
         ElementKind::Cccs {
             gain, gain_expr, ..

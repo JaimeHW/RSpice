@@ -2004,7 +2004,9 @@ pub fn collect_output_node_namespace_with_limits_and_abort(
         poll_parse_abort(abort, index)?;
         if !matches!(
             element.provenance,
-            super::ElementProvenance::Authored | super::ElementProvenance::ImportedSpef { .. }
+            super::ElementProvenance::Authored
+                | super::ElementProvenance::MultipliedCurrentSource(_)
+                | super::ElementProvenance::ImportedSpef { .. }
         ) {
             continue;
         }

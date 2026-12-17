@@ -467,6 +467,7 @@ enum DcSweepSource {
     },
     Current {
         index: usize,
+        multiplier: Value,
         original_value: Value,
         original_source_spec: Option<crate::netlist::SourceSpec>,
     },
@@ -599,8 +600,10 @@ impl DcSweepSource {
             Self::Voltage { index, .. } => {
                 circuit.voltage_sources.dc_values[*index] = value;
             }
-            Self::Current { index, .. } => {
-                circuit.current_sources.dc_values[*index] = value;
+            Self::Current {
+                index, multiplier, ..
+            } => {
+                circuit.current_sources.dc_values[*index] = value * multiplier;
             }
         }
     }
@@ -619,6 +622,7 @@ impl DcSweepSource {
                 index,
                 original_value,
                 original_source_spec,
+                ..
             } => {
                 circuit.current_sources.dc_values[index] = original_value;
                 circuit.current_sources.source_specs[index] = original_source_spec;
@@ -2024,9 +2028,10 @@ impl Engine {
         use crate::netlist::ElementKind;
         for element in &mut netlist.elements {
             if element.name.eq_ignore_ascii_case(source_name) {
+                let multiplier = element.current_source_multiplier();
                 return match &mut element.kind {
                     ElementKind::VoltageSource(spec) | ElementKind::CurrentSource(spec) => {
-                        *spec = spec.clone().with_dc_value(value);
+                        spec.set_dc_value(value * multiplier);
                         // The inner sweep can replay the root source. Keep this
                         // binding over the replay, including any source-only plan.
                         netlist.retain_device_parameter(
@@ -2297,6 +2302,12 @@ impl Engine {
         {
             DcSweepSource::Current {
                 index,
+                multiplier: circuit
+                    .current_sources
+                    .dc_multipliers
+                    .get(&index)
+                    .copied()
+                    .unwrap_or(1.0),
                 original_value: circuit.current_sources.dc_values[index],
                 original_source_spec: circuit.current_sources.source_specs[index].take(),
             }
@@ -3265,6 +3276,88 @@ mod tests {
                 assert_voltage(&point.result, "out", op.try_voltage_named("out").unwrap());
             }
         }
+    }
+
+    #[test]
+    fn multiplied_dc_current_scales_the_authored_level_once_in_each_order() {
+        use crate::netlist::{DcSecondSweep, DcSweepSpec};
+
+        let deck = Netlist::parse(
+            "current scale\n.param copies=3\nI1 0 a DC 2m AC 1m PWL(0 1m 1u 2m) M={copies}\n\
+             R1 a 0 1k\n.end\n",
+        )
+        .unwrap();
+        let engine = Engine::default();
+        for (inner, outer, expected) in [
+            ("I1", "copies", [-2., 2., -4., 4.]),
+            ("copies", "I1", [-2., -4., 2., 4.]),
+        ] {
+            let axis = |name| {
+                if name == "I1" {
+                    (-0.001, 0.001, 0.002)
+                } else {
+                    (2., 4., 2.)
+                }
+            };
+            let (a, b, c) = axis(inner);
+            let mut spec = DcSweepSpec::linear(a, b, c);
+            let (a, b, c) = axis(outer);
+            for restart in [false, true] {
+                spec.restart = restart;
+                let points = engine
+                    .run_dc_sweep2_spec_with_report_and_abort(
+                        &deck,
+                        inner,
+                        &spec,
+                        Some(&DcSecondSweep::linear(outer.into(), a, b, c)),
+                        &NoAbort,
+                    )
+                    .unwrap();
+                assert_eq!(points.len(), expected.len());
+                for (point, target) in points.iter().zip(expected) {
+                    assert_voltage(&point.result, "a", target);
+                }
+            }
+        }
+        assert_voltage(&engine.run_dc_op(&deck).unwrap(), "a", 6.);
+        let ac = engine.run_ac(&deck, &[1000.]).unwrap();
+        assert!((ac[0].voltages[0].norm() - 3.).abs() < 1e-10);
+        let tran = engine.run_tran(&deck, 1e-6, 1e-8).unwrap();
+        assert!(
+            (tran
+                .try_voltage_waveform_named("a")
+                .unwrap()
+                .last()
+                .unwrap()
+                - 6.)
+                .abs()
+                < 1e-8
+        );
+    }
+
+    #[test]
+    fn multiplied_dc_current_composes_hierarchy_and_respects_xyce() {
+        let deck = Netlist::parse(
+            "cell\n.subckt cell a\nI1 0 a DC 0 M=2\n.ends\nX1 a cell M=3\nR1 a 0 1k\n.end\n",
+        )
+        .unwrap();
+        let points = Engine::default()
+            .run_dc_sweep(&deck, "X1.I1", 0., 0.001, 0.001)
+            .unwrap();
+        assert_voltage(&points[1].1, "a", 6.);
+
+        let deck = Netlist::parse_with_options(
+            "xyce\nI1 0 a 0 M=4\nR1 a 0 1k\n.end\n",
+            crate::netlist::NetlistParseOptions {
+                expression_dialect: crate::config::ExpressionDialect::Xyce,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let points = xyce_engine()
+            .run_dc_sweep(&deck, "I1", 0., 0.001, 0.001)
+            .unwrap();
+        assert_voltage(&points[1].1, "a", 1.);
     }
 
     #[test]

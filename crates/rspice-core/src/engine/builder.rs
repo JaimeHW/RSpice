@@ -8401,6 +8401,14 @@ impl Engine {
                         self.independent_source_excitation(netlist, &element.name, spec)?;
                     let np = circuit.get_or_create_node(&element.nodes[0]);
                     let nn = circuit.get_or_create_node(&element.nodes[1]);
+                    let multiplier = element.current_source_multiplier();
+                    if multiplier != 1.0 {
+                        let index = circuit.current_sources.len();
+                        circuit
+                            .current_sources
+                            .dc_multipliers
+                            .insert(index, multiplier);
+                    }
                     circuit.current_sources.add_with_ac_spec_and_pwl_waveform(
                         element.name.clone(),
                         np,

@@ -79,6 +79,11 @@ fn dc_temperature_reaches_both_folded_and_behavioral_expressions() {
 }
 
 #[test]
+fn multiplied_current_sweep() {
+    check_sweep("dcm.cir", "a", &[0., 0.001, 0.002], &[0., 4., 8.]);
+}
+
+#[test]
 fn multiplied_operating_point() {
     let op = Engine::default()
         .run_dc_op(&deck("dcmop.cir"))

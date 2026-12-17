@@ -2575,6 +2575,9 @@ pub struct CurrentSources {
     pub node_pos: Vec<NodeId>,
     pub node_neg: Vec<NodeId>,
     pub dc_values: Vec<Value>,
+    /// Only non-unit authored or inherited M factors. A sweep replaces the
+    /// per-copy current while the solver stores the aggregate current.
+    pub(crate) dc_multipliers: std::collections::BTreeMap<usize, Value>,
     /// AC magnitude for HB/AC analysis
     pub ac_magnitudes: Vec<Value>,
     /// AC phase in radians for HB/AC analysis

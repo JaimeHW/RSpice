@@ -1665,7 +1665,7 @@ pub(super) fn parse_voltage_source(
     let raw_spec = collect_deferred_source_spec(&mut stream.clone());
     let mut parsed_stream = stream.clone();
     let directions = std::cell::RefCell::new([Derivative::from(0.0); 3]);
-    let source_spec = match source_specs::parse_source_spec_with_direction(
+    let (source_spec, _) = match source_specs::parse_source_spec_with_direction(
         &mut parsed_stream,
         line_num,
         params,
@@ -1742,7 +1742,7 @@ pub(super) fn parse_current_source(
         );
     }
 
-    let kind = parse_current_source_kind(
+    let (kind, provenance) = parse_current_source_kind(
         stream,
         line_num,
         &name,
@@ -1754,7 +1754,7 @@ pub(super) fn parse_current_source(
         name,
         kind,
         nodes: vec![node_pos, node_neg],
-        provenance: crate::netlist::ElementProvenance::Authored,
+        provenance,
     });
     Ok(())
 }
@@ -1768,20 +1768,21 @@ fn parse_current_source_kind(
     params: &ParamContext,
     defer_source_spec: bool,
     parameter_direction: Option<&mut ParameterDirectionCapture>,
-) -> Result<ElementKind, ParseError> {
+) -> Result<(ElementKind, ElementProvenance), ParseError> {
     if defer_source_spec {
         let raw_spec = collect_deferred_source_spec(stream);
-        return Ok(if raw_spec.trim().is_empty() {
+        let kind = if raw_spec.trim().is_empty() {
             ElementKind::CurrentSource(SourceSpec::Dc(0.0))
         } else {
             ElementKind::CurrentSourceDeferred(raw_spec)
-        });
+        };
+        return Ok((kind, ElementProvenance::Authored));
     }
 
     let raw_spec = collect_deferred_source_spec(&mut stream.clone());
     let mut parsed_stream = stream.clone();
     let directions = std::cell::RefCell::new([Derivative::from(0.0); 3]);
-    let source_spec = match source_specs::parse_source_spec_with_direction(
+    let (source_spec, provenance) = match source_specs::parse_source_spec_with_direction(
         &mut parsed_stream,
         line_num,
         params,
@@ -1796,7 +1797,10 @@ fn parse_current_source_kind(
                 && !raw_spec.trim().is_empty() =>
         {
             stream.collect_line();
-            return Ok(ElementKind::CurrentSourceDeferred(raw_spec));
+            return Ok((
+                ElementKind::CurrentSourceDeferred(raw_spec),
+                ElementProvenance::Authored,
+            ));
         }
         Err(err) => return Err(err),
     };
@@ -1815,7 +1819,7 @@ fn parse_current_source_kind(
         );
     }
     params.reach_note_source_spec(name, &raw_spec);
-    Ok(ElementKind::CurrentSource(source_spec))
+    Ok((ElementKind::CurrentSource(source_spec), provenance))
 }
 
 fn collect_deferred_source_spec(stream: &mut TokenStream) -> String {
@@ -2155,7 +2159,8 @@ fn push_electronic_load(
                 }
             }
         }
-        None => match parse_current_source_kind(&mut spec, line_num, &name, params, defer, None)? {
+        None => match parse_current_source_kind(&mut spec, line_num, &name, params, defer, None)?.0
+        {
             ElementKind::CurrentSource(spec) => ElementKind::VoltageSource(spec),
             ElementKind::CurrentSourceDeferred(spec) => ElementKind::VoltageSourceDeferred(spec),
             kind => kind,

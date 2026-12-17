@@ -46,7 +46,9 @@ pub(crate) fn filter_elements_with_abort(
             elements.len().saturating_mul(2).saturating_add(index),
         )?;
         let rejected = match &element.provenance {
-            ElementProvenance::Authored | ElementProvenance::ImportedSpef { .. } => {
+            ElementProvenance::Authored
+            | ElementProvenance::MultipliedCurrentSource(_)
+            | ElementProvenance::ImportedSpef { .. } => {
                 rejected_owners.contains(&element.name.to_ascii_uppercase())
             }
             // A realization's states are meaningless without the source they
@@ -87,7 +89,9 @@ pub(crate) fn designator_type(designator: char) -> Option<(RemoveUnusedDeviceTyp
 fn rejects_element(element: &Element, policy: &RemoveUnusedPolicy) -> bool {
     if !matches!(
         element.provenance,
-        ElementProvenance::Authored | ElementProvenance::ImportedSpef { .. }
+        ElementProvenance::Authored
+            | ElementProvenance::MultipliedCurrentSource(_)
+            | ElementProvenance::ImportedSpef { .. }
     ) {
         return false;
     }

@@ -807,7 +807,16 @@ impl Engine {
             let element = &mut netlist.elements[index];
             let canonical_parameter =
                 Self::canonical_device_parameter(&element.kind, Some(param_name));
-            Self::apply_device_step_value(&mut element.kind, Some(&canonical_parameter), *value)?;
+            let effective = if canonical_parameter == "DC" {
+                *value * element.current_source_multiplier()
+            } else {
+                *value
+            };
+            Self::apply_device_step_value(
+                &mut element.kind,
+                Some(&canonical_parameter),
+                effective,
+            )?;
             let key = (
                 element.name.to_ascii_uppercase(),
                 canonical_parameter.to_ascii_uppercase(),
@@ -869,11 +878,12 @@ impl Engine {
             // A .DC source binding can add a DC component to a purely AC
             // or transient card. Ordinary .STEP validation still runs when
             // a device parameter is first set.
+            let multiplier = element.current_source_multiplier();
             if parameter_name == "DC"
                 && let ElementKind::VoltageSource(spec) | ElementKind::CurrentSource(spec) =
                     &mut element.kind
             {
-                *spec = spec.clone().with_dc_value(*value);
+                spec.set_dc_value(*value * multiplier);
             } else {
                 Self::apply_device_step_value(&mut element.kind, Some(parameter_name), *value)?;
             }

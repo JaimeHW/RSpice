@@ -1,7 +1,7 @@
 //! Source specification parsing for independent, voltage, and current sources.
 
 use super::*;
-use crate::netlist::SourceDistortionTone;
+use crate::netlist::{ElementProvenance, SourceDistortionTone};
 
 mod lfsr;
 mod multi_tone;
@@ -92,7 +92,7 @@ pub(super) fn parse_source_spec_with_direction(
     line_num: usize,
     params: &ParamContext,
     direction: Option<&std::cell::RefCell<[Derivative; 3]>>,
-) -> Result<SourceSpec, ParseError> {
+) -> Result<(SourceSpec, ElementProvenance), ParseError> {
     // A later unresolved field may follow an already sampled field. A failed
     // attempt must not advance the live stream before the whole card is
     // deferred. Use the same grammar for the probe, including lazy values and
@@ -123,12 +123,12 @@ fn parse_source_spec_impl(
     stream: &mut TokenStream,
     line_num: usize,
     params: &SourceParseContext<'_>,
-) -> Result<SourceSpec, ParseError> {
+) -> Result<(SourceSpec, ElementProvenance), ParseError> {
     skip_commas(stream);
 
     // Standard SPICE behavior: missing source spec defaults to DC 0
     if stream.is_eof() || matches!(stream.peek().kind, TokenKind::Newline) {
-        return Ok(SourceSpec::Dc(0.0));
+        return Ok((SourceSpec::Dc(0.0), ElementProvenance::Authored));
     }
 
     let mut dc_value: Option<Value> = None;
@@ -406,10 +406,16 @@ fn parse_source_spec_impl(
     } else {
         source
     };
-    if let Some(multiplier) = multiplier {
+    let provenance = if let Some(multiplier) = multiplier {
         crate::netlist::flattener::scale_source_amplitudes(&mut source, multiplier);
-    }
-    Ok(source)
+        ElementProvenance::MultipliedCurrentSource(crate::netlist::CurrentSourceScale {
+            authored_dc: dc_value,
+            multiplier,
+        })
+    } else {
+        ElementProvenance::Authored
+    };
+    Ok((source, provenance))
 }
 
 /// Whether a V card's tail assigns `M=` outside every waveform's
@@ -477,6 +483,15 @@ pub fn parse_source_spec_text(
     line_num: usize,
     params: &ParamContext,
 ) -> Result<SourceSpec, ParseError> {
+    parse_source_spec_text_with_provenance(raw, line_num, params).map(|(spec, _)| spec)
+}
+
+/// Parse the specification together with the scale needed to rebind DC.
+pub fn parse_source_spec_text_with_provenance(
+    raw: &str,
+    line_num: usize,
+    params: &ParamContext,
+) -> Result<(SourceSpec, ElementProvenance), ParseError> {
     finish_non_aborting_parse(parse_source_spec_text_with_direction_and_abort(
         raw, line_num, params, None, &NoAbort,
     ))
@@ -488,7 +503,7 @@ pub(in crate::netlist) fn parse_source_spec_text_with_direction_and_abort(
     params: &ParamContext,
     direction: Option<&std::cell::RefCell<[Derivative; 3]>>,
     abort: &dyn AbortSignal,
-) -> Result<SourceSpec, ParseWithAbortError> {
+) -> Result<(SourceSpec, ElementProvenance), ParseWithAbortError> {
     ensure_parse_not_aborted(abort)?;
     let tokens = tokenize(raw).map_err(|err| lex_to_parse_error(err, line_num))?;
     let abort = NumericParseAbort::new(abort);
