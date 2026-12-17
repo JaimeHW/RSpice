@@ -926,8 +926,10 @@ mod tests {
                 format!("TC1 sweep\nI1 0 out 1m\n{line}\n.model RM R (TC1=0.01 TNOM=27)\n.end\n");
             let netlist = Netlist::parse(&deck).unwrap_or_else(|error| panic!("{deck}\n{error}"));
             [27.0, 37.0, 47.0].map(|celsius| {
-                let mut config = SimulationConfig::default();
-                config.temperature = celsius + 273.15;
+                let config = SimulationConfig {
+                    temperature: celsius + 273.15,
+                    ..Default::default()
+                };
                 Engine::try_new(config)
                     .unwrap()
                     .run_dc_op(&netlist)
