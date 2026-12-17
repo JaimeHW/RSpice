@@ -40,7 +40,7 @@ pub(super) fn evaluate(
     else {
         return MeasureResult::failed(name, &format!("no .FFT statement has the output {signal}"));
     };
-    if let Err(error) = spectrum.validate_status() {
+    if let Err(error) = spectrum.measurement_bins() {
         return MeasureResult::failed(name, &error);
     }
     // Xyce's `mag_` is indexed by bin, DC first.
@@ -187,6 +187,43 @@ impl Bins<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_history_or_bins_cannot_measure_as_the_distortion_floor() {
+        use crate::analysis::transient::TransientFftStatus;
+        use crate::{Engine, Netlist, NoAbort};
+        let deck = Netlist::parse(
+            "FFT history\nV1 in 0 SIN(0 1 1k)\nR1 in 0 1k\n.tran 1u 2m\n\
+             .fft V(in) np=32 format=unorm window=rect freq=1k\n\
+             .meas fft distortion THD V(in)\n.end\n",
+        )
+        .unwrap();
+        let measure = |spectrum: &TransientFftResult| {
+            crate::analysis::evaluate_fft_measurements_with_abort(
+                &deck,
+                std::slice::from_ref(spectrum),
+                &NoAbort,
+            )
+            .unwrap()
+            .remove(0)
+        };
+        let mut result = Engine::default().run_tran(&deck, 2e-3, 1e-6).unwrap();
+        let fft = &mut result.fft_results[0];
+        assert!(measure(fft).passed);
+        fft.bins[1].index = 0;
+        assert!(!measure(fft).passed);
+        fft.bins.clear();
+        fft.metrics = None;
+        assert!(!measure(fft).passed);
+        fft.status = TransientFftStatus::IncompleteHistory {
+            available_start: 1e-3,
+            available_stop: 2e-3,
+        };
+        fft.validate_status().unwrap();
+        let failure = measure(fft);
+        assert!(!failure.passed && failure.value.is_none() && failure.raw_value.is_none());
+        assert!(failure.error.unwrap().contains("incomplete history"));
+    }
 
     /// Xyce 7.10's own report for a `.FFT V(4) NP=16 WINDOW=HANN FREQ=2` of
     /// a constant (MEASURE_FFT ENOBTest): the normalized magnitudes it
