@@ -839,9 +839,6 @@ impl Engine {
         Ok(())
     }
 
-    /// Build and register the native VDMOS power MOSFET.
-    ///
-    /// The same internal device backs Xyce MOS LEVEL=18 and ngspice's
     /// A VDMOS card's parameters with LTspice's `subthres` read as the slope
     /// the evaluator takes. An explicit `ksubthres` wins over it, as it does in
     /// LTspice 26.1.1 whichever comes first on the card.
@@ -862,10 +859,8 @@ impl Engine {
         read
     }
 
-    /// `.model ... VDMOS` compatibility syntax. The current native core is a
-    /// source-referenced power MOSFET; Xyce's explicit bulk terminal is parsed
-    /// and retained as circuit syntax, but the VDMOS conduction model itself
-    /// uses source/body-referenced equations.
+    /// Build either an explicit Xyce MOS LEVEL=18 or a VDMOS model with
+    /// the active dialect's defaults and charge law.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn build_vdmos(
         circuit: &mut CircuitData,
@@ -900,6 +895,19 @@ impl Engine {
         }
         .with_params(params_map, spice_dialect)
         .with_instance_params(params_map, instance_params);
+        let (family, unsupported): (&str, &[&str]) = if vdmos.xyce_level18 {
+            ("Xyce MOS LEVEL=18", &["CGS", "CGS0", "CGD", "CGD0", "CDS"])
+        } else {
+            ("VDMOS", &["TOX", "VMAX", "VSAT", "UO", "U0"])
+        };
+        for &key in unsupported {
+            if params_map.contains_key(key) {
+                log::warn!(
+                    "{family} '{}': ignoring unsupported parameter {key}",
+                    element.name
+                );
+            }
+        }
         let tnom_kelvin = params_map
             .get("TNOM")
             .copied()

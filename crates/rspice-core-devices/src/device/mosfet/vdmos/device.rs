@@ -707,8 +707,10 @@ impl Vdmos {
         } else {
             dialect.physical_constants()
         };
+        // Only the declared LEVEL selects UCCM. A VDMOS card may also
+        // carry unused process parameters from another simulator.
+        self.xyce_level18 = is_xyce_level18;
         if is_xyce_level18 {
-            self.xyce_level18 = true;
             // Xyce LEVEL=18 defaults differ from RSpice's generic VDMOS
             // defaults; honor the UCCM model-card baseline before overrides.
             self.lambda = 0.048;
@@ -1228,15 +1230,6 @@ impl Vdmos {
             instance_value(instance_params, "OFF").is_some_and(|value| value != 0.0),
         );
 
-        if model_params.contains_key("UO")
-            || model_params.contains_key("U0")
-            || model_params.contains_key("TOX")
-            || model_params.contains_key("VMAX")
-            || model_params.contains_key("VSAT")
-        {
-            self.xyce_level18 = true;
-        }
-
         let lateral_diffusion = model_params.get("LD").copied().unwrap_or(0.0);
         let effective_length = (length - 2.0 * lateral_diffusion).max(1.0e-12);
         if width.is_finite() && width > 0.0 {
@@ -1268,7 +1261,7 @@ impl Vdmos {
             + lgammal * (1.0 - l0 / effective_length)
             + wgammal * (1.0 - w0 / width.max(1.0e-12));
 
-        if !model_params.contains_key("KP") {
+        if self.xyce_level18 && !model_params.contains_key("KP") {
             let mobility_cm2 = model_params
                 .get("UO")
                 .or_else(|| model_params.get("U0"))

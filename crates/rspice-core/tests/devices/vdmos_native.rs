@@ -2334,6 +2334,49 @@ fn pchannel_vdmos_ac_capacitances_use_polarity_normalized_biases() {
 }
 
 #[test]
+fn vdmos_process_keys_preserve_explicit_gate_charge() {
+    let engine = Engine::default();
+    for keys in [
+        "",
+        "TOX=50n",
+        "VMAX=4e4",
+        "UO=230",
+        "VSAT=4e4",
+        "U0=230",
+        "TOX=50n VMAX=4e4 UO=230",
+    ] {
+        let deck = |source| {
+            Netlist::parse(&format!(
+                "VDMOS gate charge\nV1 g 0 {source}\nV2 d 0 12\nM1 d g 0 0 vd\n\
+             .model vd VDMOS(VTO=2 KP=.5 CGS=1n {keys})\n.end\n"
+            ))
+            .unwrap()
+        };
+        let ac = engine.run_ac(&deck("DC 0 AC 1"), &[1e6]).unwrap();
+        let current = ac_branch_current_named(&ac[0], "V1");
+        let expected = rspice_core::Complex64::new(0.0, -std::f64::consts::TAU * 1e-3);
+        assert!((current - expected).norm() < 1e-10, "{keys}: {current}");
+
+        // Integrate the interior of the 1 V/us ramp, away from its two
+        // endpoint discontinuities. Half a volt on 1 nF transfers 0.5 nC.
+        let tran = engine.run_tran(&deck("PWL(0 0 1u 1)"), 1e-6, 1e-8).unwrap();
+        let current = tran.try_branch_current_waveform_named("V1").unwrap();
+        let mut charge = 0.0;
+        for interval in tran.time.windows(2) {
+            let start = interval[0].max(0.25e-6);
+            let end = interval[1].min(0.75e-6);
+            if start < end {
+                charge -= 0.5
+                    * (end - start)
+                    * (interpolate(&tran.time, current, start)
+                        + interpolate(&tran.time, current, end));
+            }
+        }
+        assert!((charge / 0.5e-9 - 1.0).abs() < 1e-3, "{keys}: {charge:e} C");
+    }
+}
+
+#[test]
 fn vdmos_participates_in_ac_small_signal_linearization() {
     let deck = "* vdmos ac small signal\n\
                 vdd vdd 0 dc 12\n\
