@@ -1225,6 +1225,13 @@ endmodule
         let low = drives(0);
         let high = drives(1);
         original.force_many(&low, 1).unwrap();
+        // Both inputs change in a single publication. Icarus 13.0 with
+        // {a,b} alternating between 00 and 11 also wakes @(a or b) once
+        // per tick. Take the checkpoint halfway through the first repeat.
+        assert_eq!(
+            original.read(signal(&original, "twice")).unwrap().to_u64(),
+            Some(0)
+        );
         let checkpoint = transport(&image(&original));
         let mut resumed = original
             .restored_checkpoint(&checkpoint, HostCheckpointLimits::default())
@@ -1238,7 +1245,7 @@ endmodule
                     tick as f64 * 1e-9,
                 )
                 .unwrap();
-                for (name, expected) in [("n", tick), ("rising", tick / 2), ("twice", tick)] {
+                for (name, expected) in [("n", tick), ("rising", tick / 2), ("twice", tick / 2)] {
                     assert_eq!(
                         host.read(signal(host, name)).unwrap().to_u64(),
                         Some(expected),
