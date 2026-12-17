@@ -115,30 +115,7 @@ jobs:
         with:
           cache: test-linux
           save: false
-      - name: Stage the exact test executables Cargo produced
-        shell: bash
-        run: |
-          cargo test --locked --release -p rspice-conformance --no-run \
-            --test execution_corpora --test panic_gate --test ngspice_regression --test process_kits --test ngspice_oracle_audit \
-            --message-format=json-render-diagnostics > "$RUNNER_TEMP/tests.json"
-          mkdir -p target/release/nightly
-          for suite in execution_corpora panic_gate ngspice_regression process_kits ngspice_oracle_audit; do
-            exe=$(jq -ers --arg suite "$suite" '
-              [.[] | select(.reason == "compiler-artifact" and .target.kind == ["test"]
-                           and .target.name == $suite and .executable) | .executable]
-              | if length == 1 then .[0] else error("missing or ambiguous test target") end
-            ' "$RUNNER_TEMP/tests.json")
-            cp "$exe" "target/release/nightly/$suite"
-          done
-          test -x target/release/rspice-ngspice-case-runner
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: nightly-corpus-tests
-          path: |
-            target/release/nightly
-            target/release/rspice-ngspice-case-runner
-          if-no-files-found: error
-          retention-days: 1
+      - uses: ./.github/actions/corpus
 
   conformance-run:
     name: Release corpus (${{ matrix.suite }})

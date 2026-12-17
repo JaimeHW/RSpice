@@ -74,7 +74,8 @@ A service's free allowance alone does not guarantee a zero bill.
 
 ## Scheduled and manual work
 
-Nightly builds release corpus executables once. ISCAS85, paranoia, the panic
+Nightly and engine qualification each build the release corpus executables once.
+Engine jobs build and run in the same pinned Rust container. ISCAS85, paranoia, the panic
 sweep, ngspice replay and external process kits have independent timeouts and
 logs. Live ngspice verification uses a pinned source and executable. The
 vendored GF180 kit also runs in routine CI. Four host builds cover interpreter

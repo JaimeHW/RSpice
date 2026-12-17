@@ -17,17 +17,11 @@ env:
   BUILDER_IMAGE: rust:1.94.0-bookworm@sha256:365468470075493dc4583f47387001854321c5a8583ea9604b297e67f01c5a4f
 
 jobs:
-  conformance:
-    name: Release conformance (${{ matrix.suite }})
-    strategy:
-      fail-fast: false
-      matrix:
-        suite: [core, iscas85, paranoia, panic_gate, ngspice_regression]
+  core:
+    name: Release conformance (core)
     if: inputs.component == 'engine'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
-    permissions:
-      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -41,44 +35,85 @@ jobs:
       - name: Prove the engine source with release conformance
         shell: bash
         timeout-minutes: 175
+        run: |
+          docker run --rm --volume "$PWD:/source" --workdir /source \
+            --env CARGO_INCREMENTAL=0 --env CARGO_TERM_COLOR=never \
+            "$BUILDER_IMAGE" bash -euo pipefail -c '
+              cargo test --locked --release --no-fail-fast -p rspice-core -p rspice-core-base -p rspice-core-netlist -p rspice-core-devices --lib --tests
+              cargo test --locked --release -p rspice-engine-adapter --features generated-veriloga-catalog
+              cargo test --locked --release --no-fail-fast -p rspice-conformance --lib \
+                --test ngspice_oracle_audit --test y_device_policy \
+                --test xyce_regression --test gf180mcu_devices -- --nocapture
+            ' 2>&1 | tee conformance.log
+      - name: Preserve core diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-conformance-core
+          path: conformance.log
+          if-no-files-found: error
+          retention-days: 7
+
+  corpus-build:
+    name: Build engine corpus tests once
+    if: inputs.component == 'engine'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Reject a mutable or drifted conformance source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git status --short)" = ""
+      - uses: ./.github/actions/corpus
+        with:
+          builder: ${{ env.BUILDER_IMAGE }}
+
+  conformance:
+    name: Release conformance (${{ matrix.suite }})
+    needs: corpus-build
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [iscas85, paranoia, panic_gate, ngspice_regression]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Reject a mutable or drifted conformance source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git status --short)" = ""
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: engine-corpus-tests
+          path: target/release
+      - name: Run the selected suite in the pinned builder
+        shell: bash
+        timeout-minutes: 175
         env:
           SUITE: ${{ matrix.suite }}
         run: |
-          docker run --rm \
-            --volume "$PWD:/source" \
-            --workdir /source \
-            --env CARGO_INCREMENTAL=0 \
-            --env CARGO_TERM_COLOR=never \
-            --env RSPICE_EXECUTION_EXTENDED=1 \
-            --env RSPICE_EXECUTION_DECK_TIMEOUT_MS=900000 \
-            --env SUITE \
-            "$BUILDER_IMAGE" \
-            bash -euo pipefail -c '
-              case "$SUITE" in
-                core)
-                  cargo test --locked --release --no-fail-fast -p rspice-core -p rspice-core-base -p rspice-core-netlist -p rspice-core-devices --lib --tests
-                  cargo test --locked --release -p rspice-engine-adapter --features generated-veriloga-catalog
-                  cargo test --locked --release --no-fail-fast -p rspice-conformance --lib \
-                    --test ngspice_oracle_audit --test y_device_policy \
-                    --test xyce_regression --test gf180mcu_devices -- --nocapture
-                  ;;
-                iscas85|paranoia)
-                  cargo test --locked --release -p rspice-conformance \
-                    --test execution_corpora -- --nocapture --test-threads 1 "${SUITE}_"
-                  ;;
-                panic_gate|ngspice_regression)
-                  cargo test --locked --release -p rspice-conformance \
-                    --test "$SUITE" -- --nocapture --test-threads 1
-                  ;;
-                *) exit 1 ;;
-              esac
-            ' 2>&1 | tee conformance.log
+          chmod +x target/release/nightly/* target/release/rspice-ngspice-case-runner
           case "$SUITE" in
-            iscas85|paranoia)
-              grep -Fq "test ${SUITE}_corpus_meets_its_execution_contracts" conformance.log ;;
-            panic_gate|ngspice_regression)
-              grep -Eq 'test result: ok\. [1-9][0-9]* passed' conformance.log ;;
+            iscas85|paranoia) target=execution_corpora; args=(--exact "${SUITE}_corpus_meets_its_execution_contracts") ;;
+            panic_gate|ngspice_regression) target=$SUITE; args=() ;;
+            *) exit 1 ;;
           esac
+          docker run --rm --volume "$PWD:$PWD" --workdir "$PWD/tools/rspice-conformance" \
+            --env CARGO_MANIFEST_DIR="$PWD/tools/rspice-conformance" --env RSPICE_EXECUTION_VERBOSE=1 \
+            --env RSPICE_EXECUTION_EXTENDED=1 --env RSPICE_EXECUTION_DECK_TIMEOUT_MS=900000 \
+            "$BUILDER_IMAGE" "$PWD/target/release/nightly/$target" \
+            "${args[@]}" --nocapture --test-threads 1 2>&1 | tee conformance.log
+          grep -Eq '^test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored;' conformance.log
       - name: Preserve per-suite diagnostics
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

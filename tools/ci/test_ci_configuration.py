@@ -271,6 +271,33 @@ class BrowserJitGateTests(unittest.TestCase):
 
 
 class CiConfigurationTests(unittest.TestCase):
+    def test_shared_release_corpus_builds(self):
+        for filename, producer, consumer in (
+            ("component-package.yml", "corpus-build", "conformance"),
+            ("nightly-qualification.yml", "conformance-build", "conformance-run"),
+        ):
+            with self.subTest(filename=filename):
+                workflow = yaml.load(read_text(".github/workflows/" + filename), Loader=yaml.BaseLoader)
+                jobs = workflow["jobs"]
+                stage = jobs[producer]["steps"][-1]
+                self.assertEqual(stage["uses"], "./.github/actions/corpus")
+                run = jobs[consumer]
+                self.assertEqual(run["needs"], producer)
+                self.assertEqual(run["strategy"]["fail-fast"], "false")
+                self.assertIn("CARGO_MANIFEST_DIR", str(run))
+                self.assertIn("900000", str(run))
+                if filename == "component-package.yml":
+                    self.assertRegex(workflow["env"]["BUILDER_IMAGE"], r"@sha256:[0-9a-f]{64}$")
+                    self.assertEqual(stage["with"]["builder"], "${{ env.BUILDER_IMAGE }}")
+                    self.assertIn('"$BUILDER_IMAGE"', str(run))
+                    self.assertNotIn("needs", jobs["core"])
+                    self.assertCountEqual(run["strategy"]["matrix"]["suite"],
+                                          ["iscas85", "paranoia", "panic_gate", "ngspice_regression"])
+                else:
+                    self.assertNotIn("builder", stage.get("with", {}))
+                    self.assertCountEqual([r["suite"] for r in run["strategy"]["matrix"]["include"]],
+                                          ["iscas85", "paranoia", "panic", "ngspice", "process-kits"])
+
     def test_veriloga_followup_ci_contract(self):
         ci = read_text(".github/workflows/ci.yml")
         nightly = read_text(".github/workflows/nightly-qualification.yml")

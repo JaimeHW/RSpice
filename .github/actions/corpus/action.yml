@@ -1,0 +1,44 @@
+name: Build release corpus tests
+description: Stage Cargo's test executables and their ngspice watchdog for independent Linux jobs
+inputs:
+  builder:
+    description: Pinned Rust container used by the engine release
+    default: ''
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        BUILDER: ${{ inputs.builder }}
+      run: |
+        set -euo pipefail
+        suites=(execution_corpora panic_gate ngspice_regression)
+        command=(cargo)
+        if [[ -n "$BUILDER" ]]; then
+          # Cargo embeds absolute paths for CARGO_BIN_EXE and CARGO_MANIFEST_DIR.
+          command=(docker run --rm --volume "$PWD:$PWD" --workdir "$PWD"
+                   --env CARGO_INCREMENTAL=0 "$BUILDER" cargo)
+        else
+          suites+=(process_kits ngspice_oracle_audit)
+        fi
+        args=()
+        for suite in "${suites[@]}"; do args+=(--test "$suite"); done
+        "${command[@]}" test --locked --release -p rspice-conformance --no-run \
+          "${args[@]}" --message-format=json-render-diagnostics > "$RUNNER_TEMP/tests.json"
+        mkdir -p "$RUNNER_TEMP/corpus/nightly"
+        for suite in "${suites[@]}"; do
+          exe=$(jq -ers --arg suite "$suite" '
+            [.[] | select(.reason == "compiler-artifact" and .target.kind == ["test"]
+                         and .target.name == $suite and .executable) | .executable]
+            | if length == 1 then .[0] else error("missing or ambiguous test target") end
+          ' "$RUNNER_TEMP/tests.json")
+          cp "$exe" "$RUNNER_TEMP/corpus/nightly/$suite"
+        done
+        test -x target/release/rspice-ngspice-case-runner
+        cp target/release/rspice-ngspice-case-runner "$RUNNER_TEMP/corpus/"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.builder && 'engine-corpus-tests' || 'nightly-corpus-tests' }}
+        path: ${{ runner.temp }}/corpus/
+        if-no-files-found: error
+        retention-days: 1
