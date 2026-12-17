@@ -236,10 +236,14 @@ def evaluate(checks, tables, logs, errors, reports, codes):
         check(i, lambda: v(k, "V(A)", -1), 3/math.e)
     for i, k in enumerate(("half100", "half1M"), 12):
         check(i, lambda: [v(k, "frequency", 1), ph(k, "V(B)", 1)], [5e8, -.5])
-    check(14, lambda: op("ind_dc"), 1/3)
-    check(15, lambda: ph("par_topo", i=1), 1 / (1 + 10 * (1/(10 + 2j*math.pi) + .1 + 2j*math.pi)))
-    check(16, lambda: ph("lser"), lambda: ph("lser_actual"))
-    check(17, lambda: ph("multi"), lambda: ph("multi", "V(REF)"))
+    check(14, lambda: [op("ind_dc", c) for c in ("V(OUT)", "I(V1)", "I(L1)")], [1/3, -1/15, 1/15])
+    out = 1 / (1 + 10 * (1/(10 + 2j*math.pi) + .1 + 2j*math.pi))
+    check(15, lambda: [ph("par_topo", c, 1) for c in ("V(OUT)", "I(L1)")], [out, (1-out)/10])
+    check(16, lambda: [ph("lser", c, i) for i in range(3) for c in ("V(OUT)", "I(C1)")],
+          lambda: [ph("lser_actual", c, i) for i in range(3) for c in ("V(OUT)", "I(L1)")])
+    check(17, lambda: [ph("multi", c, i) for i in range(3) for c in ("V(OUT)", "I(C1)")],
+          lambda: [x for i in range(3) for x in (ph("multi", "V(REF)", i),
+                   ph("multi", "I(C2)", i) + ph("multi", "I(C3)", i))])
     check(18, lambda: abs(ph("vdtox", "I(V1)")), 2*math.pi*.001)
     check(19, lambda: v("vdmos_instance", "inoise_spectrum"), lambda: v("vdmos_both", "inoise_spectrum"))
     check(20, lambda: v("diode_temp=27", "onoise_spectrum"), lambda: v("diode_", "onoise_spectrum"))

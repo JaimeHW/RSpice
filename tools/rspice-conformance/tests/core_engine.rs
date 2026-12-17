@@ -84,6 +84,8 @@ fn inductor_shunts_span_the_external_terminals() {
     let op = engine.run_dc_op(&deck("ind_dc.cir")).unwrap();
     assert!((op.try_voltage_named("out").unwrap() - 1. / 3.).abs() < 1e-10);
     assert!((op.branch_current_named("V1").unwrap() + 1. / 15.).abs() < 1e-10);
+    assert!((op.branch_current_named("L1").unwrap() - 1. / 15.).abs() < 1e-10);
+    assert!((op.try_dc_observable_named("N(L1_BRANCH)").unwrap() - 1. / 30.).abs() < 1e-10);
     let explicit = Netlist::parse(
         "explicit parasitics\nV1 in 0 AC 1\nR1 in out 10\nRs out x 10\n\
          L1 x 0 1n Rser=0\nRp out 0 10\nCp out 0 1n\n.end\n",
@@ -112,6 +114,49 @@ fn compare_ac(actual: &Netlist, reference: &Netlist, frequencies: &[f64]) {
     for ((v, i), (v_ref, i_ref)) in a.into_iter().zip(b) {
         assert!((v - v_ref).norm() < 1e-9);
         assert!((i - i_ref).norm() < 1e-9);
+    }
+}
+
+#[test]
+fn terminal_currents_include_shunts_without_an_extra_sense_branch() {
+    let engine = Engine::default();
+    for (name, body, branches) in [
+        ("L1", "L1 out 0 1m Rser=10 Rpar=10 Cpar=1n", 2),
+        ("C1", "C1 out 0 1u Rser=10 Rpar=10", 1),
+        ("C1", "C1 out 0 1u Lser=100n Rser=10 Rpar=10 M=2", 2),
+    ] {
+        let netlist = Netlist::parse(&format!(
+            "composite terminal\nV1 in 0 DC 1 AC 1 PWL(0 1 1u 2 2u 2)\n\
+             R1 in out 10\n{body}\n.save I(*)\n.end\n"
+        ))
+        .unwrap();
+        assert_eq!(
+            engine.build_circuit(&netlist).unwrap().num_branches(),
+            branches
+        );
+        let op = engine.run_dc_op(&netlist).unwrap();
+        assert!(
+            (op.branch_current_named("V1").unwrap() + op.branch_current_named(name).unwrap()).abs()
+                < 1e-9
+        );
+        for point in engine.run_ac(&netlist, &[10., 1e6, 1e9]).unwrap() {
+            let current = |device| {
+                point.currents[point.branch_names.iter().position(|n| n == device).unwrap()]
+            };
+            assert!((current("V1") + current(name)).norm() < 1e-8);
+        }
+        let tran = engine.run_tran(&netlist, 2e-6, 1e-9).unwrap();
+        let source = tran.try_branch_current_waveform_named("V1").unwrap();
+        let terminal = tran.try_branch_current_waveform_named(name).unwrap();
+        assert_eq!(source.len(), tran.time.len());
+        assert_eq!(source.len(), terminal.len());
+        for (i, (&a, &b)) in source.iter().zip(terminal).enumerate() {
+            assert!(
+                (a + b).abs() < 1e-6,
+                "{name} at {} s, source {a}, terminal {b}",
+                tran.time[i]
+            );
+        }
     }
 }
 
