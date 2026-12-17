@@ -1517,3 +1517,23 @@ fn noiseless_model_and_device_remove_sources_on_all_carriers() {
         assert_eq!(reference > 0.0, count > 0, "{body}");
     }
 }
+
+#[test]
+fn gshunt_neither_generates_nor_attenuates_periodic_noise() {
+    for (options, branches) in [
+        ("", 2.0),
+        (".options GSHUNT=1m", 2.0),
+        (".options RSHUNT=1k", 3.0),
+        (".options GSHUNT=1m RSHUNT=1k", 3.0),
+    ] {
+        let body = format!("V1 in 0 1\nR1 in out 1k\nR2 out 0 1k\n{options}");
+        let (reference, _) = stationary_noise_across_carriers(&body);
+        // R1 and R2 each see AC ground. RSHUNT adds a third independent
+        // 1 kOhm Johnson source, including when GSHUNT is present.
+        let expected = 4.0 * K_B * T_REF * 1000.0 / branches;
+        assert!(
+            (reference / expected - 1.0).abs() < 1e-8,
+            "{options}: {reference:e} vs {expected:e}"
+        );
+    }
+}

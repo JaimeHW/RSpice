@@ -486,3 +486,39 @@ fn switch_pac_retains_control_slopes_for_series_voltage_and_bent_limits() {
         assert!((pac - ac).norm() < 1e-6, "{params} PAC {pac}, AC {ac}");
     }
 }
+
+#[test]
+fn gshunt_loads_the_hb_bias_while_rshunt_also_loads_pac() {
+    use rspice_core::analysis::harmonic_balance::HbConfig;
+
+    for (options, bias, gain) in [
+        ("", 0.5, 0.5),
+        (".options GSHUNT=1m", 1.0 / 3.0, 0.5),
+        (".options RSHUNT=1k", 1.0 / 3.0, 1.0 / 3.0),
+        (".options GSHUNT=1m RSHUNT=1k", 0.25, 1.0 / 3.0),
+    ] {
+        let deck =
+            format!("Divider\nV1 in 0 DC 1 AC 1\nR1 in out 1k\nR2 out 0 1k\n{options}\n.end\n");
+        let net = Netlist::parse(&deck).unwrap();
+        let hb = Engine::default()
+            .run_hb(&net, HbConfig::new(F0).with_harmonics(2))
+            .unwrap();
+        let voltage = hb
+            .result
+            .spectral_voltages
+            .iter()
+            .find(|node| node.node_name.eq_ignore_ascii_case("out"))
+            .unwrap()
+            .coefficients[0];
+        assert!(
+            (voltage - bias).norm() < 1e-9,
+            "{options} HB bias {voltage}"
+        );
+        for actual in [ac_voltage(&deck, "out"), pac_transfer(&deck, "V1", "out")] {
+            assert!(
+                (actual - gain).norm() < 1e-9,
+                "{options} small-signal gain {actual}"
+            );
+        }
+    }
+}
