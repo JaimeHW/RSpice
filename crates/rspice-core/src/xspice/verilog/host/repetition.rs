@@ -267,6 +267,7 @@ impl ProcessSlot {
             resume,
             wait_after_sequence: _,
             remaining_events,
+            analog_queued: _, // derived from the ready wave compared above
         } = self;
         *process == saved.process
             && *parent == saved.parent

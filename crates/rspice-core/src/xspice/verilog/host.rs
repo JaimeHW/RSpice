@@ -503,6 +503,9 @@ struct ProcessSlot {
     /// Continuous drivers remain sensitive to their own resolved net changes.
     wait_after_sequence: u64,
     remaining_events: DigitalEventCount,
+    /// Membership in the pending analog Active wave. Cleared on drain,
+    /// before a process can rearm, and always false at checkpoint boundaries.
+    analog_queued: bool,
 }
 
 impl ProcessSlot {
@@ -516,6 +519,7 @@ impl ProcessSlot {
             resume: None,
             wait_after_sequence: 0,
             remaining_events: DigitalEventCount::one(),
+            analog_queued: false,
         }
     }
 }
@@ -1523,9 +1527,7 @@ impl DigitalHost {
         let result = self
             .dispatch(tick)
             .and_then(|()| self.settle_with(tick, participant));
-        self.analog_ready = None;
-        self.analog_activation_seconds = None;
-        self.analog_exchange_seconds = None;
+        self.end_endpoint_settle();
         result
     }
 
@@ -1603,7 +1605,12 @@ impl DigitalHost {
     }
 
     fn end_endpoint_settle(&mut self) {
-        self.analog_ready = None;
+        // A failed settle may leave an undrained wave.
+        if let Some(ready) = self.analog_ready.take() {
+            for target in ready {
+                self.slots[self.process_of_target[usize::from(target)]].analog_queued = false;
+            }
+        }
         self.analog_activation_seconds = None;
         self.analog_exchange_seconds = None;
     }
@@ -1803,6 +1810,9 @@ impl DigitalHost {
         fired.clear();
         if let Some(ready) = self.analog_ready.as_mut() {
             fired.append(ready);
+            for &target in fired.iter() {
+                self.slots[self.process_of_target[usize::from(target)]].analog_queued = false;
+            }
             for target in fired.iter() {
                 self.scheduler
                     .note_external_activation(bound, *target)
@@ -2403,6 +2413,10 @@ impl DigitalHost {
             // A timing check's events (IEEE 1364-2005 section 15).
             self.note_timing_checks(drained, tick)?;
             let observed = self.effects.observes_changes();
+            // Multi-net sensitivity lists can share their other nets too.
+            // Compact each of those once after this batch, before any process
+            // can run and resubscribe. A queued slot no longer satisfies a wait.
+            let mut other_nets = BTreeSet::new();
             for (position, transition) in drained.iter().enumerate() {
                 while let Some((_, token)) = local.next_if(|(after, _)| *after == position) {
                     if let Some(index) = self.expression_processes.remove(&token) {
@@ -2428,57 +2442,36 @@ impl DigitalHost {
                 }
                 self.dispatch_event_captures(transition);
                 let net = usize::from(transition.signal);
-                if self.reverse_active {
-                    // The racy-test classifier's schedule: the same waiters,
-                    // woken in the reverse order.
-                    let candidates: Vec<usize> = self.waiters[net].iter().rev().copied().collect();
-                    for index in candidates {
-                        if transition.sequence <= self.slots[index].wait_after_sequence
-                            || !self.waiters[net].contains(&index)
-                        {
-                            continue;
-                        }
-                        if self.wait_satisfied(index, transition)
-                            && self.slots[index].remaining_events.consume()
-                        {
-                            self.unsubscribe(index);
-                            self.queue_ready(index, tick)?;
-                        }
-                    }
-                    continue;
-                }
-                let mut position = 0usize;
-                while position < self.waiters[net].len() {
-                    let index = self.waiters[net][position];
-                    if transition.sequence <= self.slots[index].wait_after_sequence {
-                        position += 1;
-                        continue;
-                    }
-                    let satisfied = match (&self.slots[index].status, &transition.values) {
-                        (
-                            ProcessStatus::AwaitingEvent(terms),
-                            TransitionValues::FourState { previous, next },
-                        ) => any_term_is_satisfied(terms, transition.signal, previous, next),
-                        // Verilog-AMS LRM 2.4 section 3.7's event on a real net
-                        // is a change of value, and the front end has already
-                        // refused `posedge` on one. The rule is asked of the
-                        // canonical IR rather than restated here, for the same
-                        // reason the four-state arm asks it there.
-                        (
-                            ProcessStatus::AwaitingEvent(terms),
-                            TransitionValues::Real { previous, next },
-                        ) => any_real_term_is_satisfied(terms, transition.signal, *previous, *next),
-                        _ => false,
+                let count = self.waiters[net].len();
+                let mut woke = false;
+                for offset in 0..count {
+                    let position = if self.reverse_active {
+                        count - 1 - offset
+                    } else {
+                        offset
                     };
-                    if satisfied && self.slots[index].remaining_events.consume() {
-                        self.unsubscribe(index);
-                        self.queue_ready(index, tick)?;
-                        // `unsubscribe` removed this entry, so the next
-                        // candidate has slid into `position`.
+                    let index = self.waiters[net][position];
+                    if transition.sequence <= self.slots[index].wait_after_sequence
+                        || !self.wait_satisfied(index, transition)
+                        || !self.slots[index].remaining_events.consume()
+                    {
                         continue;
                     }
-                    position += 1;
+                    self.release_subscription(index, |other, _| {
+                        if other != net {
+                            other_nets.insert(other);
+                        }
+                    });
+                    self.queue_ready(index, tick)?;
+                    woke = true;
                 }
+                if woke {
+                    self.compact_waiters(net);
+                    other_nets.remove(&net);
+                }
+            }
+            for net in other_nets {
+                self.compact_waiters(net);
             }
             for (_, token) in local {
                 if let Some(index) = self.expression_processes.remove(&token) {
@@ -2645,10 +2638,11 @@ impl DigitalHost {
 
     fn queue_ready(&mut self, index: usize, tick: u64) -> Result<(), DigitalRunError> {
         if let Some(ready) = self.analog_ready.as_mut() {
-            self.slots[index].status = ProcessStatus::Queued;
-            let target = self.targets[index];
-            if !ready.contains(&target) {
-                ready.push(target);
+            let slot = &mut self.slots[index];
+            slot.status = ProcessStatus::Queued;
+            if !slot.analog_queued {
+                slot.analog_queued = true;
+                ready.push(self.targets[index]);
             }
             Ok(())
         } else {
@@ -2669,16 +2663,29 @@ impl DigitalHost {
         }
     }
 
-    /// Remove a process from every net it waits on.
-    ///
-    /// The terms are moved out of the slot rather than copied from it. The
-    /// only caller wakes the process immediately after, which overwrites the
-    /// status anyway, so the list a wake cloned and dropped was pure cost.
-    ///
-    /// And the list is not dropped either: it goes back to the interpreter's
-    /// scratch, which is where the *next* suspension's list comes from. A
-    /// process that waits a million times allocates one list.
+    /// Preserve subscription order, including when the reverse scheduler
+    /// visited the slots from the tail.
+    fn compact_waiters(&mut self, net: usize) {
+        self.waiters[net]
+            .retain(|&index| matches!(self.slots[index].status, ProcessStatus::AwaitingEvent(_)));
+    }
+
+    /// A disable outside dispatch removes a single subscription immediately.
     fn unsubscribe(&mut self, index: usize) {
+        self.release_subscription(index, |_, list| {
+            if let Ok(position) = list.binary_search(&index) {
+                list.remove(position);
+            }
+        });
+    }
+
+    /// Detach a slot, returning its terms to interpreter scratch. Dispatch
+    /// batches list edits so waking N subscribers does not shift N tails.
+    fn release_subscription(
+        &mut self,
+        index: usize,
+        mut detach: impl FnMut(usize, &mut Vec<usize>),
+    ) {
         if !matches!(self.slots[index].status, ProcessStatus::AwaitingEvent(_)) {
             return;
         }
@@ -2692,9 +2699,7 @@ impl DigitalHost {
             let Some(list) = self.waiters.get_mut(net) else {
                 continue;
             };
-            if let Ok(position) = list.binary_search(&index) {
-                list.remove(position);
-            }
+            detach(net, list);
         }
         #[cfg(all(feature = "veriloga-native", target_arch = "x86_64"))]
         self.kernels.recycle_terms(terms);

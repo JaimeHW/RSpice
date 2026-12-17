@@ -102,6 +102,7 @@ impl DigitalHost {
                 let target = self.targets[index];
                 let mut withdrawn = self.scheduler.cancel_target(target);
                 if let Some(ready) = self.analog_ready.as_mut() {
+                    self.slots[index].analog_queued = false;
                     let before = ready.len();
                     ready.retain(|ready| *ready != target);
                     withdrawn += before - ready.len();
