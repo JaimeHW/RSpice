@@ -434,7 +434,7 @@ jobs:
           native_x64_shipped_model_devices_run_without_interpreter_fallback
           -- --ignored --nocapture --test-threads=1
           2>&1 | python3 -u tools/ci/check_native_census.py
-          native_x64_shipped_model_finite_entries_match_bytecode_reference
+          native_x64_shipped_model_devices_run_without_interpreter_fallback
       - name: Shipped native x64 finite entries match bytecode
         # Independent backend agreement over every finite current, charge, and
         # Jacobian entry catches native lowering errors that merely-finite
