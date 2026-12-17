@@ -557,6 +557,9 @@ impl Engine {
             }
             circuit.update_nonlinear(operating_state);
         }
+        for switch in &mut circuit.generic_switches {
+            switch.prepare_small_signal_at(operating_state);
+        }
         circuit
             .prepare_behavioral_small_signal(operating_state)
             .map_err(SimulationError::Circuit)
@@ -582,6 +585,9 @@ impl Engine {
                 dev.begin_timestep_iteration();
             }
             circuit.update_nonlinear(operating_state);
+        }
+        for switch in &mut circuit.generic_switches {
+            switch.prepare_small_signal_at(operating_state);
         }
         circuit
             .prepare_behavioral_small_signal_state_at_frequency(operating_state, frequency)
@@ -2210,7 +2216,7 @@ impl Engine {
             sw.stamp_nonlinear(op_voltages, &mut stamper, &mut rhs_dummy);
         }
         for sw in &circuit.generic_switches {
-            sw.stamp_current_conductance(&mut stamper);
+            sw.stamp_small_signal_ac(&mut stamper);
         }
         #[cfg(feature = "veriloga")]
         {
@@ -3976,6 +3982,53 @@ mod tests {
              .end\n",
         )
         .expect("deck parses")
+    }
+
+    #[test]
+    fn generic_switch_ac_matches_complex_dc_tangent() {
+        let engine = Engine::default();
+        let midpoint = -1.5 * 1e6_f64.ln() / 4.0;
+        for (terminals, control, bias, expected_slope) in [
+            ("out 0", "V(in)", 0.5, midpoint),
+            ("0 out", "V(in)", 0.5, midpoint),
+            ("out 0", "1-V(in)", 0.5, -midpoint),
+            ("out 0", "V(in)", -0.1, 0.0),
+            ("out 0", "V(in)", 1.1, 0.0),
+            ("out 0", "0.5", 0.5, 0.0),
+            // V(aux) = V(in)/2, I(VC) = -V(in)/1k. Every bound
+            // control column matters, even the branch-current column.
+            ("out 0", "0.5*V(in)+0.5*V(aux)-250*I(VC)", 0.5, midpoint),
+        ] {
+            let deck = |v: f64| {
+                Netlist::parse(&format!(
+                    "Generic switch tangent\nVC in 0 DC {v} AC 1 37\nRC in 0 1k\nE1 aux 0 in 0 0.5\n\
+                     V2 sup 0 1\nR1 sup out 1k\nS1 {terminals} sm CONTROL={{{control}}}\n\
+                     .model sm SWITCH(ON=1 OFF=0 RON=1 ROFF=1Meg)\n.end\n"
+                ))
+                .unwrap()
+            };
+            let output = |v| {
+                engine
+                    .run_dc_op(&deck(v))
+                    .unwrap()
+                    .try_voltage_named("out")
+                    .unwrap()
+            };
+            let h = 1e-5;
+            let slope = (output(bias + h) - output(bias - h)) / (2.0 * h);
+            assert!(
+                (slope - expected_slope).abs() < 1e-6,
+                "{control} at {bias}: {slope}"
+            );
+            let expected = Complex64::from_polar(1.0, 37.0_f64.to_radians()) * slope;
+            for point in engine.run_ac(&deck(bias), &[1.0, 1e6]).unwrap() {
+                let actual = voltage_at(&point, "out");
+                assert!(
+                    (actual - expected).norm() < 1e-6,
+                    "{terminals} {control} at {bias}: {actual} vs {expected}"
+                );
+            }
+        }
     }
 
     #[test]

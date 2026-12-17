@@ -2419,9 +2419,8 @@ impl NonlinearDevice for CurrentSwitch {
 /// Xyce generic two-terminal switch:
 /// `SW1 p n MODEL [ON|OFF] CONTROL={expr}`.
 ///
-/// Native evaluation supports time and fixed analysis-context scalars. Control
-/// expressions that reference circuit unknowns require Jacobian coupling and are
-/// rejected by the builder until that path is implemented.
+/// CONTROL can read time, fixed analysis-context scalars and solution
+/// quantities. The latter contribute to both Newton and small-signal loads.
 #[derive(Debug, Clone)]
 pub struct GenericSwitch {
     /// Instance name
@@ -2477,6 +2476,8 @@ pub struct GenericSwitch {
     /// stamps and rejected steps from consuming hysteresis history.
     trial_state: Value,
     current_conductance: Value,
+    /// Terminal voltage times dG/dCONTROL at the current linearization.
+    current_control_scale: Value,
     authored_initial_state: Option<SwitchState>,
     initial_load_started: bool,
     initial_load_pending: bool,
@@ -2526,6 +2527,7 @@ impl GenericSwitch {
             current_state: 0.0,
             trial_state: 0.0,
             current_conductance: 1.0e-6,
+            current_control_scale: 0.0,
             authored_initial_state: None,
             initial_load_started: false,
             initial_load_pending: false,
@@ -3188,18 +3190,19 @@ impl GenericSwitch {
             return (1.0 / self.roff, 0.0);
         }
 
-        let interpolation_state = if previous_state <= 0.0 {
-            hys_off_state
+        // Differentiate the interval that actually supplied the state.
+        let (interpolation_state, inverse_span) = if previous_state <= 0.0 {
+            (hys_off_state, 1.0 / Self::safe_delta(self.on - self.offh))
         } else if previous_state >= 1.0 {
-            hys_on_state
+            (hys_on_state, 1.0 / Self::safe_delta(self.onh - self.off))
         } else {
-            base_state
+            (base_state, d_inv)
         };
         // Xyce writes the unhysterized normalized control to its next store
         // vector in the interpolation branch, even when the conductance uses
         // a hysteresis-adjusted state for this accepted point.
         self.trial_state = base_state;
-        self.interpolated_conductance_with_derivative(interpolation_state, d_inv)
+        self.interpolated_conductance_with_derivative(interpolation_state, inverse_span)
     }
 
     /// Advance Xyce's three-level store-vector history after an accepted
@@ -3258,67 +3261,71 @@ impl GenericSwitch {
             self.stamp_conductance(self.current_conductance, matrix);
             return;
         }
+        self.linearize_current(time, solution);
+        self.stamp_linearization(matrix, Some(solution));
+    }
+
+    fn linearize_current(&mut self, time: Value, solution: &[Value]) {
         self.refresh_expression_inputs(solution);
         let control = self.linearize_control(time);
         let (g, dg_dcontrol) = self.conductance_sensitivity_for_control(control);
-        self.current_conductance = g;
-
-        let vp = self
-            .node_pos
-            .checked_sub(1)
-            .and_then(|index| solution.get(index).copied())
-            .unwrap_or(0.0);
-        let vn = self
-            .node_neg
-            .checked_sub(1)
-            .and_then(|index| solution.get(index).copied())
-            .unwrap_or(0.0);
-        let vmain = vp - vn;
-        let control_scale = vmain * dg_dcontrol;
-
-        self.stamp_conductance(g, matrix);
-
-        let mut control_jacobian =
-            Vec::with_capacity(self.node_bindings.len() + self.branch_bindings.len());
-        for (idx, binding) in self.node_bindings.iter().enumerate() {
-            if let Some(global_idx) = binding {
-                let dc_dx = self.node_partials[idx];
-                if dc_dx != 0.0 {
-                    control_jacobian.push((*global_idx + 1, control_scale * dc_dx));
-                }
-            }
-        }
-        for (idx, binding) in self.branch_bindings.iter().enumerate() {
-            if let Some(global_idx) = binding {
-                let dc_dx = self.branch_partials[idx];
-                if dc_dx != 0.0 {
-                    control_jacobian.push((*global_idx + 1, control_scale * dc_dx));
-                }
-            }
-        }
-
-        let mut ieq = g * vmain;
-        if self.node_pos > 0 {
-            ieq -= g * vp;
-        }
-        if self.node_neg > 0 {
-            ieq -= -g * vn;
-        }
-        for &(column, derivative) in &control_jacobian {
-            let value = column
-                .checked_sub(1)
+        let voltage = |node: NodeId| {
+            node.checked_sub(1)
                 .and_then(|index| solution.get(index).copied())
-                .unwrap_or(0.0);
-            ieq -= derivative * value;
-            matrix.stamp(self.node_pos, column, derivative);
-            matrix.stamp(self.node_neg, column, -derivative);
-        }
-        matrix.stamp_rhs(self.node_pos, -ieq);
-        matrix.stamp_rhs(self.node_neg, ieq);
+                .unwrap_or(0.0)
+        };
+        self.current_conductance = g;
+        self.current_control_scale =
+            (voltage(self.node_pos) - voltage(self.node_neg)) * dg_dcontrol;
     }
 
-    /// Stamp the current frozen conductance, used by small-signal analyses
-    /// after the operating point has evaluated the switch at t=0.
+    /// Evaluate the physical tangent once per bias, including branch-current
+    /// controls. A small-signal read must not advance the hysteresis history.
+    pub fn prepare_small_signal_at(&mut self, solution: &[Value]) {
+        let trial_state = self.trial_state;
+        self.linearize_current(0.0, solution);
+        self.trial_state = trial_state;
+    }
+
+    /// Stamp only the Jacobian prepared at the operating point.
+    pub fn stamp_small_signal_ac(&self, matrix: &mut impl MatrixStamper) {
+        self.stamp_linearization(matrix, None);
+    }
+
+    fn stamp_linearization(&self, matrix: &mut impl MatrixStamper, solution: Option<&[Value]>) {
+        self.stamp_current_conductance(matrix);
+        if self.current_control_scale == 0.0 {
+            return;
+        }
+
+        // I = V * G(c(x)). Its Jacobian is G*dV + V*dG/dc*dc/dx.
+        // In Newton's J*x - I the G*V term cancels exactly. An AC
+        // perturbation needs the same entries without the bias offset.
+        let mut rhs = 0.0;
+        let controls = self
+            .node_bindings
+            .iter()
+            .zip(&self.node_partials)
+            .chain(self.branch_bindings.iter().zip(&self.branch_partials));
+        for (&binding, &partial) in controls {
+            if let Some(index) = binding
+                && partial != 0.0
+            {
+                let derivative = self.current_control_scale * partial;
+                matrix.stamp(self.node_pos, index + 1, derivative);
+                matrix.stamp(self.node_neg, index + 1, -derivative);
+                if let Some(x) = solution {
+                    rhs += derivative * x.get(index).copied().unwrap_or(0.0);
+                }
+            }
+        }
+        if solution.is_some() {
+            matrix.stamp_rhs(self.node_pos, rhs);
+            matrix.stamp_rhs(self.node_neg, -rhs);
+        }
+    }
+
+    /// Stamp just the terminal conductance, holding CONTROL constant.
     pub fn stamp_current_conductance(&self, matrix: &mut impl MatrixStamper) {
         self.stamp_conductance(self.current_conductance, matrix);
     }
@@ -3460,6 +3467,28 @@ mod tests {
             switch.physical_parameter_error(),
             Some("ON-OFF must be finite")
         );
+    }
+
+    #[test]
+    fn generic_switch_hysteresis_differentiates_the_active_interval() {
+        let params = std::collections::HashMap::from([
+            ("ON".to_string(), 1.0),
+            ("ONH".to_string(), 0.55),
+            ("OFF".to_string(), 0.0),
+            ("OFFH".to_string(), 0.25),
+        ]);
+        for (initial, control) in [(SwitchState::Off, 0.625), (SwitchState::On, 0.275)] {
+            let mut switch = GenericSwitch::new("S1".to_string(), 1, 0, "1")
+                .unwrap()
+                .with_params(&params)
+                .with_initial_state(initial);
+            let (_, slope) = switch.conductance_sensitivity_for_control(control);
+            let h = 1e-6;
+            let difference = (switch.conductance_for_control(control + h)
+                - switch.conductance_for_control(control - h))
+                / (2.0 * h);
+            assert!((slope / difference - 1.0).abs() < 1e-8);
+        }
     }
 
     #[test]
