@@ -195,7 +195,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         .draws_mismatch()
     {
         (
-            "Independent per instance",
+            "Independent per placement",
             "Each placed part gets its own draw in each trial.",
         )
     } else {
@@ -228,7 +228,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         return;
     }
     let columns = [
-        Column::words("Instance", (ui.available_width() * 0.27).clamp(124., 240.)),
+        Column::words("Part", (ui.available_width() * 0.27).clamp(124., 240.)),
         Column::words("Value", 105.).tooltip("Value on the schematic before variation."),
         Column::words("Tolerance", 108.).tooltip("Enter a percentage. Zero clears the tolerance."),
         Column::name("Distribution", 120.)
@@ -354,7 +354,7 @@ fn heading_tools(ui: &mut Ui, band: egui::Rect, page: &mut Parts, all: bool, sum
         arrow.right(),
         page.filtering,
     )
-    .on_hover_text("Filter by instance, value or tolerance assignment.");
+    .on_hover_text("Filter by part, value or tolerance assignment.");
     ui.ctx().accesskit_node_builder(filter.id, |node| {
         node.set_value(label.as_str());
         node.set_expanded(page.filtering);
@@ -469,6 +469,9 @@ impl EditForm {
                 .filter(|_| !self.text.is_empty())
         });
         let mut dialog = Dialog::new(title, "Apply")
+            .description(
+                "Set the tolerance and distribution for all placements of the selected parts.",
+            )
             .size(DialogSize::Confirmation)
             .ghost("Cancel")
             .primary_enabled(reason.is_none() && settings.is_ok_and(|edits| !edits.is_empty()));

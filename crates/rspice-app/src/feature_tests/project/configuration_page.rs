@@ -526,13 +526,13 @@ fn monte_carlo_pages_a_million_resistors_and_finds_the_last() {
     for name in ["Simulate", "Setup", "Monte Carlo"] {
         replay.click(name, Role::MenuItem);
     }
-    replay.click("Part tolerances, Independent per instance", Role::Heading);
+    replay.click("Part tolerances, Independent per placement", Role::Heading);
     capture(&mut replay.app, "mc-million");
     let current = |replay: &mut Replay| {
         replay
             .frames(vec![])
             .into_iter()
-            .filter(|row| row.role == Role::Row && row.label.starts_with("Instance: "))
+            .filter(|row| row.role == Role::Row && row.label.starts_with("Part: "))
             .map(|c| c.label)
             .collect::<Vec<_>>()
     };
