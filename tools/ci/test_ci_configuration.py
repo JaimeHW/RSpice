@@ -588,6 +588,21 @@ class CiConfigurationTests(unittest.TestCase):
                 self.assertIn("!cancelled()", step["if"])
                 self.assertIn(f"steps.{prerequisite}.outcome == 'success'", step["if"])
 
+    def test_native_census_checks_the_requested_test(self):
+        import shlex
+        doc = dict(workflows())["nightly-qualification.yml"]["jobs"]
+        checked = set()
+        for step in doc["veriloga-corpus"]["steps"]:
+            command = step.get("run", "")
+            if "check_native_census.py" not in command:
+                continue
+            args = shlex.split(command)
+            [test] = args[args.index("tools/ci/check_native_census.py") + 1:]
+            self.assertEqual(test, args[args.index("--") - 1])
+            checked.add(test)
+        self.assertEqual(checked, {"native_x64_shipped_model_devices_run_without_interpreter_fallback",
+                                   "native_x64_shipped_model_finite_entries_match_bytecode_reference"})
+
     def test_cargo_members_and_format_combinations(self):
         import json
         import shlex
