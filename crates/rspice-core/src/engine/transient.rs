@@ -1067,6 +1067,7 @@ mod result_rows;
 pub(in crate::engine) use result_rows::SavedDeviceOps;
 use result_rows::{TransientRowLayout, TransientRows};
 mod conduction_change;
+mod current_limits;
 mod impulses;
 mod left_limit;
 mod sink_events;
@@ -1310,6 +1311,7 @@ struct ChargeHistories<'a> {
 /// How much of it the run asked to keep.
 #[derive(Clone, Copy)]
 struct TransientCaptureRequest<'a> {
+    current_limits: &'a [current_limits::CurrentLimit],
     record_device_op_traces: bool,
     saved_device_ops: Option<&'a SavedDeviceOps<'a>>,
     capture: &'a TransientCapturePlan,
@@ -3211,6 +3213,7 @@ impl Engine {
         request: TransientCaptureRequest<'_>,
     ) -> Result<usize, SimulationError> {
         let TransientCaptureRequest {
+            current_limits,
             record_device_op_traces,
             saved_device_ops,
             capture,
@@ -3328,6 +3331,15 @@ impl Engine {
         }
         if keeps_rows {
             added_values = added_values.saturating_add(layout.current_branches().len());
+        }
+        if !current_limits.is_empty() {
+            added_values = added_values.saturating_add(current_limits::write(
+                current_limits,
+                row,
+                saved_voltages,
+                store_slots,
+                &mut result.store_traces,
+            ));
         }
         let device_ops = if record_device_op_traces {
             Some((
@@ -6759,6 +6771,38 @@ impl Engine {
                 *kept = named;
             }
         }
+        // Decide before the sink schema is fixed whether physical events
+        // can have a finite outgoing current different from the row.
+        let physical_options = charge_event::EventOptions {
+            limits: self.config.resource_limits,
+            solver: matrix.solver_options(),
+            nodal_gmin: transient_baseline_diag_gmin,
+            iterations: self.transient_newton_iteration_budget(false),
+            backtracks: 32,
+            voltage_tolerance: self.voltage_abstol(),
+            current_tolerance: self.current_abstol(),
+            charge_tolerance: self.charge_abstol(),
+            relative_tolerance: self.voltage_reltol(),
+        };
+        let physical_flux_tolerance = self.config.transient_event_flux_abstol;
+        let has_linear_events = charge_event::circuit::PreparedEventCircuit::has_linear_events(
+            &circuit,
+            physical_flux_tolerance,
+            &physical_options,
+            abort,
+        )?;
+        let mut current_limits = if has_linear_events
+            || charge_event::circuit::PreparedEventCircuit::supports_scalar_line_events(&circuit)
+        {
+            current_limits::plan(
+                netlist,
+                &branch_names,
+                &capture_plan.branch_currents,
+                &mut store_traces,
+            )
+        } else {
+            Vec::new()
+        };
         // A declaration whose members this run does not record cannot be
         // answered: every route that carries a bus judges it against the
         // traces and refuses one whose member has none. Retention is
@@ -7730,27 +7774,6 @@ impl Engine {
             vbic_snapshot_cache = restored.vbic_snapshot_cache;
         }
 
-        let physical_options = charge_event::EventOptions {
-            limits: self.config.resource_limits,
-            solver: matrix.solver_options(),
-            nodal_gmin: transient_baseline_diag_gmin,
-            iterations: self.transient_newton_iteration_budget(false),
-            backtracks: 32,
-            voltage_tolerance: self.voltage_abstol(),
-            current_tolerance: self.current_abstol(),
-            charge_tolerance: self.charge_abstol(),
-            relative_tolerance: self.voltage_reltol(),
-        };
-        // Absolute linkage tolerance in webers, independent of charge/current units.
-        let physical_flux_tolerance = self.config.transient_event_flux_abstol;
-        // Only constrained charge/flux needs distributional event ownership.
-        // A regular linear ODE retains the ordinary integration/grid contract.
-        let has_linear_events = charge_event::circuit::PreparedEventCircuit::has_linear_events(
-            &circuit,
-            physical_flux_tolerance,
-            &physical_options,
-            abort,
-        )?;
         let has_line_events =
             charge_event::circuit::PreparedEventCircuit::supports_scalar_line_events(&circuit)
                 && bjt_history.weil_phase.iter().all(Option::is_none);
@@ -7852,6 +7875,18 @@ impl Engine {
             }
         }
 
+        if !current_limits.is_empty() {
+            current_limits::accept(
+                &mut current_limits,
+                published_row_is_not_restart_state,
+                &mut circuit,
+                &solution,
+                resume_time,
+                &derived_branch_currents,
+                &diode_history,
+            )?;
+            current_limits::initial(&current_limits, &mut rows, &mut result.store_traces)?;
+        }
         if resumed && record_device_op_traces {
             // The initial seam report was created before checkpoint injection
             // and before the accepted terminal-current history was installed.
@@ -13317,6 +13352,17 @@ impl Engine {
                                 "transient accepted-interval count overflowed".to_string(),
                             )
                         })?;
+                    if !current_limits.is_empty() {
+                        current_limits::accept(
+                            &mut current_limits,
+                            left_limit.is_some(),
+                            &mut circuit,
+                            &solution,
+                            t,
+                            &derived_branch_currents,
+                            &diode_history,
+                        )?;
+                    }
                     let (row_circuit, row_solution, row_sources) = match left_limit.as_mut() {
                         Some(row) => (
                             &mut row.circuit,
@@ -13372,6 +13418,7 @@ impl Engine {
                             },
                             row_sources,
                             TransientCaptureRequest {
+                                current_limits: &current_limits,
                                 record_device_op_traces,
                                 saved_device_ops,
                                 capture: &capture_plan,
@@ -14161,6 +14208,17 @@ impl Engine {
             })?;
 
             // Store results
+            if !current_limits.is_empty() {
+                current_limits::accept(
+                    &mut current_limits,
+                    left_limit.is_some(),
+                    &mut circuit,
+                    &solution,
+                    t,
+                    &derived_branch_currents,
+                    &diode_history,
+                )?;
+            }
             let (row_circuit, row_solution, row_sources) = match left_limit.as_mut() {
                 Some(row) => (
                     &mut row.circuit,
@@ -14216,6 +14274,7 @@ impl Engine {
                     },
                     row_sources,
                     TransientCaptureRequest {
+                        current_limits: &current_limits,
                         record_device_op_traces,
                         saved_device_ops,
                         capture: &capture_plan,

@@ -59,8 +59,8 @@ use super::measure::{
     AcceptedRowAtMatch, ContinuousMeasureResult, DelayConditionTracker, EdgeType,
     ErrorFunctionNorm, ExtremaOutput, LegacyFracDelayTracker, MeasureConditionDirection,
     MeasureData, MeasureEngine, MeasureOperand, MeasureResult, MeasureStatement, MeasureType,
-    MeasureWindow, TrigSpec, TriggerEvent, WhenCondition, accepted_row_at_match,
-    accepted_row_secant_slope, canonical_measure_signal_name, clipped_trapezoid,
+    MeasureWindow, OUTGOING_PREFIX, TrigSpec, TriggerEvent, WhenCondition, accepted_row_at_match,
+    accepted_row_secant_slope, canonical_measure_signal_name, clipped_trapezoid, outgoing_name,
 };
 use super::transient::{TransientDeviceOpTrace, TransientResult};
 use crate::Value;
@@ -3830,6 +3830,16 @@ fn evaluate_equation_measurements_with_observations(
         .with_parameters(parameters)
         .with_phase_unit(PhaseUnit::of(netlist));
 
+    let outgoing = programs
+        .iter()
+        .map(|program| {
+            let LiveMeasureState::IntegralStatistic { signal, .. } = program.state.as_ref()? else {
+                return None;
+            };
+            signals.get(&outgoing_name(&signal.authored)).copied()
+        })
+        .collect::<Vec<_>>();
+
     let segment_starts = if analysis.eq_ignore_ascii_case("DC") {
         dc_primary_segment_starts(netlist, axis.len())
     } else {
@@ -3904,6 +3914,16 @@ fn evaluate_equation_measurements_with_observations(
                 boundary_read = reads.boundary;
                 update
             };
+            // The interval just integrated ended on the incoming value.
+            // The next one leaves the very same time on its outgoing value.
+            if let Some(&right) = outgoing[program_index].and_then(|values| values.get(row))
+                && let LiveMeasureState::IntegralStatistic {
+                    previous: Some((_, value)),
+                    ..
+                } = &mut state
+            {
+                *value = right;
+            }
             if abort.is_aborted() {
                 return Err(EquationMeasurementEvaluationError::Aborted);
             }
@@ -7587,6 +7607,47 @@ pub(crate) fn evaluate_tran_measurements_with_signals_and_abort(
     )
 }
 
+/// Evaluate a compound current operand on the outgoing side of an
+/// accepted event as well. The ordinary signal table remains incoming for
+/// point, extrema and crossing measurements.
+fn outgoing_expressions(
+    netlist: &Netlist,
+    statements: &[&MeasureStatement],
+    time: &[Value],
+    signals: &HashMap<String, &[Value]>,
+    abort: &dyn AbortSignal,
+) -> Result<Vec<(String, Vec<Value>)>, SimulationError> {
+    let expressions = statements
+        .iter()
+        .copied()
+        .filter(|statement| match &statement.measure_type {
+            MeasureType::Integ { signal, .. }
+            | MeasureType::Avg { signal, .. }
+            | MeasureType::Rms { signal, .. } => {
+                signal.starts_with('{') && canonical_measure_signal_name(signal).contains("I(")
+            }
+            _ => false,
+        })
+        .collect::<Vec<_>>();
+    if expressions.is_empty() || !signals.keys().any(|name| name.starts_with(OUTGOING_PREFIX)) {
+        return Ok(Vec::new());
+    }
+    let mut right = signals.clone();
+    for (name, column) in &mut right {
+        if let Some(outgoing) = signals.get(&outgoing_name(name)) {
+            *column = *outgoing;
+        }
+    }
+    materialize_measure_expression_signals_with_limits_and_abort(
+        &expressions,
+        time,
+        &right,
+        (&netlist.params).into(),
+        &ResourceLimits::unlimited(),
+        abort,
+    )
+}
+
 fn evaluate_tran_measurements_with_signals_directed(
     netlist: &Netlist,
     time: &[Value],
@@ -7640,6 +7701,10 @@ fn evaluate_tran_measurements_with_signals_directed(
         };
     for (name, waveform) in &differential_signals {
         insert_case_variants(&mut signals, name, waveform);
+    }
+    let outgoing = outgoing_expressions(netlist, &statements, time, &signals, abort)?;
+    for (name, waveform) in &outgoing {
+        signals.insert(outgoing_name(name), waveform.as_slice());
     }
     let mut current_overrides = HashMap::new();
     let impulse_failures = match streamed.map(|streamed| &**streamed) {

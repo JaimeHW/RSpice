@@ -900,7 +900,7 @@ impl<'s> TransientRows<'s> {
         }
     }
 
-    fn amend_first(&mut self, slot: usize, value: Value) -> Result<(), SimulationError> {
+    pub(super) fn amend_first(&mut self, slot: usize, value: Value) -> Result<(), SimulationError> {
         if self.stop.is_some() {
             return Ok(());
         }

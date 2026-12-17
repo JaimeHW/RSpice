@@ -179,6 +179,7 @@ enum Kind {
     Window {
         integral: Accumulation,
         signal: Operand,
+        outgoing: Option<Operand>,
         from: Option<Value>,
         to: Option<Value>,
         td: Option<Value>,
@@ -282,8 +283,10 @@ impl Kind {
             }
         }
         match self {
-            Kind::Window { signal, .. }
-            | Kind::Extrema { signal, .. }
+            Kind::Window {
+                signal, outgoing, ..
+            } => std::iter::once(signal).chain(outgoing.iter_mut()).collect(),
+            Kind::Extrema { signal, .. }
             | Kind::At { signal, .. }
             | Kind::OnOff { signal, .. }
             | Kind::Fourier { signal, .. }
@@ -430,6 +433,7 @@ pub(super) fn plan(
                 _ => Accumulation::Integral,
             },
             signal: column(signal)?,
+            outgoing: column(&outgoing_name(signal)),
             from: *from,
             to: *to,
             td: *td,
@@ -1270,6 +1274,7 @@ enum Measure {
 struct WindowState {
     integral: Accumulation,
     signal: Operand,
+    outgoing: Option<Operand>,
     lower: Value,
     upper: Value,
     lower_reach: Value,
@@ -1425,6 +1430,7 @@ impl Measure {
             Kind::Window {
                 integral,
                 signal,
+                outgoing,
                 from,
                 to,
                 td,
@@ -1468,6 +1474,7 @@ impl Measure {
                 Self::Window(WindowState {
                     integral,
                     signal,
+                    outgoing,
                     lower,
                     upper,
                     lower_reach: lower - tolerance(lower),
@@ -1878,7 +1885,7 @@ impl WindowState {
                 self.reached = true;
             }
         }
-        self.previous = Some((x, y));
+        self.previous = Some((x, self.outgoing.map_or(y, |signal| signal.value(x, row))));
     }
 
     fn finish(self, name: &str) -> MeasureResult {

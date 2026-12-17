@@ -687,6 +687,14 @@ pub fn canonical_measure_signal_name(name: &str) -> String {
     )
 }
 
+/// A finite right-hand limit paired with a published (incoming) branch
+/// observation. Its time is the accepted row's exact physical time.
+pub(crate) const OUTGOING_PREFIX: &str = "__RSPICE_OUTGOING__";
+
+pub(crate) fn outgoing_name(signal: &str) -> String {
+    format!("{OUTGOING_PREFIX}{}", canonical_measure_signal_name(signal))
+}
+
 /// Resolve a signal under SPICE's case-insensitive hierarchy namespace.
 /// Distinct columns that collapse under case/separator/whitespace
 /// normalization fail closed instead of depending on `HashMap` iteration.
@@ -2125,7 +2133,15 @@ impl MeasureEngine {
         if lower > upper {
             return MeasureResult::failed(name, "Empty range");
         }
-        let window = windowed_trapezoid(time, signal, lower, upper, data.segment_starts, |v| v);
+        let window = windowed_trapezoid(
+            time,
+            signal,
+            lookup_signal(signals, &outgoing_name(signal_name)),
+            lower,
+            upper,
+            data.segment_starts,
+            |v| v,
+        );
         match window {
             Some(WindowedIntegral { integral, width }) if width > 0.0 => {
                 MeasureResult::success(name, integral / width)
@@ -2162,7 +2178,15 @@ impl MeasureEngine {
         if lower > upper {
             return MeasureResult::failed(name, "Empty range");
         }
-        let window = windowed_trapezoid(time, signal, lower, upper, data.segment_starts, |v| v * v);
+        let window = windowed_trapezoid(
+            time,
+            signal,
+            lookup_signal(signals, &outgoing_name(signal_name)),
+            lower,
+            upper,
+            data.segment_starts,
+            |v| v * v,
+        );
         match window {
             Some(WindowedIntegral { integral, width }) if width > 0.0 => {
                 MeasureResult::success(name, (integral / width).sqrt())
@@ -2484,7 +2508,15 @@ impl MeasureEngine {
             (None, Some(to)) => (to, Value::INFINITY, sweep_direction),
             (None, None) => (Value::NEG_INFINITY, Value::INFINITY, sweep_direction),
         };
-        match windowed_trapezoid(time, signal, lower, upper, data.segment_starts, |v| v) {
+        match windowed_trapezoid(
+            time,
+            signal,
+            lookup_signal(signals, &outgoing_name(signal_name)),
+            lower,
+            upper,
+            data.segment_starts,
+            |v| v,
+        ) {
             Some(WindowedIntegral { integral, .. }) => {
                 MeasureResult::success(name, integral * direction)
             }
@@ -2507,6 +2539,7 @@ pub(crate) struct WindowedIntegral {
 fn windowed_trapezoid(
     axis: &[Value],
     signal: &[Value],
+    outgoing: Option<&[Value]>,
     lower: Value,
     upper: Value,
     segment_starts: &[usize],
@@ -2527,13 +2560,14 @@ fn windowed_trapezoid(
         .any(|&x| x >= lower - lower_tolerance && x <= upper + upper_tolerance);
     let mut integral = 0.0;
     let mut width = 0.0;
-    let count = axis.len().min(signal.len());
+    let outgoing = outgoing.unwrap_or(signal);
+    let count = axis.len().min(signal.len()).min(outgoing.len());
     for index in 1..count {
         if segment_starts.binary_search(&index).is_ok() {
             continue;
         }
         let Some(piece) = clipped_trapezoid(
-            (axis[index - 1], signal[index - 1]),
+            (axis[index - 1], outgoing[index - 1]),
             (axis[index], signal[index]),
             lower,
             upper,
@@ -2553,6 +2587,8 @@ fn windowed_trapezoid(
 /// with the signal interpolated where an edge cuts the interval. `None` when
 /// the interval and the window do not overlap. The live `.MEAS` aggregates
 /// share it, so a trace's last value is the measured one.
+/// At a physical breakpoint the first endpoint is the outgoing value and
+/// the second is incoming. Interpolate only between those two limits.
 pub(crate) fn clipped_trapezoid(
     (x0, y0): (Value, Value),
     (x1, y1): (Value, Value),
