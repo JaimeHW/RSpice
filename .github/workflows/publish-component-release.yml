@@ -11,12 +11,18 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  BUILDER_IMAGE: rust:1.94.0-bookworm@sha256:365468470075493dc4583f47387001854321c5a8583ea9604b297e67f01c5a4f
   COSIGN_VERSION: v3.1.2
   PREDICATE_TYPE: https://rspice.app/attestations/render-component/v1
 
 jobs:
+  qualify:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/component-package.yml
+    with:
+      component: publish
+
   publish:
+    needs: qualify
     name: Build, publish, sign, and attest /rspice-publish
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
@@ -36,6 +42,17 @@ jobs:
           test "$GITHUB_REF" = "refs/heads/main"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git status --short)" = ""
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: carrier-publish
+          path: staged
+      - name: Verify qualified component before accessing registry
+        env:
+          EXPECTED_SHA256: ${{ needs.qualify.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          echo "$EXPECTED_SHA256  staged/component-context/rspice-publish" | sha256sum --check --strict
+          mv staged/component-context staged/component-info.json .
       - name: Authenticate to the immutable component registry
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
         with:
@@ -48,61 +65,6 @@ jobs:
         uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
         with:
           cosign-release: ${{ env.COSIGN_VERSION }}
-      - name: Test and build the renderer in the runtime-matched toolchain
-        run: |
-          set -euo pipefail
-          docker run --rm \
-            --volume "$PWD:/source" \
-            --workdir /source \
-            --env CARGO_INCREMENTAL=0 \
-            --env CARGO_TERM_COLOR=always \
-            "$BUILDER_IMAGE" \
-            bash -euo pipefail -c '
-              # The viewer runtime is built first and embedded into the
-              # renderer, so the attested /rspice-publish file covers the
-              # exact wasm it seals into every figure-bearing bundle. The
-              # wasm-bindgen CLI is pinned to the workspace lockfile version;
-              # a mismatch would be rejected by wasm-bindgen itself.
-              bindgen_version=$(sed -n "/^name = \"wasm-bindgen\"\$/,/^\$/s/^version = \"\(.*\)\"\$/\1/p" Cargo.lock)
-              test -n "$bindgen_version"
-              rustup target add wasm32-unknown-unknown
-              cargo install --locked wasm-bindgen-cli --version "$bindgen_version"
-              cargo build --locked --profile viewer-release -p rspice-viewer --target wasm32-unknown-unknown
-              wasm-bindgen --target web --out-name viewer --out-dir /tmp/viewer-runtime \
-                target/wasm32-unknown-unknown/viewer-release/rspice_viewer.wasm
-              # Report the compressed runtime downloaded on first activation.
-              runtime_gz=$(( $(gzip -9 -c /tmp/viewer-runtime/viewer_bg.wasm | wc -c) \
-                + $(gzip -9 -c /tmp/viewer-runtime/viewer.js | wc -c) ))
-              echo "compressed viewer runtime: ${runtime_gz} bytes"
-              export RSPICE_VIEWER_RUNTIME_DIR=/tmp/viewer-runtime
-              cargo test --locked --release -p rspice-viewer
-              cargo test --locked --release -p rspice-publish
-              cargo build --locked --release -p rspice-publish
-            '
-      - name: Smoke the packaged renderer contract boundary
-        run: |
-          set -euo pipefail
-          binary=target/release/rspice-publish
-          test -f "$binary"
-          "$binary" --version
-          "$binary" component-info | tee component-info.json
-          test "$(jq -r .viewer_runtime_embedded component-info.json)" = "true"
-          wasm_sha=$(jq -r .viewer_wasm_sha256 component-info.json)
-          [[ "$wasm_sha" =~ ^[0-9a-f]{64}$ ]]
-          printf 'not a sealed publication snapshot' > malformed-snapshot.json
-          status=0
-          "$binary" render --snapshot malformed-snapshot.json --out smoke-bundle || status=$?
-          test "$status" -eq 2
-          test ! -e smoke-bundle
-          # A real fixture renders a bundle that seals exactly the embedded
-          # runtime and its hydration handshake.
-          "$binary" render \
-            --snapshot crates/rspice-publication-contract/tests/fixtures/rc-lowpass.json \
-            --out smoke-page
-          test "$(sha256sum smoke-page/assets/viewer.wasm | cut -d ' ' -f 1)" = "$wasm_sha"
-          test -s smoke-page/assets/viewer.js
-          test -s smoke-page/assets/loader.js
-          grep -q 'id="rspice-hydration"' smoke-page/index.html
       - name: Resolve exact component identity and reject tag replacement
         id: package
         run: |
@@ -120,22 +82,17 @@ jobs:
             echo "immutable component tag already exists: $image" >&2
             exit 1
           fi
-          exported_file_sha256=$(sha256sum target/release/rspice-publish | cut -d ' ' -f 1)
+          exported_file_sha256=$(sha256sum component-context/rspice-publish | cut -d ' ' -f 1)
           schema_version=$(sed -n 's/^pub const PUBLICATION_SNAPSHOT_SCHEMA_VERSION: u32 = \([0-9][0-9]*\);$/\1/p' \
             crates/rspice-publication-contract/src/lib.rs)
           [[ "$schema_version" =~ ^[1-9][0-9]{0,3}$ ]]
-          build_recipe_sha256=$(sha256sum .github/workflows/publish-component-release.yml | cut -d ' ' -f 1)
+          build_recipe_sha256=$(sha256sum .github/workflows/component-package.yml | cut -d ' ' -f 1)
           {
             echo "image=$image"
             echo "exported_file_sha256=$exported_file_sha256"
             echo "schema_version=$schema_version"
             echo "build_recipe_sha256=$build_recipe_sha256"
           } >>"$GITHUB_OUTPUT"
-      - name: Stage exactly the exported renderer for the carrier image
-        run: |
-          set -euo pipefail
-          install -d component-context
-          install -m 0555 target/release/rspice-publish component-context/rspice-publish
       - name: Build and publish the immutable component image
         id: publish
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0

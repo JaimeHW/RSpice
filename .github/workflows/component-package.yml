@@ -1,0 +1,266 @@
+name: Qualify carrier image
+
+on:
+  workflow_call:
+    inputs:
+      component:
+        required: true
+        type: string
+    outputs:
+      sha256:
+        value: ${{ jobs.stage.outputs.sha256 }}
+
+permissions:
+  contents: read
+
+env:
+  BUILDER_IMAGE: rust:1.94.0-bookworm@sha256:365468470075493dc4583f47387001854321c5a8583ea9604b297e67f01c5a4f
+
+jobs:
+  conformance:
+    name: Release conformance (${{ matrix.suite }})
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [core, iscas85, paranoia, panic_gate, ngspice_regression]
+    if: inputs.component == 'engine'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Reject a mutable or drifted conformance source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git status --short)" = ""
+      - name: Prove the engine source with release conformance
+        shell: bash
+        timeout-minutes: 175
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          docker run --rm \
+            --volume "$PWD:/source" \
+            --workdir /source \
+            --env CARGO_INCREMENTAL=0 \
+            --env CARGO_TERM_COLOR=never \
+            --env RSPICE_EXECUTION_EXTENDED=1 \
+            --env RSPICE_EXECUTION_DECK_TIMEOUT_MS=900000 \
+            --env SUITE \
+            "$BUILDER_IMAGE" \
+            bash -euo pipefail -c '
+              case "$SUITE" in
+                core)
+                  cargo test --locked --release --no-fail-fast -p rspice-core -p rspice-core-base -p rspice-core-netlist -p rspice-core-devices --lib --tests
+                  cargo test --locked --release -p rspice-engine-adapter --features generated-veriloga-catalog
+                  cargo test --locked --release --no-fail-fast -p rspice-conformance --lib \
+                    --test ngspice_oracle_audit --test y_device_policy \
+                    --test xyce_regression --test gf180mcu_devices -- --nocapture
+                  ;;
+                iscas85|paranoia)
+                  cargo test --locked --release -p rspice-conformance \
+                    --test execution_corpora -- --nocapture --test-threads 1 "${SUITE}_"
+                  ;;
+                panic_gate|ngspice_regression)
+                  cargo test --locked --release -p rspice-conformance \
+                    --test "$SUITE" -- --nocapture --test-threads 1
+                  ;;
+                *) exit 1 ;;
+              esac
+            ' 2>&1 | tee conformance.log
+          case "$SUITE" in
+            iscas85|paranoia)
+              grep -Fq "test ${SUITE}_corpus_meets_its_execution_contracts" conformance.log ;;
+            panic_gate|ngspice_regression)
+              grep -Eq 'test result: ok\. [1-9][0-9]* passed' conformance.log ;;
+          esac
+      - name: Preserve per-suite diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-conformance-${{ matrix.suite }}
+          path: conformance.log
+          if-no-files-found: error
+          retention-days: 7
+
+  stage:
+    name: Test, stage and inspect ${{ inputs.component }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    outputs:
+      sha256: ${{ steps.carrier.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Check candidate and select its export
+        env:
+          COMPONENT: ${{ inputs.component }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git status --short)" = ""
+          case "$COMPONENT" in
+            engine) echo "BINARY=rspice-engine-adapter" >>"$GITHUB_ENV" ;;
+            publish) echo "BINARY=rspice-publish" >>"$GITHUB_ENV" ;;
+            *) exit 1 ;;
+          esac
+      - name: Build the adapter in the runtime-matched toolchain
+        if: inputs.component == 'engine'
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            --volume "$PWD:/source" \
+            --workdir /source \
+            --env CARGO_INCREMENTAL=0 \
+            --env CARGO_TERM_COLOR=always \
+            --env RSPICE_BUILD_SHA="$GITHUB_SHA" \
+            "$BUILDER_IMAGE" \
+            bash -euo pipefail -c '
+              cargo build --locked --release -p rspice-engine-adapter --features generated-veriloga-catalog
+            '
+      - name: Smoke the packaged executor exactly as the worker launches it
+        if: inputs.component == 'engine'
+        run: |
+          set -euo pipefail
+          binary="$PWD/target/release/rspice-engine-adapter"
+          test -f "$binary"
+          test -x "$binary"
+
+          "$binary" component-info | tee component-info.json
+          version=$(python3 - <<'PY'
+          import tomllib
+          with open("Cargo.toml", "rb") as source:
+              print(tomllib.load(source)["workspace"]["package"]["version"])
+          PY
+          )
+          test "$(jq -r .engine_name component-info.json)" = "rspice"
+          test "$(jq -r .engine_build component-info.json)" = "${version}+${GITHUB_SHA}"
+          test "$(jq -r .runtime_mode component-info.json)" = "self_contained"
+          test "$(jq -c .protocol_versions component-info.json)" = "[4]"
+
+          # The exact deterministic protocol-4 request the RSpice-Cloud
+          # release probe replays, launched under the same contract: cleared
+          # environment, protocol flags only, pre-created artifacts/ and
+          # results/, one request on stdin. Its digests are pinned upstream.
+          job_directory="$(mktemp -d)"
+          mkdir -m 0700 "$job_directory/artifacts" "$job_directory/results"
+          cat >"$job_directory/request.json" <<'REQUEST'
+          {"protocol_version":4,"simulation_run_id":"019f76ae-0000-7000-8000-000000000703","circuit_id":"019f76ae-0000-7000-8000-000000000701","attempt":1,"request_digest_version":1,"request_sha256":"62ed89a0528762860da1f9897b6ecd35e0fa5c6e7eb7568f575034f92c6d7d1c","analysis":{"kind":"operating_point"},"revision":{"id":"019f76ae-0000-7000-8000-000000000702","schema_version":1,"content_digest_version":2,"content_sha256":"88767794c6fcedd647712673b43e3f4c409697cd4e4a133377ba45af4dd25bcc","document":{"components":[],"schema":"rspice-circuit-v1"},"artifacts":[]}}
+          REQUEST
+          run_smoke() {
+            (cd "$job_directory" && env -i \
+              RSPICE_ENGINE_PROTOCOL_VERSION=4 \
+              RSPICE_ENGINE_INPUT=stdin-json \
+              RSPICE_ENGINE_OUTPUT=stdout-json \
+              "$binary" <request.json)
+          }
+          run_smoke >first-response.json
+          test "$(jq -r .status first-response.json)" = "succeeded"
+          test "$(jq -r .result_manifest.format first-response.json)" = "rspice-result-v3"
+          test "$(jq -r .result_manifest.analysis_kind first-response.json)" = "operating_point"
+          test "$(jq 'has("result_artifacts")' first-response.json)" = "false"
+          test -z "$(ls -A "$job_directory/results")"
+          # Deterministic replay compares responses bit for bit; the lane
+          # gates on the same determinism before any image is published.
+          run_smoke >second-response.json
+          cmp first-response.json second-response.json
+
+          # The launch contract fails closed: a delegated-solver deployment
+          # shape must be refused without emitting a response.
+          if (cd "$job_directory" && env -i \
+              RSPICE_ENGINE_PROTOCOL_VERSION=4 \
+              RSPICE_ENGINE_INPUT=stdin-json \
+              RSPICE_ENGINE_OUTPUT=stdout-json \
+              RSPICE_ENGINE_SOLVER_PATH=/nonexistent \
+              "$binary" <request.json >misdeployed-response.json); then
+            echo "the adapter accepted a delegating deployment shape" >&2
+            exit 1
+          fi
+          test ! -s "$job_directory/misdeployed-response.json"
+      - name: Test and build the renderer in the runtime-matched toolchain
+        if: inputs.component == 'publish'
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            --volume "$PWD:/source" \
+            --workdir /source \
+            --env CARGO_INCREMENTAL=0 \
+            --env CARGO_TERM_COLOR=always \
+            "$BUILDER_IMAGE" \
+            bash -euo pipefail -c '
+              # The viewer runtime is built first and embedded into the
+              # renderer, so the attested /rspice-publish file covers the
+              # exact wasm it seals into every figure-bearing bundle. The
+              # wasm-bindgen CLI is pinned to the workspace lockfile version;
+              # a mismatch would be rejected by wasm-bindgen itself.
+              bindgen_version=$(sed -n "/^name = \"wasm-bindgen\"\$/,/^\$/s/^version = \"\(.*\)\"\$/\1/p" Cargo.lock)
+              test -n "$bindgen_version"
+              rustup target add wasm32-unknown-unknown
+              cargo install --locked wasm-bindgen-cli --version "$bindgen_version"
+              cargo build --locked --profile viewer-release -p rspice-viewer --target wasm32-unknown-unknown
+              wasm-bindgen --target web --out-name viewer --out-dir /tmp/viewer-runtime \
+                target/wasm32-unknown-unknown/viewer-release/rspice_viewer.wasm
+              # Report the compressed runtime downloaded on first activation.
+              runtime_gz=$(( $(gzip -9 -c /tmp/viewer-runtime/viewer_bg.wasm | wc -c) \
+                + $(gzip -9 -c /tmp/viewer-runtime/viewer.js | wc -c) ))
+              echo "compressed viewer runtime: ${runtime_gz} bytes"
+              export RSPICE_VIEWER_RUNTIME_DIR=/tmp/viewer-runtime
+              cargo test --locked --release -p rspice-viewer
+              cargo test --locked --release -p rspice-publish
+              cargo build --locked --release -p rspice-publish
+            '
+      - name: Smoke the packaged renderer contract boundary
+        if: inputs.component == 'publish'
+        run: |
+          set -euo pipefail
+          binary=target/release/rspice-publish
+          test -f "$binary"
+          "$binary" --version
+          "$binary" component-info | tee component-info.json
+          test "$(jq -r .viewer_runtime_embedded component-info.json)" = "true"
+          wasm_sha=$(jq -r .viewer_wasm_sha256 component-info.json)
+          [[ "$wasm_sha" =~ ^[0-9a-f]{64}$ ]]
+          printf 'not a sealed publication snapshot' > malformed-snapshot.json
+          status=0
+          "$binary" render --snapshot malformed-snapshot.json --out smoke-bundle || status=$?
+          test "$status" -eq 2
+          test ! -e smoke-bundle
+          # A real fixture renders a bundle that seals exactly the embedded
+          # runtime and its hydration handshake.
+          "$binary" render \
+            --snapshot crates/rspice-publication-contract/tests/fixtures/rc-lowpass.json \
+            --out smoke-page
+          test "$(sha256sum smoke-page/assets/viewer.wasm | cut -d ' ' -f 1)" = "$wasm_sha"
+          test -s smoke-page/assets/viewer.js
+          test -s smoke-page/assets/loader.js
+          grep -q 'id="rspice-hydration"' smoke-page/index.html
+      - name: Check the binary exported by the local carrier
+        id: carrier
+        env:
+          COMPONENT: ${{ inputs.component }}
+        run: |
+          set -euo pipefail
+          install -D -m 0555 "target/release/$BINARY" "component-context/$BINARY"
+          docker build --platform linux/amd64 -t local-component \
+            --file "tools/release/${COMPONENT}-component.Dockerfile" \
+            --build-arg RSPICE_BUILD_SHA="$GITHUB_SHA" component-context
+          container=$(docker create local-component "/$BINARY")
+          docker cp "$container:/$BINARY" exported
+          docker rm "$container"
+          cmp "target/release/$BINARY" exported
+          echo "sha256=$(sha256sum exported | cut -d ' ' -f 1)" >>"$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: carrier-${{ inputs.component }}
+          path: |
+            component-context/
+            component-info.json
+          retention-days: 1
+          if-no-files-found: error
