@@ -70,6 +70,64 @@ fn value_at(result: &TransientResult, node: &str, time: f64) -> f64 {
 
 const BITS: [&str; 8] = ["b0", "b1", "b2", "b3", "b4", "b5", "b6", "b7"];
 
+const DAC_BIAS: &str = r#"* clocked and unclocked DACs at code eight
+vin in 0 dc 0.5
+aadc in null null null [b0 b1 b2 b3] null null adc4
+.model adc4 adc(quantize="floor")
+adac1 [b0 b1 b2 b3] null null null out1 dac4
+adac2 [b0 b1 b2 b3] b0 null null out2 dac4
+.model dac4 dac(settle=10n)
+r1 out1 0 1k
+r2 out2 0 1k
+.end
+"#;
+
+#[test]
+fn dac_bias_is_the_start_of_the_first_settling_interval() {
+    let result = run(DAC_BIAS, 20e-9, 0.1e-9);
+    assert!(result.time.len() > 1);
+    for node in ["out1", "out2"] {
+        for (&time, &value) in result.time.iter().zip(node_series(&result, node)) {
+            assert!((value - 0.5).abs() < 1e-10, "{node} = {value} at {time}");
+        }
+    }
+}
+
+#[test]
+fn dac_bias_changes_only_on_a_real_event_and_a_ramp_survives_resume() {
+    // The MSB remains high while code eight advances to twelve. Use it
+    // as a clock with no edges so only the unclocked output changes.
+    let deck = DAC_BIAS
+        .replace("dc 0.5", "pwl(0 0.51 2n 0.51 2.01n 0.76 20n 0.76)")
+        .replace("] b0 null", "] b3 null");
+    let netlist = Netlist::parse(&deck).unwrap();
+    let engine = Engine::default();
+    let (first, checkpoint) = engine
+        .run_tran_checkpointed_with_abort(&netlist, 7e-9, 0.1e-9, &rspice_core::NoAbort)
+        .unwrap();
+    let checkpoint = checkpoint.into_checkpoint().unwrap();
+    let checkpoint =
+        rspice_core::engine::TransientCheckpoint::from_text(&checkpoint.to_text()).unwrap();
+    let (rest, _) = engine
+        .run_tran_resume_with_abort(&netlist, &checkpoint, 20e-9, 0.1e-9, &rspice_core::NoAbort)
+        .unwrap();
+    assert!((value_at(&first, "out1", 1e-9) - 0.5).abs() < 1e-10);
+    let middle = *node_series(&first, "out1").last().unwrap();
+    assert!(
+        (middle - 0.625).abs() < 0.005,
+        "halfway through ramp: {middle}"
+    );
+    assert!((node_series(&rest, "out1")[0] - middle).abs() < 1e-10);
+    assert!((value_at(&rest, "out1", 15e-9) - 0.75).abs() < 1e-10);
+    for result in [&first, &rest] {
+        assert!(
+            node_series(result, "out2")
+                .iter()
+                .all(|v| (v - 0.5).abs() < 1e-10)
+        );
+    }
+}
+
 const STAIRCASE: &str = "\
 * 8-bit ADC on a ramp into an 8-bit DAC
 vin in 0 pwl(0 0.9765625m 256u 1.0009765625)
