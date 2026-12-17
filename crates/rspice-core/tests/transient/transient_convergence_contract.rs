@@ -211,6 +211,52 @@ const UNSATISFIABLE_TRANSIENT: &str = "\
 ";
 
 #[test]
+fn nested_voltage_comparisons_keep_both_edges_of_a_short_current_pulse() {
+    for (drive, predicate) in [
+        ("PWL(0 0 1m 1)", "IF(V(in)>0.5001,IF(V(in)<0.5005,1,0),0)"),
+        ("PWL(0 1 1m 0)", "IF(0.4995<V(in),IF(0.4999>V(in),1,0),0)"),
+        ("PWL(0 0 1m 1)", "IF(TIME>500.1u,IF(TIME<500.5u,1,0),0)"),
+    ] {
+        let netlist = Netlist::parse(&format!(
+            "* narrow current pulse\nVin in 0 {drive}\nB1 0 out I={predicate}\n\
+             C1 out 0 1u\nR1 out 0 1meg\n.tran 10u 1m\n.end"
+        ))
+        .unwrap();
+        let result = Engine::default().run_tran(&netlist, 1e-3, 10e-6).unwrap();
+        let out = result.try_voltage_waveform_named("out").unwrap();
+        let expected = -1e6 * (-400e-9_f64).exp_m1() * (-499.5e-6_f64).exp();
+        assert!(
+            (out.last().unwrap() - expected).abs() < 1e-4,
+            "{predicate}, V(out)={:?}",
+            out.last()
+        );
+        for edge in [500.1e-6, 500.5e-6] {
+            assert!(
+                result.time.iter().any(|time| (time - edge).abs() < 1e-15),
+                "missing edge {edge}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_grazing_pwl_control_does_not_open_a_strict_behavioral_gate() {
+    let netlist = Netlist::parse(
+        "* grazing threshold\nVin in 0 PWL(0 0 0.5m 0.5 1m 0)\n\
+         B1 0 out I=IF(V(in)>0.5,1,0)\nC1 out 0 1u\nR1 out 0 1meg\n.tran 10u 1m\n.end",
+    )
+    .unwrap();
+    let result = Engine::default().run_tran(&netlist, 1e-3, 10e-6).unwrap();
+    assert!(
+        result
+            .try_voltage_waveform_named("out")
+            .unwrap()
+            .iter()
+            .all(|out| out.abs() < 1e-12)
+    );
+}
+
+#[test]
 fn xyce_nox_uses_the_candidate_time_for_behavioral_convergence() {
     let mut counts = Vec::new();
     for (nox, ramp) in [(false, "TIME*1e6"), (true, "TIME*1e6"), (true, "V(input)")] {
