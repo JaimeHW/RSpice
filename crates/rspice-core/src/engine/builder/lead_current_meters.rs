@@ -75,21 +75,45 @@ pub(super) struct LoadMeter {
     pub(super) external: String,
 }
 
-/// Puts a meter in series with the positive terminal of every electronic
-/// load, which has no branch current of its own. Unlike the meters above,
-/// these go in whatever reads the current: `I(I1)` and `P(I1)` name the load
-/// in every analysis.
-pub(super) fn meter_electronic_loads(
+/// Electronic loads need a solved current in every analysis. Composite
+/// passives need one only when a control reads it during the solve: ordinary
+/// output requests can add the shunt currents at observation time.
+pub(super) fn meter_loads_and_passives(
     elements: &mut Vec<Element>,
     known_device_names: &mut terminal_probes::KnownDeviceNames,
     max_elements: usize,
+    has_passive_helpers: bool,
 ) -> Result<Vec<LoadMeter>, SimulationError> {
-    if !elements
-        .iter()
-        .any(|element| matches!(element.kind, ElementKind::ElectronicLoad { .. }))
+    let mut reads = HashSet::new();
+    if has_passive_helpers {
+        reads = resistor_currents::current_reads(elements);
+        for element in elements.iter() {
+            if let ElementKind::Cccs {
+                control_element, ..
+            }
+            | ElementKind::Ccvs {
+                control_element, ..
+            }
+            | ElementKind::ISwitch {
+                control_element, ..
+            } = &element.kind
+            {
+                reads.insert(control_element.to_ascii_uppercase());
+            }
+        }
+    }
+    if reads.is_empty()
+        && !elements
+            .iter()
+            .any(|element| matches!(element.kind, ElementKind::ElectronicLoad { .. }))
     {
         return Ok(Vec::new());
     }
+    let pins = if reads.is_empty() {
+        terminal_probes::PassivePins::default()
+    } else {
+        terminal_probes::PassivePins::new(elements)
+    };
     let known_device_names = known_device_names.of(elements);
     let mut nodes = elements
         .iter()
@@ -98,13 +122,17 @@ pub(super) fn meter_electronic_loads(
         .collect::<HashSet<_>>();
     let mut meters = Vec::new();
     let mut pairs = Vec::new();
-    for element in elements.iter_mut() {
-        if !matches!(element.kind, ElementKind::ElectronicLoad { .. }) {
+    for index in 0..elements.len() {
+        let element = &elements[index];
+        if !(matches!(element.kind, ElementKind::ElectronicLoad { .. })
+            || (pins.needs_meter(element) && reads.contains(&element.name.to_ascii_uppercase())))
+        {
             continue;
         }
         let private = unused_name(&format!("{}.__LEAD", element.name), &mut nodes);
         let meter = unused_name(&format!("{}.__LEAD", element.name), known_device_names);
-        let external = std::mem::replace(&mut element.nodes[0], private.clone());
+        let load = element.name.clone();
+        let external = pins.split(elements, index, 0, &private);
         meters.push(Element {
             name: meter.clone(),
             kind: ElementKind::VoltageSource(SourceSpec::Dc(0.0)),
@@ -112,7 +140,7 @@ pub(super) fn meter_electronic_loads(
             provenance: Default::default(),
         });
         pairs.push(LoadMeter {
-            load: element.name.clone(),
+            load,
             meter,
             private,
             external,
@@ -129,7 +157,7 @@ pub(super) fn meter_electronic_loads(
 
 /// `base`, or `base` with the first numeric suffix `taken` lacks, recorded
 /// in `taken` by its upper-case spelling.
-fn unused_name(base: &str, taken: &mut HashSet<String>) -> String {
+pub(super) fn unused_name(base: &str, taken: &mut HashSet<String>) -> String {
     let mut name = base.to_owned();
     let mut suffix = 1usize;
     while !taken.insert(name.to_ascii_uppercase()) {

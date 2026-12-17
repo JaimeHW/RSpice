@@ -1,6 +1,73 @@
 //! Ideal terminal-current meters, materialized after topology simplification.
 
 use super::*;
+use crate::netlist::{ElementProvenance, GeneratedPassiveHelperRole as Role};
+
+/// Flattening may have replaced the authored positive pin by a private
+/// series node. A meter must move the entire outside pin, including shunts.
+#[derive(Default)]
+pub(super) struct PassivePins(HashMap<String, Vec<(usize, Role)>>);
+
+impl PassivePins {
+    pub(super) fn new(elements: &[Element]) -> Self {
+        let mut pins = Self::default();
+        for (index, element) in elements.iter().enumerate() {
+            if let ElementProvenance::GeneratedPassiveHelper { owner, role } = &element.provenance {
+                pins.0
+                    .entry(owner.clone())
+                    .or_default()
+                    .push((index, *role));
+            }
+        }
+        pins
+    }
+
+    pub(super) fn needs_meter(&self, element: &Element) -> bool {
+        let Some(helpers) = self.0.get(&element.name) else {
+            return false;
+        };
+        match element.kind {
+            ElementKind::Capacitor { .. } => true,
+            ElementKind::Inductor { .. } => helpers.iter().any(|(_, role)| {
+                matches!(role, Role::ParallelResistance | Role::ParallelCapacitance)
+            }),
+            _ => false,
+        }
+    }
+
+    pub(super) fn split(
+        &self,
+        elements: &mut [Element],
+        index: usize,
+        pin: usize,
+        private: &str,
+    ) -> String {
+        let mut outer = index;
+        let helpers = self.0.get(&elements[index].name);
+        if pin == 0
+            && let Some(helpers) = helpers
+        {
+            // Capacitor Lser precedes Rser. An inductor's Rser is outermost.
+            for role in [Role::SeriesInductance, Role::SeriesResistance] {
+                if let Some(&(i, _)) = helpers.iter().find(|(_, r)| *r == role) {
+                    outer = i;
+                    break;
+                }
+            }
+        }
+        let external = std::mem::replace(&mut elements[outer].nodes[pin], private.to_owned());
+        if let Some(helpers) = helpers {
+            for &(i, role) in helpers {
+                if matches!(role, Role::ParallelResistance | Role::ParallelCapacitance)
+                    && elements[i].nodes[pin] == external
+                {
+                    elements[i].nodes[pin] = private.to_owned();
+                }
+            }
+        }
+        external
+    }
+}
 
 /// The upper-cased names of a build's devices, gathered when something first
 /// asks. Most decks never do.
@@ -86,14 +153,12 @@ pub(super) fn materialize(
         targets.push(index);
     }
     let mut connections = Vec::with_capacity(probes.len());
+    let pins = PassivePins::new(elements);
     for (probe, index) in probes.iter().zip(targets) {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
-        let external = std::mem::replace(
-            &mut elements[index].nodes[probe.terminal],
-            probe.node_name.clone(),
-        );
+        let external = pins.split(elements, index, probe.terminal, &probe.node_name);
         connections.push((probe.node_name.clone(), external.clone()));
         elements.push(Element {
             name: probe.source_name.clone(),

@@ -7465,10 +7465,11 @@ impl Engine {
                 self.config.resource_limits.max_flattened_elements,
             )?
         };
-        for meter in lead_current_meters::meter_electronic_loads(
+        for meter in lead_current_meters::meter_loads_and_passives(
             &mut flat_elements,
             &mut known_device_names,
             self.config.resource_limits.max_flattened_elements,
+            has_passive_helpers,
         )? {
             // The meter's private node takes no GMIN floor, as a terminal
             // probe's takes none: a floor there would leak around the meter.
@@ -12392,6 +12393,15 @@ impl Engine {
 
         // A device read through its meter answers to its own name.
         for (device, meter) in &lead_meters {
+            if circuit.get_branch_by_name(device).is_some() {
+                // The physical winding or plate keeps its own branch. Only
+                // the outside meter answers to I(device).
+                let internal = lead_current_meters::unused_name(
+                    &format!("{device}.__INTERNAL"),
+                    known_device_names.of(&flat_elements),
+                );
+                circuit.name_branch_after(device, &internal);
+            }
             circuit.name_branch_after(meter, device);
         }
         if has_passive_helpers {

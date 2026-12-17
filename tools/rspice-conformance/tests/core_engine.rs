@@ -161,6 +161,37 @@ fn terminal_currents_include_shunts_without_an_extra_sense_branch() {
 }
 
 #[test]
+fn explicit_meter_and_behavioral_read_see_the_complete_outer_terminal() {
+    use rspice_core::netlist::TerminalCurrentProbe;
+    let engine = Engine::default();
+    for (name, body, expected) in [
+        ("L1", "L1 out 0 1m Rser=10 Rpar=10", 1. / 15.),
+        ("C1", "C1 out 0 1u Lser=100n Rser=10 Rpar=10", 1. / 30.),
+    ] {
+        for pin in 0..2 {
+            let mut netlist = Netlist::parse(&format!(
+                "measured terminal\nV1 in 0 1\nR1 in out 10\n{body}\n\
+                 B1 measured 0 V=I({name})\n.end\n"
+            ))
+            .unwrap();
+            netlist.add_terminal_current_probe(TerminalCurrentProbe {
+                device: name.into(),
+                terminal: pin,
+                source_name: "VMETER".into(),
+                node_name: "probe".into(),
+            });
+            let result = engine.run_dc_op(&netlist).unwrap();
+            let sign = if pin == 0 { 1. } else { -1. };
+            assert!(
+                (result.branch_current_named("VMETER").unwrap() - sign * expected).abs() < 1e-9
+            );
+            assert!((result.try_voltage_named("measured").unwrap() - expected).abs() < 1e-9);
+            assert!((result.branch_current_named(name).unwrap() - expected).abs() < 1e-9);
+        }
+    }
+}
+
+#[test]
 fn an_authored_node_cannot_short_a_private_series_node() {
     let circuit =
         Netlist::parse("collision\nV1 a 0 1\nL1 a 0 1m Rser=10\nR1 L1#SER 0 1k\n.end\n").unwrap();
