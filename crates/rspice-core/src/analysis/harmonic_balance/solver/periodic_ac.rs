@@ -2356,13 +2356,8 @@ impl HbSolver {
                     vec![super::devices::ScaledNonnegative::ZERO; n_time],
                 ));
             }
-            // `t` walks the time axis, which is a column of the per-node
-            // waveform table, so there is no one slice to iterate over.
-            #[allow(clippy::needless_range_loop)]
             for t in 0..n_time {
-                for (voltage, waveform) in node_voltages.iter_mut().zip(&v_time).take(n) {
-                    *voltage = waveform[t];
-                }
+                device.gather_noise_terminals(&v_time, t, &mut node_voltages);
                 let values = device
                     .noise_intensities(&node_voltages, source_temperature, q_e, k_b)
                     .map_err(|reason| {

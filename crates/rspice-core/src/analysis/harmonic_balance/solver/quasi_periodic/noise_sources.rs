@@ -111,14 +111,7 @@ impl HbSolver {
             let mut intensities = vec![vec![ScaledNonnegative::ZERO; samples]; branches.len()];
             for phase in 0..samples {
                 abort_if_requested(abort)?;
-                for (row, value) in voltages.iter_mut().enumerate() {
-                    if row.is_multiple_of(256) {
-                        abort_if_requested(abort)?;
-                    }
-                    *value = waves[row][phase];
-                }
-                // The voltage slice excludes MNA branches: the legacy ground
-                // sentinel is num_nodes and must never become branch current.
+                device.gather_noise_terminals(&waves, phase, &mut voltages);
                 let values = device
                     .noise_intensities(
                         &voltages,

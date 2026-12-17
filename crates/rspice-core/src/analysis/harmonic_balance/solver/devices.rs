@@ -315,6 +315,22 @@ impl NonlinearDeviceInstance {
         }
     }
 
+    /// Refresh just the entries the device's noise law reads. The scratch
+    /// slice spans electrical nodes only. Both ground sentinels (num_nodes
+    /// and usize::MAX) must stay at zero even when waves includes MNA rows.
+    pub(super) fn gather_noise_terminals(
+        &self,
+        waves: &[Vec<Value>],
+        phase: usize,
+        voltages: &mut [Value],
+    ) {
+        for &node in &self.terminals {
+            if let Some(voltage) = voltages.get_mut(node) {
+                *voltage = waves[node][phase];
+            }
+        }
+    }
+
     /// Noise branch terminal pairs, ordered to match `noise_intensities`:
     /// the device injects a white current-noise source between each pair
     /// whose intensity is periodically modulated by the operating point.
@@ -1921,6 +1937,41 @@ mod tests {
         let shot = libm::scalbn(shot.mantissa, shot.exponent);
         let expected_shot = 2.0 * current.abs();
         assert!((shot - expected_shot).abs() <= 8.0 * Value::EPSILON * expected_shot);
+    }
+
+    #[test]
+    fn sparse_noise_gather_matches_dense_samples_and_skips_unrelated_nodes() {
+        for (nodes, devices, samples) in [(5, 1, 3), (1024, 1, 3), (5, 16, 3), (5, 1, 63)] {
+            // Extra MNA row would inject branch current into grounded terminals.
+            let waves: Vec<Vec<Value>> = (0..=nodes)
+                .map(|row| {
+                    (0..samples)
+                        .map(|phase| 0.0001 * (1 + phase + row) as Value)
+                        .collect()
+                })
+                .collect();
+            let mut voltages = vec![Value::NAN; nodes];
+            for i in 0..devices {
+                let drain = if i % 2 == 0 { nodes - 1 } else { 1 };
+                for device in [
+                    NonlinearDeviceInstance::diode(drain, nodes, 1e-14, 1.0),
+                    NonlinearDeviceInstance::njfet(drain, 2, usize::MAX, -2.0, 1e-3, 0.0, 1e-14),
+                    NonlinearDeviceInstance::nmos(drain, 2, 0, 0, 0.0, 1.0, 0.0),
+                ] {
+                    for phase in 0..samples {
+                        device.gather_noise_terminals(&waves, phase, &mut voltages);
+                        let dense: Vec<_> = waves[..nodes].iter().map(|row| row[phase]).collect();
+                        let intensities = |v: &[Value]| {
+                            device
+                                .noise_intensities(v, 300.15, 1.6e-19, 1.38e-23)
+                                .unwrap()
+                        };
+                        assert_eq!(intensities(&voltages), intensities(&dense));
+                        assert!(voltages[3].is_nan(), "unrelated node was gathered");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
