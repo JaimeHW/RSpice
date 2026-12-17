@@ -39,22 +39,40 @@
   }
   #rspice_loading {
     position: absolute; inset: 0; z-index: 10;
-    display: flex; flex-direction: column; align-items: center; justify-content: center;
-    gap: 18px; background: #11171B;
-    font-family: "Segoe UI", system-ui, sans-serif; color: #93999E;
+    display: flex; flex-direction: column; align-items: center; justify-content: safe center;
+    padding: 24px; overflow-y: auto; gap: 16px; background: #11171B;
+    font: 14px/1.45 "Segoe UI", system-ui, sans-serif; color: #DDE2E5;
   }
+  #rspice_loading > * { flex-shrink: 0; }
   #rspice_loading .tile {
     width: 72px; height: 72px; border-radius: 22%;
     background: #F2B824;
     display: flex; align-items: center; justify-content: center;
-    animation: pulse 1.6s ease-in-out infinite;
   }
   #rspice_loading .tile svg { width: 100%; height: 100%; }
-  #rspice_loading p { margin: 0; font-size: 14px; letter-spacing: 0.04em; }
-  #rspice_loading .err { color: #E06C5A; max-width: 48ch; text-align: center; }
-  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.55; } }
+  #rspice_loading h1 { margin: 0; font-size: 21px; font-weight: 600; color: #F4F6F7; }
+  #rspice_loading p { margin: 0; }
+  #rspice_loading .err { color: #E06C5A; max-width: min(48ch, 100%); text-align: center; overflow-wrap: anywhere; }
+  #rspice_loading .startup { width: min(100%, 340px); }
+  #rspice_loading .stage {
+    display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px;
+  }
+  #rspice_download { color: #F2B824; font-variant-numeric: tabular-nums; }
+  #rspice_progress {
+    height: 6px; margin: 10px 0; overflow: hidden; border-radius: 3px; background: #354047;
+  }
+  #rspice_progress::before {
+    content: ""; display: block; height: 100%; border-radius: inherit; background: #F2B824;
+    transform-origin: left; transform: scaleX(var(--fraction, 0.35));
+  }
+  #rspice_progress:not([aria-valuenow])::before { animation: loading 1.2s ease-in-out infinite alternate; }
+  @keyframes loading {
+    from { transform: scaleX(0.35); }
+    to { transform: translateX(65%) scaleX(0.35); }
+  }
+  #rspice_engine_status { color: #A6B0B7; font-size: 13px; }
   @media (prefers-reduced-motion: reduce) {
-    #rspice_loading .tile { animation: none; }
+    #rspice_progress:not([aria-valuenow])::before { animation: none; }
     #rspice_spoken_feedback { transition: none; }
   }
 </style>
@@ -86,7 +104,15 @@
       </g>
     </svg>
   </div>
-  <p>loading the RSpice IDE — engine, schematic editor, waveforms…</p>
+  <h1>RSpice IDE</h1>
+  <div class="startup">
+    <div class="stage">
+      <span id="rspice_loading_status">Loading startup scripts…</span>
+      <span id="rspice_download" aria-hidden="true"></span>
+    </div>
+    <div id="rspice_progress" role="progressbar" aria-labelledby="rspice_loading_status" aria-live="off"></div>
+    <p id="rspice_engine_status">Starting simulation engine…</p>
+  </div>
 </div>
 <canvas
   id="rspice_canvas"
@@ -287,6 +313,8 @@
         if (message.type === "ready") {
           window.__RSPICE_SIM_WORKER_READY = true;
           window.__RSPICE_SIM_WORKER_ERROR = null;
+          const engine = document.getElementById("rspice_engine_status");
+          if (engine) engine.textContent = "Simulation engine ready";
           window.__RSPICE_WASM_JIT_CAPABILITY = message.wasmJit || {
             available: false,
             reason: "Simulation worker omitted its WASM JIT capability report.",
@@ -328,7 +356,37 @@
     }
   }
 
-  installSimulationWorker();
+  // Announce stage changes separately from the rapidly changing byte count.
+  const stage = document.getElementById("rspice_loading_status");
+  const progress = document.getElementById("rspice_progress");
+  const counter = document.getElementById("rspice_download");
+
+  function showDownload(label, percent = null) {
+    if (counter.textContent === label) return;
+    counter.textContent = label;
+    if (percent === null) {
+      progress.removeAttribute("aria-valuenow");
+      progress.style.removeProperty("--fraction");
+    } else {
+      progress.setAttribute("aria-valuenow", percent);
+      progress.style.setProperty("--fraction", percent / 100);
+    }
+  }
+
+  const editorDownload = {
+    onProgress(received, total) {
+      if (total && received <= total) {
+        const percent = Math.floor(100 * received / total);
+        showDownload(`${percent}%`, percent);
+      } else {
+        showDownload(`${(received / 1e6).toFixed(1)} MB`);
+      }
+    },
+    onComplete() {
+      showDownload("");
+      stage.textContent = "Starting the editor…";
+    },
+  };
 
   // Give the canvas its real backing store before eframe's first paint.
   //
@@ -358,13 +416,17 @@
     canvas.height = Math.round(canvas.clientHeight * ratio);
   }
 
+  installSimulationWorker();
   const wasmModule = executableAsset(IS_RELEASE ? "rspice-ui_bg.wasm.gz" : "rspice-ui_bg.wasm");
   Promise.all([
     import(executableAsset("rspice-ui.js").href),
     import(executableAsset("wasm-loader.js").href),
   ])
     .then(async ([{ default: init }, { loadWasm }]) => {
-      const module_or_path = await loadWasm(wasmModule);
+      stage.textContent = "Downloading the editor…";
+      const module_or_path = typeof TransformStream === "undefined"
+        ? await loadWasm(wasmModule)
+        : await loadWasm(wasmModule, editorDownload);
       sizeCanvasForFirstPaint();
       return init({ module_or_path });
     })

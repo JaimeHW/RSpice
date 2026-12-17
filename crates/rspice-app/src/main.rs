@@ -173,6 +173,14 @@ fn main() {
 const WEB_STARTUP_REQUIREMENT: &str = "A WebGPU-capable browser (current Chrome/Edge) is required.";
 
 #[cfg(target_arch = "wasm32")]
+fn set_web_startup_status(document: &web_sys::Document, message: &str) {
+    // A startup alert replaces the loading controls and must stay visible.
+    if let Some(status) = document.get_element_by_id("rspice_loading_status") {
+        status.set_text_content(Some(message));
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
 fn report_web_startup_error(document: Option<&web_sys::Document>, message: &str) {
     web_sys::console::error_1(&wasm_bindgen::JsValue::from_str(message));
 
@@ -234,13 +242,19 @@ fn main() {
         // The session's runs, and the autosave it names in place of its
         // project, are kept in the browser's durable records, which answer
         // later: they are read before the application starts.
+        set_web_startup_status(&document, "Restoring your session…");
         rspice_app::read_browser_session(rspice_app::autosave_named_by_session()).await;
 
+        set_web_startup_status(&document, "Starting WebGPU graphics…");
+        let app_document = document.clone();
         let result = eframe::WebRunner::new()
             .start(
                 canvas,
                 web_options,
-                Box::new(|cc| Ok(Box::new(rspice_app::RSpiceApp::new(cc)))),
+                Box::new(move |cc| {
+                    set_web_startup_status(&app_document, "Opening the workspace…");
+                    Ok(Box::new(rspice_app::RSpiceApp::new(cc)))
+                }),
             )
             .await;
 

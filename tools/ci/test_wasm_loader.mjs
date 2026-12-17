@@ -29,6 +29,47 @@ test("both release modules inflate exact Wasm bytes", async (t) => {
   }
 });
 
+test("release download progress counts the archive bytes before decompression", async (t) => {
+  const archive = gzipSync(wasm);
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(archive.subarray(0, 10));
+      controller.enqueue(archive.subarray(10));
+      controller.close();
+    },
+  });
+  t.mock.method(globalThis, "fetch", async () => new Response(body, {
+    headers: { "Content-Length": String(archive.length) },
+  }));
+  const events = [];
+  const bytes = await loadWasm(new URL("https://example.test/editor.wasm.gz"), {
+    onProgress: (received, total) => events.push([received, total]),
+    onComplete: () => events.push("complete"),
+  });
+  assert.deepEqual(events, [[10, archive.length], [archive.length, archive.length], "complete"]);
+  assert.deepEqual(new Uint8Array(bytes), wasm);
+});
+
+test("development progress preserves streaming compilation without guessing totals", async (t) => {
+  const fetch = t.mock.method(globalThis, "fetch");
+  for (const headers of [
+    {},
+    { "Content-Length": "0" },
+    { "Content-Length": "12", "Content-Encoding": "br" },
+  ]) {
+    fetch.mock.mockImplementation(async () => new Response(wasm, {
+      headers: { "Content-Type": "application/wasm", ...headers },
+    }));
+    const events = [];
+    const response = await loadWasm(new URL("https://example.test/editor.wasm"), {
+      onProgress: (received, total) => events.push([received, total]),
+      onComplete: () => events.push("complete"),
+    });
+    await WebAssembly.compileStreaming(response);
+    assert.deepEqual(events, [[wasm.length, null], "complete"]);
+  }
+});
+
 test("missing and bodyless responses fail startup", async (t) => {
   const url = new URL("https://example.test/module.wasm.gz");
   const responses = [new Response("missing", { status: 404 }), new Response(null)];
