@@ -117,7 +117,9 @@ fn a_collocation_grid_above_two_million_points_transforms_to_the_closed_form() {
 /// failure, before any sample is stored or any transform planned.
 #[test]
 fn a_collocation_grid_no_machine_can_hold_is_a_typed_allocation_failure() {
-    let points = (1usize << 61) + 1;
+    // Keep the grid odd. Sixteen bytes per complex sample already exceed
+    // the target address space, including on wasm32.
+    let points = (1usize << (usize::BITS - 3)) + 1;
     let error = Engine::default()
         .run_hb(
             &fixture(),
@@ -125,7 +127,7 @@ fn a_collocation_grid_no_machine_can_hold_is_a_typed_allocation_failure() {
                 .with_harmonics(3)
                 .with_collocation_points(points),
         )
-        .expect_err("2^61 complex samples exceed every address space");
+        .expect_err("complex samples exceed the target address space");
     assert!(
         matches!(error, rspice_core::SimulationError::Allocation { .. }),
         "an unholdable grid is an allocation failure, not an abort: {error:?}"
