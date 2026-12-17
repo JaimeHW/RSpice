@@ -813,11 +813,19 @@ mod canonical {
         let before = fs::read(&path).unwrap();
         rename(&mut previous, "Old editor");
         start(&mut previous);
-        let deadline = Instant::now() + Duration::from_secs(60);
-        while fs::read(&path).unwrap() == before {
-            assert!(Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        // Sampling the destination while ReplaceFileW swaps the project
+        // can see a missing path. Wait for this save to finish publishing,
+        // leaving its completion queued for the replacement session.
+        let pending = previous.state.shell.project_save.as_ref().unwrap();
+        assert!(
+            pending
+                .publication
+                .recv_timeout(Duration::from_secs(60))
+                .expect("the project worker finishes"),
+            "the previous editor published the project"
+        );
+        assert_ne!(fs::read(&path).unwrap(), before);
+        assert_eq!(on_disk(&folder), "Old editor");
         // Simulate a callback arriving after a session replacement.
         next.state.shell.project_save = previous.state.shell.project_save.take();
         assert!(matches!(

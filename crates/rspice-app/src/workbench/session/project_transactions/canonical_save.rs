@@ -15,6 +15,10 @@ pub(crate) struct PendingProjectSave {
     name: String,
     stamp: WorkingStamp,
     job: FileJob<Result<Option<Box<PublishedSave>>, ProjectLifecycleError>>,
+    // Let a test await this worker's publication without consuming the
+    // answer that the next frame must still check against its session.
+    #[cfg(test)]
+    pub(crate) publication: std::sync::mpsc::Receiver<bool>,
 }
 
 impl PendingProjectSave {
@@ -48,10 +52,13 @@ impl AppState {
             }
         };
         let stamp = project_lifecycle::working_stamp(self);
+        #[cfg(test)]
+        let (notify, publication) = std::sync::mpsc::channel();
         let job = match FileJob::start(move |cancel: FileCancellation| {
-            Ok(task
-                .publish(|| cancel.check().is_err())
-                .map(|result| result.map(Box::new)))
+            let published = task.publish(|| cancel.check().is_err());
+            #[cfg(test)]
+            let _ = notify.send(matches!(&published, Ok(Some(_))));
+            Ok(published.map(|result| result.map(Box::new)))
         }) {
             Ok(job) => job,
             Err(why) => {
@@ -69,6 +76,8 @@ impl AppState {
             name: self.model.workspace.content.project.name().to_owned(),
             stamp,
             job,
+            #[cfg(test)]
+            publication,
         }));
         Some(SaveRequestOutcome::CanonicalPending(id))
     }
