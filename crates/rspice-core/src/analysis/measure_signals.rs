@@ -8406,7 +8406,7 @@ mod tests {
     #[test]
     fn finite_ramp_live_equations_and_print_use_the_same_one_sided_integral() {
         let deck = xyce_netlist(
-            "* compound current\nV1 in 0 PWL(0 0 1u 0 1.001u 1 5u 1)\n\
+            "* compound current\n.options rspice_dialect=xyce\nV1 in 0 PWL(0 0 1u 0 1.001u 1 5u 1)\n\
              R1 in 0 1k\nC1 in 0 1n\n.tran 0.1u 5u\n\
              .meas tran charge INTEG I(C1)\n.meas tran qexpr INTEG {2*I(C1)}\n\
              .meas tran qread EQN {qexpr}\n.print tran charge qexpr qread\n.end",
