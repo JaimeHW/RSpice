@@ -17,6 +17,86 @@ fn dc_voltage(result: &rspice_core::solver::SimulationResult, node: &str) -> f64
 }
 
 #[test]
+fn uic_capacitor_stack_keeps_its_charge_in_either_order_and_polarity() {
+    for stack in [
+        "C1 a b 1u IC=1\nC2 b 0 1u IC=2",
+        "C2 b 0 1u IC=2\nC1 a b 1u IC=1",
+        "C1 b a 1u IC=-1\nC2 0 b 1u IC=-2",
+    ] {
+        let netlist = Netlist::parse(&format!(
+            "* series RC sections\n{stack}\nR1 a b 1k\nR2 b 0 1k\n.tran 1u 1m UIC\n.end"
+        ))
+        .unwrap();
+        let engine = Engine::default();
+        let (first, checkpoint) = engine
+            .run_tran_checkpointed_with_abort(&netlist, 0.5e-3, 1e-6, &rspice_core::NoAbort)
+            .unwrap();
+        let checkpoint = checkpoint.into_checkpoint().unwrap();
+        let (rest, _) = engine
+            .run_tran_resume_with_abort(&netlist, &checkpoint, 1e-3, 1e-6, &rspice_core::NoAbort)
+            .unwrap();
+        assert_eq!(waveform_at_zero(&first, "a"), 3.0);
+        assert_eq!(waveform_at_zero(&first, "b"), 2.0);
+        assert_eq!(rest.time.last().copied(), Some(1e-3));
+        for result in [&first, &rest] {
+            for (&time, &out) in result
+                .time
+                .iter()
+                .zip(result.try_voltage_waveform_named("a").unwrap())
+            {
+                let expected = 3.0 * (-time / 1e-3).exp();
+                assert!(
+                    (out - expected).abs() < 1e-4,
+                    "{stack}, t={time}, V(a)={out}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn uic_floating_capacitor_stack_has_a_stable_reference_and_honors_an_anchor() {
+    for stack in [
+        "C1 a b 1u IC=1\nC2 b c 1u IC=2",
+        "C2 b c 1u IC=2\nC1 a b 1u IC=1",
+    ] {
+        for (anchor, common) in [("", 0.0), (".IC V(c)=4", 7.0)] {
+            let deck = format!(
+                "* floating capacitor initial conditions\n{stack}\n{anchor}\n\
+                 R1 a 0 1k\nR2 b 0 1k\nR3 c 0 1k\n.tran 1u 2u UIC\n.end"
+            );
+            let netlist = Netlist::parse(&deck).unwrap();
+            let result = Engine::default().run_tran(&netlist, 2e-6, 1e-6).unwrap();
+            for (node, expected) in [("a", common), ("b", common - 1.0), ("c", common - 3.0)] {
+                assert_eq!(waveform_at_zero(&result, node), expected, "{deck}");
+            }
+        }
+    }
+}
+
+#[test]
+fn uic_rejects_inconsistent_capacitor_cycles_and_node_anchors() {
+    for (last, labels) in [
+        ("C3 a 0 1u IC=4", ["C1", "C2", "C3"]),
+        (".IC V(a)=4", ["C1", "C2", ".IC"]),
+    ] {
+        let deck = format!(
+            "* contradictory stack\nC1 a b 1u IC=1\nC2 b 0 1u IC=2\n{last}\n\
+             R1 a b 1k\nR2 b 0 1k\n.tran 1u 2u UIC\n.end"
+        );
+        let netlist = Netlist::parse(&deck).unwrap();
+        let message = Engine::default()
+            .run_tran(&netlist, 2e-6, 1e-6)
+            .unwrap_err()
+            .to_string()
+            .to_ascii_uppercase();
+        for label in labels {
+            assert!(message.contains(label), "missing {label} in {message}");
+        }
+    }
+}
+
+#[test]
 fn uic_applies_a_true_differential_initial_condition() {
     let netlist = Netlist::parse(
         "differential UIC\n\
