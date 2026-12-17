@@ -1,0 +1,76 @@
+check_id	work_item	fixtures	assertion	required_result	rtol	atol	ee47d5ffc7	6243de539b	log_line	candidate	evidence
+C01	B01	pat.cir	PAT R=-1 completes	final time 10 us	1e-5	1e-13	FAIL	PASS	3	NOT_RUN	-
+C02	F01	dc2R.cir	nested R,V	V(out) [1/2,1/3,1,2/3] V	1e-5	1e-10	FAIL	FAIL	4	NOT_RUN	-
+C03	F01	dc2Rswap.cir	nested V,R	V(out) [1/2,1,1/3,2/3] V	1e-5	1e-10	PASS	PASS	5	NOT_RUN	-
+C04	F03	dcm.cir,dcmop.cir	current source M=4	V(a) at last coordinate equals OP and 8 V	1e-5	1e-10	FAIL	FAIL	6	NOT_RUN	-
+C05	F02	dctemp.cir	TEMP sweep	source and B expression each [20,30,40] V	1e-5	1e-10	FAIL	FAIL	7	NOT_RUN	-
+C06	F04	stiff.cir	DC divider	V(a) 6 V	1e-5	1e-10	FAIL	FAIL	8	NOT_RUN	-
+C07	F04	stiffb.cir	DC branch control	V(a) 6 V	1e-5	1e-10	PASS	PASS	9	NOT_RUN	-
+C08	F04	ac1m.cir	AC divider	V(a) 0.5+0j V	1e-5	1e-10	FAIL	FAIL	10	NOT_RUN	-
+C09	F04	ac1mb.cir	AC branch control	V(a) 0.5+0j V	1e-5	1e-10	PASS	PASS	11	NOT_RUN	-
+C10	F05	test1.cir	UIC forward declaration	V(a) at 1 ms equals 3/e V	1e-4	1e-10	FAIL	FAIL	12	NOT_RUN	-
+C11	F05	test2.cir	UIC reversed declaration	V(a) at 1 ms equals 3/e V	1e-4	1e-10	PASS	PASS	13	NOT_RUN	-
+C12	F07	half100.cir	100k line at 500 MHz	V(b) -0.5+0j V	1e-5	1e-10	FAIL	FAIL	14	NOT_RUN	-
+C13	F07	half1M.cir	1M line at 500 MHz	V(b) -0.5+0j V	1e-5	1e-10	FAIL	FAIL	15	NOT_RUN	-
+C14	F06a	ind_dc.cir	inductor DC	V(out) 1/3 V	1e-5	1e-10	FAIL	FAIL	16	NOT_RUN	-
+C15	F06a	par_topo.cir	inductor AC at 1 GHz	V(out) 1/(1+10*(1/(10+j*2*pi)+0.1+j*2*pi)) V	1e-5	1e-10	FAIL	FAIL	17	NOT_RUN	-
+C16	F06b	lser.cir,lser_actual.cir	capacitor Lser	complex V(out) equals explicit series L	0.003	1e-10	FAIL	FAIL	18	NOT_RUN	-
+C17	F06b	multi.cir	capacitor M=2	complex V(out) equals V(ref) of two copies	1e-5	1e-10	FAIL	FAIL	19	NOT_RUN	-
+C18	F08	vdtox.cir	CGS with TOX at 1 MHz	abs(I(V1)) 2*pi*0.001 A	0.01	1e-10	FAIL	FAIL	20	NOT_RUN	-
+C19	F10a	vdmos_instance.cir,vdmos_both.cir	VDMOS fixed TEMP	input ASD invariant at fixed device temperature	0.001	1e-14	FAIL	FAIL	22	NOT_RUN	-
+C20	F10b	diode_temp=27.cir,diode_.cir	diode TEMP=ambient	output ASD equals implicit ambient	0.001	1e-14	FAIL	FAIL	23	NOT_RUN	-
+C21	F09a	generic_ac.cir,generic_dc.cir	switch AC control gain	complex gain equals DC slope over 20 uV (about -5.180816)	1e-4	1e-10	FAIL	FAIL	24	NOT_RUN	-
+C22	F09b	dacrefac.cir,dacrefdc.cir	DAC AC reference gain	complex gain equals DC slope over 2 V (0.5)	1e-4	1e-10	FAIL	FAIL	25	NOT_RUN	-
+C23	F14	timer20.cir,timer20.va	one-shot with tolerance	final [V(y),V(z)] = [1,1] V	1e-5	1e-10	FAIL	FAIL	26	NOT_RUN	-
+C24	F14	timerneg.cir,timerneg.va	negative period	final [V(y),V(z)] = [1,1] V	1e-5	1e-10	FAIL	FAIL	27	NOT_RUN	-
+C25	B01	dcase.cir,dcase.vams	case expression width	final [V(y),V(z)] = [1,1] V	1e-5	1e-10	FAIL	PASS	28	NOT_RUN	-
+C26	F15	touch.cir,touch.va	rising touch	final [V(y),V(z)] = [-1,0] V	1e-5	1e-10	FAIL	FAIL	29	NOT_RUN	-
+C27	F15	crossing.cir,touch.va	rising crossing	final [V(y),V(z)] = [2,1] V	1e-5	1e-10	PASS	PASS	30	NOT_RUN	-
+C28	B01	charge.cir,charge.vams	mixed pulse vs bit read	both final voltages 0.01 V	0.001	1e-10	FAIL	PASS	32	NOT_RUN	-
+C29	F16	dacbias.cir	constant code at startup	minimum on both outputs 0.5 V	1e-5	1e-10	FAIL	FAIL	33	NOT_RUN	-
+C30	F11	swdrivepss.cir	shooting PSS current limit	max I(S1) 0.05 A	1e-5	1e-10	PASS	PASS	34	NOT_RUN	-
+C31	F11	swdrivehb.cir	HB limited switch	zero-frequency V(out) 0.95 V	1e-5	1e-10	FAIL	FAIL	35	NOT_RUN	-
+C32	F11	swdriveqpss.cir	QPSS limited switch	zero-frequency V(out) 0.95 V	1e-5	1e-10	FAIL	FAIL	36	NOT_RUN	-
+C33	F12	quiet_noise.cir	ordinary NOISELESS	output ASD 0	1e-5	1e-24	PASS	PASS	37	NOT_RUN	-
+C34	F12	silent_hb.cir	HB PNOISE suppression	output PSD 0	1e-5	1e-30	FAIL	FAIL	38	NOT_RUN	-
+C35	F12	silent_pss.cir	shooting PNOISE suppression	output PSD 0	1e-5	1e-30	FAIL	FAIL	39	NOT_RUN	-
+C36	F12	silent_qpss.cir	QPNOISE suppression	output PSD 0	1e-5	1e-30	FAIL	FAIL	40	NOT_RUN	-
+C37	F11	swpachb.cir,swac.cir	HB PAC switch	baseband equals AC gain 1	1e-5	1e-10	FAIL	FAIL	41	NOT_RUN	-
+C38	F11	swpacpss.cir,swac.cir	shooting PAC switch	baseband equals AC gain 1	1e-5	1e-10	PASS	PASS	42	NOT_RUN	-
+C39	F13	gshunt_hb.cir,gshunt_ac.cir	HB PAC GSHUNT	baseband equals AC gain 1/2	1e-5	1e-10	FAIL	FAIL	43	NOT_RUN	-
+C40	F13	gshunt_pss.cir,gshunt_ac.cir	shooting PAC GSHUNT	baseband equals AC gain 1/2	1e-5	1e-10	FAIL	FAIL	44	NOT_RUN	-
+C41	F13	gshunt_pn.cir,gshunt_n.cir	PNOISE GSHUNT	PSD equals ordinary output ASD squared	0.001	1e-30	FAIL	FAIL	45	NOT_RUN	-
+C42	F13	gshunt_qn.cir,gshunt_n.cir	QPNOISE GSHUNT	PSD equals ordinary output ASD squared	0.001	1e-30	FAIL	FAIL	46	NOT_RUN	-
+C43	F19	meas_cap.cir	integrated current	charge 1e-9 C at original Tmax	0.02	1e-16	FAIL	FAIL	47	NOT_RUN	-
+C44	F17	fft_dist.cir	uninterrupted FFT	complete THD1 -20 dB	0.001	1e-10	PASS	PASS	52	NOT_RUN	-
+C45	F17	fft_dist.cir	resume at 1 ms to 2 ms	complete restored THD1 -20 dB or explicit incomplete-history with unavailable metric	0.001	1e-10	FAIL	FAIL	55	NOT_RUN	-
+C46	P03	xyce0.cir	NOX off	V(out) at 1 us equals 1/0.9 V	0.001	1e-10	PASS	PASS	57	NOT_RUN	-
+C47	P03	xyce1.cir	NOX on	V(out) at 1 us equals 1/0.9 V	0.001	1e-10	PASS	PASS	58	NOT_RUN	-
+C48	P03	xycep.cir	NOX with PWL	V(out) at 1 us equals 1/0.9 V	0.001	1e-10	PASS	PASS	59	NOT_RUN	-
+C49	G01	rc_ac.cir	AC	complex V(out) H(1000)	1e-5	1e-10	PASS	PASS	61	NOT_RUN	-
+C50	G01	rc_ac_meas.cir	AC cutoff	1000/(2*pi) Hz	0.001	1e-10	PASS	PASS	62	NOT_RUN	-
+C51	G01	rc_dc.cir	DC measurements	[DELTA,AVG,AREA] = [1,0.5,-0.3]	1e-5	1e-10	PASS	PASS	63	NOT_RUN	-
+C52	G01	rc_tfv.cir	transfer function	gain 1 and Rout 1000 ohm	1e-5	1e-10	PASS	PASS	64	NOT_RUN	-
+C53	G01	rc_pz.cir	pole	real part -1000/s	1e-5	1e-10	PASS	PASS	65	NOT_RUN	-
+C54	G01	rc_sens.cir	AC sensitivity	dV(out)/dR1 = -j*2*pi*0.001*H(1000)^2	1e-5	1e-10	PASS	PASS	66	NOT_RUN	-
+C55	G01	rc_noise.cir	RC output ASD	sqrt(K)*abs(H(10)) V/sqrt(Hz)	0.001	1e-15	PASS	PASS	67	NOT_RUN	-
+C56	G01	spp.cir	S-parameters	[S11,S21] = [0.5,0.5]	1e-5	1e-10	PASS	PASS	68	NOT_RUN	-
+C57	G01	d1.cir	quadratic	H2 magnitude 0.5	1e-5	1e-10	PASS	PASS	69	NOT_RUN	-
+C58	G01	d2.cir	cubic	H3 magnitude 0.25	1e-5	1e-10	PASS	PASS	70	NOT_RUN	-
+C59	G01	rc_four.cir	Fourier	fundamental magnitude abs(H(1000))	0.002	1e-10	PASS	PASS	71	NOT_RUN	-
+C60	G01	rc_hb.cir	HB	fundamental -j*H(1000)	1e-5	1e-10	PASS	PASS	72	NOT_RUN	-
+C61	G01	rc_pac.cir	shooting PSS	initial V(out) 1+Im(H(1000)) V	0.001	1e-10	PASS	PASS	73	NOT_RUN	-
+C62	G01	rc_pac.cir	PAC	baseband H(10)	1e-5	1e-10	PASS	PASS	74	NOT_RUN	-
+C63	G01	rc_pnoise.cir	PNOISE	output PSD K*abs(H(10))^2 V^2/Hz	0.001	1e-23	PASS	PASS	75	NOT_RUN	-
+C64	G01	qpair.cir	QPSS positive tones	[-0.25j*H(1414.21356237),-0.5j*H(1000)]	1e-5	1e-10	PASS	PASS	76	NOT_RUN	-
+C65	F01	param_expr.cir	parameter expression sweep	sorted V(out) [1/7,1/5,1/3] V	1e-5	1e-10	PASS	PASS	77	NOT_RUN	-
+C66	F02	temp.cir	resistor temperature sweep	sorted V(out) [1/3,1/2] V	1e-5	1e-10	PASS	PASS	78	NOT_RUN	-
+C67	F01	mcrep.cir	seeded filtered MC	ten V(out) values each 2/3 V	1e-5	1e-10	PASS	PASS	79	NOT_RUN	-
+X01	D01	quasi.cir,quasird.cir	RQ and VQ near RD=0	resolve dialect contract and test limiting I(V1) and AC slope	-	-	OBSERVED	OBSERVED	21	NOT_RUN	-
+X02	D02	dnbainactive.cir,dnbainactive.vams	timed and event NBA release	validate ordering in independent HDL simulator and add race-free assertions	-	-	OBSERVED	OBSERVED	31	NOT_RUN	-
+X03	F18	meas_const.cir	constant .MEAS FOUR	DIST unavailable with missing fundamental	-	-	OBSERVED	OBSERVED	48	NOT_RUN	-
+X04	F18	meas_zeroonly.cir	zero .MEAS FOUR	DIST unavailable with missing fundamental	-	-	OBSERVED	OBSERVED	49	NOT_RUN	-
+X05	F18	fft_zero.cir	zero FFT	SNDR1 ENOB1 THD1 SFDR1 SNR1 each unavailable with reason	-	-	OBSERVED	OBSERVED	50	NOT_RUN	-
+X06	F18	meas_const.cir	constant .FOUR	DC 1 V and undefined THD explicitly identified	-	-	OBSERVED	OBSERVED	51	NOT_RUN	-
+X07	F17	fft_dist.cir	checkpoint prefix	complete prefix THD1 -20 dB for the 1 ms window	0.001	1e-10	OBSERVED	OBSERVED	53	NOT_RUN	-
+X08	P03	xyce0.cir,xyce1.cir,xycep.cir	NOX step inflation	same linear ramp with comparable accepted points and no convergence retry cascade	-	-	OBSERVED	OBSERVED	56	NOT_RUN	-

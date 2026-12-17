@@ -1,0 +1,752 @@
+@@ ac1m.cir
+* stiff AC
+V1 vin 0 DC 1 AC 1
+R1 vin a 1e12
+R2 a b 1m
+R3 b 0 1e12
+.ac lin 1 1k 1k
+.end
+@@ ac1mb.cir
+* stiff AC
+V1 vin 0 DC 1 AC 1
+R1 vin a 1e12
+R2 a b 1m
+R3 b 0 1e12
+.options device zeroresistancetol=0.002
+.ac lin 1 1k 1k
+.end
+@@ charge.cir
+* Compare pulse charge via event vs direct
+.va "charge.vams" module=charge
+X1 a y z charge
+Va a 0 0
+Ry y 0 1G
+Cy y 0 1p
+Rz z 0 1G
+Cz z 0 1p
+.tran 0.5n 6n 0 0.5n
+.end
+@@ charge.vams
+`timescale 1ns/1ps
+module charge(a,y,z);
+inout a,y,z; electrical a,y,z;
+reg k=0; real s=0;
+initial begin #2 k=1; #0.010 k=0; end
+analog begin
+ @(k) s=k;
+ I(y)<+ -s*1e-3;
+ I(z)<+ -k*1e-3;
+end
+endmodule
+@@ crossing.cir
+* Touch without crossing
+.va "touch.va" module=touch
+X1 a y z touch
+Va a 0 PWL(0 -1 2n 0 4n 1)
+R1 y 0 1k
+R2 z 0 1k
+.tran 0.1n 4n 0 0.1n
+.end
+@@ d1.cir
+* d1
+V1 in 0 DC 0 AC 1 DISTOF1 1
+B1 out 0 V=V(in)*V(in)
+R1 out 0 1k
+.disto lin 2 1k 2k
+.end
+@@ d2.cir
+* d2
+V1 in 0 DC 0 AC 1 DISTOF1 1
+B1 out 0 V=V(in)*V(in)*V(in)
+R1 out 0 1k
+.disto lin 2 1k 2k
+.end
+@@ dacbias.cir
+* No changing input, no UIC, two DACs at code 8
+vin in 0 dc 0.5
+aadc in null null null [b0 b1 b2 b3] null null adc4
+.model adc4 adc(quantize="floor")
+adac1 [b0 b1 b2 b3] null null null out1 dac4
+adac2 [b0 b1 b2 b3] b0 null null out2 dac4
+.model dac4 dac
+r1 out1 0 1k
+r2 out2 0 1k
+.tran 0.1n 20n 0 0.1n
+.end
+@@ dacrefac.cir
+* DAC midpoint code, AC reference
+vin in 0 dc 0.5
+vref refp 0 dc 2 ac 1
+aadc in null null null [b0 b1 b2 b3] null null adc4
+.model adc4 adc(quantize="floor")
+adac [b0 b1 b2 b3] null refp 0 out dac4
+.model dac4 dac(settle=0)
+rload out 0 1k
+.ac lin 3 1 3
+.end
+@@ dacrefdc.cir
+* DAC midpoint code, AC reference
+vin in 0 dc 0.5
+vref refp 0 dc 2 ac 1
+aadc in null null null [b0 b1 b2 b3] null null adc4
+.model adc4 adc(quantize="floor")
+adac [b0 b1 b2 b3] null refp 0 out dac4
+.model dac4 dac(settle=0)
+rload out 0 1k
+.dc vref 1 3 1
+.end
+@@ dc2R.cir
+* Nested
+V1 in 0 9
+R1 in out 3k
+R2 out 0 1k
+.dc R1 1000 2000 1000 V1 1 2 1
+.end
+@@ dc2Rswap.cir
+* Nested
+V1 in 0 9
+R1 in out 3k
+R2 out 0 1k
+.dc V1 1 2 1 R1 1000 2000 1000
+.end
+@@ dcase.cir
+* Case expression sizing
+.va "dcase.vams" module=dcase
+X1 a y z dcase
+Va a 0 0
+R1 y 0 1k
+R2 z 0 1k
+.tran 0.1n 4n 0 0.1n
+.end
+@@ dcase.vams
+`timescale 1ns/1ps
+module dcase(a,y,z);
+inout a,y,z; electrical a,y,z;
+reg [3:0] data=4'hf;
+reg ybit=0,zbit=0;
+initial begin
+ #1;
+ case (data + 4'd1)
+    5'd16: ybit=1;
+    default: ybit=0;
+ endcase
+ if ((data+4'd1)==5'd16) zbit=1;
+end
+analog begin
+ V(y)<+ybit;
+ V(z)<+zbit;
+end
+endmodule
+@@ dcm.cir
+* sweep
+I1 0 a DC 2m M=4
+R1 a 0 1k
+.dc I1 0 2m 1m
+.end
+@@ dcmop.cir
+* op
+I1 0 a DC 2m M=4
+R1 a 0 1k
+.op
+.end
+@@ dctemp.cir
+* Temperature sweep
+V1 in 0 {temper}
+B2 out 0 V=temper
+R1 in 0 1k
+R2 out 0 1k
+.dc temp 20 40 10
+.end
+@@ diode_.cir
+* diode temperature
+VIN in 0 DC 0 AC 1
+R1 in out 1k noiseless
+D1 out 0 dmodel
+.model dmodel D(is=1f RS=1k CJO=1u)
+.noise V(out) VIN lin 3 1meg 3meg
+.end
+@@ diode_temp=27.cir
+* diode temperature
+VIN in 0 DC 0 AC 1
+R1 in out 1k noiseless
+D1 out 0 dmodel temp=27
+.model dmodel D(is=1f RS=1k CJO=1u)
+.noise V(out) VIN lin 3 1meg 3meg
+.end
+@@ dnbainactive.cir
+* Same-slot nonblocking ordering
+.va "dnbainactive.vams" module=dnba
+X1 a y z dnba
+Va a 0 0
+R1 y 0 1k
+R2 z 0 1k
+.tran 0.1n 4n 0 0.1n
+.end
+@@ dnbainactive.vams
+`timescale 1ns/1ps
+module dnba(a,y,z);
+inout a,y,z; electrical a,y,z;
+reg trig=0, q=0, r=0;
+initial begin
+ #1;
+ q <= #2 1;
+ q <= @(posedge trig) 0;
+ r <= #2 1;
+ r <= #2 0;
+ #2; #0 trig=1;
+end
+analog begin
+ V(y)<+q;
+ V(z)<+r;
+end
+endmodule
+@@ fft_dist.cir
+* 10% third harmonic
+B1 in 0 V=sin(2*pi*1k*time)+0.1*sin(2*pi*3k*time)
+R1 in 0 1k
+.tran 1u 2m
+.fft V(in) np=1024 format=unorm window=rect freq=1k
+.meas fft thd1 THD V(in)
+.end
+@@ fft_zero.cir
+* zero FFT
+V1 in 0 0
+R1 in 0 1k
+.tran 1u 2m
+.fft V(in) np=1024 format=unorm window=rect
+.meas fft sndr1 SNDR V(in)
+.meas fft enob1 ENOB V(in)
+.meas fft thd1 THD V(in)
+.meas fft sfdr1 SFDR V(in)
+.meas fft snr1 SNR V(in)
+.end
+@@ generic_ac.cir
+* generic_ac audit
+V1 in 0 DC 0.5 AC 1
+V2 sup 0 DC 1
+R1 sup out 1k
+S1 out 0 sm CONTROL={V(in)}
+.model sm SWITCH(ON=1 OFF=0 RON=1 ROFF=1Meg)
+.ac lin 1 1 1
+.end
+@@ generic_dc.cir
+* generic_dc audit
+V1 in 0 DC 0.5 AC 1
+V2 sup 0 DC 1
+R1 sup out 1k
+S1 out 0 sm CONTROL={V(in)}
+.model sm SWITCH(ON=1 OFF=0 RON=1 ROFF=1Meg)
+.dc V1 0.49999 0.50001 0.00001
+.end
+@@ gshunt_ac.cir
+* Gshunt
+V1 in 0 SIN(0 1 1meg) AC 1
+R1 in out 1k
+R2 out 0 1k
+.option gshunt=1m
+.ac lin 2 1k 2k
+.end
+@@ gshunt_hb.cir
+* Gshunt
+V1 in 0 SIN(0 1 1meg) AC 1
+R1 in out 1k
+R2 out 0 1k
+.option gshunt=1m
+.hb 1meg harms=12
+.pac lin 2 1k 2k input=V1 out=v(out) from=hb
+.end
+@@ gshunt_n.cir
+* Gshunt
+V1 in 0 SIN(0 1 1meg) AC 1
+R1 in out 1k
+R2 out 0 1k
+.option gshunt=1m
+.noise V(out) V1 lin 2 1k 2k
+.end
+@@ gshunt_pn.cir
+* Gshunt
+V1 in 0 SIN(0 1 1meg) AC 1
+R1 in out 1k
+R2 out 0 1k
+.option gshunt=1m
+.hb 1meg harms=3
+.pnoise lin 2 1k 2k out=V(out) input=V1 maxsideband=1
+.end
+@@ gshunt_pss.cir
+* Gshunt
+V1 in 0 SIN(0 1 1meg) AC 1
+R1 in out 1k
+R2 out 0 1k
+.option gshunt=1m
+.pss fund=1meg
+.pac lin 2 1k 2k input=V1 out=v(out)
+.end
+@@ gshunt_qn.cir
+* Gshunt
+V1 in 0 SIN(0 1 1meg) AC 1
+R1 in out 1k
+R2 out 0 1k
+.option gshunt=1m
+.qpss 1meg 1.4142135623730951meg harms=1
+.qpnoise lin 2 1k 2k out=V(out) outlattice=(0,0) source=V1 inlattice=(0,0)
+.end
+@@ half100.cir
+* half100 audit
+V1 in 0 AC 1
+R1 in a 100k
+T1 a 0 b 0 Z0=50 TD=1n
+R2 b 0 100k
+.ac lin 3 499.999meg 500.001meg
+.end
+@@ half1M.cir
+* half1M audit
+V1 in 0 AC 1
+R1 in a 1meg
+T1 a 0 b 0 Z0=50 TD=1n
+R2 b 0 1meg
+.ac lin 3 499.999meg 500.001meg
+.end
+@@ ind_dc.cir
+* ind_dc audit
+V1 in 0 1
+R1 in out 10
+L1 out 0 1m Rser=10 Rpar=10
+.op
+.end
+@@ lser.cir
+* lser audit
+V1 in 0 AC 1
+R1 in out 10
+C1 out 0 1u Rser=0.1 Lser=100n
+.ac lin 3 10meg 30meg
+.end
+@@ lser_actual.cir
+* lser_actual audit
+V1 in 0 AC 1
+R1 in out 10
+L1 out x 100n Rser=0
+C1 x 0 1u Rser=0.1
+.ac lin 3 10meg 30meg
+.end
+@@ mcrep.cir
+* mcrep
+V1 in 0 1
+.param x=1k y={x*2}
+R1 in out {x}
+R2 out 0 {y}
+.end
+@@ meas_cap.cir
+* pulse energy
+V1 in 0 PWL(0 0 1u 0 1.001u 1 5u 1)
+R1 in 0 1k
+C1 in 0 1n
+.tran 0.1u 5u
+.meas tran charge INTEG I(C1) FROM=0 TO=5u
+.meas tran cap_i AVG I(C1) FROM=0 TO=5u
+.meas tran src_i INTEG I(V1) FROM=0 TO=5u
+.meas tran res_i INTEG I(R1) FROM=0 TO=5u
+.meas tran vin AVG V(in)
+.end
+@@ meas_const.cir
+* const no signal
+V1 in 0 1
+R1 in 0 1k
+.tran 1u 2m
+.four 1k V(in)
+.meas tran dist FOUR V(in) AT=1k
+.end
+@@ meas_zeroonly.cir
+* const no signal
+V1 in 0 0
+R1 in 0 1k
+.tran 1u 2m
+.meas tran dist FOUR V(in) AT=1k
+.end
+@@ multi.cir
+* multi audit
+V1 in 0 AC 1
+R1 in out 10
+R2 in ref 10
+C1 out 0 1u Rser=10 M=2
+C2 ref 0 1u Rser=10
+C3 ref 0 1u Rser=10
+.ac lin 3 10meg 30meg
+.end
+@@ par_topo.cir
+* par_topo audit
+V1 in 0 AC 1
+R1 in out 10
+L1 out 0 1n Rser=10 Rpar=10 Cpar=1n
+.ac lin 2 10 1g
+.end
+@@ param_expr.cir
+* param_expr
+V1 in 0 1
+.param x=1k y={x*2}
+R1 in out {y}
+R2 out 0 1k
+.step param x list 1k 2k 3k
+.op
+.end
+@@ pat.cir
+* PAT repeat forever
+I1 0 a PAT(1.3 0.2 0.1u 0.2u 0.3u 1u b1010) R=-1
+R1 a 0 1
+.tran 10n 10u
+.end
+@@ qpair.cir
+* qpair
+V1 in 0 SIN(0 1 1k) TONE(0.5 1414.21356237)
+R1 in out 1k
+C1 out 0 1u
+.qpss 1k 1414.21356237 HARMS=(3,3) SOLVER=DIRECT
+.end
+@@ quasi.cir
+* quasi audit
+V1 d 0 dc 1
+V2 g 0 dc 4
+M1 d g 0 0 vd
+.model vd vdmos (vto=1 kp=1 rq=2 vq=1 )
+.op
+.end
+@@ quasird.cir
+* quasird audit
+V1 d 0 dc 1
+V2 g 0 dc 4
+M1 d g 0 0 vd
+.model vd vdmos (vto=1 kp=1 rq=2 vq=1 rd=1n)
+.op
+.end
+@@ quiet_noise.cir
+* Silent D
+V1 in 0 1
+R1 in out 1k noiseless
+D1 out 0 md
+.model md D(is=1e-14 noiseless)
+.noise v(out) v1 lin 2 1k 10k
+.end
+@@ rc_ac.cir
+* rc_ac
+V1 in 0 DC 1 AC 1 SIN(1 1 1k)
+R1 in out 1k
+C1 out 0 1u
+.ac lin 3 10 1000
+.end
+@@ rc_ac_meas.cir
+* rc_ac_meas
+V1 in 0 DC 1 AC 1 SIN(1 1 1k)
+R1 in out 1k
+C1 out 0 1u
+.ac dec 100 1 1k
+.meas ac cut WHEN mag(v(out))=0.707106781 FALL=1
+.meas ac ph FIND vp(out) AT=159.15
+.end
+@@ rc_dc.cir
+* rc_dc
+V1 in 0 DC 1 AC 1 SIN(1 1 1k)
+R1 in out 1k
+C1 out 0 1u
+.dc V1 1 -1 -0.25
+.meas dc delta DERIV V(out) AT=0
+.meas dc avg AVG V(out) FROM=0.8 TO=0.2
+.meas dc area INTEG V(out) FROM=0.8 TO=0.2
+.end
+@@ rc_four.cir
+* rc_four
+V1 in 0 DC 1 AC 1 SIN(1 1 1k)
+R1 in out 1k
+C1 out 0 1u
+.tran 5u 8m
+.four 1k v(out)
+.end
+@@ rc_hb.cir
+* rc_hb
+V1 in 0 DC 1 AC 1 SIN(1 1 1k)
+R1 in out 1k
+C1 out 0 1u
+.hb 1k harms=5
+.end
+@@ rc_noise.cir
+* rc_noise
+V1 in 0 DC 1 AC 1 SIN(1 1 1k)
+R1 in out 1k
+C1 out 0 1u
+.noise v(out) V1 lin 3 10 1000
+.end
+@@ rc_pac.cir
+* rc_pac
+V1 in 0 DC 1 AC 1 SIN(1 1 1k)
+R1 in out 1k
+C1 out 0 1u
+.pss fund=1k
+.pac lin 2 10 100 input=V1 out=v(out) from=pss
+.end
+@@ rc_pnoise.cir
+* rc_pnoise
+V1 in 0 DC 1 AC 1 SIN(1 1 1k)
+R1 in out 1k
+C1 out 0 1u
+.hb 1k harms=5
+.pnoise lin 3 10 100 out=out input=V1 maxsideband=1
+.end
+@@ rc_pz.cir
+* rc_pz
+V1 in 0 DC 1 AC 1 SIN(1 1 1k)
+R1 in out 1k
+C1 out 0 1u
+.pz in 0 out 0 vol pz
+.end
+@@ rc_sens.cir
+* rc_sens
+V1 in 0 DC 1 AC 1 SIN(1 1 1k)
+R1 in out 1k
+C1 out 0 1u
+.sens v(out) R1 AC LIN 3 10 1000
+.end
+@@ rc_tfv.cir
+* rc_tfv
+V1 in 0 DC 1 AC 1 SIN(1 1 1k)
+R1 in out 1k
+C1 out 0 1u
+.tf v(out) V1
+.end
+@@ silent_hb.cir
+* Silent D
+V1 in 0 1
+R1 in out 1k noiseless
+D1 out 0 md
+.model md D(is=1e-14 noiseless)
+.hb 1meg harms=3
+.pnoise lin 2 1k 10k out=V(out) input=V1 maxsideband=1
+.end
+@@ silent_pss.cir
+* Silent D
+V1 in 0 1
+R1 in out 1k noiseless
+D1 out 0 md
+.model md D(is=1e-14 noiseless)
+.pss fund=1meg
+.pnoise lin 2 1k 10k out=V(out) input=V1 maxsideband=1
+.end
+@@ silent_qpss.cir
+* Silent D
+V1 in 0 1
+R1 in out 1k noiseless
+D1 out 0 md
+.model md D(is=1e-14 noiseless)
+.qpss 1meg 1.4142135623730951meg harms=1
+.qpnoise lin 2 1k 10k out=V(out) outlattice=(0,0) source=V1 inlattice=(0,0)
+.end
+@@ spp.cir
+* spp
+V1 in 0 dc 0 ac 1 portnum=1 z0=50
+V2 out 0 dc 0 portnum=2 z0=50
+R1 in out 100
+.sp lin 3 1 1k
+.end
+@@ stiff.cir
+* stiff divider
+V1 vin 0 12
+R1 vin a 100Meg
+R2 a b 1n
+R3 b 0 100Meg
+.op
+.end
+@@ stiffb.cir
+* stiff divider
+V1 vin 0 12
+R1 vin a 100Meg
+R2 a b 1n
+R3 b 0 100Meg
+.options device zeroresistancetol=1e-8
+.op
+.end
+@@ swac.cir
+* switch test
+V1 in 0 SIN(1 .1 1meg) AC 1
+Vc c 0 3
+R1 in out 1
+S1 out 0 c 0 swm
+.model swm SW(Ron=1 Roff=1k Vt=1 Ilimit=50m)
+.ac lin 2 1k 2k
+.end
+@@ swdrivehb.cir
+* switch test
+V1 in 0 SIN(1 .1 1meg)
+Vc c 0 3
+R1 in out 1
+S1 out 0 c 0 swm
+.model swm SW(Ron=1 Roff=1k Vt=1 Ilimit=50m)
+.hb 1meg harms=3
+.end
+@@ swdrivepss.cir
+* switch test
+V1 in 0 SIN(1 .1 1meg)
+Vc c 0 3
+R1 in out 1
+S1 out 0 c 0 swm
+.model swm SW(Ron=1 Roff=1k Vt=1 Ilimit=50m)
+.pss fund=1meg
+.end
+@@ swdriveqpss.cir
+* switch test
+V1 in 0 SIN(1 .1 1meg)
+Vc c 0 3
+R1 in out 1
+S1 out 0 c 0 swm
+.model swm SW(Ron=1 Roff=1k Vt=1 Ilimit=50m)
+.qpss 1meg 1.4142135623730951meg harms=1
+.end
+@@ swpachb.cir
+* switch test
+V1 in 0 SIN(1 .1 1meg) AC 1
+Vc c 0 3
+R1 in out 1
+S1 out 0 c 0 swm
+.model swm SW(Ron=1 Roff=1k Vt=1 Ilimit=50m)
+.hb 1meg harms=10
+.pac lin 2 1k 2k input=V1 out=v(out) from=hb
+.end
+@@ swpacpss.cir
+* switch test
+V1 in 0 SIN(1 .1 1meg) AC 1
+Vc c 0 3
+R1 in out 1
+S1 out 0 c 0 swm
+.model swm SW(Ron=1 Roff=1k Vt=1 Ilimit=50m)
+.pss fund=1meg
+.pac lin 2 1k 2k input=V1 out=v(out) from=pss
+.end
+@@ temp.cir
+* temp
+V1 in 0 1
+R1 in out 1k tc=0.01
+R2 out 0 1k
+.temp 27 127
+.op
+.end
+@@ test1.cir
+* UIC series capacitors
+C1 a b 1u IC=1
+C2 b 0 1u IC=2
+R1 a b 1k
+R2 b 0 1k
+.tran 1u 1m UIC
+.end
+@@ test2.cir
+* UIC series capacitors
+C2 b 0 1u IC=2
+C1 a b 1u IC=1
+R1 a b 1k
+R2 b 0 1k
+.tran 1u 1m UIC
+.end
+@@ timer20.cir
+* Timer events with tolerance
+.va "timer20.va" module=timer_probe
+X1 y z timer_probe
+R1 y 0 1k
+R2 z 0 1k
+.tran 10p 4n 0 10p
+.end
+@@ timer20.va
+module timer_probe(y,z);
+inout y,z; electrical y,z;
+integer a=0,b=0;
+analog begin
+  @(timer(2n,0,20p)) a=a+1;
+  @(timer(2n)) b=b+1;
+  V(y)<+a;
+  V(z)<+b;
+end
+endmodule
+@@ timerneg.cir
+* Timer events with tolerance
+.va "timerneg.va" module=timer_probe
+X1 y z timer_probe
+R1 y 0 1k
+R2 z 0 1k
+.tran 10p 4n 0 10p
+.end
+@@ timerneg.va
+module timer_probe(y,z);
+inout y,z; electrical y,z;
+integer a=0,b=0;
+analog begin
+  @(timer(2n,-1n)) a=a+1;
+  @(timer(2n)) b=b+1;
+  V(y)<+a;
+  V(z)<+b;
+end
+endmodule
+@@ touch.cir
+* Touch without crossing
+.va "touch.va" module=touch
+X1 a y z touch
+Va a 0 PWL(0 -1 2n 0 4n -1)
+R1 y 0 1k
+R2 z 0 1k
+.tran 0.1n 4n 0 0.1n
+.end
+@@ touch.va
+module touch(a,y,z);
+inout a,y,z; electrical a,y,z;
+integer n=0;
+real t;
+analog begin
+  @(cross(V(a),1)) n=n+1;
+  t=last_crossing(V(a),1);
+  V(y)<+ t<0 ? -1 : 1e9*t;
+  V(z)<+ n;
+end
+endmodule
+@@ vdmos_both.cir
+* vdmos_both audit
+VDD vdd 0 dc 12
+VIN g 0 dc 3 ac 1
+RL vdd d 100 noiseless
+M1 d g 0 0 vd temp=127
+.model vd vdmos (vto=2 kp=0.5 rg=1k lambda=0.01)
+.noise v(d) vin lin 3 1k 3k
+.temp 127
+.end
+@@ vdmos_instance.cir
+* vdmos_instance audit
+VDD vdd 0 dc 12
+VIN g 0 dc 3 ac 1
+RL vdd d 100 noiseless
+M1 d g 0 0 vd temp=127
+.model vd vdmos (vto=2 kp=0.5 rg=1k lambda=0.01)
+.noise v(d) vin lin 3 1k 3k
+.temp 27
+.end
+@@ vdtox.cir
+* vdtox audit
+V1 g 0 dc 0 ac 1
+V2 d 0 dc 12
+M1 d g 0 0 vd
+.model vd vdmos (vto=2 kp=.5 cgs=1n tox=50n)
+.ac lin 2 1meg 2meg
+.end
+@@ xyce0.cir
+* XYCE time source
+B1 out 0 V=TIME*1e6+0.1*V(out)
+R1 out 0 1k
+.options nonlin-tran nox=0
+.tran 10n 1u
+.end
+@@ xyce1.cir
+* XYCE time source
+B1 out 0 V=TIME*1e6+0.1*V(out)
+R1 out 0 1k
+.options nonlin-tran nox=1
+.tran 10n 1u
+.end
+@@ xycep.cir
+* XYCE time source via PWL
+Vin in 0 PWL(0 0 1u 1)
+B1 out 0 V=V(in)+0.1*V(out)
+R1 out 0 1k
+.options nonlin-tran nox=1
+.tran 10n 1u
+.end
