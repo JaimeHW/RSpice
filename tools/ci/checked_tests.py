@@ -36,18 +36,22 @@ def discover(exe, filters):
 
 def verify(lines, artifacts, required, filters):
     """Check every named executable separately, including its ignored-count accounting."""
+    errors = []
     remaining = set(required)
     current = None
     for line in lines:
         start = re.fullmatch(r"\s*Running .+ \((.+)\)", line)
         if start:
             if current:
-                raise ValueError(f"truncated results for {current}")
+                errors.append(f"truncated results for {current}")
+                current = None
             exe = Path(start[1]).resolve()
             name = artifacts.get(exe)
             if name in required:
                 if name not in remaining:
-                    raise ValueError(f"duplicate target {name}")
+                    errors.append(f"duplicate target {name}")
+                    continue
+                remaining.remove(name)
                 current = name
                 passed, ignored, pending = [], [], None
             continue
@@ -66,22 +70,34 @@ def verify(lines, artifacts, required, filters):
         summary = re.match(r"test result: ok\. (\d+) passed; 0 failed; (\d+) ignored;", line)
         if not summary:
             continue
-        if not passed or (len(passed), len(ignored)) != tuple(map(int, summary.groups())):
-            raise ValueError(f"empty or partial result for {current}")
-        selected = discover(exe, filters)
-        if collections.Counter(passed + ignored) != selected:
-            raise ValueError(f"{current}: completed tests differ from discovery")
-        for pattern in required[current]:
-            if pattern.isdigit():
-                if len(passed) != int(pattern):
-                    raise ValueError(f"{current}: expected {pattern} passes, got {len(passed)}")
-            elif not any(pattern in test for test in passed):
-                raise ValueError(f"{current}: no passing test matching {pattern!r}")
-        print(f"Verified {current}: {len(passed)} passed, {len(ignored)} ignored")
-        remaining.remove(current)
+        # Keep reading Cargo's stream even when this executable failed validation.
+        # --no-fail-fast still has other packages to run and a final exit status.
+        try:
+            check_result(current, exe, filters, required[current], passed, ignored, summary)
+        except (ValueError, OSError, subprocess.CalledProcessError) as error:
+            errors.append(str(error))
         current = None
+    if current:
+        errors.append(f"truncated results for {current}")
     if remaining:
-        raise ValueError(f"missing or truncated results: {sorted(remaining)}")
+        errors.append(f"missing results: {sorted(remaining)}")
+    if errors:
+        raise ValueError("\n".join(errors))
+
+
+def check_result(current, exe, filters, patterns, passed, ignored, summary):
+    if not passed or (len(passed), len(ignored)) != tuple(map(int, summary.groups())):
+        raise ValueError(f"empty or partial result for {current}")
+    selected = discover(exe, filters)
+    if collections.Counter(passed + ignored) != selected:
+        raise ValueError(f"{current}: completed tests differ from discovery")
+    for pattern in patterns:
+        if pattern.isdigit():
+            if len(passed) != int(pattern):
+                raise ValueError(f"{current}: expected {pattern} passes, got {len(passed)}")
+        elif not any(pattern in test for test in passed):
+            raise ValueError(f"{current}: no passing test matching {pattern!r}")
+    print(f"Verified {current}: {len(passed)} passed, {len(ignored)} ignored")
 
 
 def hardened(exe, case):

@@ -39,6 +39,27 @@ class Selection(unittest.TestCase):
                  "test result: ok. 1 passed; 0 failed; 0 ignored;"]
         verify(lines, self.artifacts, {"pkg": ["model::panic"]}, ["--nocapture", "--test-threads=1"])
 
+    @patch("checked_tests.subprocess.check_output", return_value="later: test\n")
+    def test_no_fail_fast_finishes_later_executables(self, discovery):
+        self.artifacts[Path("target/debug/deps/next").resolve()] = "next"
+        later = ["     Running unittests src/lib.rs (target/debug/deps/next)",
+                 "test later ... ok", "test result: ok. 1 passed; 0 failed; 0 ignored;"]
+        required = {"pkg": [], "next": []}
+
+        def failed_cargo():
+            yield self.output[0]
+            yield "test result: FAILED. 0 passed; 1 failed; 0 ignored;"
+            yield from later
+            raise subprocess.CalledProcessError(101, "cargo")
+
+        with self.assertRaises(subprocess.CalledProcessError) as failed:
+            verify(failed_cargo(), self.artifacts, required, [])
+        self.assertEqual(failed.exception.returncode, 101)
+        discovery.assert_called_once()
+        with self.assertRaisesRegex(ValueError, "pkg: completed tests differ"):
+            verify(self.output + later, self.artifacts, required, [])
+        self.assertEqual(discovery.call_count, 3)
+
     def test_nonzero_after_passing_subtotal(self):
         with self.assertRaises(subprocess.CalledProcessError):
             list(stream([sys.executable, "-c", f"print({self.output[-1]!r}); exit(7)"], {}))
