@@ -407,17 +407,79 @@ jobs:
           save: false
           target: wasm32-unknown-unknown
           bindgen: true
-      - name: Build the walk over every shipped source
-        id: build
-        run: >-
-          cargo test --locked --release -p rspice-worker
-          --target wasm32-unknown-unknown --test shipped_source_jit --no-run
-      - name: Every shipped source through the browser JIT
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: >-
-          node --version &&
-          cargo test --locked --release -p rspice-worker
-          --target wasm32-unknown-unknown --test shipped_source_jit
+      - name: Reconcile shipped sources with Node JIT results
+        run: node --version && python3 tools/ci/wasm_tests.py shipped_source_jit
+
+  wasm-core:
+    name: Firefox worker (${{ matrix.suites }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        suites: ["netlist analyses", "xspice transient engine periodic devices"]
+    env:
+      CARGO_BUILD_JOBS: "2"
+      GECKODRIVER: geckodriver
+      WASM_BINDGEN_USE_DEDICATED_WORKER: "1"
+      WASM_BINDGEN_TEST_TIMEOUT: "900"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          target: wasm32-unknown-unknown
+          cache: wasm-tests
+          save: false
+          bindgen: true
+      - name: Identify the browser and runner
+        run: |
+          firefox --version
+          geckodriver --version
+          wasm-bindgen-test-runner --version
+      - name: Reconcile discovered core tests with worker results
+        run: python3 tools/ci/wasm_tests.py ${{ matrix.suites }}
+
+  browser-interaction:
+    name: Firefox and WebKit interactions
+    needs: mixed-worker-image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          target: wasm32-unknown-unknown
+          cache: wasm-ui-size
+          save: false
+          bindgen: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mixed-corpus-worker-image
+          path: crates/rspice-app/web/pkg
+      - name: Build the production UI against this run's worker
+        run: |
+          cargo build --locked --profile web-release -p rspice-app --bin rspice-app --features generated-veriloga-catalog --target wasm32-unknown-unknown
+          wasm-bindgen --target web --out-name rspice-ui --out-dir crates/rspice-app/web/pkg target/wasm32-unknown-unknown/web-release/rspice-app.wasm
+      - name: Install Firefox and WebKit
+        run: |
+          python3 -m pip install playwright==1.62.0
+          python3 -m playwright install --with-deps firefox webkit
+      - name: Check worker startup and keyboard interaction in both engines
+        run: python3 tools/ci/check_browser_interaction.py --output "$RUNNER_TEMP/browser-interaction"
+      - name: Retain screenshots and supported capabilities
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-interaction
+          path: ${{ runner.temp }}/browser-interaction
+          retention-days: 7
+          if-no-files-found: ignore
 
   mixed-determinism:
     name: Mixed-deck determinism (serial vs parallel)
