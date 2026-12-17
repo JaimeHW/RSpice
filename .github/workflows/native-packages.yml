@@ -46,7 +46,8 @@ jobs:
     name: Package ${{ matrix.target }}
     needs: candidate
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 150
+    # Intel macOS cold builds can take over two hours before the GUI smoke.
+    timeout-minutes: 210
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.candidate.outputs.matrix) }}
