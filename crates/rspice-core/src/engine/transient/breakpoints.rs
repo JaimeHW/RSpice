@@ -1379,6 +1379,107 @@ impl Engine {
         Self::check_source_breakpoint_collection(breakpoints, abort, max_points)
     }
 
+    /// An ideal grounded PWL drive fixes the voltage at its node before
+    /// Newton runs. Locate each comparison on each monotone segment, not
+    /// just a change in the complete Boolean expression. A pulse can be
+    /// wholly inside a proposed step. Other node voltages do not have this
+    /// property and still require a timestep that resolves their motion.
+    fn collect_pwl_comparison_clocks(
+        circuit: &crate::circuit::CircuitData,
+        tstop: Value,
+        clocks: &mut BreakpointManager,
+        abort: &dyn crate::abort_signal::AbortSignal,
+        max_points: usize,
+    ) -> Result<(), crate::engine::SimulationError> {
+        use crate::netlist::SourceSpec;
+
+        let mut thresholds = std::collections::HashMap::<usize, Vec<(Value, bool)>>::new();
+        circuit
+            .behavioral_sources
+            .visit_voltage_thresholds(|node, level, inclusive| {
+                thresholds
+                    .entry(node + 1)
+                    .or_default()
+                    .push((level, inclusive));
+            });
+        if thresholds.is_empty() {
+            return Ok(());
+        }
+        let sources = &circuit.voltage_sources;
+        for (index, spec) in sources.source_specs.iter().enumerate() {
+            let (node, sign) = match (sources.node_pos[index], sources.node_neg[index]) {
+                (node, 0) => (node, 1.0),
+                (0, node) => (node, -1.0),
+                _ => continue,
+            };
+            let Some(levels) = thresholds.get_mut(&node) else {
+                continue;
+            };
+            let Some(mut spec) = spec.as_ref() else {
+                continue;
+            };
+            while let SourceSpec::DcTransient { transient, .. }
+            | SourceSpec::AcTransient { transient, .. }
+            | SourceSpec::DcAcTransient { transient, .. }
+            | SourceSpec::Distortion {
+                inner: transient, ..
+            } = spec
+            {
+                spec = transient;
+            }
+            let SourceSpec::Pwl {
+                points,
+                delay,
+                repeat_from: None,
+            } = spec
+            else {
+                continue;
+            };
+            levels.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            levels.dedup();
+            let voltage = |time| sign * sources.transient_value_at(index, time);
+            for (segment, pair) in points.windows(2).enumerate() {
+                if segment.is_multiple_of(256) {
+                    Self::check_source_breakpoint_collection(clocks, abort, max_points)?;
+                }
+                let start = (pair[0].0 + delay).max(0.0);
+                let stop = (pair[1].0 + delay).min(tstop);
+                if !start.is_finite() || !stop.is_finite() || start >= stop {
+                    continue;
+                }
+                let from = voltage(start);
+                let to = voltage(stop);
+                if !from.is_finite() || !to.is_finite() || from == to {
+                    continue;
+                }
+                let first = levels.partition_point(|&(v, _)| v <= from.min(to));
+                for &(level, inclusive) in &levels[first..] {
+                    // Corners and zero-duration edges are already PWL clocks.
+                    if level >= from.max(to) {
+                        break;
+                    }
+                    Self::check_source_breakpoint_collection(clocks, abort, max_points)?;
+                    let high = |v| v > level || (inclusive && v == level);
+                    let mut left = start.abs().to_bits(); // canonicalize negative zero
+                    let mut right = stop.to_bits();
+                    // Use the source's actual interpolation and rounding,
+                    // retaining both sides as for a TIME comparison.
+                    while right - left > 1 {
+                        let mid = left + (right - left) / 2;
+                        if high(voltage(Value::from_bits(mid))) == high(from) {
+                            left = mid;
+                        } else {
+                            right = mid;
+                        }
+                    }
+                    clocks.add(Value::from_bits(left));
+                    clocks.add(Value::from_bits(right));
+                }
+            }
+        }
+        Self::check_source_breakpoint_collection(clocks, abort, max_points)
+    }
+
     pub(in crate::engine) fn collect_transient_source_breakpoints(
         circuit: &crate::circuit::CircuitData,
         window: BreakpointWindow,
@@ -1412,6 +1513,7 @@ impl Engine {
         let mut expression_clocks = (rules.dialect == crate::engine::SpiceDialect::BestAvailable)
             .then(|| breakpoints.empty_like());
         let clocks = expression_clocks.as_mut().unwrap_or(&mut *breakpoints);
+        Self::collect_pwl_comparison_clocks(circuit, tstop, clocks, abort, max_points)?;
         for switch in &circuit.generic_switches {
             for &time in switch.time_breakpoints() {
                 Self::add_breakpoint_if_in_range(clocks, time, tstop);

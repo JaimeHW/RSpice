@@ -391,6 +391,74 @@ impl EventSchedule<'_> {
 }
 
 impl BehavioralSources {
+    /// Identify individual comparisons against a constant, including those
+    /// nested under an inactive IF branch. Each record is a zero-based
+    /// voltage input, a threshold and whether equality is on the high side.
+    /// The caller decides which inputs have a known continuous waveform.
+    #[doc(hidden)]
+    pub fn visit_voltage_thresholds(&self, mut emit: impl FnMut(usize, Value, bool)) {
+        fn visit(expr: &Expr, context: &Context<'_>, emit: &mut impl FnMut(&str, Value, bool)) {
+            match expr {
+                Expr::Binary { op, left, right } => {
+                    if matches!(
+                        op,
+                        BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+                    ) {
+                        let high_at_equal = matches!(op, BinaryOp::Lt | BinaryOp::Ge);
+                        for (operand, bound, inclusive) in
+                            [(left, right, high_at_equal), (right, left, !high_at_equal)]
+                        {
+                            if let Expr::NodeVoltage(name) = &**operand
+                                && let Some(level) = constant_value(bound, context)
+                                && level.is_finite()
+                            {
+                                emit(name, level, inclusive);
+                            }
+                        }
+                    }
+                    visit(left, context, emit);
+                    visit(right, context, emit);
+                }
+                Expr::Unary { operand, .. } => visit(operand, context, emit),
+                Expr::LookupTable { input, .. } => visit(input, context, emit),
+                Expr::Function { args, .. } => {
+                    for arg in args {
+                        visit(arg, context, emit);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut inspect = |expr: &Expr,
+                           program: &CompiledExpr,
+                           bindings: &[Option<usize>],
+                           context: Context<'_>| {
+            visit(expr, &context, &mut |name, level, inclusive| {
+                if let Some(&local) = program.node_map.get(name)
+                    && let Some(&Some(node)) = bindings.get(local)
+                {
+                    emit(node, level, inclusive);
+                }
+            });
+        };
+        for source in &self.voltage_sources {
+            inspect(
+                &source.ast,
+                &source.program,
+                &source.node_bindings,
+                source.periodicity_context(),
+            );
+        }
+        for source in &self.current_sources {
+            inspect(
+                &source.ast,
+                &source.program,
+                &source.node_bindings,
+                source.periodicity_context(),
+            );
+        }
+    }
+
     #[doc(hidden)]
     pub fn collect_transient_breakpoints(
         &self,
