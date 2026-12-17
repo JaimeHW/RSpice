@@ -10618,7 +10618,7 @@ impl Engine {
                         circuit
                             .behavioral_linearizations_converged(
                                 &new_solution,
-                                t,
+                                step_time,
                                 self.voltage_reltol(),
                                 self.voltage_abstol(),
                                 self.current_abstol(),
