@@ -270,6 +270,32 @@ class NativePublisherTests(unittest.TestCase):
                 exe = root / ("rspice.exe" if "windows" in target else "rspice")
                 self.assertEqual(exe.read_bytes(), b"deterministic-rspice-binary\x00fixture")
 
+    def test_archive_smoke_requires_matching_identity_and_numerical_output(self):
+        target = next(iter(TARGETS))
+        root = self.assets.parent
+        version = workspace_version()
+        health = {"ready": True, "tool": {"name": "rspice", "version": version,
+                  "profile": "release", "commit": COMMIT, "target": target}}
+        expected = f"rspice {version} ({target}, release build, commit {COMMIT})"
+        with mock.patch("check_native.subprocess.check_output") as output, mock.patch(
+            "check_native.subprocess.run"
+        ) as run:
+            def cli_result(number, identity=expected):
+                output.side_effect = [f"host: {target}", identity, json.dumps(health)]
+                (root / "smoke.csv").write_text(
+                    f"signal,value\nV(OUT),{number}\nV(CX),1.0\n", encoding="ascii"
+                )
+                check_native.smoke(root, target, COMMIT)
+
+            with self.assertRaisesRegex(PackageError, "does not match"):
+                cli_result("1.5", expected.replace(COMMIT, "old"))
+            run.assert_not_called()
+            for number in ("NaN", "0.0", "1.5001"):
+                with self.assertRaisesRegex(PackageError, "operating point"):
+                    cli_result(number)
+            cli_result("1.5")
+            self.assertIn("MEXTRAM505", (root / "smoke.cir").read_text())
+
     def test_target_graph_requires_models_and_rejects_test_only_features(self):
         tree = (
             "rspice-cli v0.1.0|default,generated-veriloga-catalog\n"
