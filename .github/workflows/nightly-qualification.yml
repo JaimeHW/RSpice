@@ -239,8 +239,9 @@ jobs:
         env:
           RUST_MIN_STACK: "67108864"
         run: >-
+          python3 tools/ci/checked_tests.py --require rspice-veriloga-golden=9 --
           cargo test --locked --release -p rspice-conformance --features veriloga-builtins
-          --test veriloga_golden -- --test-threads=1
+          --bin rspice-veriloga-golden --test veriloga_golden --no-fail-fast -- --test-threads=1
       - name: Generated model routing selectors
         # Which `.model` type and LEVEL selects which generated device, and
         # which selectors must stay on a native evaluator. It rides this job
@@ -357,7 +358,7 @@ jobs:
   generated-hb-models:
     name: Every shipped model through harmonic balance (Linux)
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     # Every shipped model, walked by name: one harmonic balance admits must
     # reach its fixture's settled transient, one it refuses must give its
     # named reason, and an admitted model with no fixture fails, so a model
@@ -378,13 +379,33 @@ jobs:
         run: >-
           cargo test --locked --release -p rspice-core --features veriloga,veriloga-builtins
           --test generated --no-run
+      - name: Ordinary generated model, routing and harmonic balance cases
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          RUST_MIN_STACK: "67108864"
+        run: >-
+          python3 tools/ci/checked_tests.py
+          --require generated=angelov_transient::
+          --require generated=ekv26_best_levels::
+          --require generated=ekv26_level260::
+          --require generated=ekv3_level301::
+          --require generated=generated_bsimsoi461_routing::
+          --require generated=generated_envelope::
+          --require generated=generated_multiplicity::
+          --require generated=compact_model_routing::
+          --require generated=generated_hb:: --
+          cargo test --locked --release -p rspice-core --features veriloga,veriloga-builtins
+          --test generated -- --test-threads=1
       - name: Every shipped model through harmonic balance
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:
           RUST_MIN_STACK: "67108864"
         run: >-
+          python3 tools/ci/checked_tests.py
+          --require generated=every_shipped_model_reaches_its_fixture_or_names_its_refusal --
           cargo test --locked --release -p rspice-core --features veriloga,veriloga-builtins
-          --test generated every_shipped_model_reaches_its_fixture_or_names_its_refusal -- --ignored
+          --test generated every_shipped_model_reaches_its_fixture_or_names_its_refusal
+          -- --ignored --test-threads=1
 
   browser-jit-shipped-sources:
     name: Every shipped model through the browser JIT (Node)
