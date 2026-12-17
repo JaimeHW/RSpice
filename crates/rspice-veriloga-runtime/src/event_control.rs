@@ -437,19 +437,24 @@ pub fn evaluate_generated_last_crossing(
     } else {
         GeneratedCrossState::INITIAL
     };
+    // An exact zero is only a possible crossing. Keep the incoming side and
+    // the first zero sample until a nonzero sample resolves the direction.
+    // All three already live in the accepted crossing checkpoint.
+    if value == 0.0 && previous.initialized && previous.value == 0.0 {
+        return Ok(previous);
+    }
+    let side = generated_event_side(value);
     let mut candidate = GeneratedCrossState {
         value,
         time,
-        side: generated_event_side(value),
+        side: if side == 0 { previous.side } else { side },
         initialized: true,
         ..previous
     };
-    if accepted.initialized {
-        let rising = accepted.value < 0.0 && value >= 0.0;
-        let falling = accepted.value > 0.0 && value <= 0.0;
-        if (rising && direction >= 0.0) || (falling && direction <= 0.0) {
-            candidate.last_crossing_time = generated_crossing_time(accepted, value, time);
-        }
+    if (previous.side < 0 && side > 0 && direction >= 0.0)
+        || (previous.side > 0 && side < 0 && direction <= 0.0)
+    {
+        candidate.last_crossing_time = generated_crossing_time(previous, value, time);
     }
     Ok(candidate)
 }

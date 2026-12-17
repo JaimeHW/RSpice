@@ -607,7 +607,9 @@ impl CrossDetector {
         )
         .map_err(|error| error.to_string())?;
         self.candidate = candidate;
-        self.candidate_valid = true;
+        // Repeated zeros keep the accepted interpolation endpoint. There is
+        // no new sample to validate or commit while the plateau continues.
+        self.candidate_valid = candidate != self.committed;
         self.candidate_refinement_time = None;
         Ok(candidate.last_crossing_time)
     }
