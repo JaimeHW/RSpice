@@ -723,6 +723,31 @@ impl CircuitData {
         self.num_branches
     }
 
+    /// AC excitations can be built before the bias step assigns the hidden
+    /// port currents. Their suffix must already match the eventual matrix.
+    pub(crate) fn small_signal_matrix_size(&self) -> usize {
+        let missing = self
+            .tlines
+            .iter()
+            .filter(|line| line.needs_ac_wave_branches())
+            .count();
+        self.matrix_size().saturating_add(missing.saturating_mul(2))
+    }
+
+    /// Append after all other unknowns to preserve every existing row,
+    /// including those of a captured transient state.
+    pub(crate) fn allocate_ac_wave_branches(&mut self) {
+        for index in 0..self.tlines.len() {
+            if self.tlines[index].needs_ac_wave_branches() {
+                let first = self.allocate_hidden_state();
+                let second = self.allocate_hidden_state();
+                let one = self.get_hidden_state_matrix_index(first);
+                let two = self.get_hidden_state_matrix_index(second);
+                self.tlines[index].set_branches(one, two);
+            }
+        }
+    }
+
     /// Number of private scalar state variables appended to the matrix.
     #[inline]
     pub fn hidden_state_count(&self) -> usize {

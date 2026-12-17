@@ -194,7 +194,7 @@ pub struct TransmissionLine {
     pub freq: Option<Value>,
     /// Normalized length (optional)
     pub nl: Option<Value>,
-    /// One-way attenuation factor (0 < a <= 1)
+    /// One-way attenuation factor (0 <= a <= 1)
     attenuation: Value,
     /// DC equivalent series resistance used to couple near/far conductors
     /// during operating-point solves. `0` means "ideal short fallback".
@@ -813,6 +813,23 @@ impl TransmissionLine {
         self.branch2 = Some(branch2);
     }
 
+    /// Scalar delay lines have no port-current unknowns in transient.
+    /// Small signal appends a private pair for their travelling waves.
+    #[doc(hidden)]
+    pub fn needs_ac_wave_branches(&self) -> bool {
+        self.branch1.is_none()
+            && self.txl_branch_ordinals().is_none()
+            && self.ltra_branch_ordinals().is_none()
+            && self.zero_length_branch_ordinals().is_none()
+            && self.rg_branch_ordinals().is_none()
+    }
+
+    /// One-based port-current rows, once the analysis has assigned them.
+    #[doc(hidden)]
+    pub fn branch_matrix_indices(&self) -> Option<(NodeId, NodeId)> {
+        Some((self.branch1?, self.branch2?))
+    }
+
     /// Set branch ordinals for the native TXL runtime.
     pub fn set_txl_branch_ordinals(&mut self, branch1: NodeId, branch2: NodeId) {
         self.txl_branch_ordinals = Some((branch1, branch2));
@@ -1015,9 +1032,9 @@ impl TransmissionLine {
 
     /// Set one-way attenuation factor.
     ///
-    /// Values are clamped to the physically meaningful range `(0, 1]`.
+    /// Zero attenuation transmits no wave. Unity transmits the full wave.
     pub fn set_attenuation(&mut self, attenuation: Value) {
-        self.attenuation = attenuation.clamp(1e-6, 1.0);
+        self.attenuation = attenuation.clamp(0.0, 1.0);
     }
 
     /// Get one-way attenuation factor.

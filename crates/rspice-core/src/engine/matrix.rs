@@ -921,6 +921,12 @@ impl Engine {
                 continue;
             }
 
+            if let Some((br1, br2)) = tl.branch_matrix_indices() {
+                // Private wave equations for AC. The bias still uses the
+                // scalar line's ordinary differential DC series path below.
+                Self::stamp_tline_branch_topology(&mut triplets, tl, br1, br2);
+            }
+
             for &(np, nn) in &[(tl.node1_pos, tl.node1_neg), (tl.node2_pos, tl.node2_neg)] {
                 if np > 0 {
                     triplets.push((np - 1, np - 1, 0.0));
@@ -936,7 +942,7 @@ impl Engine {
                 }
             }
 
-            // Cross-port terms required by AC distributed-line Y-parameters.
+            // Cross-port terms of the DC differential series path.
             let p1 = tl.node1_pos;
             let n1 = tl.node1_neg;
             let p2 = tl.node2_pos;

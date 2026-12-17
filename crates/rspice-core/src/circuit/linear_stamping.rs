@@ -300,6 +300,12 @@ impl CircuitData {
         tl: &crate::device::TransmissionLine,
         mut add: impl FnMut(usize, usize, Value),
     ) {
+        if let Some((br1, br2)) = tl.branch_matrix_indices() {
+            // The small-signal workspace reserves two port-current rows.
+            // They stay dormant during the ordinary DC bias solve.
+            add(br1 - 1, br1 - 1, 1.0);
+            add(br2 - 1, br2 - 1, 1.0);
+        }
         let mut terminals = [
             (tl.node1_pos, 1.0),
             (tl.node1_neg, -1.0),

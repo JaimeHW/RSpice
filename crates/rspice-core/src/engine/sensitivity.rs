@@ -381,7 +381,7 @@ impl Engine {
         if let Some(output_neg) = output_neg {
             Self::validate_sensitivity_node("reference", output_neg, circuit.num_nodes())?;
         }
-        let matrix_size = circuit.matrix_size();
+        let matrix_size = circuit.small_signal_matrix_size();
         engine.ensure_result_shape(matrix_size, matrix_size.saturating_mul(4).saturating_add(1))?;
         progress.report(0.2)?;
         let bias = progress.stage(0.2, 0.6);

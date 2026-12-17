@@ -146,6 +146,8 @@ impl Engine {
         circuit
             .prepare_veriloga_equilibrium_analysis_point(physical, true, false)
             .map_err(SimulationError::Circuit)?;
+        self.ensure_matrix_unknowns(circuit.small_signal_matrix_size())?;
+        circuit.allocate_ac_wave_branches();
         let mut matrix = if circuit.matrix_size() == 0 {
             Self::model_observation_matrix()?
         } else {

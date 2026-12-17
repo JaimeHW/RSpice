@@ -32,7 +32,7 @@ impl AcExcitation {
     ) -> Result<Self, SimulationError> {
         let projection =
             AcVoltageConstraintProjection::with_excitation(circuit, |_| Complex64::new(0.0, 0.0))?;
-        let mut rhs = vec![Complex64::new(0.0, 0.0); circuit.matrix_size()];
+        let mut rhs = vec![Complex64::new(0.0, 0.0); circuit.small_signal_matrix_size()];
         for (node, value) in [(positive, 1.0), (negative, -1.0)] {
             if node > 0 {
                 let entry = rhs.get_mut(node - 1).ok_or_else(|| {
@@ -92,7 +92,7 @@ impl AcExcitation {
         let row = branch.checked_sub(1).ok_or_else(|| {
             SimulationError::Circuit(format!("AC voltage source '{source}' has no equation row"))
         })?;
-        let mut rhs = vec![Complex64::new(0.0, 0.0); circuit.matrix_size()];
+        let mut rhs = vec![Complex64::new(0.0, 0.0); circuit.small_signal_matrix_size()];
         let entry = rhs.get_mut(row).ok_or_else(|| {
             SimulationError::Circuit(format!(
                 "AC voltage source '{source}' equation lies outside the solved system"

@@ -604,36 +604,6 @@ impl Engine {
     }
 
     #[inline]
-    fn stamp_complex_four_terminal(
-        matrix: &mut ComplexMatrix,
-        row_pos: usize,
-        row_neg: usize,
-        col_pos: usize,
-        col_neg: usize,
-        y: Complex64,
-    ) {
-        if row_pos == row_neg || col_pos == col_neg {
-            return;
-        }
-        if row_pos > 0 {
-            if col_pos > 0 {
-                matrix.add(row_pos - 1, col_pos - 1, y);
-            }
-            if col_neg > 0 {
-                matrix.add(row_pos - 1, col_neg - 1, -y);
-            }
-        }
-        if row_neg > 0 {
-            if col_pos > 0 {
-                matrix.add(row_neg - 1, col_pos - 1, -y);
-            }
-            if col_neg > 0 {
-                matrix.add(row_neg - 1, col_neg - 1, y);
-            }
-        }
-    }
-
-    #[inline]
     /// Exact LTRA small-signal branch load (ngspice ltraacld.c):
     /// `Y0(s)*V1 - I1 = e^{-lambda*l}*(Y0(s)*V2 + I2)` and symmetrically for
     /// port 2, with `Y0 = sqrt((G+sC)/(R+sL))`, `lambda*l =
@@ -655,11 +625,26 @@ impl Engine {
         let y0 = (s_c / z_series).sqrt();
         let lambda_l = (s_c * z_series).sqrt();
         let explambda = (-lambda_l).exp();
-        let y0exp = y0 * explambda;
-        if !(y0.re.is_finite() && y0.im.is_finite() && explambda.re.is_finite()) {
+        if !complex_is_finite(y0) || !complex_is_finite(explambda) {
             return false;
         }
+        Self::stamp_line_waves(matrix, tline, br1, br2, y0, explambda);
+        true
+    }
 
+    /// Y0*V1 - I1 = H*(Y0*V2 + I2) and its reverse. Unlike the nodal
+    /// admittance form this never divides by 1 - H^2. At H = +/-1 these
+    /// are the voltage and current constraints of an ideal through line
+    /// with the corresponding polarity.
+    fn stamp_line_waves(
+        matrix: &mut ComplexMatrix,
+        tline: &crate::device::TransmissionLine,
+        br1: NodeId,
+        br2: NodeId,
+        y0: Complex64,
+        explambda: Complex64,
+    ) {
+        let y0exp = y0 * explambda;
         let mut add = |row: NodeId, col: NodeId, value: Complex64| {
             if row > 0 && col > 0 {
                 matrix.add_real(row - 1, col - 1, value.re);
@@ -693,7 +678,6 @@ impl Engine {
         add(tline.node1_neg, br1, -one);
         add(tline.node2_pos, br2, one);
         add(tline.node2_neg, br2, -one);
-        true
     }
 
     /// Exact memoryless RG small-signal load.
@@ -764,77 +748,6 @@ impl Engine {
         add(br2, tline.node2_pos, -1.0);
         add(br2, tline.node2_neg, 1.0);
         add(br2, br1, -r_series);
-    }
-
-    fn stamp_transmission_line_ac(
-        matrix: &mut ComplexMatrix,
-        tline: &crate::device::TransmissionLine,
-        omega: Value,
-    ) {
-        // Distributed-line Y-parameters:
-        // Y11 = Y22 = Y0 * coth(gamma)
-        // Y12 = Y21 = -Y0 * csch(gamma)
-        // where gamma = alpha + j*omega*td (dimensionless over one delay length).
-        let y0 = 1.0 / tline.z0;
-        let attenuation = tline.attenuation().clamp(1e-12, 1.0);
-        let alpha = (-attenuation.ln()).max(1e-12); // avoid exact lossless singular poles
-        let gamma = Complex64::new(alpha, omega * tline.td);
-        let sinh_gamma = gamma.sinh();
-
-        let (y11, y12) = if sinh_gamma.norm() < 1e-12 {
-            // Series expansion around gamma=0 for numerical stability.
-            let inv_gamma = Complex64::new(1.0, 0.0) / gamma;
-            let coth_gamma = inv_gamma + gamma / 3.0;
-            let csch_gamma = inv_gamma - gamma / 6.0;
-            (
-                Complex64::new(y0, 0.0) * coth_gamma,
-                -Complex64::new(y0, 0.0) * csch_gamma,
-            )
-        } else {
-            let cosh_gamma = gamma.cosh();
-            (
-                Complex64::new(y0, 0.0) * (cosh_gamma / sinh_gamma),
-                -Complex64::new(y0, 0.0) / sinh_gamma,
-            )
-        };
-        let y21 = y12;
-        let y22 = y11;
-
-        // Stamp differential 2-port:
-        // i1 = y11*v1 + y12*v2
-        // i2 = y21*v1 + y22*v2
-        Self::stamp_complex_four_terminal(
-            matrix,
-            tline.node1_pos,
-            tline.node1_neg,
-            tline.node1_pos,
-            tline.node1_neg,
-            y11,
-        );
-        Self::stamp_complex_four_terminal(
-            matrix,
-            tline.node1_pos,
-            tline.node1_neg,
-            tline.node2_pos,
-            tline.node2_neg,
-            y12,
-        );
-        Self::stamp_complex_four_terminal(
-            matrix,
-            tline.node2_pos,
-            tline.node2_neg,
-            tline.node1_pos,
-            tline.node1_neg,
-            y21,
-        );
-        Self::stamp_complex_four_terminal(
-            matrix,
-            tline.node2_pos,
-            tline.node2_neg,
-            tline.node2_pos,
-            tline.node2_neg,
-            y22,
-        );
     }
 
     #[inline]
@@ -2542,10 +2455,8 @@ impl Engine {
             }
         }
 
-        // Stamp transmission lines. Native LTRA/TXL lines carry branch
-        // unknowns whose rows only the branch-form loads can fill -- the
-        // nodal Y-parameter stamp would land on absent matrix cells and
-        // leave the branch equations singular (dead far port).
+        // Native LTRA/TXL lines own their port branches. Scalar delays
+        // use the private pair reserved when the AC topology was built.
         for tline in &circuit.tlines {
             if let Some((br1, br2)) = tline.zero_length_branch_matrix_indices() {
                 // Xyce's zero-length RC/RG special cases are exact ideal
@@ -2557,16 +2468,30 @@ impl Engine {
                 Self::stamp_rg_branch_ac(ac_matrix, tline, br1, br2);
                 continue;
             }
-            if let Some((br1, br2)) = tline.ltra_branch_matrix_indices()
-                && Self::stamp_ltra_branch_ac(ac_matrix, tline, br1, br2, omega)
-            {
+            if let Some((br1, br2)) = tline.ltra_branch_matrix_indices() {
+                if omega == 0.0 {
+                    Self::stamp_txl_branch_ac(ac_matrix, tline, br1, br2);
+                } else if !Self::stamp_ltra_branch_ac(ac_matrix, tline, br1, br2, omega) {
+                    return Err(SimulationError::Circuit(format!(
+                        "LTRA '{}' has invalid distributed parameters at {frequency_hz} Hz",
+                        tline.name
+                    )));
+                }
                 continue;
             }
             if let Some((br1, br2)) = tline.txl_branch_matrix_indices() {
                 Self::stamp_txl_branch_ac(ac_matrix, tline, br1, br2);
                 continue;
             }
-            Self::stamp_transmission_line_ac(ac_matrix, tline, omega);
+            let (br1, br2) = tline.branch_matrix_indices().ok_or_else(|| {
+                SimulationError::Circuit(format!(
+                    "Transmission line '{}' has no reserved AC port rows",
+                    tline.name
+                ))
+            })?;
+            let y0 = Complex64::new(tline.z0.recip(), 0.0);
+            let propagation = Complex64::from_polar(tline.attenuation(), -omega * tline.td);
+            Self::stamp_line_waves(ac_matrix, tline, br1, br2, y0, propagation);
         }
 
         // Nonlinear device Jacobian (real part) evaluated at DC operating point.
@@ -3166,7 +3091,7 @@ impl Engine {
     }
 
     pub(super) fn build_ac_excitation_rhs(circuit: &CircuitData) -> Vec<Complex64> {
-        let size = circuit.matrix_size();
+        let size = circuit.small_signal_matrix_size();
         let mut rhs = vec![Complex64::new(0.0, 0.0); size];
 
         // Independent voltage sources with AC specification.
@@ -3403,11 +3328,7 @@ impl Engine {
                 )?
             };
 
-            let mut currents = if size > num_nodes {
-                solution[num_nodes..].to_vec()
-            } else {
-                Vec::new()
-            };
+            let mut currents = solution[num_nodes..num_nodes + circuit.num_branches()].to_vec();
             circuit
                 .capacitors
                 .project_complex_ic_branch_currents(&solution, &mut currents, omega);
@@ -3982,6 +3903,76 @@ mod tests {
              .end\n",
         )
         .expect("deck parses")
+    }
+
+    #[test]
+    fn ac_delay_line_is_continuous_through_every_half_wavelength() {
+        let engine = Engine::default();
+        for (rs, rl) in [(1e5, 1e5), (1e6, 1e6), (33.0, 75.0)] {
+            let net = Netlist::parse(&format!(
+                "Half waves\nV1 in 0 AC 1\nR1 in a {rs}\nT1 a 0 b 0 Z0=50 TD=1n\nR2 b 0 {rl}\n.end\n"
+            )).unwrap();
+            let frequencies = [0.0, 1e-3, 499.999e6, 500e6, 500.001e6, 1e9, 1.5e9, 2e9];
+            let results = engine.run_ac(&net, &frequencies).unwrap();
+            for point in results {
+                assert_eq!(point.currents.len(), 1, "wave rows must stay private");
+                // ABCD voltage transfer with source and load terminations.
+                let (sin, cos) = (2.0 * PI * point.frequency * 1e-9).sin_cos();
+                let expected = Complex64::new(1.0, 0.0)
+                    / Complex64::new((1.0 + rs / rl) * cos, (rs / 50.0 + 50.0 / rl) * sin);
+                let actual = voltage_at(&point, "b");
+                assert!(
+                    (actual - expected).norm() < 1e-9,
+                    "Rs={rs} Rl={rl} f={}: {actual} vs {expected}",
+                    point.frequency
+                );
+            }
+            let tf = engine
+                .run_transfer_function_with_abort(&net, "b", None, false, "V1", &NoAbort)
+                .unwrap();
+            assert!((tf.gain - rl / (rs + rl)).abs() < 1e-9);
+            assert!((tf.output_impedance / (rs * rl / (rs + rl)) - 1.0).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn ac_delay_line_preserves_authored_one_way_loss() {
+        let engine = Engine::default();
+        let net = Netlist::parse(
+            "Matched line\nV1 in 0 AC 1\nR1 in a 50\nT1 a 0 b 0 Z0=50 TD=1n\nR2 b 0 50\n.end\n",
+        )
+        .unwrap();
+        for attenuation in [0.0, 1e-9, 0.75, 1.0] {
+            let mut circuit = engine.build_circuit(&net).unwrap();
+            circuit.tlines[0].set_attenuation(attenuation);
+            let PreparedAc {
+                mut circuit,
+                matrix,
+                linearization,
+                excitation,
+            } = engine
+                .prepare_ac_circuit(
+                    &net,
+                    circuit,
+                    crate::engine::CapabilityAnalysis::Ac,
+                    &NoAbort,
+                )
+                .unwrap();
+            let mut ac = ComplexMatrix::from_real_structure(&matrix);
+            let b = circuit.get_node_by_name("b").unwrap() - 1;
+            for frequency in [0.0, 250e6, 500e6] {
+                linearization
+                    .prepare_frequency(&mut circuit, &mut ac, frequency, false, &NoAbort)
+                    .unwrap();
+                let solution = linearization.solve(&mut ac, &excitation, &NoAbort).unwrap();
+                let expected =
+                    Complex64::from_polar(0.5 * attenuation, -2.0 * PI * frequency * 1e-9);
+                assert!(
+                    (solution[b] - expected).norm() < 1e-13,
+                    "a={attenuation} f={frequency}"
+                );
+            }
+        }
     }
 
     #[test]

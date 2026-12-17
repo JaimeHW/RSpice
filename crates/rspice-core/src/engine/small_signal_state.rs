@@ -301,7 +301,7 @@ impl Engine {
         let CapturedTransientState {
             time: state_time,
             circuit: mut adopted,
-            solution: bias,
+            solution: mut bias,
             solver: _,
         } = captured;
         Self::ensure_analysis_capability(&adopted, analysis)?;
@@ -309,6 +309,12 @@ impl Engine {
             Self::ensure_resumed_pz_capability(&adopted)?;
         }
         Self::ensure_small_signal_devices(&adopted, analysis, physical)?;
+        self.ensure_matrix_unknowns(adopted.small_signal_matrix_size())?;
+        let original_size = adopted.matrix_size();
+        adopted.allocate_ac_wave_branches();
+        if adopted.matrix_size() > original_size {
+            bias.resize(adopted.matrix_size(), 0.0);
+        }
         let matrix = if adopted.matrix_size() == 0 {
             Self::model_observation_matrix()?
         } else {

@@ -3858,7 +3858,8 @@ impl Engine {
                 total_noise_v2_hz
             };
 
-            let mut branch_currents = ac_solution[num_nodes..].to_vec();
+            let mut branch_currents =
+                ac_solution[num_nodes..num_nodes + circuit.num_branches()].to_vec();
             circuit.capacitors.project_complex_ic_branch_currents(
                 ac_solution,
                 &mut branch_currents,

@@ -450,7 +450,7 @@ impl Engine {
 
 fn ac_result(circuit: &CircuitData, solution: Vec<Complex64>) -> AcResult {
     let num_nodes = circuit.num_nodes();
-    let mut currents = solution[num_nodes..].to_vec();
+    let mut currents = solution[num_nodes..num_nodes + circuit.num_branches()].to_vec();
     circuit
         .capacitors
         .project_complex_ic_branch_currents(&solution, &mut currents, 0.0);
