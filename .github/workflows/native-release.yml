@@ -84,11 +84,7 @@ jobs:
   conformance:
     name: Qualify release conformance
     needs: validate
-    uses: ./.github/workflows/nightly.yml
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
+    uses: ./.github/workflows/nightly-qualification.yml
 
   build:
     name: Package ${{ matrix.target }}
