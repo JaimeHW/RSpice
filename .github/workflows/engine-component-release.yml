@@ -18,7 +18,11 @@ env:
 
 jobs:
   conformance:
-    name: Release conformance gate
+    name: Release conformance (${{ matrix.suite }})
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [core, iscas85, paranoia, panic_gate, ngspice_regression]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
@@ -36,28 +40,54 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git status --short)" = ""
       - name: Prove the engine source with release conformance
+        shell: bash
+        timeout-minutes: 175
+        env:
+          SUITE: ${{ matrix.suite }}
         run: |
-          set -euo pipefail
           docker run --rm \
             --volume "$PWD:/source" \
             --workdir /source \
             --env CARGO_INCREMENTAL=0 \
-            --env CARGO_TERM_COLOR=always \
+            --env CARGO_TERM_COLOR=never \
             --env RSPICE_EXECUTION_EXTENDED=1 \
             --env RSPICE_EXECUTION_DECK_TIMEOUT_MS=900000 \
+            --env SUITE \
             "$BUILDER_IMAGE" \
             bash -euo pipefail -c '
-              cargo test --locked --release -p rspice-core -p rspice-core-base -p rspice-core-netlist -p rspice-core-devices --lib --tests
-              cargo test --locked --release -p rspice-engine-adapter --features generated-veriloga-catalog
-              cargo test --locked --release -p rspice-conformance --lib \
-                --test ngspice_oracle_audit --test y_device_policy
-              cargo test --locked --release -p rspice-conformance \
-                --test xyce_regression --test gf180mcu_devices -- --nocapture
-              cargo test --locked --release -p rspice-conformance \
-                --test execution_corpora -- --nocapture --test-threads 1
-              cargo test --locked --release -p rspice-conformance \
-                --test ngspice_regression -- --nocapture --test-threads 1
-            '
+              case "$SUITE" in
+                core)
+                  cargo test --locked --release --no-fail-fast -p rspice-core -p rspice-core-base -p rspice-core-netlist -p rspice-core-devices --lib --tests
+                  cargo test --locked --release -p rspice-engine-adapter --features generated-veriloga-catalog
+                  cargo test --locked --release --no-fail-fast -p rspice-conformance --lib \
+                    --test ngspice_oracle_audit --test y_device_policy \
+                    --test xyce_regression --test gf180mcu_devices -- --nocapture
+                  ;;
+                iscas85|paranoia)
+                  cargo test --locked --release -p rspice-conformance \
+                    --test execution_corpora -- --nocapture --test-threads 1 "${SUITE}_"
+                  ;;
+                panic_gate|ngspice_regression)
+                  cargo test --locked --release -p rspice-conformance \
+                    --test "$SUITE" -- --nocapture --test-threads 1
+                  ;;
+                *) exit 1 ;;
+              esac
+            ' 2>&1 | tee conformance.log
+          case "$SUITE" in
+            iscas85|paranoia)
+              grep -Fq "test ${SUITE}_corpus_meets_its_execution_contracts" conformance.log ;;
+            panic_gate|ngspice_regression)
+              grep -Eq 'test result: ok\. [1-9][0-9]* passed' conformance.log ;;
+          esac
+      - name: Preserve per-suite diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-conformance-${{ matrix.suite }}
+          path: conformance.log
+          if-no-files-found: error
+          retention-days: 7
 
   publish:
     name: Build, publish, sign, and attest /rspice-engine-adapter
