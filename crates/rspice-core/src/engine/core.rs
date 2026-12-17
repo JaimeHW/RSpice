@@ -1681,6 +1681,26 @@ impl Engine {
     fn reduce_startup_constraints(
         constraints: &[StartupVoltageConstraint],
     ) -> Vec<StartupVoltageConstraint> {
+        let mut reduced = Vec::new();
+        Self::visit_startup_components(constraints, |component| {
+            let (root, root_potential) = component[0];
+            for &(node, potential) in &component[1..] {
+                reduced.push(StartupVoltageConstraint {
+                    positive: node,
+                    negative: root,
+                    voltage: potential - root_potential,
+                });
+            }
+        });
+        reduced
+    }
+
+    /// Compute relative potentials once per connected component. A startup
+    /// bias solve keeps one KCL row. UIC instead supplies the common mode.
+    fn visit_startup_components(
+        constraints: &[StartupVoltageConstraint],
+        mut visit: impl FnMut(&[(usize, Value)]),
+    ) {
         let mut graph = HashMap::<usize, Vec<(usize, Value)>>::new();
         for constraint in constraints {
             graph
@@ -1695,7 +1715,6 @@ impl Engine {
         let mut remaining = graph.keys().copied().collect::<Vec<_>>();
         remaining.sort_unstable();
         let mut visited = HashSet::new();
-        let mut reduced = Vec::new();
         for first in remaining {
             if !visited.insert(first) {
                 continue;
@@ -1712,16 +1731,8 @@ impl Engine {
                 }
             }
             component.sort_unstable_by_key(|(node, _)| *node);
-            let (root, root_potential) = component[0];
-            for (node, potential) in component.into_iter().skip(1) {
-                reduced.push(StartupVoltageConstraint {
-                    positive: node,
-                    negative: root,
-                    voltage: potential - root_potential,
-                });
-            }
+            visit(&component);
         }
-        reduced
     }
 
     fn initial_condition_constraints(
@@ -1804,37 +1815,117 @@ impl Engine {
         ))
     }
 
-    /// Apply .IC node overrides to an operating-point solution vector.
-    ///
-    /// Returns the number of nodes overridden.
-    pub(crate) fn apply_initial_condition_overrides(
+    /// Solve element voltages and authored node constraints together before
+    /// constructing any UIC charge or integration history.
+    pub(crate) fn apply_uic_voltages(
         &self,
         netlist: &Netlist,
         circuit: &crate::CircuitData,
         solution: &mut [Value],
-    ) -> usize {
-        let hints = self.collect_initial_condition_hints(netlist, circuit);
-        let mut applied = 0usize;
-
-        for constraint in hints {
-            if constraint.positive == 0 || constraint.positive > circuit.num_nodes() {
-                continue;
-            }
-            let reference = if constraint.negative == 0 {
-                0.0
-            } else {
-                solution
-                    .get(constraint.negative - 1)
-                    .copied()
-                    .unwrap_or(0.0)
-            };
-            if let Some(slot) = solution.get_mut(constraint.positive - 1) {
-                *slot = reference + constraint.voltage;
-                applied += 1;
+    ) -> Result<usize, SimulationError> {
+        let mut constraints = self.collect_initial_condition_hints(netlist, circuit);
+        let node_hints = constraints.len();
+        let mut labels = vec![".IC"; node_hints];
+        for (index, cap) in circuit.capacitors.stamps.iter().enumerate() {
+            if let Some(voltage) = circuit.capacitors.ic[index] {
+                constraints.push(StartupVoltageConstraint {
+                    positive: cap.pp.row,
+                    negative: cap.nn.row,
+                    voltage,
+                });
+                labels.push(&circuit.capacitors.names[index]);
             }
         }
+        let mut floating_nodes = None;
+        Self::visit_startup_components(&constraints, |component| {
+            // Ground owns the common mode when present. For an unanchored
+            // stack choose the first node by name, independent of which
+            // element caused its matrix row to be allocated first. Retain
+            // the original lowest-row convention for directive-only UIC.
+            let (mut root, mut offset) = component[0];
+            if root != 0 && constraints.len() != node_hints {
+                let (names, terminals) = floating_nodes.get_or_insert_with(|| {
+                    let terminals = constraints[node_hints..]
+                        .iter()
+                        .flat_map(|edge| [edge.positive, edge.negative])
+                        .collect::<HashSet<_>>();
+                    (circuit.node_names_sorted(), terminals)
+                });
+                if component.iter().any(|(node, _)| terminals.contains(node)) {
+                    for &(node, value) in &component[1..] {
+                        if names.get(node - 1) < names.get(root - 1) {
+                            (root, offset) = (node, value);
+                        }
+                    }
+                }
+            }
+            let common = if root == 0 { 0.0 } else { solution[root - 1] };
+            for &(node, potential) in component {
+                if node != 0 {
+                    solution[node - 1] = common + (potential - offset);
+                }
+            }
+        });
+        // A spanning tree assigns every potential, but every omitted cycle
+        // edge must agree with that assignment before it can become history.
+        let voltage = |node: usize| if node == 0 { 0.0 } else { solution[node - 1] };
+        for (index, equation) in constraints.iter().enumerate() {
+            let p = voltage(equation.positive);
+            let n = voltage(equation.negative);
+            let scale = p.abs().max(n.abs()).max(equation.voltage.abs());
+            if !(p - n).is_finite()
+                || !equation.voltage.is_finite()
+                || (p - n - equation.voltage).abs() > 64.0 * Value::EPSILON * scale
+            {
+                let cycle = Self::uic_cycle(&constraints, &labels, index);
+                return Err(SimulationError::Circuit(format!(
+                    "inconsistent UIC voltage constraints ({cycle}): {} requires {} V, other constraints imply {} V",
+                    labels[index],
+                    equation.voltage,
+                    p - n
+                )));
+            }
+        }
+        Ok(node_hints)
+    }
 
-        applied
+    /// Locate the conflicting path only for a failed startup. The remaining
+    /// equations need not belong to the cycle and may be unrelated devices.
+    fn uic_cycle(edges: &[StartupVoltageConstraint], labels: &[&str], conflict: usize) -> String {
+        let bad = edges[conflict];
+        let mut graph = HashMap::<usize, Vec<(usize, usize)>>::new();
+        for (index, edge) in edges.iter().enumerate() {
+            if index != conflict {
+                graph
+                    .entry(edge.positive)
+                    .or_default()
+                    .push((edge.negative, index));
+                graph
+                    .entry(edge.negative)
+                    .or_default()
+                    .push((edge.positive, index));
+            }
+        }
+        let mut path = vec![labels[conflict]];
+        let mut parent = HashMap::from([(bad.positive, (bad.positive, conflict))]);
+        let mut pending = std::collections::VecDeque::from([bad.positive]);
+        while let Some(mut node) = pending.pop_front() {
+            if node == bad.negative {
+                while node != bad.positive {
+                    let (previous, edge) = parent[&node];
+                    path.push(labels[edge]);
+                    node = previous;
+                }
+                break;
+            }
+            for &(neighbor, index) in graph.get(&node).into_iter().flatten() {
+                if let std::collections::hash_map::Entry::Vacant(entry) = parent.entry(neighbor) {
+                    entry.insert((node, index));
+                    pending.push_back(neighbor);
+                }
+            }
+        }
+        path.join(", ")
     }
 
     /// Solve the DC operating point with optional node-voltage hints.

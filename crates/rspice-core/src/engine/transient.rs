@@ -3578,24 +3578,6 @@ impl Engine {
         Ok(())
     }
 
-    fn apply_capacitor_element_initial_conditions(
-        circuit: &crate::circuit::CircuitData,
-        solution: &mut [Value],
-    ) {
-        for (cap_idx, cap) in circuit.capacitors.stamps.iter().enumerate() {
-            if let Some(ic) = circuit.capacitors.ic[cap_idx] {
-                let np = cap.pp.row;
-                let nn = cap.nn.row;
-                if np != 0 {
-                    let base = if nn != 0 { solution[nn - 1] } else { 0.0 };
-                    solution[np - 1] = base + ic;
-                } else if nn != 0 {
-                    solution[nn - 1] = -ic;
-                }
-            }
-        }
-    }
-
     /// Run transient time-domain analysis
     ///
     /// Uses adaptive integration with automatic method switching (TrapGear).
@@ -5894,7 +5876,7 @@ impl Engine {
         // there would overwrite the node an ideal source legitimately
         // outvoted -- ngspice reports the source's voltage on such a node.
         let applied_ic = if !resumed && uic_requested {
-            self.apply_initial_condition_overrides(netlist, &circuit, &mut solution)
+            self.apply_uic_voltages(netlist, &circuit, &mut solution)?
         } else {
             0
         };
@@ -5904,7 +5886,6 @@ impl Engine {
         // one consistent state (ngspice holds UIC capacitors at their IC
         // value at the first instant).
         if !resumed && uic_requested {
-            Self::apply_capacitor_element_initial_conditions(&circuit, &mut solution);
             let num_nodes = circuit.num_nodes();
             for (ind_idx, ic) in circuit.inductors.ic.iter().enumerate() {
                 let Some(ic) = ic else {
