@@ -271,6 +271,34 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  digital-oracle:
+    name: Native Verilog digital differential tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      RUST_MIN_STACK: "16777216"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache: test-linux-native
+          save: false
+      - name: Verify both executors run and disagreement is detected
+        run: >-
+          python3 tools/ci/checked_tests.py --require rspice_veriloga=2
+          --require rspice_veriloga=digital_oracle_compares_compiled_and_interpreted_activations
+          --require rspice_veriloga=digital_oracle_rejects_an_incorrect_interpreted_write --
+          cargo test --locked --release -p rspice-veriloga --features digital-oracle
+          --lib -- digital_oracle_ --nocapture --test-threads=1
+      - name: Compare compiled and interpreted digital processes
+        if: ${{ !cancelled() }}
+        run: >-
+          python3 tools/ci/checked_tests.py --require digital_process_execution --
+          cargo test --locked --release -p rspice-veriloga --features digital-oracle
+          --test digital_process_execution
+
   veriloga-corpus:
     name: Verilog-A corpus gates (Linux)
     runs-on: ubuntu-latest
