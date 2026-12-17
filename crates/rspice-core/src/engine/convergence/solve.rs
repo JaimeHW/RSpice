@@ -3229,7 +3229,7 @@ impl Engine {
                 outcome => return outcome,
             }
         }
-        self.solve_nonlinear_transient_op_from_start(
+        let direct = self.solve_nonlinear_transient_op_from_start(
             circuit,
             matrix,
             TransientOpStart {
@@ -3241,7 +3241,175 @@ impl Engine {
             hints,
             node_constraints,
             abort,
-        )
+        );
+        // A linear presolve sees every off-channel load as disconnected.
+        // Before the homotopy aids, try the conducting paths as a guess for
+        // the same Newton solve. Never replace a requested initial state.
+        if !matches!(direct, Err(SimulationError::ConvergenceFailed(_)))
+            || self.config.spice_dialect == SpiceDialect::Xyce
+            || circuit.dc_nodal_floor_retained
+            || hints.has_nodesets
+            || !hints.constraints.is_empty()
+            || !node_constraints.is_empty()
+            || abort.is_aborted()
+        {
+            return direct;
+        }
+        let Some(guess) = Self::bsim4_rail_guess(circuit, time) else {
+            return direct;
+        };
+        let state = circuit.nonlinear_state_snapshot();
+        circuit.reopen_operating_point();
+        match self.solve_nonlinear_transient_op_from_start(
+            circuit,
+            matrix,
+            TransientOpStart {
+                time,
+                guess,
+                current_seeded_inductors: false,
+                projection: NoGainProjection::Projected,
+            },
+            hints,
+            node_constraints,
+            abort,
+        ) {
+            Err(error)
+                if Self::is_recoverable_startup_error(&error)
+                    || error.nonfinite_trial().is_some() =>
+            {
+                circuit.restore_nonlinear_state(state);
+                direct
+            }
+            outcome => outcome,
+        }
+    }
+
+    /// A starting vector for single-supply static CMOS. Propagate a high
+    /// rail through a PMOS with a low gate and a low rail through an NMOS
+    /// with a high gate. Interconnect and body resistors have zero drop in
+    /// this guess alone. Each node wakes its incident edges at most once.
+    /// Leave a stack's isolated diffusion at midrail, but decline a floating
+    /// gate, conflicting drives or a body not tied to its own rail.
+    fn bsim4_rail_guess(circuit: &CircuitData, time: Value) -> Option<Vec<Value>> {
+        if !circuit.has_bsim4_only_rc_load() {
+            return None;
+        }
+        let mut queue = std::collections::VecDeque::from([(0, false)]);
+        let mut supply = 0.0;
+        let sources = &circuit.voltage_sources;
+        for (i, &node) in sources.node_pos.iter().enumerate() {
+            let value = sources.transient_value_at(i, time);
+            if sources.node_neg[i] != 0 || value < 0.0 || !value.is_finite() {
+                return None;
+            }
+            if value != 0.0 {
+                if supply != 0.0 && value != supply {
+                    return None;
+                }
+                supply = value;
+            }
+            queue.push_back((node, value != 0.0));
+        }
+        if supply == 0.0 {
+            return None;
+        }
+        #[derive(Clone, Copy)]
+        enum Edge {
+            Wire(usize),
+            Channel(usize),
+        }
+        let mut edges = vec![Vec::new(); circuit.num_nodes() + 1];
+        for r in &circuit.resistors.stamps {
+            edges[r.pp.row].push(Edge::Wire(r.nn.row));
+            edges[r.nn.row].push(Edge::Wire(r.pp.row));
+        }
+        let devices = &circuit.bsim4v8.devices;
+        for (index, d) in devices.iter().enumerate() {
+            if d.is_initially_off()
+                || d.uses_trnqs()
+                || d.core.model.rgate_mod > 1
+                || d.core.model.rds_mod != 0
+            {
+                return None;
+            }
+            for node in [d.node_gate, d.node_source, d.node_drain] {
+                edges[node].push(Edge::Channel(index));
+            }
+            if d.rbody_enabled() {
+                for node in [d.node_bulk, d.node_source_body, d.node_drain_body] {
+                    edges[d.node_bulk_external].push(Edge::Wire(node));
+                }
+            }
+        }
+        // Some extracted gate nets terminate only in gate electrodes.
+        // With gate tunneling enabled their leakage, not a wire or channel,
+        // sets the bias. Start those at the high rail. Exclude every wire
+        // component that could carry an input, body bias or channel drive,
+        // including feedback and gates with gate leakage disabled.
+        let mut connected = vec![false; edges.len()];
+        let mut pending: Vec<_> = queue.iter().map(|&(node, _)| node).collect();
+        for d in devices {
+            pending.extend([d.node_source, d.node_drain, d.node_bulk_external]);
+            if d.core.model.igc_mod == 0 || d.core.model.igb_mod == 0 {
+                pending.push(d.node_gate);
+            }
+        }
+        while let Some(node) = pending.pop() {
+            if std::mem::replace(&mut connected[node], true) {
+                continue;
+            }
+            for &edge in &edges[node] {
+                if let Edge::Wire(other) = edge {
+                    pending.push(other);
+                }
+            }
+        }
+        for d in devices {
+            if !connected[d.node_gate] {
+                queue.push_back((d.node_gate, true));
+            }
+        }
+        let mut rail = vec![None; edges.len()];
+        while let Some((node, high)) = queue.pop_front() {
+            if let Some(previous) = rail[node] {
+                if previous != high {
+                    return None;
+                }
+                continue;
+            }
+            rail[node] = Some(high);
+            for &edge in &edges[node] {
+                match edge {
+                    Edge::Wire(other) => queue.push_back((other, high)),
+                    Edge::Channel(index) => {
+                        let d = &devices[index];
+                        let pmos = d.core.mtype < 0.0;
+                        if rail[d.node_gate] == Some(!pmos) {
+                            if rail[d.node_source] == Some(pmos) {
+                                queue.push_back((d.node_drain, pmos));
+                            } else if rail[d.node_drain] == Some(pmos) {
+                                queue.push_back((d.node_source, pmos));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for d in devices {
+            if rail[d.node_gate].is_none() || rail[d.node_bulk_external] != Some(d.core.mtype < 0.0)
+            {
+                return None;
+            }
+        }
+        let mut guess = vec![0.0; circuit.matrix_size()];
+        for (v, high) in guess.iter_mut().zip(&rail[1..]) {
+            *v = match high {
+                Some(true) => supply,
+                Some(false) => 0.0,
+                None => 0.5 * supply,
+            };
+        }
+        Some(guess)
     }
 
     fn solve_nonlinear_transient_op_from_start(
@@ -3641,6 +3809,77 @@ struct ConstrainedStage {
 #[cfg(test)]
 mod correction_constraint_tests {
     use super::*;
+
+    fn bsim4_inverters(extra: &str) -> CircuitData {
+        let deck = format!(
+            "BSIM4 two-stage buffer\n\
+             Vdd supply 0 1.8\nVin input 0 DC 1.8 PWL(0 0 1n 1.8)\n\
+             M1 first input 0 0 n L=1u W=10u\n\
+             M2 supply input first supply p L=1u W=10u\n\
+             Rwire first second 3\nCwire second 0 10f\n\
+             M3 0 second output 0 n L=1u W=10u\n\
+             M4 output second supply supply p L=1u W=10u\n\
+             .model n nmos level=54 rbodymod=1\n\
+             .model p pmos level=54 rbodymod=2\n{extra}\n.end\n"
+        );
+        let netlist = crate::netlist::Netlist::parse(&deck).unwrap();
+        Engine::default().build_circuit(&netlist).unwrap()
+    }
+
+    #[test]
+    fn bsim4_seed_follows_waveform_rails_in_both_channel_directions() {
+        let circuit = bsim4_inverters("");
+        for (time, input, inverted) in [(0.0, 0.0, 1.8), (1e-9, 1.8, 0.0)] {
+            let guess = Engine::bsim4_rail_guess(&circuit, time).unwrap();
+            let voltage = |name| guess[circuit.get_node_by_name(name).unwrap() - 1];
+            assert_eq!(voltage("input"), input);
+            assert_eq!(voltage("first"), inverted);
+            assert_eq!(voltage("second"), inverted);
+            assert_eq!(voltage("output"), input);
+            for d in &circuit.bsim4v8.devices {
+                let body = if d.core.mtype < 0.0 { 1.8 } else { 0.0 };
+                for node in [d.node_bulk, d.node_drain_body, d.node_source_body] {
+                    assert_eq!(guess[node - 1], body);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bsim4_seed_distinguishes_gate_leakage_from_feedback() {
+        let inverter = |extra| {
+            let deck = format!(
+                "BSIM4 inverter\n\
+                 Vdd supply 0 1.8\n\
+                 M1 output gate 0 0 n L=1u W=10u\n\
+                 M2 output gate supply supply p L=1u W=10u\n\
+                 Cinput gate 0 1p\n\
+                 .model n nmos level=54 igcmod=1 igbmod=1\n\
+                 .model p pmos level=54 igcmod=1 igbmod=1\n{extra}\n.end\n"
+            );
+            let netlist = crate::netlist::Netlist::parse(&deck).unwrap();
+            Engine::default().build_circuit(&netlist).unwrap()
+        };
+        let circuit = inverter("");
+        let guess = Engine::bsim4_rail_guess(&circuit, 0.0).unwrap();
+        assert_eq!(guess[circuit.get_node_by_name("gate").unwrap() - 1], 1.8);
+        assert_eq!(guess[circuit.get_node_by_name("output").unwrap() - 1], 0.0);
+        assert!(Engine::bsim4_rail_guess(&inverter("Rfeedback gate output 10"), 0.0).is_none());
+    }
+
+    #[test]
+    fn bsim4_seed_declines_ambiguous_or_non_cmos_networks() {
+        for extra in [
+            "Rconflict output supply 5",
+            "Vanalog other 0 0.9",
+            "M5 first floating 0 0 n L=1u W=10u",
+            "Ibias supply output 1u",
+            "Cinitial output 0 1p IC=0.7",
+        ] {
+            let circuit = bsim4_inverters(extra);
+            assert!(Engine::bsim4_rail_guess(&circuit, 0.0).is_none(), "{extra}");
+        }
+    }
 
     #[test]
     fn newton_loops_see_an_abort_within_one_iteration() {

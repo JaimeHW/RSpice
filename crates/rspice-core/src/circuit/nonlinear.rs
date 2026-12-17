@@ -179,6 +179,7 @@ enum NonlinearStampMode {
 /// The nonlinear family a transient load over an ordinary RC network holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OrdinaryRcLoadFamily {
+    Bsim4,
     Diode,
     GummelPoon,
     GeneratedVeriloga,
@@ -529,6 +530,21 @@ impl CircuitData {
             && self.only_family_on_ordinary_rc(OrdinaryRcLoadFamily::GummelPoon)
     }
 
+    /// A single-family MOS network with no drive except independent voltages.
+    pub(crate) fn has_bsim4_only_rc_load(&self) -> bool {
+        !self.bsim4v8.is_empty()
+            && self.only_family_on_ordinary_rc(OrdinaryRcLoadFamily::Bsim4)
+            && self.current_sources.is_empty()
+            && self.resistor_branches.is_empty()
+            && self.vcvs.is_empty()
+            && self.vccs.is_empty()
+            && self.cccs.is_empty()
+            && self.ccvs.is_empty()
+            && !self.has_global_shunt()
+            && self.capacitors.ic.iter().all(Option::is_none)
+            && self.resistors.conductances.iter().all(|&g| g > 0.0)
+    }
+
     /// Whether `family` is the only nonlinear family present and the linear
     /// network is ordinary RC: no solution-dependent capacitor, thermal
     /// resistor, inductor, line, coupling, behavioral source, XSPICE or
@@ -553,7 +569,7 @@ impl CircuitData {
             && self.b3soi_fd.is_empty()
             && self.b3soi_pd.is_empty()
             && self.bsim3v3.is_empty()
-            && self.bsim4v8.is_empty()
+            && (family == OrdinaryRcLoadFamily::Bsim4 || self.bsim4v8.is_empty())
             && self.vdmoses.is_empty()
             && self.jfets.is_empty()
             && self.xyce_memristors.is_empty()
