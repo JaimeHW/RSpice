@@ -100,6 +100,40 @@ fn switch_branches_preserve_dc_ac_noise_and_multiplicity() {
 }
 
 #[test]
+fn reversed_noise_flow_replaces_only_its_own_branch_potential_in_dc() {
+    // Verilog-AMS 2023 §§4.6.4, 5.4.2 and 5.6.1.3. Reversing an unnamed
+    // branch keeps its identity. A flow contribution replaces the short
+    // even when its noise expression evaluates to zero in DC. A separate
+    // named branch between the same nodes leaves the short in place.
+    let model = write_model(
+        "noise_links",
+        r#"module noise_links(drive, shared, separate);
+            inout drive, shared, separate;
+            electrical drive, shared, separate;
+            branch (separate, drive) aux_noise;
+            analog begin
+                V(drive, shared) <+ 0;
+                I(shared, drive) <+ white_noise(1, "a");
+                V(drive, separate) <+ 0;
+                I(aux_noise) <+ white_noise(1, "b");
+            end
+        endmodule"#,
+    );
+    let netlist = Netlist::parse_validated(&format!(
+        "* noise branches\nV1 in 0 1\nR1 open 0 1k\nR2 closed 0 1k\n\
+         X1 in open closed noise_links\n.va \"{}\" noise_links\n.end\n",
+        deck_path(&model)
+    ))
+    .unwrap();
+    let dc = Engine::default().run_dc_op(&netlist).unwrap();
+    let _ = std::fs::remove_file(model);
+    assert!(node_voltage(&dc, "open").abs() < 1e-9, "{dc:?}");
+    assert!((node_voltage(&dc, "closed") - 1.0).abs() < 1e-9, "{dc:?}");
+    let supply = dc.branch_current_named("V1").unwrap();
+    assert!((supply + 1e-3).abs() < 1e-10, "{dc:?}");
+}
+
+#[test]
 fn parallel_potential_branches_preserve_dc_ac_and_independent_noise() {
     for (name, source, resistance, noise) in [
         (
