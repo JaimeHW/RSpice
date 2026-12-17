@@ -252,31 +252,67 @@ jobs:
           chromedriver --version
           python3 - <<'PY'
           import base64
+          from http.server import SimpleHTTPRequestHandler
           from pathlib import Path
           from browser_workbench import WorkbenchBrowser, wait_for
 
-          with WorkbenchBrowser(Path("smoke-page"), Path("viewer-evidence"),
+          class PublicationHost(SimpleHTTPRequestHandler):
+              # The publication service supplies context separately from the sealed page.
+              def do_GET(self):
+                  if self.path == "/context.json":
+                      self.send_response(200)
+                      self.send_header("Content-Type", "application/json")
+                      self.end_headers()
+                      self.wfile.write(b"{}")
+                  elif self.path == "/favicon.ico":
+                      self.send_response(204)
+                      self.end_headers()
+                  else:
+                      super().do_GET()
+
+          with WorkbenchBrowser(Path("smoke-page"), Path("viewer-evidence"), request_handler=PublicationHost,
                                 navigate_on_start=False, software_webgl=True) as browser:
-              browser.call("POST", "/url", {"url": browser.origin})
-              buttons = browser.script("return [...document.querySelectorAll('figure button.hydrate')]")
-              if len(buttons) != 2:
-                  raise AssertionError("The schematic and plot must both offer interactive views")
+              def capture(name):
+                  shot = browser.call("GET", "/screenshot")
+                  (browser.output / f"{name}.png").write_bytes(base64.b64decode(shot))
+
+              def click(selector):
+                  # The publication normally scrolls smoothly and has a sticky tab bar.
+                  # Wait for the exact point WebDriver will click to be unobstructed.
+                  control = wait_for(lambda: browser.script("""
+                      const el = document.querySelector(arguments[0]);
+                      if (!el || el.disabled || !el.getClientRects().length || document.fonts.status !== "loaded")
+                          return null;
+                      el.scrollIntoView({behavior: "instant", block: "center"});
+                      const r = el.getBoundingClientRect();
+                      const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+                      return el.contains(hit) ? el : null;
+                  """, selector), f"clickable {selector}")
+                  element = control["element-6066-11e4-a52e-4f735466cecf"]
+                  browser.call("POST", f"/element/{element}/click", {})
+                  return control
+
               try:
-                  for index, button in enumerate(buttons):
-                      element = button["element-6066-11e4-a52e-4f735466cecf"]
-                      browser.call("POST", f"/element/{element}/click", {})
+                  browser.call("POST", "/window/rect", {"width": 1440, "height": 1250})
+                  browser.call("POST", "/url", {"url": browser.origin})
+                  for panel in ("schematic", "results"):
+                      click(f'[data-tab="{panel}"]')
+                      button = click(f"#{panel}[data-active] figure button.hydrate")
                       wait_for(lambda: browser.script("""
                           const button = arguments[0], figure = button.closest("figure");
                           const canvas = figure.querySelector("canvas.viewer");
-                          return button.hidden && !canvas.hidden && canvas.clientWidth > 0
-                              && canvas.clientHeight > 0 && !figure.querySelector("svg").getClientRects().length;
-                      """, button), f"hydration of figure {index + 1}")
-                      browser.script("arguments[0].closest('figure').scrollIntoView({block:'center'})", button)
-                      shot = browser.call("GET", "/screenshot")
-                      (browser.output / f"figure-{index + 1}.png").write_bytes(base64.b64decode(shot))
-                  errors = browser.script("return window.__rspiceQualificationErrors")
-                  if errors:
-                      raise AssertionError(errors)
+                          return button.hidden && !canvas.hidden && canvas.width > 0 && canvas.height > 0
+                              && canvas.clientWidth > 0 && canvas.clientHeight > 0
+                              && !figure.querySelector("svg").getClientRects().length;
+                      """, button), f"hydration of {panel}")
+                      browser.script("""
+                          arguments[0].closest("figure").scrollIntoView({behavior:"instant", block:"center"})
+                      """, button)
+                      capture(panel)
+                  browser.assert_no_errors()
+              except Exception:
+                  capture("failure")
+                  raise
               finally:
                   browser.console_entries()
           PY
