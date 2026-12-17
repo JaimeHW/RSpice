@@ -940,7 +940,7 @@ fn cancel_results_save(app: &mut RSpiceApp) {
 /// What the status bar says of an export of the file `name` while it is written: the file, the
 /// share of the samples it reads that it has read, and Cancel. An export that reads no samples
 /// (a dump of event timelines) has no share to state.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#[cfg(any(test, not(target_arch = "wasm32")))]
 fn exporting(name: &str, read: u64, samples: u64) -> String {
     match read.min(samples).saturating_mul(100).checked_div(samples) {
         Some(percent) => format!("Exporting {name} · {percent}% · Cancel"),
@@ -950,7 +950,7 @@ fn exporting(name: &str, read: u64, samples: u64) -> String {
 
 /// `1.2 of 3.4 GB`, or `120 of 850 MB` below a gigabyte: decimal units, as the file manager
 /// counts them.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#[cfg(not(target_arch = "wasm32"))]
 fn saved_of(kept: u64, total: u64) -> String {
     const GB: f64 = 1e9;
     const MB: f64 = 1e6;

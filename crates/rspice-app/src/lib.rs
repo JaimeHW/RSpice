@@ -10,9 +10,6 @@
 
 // Temporary allowance for existing external/SPICE naming conventions.
 #![allow(non_snake_case)]
-// Desktop-only workbench paths remain unreachable in the browser build.
-// Native and test builds continue to diagnose ordinary dead code.
-#![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 // Rendering and transaction entry points may take independent source, state,
 // layout and authority inputs. Group parameters when they form one contract.
 #![allow(clippy::too_many_arguments)]

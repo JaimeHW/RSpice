@@ -329,6 +329,7 @@ impl AppState {
 
     /// [`Self::report_failure`], with the technical cause in the Console
     /// line only.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn report_failure_with_cause(
         &mut self,
         title: impl Into<String>,

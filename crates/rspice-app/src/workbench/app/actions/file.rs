@@ -386,6 +386,7 @@ impl RSpiceApp {
 
     /// Point `from`'s recent row at `to`, where the reader found the file.
     /// Returns the row as it now stands, to open.
+    #[cfg(any(test, not(target_arch = "wasm32")))]
     pub(crate) fn locate_recent_file(
         &mut self,
         from: &std::path::Path,
