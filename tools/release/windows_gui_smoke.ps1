@@ -1,5 +1,6 @@
 # Run on a fresh interactive Windows build agent. Exercise the archived
 # application through its public accessibility tree with its ordinary settings.
+param([string]$ArchiveDirectory = 'dist')
 $ErrorActionPreference = 'Stop'
 $evidence = New-Item -Force -ItemType Directory -Path 'gui-evidence'
 $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -11,7 +12,7 @@ if (-not [Environment]::UserInteractive -or [Diagnostics.Process]::GetCurrentPro
     throw 'No interactive desktop. Windows GUI qualification is unverified.'
 }
 if ($env:RUST_MIN_STACK) { throw 'Run the packaged checks on the default stack.' }
-$archive = @(Get-ChildItem -LiteralPath 'dist' -Filter '*.zip')
+$archive = @(Get-ChildItem -LiteralPath $ArchiveDirectory -Filter '*.zip')
 if ($archive.Count -ne 1) { throw 'Expected one Windows release archive.' }
 $archive = $archive[0]
 $digest = (Get-FileHash -LiteralPath $archive.FullName -Algorithm SHA256).Hash

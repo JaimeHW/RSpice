@@ -21,6 +21,7 @@ from package_native import (  # noqa: E402
 )
 
 import verify_native  # noqa: E402
+import check_native  # noqa: E402
 
 COMMIT = "0123456789abcdef" * 2 + "01234567"
 EPOCH = 1_700_000_000
@@ -229,13 +230,15 @@ class NativePublisherTests(unittest.TestCase):
             for suffix in ("pc-windows-msvc", "apple-darwin", "unknown-linux-gnu")
         }
         self.assertEqual(set(TARGETS), expected)
-        assets = verify_native.verify(self.assets, COMMIT)
+        candidate = Path(os.environ.get("RSPICE_REHEARSAL_ASSETS", self.assets))
+        commit = os.environ.get("RSPICE_REHEARSAL_COMMIT", COMMIT)
+        assets = verify_native.verify(candidate, commit)
         self.assertEqual(len(assets), 16)
         tag = f"v{workspace_version()}"
         with mock.patch("verify_native.gh") as gh, mock.patch(
             "verify_native.subprocess.check_output", return_value=""
         ):
-            verify_native.publish(self.assets, COMMIT)
+            verify_native.publish(candidate, commit)
             gh.assert_called_once_with("release", "create", tag, *map(str, assets),
                                        "--verify-tag", "--title", f"RSpice {workspace_version()}",
                                        "--generate-notes")
@@ -251,11 +254,49 @@ class NativePublisherTests(unittest.TestCase):
         ):
             contents = b"wrong existing immutable asset"
             with self.assertRaisesRegex(PackageError, "immutable"):
-                verify_native.publish(self.assets, COMMIT)
+                verify_native.publish(candidate, commit)
             self.assertEqual([call.args[1] for call in gh.call_args_list], ["view", "download"])
             contents = last.read_bytes()
-            verify_native.publish(self.assets, COMMIT)
+            verify_native.publish(candidate, commit)
             gh.assert_called_with("release", "upload", tag, *map(str, assets[:-1]))
+
+    def test_packaged_cli_and_manifest_are_extracted_on_every_host(self):
+        for target in TARGETS:
+            with self.subTest(target=target):
+                root = check_native.extract(
+                    self.assets / f"release-native-{target}",
+                    self.assets.parent / target, target, COMMIT,
+                )
+                exe = root / ("rspice.exe" if "windows" in target else "rspice")
+                self.assertEqual(exe.read_bytes(), b"deterministic-rspice-binary\x00fixture")
+
+    def test_target_graph_requires_models_and_rejects_test_only_features(self):
+        tree = (
+            "rspice-cli v0.1.0|default,generated-veriloga-catalog\n"
+            "rspice-core v0.1.0|veriloga-builtins,veriloga-native\n"
+            "rspice-veriloga-model-mextram v0.1.0|default\n"
+        )
+        with mock.patch("check_native.subprocess.check_output") as cargo:
+            for graph in (tree.split("rspice-veriloga-model")[0], tree.replace(
+                    "veriloga-native", "veriloga-native,test-support")):
+                cargo.return_value = graph
+                with self.assertRaises(PackageError):
+                    check_native.graph("rspice-cli", next(iter(TARGETS)))
+
+    def test_sbom_must_cover_each_shipped_model_at_its_locked_version(self):
+        model = {"name": "rspice-veriloga-model-angelov", "version": workspace_version()}
+        package = "rspice-app"
+        root = {"name": package, "version": workspace_version()}
+        required = {(item["name"], item["version"]) for item in (root, model)}
+        document = {
+            "bomFormat": "CycloneDX",
+            "metadata": {"component": root},
+            "components": [model],
+        }
+        check_native.check_sbom(document, package, required)
+        for components in ([], [dict(model, version="99.0.0")]):
+            with self.assertRaisesRegex(PackageError, "missing target dependencies"):
+                check_native.check_sbom(dict(document, components=components), package, required)
 
     def test_incomplete_or_wrong_candidate_never_contacts_destination(self):
         archive, other = self.archives[:2]

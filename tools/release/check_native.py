@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Check the shipping feature graphs, SBOM coverage and extracted native products."""
+
+import argparse
+import csv
+import hashlib
+import json
+import math
+import os
+import subprocess
+import tarfile
+import zipfile
+from pathlib import Path
+
+from package_native import TARGETS, PackageError, archive_name, workspace_version
+from verify_native import verify_identity
+
+
+def graph(package: str, target: str) -> set[tuple[str, str]]:
+    tree = subprocess.check_output([
+        "cargo", "tree", "--locked", "--target", target, "-p", package,
+        "--features", "generated-veriloga-catalog", "--edges", "normal,build",
+        "--color", "never", "--prefix", "none", "--format", "{p}|{f}",
+    ], encoding="utf-8")
+    packages = set()
+    features = {}
+    for line in tree.splitlines():
+        identity, enabled = line.removesuffix(" (*)").split("|", 1)
+        name, version, *_ = identity.split()
+        packages.add((name, version.removeprefix("v")))
+        features.setdefault(name, set()).update(enabled.split(","))
+    if "generated-veriloga-catalog" not in features[package]:
+        raise PackageError(f"catalog missing in {package}")
+    if not {"veriloga-native", "veriloga-builtins"} <= features["rspice-core"]:
+        raise PackageError(f"native backend or model catalog missing in {package}")
+    if not any(name.startswith("rspice-veriloga-model-") for name in features):
+        raise PackageError("model dependencies missing")
+    for name, enabled in features.items():
+        if name == "rspice-conformance" or (
+            name.startswith("rspice-") and enabled & {"test-support", "browser-qualification"}
+        ):
+            raise PackageError(f"test instrumentation in {package}: {name}")
+    print(f"{package} on {target}: {len(packages)} packages, native JIT and catalog enabled")
+    return packages
+
+
+def check_sbom(document: dict, package: str, required: set[tuple[str, str]]) -> None:
+    root = document["metadata"]["component"]
+    if (document["bomFormat"], root["name"], root["version"]) != (
+        "CycloneDX", package, workspace_version()
+    ):
+        raise PackageError(f"wrong SBOM identity for {package}")
+    components = {(item["name"], item["version"]) for item in [root, *document["components"]]}
+    missing = required - components
+    if missing:
+        raise PackageError(f"{package} SBOM missing target dependencies: {sorted(missing)}")
+    # --target all includes conditional dependencies beyond the six desktop hosts.
+    print(f"{package} SBOM covers {len(required)} required packages, "
+          f"{len(components - required)} additional all-target packages")
+
+
+def extract(directory: Path, destination: Path, target: str, commit: str) -> Path:
+    version = workspace_version()
+    path = directory / archive_name(version, target)
+    with path.open("rb") as source:
+        digest = hashlib.file_digest(source, "sha256").hexdigest()
+    if path.with_name(path.name + ".sha256").read_bytes() != f"{digest}  {path.name}\n".encode():
+        raise PackageError("archive checksum mismatch")
+    verify_identity(path, version, target, commit)
+    destination.mkdir()
+    if path.suffix == ".zip":
+        with zipfile.ZipFile(path) as archive:
+            archive.extractall(destination)
+    else:
+        with tarfile.open(path, "r:gz") as archive:
+            archive.extractall(destination, filter="data")
+    root = destination / f"rspice-{version}-{target}"
+    manifest = json.loads((root / "RELEASE-MANIFEST.json").read_bytes())
+    for entry in manifest["files"]:
+        with (root / entry["path"]).open("rb") as source:
+            if hashlib.file_digest(source, "sha256").hexdigest() != entry["sha256"]:
+                raise PackageError(f"packaged payload digest mismatch: {entry['path']}")
+    return root
+
+
+def smoke(root: Path, target: str, commit: str) -> None:
+    cli = root / ("rspice.exe" if "windows" in target else "rspice")
+    host = subprocess.check_output(["rustc", "-vV"], text=True).split("host: ")[1].splitlines()[0]
+    version = workspace_version()
+    identity = subprocess.check_output([cli, "--version"], text=True, timeout=30).strip()
+    if host != target or identity != f"rspice {version} ({target}, release build, commit {commit})":
+        raise PackageError(f"{identity} does not match {target}, {commit} on {host}")
+    print(identity)
+    health = json.loads(subprocess.check_output([cli, "health", "--json"], timeout=60))
+    expected = dict(name="rspice", version=version, profile="release", commit=commit, target=target)
+    if health["ready"] is not True or not expected.items() <= health["tool"].items():
+        raise PackageError(f"unexpected CLI health: {health}")
+    # The MEXTRAM505 card requires the generated catalog. A separate divider
+    # gives an analytical 3 V * 1 kOhm / (1 kOhm + 1 kOhm) reference.
+    deck = root / "smoke.cir"
+    deck.write_text(
+        "* packaged generated model and reference divider\n"
+        "VCC c 0 DC 1\nVB b 0 DC 0\nRB b bx 10k\nRC c cx 1k\n"
+        "Q1 cx bx 0 0 qmod\n.model qmod MEXTRAM505 ()\n"
+        "Vin in 0 DC 3\nR1 in out 1k\nR2 out 0 1k\n.op\n.end\n",
+        encoding="ascii",
+    )
+    subprocess.run([cli, "run", deck.name, "--no-store", "-f", "csv", "-o", "smoke.csv"],
+                   check=True, cwd=root, timeout=60)
+    with (root / "smoke.csv").open(encoding="utf-8-sig", newline="") as source:
+        voltages = {row["signal"].upper(): float(row["value"]) for row in csv.DictReader(source)}
+    if not math.isclose(voltages["V(OUT)"], 1.5, rel_tol=1e-9) or not math.isfinite(voltages["V(CX)"]):
+        raise PackageError(f"wrong packaged operating point: {voltages}")
+    print(f"MEXTRAM505 and divider: {voltages}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("operation", choices=("matrix", "features", "sboms", "smoke"))
+    parser.add_argument("--target", choices=TARGETS)
+    parser.add_argument("--dist", type=Path)
+    args = parser.parse_args()
+    if args.operation == "matrix":
+        print(json.dumps({"include": [{"target": t, "os": runner} for t, runner in TARGETS.items()]}))
+    elif args.operation == "smoke":
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+        root = extract(args.dist, Path(os.environ["RUNNER_TEMP"]) / "installed", args.target, commit)
+        smoke(root, args.target, commit)
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            print(f"root={root}", file=output)
+    else:
+        for package, label in (("rspice-cli", "cli"), ("rspice-app", "ui")):
+            if args.operation == "features":
+                graph(package, args.target)
+            else:
+                required = set().union(*(graph(package, target) for target in TARGETS))
+                path = args.dist / f"rspice-{workspace_version()}-{label}.cdx.json"
+                check_sbom(json.loads(path.read_bytes()), package, required)
+
+
+if __name__ == "__main__":
+    main()
