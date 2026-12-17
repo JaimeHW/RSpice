@@ -73,15 +73,22 @@ pub(crate) fn parse_source(
     config: &Config,
     options: NetlistParseOptions,
     timeout: Option<f64>,
+    temperature_celsius: Option<f64>,
 ) -> Result<Netlist, CliError> {
     let mut paths = args.includes.clone();
     paths.extend(config.paths.include_paths.iter().cloned());
     paths.extend(config.paths.library_paths.iter().cloned());
-    let overrides = args
+    let mut overrides = args
         .defines
         .iter()
         .map(|definition| parse_define(definition))
         .collect::<Result<Vec<_>, _>>()?;
+    // Fold conditionals, models and source values at the same temperature
+    // that the run engine will use, including on later parameter replays.
+    if let Some(temp) = temperature_celsius {
+        overrides.retain(|(name, _)| !name.eq_ignore_ascii_case("TEMP"));
+        overrides.push(("TEMP".to_owned(), temp));
+    }
     let mut netlist = Netlist::parse_with_root_parameter_overrides_and_abort(
         source,
         path,

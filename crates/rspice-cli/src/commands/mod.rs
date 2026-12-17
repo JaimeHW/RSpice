@@ -141,7 +141,7 @@ pub(crate) fn parse_netlist_input(
 ) -> Result<rspice_core::Netlist, crate::cli::CliError> {
     let options = input::parse_options(args, config.resources.limits(), true);
     let source = read_netlist_input(path, args, config)?;
-    input::parse_source(&source, path, args, config, options, None)
+    input::parse_source(&source, path, args, config, options, None, None)
 }
 
 /// Read once before textual expansion, with the same path and resource rules.

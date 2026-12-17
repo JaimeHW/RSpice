@@ -202,6 +202,7 @@ fn validate_input(args: &CheckArgs, config: &Config) -> Result<ValidationResult,
                     config,
                     options,
                     None,
+                    None,
                 )
             })?;
             let preflight_started = timings.map(|_| std::time::Instant::now());

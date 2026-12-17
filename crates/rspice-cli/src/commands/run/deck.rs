@@ -463,6 +463,7 @@ pub(super) fn load_netlist_from_source(
         config,
         parse_options,
         args.timeout,
+        args.temp,
     )?;
     super::sources::protect(
         &netlist,
@@ -689,6 +690,27 @@ mod tests {
             panic!("expected run command");
         };
         args
+    }
+
+    #[test]
+    fn run_temperature_precedes_folding_source_expressions() {
+        let args = run_args(&["--temp", "40"]);
+        let config = Config::default();
+        let netlist = load_netlist_from_source(
+            "ambient\n.options temp=10\nV1 in 0 {temper}\nB2 out 0 V=temper\n\
+             R1 in 0 1k\nR2 out 0 1k\n.op\n.end\n",
+            &args,
+            &config,
+            false,
+        )
+        .unwrap();
+        let op = build_engine(&args, &config, &netlist)
+            .unwrap()
+            .run_dc_op(&netlist)
+            .unwrap();
+        for node in ["in", "out"] {
+            assert!((op.try_voltage_named(node).unwrap() - 40.).abs() < 1e-10);
+        }
     }
 
     #[test]

@@ -1907,11 +1907,11 @@ impl Engine {
         // A second numeric axis must enter the same parse as the first.
         // Evaluating the outer binding against the authored inner default
         // could select a different conditional or even divide by zero.
-        let defer_outer = outer_is_parameter
+        let defer_outer = (outer_is_parameter || outer_is_temp)
             && netlist.source_text.is_some()
             && matches!(
                 self.dc_sweep_variable(netlist, source_name)?,
-                DcSweepVariable::Parameter(_)
+                DcSweepVariable::Parameter(_) | DcSweepVariable::Temperature
             );
 
         let mut results = Vec::new();
@@ -1921,17 +1921,23 @@ impl Engine {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }
-            let swept = if outer_is_temp {
-                Self::temperature_point_netlist(netlist, outer_value)
-            } else if defer_outer {
+            let swept = if defer_outer {
                 let mut swept = netlist.clone();
                 let mut parameters = netlist.ast_overlay().parameters.clone();
-                parameters.insert(sweep2.source.to_ascii_uppercase(), outer_value);
+                let key = if outer_is_temp {
+                    "TEMP".to_owned()
+                } else {
+                    sweep2.source.to_ascii_uppercase()
+                };
+                parameters.insert(key, outer_value);
                 swept.retain_overlay_parameters(parameters);
                 // Use the same definition of a bound name as parameter replay.
                 any_outer_parameter_binding |=
                     netlist.params.has_any_parameter_binding(&sweep2.source);
                 swept
+            } else if outer_is_temp {
+                self.step_temperature_netlist(netlist, outer_value, abort)?
+                    .0
             } else if outer_is_parameter {
                 let (swept, bindings) = Self::create_perturbed_netlist_with_limits_and_abort(
                     netlist,
@@ -1982,7 +1988,8 @@ impl Engine {
                 break;
             }
         }
-        if (outer_is_parameter || outer_device_parameter.is_some())
+        if !outer_is_temp
+            && (outer_is_parameter || outer_device_parameter.is_some())
             && netlist.source_text.is_some()
             && !any_outer_parameter_binding
         {
@@ -1993,15 +2000,6 @@ impl Engine {
         }
         lifecycle.ensure_complete()?;
         Ok(results)
-    }
-
-    /// The deck one temperature-sweep point solves, whether TEMP is the swept
-    /// source, the outer source of a nested sweep, or a `RESTART=YES` point.
-    fn temperature_point_netlist(netlist: &Netlist, celsius: Value) -> Netlist {
-        let mut swept = netlist.clone();
-        swept.options.temp = Some(celsius);
-        swept.params.set_circuit_temperature(celsius);
-        swept
     }
 
     /// The engine that solves a temperature-sweep point. The swept value is the
@@ -2166,7 +2164,9 @@ impl Engine {
                 if abort.is_aborted() {
                     return Err(SimulationError::Aborted);
                 }
-                let swept = Self::temperature_point_netlist(netlist, sweep_value);
+                // Replay the original seed at each temperature. A .DC point
+                // is part of one run, unlike a separate .STEP trial.
+                let (swept, _) = self.step_temperature_netlist(netlist, sweep_value, abort)?;
                 let point_engine = self.temperature_point_engine(&swept, sweep_value)?;
                 lifecycle.sweep_value = sweep_value;
                 let (result, device_op_report) = point_engine
@@ -2631,7 +2631,7 @@ impl Engine {
     ) -> Result<(Netlist, Option<Self>), SimulationError> {
         Ok(match variable {
             DcSweepVariable::Temperature => {
-                let swept = Self::temperature_point_netlist(netlist, sweep_value);
+                let (swept, _) = self.step_temperature_netlist(netlist, sweep_value, abort)?;
                 let engine = self.temperature_point_engine(&swept, sweep_value)?;
                 (swept, Some(engine))
             }
@@ -3262,6 +3262,58 @@ mod tests {
                     .zip([("2", 1000), ("2", 500), ("1", 1000), ("1", 500)])
             {
                 let op = engine.run_dc_op(&deck(level, scale)).unwrap();
+                assert_voltage(&point.result, "out", op.try_voltage_named("out").unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn nested_dc_temperature_preserves_the_trial_draw_in_both_orders() {
+        use crate::netlist::{
+            DcSecondSweep, DcSweepSpec, NetlistParseOptions, StatisticalParamMode,
+        };
+
+        let deck = |temperature, gain| {
+            Netlist::parse_with_options(
+                &format!(
+                    "thermal source\n.options temp={temperature}\n\
+                     .param gain={gain} draw={{aunif(1,.1)}}\n\
+                     V1 out 0 {{gain*temper+draw}}\nR1 out 0 1k\n.end\n"
+                ),
+                NetlistParseOptions {
+                    statistical_mode: StatisticalParamMode::Sample,
+                    statistical_seed: Some(37),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let engine = Engine::default();
+        for (inner, outer) in [("TEMP", "gain"), ("gain", "TEMPER")] {
+            let thermal = inner == "TEMP";
+            let (a, b) = if thermal { (20, 1) } else { (1, 20) };
+            let mut spec = DcSweepSpec::linear(a as f64, a as f64 + 1., 1.);
+            spec.restart = thermal;
+            let points = engine
+                .run_dc_sweep2_spec_with_report_and_abort(
+                    &deck(10, 5),
+                    inner,
+                    &spec,
+                    Some(&DcSecondSweep::linear(
+                        outer.into(),
+                        b as f64,
+                        b as f64 + 1.,
+                        1.,
+                    )),
+                    &NoAbort,
+                )
+                .unwrap();
+            assert_eq!(points.len(), 4);
+            for (i, point) in points.iter().enumerate() {
+                let (x, y) = (a + (i % 2) as i32, b + (i / 2) as i32);
+                let op = engine
+                    .run_dc_op(&if thermal { deck(x, y) } else { deck(y, x) })
+                    .unwrap();
                 assert_voltage(&point.result, "out", op.try_voltage_named("out").unwrap());
             }
         }

@@ -71,6 +71,14 @@ fn nested_voltage_then_resistance() {
 }
 
 #[test]
+fn dc_temperature_reaches_both_folded_and_behavioral_expressions() {
+    let temperatures = [20., 30., 40.];
+    for node in ["in", "out"] {
+        check_sweep("dctemp.cir", node, &temperatures, &temperatures);
+    }
+}
+
+#[test]
 fn multiplied_operating_point() {
     let op = Engine::default()
         .run_dc_op(&deck("dcmop.cir"))
