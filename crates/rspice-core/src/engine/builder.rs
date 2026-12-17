@@ -8569,13 +8569,10 @@ impl Engine {
                     // (or .options tnom) anchors the legacy SPICE scaling.
                     let tnom_k =
                         crate::constants::celsius_to_kelvin(netlist.options.tnom.unwrap_or(27.0));
-                    let temp_k = if let Some(t) = instance_param(instance_params, &["TEMP"]) {
-                        crate::constants::celsius_to_kelvin(t)
-                    } else if let Some(dt) = instance_param(instance_params, &["DTEMP"]) {
-                        self.config.temperature + dt
-                    } else {
-                        self.config.temperature
-                    };
+                    let explicit_temp_k = instance_param(instance_params, &["TEMP"])
+                        .map(crate::constants::celsius_to_kelvin);
+                    let dtemp = instance_param(instance_params, &["DTEMP"]).unwrap_or(0.0);
+                    let temp_k = explicit_temp_k.unwrap_or(self.config.temperature + dtemp);
 
                     // Look up model and apply parameters
                     let (rs_given, cj0_given, sidewall_cj0_given);
@@ -8801,14 +8798,21 @@ impl Engine {
                     // its physical constants.
                     diode.set_temperature(temp_k, tnom_k);
 
-                    // dionoise.c heats the RS/RSW thermal sources by the
-                    // instance offset: DTEMP directly, or with TEMP given,
-                    // temp − CKTtemp + tnom in Celsius terms (ngspice's
-                    // quirk, mirrored).
-                    let noise_dtemp = if instance_param(instance_params, &["TEMP"]).is_some() {
-                        temp_k - self.config.temperature + netlist.options.tnom.unwrap_or(27.0)
-                    } else {
-                        temp_k - self.config.temperature
+                    // RS and RSW inherit the diode's temperature. Only
+                    // ngspice's dionoise.c adds nominal Celsius to an
+                    // explicitly specified instance TEMP.
+                    let set_series_noise_temperature = |circuit: &mut CircuitData| {
+                        if let Some(temp) = explicit_temp_k {
+                            let temperature = if self.config.spice_dialect == SpiceDialect::Ngspice
+                            {
+                                temp + netlist.options.tnom.unwrap_or(27.0)
+                            } else {
+                                temp
+                            };
+                            circuit.set_last_resistor_absolute_noise_temperature(temperature);
+                        } else if dtemp != 0.0 {
+                            circuit.set_last_resistor_noise_temperature_offset(dtemp);
+                        }
                     };
 
                     // ngspice gives the sidewall a private node behind RSW
@@ -8833,11 +8837,7 @@ impl Engine {
                             swint,
                             resistance,
                         );
-                        if noise_dtemp != 0.0 {
-                            circuit
-                                .resistors
-                                .set_last_noise_temperature_offset(noise_dtemp);
-                        }
+                        set_series_noise_temperature(&mut circuit);
                         Some(diode.split_rsw_sidewall(format!("{}.__sw", element.name), swint))
                     } else {
                         None
@@ -8861,11 +8861,7 @@ impl Engine {
                         );
                         diode.node_anode = aint;
                         diode.rs = 0.0;
-                        if noise_dtemp != 0.0 {
-                            circuit
-                                .resistors
-                                .set_last_noise_temperature_offset(noise_dtemp);
-                        }
+                        set_series_noise_temperature(&mut circuit);
                     }
 
                     circuit.diodes.add(diode);
