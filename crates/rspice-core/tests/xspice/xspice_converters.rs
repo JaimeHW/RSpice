@@ -462,6 +462,55 @@ iac 0 out dc 0 ac 1m
 }
 
 #[test]
+fn dac_reference_gains_follow_the_held_word_with_either_reference_polarity() {
+    for code in [0, 8, 15] {
+        for (high, low) in [(2.0, 0.0), (0.0, 2.0)] {
+            let fraction = f64::from(code) / 16.0;
+            let mut sum = [0.0; 3];
+            for (acp, acn, expected) in [(1, 0, fraction), (0, 1, 1.0 - fraction)] {
+                let deck = format!(
+                    r#"* Two independently driven references at a fixed code
+vin in 0 dc {fraction}
+vp rp 0 dc {high} ac {acp}
+vn rn 0 dc {low} ac {acn}
+aadc in null null null [b0 b1 b2 b3] null null adc4
+.model adc4 adc(quantize="floor")
+adac1 [b0 b1 b2 b3] null rp rn out1 dac4
+adac2 [b0 b1 b2 b3] b0 rp rn out2 dac4
+adac3 [b0 b1 b2 b3] null rp rn %id(0 out3) dac4
+.model dac4 dac(settle=0)
+r1 out1 0 1k
+r2 out2 0 1k
+r3 out3 0 1
+.end
+"#
+                );
+                let netlist = Netlist::parse(&deck).unwrap();
+                let engine = Engine::default();
+                let op = engine.run_dc_op(&netlist).unwrap();
+                let ac = engine.run_ac(&netlist, &[1e3]).unwrap().remove(0);
+                for (index, node) in ["out1", "out2", "out3"].into_iter().enumerate() {
+                    let bias = op.try_voltage_named(node).unwrap();
+                    assert!((bias - (low + fraction * (high - low))).abs() < 1e-9);
+                    let column = ac
+                        .node_names
+                        .iter()
+                        .position(|name| name.eq_ignore_ascii_case(node))
+                        .unwrap();
+                    let gain = ac.voltages[column];
+                    assert!(
+                        (gain.re - expected).abs() < 1e-9 && gain.im.abs() < 1e-9,
+                        "{node} code={code}, refp={high}, acp={acp}, gain={gain}"
+                    );
+                    sum[index] += gain.re;
+                }
+            }
+            assert!(sum.iter().all(|v| (v - 1.0).abs() < 1e-9));
+        }
+    }
+}
+
+#[test]
 fn a_current_output_sources_its_level_into_the_circuit() {
     // `%id(0 out)` drives the current from ground through the DAC into
     // `out`, the direction of a SPICE source `I 0 out`: 0.5 mA into 1 kΩ.
