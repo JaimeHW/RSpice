@@ -63,7 +63,7 @@ pub(in crate::engine::hb) enum Course {
     /// It changed state.
     Toggled,
     /// Its law sat between its two resistances at some point, which only a
-    /// curve (an Xyce ON/OFF curve, a level 2 card) does; HB has no such law.
+    /// curve (an Xyce ON/OFF curve) does. HB can only hold its endpoints.
     BetweenRails,
 }
 
@@ -71,13 +71,13 @@ pub(in crate::engine::hb) enum Course {
 /// no `SMOOTH`, hysteresis, or an Xyce curve. A smooth switch without
 /// hysteresis is a memoryless nonlinearity HB solves as it stands.
 pub(in crate::engine::hb) fn changes_state(switch: &VoltageSwitch) -> bool {
-    switch.smooth == 0.0 || carries_state(switch)
+    is_ideal(switch) || carries_state(switch)
 }
 
 /// Whether a switch's law depends on its history: hysteresis or an Xyce
 /// curve. HB can run such a switch only in a state it is given.
 pub(in crate::engine::hb) fn carries_state(switch: &VoltageSwitch) -> bool {
-    switch.vh != 0.0 || switch.uses_xyce_curve_semantics()
+    switch.has_stateful_control()
 }
 
 /// The control threshold of the memoryless law that holds `switch` in
@@ -536,7 +536,9 @@ impl Engine {
 /// Whether a switch is ideal: exactly `RON` or `ROFF` by state, so HB can
 /// change its state only at a sample.
 fn is_ideal(switch: &VoltageSwitch) -> bool {
-    switch.smooth == 0.0 && !switch.uses_xyce_curve_semantics()
+    switch.smooth == 0.0
+        && !switch.uses_xyce_curve_semantics()
+        && !switch.resolved_branch().continuous_control()
 }
 
 /// The first authored tone of `config`.

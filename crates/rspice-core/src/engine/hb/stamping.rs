@@ -198,7 +198,7 @@ impl Engine {
             let node_neg = Self::hb_node_to_solver_index(sw.node_neg, num_nodes);
             let ctrl_pos = Self::hb_node_to_solver_index(sw.ctrl_pos, num_nodes);
             let ctrl_neg = Self::hb_node_to_solver_index(sw.ctrl_neg, num_nodes);
-            solver.add_named_nonlinear_device(
+            solver.add_named_voltage_switch(
                 sw.name.clone(),
                 NonlinearDeviceInstance::voltage_switch(
                     HbSwitchNodes {
@@ -209,12 +209,13 @@ impl Engine {
                     },
                     HbVoltageSwitchModel {
                         vt: sw.vt,
-                        vh: sw.vh,
+                        vh: if sw.uses_arctan_control() { 0.0 } else { sw.vh },
                         ron: sw.ron,
                         roff: sw.roff,
                         smooth: sw.smooth,
                     },
                 ),
+                sw.resolved_branch(),
             );
         }
 

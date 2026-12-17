@@ -11,6 +11,26 @@ impl HbSolver {
             fallback_name,
             HbNonlinearDevice {
                 device,
+                switch_branch: None,
+                resolved_diode_junction: None,
+            },
+            NonlinearNoiseTemperature::Ambient,
+        );
+    }
+
+    /// Keep the complete terminal law even when the carrier solve holds
+    /// the switch's hysteresis in one state.
+    pub(crate) fn add_named_voltage_switch(
+        &mut self,
+        name: impl Into<String>,
+        device: NonlinearDeviceInstance,
+        branch: crate::device::VoltageSwitchBranch,
+    ) {
+        self.add_wrapped_nonlinear_device_with_noise_temperature(
+            name,
+            HbNonlinearDevice {
+                device,
+                switch_branch: Some(Box::new(branch)),
                 resolved_diode_junction: None,
             },
             NonlinearNoiseTemperature::Ambient,
@@ -18,6 +38,7 @@ impl HbSolver {
     }
 
     /// Register an engine-resolved nonlinear device under its authored name.
+    #[cfg(test)]
     pub(crate) fn add_named_nonlinear_device(
         &mut self,
         name: impl Into<String>,
@@ -27,6 +48,7 @@ impl HbSolver {
             name,
             HbNonlinearDevice {
                 device,
+                switch_branch: None,
                 resolved_diode_junction: None,
             },
             NonlinearNoiseTemperature::Ambient,
@@ -45,6 +67,7 @@ impl HbSolver {
             name,
             HbNonlinearDevice {
                 device,
+                switch_branch: None,
                 resolved_diode_junction: Some(junction),
             },
             NonlinearNoiseTemperature::Ambient,
@@ -63,6 +86,7 @@ impl HbSolver {
             name,
             HbNonlinearDevice {
                 device,
+                switch_branch: None,
                 resolved_diode_junction: None,
             },
             NonlinearNoiseTemperature::Offset(noise_temperature_offset),
@@ -80,6 +104,7 @@ impl HbSolver {
             name,
             HbNonlinearDevice {
                 device,
+                switch_branch: None,
                 resolved_diode_junction: None,
             },
             NonlinearNoiseTemperature::Absolute(noise_temperature),

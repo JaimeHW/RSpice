@@ -257,13 +257,14 @@ impl NonlinearDeviceInstance {
     /// Evaluate device current given terminal voltages
     /// Returns Vec of (node_index, current) pairs - current flowing INTO each node
     pub fn evaluate(&self, node_voltages: &[Value]) -> Vec<(usize, Value)> {
-        self.evaluate_with_diode_junction(node_voltages, None)
+        self.evaluate_resolved(node_voltages, None, None)
     }
 
-    fn evaluate_with_diode_junction(
+    fn evaluate_resolved(
         &self,
         node_voltages: &[Value],
         diode_junction: Option<crate::device::semiconductor::ResolvedDiodeJunction>,
+        branch: Option<&crate::device::VoltageSwitchBranch>,
     ) -> Vec<(usize, Value)> {
         match self.device_type {
             NonlinearDeviceType::Diode => self.eval_diode(node_voltages, diode_junction),
@@ -271,20 +272,21 @@ impl NonlinearDeviceInstance {
             NonlinearDeviceType::Pmos => self.eval_pmos(node_voltages),
             NonlinearDeviceType::Njfet => self.eval_njfet(node_voltages),
             NonlinearDeviceType::Pjfet => self.eval_pjfet(node_voltages),
-            NonlinearDeviceType::VoltageSwitch => self.eval_voltage_switch(node_voltages),
+            NonlinearDeviceType::VoltageSwitch => self.eval_voltage_switch(node_voltages, branch),
         }
     }
 
     /// Compute Jacobian entries (∂I/∂V for each terminal pair)
     /// Returns Vec of ((from_node, to_node), dI/dV) - linearized conductance stamps
     pub fn jacobian(&self, node_voltages: &[Value]) -> Vec<((usize, usize), Value)> {
-        self.jacobian_with_diode_junction(node_voltages, None)
+        self.jacobian_resolved(node_voltages, None, None)
     }
 
-    fn jacobian_with_diode_junction(
+    fn jacobian_resolved(
         &self,
         node_voltages: &[Value],
         diode_junction: Option<crate::device::semiconductor::ResolvedDiodeJunction>,
+        branch: Option<&crate::device::VoltageSwitchBranch>,
     ) -> Vec<((usize, usize), Value)> {
         match self.device_type {
             NonlinearDeviceType::Diode => self.jac_diode(node_voltages, diode_junction),
@@ -292,7 +294,7 @@ impl NonlinearDeviceInstance {
             NonlinearDeviceType::Pmos => self.jac_pmos(node_voltages),
             NonlinearDeviceType::Njfet => self.jac_jfet(1.0, node_voltages, true),
             NonlinearDeviceType::Pjfet => self.jac_jfet(-1.0, node_voltages, true),
-            NonlinearDeviceType::VoltageSwitch => self.jac_voltage_switch(node_voltages),
+            NonlinearDeviceType::VoltageSwitch => self.jac_voltage_switch(node_voltages, branch),
         }
     }
 
@@ -300,15 +302,16 @@ impl NonlinearDeviceInstance {
     /// Jacobian without the GMIN QSPICE loads from a JFET gate to its acting
     /// source, which it loads in DC and transient but not in AC. Periodic AC
     /// about a steady state at rest is then the stationary AC response.
-    fn small_signal_jacobian_with_diode_junction(
+    fn small_signal_jacobian_resolved(
         &self,
         node_voltages: &[Value],
         diode_junction: Option<crate::device::semiconductor::ResolvedDiodeJunction>,
+        branch: Option<&crate::device::VoltageSwitchBranch>,
     ) -> Vec<((usize, usize), Value)> {
         match self.device_type {
             NonlinearDeviceType::Njfet => self.jac_jfet(1.0, node_voltages, false),
             NonlinearDeviceType::Pjfet => self.jac_jfet(-1.0, node_voltages, false),
-            _ => self.jacobian_with_diode_junction(node_voltages, diode_junction),
+            _ => self.jacobian_resolved(node_voltages, diode_junction, branch),
         }
     }
 
@@ -372,16 +375,17 @@ impl NonlinearDeviceInstance {
         q_e: Value,
         k_b: Value,
     ) -> Result<Vec<ScaledNonnegative>, &'static str> {
-        self.noise_intensities_with_diode_junction(node_voltages, temperature, q_e, k_b, None)
+        self.noise_intensities_resolved(node_voltages, temperature, q_e, k_b, None, None)
     }
 
-    fn noise_intensities_with_diode_junction(
+    fn noise_intensities_resolved(
         &self,
         node_voltages: &[Value],
         temperature: Value,
         q_e: Value,
         k_b: Value,
         diode_junction: Option<crate::device::semiconductor::ResolvedDiodeJunction>,
+        branch: Option<&crate::device::VoltageSwitchBranch>,
     ) -> Result<Vec<ScaledNonnegative>, &'static str> {
         match self.device_type {
             NonlinearDeviceType::Diode => {
@@ -440,9 +444,7 @@ impl NonlinearDeviceInstance {
                 ])
             }
             NonlinearDeviceType::VoltageSwitch => {
-                let vcp = self.get_terminal_voltage(node_voltages, 2);
-                let vcn = self.get_terminal_voltage(node_voltages, 3);
-                let (g, _) = self.switch_conductance_and_derivative(vcp - vcn);
+                let (_, g, _) = self.switch_terms(node_voltages, branch);
                 Ok(vec![ScaledNonnegative::checked_product(&[
                     4.0,
                     k_b,
@@ -1301,28 +1303,43 @@ impl NonlinearDeviceInstance {
         vctrl >= self.params.vth
     }
 
-    fn eval_voltage_switch(&self, node_voltages: &[Value]) -> Vec<(usize, Value)> {
-        let vp = self.get_terminal_voltage(node_voltages, 0);
-        let vn = self.get_terminal_voltage(node_voltages, 1);
-        let vcp = self.get_terminal_voltage(node_voltages, 2);
-        let vcn = self.get_terminal_voltage(node_voltages, 3);
-        let vctrl = vcp - vcn;
-        let vmain = vp - vn;
-        let (g, _) = self.switch_conductance_and_derivative(vctrl);
-        let i = g * vmain;
+    /// Branch current and its voltage and control derivatives. Direct HB
+    /// clients have the simple resistive switch. Netlist switches keep the
+    /// same limit, series voltage and directionality used in DC and AC.
+    fn switch_terms(
+        &self,
+        node_voltages: &[Value],
+        branch: Option<&crate::device::VoltageSwitchBranch>,
+    ) -> (Value, Value, Value) {
+        let vmain = self.get_terminal_voltage(node_voltages, 0)
+            - self.get_terminal_voltage(node_voltages, 1);
+        let vctrl = self.get_terminal_voltage(node_voltages, 2)
+            - self.get_terminal_voltage(node_voltages, 3);
+        let (g, slope) = branch
+            .and_then(|law| law.arctan_conductance(vctrl - self.params.vth, self.params.ron))
+            .unwrap_or_else(|| self.switch_conductance_and_derivative(vctrl));
+        let (current, conductance, di_dg) = match branch {
+            Some(law) => law.main_branch(g, vmain),
+            None => (g * vmain, g, vmain),
+        };
+        (current, conductance, di_dg * slope)
+    }
+
+    fn eval_voltage_switch(
+        &self,
+        node_voltages: &[Value],
+        branch: Option<&crate::device::VoltageSwitchBranch>,
+    ) -> Vec<(usize, Value)> {
+        let (i, _, _) = self.switch_terms(node_voltages, branch);
         vec![(self.terminals[0], -i), (self.terminals[1], i)]
     }
 
-    fn jac_voltage_switch(&self, node_voltages: &[Value]) -> Vec<((usize, usize), Value)> {
-        let vp = self.get_terminal_voltage(node_voltages, 0);
-        let vn = self.get_terminal_voltage(node_voltages, 1);
-        let vcp = self.get_terminal_voltage(node_voltages, 2);
-        let vcn = self.get_terminal_voltage(node_voltages, 3);
-        let vctrl = vcp - vcn;
-        let vmain = vp - vn;
-        let (g, dg_dvctrl) = self.switch_conductance_and_derivative(vctrl);
-        let g_ctrl = dg_dvctrl * vmain;
-
+    fn jac_voltage_switch(
+        &self,
+        node_voltages: &[Value],
+        branch: Option<&crate::device::VoltageSwitchBranch>,
+    ) -> Vec<((usize, usize), Value)> {
+        let (_, g, g_ctrl) = self.switch_terms(node_voltages, branch);
         let p = self.terminals[0];
         let n = self.terminals[1];
         let cp = self.terminals[2];
@@ -1625,14 +1642,28 @@ impl NonlinearDeviceInstance {
 }
 
 impl HbNonlinearDevice {
+    pub(super) fn is_ideal_switch(&self) -> bool {
+        self.device.is_ideal_switch()
+            && !self
+                .switch_branch
+                .as_ref()
+                .is_some_and(|branch| branch.continuous_control())
+    }
+
     pub(super) fn evaluate(&self, node_voltages: &[Value]) -> Vec<(usize, Value)> {
-        self.device
-            .evaluate_with_diode_junction(node_voltages, self.resolved_diode_junction)
+        self.device.evaluate_resolved(
+            node_voltages,
+            self.resolved_diode_junction,
+            self.switch_branch.as_deref(),
+        )
     }
 
     pub(super) fn jacobian(&self, node_voltages: &[Value]) -> Vec<((usize, usize), Value)> {
-        self.device
-            .jacobian_with_diode_junction(node_voltages, self.resolved_diode_junction)
+        self.device.jacobian_resolved(
+            node_voltages,
+            self.resolved_diode_junction,
+            self.switch_branch.as_deref(),
+        )
     }
 
     /// The Jacobian the periodic small-signal analyses read, which loads
@@ -1641,8 +1672,11 @@ impl HbNonlinearDevice {
         &self,
         node_voltages: &[Value],
     ) -> Vec<((usize, usize), Value)> {
-        self.device
-            .small_signal_jacobian_with_diode_junction(node_voltages, self.resolved_diode_junction)
+        self.device.small_signal_jacobian_resolved(
+            node_voltages,
+            self.resolved_diode_junction,
+            self.switch_branch.as_deref(),
+        )
     }
 
     pub(super) fn charge(&self, node_voltages: &[Value]) -> Vec<(usize, Value)> {
@@ -1662,12 +1696,13 @@ impl HbNonlinearDevice {
         q_e: Value,
         k_b: Value,
     ) -> Result<Vec<ScaledNonnegative>, &'static str> {
-        self.device.noise_intensities_with_diode_junction(
+        self.device.noise_intensities_resolved(
             node_voltages,
             temperature,
             q_e,
             k_b,
             self.resolved_diode_junction,
+            self.switch_branch.as_deref(),
         )
     }
 
@@ -1793,6 +1828,7 @@ mod tests {
         (
             HbNonlinearDevice {
                 device: hb,
+                switch_branch: None,
                 resolved_diode_junction: Some(junction),
             },
             junction,

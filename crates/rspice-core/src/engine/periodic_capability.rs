@@ -1162,7 +1162,7 @@ fn periodic_residual_gaps_in_context(
         let unsupported = circuit
             .vswitches
             .iter()
-            .filter(|switch| switch.vh != 0.0 || switch.uses_xyce_curve_semantics())
+            .filter(|switch| switch.has_stateful_control())
             .count();
         if unsupported > 0 && switch_states == SwitchStates::Memoryless {
             gaps.push(describe(

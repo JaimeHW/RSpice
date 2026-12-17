@@ -1282,6 +1282,7 @@ pub struct NonlinearDeviceInstance {
 struct HbNonlinearDevice {
     device: NonlinearDeviceInstance,
     resolved_diode_junction: Option<crate::device::semiconductor::ResolvedDiodeJunction>,
+    switch_branch: Option<Box<crate::device::VoltageSwitchBranch>>,
 }
 
 impl std::ops::Deref for HbNonlinearDevice {

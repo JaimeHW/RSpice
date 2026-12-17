@@ -853,6 +853,118 @@ struct OneWayConduction {
     width: Value,
 }
 
+/// Physical terminal law shared by Newton loads and periodic samples.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy)]
+pub struct VoltageSwitchBranch {
+    current_limit: Option<Value>,
+    series_voltage: Value,
+    directional_series: bool,
+    roff: Value,
+    one_way: Option<OneWayConduction>,
+    blocked_conductance: Value,
+    arctan_width: Option<Value>,
+}
+
+impl VoltageSwitchBranch {
+    /// Main-branch current at conductance `g` and branch voltage `vmain`, with
+    /// its slopes against the voltage and against `g`. `VSER` adds to a level 1
+    /// branch's voltage. `ILIMIT` bends a level 2 card by a hyperbolic tangent
+    /// and clamps a level 1 card outright.
+    #[inline]
+    pub fn main_branch(&self, g: Value, vmain: Value) -> (Value, Value, Value) {
+        if let Some(one_way) = self.one_way {
+            return self.one_way_branch(one_way, g, vmain);
+        }
+        let across = vmain + self.series_voltage;
+        // LTspice 26.1.1: a smooth level 1 card with a series source conducts
+        // by its control only against that source, and through ROFF with it.
+        if across * self.series_voltage > 0.0 && self.directional_series {
+            let goff = 1.0 / self.roff;
+            return (goff * across, goff, 0.0);
+        }
+        match self.current_limit {
+            Some(limit) if self.arctan_width.is_some() => {
+                let bent = (g * across / limit).tanh();
+                let slope = 1.0 - bent * bent;
+                (limit * bent, g * slope, across * slope)
+            }
+            Some(limit) if (g * across).abs() > limit => (limit.copysign(across), 0.0, 0.0),
+            _ => (g * across, g, across),
+        }
+    }
+
+    /// The main branch of a one-way switch, whose current runs from the
+    /// negative to the positive terminal past the knee and is GMIN elsewhere.
+    fn one_way_branch(
+        &self,
+        law: OneWayConduction,
+        g: Value,
+        vmain: Value,
+    ) -> (Value, Value, Value) {
+        let goff = self.blocked_conductance;
+        let bias = -vmain;
+        if bias < law.knee {
+            return (vmain * goff, goff, 0.0);
+        }
+        let limit = self.current_limit.unwrap_or(DEFAULT_LEVEL2_CURRENT_LIMIT);
+        let (current, conductance) = crate::device::semiconductor::diode::idealized::conduction(
+            bias,
+            law.knee,
+            1.0,
+            g,
+            law.width,
+            Some(limit),
+            goff,
+        );
+        let against_g =
+            crate::device::semiconductor::diode::idealized::limited_conduction_slope_against_g(
+                bias - law.knee,
+                g,
+                law.width,
+                limit,
+                goff,
+            );
+        (-current, conductance, -against_g)
+    }
+
+    /// Conductance on the level 2 curve and its control slope: the logarithm
+    /// of the conductance runs along an arctangent of the control voltage over
+    /// a width of `|VH|`, from `1 / ROFF` well below `VT` to `1 / RON` well above.
+    fn arctan_control(
+        width: Value,
+        overdrive: Value,
+        log_ron: Value,
+        log_roff: Value,
+    ) -> (Value, Value) {
+        let scaled = if width > 0.0 {
+            overdrive / width
+        } else {
+            Value::INFINITY.copysign(overdrive)
+        };
+        let gain = (log_roff - log_ron) / std::f64::consts::PI;
+        let centre = -0.5 * (log_roff + log_ron);
+        let g = (gain * scaled.atan() + centre).exp();
+        let slope = if width > 0.0 {
+            g * gain / (width * (1.0 + scaled * scaled))
+        } else {
+            0.0
+        };
+        (g, slope)
+    }
+
+    /// Level 2 uses the continuous control curve in place of the
+    /// threshold or held-state law of a level 1 switch.
+    pub fn arctan_conductance(&self, overdrive: Value, ron: Value) -> Option<(Value, Value)> {
+        self.arctan_width
+            .map(|width| Self::arctan_control(width, overdrive, ron.ln(), self.roff.ln()))
+    }
+
+    pub fn continuous_control(&self) -> bool {
+        self.arctan_width.is_some_and(|width| width > 0.0)
+    }
+}
+
 /// A voltage switch's parameter validation and the logarithms its law takes,
 /// keyed by the exact bits of the parameters they were derived from.
 ///
@@ -1158,88 +1270,47 @@ impl VoltageSwitch {
         self.main_branch(g, vmain).0
     }
 
-    /// Main-branch current at conductance `g` and branch voltage `vmain`, with
-    /// its slopes against the voltage and against `g`. `VSER` adds to a level 1
-    /// branch's voltage. `ILIMIT` bends a level 2 card by a hyperbolic tangent
-    /// and clamps a level 1 card outright.
+    /// The immutable part of a switch for periodic collocation. A held
+    /// switch changes its control threshold, never its terminal law.
+    #[doc(hidden)]
+    #[inline]
+    pub fn resolved_branch(&self) -> VoltageSwitchBranch {
+        VoltageSwitchBranch {
+            current_limit: self.current_limit,
+            series_voltage: self.series_voltage,
+            directional_series: self.smooth != 0.0 || self.xyce_curve.is_some(),
+            roff: self.roff,
+            one_way: self.one_way,
+            blocked_conductance: self.blocked_conductance,
+            arctan_width: self.arctan_curve.then_some(self.vh.abs()),
+        }
+    }
+
     #[inline]
     fn main_branch(&self, g: Value, vmain: Value) -> (Value, Value, Value) {
-        if let Some(one_way) = self.one_way {
-            return self.one_way_branch(one_way, g, vmain);
-        }
-        let across = vmain + self.series_voltage;
-        // LTspice 26.1.1: a smooth level 1 card with a series source conducts
-        // by its control only against that source, and through ROFF with it.
-        if across * self.series_voltage > 0.0 && (self.smooth != 0.0 || self.xyce_curve.is_some()) {
-            let goff = 1.0 / self.roff;
-            return (goff * across, goff, 0.0);
-        }
-        match self.current_limit {
-            Some(limit) if self.arctan_curve => {
-                let bent = (g * across / limit).tanh();
-                let slope = 1.0 - bent * bent;
-                (limit * bent, g * slope, across * slope)
-            }
-            Some(limit) if (g * across).abs() > limit => (limit.copysign(across), 0.0, 0.0),
-            _ => (g * across, g, across),
-        }
+        self.resolved_branch().main_branch(g, vmain)
     }
 
-    /// The main branch of a one-way switch, whose current runs from the
-    /// negative to the positive terminal past the knee and is GMIN elsewhere.
-    fn one_way_branch(
-        &self,
-        law: OneWayConduction,
-        g: Value,
-        vmain: Value,
-    ) -> (Value, Value, Value) {
-        let goff = self.blocked_conductance;
-        let bias = -vmain;
-        if bias < law.knee {
-            return (vmain * goff, goff, 0.0);
-        }
-        let limit = self.current_limit.unwrap_or(DEFAULT_LEVEL2_CURRENT_LIMIT);
-        let (current, conductance) = crate::device::semiconductor::diode::idealized::conduction(
-            bias,
-            law.knee,
-            1.0,
-            g,
-            law.width,
-            Some(limit),
-            goff,
-        );
-        let against_g =
-            crate::device::semiconductor::diode::idealized::limited_conduction_slope_against_g(
-                bias - law.knee,
-                g,
-                law.width,
-                limit,
-                goff,
-            );
-        (-current, conductance, -against_g)
+    /// On level 2, VH determines curve width and carries no hysteresis.
+    #[doc(hidden)]
+    pub fn uses_arctan_control(&self) -> bool {
+        self.arctan_curve
     }
 
-    /// Conductance on the level 2 curve and its control slope: the logarithm
-    /// of the conductance runs along an arctangent of the control voltage over
-    /// a width of `|VH|`, from `1 / ROFF` well below `VT` to `1 / RON` well above.
+    /// A control law that must be held or replayed for periodic analyses.
+    #[doc(hidden)]
+    pub fn has_stateful_control(&self) -> bool {
+        !self.arctan_curve && (self.vh != 0.0 || self.xyce_curve.is_some())
+    }
+
     fn arctan_conductance(&self, vctrl: Value) -> (Value, Value) {
         let check = self.parameter_check();
-        let width = self.vh.abs();
-        let overdrive = vctrl - self.vt;
-        let scaled = if width > 0.0 {
-            overdrive / width
-        } else {
-            Value::INFINITY.copysign(overdrive)
-        };
-        let gain = (check.log_roff - check.log_ron) / std::f64::consts::PI;
-        let centre = -0.5 * (check.log_roff + check.log_ron);
-        let g = (gain * scaled.atan() + centre).exp();
-        let slope = if width > 0.0 {
-            g * gain / (width * (1.0 + scaled * scaled))
-        } else {
-            0.0
-        };
-        (g, slope)
+        VoltageSwitchBranch::arctan_control(
+            self.vh.abs(),
+            vctrl - self.vt,
+            check.log_ron,
+            check.log_roff,
+        )
     }
 
     /// The next step this switch allows after the step `dt` from `accepted`

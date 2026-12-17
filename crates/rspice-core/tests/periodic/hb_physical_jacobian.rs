@@ -397,3 +397,92 @@ fn native_gp_pac_includes_private_base_charge_and_branch_equations() {
         }
     }
 }
+
+/// The limit is active throughout the sine. The 1 ohm feed loses exactly
+/// 50 mV, so all of the fundamental gets through. QPSS uses two-sided bins.
+#[test]
+fn limited_switch_keeps_its_current_ceiling_in_hb_and_qpss() {
+    use rspice_core::analysis::harmonic_balance::HbConfig;
+    use rspice_core::analysis::quasi_periodic::QuasiPeriodicGrid;
+    use rspice_core::engine::QpssConfig;
+
+    let engine = Engine::default();
+    for sign in [1.0_f64, -1.0] {
+        let deck = format!(
+            "held switch\nV1 in 0 SIN({sign} .1 1meg)\nVc c 0 3\nR1 in out 1\n\
+             S1 out 0 c 0 swm\n.model swm SW(Ron=1 Roff=1k Vt=1 Ilimit=50m)\n.end\n"
+        );
+        let netlist = Netlist::parse(&deck).unwrap();
+        let hb = engine
+            .run_hb(&netlist, HbConfig::new(F0).with_harmonics(3))
+            .unwrap();
+        let out = &hb
+            .result
+            .spectral_voltages
+            .iter()
+            .find(|node| node.node_name.eq_ignore_ascii_case("out"))
+            .unwrap()
+            .coefficients;
+        assert!((out[0] - 0.95 * sign).norm() < 1e-8);
+        assert!((out[1] - Complex64::new(0.0, -0.1)).norm() < 1e-8);
+
+        let point = engine
+            .run_qpss(
+                &netlist,
+                QpssConfig::new(vec![F0, F0 * std::f64::consts::SQRT_2], vec![1, 1]),
+            )
+            .unwrap();
+        let grid = QuasiPeriodicGrid::new_with_abort(
+            point.resolved_grid_config().unwrap(),
+            &rspice_core::ResourceLimits::default(),
+            &rspice_core::NoAbort,
+        )
+        .unwrap();
+        let row = point
+            .node_names()
+            .iter()
+            .position(|name| name.eq_ignore_ascii_case("out"))
+            .unwrap();
+        let bin = |tuple: [i32; 2]| point.spectra()[row][grid.index_of(&tuple).unwrap()];
+        assert!((bin([0, 0]) - 0.95 * sign).norm() < 1e-8);
+        assert!((bin([1, 0]) * 2.0 - Complex64::new(0.0, -0.1)).norm() < 1e-8);
+    }
+}
+
+#[test]
+fn switch_pac_uses_the_dc_terminal_law_on_both_sides_of_the_knee() {
+    for (voltage, params, gain) in [
+        (1.0, "ILIMIT=50m", 1.0),
+        (-1.0, "ILIMIT=50m", 1.0),
+        (0.099, "ILIMIT=50m", 0.5),
+        (-0.099, "ILIMIT=50m", 0.5),
+        (0.101, "ILIMIT=50m", 1.0),
+        (-0.101, "ILIMIT=50m", 1.0),
+        (0.09, "VSER=.02 ILIMIT=.05", 1.0),
+        (0.09, "VSER=-.02 ILIMIT=.05", 0.5),
+        (1.0, "", 0.5),
+    ] {
+        let deck = format!(
+            "held switch\nV1 in 0 DC {voltage} AC 1\nVc c 0 3\nR1 in out 1\n\
+             S1 out 0 c 0 swm\n.model swm SW(Ron=1 Roff=1k Vt=1 {params})\n.end\n"
+        );
+        let ac = ac_voltage(&deck, "out");
+        let pac = pac_transfer(&deck, "V1", "out");
+        assert!((ac - gain).norm() < 1e-8, "{deck} AC {ac}");
+        assert!((pac - ac).norm() < 1e-8, "{deck} PAC {pac}, AC {ac}");
+    }
+}
+
+#[test]
+fn switch_pac_retains_control_slopes_for_series_voltage_and_bent_limits() {
+    for params in ["SMOOTH=.3 VSER=-.1", "LEVEL=2 VH=-.5 ILIMIT=50m"] {
+        let deck = format!(
+            "control slope\nV1 in 0 1\nVc c 0 DC 1 AC 1\nR1 in out 10\n\
+             S1 out 0 c 0 swm\n.model swm SW(Ron=1 Roff=1k Vt=1 {params})\n.end\n"
+        );
+        let ac = ac_voltage(&deck, "out");
+        let pac = pac_transfer(&deck, "Vc", "out");
+        assert!(ac.norm() > 1e-3);
+        assert!((pac - ac).norm() < 1e-6, "{params} PAC {pac}, AC {ac}");
+    }
+}
