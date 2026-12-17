@@ -210,7 +210,7 @@ class BrowserWorkbenchTests(unittest.TestCase):
             browser = Mock(output=Path(directory))
             with (patch("check_browser_workbench.choose_command") as choose,
                   patch("check_browser_workbench.edit_transient") as edit,
-                  patch("check_browser_workbench.controls", return_value=[{"label": "Run 1 complete Â· 0.198 s", "value": ""}]),
+                  patch("check_browser_workbench.controls", return_value=[{"label": "Run 1 complete · 0.198 s", "value": ""}]),
                   patch("check_browser_workbench.unsaved", return_value=False),
                   patch("check_browser_workbench.canonical_projects",
                         return_value={"source.rspiceproj": raw}) as read):
