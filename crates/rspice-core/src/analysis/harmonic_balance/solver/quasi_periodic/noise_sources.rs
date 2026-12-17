@@ -87,7 +87,11 @@ impl HbSolver {
             if name.trim().is_empty() {
                 return Err(noise_error("registered noise device has an empty name"));
             }
-            let source_temperature = self.nonlinear_noise_temperatures[index].resolve(temperature);
+            let Some(source_temperature) =
+                self.nonlinear_noise_temperatures[index].resolve(temperature)
+            else {
+                continue;
+            };
             if !source_temperature.is_finite() || source_temperature <= 0.0 {
                 return Err(noise_error(format!(
                     "source '{name}' absolute temperature must be finite and positive"

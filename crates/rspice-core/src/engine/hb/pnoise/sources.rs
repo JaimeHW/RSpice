@@ -144,7 +144,7 @@ impl Engine {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }
-            if !circuit.resistors.noisy[i]
+            if !circuit.resistor_noise_enabled(i)
                 || Self::bsim4_owns_periodic_resistor_noise(circuit, &circuit.resistors.names[i])
                 || excluded_resistors
                     .iter()
@@ -256,7 +256,7 @@ impl Engine {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }
-            if !circuit.resistor_branches.noisy[i]
+            if !circuit.branch_resistor_noise_enabled(i)
                 || excluded_resistors
                     .iter()
                     .any(|name| name.eq_ignore_ascii_case(&circuit.resistor_branches.names[i]))
@@ -369,7 +369,13 @@ impl Engine {
                     ))
                 })?,
         );
-        sources.extend(self.native_periodic_noise_sources(solver, state, temperature, abort)?);
+        sources.extend(self.native_periodic_noise_sources(
+            circuit,
+            solver,
+            state,
+            temperature,
+            abort,
+        )?);
         sources.extend(Self::veriloga_periodic_noise_sources(
             circuit, solver, state, abort,
         )?);

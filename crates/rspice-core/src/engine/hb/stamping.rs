@@ -115,6 +115,10 @@ impl Engine {
                         diode.tt,
                     ),
                 diode.resolved_level_one_junction(),
+                diode.is_noiseless()
+                    || diode
+                        .split_sidewall_owner()
+                        .is_some_and(|owner| circuit.device_is_noiseless(owner)),
             );
         }
 
@@ -217,6 +221,10 @@ impl Engine {
                 ),
                 sw.resolved_branch(),
             );
+        }
+
+        if !circuit.noiseless_devices.is_empty() {
+            solver.disable_nonlinear_noise_where(|name| circuit.device_is_noiseless(name));
         }
 
         #[cfg(feature = "veriloga")]

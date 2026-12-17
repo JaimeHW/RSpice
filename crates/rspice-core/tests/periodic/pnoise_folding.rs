@@ -1424,3 +1424,96 @@ fn pnoise_folds_the_truncation_periodic_ac_solves_on_a_hard_switching_mixer() {
     );
     assert_eq!(solved_span(&noise_log, "pnoise"), solved);
 }
+
+/// Evaluate a DC-biased circuit through all three carriers. Return the
+/// stationary reference along with the three periodic contributor counts.
+fn stationary_noise_across_carriers(body: &str) -> (f64, [usize; 3]) {
+    use rspice_core::analysis::PssConfig;
+    use rspice_core::engine::QpssConfig;
+    use rspice_core::netlist::AnalysisCommand;
+
+    let net = Netlist::parse(&format!(
+        "Stationary periodic noise\n{body}\n\
+         .QPSS 1Meg 1.4142135623730951Meg HARMS=1\n\
+         .QPNOISE LIST=(1k) OUT=V(out) OUTLATTICE=(0,0) SOURCE=V1 INLATTICE=(0,0)\n.end\n"
+    ))
+    .unwrap();
+    let engine = Engine::default();
+    let reference = engine
+        .run_noise_named_with_input_source_and_abort(
+            &net,
+            "out",
+            None,
+            "V1",
+            &[1e3],
+            T_REF,
+            &NoAbort,
+        )
+        .unwrap()[0]
+        .output_noise_density;
+    let hb = engine
+        .run_pnoise(&net, 1e6, &[1e3], "out", None, Some("V1"), 1)
+        .unwrap();
+    let pss = engine
+        .run_pss_operating_point_with_abort(
+            &net,
+            PssConfig::new(1e6)
+                .with_harmonics(3)
+                .with_points_per_period(64)
+                .with_tstab_periods(0),
+            &NoAbort,
+        )
+        .unwrap();
+    let shooting = engine
+        .run_pnoise_from_pss_with_abort(&net, &[1e3], "out", None, Some("V1"), 1, &pss, &NoAbort)
+        .unwrap();
+    let (AnalysisCommand::Qpss(qpss), AnalysisCommand::Qpnoise(noise)) =
+        (&net.analyses[0], &net.analyses[1])
+    else {
+        panic!("missing quasi-periodic cards")
+    };
+    let point = engine
+        .run_qpss(&net, QpssConfig::from_qpss_card(qpss).unwrap())
+        .unwrap();
+    let quasi = engine
+        .run_qpnoise_card_from_qpss_with_abort(&net, noise, &point, &NoAbort)
+        .unwrap();
+
+    for (label, psd) in [
+        ("HB", hb.output_noise[0]),
+        ("shooting", shooting.output_noise[0]),
+        ("QPSS", quasi.total_covariances[0].values[0].re),
+    ] {
+        assert!(
+            (psd - reference).abs() <= 2e-5 * reference,
+            "{body}\n{label} output PSD {psd:e} vs ordinary noise {reference:e}"
+        );
+    }
+    (
+        reference,
+        [
+            hb.contributors.len(),
+            shooting.contributors.len(),
+            quasi.sources.len(),
+        ],
+    )
+}
+
+#[test]
+fn noiseless_model_and_device_remove_sources_on_all_carriers() {
+    // RS materializes a separate resistor owned by D1. A quiet device
+    // contributes neither source nor an unsupported flicker-noise refusal.
+    for (resistor, diode, count) in [
+        ("noiseless", "noiseless KF=1e-15", 0),
+        ("", "noiseless", 1),
+        ("noiseless", "", 2),
+        ("", "", 3),
+    ] {
+        let body = format!(
+            "V1 in 0 1\nR1 in out 1k {resistor}\nD1 out 0 md\n.model md D(IS=1e-14 RS=5 {diode})"
+        );
+        let (reference, counts) = stationary_noise_across_carriers(&body);
+        assert_eq!(counts, [count; 3], "{body}");
+        assert_eq!(reference > 0.0, count > 0, "{body}");
+    }
+}

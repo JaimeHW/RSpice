@@ -1821,7 +1821,7 @@ pub(in crate::engine) fn cyclostationary_noise_gaps(circuit: &CircuitData) -> Ve
 
     if !capability_support(F::Resistor, Cap).admits_every_instance() {
         for (index, flicker) in circuit.resistors.flicker.iter().enumerate() {
-            if !circuit.resistors.noisy[index] {
+            if !circuit.resistor_noise_enabled(index) {
                 continue;
             }
             if let Some(crate::circuit::ResistorFlickerNoise {
@@ -1850,7 +1850,7 @@ pub(in crate::engine) fn cyclostationary_noise_gaps(circuit: &CircuitData) -> Ve
     }
     if !capability_support(F::ResistorBranch, Cap).admits_every_instance() {
         for (index, flicker) in circuit.resistor_branches.flicker.iter().enumerate() {
-            if !circuit.resistor_branches.noisy[index] {
+            if !circuit.branch_resistor_noise_enabled(index) {
                 continue;
             }
             if let Some(crate::circuit::ResistorFlickerNoise {
@@ -1879,7 +1879,11 @@ pub(in crate::engine) fn cyclostationary_noise_gaps(circuit: &CircuitData) -> Ve
     }
     if !capability_support(F::Diode, Cap).admits_every_instance() {
         for diode in &circuit.diodes.devices {
-            if diode.kf != 0.0 && diode.split_sidewall_owner().is_none() {
+            if !diode.is_noiseless()
+                && !circuit.device_is_noiseless(&diode.name)
+                && diode.kf != 0.0
+                && diode.split_sidewall_owner().is_none()
+            {
                 gaps.push(CapabilityGap::new(
                     F::Diode,
                     format!(
@@ -1892,7 +1896,7 @@ pub(in crate::engine) fn cyclostationary_noise_gaps(circuit: &CircuitData) -> Ve
     }
     if !capability_support(F::Mosfet, Cap).admits_every_instance() {
         for mos in &circuit.mosfets.devices {
-            if mos.kf != 0.0 {
+            if !circuit.device_is_noiseless(&mos.name) && mos.kf != 0.0 {
                 gaps.push(CapabilityGap::new(
                     F::Mosfet,
                     format!(
@@ -1906,7 +1910,7 @@ pub(in crate::engine) fn cyclostationary_noise_gaps(circuit: &CircuitData) -> Ve
     veriloga_noise_gaps(circuit, &mut gaps);
     if !capability_support(F::Jfet, Cap).admits_every_instance() {
         for jfet in &circuit.jfets {
-            if jfet.params.kf != 0.0 {
+            if !circuit.device_is_noiseless(&jfet.name) && jfet.params.kf != 0.0 {
                 gaps.push(CapabilityGap::new(
                     F::Jfet,
                     format!(

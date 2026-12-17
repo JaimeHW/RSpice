@@ -2325,7 +2325,9 @@ impl HbSolver {
                         "nonlinear device {d_idx} has no aligned noise-temperature metadata"
                     ))
                 })?;
-            let source_temperature = temperature_metadata.resolve(temperature);
+            let Some(source_temperature) = temperature_metadata.resolve(temperature) else {
+                continue;
+            };
             let temperature_dependent = matches!(
                 device.device_type,
                 NonlinearDeviceType::Nmos

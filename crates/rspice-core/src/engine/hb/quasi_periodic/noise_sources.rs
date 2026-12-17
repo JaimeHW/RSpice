@@ -254,7 +254,14 @@ impl Engine {
             check_abort(abort)?;
             catalog.push(self, source)?;
         }
-        self.quasi_periodic_native_noise(solver, point, grid.clone(), &mut catalog, abort)?;
+        self.quasi_periodic_native_noise(
+            circuit,
+            solver,
+            point,
+            grid.clone(),
+            &mut catalog,
+            abort,
+        )?;
         self.quasi_periodic_veriloga_noise(
             circuit,
             solver,
@@ -316,7 +323,7 @@ impl Engine {
         }
         for i in 0..circuit.resistors.len() {
             check_abort(abort)?;
-            if !circuit.resistors.noisy[i]
+            if !circuit.resistor_noise_enabled(i)
                 || Self::bsim4_owns_periodic_resistor_noise(circuit, &circuit.resistors.names[i])
                 || excluded(&circuit.resistors.names[i])
             {
@@ -403,7 +410,8 @@ impl Engine {
             .map_err(|e| error(e.to_string()))?;
         for i in 0..circuit.resistor_branches.len() {
             check_abort(abort)?;
-            if !circuit.resistor_branches.noisy[i] || excluded(&circuit.resistor_branches.names[i])
+            if !circuit.branch_resistor_noise_enabled(i)
+                || excluded(&circuit.resistor_branches.names[i])
             {
                 continue;
             }
@@ -473,6 +481,7 @@ impl Engine {
 
     fn quasi_periodic_native_noise(
         &self,
+        circuit: &CircuitData,
         solver: &mut HbSolver,
         point: &QpssOperatingPoint,
         grid: Arc<QuasiPeriodicGrid>,
@@ -489,6 +498,7 @@ impl Engine {
                 |phase, count, devices, solution, remaining| {
                     let frames = frames.get_or_insert_with(|| {
                         NativeNoiseWaveforms::new(
+                            circuit,
                             self.config.temperature,
                             remaining.max_result_values,
                         )

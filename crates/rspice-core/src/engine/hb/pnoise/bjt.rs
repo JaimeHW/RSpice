@@ -151,7 +151,8 @@ fn scaled_native_density(
 }
 
 /// Physical native mechanisms independent of the orbit's sampling coordinates.
-pub(in crate::engine::hb) struct NativeNoiseWaveforms {
+pub(in crate::engine::hb) struct NativeNoiseWaveforms<'a> {
+    circuit: &'a CircuitData,
     indices: HashMap<(NoiseSourceIdentity, usize, usize), usize>,
     pub(in crate::engine::hb) waveforms: Vec<NativeNoiseWaveform>,
     pub(in crate::engine::hb) correlated: Vec<NativeCorrelatedNoiseWaveform>,
@@ -161,9 +162,14 @@ pub(in crate::engine::hb) struct NativeNoiseWaveforms {
     ambient: Value,
     value_limit: usize,
 }
-impl NativeNoiseWaveforms {
-    pub(in crate::engine::hb) fn new(ambient: Value, value_limit: usize) -> Self {
+impl<'a> NativeNoiseWaveforms<'a> {
+    pub(in crate::engine::hb) fn new(
+        circuit: &'a CircuitData,
+        ambient: Value,
+        value_limit: usize,
+    ) -> Self {
         Self {
+            circuit,
             indices: HashMap::new(),
             waveforms: Vec::new(),
             correlated: Vec::new(),
@@ -190,6 +196,9 @@ impl NativeNoiseWaveforms {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }
+            if self.circuit.device_is_noiseless(&bjt.name) {
+                continue;
+            }
             if Engine::append_bjt_noise_sources(
                 bjt,
                 solution,
@@ -207,6 +216,9 @@ impl NativeNoiseWaveforms {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }
+            if self.circuit.device_is_noiseless(&device.name) {
+                continue;
+            }
             let sources = Engine::collect_bsim3v3_noise_sources(device)?;
             for source in &sources {
                 self.temperatures
@@ -217,6 +229,9 @@ impl NativeNoiseWaveforms {
         for device in bsim4 {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
+            }
+            if self.circuit.device_is_noiseless(&device.name) {
+                continue;
             }
             let (sources, mut pairs) =
                 Engine::collect_bsim4_periodic_noise_sources(device, solution)?;
@@ -301,6 +316,9 @@ impl NativeNoiseWaveforms {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }
+            if self.circuit.device_is_noiseless(&device.name) {
+                continue;
+            }
             Engine::append_classic_mos_noise_sources(
                 device,
                 engine.config.spice_dialect,
@@ -311,6 +329,9 @@ impl NativeNoiseWaveforms {
         for device in vdmoses {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
+            }
+            if self.circuit.device_is_noiseless(&device.name) {
+                continue;
             }
             Engine::append_vdmos_noise_sources(device, solution, &mut self.elementary)?;
         }
@@ -469,13 +490,17 @@ pub(in crate::engine::hb) fn sampled_noise_sources(
 impl Engine {
     pub(in crate::engine::hb) fn native_periodic_noise_sources(
         &self,
+        circuit: &CircuitData,
         solver: &mut HbSolver,
         state: &HbSolverState,
         ambient: Value,
         abort: &dyn AbortSignal,
     ) -> Result<Vec<PeriodicNoiseSource>, SimulationError> {
-        let mut frames =
-            NativeNoiseWaveforms::new(ambient, self.config.resource_limits.max_result_values);
+        let mut frames = NativeNoiseWaveforms::new(
+            circuit,
+            ambient,
+            self.config.resource_limits.max_result_values,
+        );
         solver
             .visit_native_noise_samples(state, abort, |time, count, devices, solution| {
                 frames

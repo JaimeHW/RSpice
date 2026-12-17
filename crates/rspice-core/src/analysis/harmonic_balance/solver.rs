@@ -1244,17 +1244,19 @@ pub struct HbSolver {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum NonlinearNoiseTemperature {
+    Disabled,
     Ambient,
     Offset(Value),
     Absolute(Value),
 }
 
 impl NonlinearNoiseTemperature {
-    fn resolve(self, ambient: Value) -> Value {
+    fn resolve(self, ambient: Value) -> Option<Value> {
         match self {
-            Self::Ambient => ambient,
-            Self::Offset(offset) => ambient + offset,
-            Self::Absolute(temperature) => temperature,
+            Self::Disabled => None,
+            Self::Ambient => Some(ambient),
+            Self::Offset(offset) => Some(ambient + offset),
+            Self::Absolute(temperature) => Some(temperature),
         }
     }
 }

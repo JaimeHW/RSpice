@@ -62,6 +62,7 @@ impl HbSolver {
         name: impl Into<String>,
         device: NonlinearDeviceInstance,
         junction: crate::device::semiconductor::ResolvedDiodeJunction,
+        noiseless: bool,
     ) {
         self.add_wrapped_nonlinear_device_with_noise_temperature(
             name,
@@ -70,7 +71,11 @@ impl HbSolver {
                 switch_branch: None,
                 resolved_diode_junction: Some(junction),
             },
-            NonlinearNoiseTemperature::Ambient,
+            if noiseless {
+                NonlinearNoiseTemperature::Disabled
+            } else {
+                NonlinearNoiseTemperature::Ambient
+            },
         );
     }
 
@@ -121,6 +126,19 @@ impl HbSolver {
         self.nonlinear_devices.push(device);
         self.nonlinear_device_names.push(name.into());
         self.nonlinear_noise_temperatures.push(noise_temperature);
+    }
+
+    /// Disabling a source leaves the carrier and its physical Jacobian intact.
+    pub(crate) fn disable_nonlinear_noise_where(&mut self, quiet: impl Fn(&str) -> bool) {
+        for (name, noise) in self
+            .nonlinear_device_names
+            .iter()
+            .zip(&mut self.nonlinear_noise_temperatures)
+        {
+            if quiet(name) {
+                *noise = NonlinearNoiseTemperature::Disabled;
+            }
+        }
     }
 
     /// Add a diode for Newton iteration

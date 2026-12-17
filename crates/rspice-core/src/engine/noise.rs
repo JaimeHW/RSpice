@@ -32,6 +32,39 @@ use std::collections::BTreeMap;
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
 
+impl CircuitData {
+    /// The builder records both model and instance NOISELESS by the authored
+    /// device name. Use that name before expanding any noise mechanisms.
+    pub(in crate::engine) fn device_is_noiseless(&self, name: &str) -> bool {
+        if self.noiseless_devices.is_empty() {
+            return false;
+        }
+        if name.bytes().any(|b| b.is_ascii_lowercase()) {
+            self.noiseless_devices.contains(&name.to_ascii_uppercase())
+        } else {
+            self.noiseless_devices.contains(name)
+        }
+    }
+
+    pub(in crate::engine) fn resistor_noise_enabled(&self, index: usize) -> bool {
+        // A semiconductor's materialized series resistor belongs to that
+        // device, even though its internal resistor name differs.
+        let owner = self
+            .resistors
+            .device_owners
+            .get(index)
+            .and_then(Option::as_deref)
+            .or_else(|| self.resistors.names.get(index).map(String::as_str));
+        self.resistors.noisy.get(index).copied().unwrap_or(true)
+            && !owner.is_some_and(|name| self.device_is_noiseless(name))
+    }
+
+    pub(in crate::engine) fn branch_resistor_noise_enabled(&self, index: usize) -> bool {
+        self.resistor_branches.noisy[index]
+            && !self.device_is_noiseless(&self.resistor_branches.names[index])
+    }
+}
+
 /// The least squared gain input-referred noise divides by: N_MINGAIN in
 /// ngspice-46 (`noisedef.h`) and Xyce 7.10, and the floor QSPICE applies.
 const MIN_NOISE_GAIN_SQUARED: Value = 1.0e-20;
@@ -2660,7 +2693,7 @@ impl Engine {
         // Resistor thermal noise (4kT/R) and model-card flicker noise
         // (resnoise.c), both gated by the per-instance `noisy` switch.
         for (i, stamp) in circuit.resistors.stamps.iter().enumerate() {
-            if !circuit.resistors.noisy.get(i).copied().unwrap_or(true) {
+            if !circuit.resistor_noise_enabled(i) {
                 continue;
             }
             let name = circuit
@@ -2741,7 +2774,7 @@ impl Engine {
         // model-card flicker is evaluated from that retained branch solution
         // without reconstructing current through a reciprocal conductance.
         for i in 0..circuit.resistor_branches.len() {
-            if !circuit.resistor_branches.noisy[i] {
+            if !circuit.branch_resistor_noise_enabled(i) {
                 continue;
             }
             let name = &circuit.resistor_branches.names[i];
@@ -3022,13 +3055,9 @@ impl Engine {
 
         // A device built from a `noiseless` model card contributes nothing.
         if !circuit.noiseless_devices.is_empty() {
-            let quiet = |device: &str| {
-                circuit
-                    .noiseless_devices
-                    .contains(&device.to_ascii_uppercase())
-            };
-            noise_sources.retain(|source| !quiet(&source.identity.device));
-            correlated_noise_sources.retain(|pair| !quiet(&pair.identity.device));
+            noise_sources.retain(|source| !circuit.device_is_noiseless(&source.identity.device));
+            correlated_noise_sources
+                .retain(|pair| !circuit.device_is_noiseless(&pair.identity.device));
         }
         let elementary_absolute_temperatures = noise_sources
             .iter()
