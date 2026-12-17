@@ -925,6 +925,9 @@ impl Engine {
 
         let has_xyce_drift = vdmos.xyce_level18
             && (vdmos.xyce_drift_param_a > 0.0 || vdmos.xyce_drift_param_b > 0.0);
+        // Like ngspice vdmosset.c, RQ/VQ modulates the existing RD branch.
+        // Neither creates a drain node on its own. Resistances at or below
+        // the native series cutoff collapse to a short.
         let has_drain_resistance = vdmos.rd.is_finite() && vdmos.rd > 1e-12;
         let drain_drift = if has_xyce_drift {
             if has_drain_resistance {

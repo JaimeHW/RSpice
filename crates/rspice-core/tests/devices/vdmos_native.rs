@@ -2782,6 +2782,43 @@ const PVDMOS_QUASI_SATURATION_NOISE_NGSPICE46: [[f64; 6]; 6] = [
 ];
 
 #[test]
+fn ngspice_vdmos_quasi_saturation_requires_rd_and_freezes_it_in_ac() {
+    let engine = Engine::new(SimulationConfig {
+        spice_dialect: SpiceDialect::Ngspice,
+        ..Default::default()
+    });
+    for (rd, current, ac_slope, dc_slope) in [
+        ("", 2.5, 2.0, 2.0),
+        ("RD=0", 2.5, 2.0, 2.0),
+        // ngspice-46 freezes rd = RD + 2*Vd/(Vd+1) at the bias in AC.
+        // A DC perturbation also sees drd/dVd = 0.5 ohm/V here.
+        ("RD=1n", 0.741657386, 0.732739, 0.461018),
+    ] {
+        let deck = |v: f64| {
+            Netlist::parse(&format!(
+                "VDMOS quasi-saturation\nV1 d 0 DC {v} AC 1\nV2 g 0 4\nM1 d g 0 0 vd\n\
+                 .model vd VDMOS(VTO=1 KP=1 RQ=2 VQ=1 {rd})\n.end\n"
+            ))
+            .unwrap()
+        };
+        let id = |v| {
+            -engine
+                .run_dc_op(&deck(v))
+                .unwrap()
+                .branch_current_named("V1")
+                .unwrap()
+        };
+        let h = 1e-4;
+        let slope = (id(1.0 + h) - id(1.0 - h)) / (2.0 * h);
+        let ac = engine.run_ac(&deck(1.0), &[1.0]).unwrap();
+        let admittance = -ac_branch_current_named(&ac[0], "V1").re;
+        assert!((id(1.0) - current).abs() < 1e-5, "{rd}");
+        assert!((slope - dc_slope).abs() < 1e-4, "{rd}: {slope}");
+        assert!((admittance - ac_slope).abs() < 1e-5, "{rd}: {admittance}");
+    }
+}
+
+#[test]
 fn ngspice_vdmos_quasi_saturation_noise_matches_the_ngspice46_oracle() {
     assert_vdmos_noise_matches_ngspice46(
         "* vdmos noise with quasi-saturation\n\
