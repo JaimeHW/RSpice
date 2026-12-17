@@ -126,7 +126,7 @@ jobs:
           cargo test --locked -p rspice-results --no-default-features --lib
           cargo test --locked -p rspice-formats --no-default-features --lib
           cargo test --locked -p rspice-formats --no-default-features --features native-bundle --lib
-          cargo test --locked -p rspice-formats --no-default-features --features result-csv --lib
+          python3 tools/ci/checked_tests.py --require voltage_impulses=2 -- cargo test --locked -p rspice-formats --no-default-features --features result-csv --lib --test voltage_impulses
           cargo test --locked -p rspice-formats --no-default-features --features result-vcd --lib
           cargo test --locked -p rspice-formats --no-default-features --features result-digital --lib
           cargo test --locked -p rspice-formats --no-default-features --features result-digital,fst --lib
@@ -175,7 +175,11 @@ jobs:
           cache: test-linux
       - name: Test core units and integration tests
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
-        run: cargo test --locked -p rspice-core -p rspice-core-base -p rspice-core-netlist -p rspice-core-devices --no-fail-fast
+        run: >-
+          python3 tools/ci/checked_tests.py --require rspice_core --require rspice_core_base
+          --require rspice_core_netlist --require rspice_core_devices --
+          cargo test --locked -p rspice-core -p rspice-core-base -p rspice-core-netlist
+          -p rspice-core-devices --lib --tests --no-fail-fast
       - name: Conformance suite unit tests
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: >-
@@ -185,6 +189,12 @@ jobs:
           --test verilog_ams_semantics
           --test verilog_rnm_agreement --test verilog_mixed_benchmarks
           --no-fail-fast
+      - name: Vendored GF180 process kit
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: >-
+          python3 tools/ci/checked_tests.py --require process_kits=gf180mcu_runs_over_its_corners_and_monte_carlo_as_ngspice_does --
+          cargo test --locked --release -p rspice-conformance --test process_kits --
+          gf180mcu_runs_over_its_corners_and_monte_carlo_as_ngspice_does --exact
       - name: Oracle-free corpora (routine tier)
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: >-
@@ -294,7 +304,7 @@ jobs:
           cargo test --locked -p rspice-veriloga --no-default-features --features native,wasm-jit --test rust_codegen_feature
       - name: Execute generated Verilog-A WebAssembly with Wasmi
         run: |
-          cargo test --locked -p rspice-veriloga --no-default-features --features native,wasm-jit --lib wasm_jit::tests::
+          python3 tools/ci/checked_tests.py --require rspice_veriloga=wasm_jit::tests:: -- cargo test --locked -p rspice-veriloga --no-default-features --features native,wasm-jit --lib -- wasm_jit::tests::
       - name: Test remaining workspace crates
         run: >-
           cargo test --locked --workspace --no-fail-fast --features rspice-output/durable-file
@@ -324,9 +334,17 @@ jobs:
       - name: Test generated Verilog-A GUI contracts
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: >-
+          python3 tools/ci/checked_tests.py
+          --require rspice_app=a_built_in_veriloga_model_is_found_placed_and_runs
+          --require rspice_app_services=unresolved_generated_veriloga_bindings_survive_project_save_and_reload
+          --require rspice_app_services=a_project_from_before_the_current_binding_schema_does_not_load
+          --require rspice_design=every_compiled_model_materializes_and_round_trips_exactly
+          --require rspice_design=frozen_contract_rejects_identity_interface_and_parameter_tampering --
           cargo test --locked -p rspice-app -p rspice-app-services -p rspice-design
           --features generated-veriloga-catalog
-          --lib generated_veriloga
+          --lib --no-fail-fast -- generated_veriloga
+          a_built_in_veriloga_model_is_found_placed_and_runs
+          a_project_from_before_the_current_binding_schema_does_not_load
 
   generated-veriloga:
     name: Generated models & numerical qualification
@@ -343,15 +361,17 @@ jobs:
           cache: generated-veriloga
       - name: Check granular generated Verilog-A features
         env:
+          RUST_MIN_STACK: "67108864"
           RUSTFLAGS: -D warnings
         run: |
           cargo check --locked -p rspice-core --no-default-features --features veriloga-model-diode-cmc,veriloga-builtins-noise
           cargo check --locked -p rspice-core -p rspice-core-base -p rspice-core-netlist -p rspice-core-devices --features veriloga-builtins-base --all-targets
-          cargo test --locked -p rspice-core --features veriloga-model-diode-cmc --test generated generated_veriloga_feature_shards::
-          cargo test --locked -p rspice-core --features veriloga-model-diode-cmc,veriloga-builtins-noise --test generated -- generated_veriloga_feature_shards:: generated_veriloga_runtime::
-          cargo test --locked -p rspice-core --features veriloga-model-ekv-va,veriloga-model-ekv3-rf --test generated generated_veriloga_runtime::
+          python3 tools/ci/checked_tests.py --require generated=generated_veriloga_feature_shards:: -- cargo test --locked -p rspice-core --features veriloga-model-diode-cmc --test generated -- generated_veriloga_feature_shards::
+          python3 tools/ci/checked_tests.py --require generated=generated_veriloga_feature_shards:: --require generated=generated_veriloga_runtime:: -- cargo test --locked -p rspice-core --features veriloga-model-diode-cmc,veriloga-builtins-noise --test generated -- generated_veriloga_feature_shards:: generated_veriloga_runtime::
+          python3 tools/ci/checked_tests.py --require generated=generated_veriloga_runtime:: --require generated=ekv26_best_levels:: --require generated=ekv26_level260:: --require generated=ekv3_level301:: --require generated=generated_envelope:: -- cargo test --locked -p rspice-core --features veriloga-model-ekv-va,veriloga-model-ekv3-rf --test generated -- generated_veriloga_runtime:: ekv26_best_levels:: ekv26_level260:: ekv3_level301:: generated_envelope::
+          python3 tools/ci/checked_tests.py --require generated=angelov_transient:: --require generated=generated_bsimsoi461_routing:: --require generated=generated_envelope:: --require generated=generated_multiplicity:: -- cargo test --locked -p rspice-core --features veriloga-model-angelov-gan,veriloga-model-bsimsoi-va --test generated -- angelov_transient:: generated_bsimsoi461_routing:: generated_envelope:: generated_multiplicity::
           cargo test --locked -p rspice-core --features veriloga-model-diode-cmc,veriloga-builtins-noise --test transient_noise_veriloga
-          cargo test --locked -p rspice-core --features veriloga-model-vbic13,veriloga-model-vbic13-3t-et,veriloga-model-vbic13-4t,veriloga-builtins-noise --test generated compact_model_routing::
+          python3 tools/ci/checked_tests.py --require generated=compact_model_routing:: -- cargo test --locked -p rspice-core --features veriloga-model-vbic13,veriloga-model-vbic13-3t-et,veriloga-model-vbic13-4t,veriloga-builtins-noise --test generated -- compact_model_routing::
           cargo check --locked -p rspice-core --features veriloga-model-hisimhv-va,veriloga-builtins-noise
       # One model per build, as a `--features veriloga-model-<name>` build
       # compiles them: a unit gated on one model can lean on an import only
@@ -521,6 +541,24 @@ jobs:
       - name: Unit tests
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: cargo core-lib-test --locked
+      - name: Windows operating system identification
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: >-
+          python tools/ci/checked_tests.py --require analyses=oscompiled_names_the_build_system_as_ngspice_does --
+          cargo test --locked -p rspice-core --test analyses -- oscompiled_names_the_build_system_as_ngspice_does
+      - name: Windows ngspice executable selection
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: >-
+          python tools/ci/checked_tests.py --require ngspice_oracle_audit=prefers_sibling_console_binary
+          --require ngspice_oracle_audit=without_sibling_console_is_rejected --
+          cargo test --locked -p rspice-conformance --test ngspice_oracle_audit -- audit_windows_gui_ngspice_exe
+      - name: Windows store locking, replacement and volume monitoring
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: >-
+          python tools/ci/checked_tests.py --require rspice_results_store=lock_tests::
+          --require rspice_results_store=is_replaced_from_the_source
+          --require rspice_results_store=watch_tests:: --
+          cargo test --locked -p rspice-results-store --lib
       - name: Output tests
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: cargo test --locked -p rspice-output --features rspice-output/durable-file
@@ -1203,5 +1241,6 @@ jobs:
       - name: Test host feature shard
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' && matrix.target == '' }}
         run: >-
+          ${{ matrix.package == 'rspice-core' && 'python3 tools/ci/checked_tests.py --require rspice_core --' || '' }}
           cargo test --locked -p ${{ matrix.package }} ${{ matrix.features }}
-          ${{ matrix.package == 'rspice-conformance' && '--lib' || '' }}
+          ${{ matrix.package == 'rspice-conformance' && '--lib' || matrix.package == 'rspice-core' && '--lib --tests' || '' }}
