@@ -1140,6 +1140,7 @@ pub use self::{
         xyce_restart_schedule_is_due,
     },
 };
+pub use checkpoint::TransientFftHistory;
 use checkpoint::{
     AcceptedIntegrationRuntime, AcceptedIntegrationRuntimeCapture,
     AcceptedIntegrationRuntimeCheckpoint, AcceptedIntegrationRuntimeTarget,
@@ -1394,6 +1395,7 @@ struct ScheduledCheckpointIdentity<'a> {
 /// The accepted point it captures.
 #[derive(Clone, Copy)]
 struct ScheduledCheckpointState<'a> {
+    fft_history: Option<&'a TransientFftHistory>,
     solution: &'a [Value],
     /// The last row the run published, from another solution than
     /// `solution`, which a checkpoint taken here carries.
@@ -4937,6 +4939,7 @@ impl Engine {
             floor_grid,
         } = integration;
         let ScheduledCheckpointState {
+            fft_history,
             solution,
             published,
             circuit,
@@ -5081,6 +5084,7 @@ impl Engine {
             Some(lte_estimator),
         )
         .map_err(SimulationError::Circuit)?
+        .with_fft_history(fft_history.cloned())
         .with_published_row(
             published
                 .map(checkpoint::PublishedRow::last_of)
@@ -8206,6 +8210,29 @@ impl Engine {
         // The t=0/resume-time scheduled capture must observe every accepted
         // controller, history, and solver-policy owner. Capturing earlier
         // would authenticate a partially initialized continuation phase.
+        let fft_prefix = resume.and_then(TransientCheckpoint::fft_history);
+        let mut fft_recorder = fft::HistoryRecorder::new(
+            self,
+            netlist,
+            &result,
+            resume_time,
+            requested_stop,
+            !scheduled_checkpoint_times.is_empty(),
+            final_checkpoint_retention.is_retained(),
+            fft_prefix,
+        )?;
+        let mut fft_history = fft::HistoryRecorder::accepted(
+            &mut fft_recorder,
+            &rows,
+            &result,
+            netlist,
+            Self::scheduled_checkpoint_is_due(
+                scheduled_checkpoint_times,
+                scheduled_checkpoint_cursor,
+                resume_time,
+            ),
+            abort,
+        )?;
         let runtime_resume_blockers =
             Self::exact_integration_runtime_resume_blockers(&circuit, accepted_interval_count);
         let damped_status_checkpoint = xyce_damped_status
@@ -8230,6 +8257,7 @@ impl Engine {
                 simulation_identity: &simulation_identity,
             },
             ScheduledCheckpointState {
+                fft_history: fft_history.as_ref(),
                 solution: &solution,
                 published: published_row_is_not_restart_state.then(|| rows.published(&result)),
                 circuit: &circuit,
@@ -13504,6 +13532,16 @@ impl Engine {
                     } else {
                         None
                     };
+                    if fft_recorder.is_some() {
+                        fft_history = fft::HistoryRecorder::accepted(
+                            &mut fft_recorder,
+                            &rows,
+                            &result,
+                            netlist,
+                            checkpoint_due || stops_at_capture || t >= requested_stop,
+                            abort,
+                        )?;
+                    }
                     self.capture_scheduled_checkpoint_if_due(
                         ScheduledCheckpointPoint {
                             scheduled_times: scheduled_checkpoint_times,
@@ -13521,6 +13559,7 @@ impl Engine {
                             simulation_identity: &simulation_identity,
                         },
                         ScheduledCheckpointState {
+                            fft_history: fft_history.as_ref(),
                             solution: &solution,
                             published: published_row_is_not_restart_state
                                 .then(|| rows.published(&result)),
@@ -14591,6 +14630,16 @@ impl Engine {
             } else {
                 None
             };
+            if fft_recorder.is_some() {
+                fft_history = fft::HistoryRecorder::accepted(
+                    &mut fft_recorder,
+                    &rows,
+                    &result,
+                    netlist,
+                    checkpoint_due || stops_at_capture || t >= requested_stop,
+                    abort,
+                )?;
+            }
             self.capture_scheduled_checkpoint_if_due(
                 ScheduledCheckpointPoint {
                     scheduled_times: scheduled_checkpoint_times,
@@ -14608,6 +14657,7 @@ impl Engine {
                     simulation_identity: &simulation_identity,
                 },
                 ScheduledCheckpointState {
+                    fft_history: fft_history.as_ref(),
                     solution: &solution,
                     published: published_row_is_not_restart_state.then(|| rows.published(&result)),
                     circuit: &circuit,
@@ -14972,6 +15022,7 @@ impl Engine {
                     Some(&lte_estimator),
                 )
                 .map_err(SimulationError::Circuit)?
+                .with_fft_history(fft_history)
                 .with_published_row(
                     published_row_is_not_restart_state
                         .then(|| checkpoint::PublishedRow::last_of(rows.published(&result)))
@@ -14993,8 +15044,20 @@ impl Engine {
         }
         if rows.keeps_rows() {
             // A steady-state window ends the run early, and its spectrum is the window's.
-            let fft_stop = if steady_ended { t } else { requested_stop };
-            result.fft_results = fft::evaluate(self, netlist, &result, fft_stop, abort)?;
+            let interrupted = state_capture.is_some()
+                && t > 0.0
+                && t < requested_stop
+                && netlist
+                    .fft_analyses
+                    .iter()
+                    .all(|card| card.stop.is_none_or(|stop| stop <= t));
+            let fft_stop = if steady_ended || interrupted {
+                t
+            } else {
+                requested_stop
+            };
+            result.fft_results =
+                fft::evaluate_with_history(self, netlist, &result, fft_stop, fft_prefix, abort)?;
         }
         retained_result_values =
             Self::transient_result_value_count(&result).saturating_add(rows.unfilled_values());

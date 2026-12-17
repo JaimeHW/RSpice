@@ -45,10 +45,12 @@ mod bsim3;
 mod bsim4;
 mod capacitor_sdt;
 mod edge;
+mod fft_history;
 mod floor_march;
 mod mixed;
 mod mosfet;
 mod published_row;
+pub use fft_history::TransientFftHistory;
 #[cfg(test)]
 mod record_limit_tests;
 mod requested;
@@ -548,6 +550,7 @@ pub struct TransientCheckpoint {
     /// `solution`, the restart state (see `published_row.rs`). `None` where
     /// the published row is the restart state.
     published_row: Option<PublishedRow>,
+    fft_history: Option<TransientFftHistory>,
 
     cap_v_prev: Vec<Value>,
     cap_v_prev_prev: Vec<Value>,
@@ -5339,6 +5342,9 @@ impl TransientCheckpoint {
         requested::validate(requested::LANDINGS, &self.requested_landings, self.time)?;
         floor_march::validate(&self.floor_grid, self.time)?;
         published_row::validate(self.published_row.as_ref())?;
+        if let Some(history) = &self.fft_history {
+            history.validate(self.time)?;
+        }
         if !self.time.is_finite() || self.time < 0.0 {
             return Err("checkpoint time must be finite and non-negative".to_string());
         }
@@ -6261,6 +6267,7 @@ impl TransientCheckpoint {
             vcd_files: vcd::capture(circuit),
             floor_grid,
             published_row: None,
+            fft_history: None,
             cap_v_prev: circuit.capacitors.v_prev.clone(),
             cap_v_prev_prev: circuit.capacitors.v_prev_prev.clone(),
             cap_v_prev_prev_prev: circuit.capacitors.v_prev_prev_prev.clone(),
@@ -7115,6 +7122,17 @@ impl TransientCheckpoint {
         self.published_row.as_ref()
     }
 
+    /// Windowed samples accepted through this checkpoint, for a result
+    /// sink that will read back only the resumed portion of the run.
+    pub fn fft_history(&self) -> Option<&TransientFftHistory> {
+        self.fft_history.as_ref()
+    }
+
+    pub(super) fn with_fft_history(mut self, history: Option<TransientFftHistory>) -> Self {
+        self.fft_history = history;
+        self
+    }
+
     /// Carry the row the run published at the checkpoint time, taken where it
     /// did not come from the restart state.
     pub(super) fn with_published_row(mut self, row: Option<PublishedRow>) -> Self {
@@ -7403,6 +7421,9 @@ impl TransientCheckpoint {
         count = count.saturating_add(vcd::retained_values(&self.vcd_files));
         count = count.saturating_add(floor_march::retained_values(&self.floor_grid));
         count = count.saturating_add(published_row::retained_values(self.published_row.as_ref()));
+        if let Some(history) = &self.fft_history {
+            count = count.saturating_add(history.retained_values());
+        }
         for instance in &self.xspice_instance_states {
             count = count
                 .saturating_add(2)
@@ -8163,6 +8184,9 @@ impl TransientCheckpoint {
         vcd::write(&mut out, &self.vcd_files, abort)?;
         floor_march::write(&mut out, &self.floor_grid);
         published_row::write(&mut out, self.published_row.as_ref(), abort)?;
+        if let Some(history) = &self.fft_history {
+            history.write(&mut out, abort)?;
+        }
         check_checkpoint_abort(abort)?;
         Ok(out)
     }
@@ -8581,6 +8605,7 @@ impl TransientCheckpoint {
         let vcd_files = vcd::read(lines, budget)?;
         let floor_grid = floor_march::read(lines)?;
         let published_row = published_row::read(lines, budget)?;
+        let fft_history = fft_history::read(lines, budget, time)?;
         if let Some(extra) = lines.find(|line| !line.trim().is_empty()) {
             return Err(format!("checkpoint has trailing content: '{extra}'"));
         }
@@ -8614,6 +8639,7 @@ impl TransientCheckpoint {
             vcd_files,
             floor_grid,
             published_row,
+            fft_history,
             cap_v_prev: cap_iter.next().unwrap(),
             cap_v_prev_prev: cap_iter.next().unwrap(),
             cap_v_prev_prev_prev: cap_iter.next().unwrap(),
@@ -10774,6 +10800,7 @@ mod tests {
             requested_landings: Vec::new(),
             vcd_files: Vec::new(),
             published_row: None,
+            fft_history: None,
             floor_grid: super::super::FloorLandingGrid::default(),
             cap_v_prev: vec![0.1, -0.2],
             cap_v_prev_prev: vec![0.09, -0.19],

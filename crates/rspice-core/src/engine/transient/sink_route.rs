@@ -350,11 +350,25 @@ impl Engine {
         tstop: Value,
         abort: &dyn AbortSignal,
     ) -> Result<(), SimulationError> {
+        self.finish_transient_from_rows_with_history(netlist, result, tstop, None, abort)
+    }
+
+    /// Like [`Self::finish_transient_from_rows`] when the store was
+    /// opened on a resumed segment and may lack pre-checkpoint rows.
+    pub fn finish_transient_from_rows_with_history(
+        &self,
+        netlist: &Netlist,
+        result: &mut TransientResult,
+        tstop: Value,
+        prefix: Option<&super::TransientFftHistory>,
+        abort: &dyn AbortSignal,
+    ) -> Result<(), SimulationError> {
         let engine = self.resolved_for_netlist(netlist);
         // A `.FFT` card may transform a lead power.
         let requests = lead_power::requested_lead_power(netlist)?;
         lead_power::record_lead_power(&requests, result);
-        result.fft_results = fft::evaluate(&engine, netlist, result, tstop, abort)?;
+        result.fft_results =
+            fft::evaluate_with_history(&engine, netlist, result, tstop, prefix, abort)?;
         Ok(())
     }
 

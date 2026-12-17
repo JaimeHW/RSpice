@@ -14,6 +14,9 @@ use std::f64::consts::PI;
 #[cfg(test)]
 mod current_impulse_tests;
 mod current_impulses;
+mod history;
+use super::checkpoint::TransientFftHistory;
+pub(super) use history::HistoryRecorder;
 mod window;
 mod window_derivatives;
 
@@ -91,10 +94,22 @@ pub(super) fn evaluate(
     transient_stop: Value,
     abort: &dyn AbortSignal,
 ) -> Result<Vec<TransientFftResult>, SimulationError> {
+    evaluate_with_history(engine, netlist, result, transient_stop, None, abort)
+}
+
+pub(super) fn evaluate_with_history(
+    engine: &Engine,
+    netlist: &Netlist,
+    result: &TransientResult,
+    transient_stop: Value,
+    prefix: Option<&TransientFftHistory>,
+    abort: &dyn AbortSignal,
+) -> Result<Vec<TransientFftResult>, SimulationError> {
     if netlist.fft_analyses.is_empty() {
         return Ok(Vec::new());
     }
     validate_history(result)?;
+    let prefix = history::matching(prefix, netlist, transient_stop, result.time[0])?;
     let mut planner = FftPlanner::<Value>::new();
     let mode = netlist.options.fft_mode.unwrap_or_default();
     let accurate_sampling = uses_accurate_sampling(netlist);
@@ -126,6 +141,7 @@ pub(super) fn evaluate(
             &result.time,
             &values,
             Some((netlist, result)),
+            prefix.map(|p| p.samples[index].as_slice()),
             transient_stop,
             &mut planner,
             engine.config.resource_limits.max_result_values,
@@ -194,6 +210,19 @@ impl Engine {
         transient_stop: Value,
         history: (Value, Value),
     ) -> Result<Option<TransientFftStream>, SimulationError> {
+        self.transient_fft_stream_with_history(netlist, shell, transient_stop, history, None)
+    }
+
+    /// As [`Self::transient_fft_stream`], including samples held by the
+    /// checkpoint when the store begins at the resumed row.
+    pub fn transient_fft_stream_with_history(
+        &self,
+        netlist: &Netlist,
+        shell: &TransientResult,
+        transient_stop: Value,
+        history: (Value, Value),
+        prefix: Option<&TransientFftHistory>,
+    ) -> Result<Option<TransientFftStream>, SimulationError> {
         if shell.current_impulses.is_some()
             || shell.voltage_impulses.is_some()
             || (0..netlist.fft_analyses.len()).any(|index| {
@@ -203,6 +232,12 @@ impl Engine {
             return Ok(None);
         }
         let engine = self.resolved_for_netlist(netlist);
+        let prefix = history::matching(prefix, netlist, transient_stop, history.0)?;
+        let history = if prefix.is_some() {
+            (0.0, history.1)
+        } else {
+            history
+        };
         let mode = netlist.options.fft_mode.unwrap_or_default();
         let mut cards = Vec::new();
         cards
@@ -211,7 +246,8 @@ impl Engine {
         for (index, analysis) in netlist.fft_analyses.iter().enumerate() {
             validate_request(index, analysis, transient_stop)?;
             let status = record_status(analysis, transient_stop, history);
-            let record = UniformRecord::new(index, analysis, mode, transient_stop, &status)?;
+            let mut record = UniformRecord::new(index, analysis, mode, transient_stop, &status)?;
+            record.seed(prefix.map(|p| p.samples[index].as_slice()));
             cards.push(FftCard {
                 status,
                 output: None,
@@ -410,6 +446,7 @@ fn evaluate_one(
     time: &[Value],
     values: &[Value],
     current_record: Option<(&Netlist, &TransientResult)>,
+    prefix: Option<&[Value]>,
     transient_stop: Value,
     planner: &mut FftPlanner<Value>,
     max_values: usize,
@@ -429,7 +466,8 @@ fn evaluate_one(
     let start = analysis.start.unwrap_or(0.0);
     let stop = analysis.stop.unwrap_or(transient_stop);
     let history_stop = *time.last().expect("validated non-empty history");
-    let status = record_status(analysis, transient_stop, (time[0], history_stop));
+    let history_start = if prefix.is_some() { 0.0 } else { time[0] };
+    let status = record_status(analysis, transient_stop, (history_start, history_stop));
     let impulses = if status.is_complete()
         && let Some((netlist, result)) = current_record
     {
@@ -458,6 +496,7 @@ fn evaluate_one(
     };
 
     let mut record = UniformRecord::new(index, analysis, mode, transient_stop, &status)?;
+    record.seed(prefix);
     record.push(time, values, abort)?;
     transform(
         index,
@@ -547,6 +586,16 @@ impl UniformRecord {
             previous: None,
             input,
         })
+    }
+
+    fn seed(&mut self, prefix: Option<&[Value]>) {
+        if self.complete
+            && let Some(samples) = prefix
+        {
+            self.sample = samples.len();
+            self.input
+                .extend(samples.iter().map(|&v| Complex::new(v, 0.0)));
+        }
     }
 
     fn time(&self, sample: usize) -> Value {
@@ -1171,6 +1220,83 @@ mod tests {
     use crate::netlist::FftOutput;
 
     #[test]
+    fn checkpoint_fft_prefix_restores_on_and_off_grid_without_the_first_store() {
+        use crate::engine::{TransientCheckpoint, TransientStartupMode};
+        let netlist = Netlist::parse(
+            "* Distorted tone\nB1 in 0 V=sin(2*pi*1k*time)+0.1*sin(2*pi*3k*time)\n\
+             R1 in 0 1k\n.tran 1u 2m\n.fft V(in) np=128 format=unorm window=rect freq=1k\n.end\n",
+        )
+        .unwrap();
+        let engine = Engine::default();
+        let check = |fft: &TransientFftResult, carrier: usize| {
+            assert!(fft.status.is_complete(), "{:?}", fft.status);
+            let db = 20.0 * (fft.bins[carrier * 3].magnitude / fft.bins[carrier].magnitude).log10();
+            assert!((db + 20.0).abs() < 1e-3, "THD = {db} dB");
+        };
+        for seam in [1e-3, 1.0037e-3] {
+            let (prefix, end) = engine
+                .run_tran_checkpointed_at_with_startup_mode_and_abort(
+                    &netlist,
+                    (2e-3, 1e-6),
+                    seam,
+                    TransientStartupMode::OperatingPoint,
+                    &NoAbort,
+                )
+                .unwrap();
+            if seam == 1e-3 {
+                check(&prefix.fft_results[0], 1);
+            }
+            let text = end.into_checkpoint().unwrap().to_text();
+            let checkpoint = TransientCheckpoint::from_text(&text).unwrap();
+            assert!(checkpoint.fft_history().is_some());
+            let (resumed, _) = engine
+                .run_tran_resume_with_abort(&netlist, &checkpoint, 2e-3, 1e-6, &NoAbort)
+                .unwrap();
+            assert_eq!(resumed.time[0], seam);
+            check(&resumed.fft_results[0], 2);
+            let mut stream = engine
+                .transient_fft_stream_with_history(
+                    &netlist,
+                    &resumed,
+                    2e-3,
+                    (seam, 2e-3),
+                    checkpoint.fft_history(),
+                )
+                .unwrap()
+                .unwrap();
+            stream.rows(&netlist, &resumed, &NoAbort).unwrap();
+            assert_eq!(
+                stream.finish(&netlist, &NoAbort).unwrap(),
+                resumed.fft_results
+            );
+            let plain = text.split_once("fft_history 1 ").unwrap().0;
+            assert!(
+                TransientCheckpoint::from_text(plain)
+                    .unwrap()
+                    .fft_history()
+                    .is_none()
+            );
+            assert!(
+                TransientCheckpoint::from_text(&text.replace("fft_history 1 ", "fft_history 7 "))
+                    .is_err()
+            );
+            let mut wrong = netlist.clone();
+            wrong.fft_analyses[0].window = FftWindow::Hann;
+            assert!(
+                engine
+                    .transient_fft_stream_with_history(
+                        &wrong,
+                        &resumed,
+                        2e-3,
+                        (seam, 2e-3),
+                        checkpoint.fft_history(),
+                    )
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
     fn all_symmetric_windows_are_finite_and_have_positive_gain() {
         let windows = [
             FftWindow::Rectangular,
@@ -1349,6 +1475,7 @@ mod tests {
             "voltage",
             &time,
             &values,
+            None,
             None,
             1.0,
             &mut planner,

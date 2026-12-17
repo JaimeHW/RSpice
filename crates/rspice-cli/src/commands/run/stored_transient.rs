@@ -57,6 +57,7 @@ pub(super) struct StoredTransient {
 
 /// The rows of one transient in its store.
 pub(super) struct StoredRows {
+    fft_prefix: Option<rspice_core::engine::TransientFftHistory>,
     store: RunStore,
     reader: SegmentReader<FileIo>,
     targets: Vec<SlotTarget>,
@@ -428,6 +429,7 @@ pub(super) fn run_with<T: StoreRunEnd>(
     let stored = StoredTransient {
         shell,
         rows: StoredRows {
+            fft_prefix: resume.and_then(|checkpoint| checkpoint.fft_history().cloned()),
             parameters: instance_parameters(&reader),
             store,
             reader,
@@ -672,10 +674,11 @@ impl StoredTransient {
         }
         self.rows.parameters = parameters;
         ctx.engine
-            .finish_transient_from_rows(
+            .finish_transient_from_rows_with_history(
                 ctx.netlist,
                 &mut self.shell,
                 tstop,
+                self.rows.fft_prefix.as_ref(),
                 &crate::abort::ProcessAbort,
             )
             .map_err(|source| CliError::CoreSimulationError {
@@ -1096,15 +1099,17 @@ impl StoredTransient {
             return Ok(None);
         };
         let cancelled = || super::cancellation_cli_error(ctx.args.timeout);
-        let mut stream =
-            match ctx
-                .engine
-                .transient_fft_stream(netlist, &self.shell, tstop, (first, last))
-            {
-                Ok(Some(stream)) => stream,
-                Err(rspice_core::SimulationError::Aborted) => return Err(cancelled()),
-                Ok(None) | Err(_) => return Ok(None),
-            };
+        let mut stream = match ctx.engine.transient_fft_stream_with_history(
+            netlist,
+            &self.shell,
+            tstop,
+            (first, last),
+            self.rows.fft_prefix.as_ref(),
+        ) {
+            Ok(Some(stream)) => stream,
+            Err(rspice_core::SimulationError::Aborted) => return Err(cancelled()),
+            Ok(None) | Err(_) => return Ok(None),
+        };
         let spans = self.rows.reader.chunk_spans().collect::<Vec<_>>();
         for (first, count) in spans {
             self.rows.fill(&mut self.shell, first, count as u64)?;
