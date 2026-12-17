@@ -182,17 +182,14 @@ fn required_kits() -> Option<&'static (PathBuf, PathBuf)> {
     }))
 }
 
-fn ihp_root() -> Option<PathBuf> {
+fn ihp_root() -> Result<PathBuf, String> {
     if let Some((_, ihp)) = required_kits() {
-        return Some(ihp.clone());
+        return Ok(ihp.clone());
     }
     if !compiles_verilog_a() {
-        println!("IHP SG13G2 skipped: missing Verilog-A compiler (feature verilog-digital)");
-        return None;
+        return Err("missing Verilog-A compiler (feature verilog-digital)".into());
     }
     fetched_ihp()
-        .inspect_err(|why| println!("IHP SG13G2 skipped: {why}"))
-        .ok()
 }
 
 #[test]
@@ -213,8 +210,12 @@ fn sky130_runs_over_its_corners_and_monte_carlo_as_ngspice_does() {
 
 #[test]
 fn ihp_sg13g2_runs_its_own_verilog_a_over_its_corners_and_monte_carlo_as_ngspice_does() {
-    let Some(root) = ihp_root() else {
-        return;
+    let root = match ihp_root() {
+        Ok(root) => root,
+        Err(why) => {
+            println!("IHP SG13G2 skipped: {why}");
+            return;
+        }
     };
     let kit = Kit {
         name: KitName::Ihp,
@@ -228,8 +229,12 @@ fn ihp_sg13g2_runs_its_own_verilog_a_over_its_corners_and_monte_carlo_as_ngspice
 /// sheet-resistance sections.
 #[test]
 fn ihp_sg13g2_resistors_run_its_own_r3_cmc_as_ngspice_does() {
-    let Some(root) = ihp_root() else {
-        return;
+    let root = match ihp_root() {
+        Ok(root) => root,
+        Err(why) => {
+            println!("IHP SG13G2 skipped: {why}");
+            return;
+        }
     };
     let reference = Table::read(&references().join("ihp-sg13g2-resistors.tsv"));
     let mut failures = Vec::new();
