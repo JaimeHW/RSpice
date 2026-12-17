@@ -161,6 +161,39 @@ fn terminal_currents_include_shunts_without_an_extra_sense_branch() {
 }
 
 #[test]
+fn noise_and_distortion_retain_the_same_terminal_phasors_as_ac() {
+    let engine = Engine::default();
+    for (name, body) in [
+        ("L1", "L1 out 0 1m Rser=10 Rpar=10 Cpar=1n"),
+        ("C1", "C1 out 0 1u Rser=10 Rpar=10"),
+    ] {
+        let netlist = Netlist::parse(&format!(
+            "terminal phasors\nV1 in 0 AC 1 DISTOF1 1\nR1 in out 10\n{body}\n.end\n"
+        ))
+        .unwrap();
+        let node = engine
+            .build_circuit(&netlist)
+            .unwrap()
+            .get_node_by_name("out")
+            .unwrap();
+        let ac = engine.run_ac(&netlist, &[1e3]).unwrap().remove(0);
+        let noise = engine
+            .run_noise(&netlist, node, &[1e3], 300.15)
+            .unwrap()
+            .remove(0);
+        let distortion = engine
+            .run_distortion_with_abort(&netlist, &[1e3], None, &NoAbort)
+            .unwrap();
+        let fundamental = &distortion.points[0].fundamental_f1;
+        let terminal = ac.branch_names.iter().position(|n| n == name).unwrap();
+        assert_eq!(ac.branch_names, noise.branch_names);
+        assert_eq!(ac.branch_names, fundamental.branch_names);
+        assert!((ac.currents[terminal] - noise.currents[terminal]).norm() < 1e-10);
+        assert!((ac.currents[terminal] - fundamental.currents[terminal]).norm() < 1e-10);
+    }
+}
+
+#[test]
 fn explicit_meter_and_behavioral_read_see_the_complete_outer_terminal() {
     use rspice_core::netlist::TerminalCurrentProbe;
     let engine = Engine::default();

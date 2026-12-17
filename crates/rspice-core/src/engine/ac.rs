@@ -3223,14 +3223,10 @@ impl Engine {
         let num_nodes = circuit.num_nodes();
         let size = circuit.matrix_size();
         let node_names = circuit.node_names_sorted();
-        let mut branch_names = circuit.branch_names_sorted();
-        circuit.append_passive_names(&mut branch_names);
-        let additional = branch_names.len() - circuit.num_branches();
+        let mut branch_names = circuit.ac_branch_names();
         engine.ensure_result_shape(
             frequencies.len(),
-            size.saturating_add(additional)
-                .saturating_mul(2)
-                .saturating_add(1),
+            circuit.ac_output_size().saturating_mul(2).saturating_add(1),
         )?;
         // `I(x1)` of a metered Verilog-A instance is its first terminal's
         // meter current, published as a branch of the instance's own name
@@ -3338,11 +3334,7 @@ impl Engine {
                 )?
             };
 
-            let mut currents = solution[num_nodes..num_nodes + circuit.num_branches()].to_vec();
-            circuit
-                .capacitors
-                .project_complex_ic_branch_currents(&solution, &mut currents, omega);
-            circuit.project_ac_passive_currents(&solution, &mut currents, omega);
+            let mut currents = circuit.ac_branch_currents(&solution, omega);
             for &index in &instance_currents {
                 currents.push(solution.get(index).copied().ok_or_else(|| {
                     SimulationError::Circuit(

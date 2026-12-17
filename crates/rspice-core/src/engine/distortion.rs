@@ -77,13 +77,13 @@ impl Engine {
         let num_nodes = circuit.num_nodes();
         let response_count =
             DistortionProduct::for_mode(two_tone).len() + 1 + usize::from(two_tone);
-        let response_values = circuit.matrix_size().saturating_mul(2).saturating_add(1);
+        let response_values = circuit.ac_output_size().saturating_mul(2).saturating_add(1);
         engine.ensure_result_shape(
             frequencies.len(),
             response_count.saturating_mul(response_values),
         )?;
         let node_names: Arc<[String]> = circuit.node_names_sorted().into();
-        let branch_names: Arc<[String]> = circuit.branch_names_sorted().into();
+        let branch_names: Arc<[String]> = circuit.ac_branch_names().into();
         let mut points = Vec::with_capacity(frequencies.len());
 
         for (index, &f1) in frequencies.iter().enumerate() {
@@ -754,16 +754,9 @@ fn make_ac_result(
             value
         }
     };
-    let voltages = kernel[..num_nodes].iter().map(physical).collect::<Vec<_>>();
-    let mut currents = kernel[num_nodes..].iter().map(physical).collect::<Vec<_>>();
-    let mut scaled_solution = Vec::with_capacity(voltages.len() + currents.len());
-    scaled_solution.extend_from_slice(&voltages);
-    scaled_solution.extend_from_slice(&currents);
-    circuit.capacitors.project_complex_ic_branch_currents(
-        &scaled_solution,
-        &mut currents,
-        2.0 * PI * frequency,
-    );
+    let scaled_solution = kernel.iter().map(physical).collect::<Vec<_>>();
+    let currents = circuit.ac_branch_currents(&scaled_solution, 2.0 * PI * frequency);
+    let voltages = scaled_solution[..num_nodes].to_vec();
     AcResult {
         unlisted_labels: Default::default(),
         frequency,

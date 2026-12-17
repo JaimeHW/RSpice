@@ -3475,7 +3475,7 @@ impl Engine {
         engine.ensure_result_shape(
             frequencies.len(),
             circuit
-                .matrix_size()
+                .ac_output_size()
                 .saturating_mul(2)
                 .saturating_add(4)
                 .saturating_add(
@@ -3527,7 +3527,7 @@ impl Engine {
         let num_nodes = circuit.num_nodes();
         let size = circuit.matrix_size();
         let node_names: Arc<[String]> = circuit.node_names_sorted().into();
-        let branch_names: Arc<[String]> = circuit.branch_names_sorted().into();
+        let branch_names: Arc<[String]> = circuit.ac_branch_names().into();
 
         if output_pos > num_nodes {
             return Err(SimulationError::Circuit(format!(
@@ -3861,13 +3861,7 @@ impl Engine {
                 total_noise_v2_hz
             };
 
-            let mut branch_currents =
-                ac_solution[num_nodes..num_nodes + circuit.num_branches()].to_vec();
-            circuit.capacitors.project_complex_ic_branch_currents(
-                ac_solution,
-                &mut branch_currents,
-                omega,
-            );
+            let branch_currents = circuit.ac_branch_currents(ac_solution, omega);
 
             Ok(NoiseResult {
                 input_quantity,

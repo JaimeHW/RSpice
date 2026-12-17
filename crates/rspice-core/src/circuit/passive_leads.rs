@@ -115,7 +115,37 @@ impl CircuitData {
         );
     }
 
-    pub(crate) fn project_ac_passive_currents(
+    /// Output-only capacitor leads occupy columns, never matrix rows.
+    pub(crate) fn ac_output_size(&self) -> usize {
+        self.matrix_size().saturating_add(
+            self.passive_leads
+                .as_ref()
+                .map_or(0, |p| p.capacitors.len()),
+        )
+    }
+
+    pub(crate) fn ac_branch_names(&self) -> Vec<String> {
+        let mut names = self.branch_names_sorted();
+        self.append_passive_names(&mut names);
+        names
+    }
+
+    /// The same reported phasors accompany AC, noise and distortion.
+    /// Call only after the frequency solution and all transfer calculations.
+    pub(crate) fn ac_branch_currents(
+        &self,
+        solution: &[Complex64],
+        omega: Value,
+    ) -> Vec<Complex64> {
+        let mut currents =
+            solution[self.num_nodes()..self.num_nodes() + self.num_branches()].to_vec();
+        self.capacitors
+            .project_complex_ic_branch_currents(solution, &mut currents, omega);
+        self.project_ac_passive_currents(solution, &mut currents, omega);
+        currents
+    }
+
+    fn project_ac_passive_currents(
         &self,
         solution: &[Complex64],
         currents: &mut Vec<Complex64>,
