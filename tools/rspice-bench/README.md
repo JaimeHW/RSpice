@@ -59,6 +59,36 @@ A failed simulator run or baseline comparison produces a nonzero exit code.
 
 Use `rspice-bench <command> --help` for all flags and defaults.
 
+## FFT and periodic noise
+
+The optional `analysis` command times the public kernels on prepared inputs.
+Build both revisions with the same toolchain, profile and benchmark sources.
+
+```sh
+cargo build --release -p rspice-bench --features analysis
+target/release/rspice-bench analysis --workload fft --samples 9
+target/release/rspice-bench analysis --workload qpnoise --samples 9
+cargo test -p rspice-bench --features analysis fft_rejects_zero_and_unavailable
+```
+
+Each case checks one untimed result and prints one JSON line with median
+microseconds per call, including result allocation and disposal. Compare
+matching rows on an idle machine. To compare peak resident memory, run the
+two workloads in separate processes under a memory profiler such as
+`/usr/bin/time -v` on Linux. That peak includes setup and checks.
+
+- `fft` reads one prepared 65,536-point spectrum with SNDR alone and with
+  THD, SFDR, SNR and ENOB added. A harmonic and a spur give each metric a
+  known value. The separate test checks single and batched failure results
+  on zero spectra and incomplete history.
+- `qpnoise` times inverse transforms, terminal reads shared with PNOISE,
+  and diode shot-noise source construction on a two-tone grid. Rows vary
+  nodes, devices and phase samples one at a time. Each injection and every
+  phase sample must match the ideal diode law. Compare `total_dc` and
+  `sideband_10` across revisions for the mean and real (1,0) Fourier
+  coefficient of the summed source densities in A²/Hz. These are source
+  coefficients before any output transfer or sideband folding.
+
 ## Named populations
 
 `run --suite <name>` and `paired --suite <name>` time a fixed population

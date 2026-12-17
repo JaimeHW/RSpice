@@ -12,6 +12,9 @@ name = "rspice-bench"
 path = "src/main.rs"
 
 [features]
+# Opt in to the simulator APIs without any generated Verilog-A corpus.
+analysis = ["dep:rspice-core"]
+
 # Opt-in: pulls the whole generated built-in corpus into this binary. The
 # models are independent packages so Cargo can cache and compile them in
 # parallel, but the complete corpus remains inappropriate for the default

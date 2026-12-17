@@ -10,6 +10,7 @@
 //!
 //! Subcommands:
 //!
+//! * `analysis` — time FFT measurements and quasi-periodic noise sources.
 //! * `generated-rust` — authenticate and gate generated Verilog-A Rust
 //!   source resources.
 //! * `klu` — time the KLU solver kernels (analyze/factor/refactor/solve) in
@@ -28,6 +29,8 @@
 //!
 //! See `tools/rspice-bench/README.md` for methodology and operating conventions.
 
+#[cfg(feature = "analysis")]
+mod analysis;
 mod error;
 mod generate;
 mod generated_rust;
@@ -58,6 +61,9 @@ struct Cli {
 /// Top-level subcommands.
 #[derive(Subcommand, Debug)]
 enum BenchCommand {
+    /// Check and time FFT reductions and quasi-periodic noise sources.
+    #[cfg(feature = "analysis")]
+    Analysis(analysis::AnalysisArgs),
     /// Authenticate and gate generated Verilog-A Rust source resources.
     GeneratedRust(generated_rust::GeneratedRustArgs),
     /// Measure and gate generated Verilog-A built-in stamp throughput.
@@ -91,6 +97,8 @@ fn main() -> ExitCode {
     }
     let cli = Cli::parse();
     let outcome = match cli.command {
+        #[cfg(feature = "analysis")]
+        BenchCommand::Analysis(args) => analysis::run(&args),
         BenchCommand::GeneratedRust(args) => generated_rust::run(&args),
         #[cfg(feature = "generated-stamp-base")]
         BenchCommand::GeneratedStamp(args) => generated_stamp::run(&args),
