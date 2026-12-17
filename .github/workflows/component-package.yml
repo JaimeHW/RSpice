@@ -241,6 +241,52 @@ jobs:
           test -s smoke-page/assets/viewer.js
           test -s smoke-page/assets/loader.js
           grep -q 'id="rspice-hydration"' smoke-page/index.html
+      - name: Hydrate the rendered schematic and plot in Chrome
+        if: inputs.component == 'publish'
+        timeout-minutes: 5
+        env:
+          PYTHONPATH: tools/ci
+        run: |
+          set -euo pipefail
+          google-chrome --version
+          chromedriver --version
+          python3 - <<'PY'
+          import base64
+          from pathlib import Path
+          from browser_workbench import WorkbenchBrowser, wait_for
+
+          with WorkbenchBrowser(Path("smoke-page"), Path("viewer-evidence"),
+                                navigate_on_start=False, software_webgl=True) as browser:
+              browser.call("POST", "/url", {"url": browser.origin})
+              buttons = browser.script("return [...document.querySelectorAll('figure button.hydrate')]")
+              if len(buttons) != 2:
+                  raise AssertionError("The schematic and plot must both offer interactive views")
+              try:
+                  for index, button in enumerate(buttons):
+                      element = button["element-6066-11e4-a52e-4f735466cecf"]
+                      browser.call("POST", f"/element/{element}/click", {})
+                      wait_for(lambda: browser.script("""
+                          const button = arguments[0], figure = button.closest("figure");
+                          const canvas = figure.querySelector("canvas.viewer");
+                          return button.hidden && !canvas.hidden && canvas.clientWidth > 0
+                              && canvas.clientHeight > 0 && !figure.querySelector("svg").getClientRects().length;
+                      """, button), f"hydration of figure {index + 1}")
+                      browser.script("arguments[0].closest('figure').scrollIntoView({block:'center'})", button)
+                      shot = browser.call("GET", "/screenshot")
+                      (browser.output / f"figure-{index + 1}.png").write_bytes(base64.b64decode(shot))
+                  errors = browser.script("return window.__rspiceQualificationErrors")
+                  if errors:
+                      raise AssertionError(errors)
+              finally:
+                  browser.console_entries()
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && inputs.component == 'publish'
+        with:
+          name: viewer-evidence
+          path: viewer-evidence/
+          retention-days: 7
+          if-no-files-found: error
       - name: Check the binary exported by the local carrier
         id: carrier
         env:

@@ -124,7 +124,8 @@ def key_actions(sequence):
 class WorkbenchBrowser:
     def __init__(self, web_root: Path, output: Path, driver: str | None = None,
                  browser: str | None = None, software_webgpu: bool = False,
-                 request_handler=http.server.SimpleHTTPRequestHandler, *, navigate_on_start=True):
+                 request_handler=http.server.SimpleHTTPRequestHandler, *, navigate_on_start=True,
+                 software_webgl=False):
         self.web_root = web_root.resolve()
         self.output = output.resolve()
         self.output.mkdir(parents=True, exist_ok=True)
@@ -135,6 +136,7 @@ class WorkbenchBrowser:
             raise RuntimeError("A matching ChromeDriver is required; pass --driver")
         self.browser = browser or find_chromium()
         self.software_webgpu = software_webgpu
+        self.software_webgl = software_webgl
         self.navigate_on_start = navigate_on_start
         self.request_handler = request_handler
         self.session = None
@@ -194,6 +196,9 @@ class WorkbenchBrowser:
                      f"--user-data-dir={self.profile.name}"]
         if os.name != "nt" and getattr(os, "geteuid", lambda: -1)() == 0:
             arguments.append("--no-sandbox")
+        if self.software_webgl:
+            # The embedded publication viewer uses WebGL on a GPU-less runner.
+            arguments.extend(["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"])
         if self.software_webgpu:
             # Select Dawn's software adapter without changing the compositor.
             arguments.extend(["--enable-unsafe-webgpu", "--use-webgpu-adapter=swiftshader"])
