@@ -942,7 +942,7 @@ mod tests {
 
     #[test]
     fn rejected_dac_probe_does_not_move_clock_latch_or_settling_history() {
-        use crate::xspice::{AnalysisType, InputValue};
+        use crate::xspice::context::{AnalysisType, InputValue};
         let mut ctx = CmContext::new();
         ctx.analysis = AnalysisType::Transient;
         ctx.set_port_width("in", 1);
