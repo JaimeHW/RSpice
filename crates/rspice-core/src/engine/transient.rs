@@ -6209,6 +6209,20 @@ impl Engine {
                 .as_ref()
                 .is_some_and(|corners| corners.at_breakpoint(time))
         };
+        // ngspice's MODEUIC schedules a breakpoint at the first TSTEP
+        // even when no source changes there (dctran.c). Reconstruct it
+        // when replaying a table of accepted times without saved orders.
+        // Recorded step sequences and continuations carry their own history.
+        let ngspice_uic_step = tran_step_hint.filter(|_| {
+            self.config.spice_dialect == SpiceDialect::Ngspice
+                && uic_requested
+                && !resumed
+                && self.config.locked_time_grid.is_some()
+                && self.config.locked_time_step_sizes.is_none()
+        });
+        if let Some(step) = ngspice_uic_step {
+            Self::add_breakpoint_if_in_range(&mut breakpoints, step, tstop);
+        }
         Self::add_breakpoint_if_in_range(&mut breakpoints, tstop, tstop);
         Self::add_user_transient_breakpoints(
             &mut breakpoints,
@@ -7254,13 +7268,12 @@ impl Engine {
         let mut switch_crossings =
             switch_crossing::SwitchCrossings::over(image.map_or(0.0, |image| tstop - image.time));
         const LOCKED_MAX_RETRIES: usize = 8;
-        // Order-matching variant of the locked mode: the reference grid
-        // encodes the producing binary's dt dynamics but not its integration
-        // order, and ngspice drops to backward Euler on the step leaving
-        // every breakpoint. With this set, locked steps that start on a
-        // source breakpoint time use order 1, mirroring that behavior.
-        let locked_edge_order = locked_grid.is_some()
-            && std::env::var("RSPICE_GRID_LOCKED_EDGE_ORDER").as_deref() == Ok("1");
+        // ngspice leaves both the UIC stop and source corners at order
+        // one. Carrying trapezoidal current across either leaves alternating
+        // voltage errors for many steps. Preserve opt-in replay elsewhere.
+        let locked_edge_order = ngspice_uic_step.is_some()
+            || (locked_grid.is_some()
+                && std::env::var("RSPICE_GRID_LOCKED_EDGE_ORDER").as_deref() == Ok("1"));
         // Initialize capacitor voltage history from DC solution
         for (cap_idx, cap) in circuit.capacitors.stamps.iter().enumerate() {
             let np = cap.pp.row;
@@ -18804,6 +18817,50 @@ D1 D 0 DMOD
             3,
             true
         ));
+    }
+
+    #[test]
+    fn ngspice_uic_replay_restarts_on_leaving_tstep_and_source_corners() {
+        let netlist = Netlist::parse(
+            "1 ns RC\nV1 1 0 PULSE(1 2 2n 1n 1n 10n 25n)\nR1 1 2 1k\n\
+             C1 2 0 1p IC=0\n.tran 1n 10n 0 500p uic\n.end\n",
+        )
+        .expect("RC deck parses");
+        // Prefix of ngspice-46's accepted grid, in ps. Its first print
+        // interval ends at 1 ns and the source starts ramping at 2 ns.
+        let ps = [
+            0, 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1000, 1050, 1150, 1350, 1675, 2000, 2050,
+            2150,
+        ];
+        let grid = ps.map(|t| f64::from(t) * 1.0e-12);
+        let result = Engine::new(SimulationConfig {
+            spice_dialect: SpiceDialect::Ngspice,
+            integration_method: IntegrationMethod::Trapezoidal,
+            locked_time_grid: Some(std::sync::Arc::new(grid.to_vec())),
+            ..Default::default()
+        })
+        .run_tran(&netlist, 10.0e-9, 500.0e-12)
+        .expect("transient runs");
+        assert_eq!(result.time, grid);
+        let node = result.node_names.iter().position(|n| n == "2").unwrap();
+        let input = |t: i32| 1.0 + f64::from((t - 2000).max(0)) / 1000.0;
+        let mut voltage = 0.0;
+        for (i, pair) in ps.windows(2).enumerate() {
+            let (from, to) = (pair[0], pair[1]);
+            let h = f64::from(to - from) / 1000.0;
+            // The RC equation uses backward Euler at startup and for the
+            // one step after each corner. Incoming steps stay trapezoidal.
+            voltage = if i < 2 || matches!(from, 1000 | 2000) {
+                (voltage + h * input(to)) / (1.0 + h)
+            } else {
+                (voltage * (1.0 - h / 2.0) + h * (input(from) + input(to)) / 2.0) / (1.0 + h / 2.0)
+            };
+            let actual = result.voltages[node][i + 1];
+            assert!(
+                (actual - voltage).abs() < 1.0e-10,
+                "{to} ps: {actual} vs {voltage}"
+            );
+        }
     }
 
     #[test]
