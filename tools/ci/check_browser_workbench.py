@@ -143,7 +143,7 @@ def edit_transient(browser, *edits):
 
     wait_for(lambda: field("Stop time") is not None, "the transient's Stop time")
     for label, value in edits:
-        browser.click(label, "textInput", keyboard=(("a", ("î€‰",)), (value, ()), ("î€‡", ())))
+        browser.click(label, "textInput", keyboard=(("a", ("",)), (value, ()), ("", ())))
         wait_for(lambda: field(label) == value, f"the transient's {label} set to {value}")
 
 
@@ -293,7 +293,7 @@ def results_storage(rendered):
         return next(iter(values), None)
 
     memory, kept = stated(MEMORY), stated(STORAGE)
-    return f"{memory} Â· {kept}" if memory and kept else None
+    return f"{memory} · {kept}" if memory and kept else None
 
 
 def segments_named(project):
@@ -392,7 +392,7 @@ def results_survive_reload(browser):
     browser.click("Schematic canvas", "canvas")
     palette_stays_open(browser, "once the saved project is read back")
     after = stated_storage(browser, KEPT, "the reopened run's results read from this browser's storage")
-    if after.split(" Â· ")[-1] != before.split(" Â· ")[-1]:
+    if after.split(" · ")[-1] != before.split(" · ")[-1]:
         raise AssertionError(f"The reopened store states other results than it kept: {before!r}, then {after!r}")
     held(after)
     browser.click("Expand console", "button")
@@ -436,7 +436,7 @@ def palette_stays_open(browser, when):
 
 
 def clear_result_history(browser, delete=None):
-    """Delete the runs of the result history, through Results > History > Clear result historyâ€¦,
+    """Delete the runs of the result history, through Results > History > Clear result history…,
     the one place it is offered. `delete`, when given, is the confirmation the reader must see."""
     browser.click("Results", "menuItem")
     wait_for(lambda: any(c["label"] == "History" and c["role"] == "menuItem"
@@ -457,7 +457,7 @@ def clear_result_history(browser, delete=None):
 
 
 def exported_dataset(browser):
-    """The reopened run's samples, as Export result datasetâ€¦ writes them to a CSV download."""
+    """The reopened run's samples, as Export result dataset… writes them to a CSV download."""
     # A dataset exported before was read already; the one this export writes is the only one.
     for earlier in browser.downloads.glob("*.csv"):
         earlier.replace(earlier.with_name(earlier.name + ".read"))
@@ -475,9 +475,9 @@ def exported_dataset(browser):
         if plot["toggled"] != "true":
             browser.click(plot["label"], "checkBox")
     browser.capture("results-plotted")
-    # The Results toolbar has an Exportâ€¦ of its own; the form's is the one the form brings.
-    toolbar = {c["id"] for c in controls(browser.snapshot()) if c["label"] == "Exportâ€¦"}
-    browser.click("Export result datasetâ€¦", "button")
+    # The Results toolbar has an Export… of its own; the form's is the one the form brings.
+    toolbar = {c["id"] for c in controls(browser.snapshot()) if c["label"] == "Export…"}
+    browser.click("Export result dataset…", "button")
     rendered = wait_for(lambda: [c for c in controls(browser.snapshot())
                                  if c["role"] == "dialog" and c["label"] == "Export result dataset"]
                         and controls(browser.snapshot()), "the export result dataset form")
@@ -487,10 +487,10 @@ def exported_dataset(browser):
     if every:
         browser.click(every[0]["label"], every[0]["role"])
     browser.capture("results-export-form")
-    primary = [c for c in controls(browser.snapshot()) if c["label"] == "Exportâ€¦"
+    primary = [c for c in controls(browser.snapshot()) if c["label"] == "Export…"
                and c["role"] == "button" and c["id"] not in toolbar]
     if len(primary) != 1:
-        raise AssertionError(f"Expected the form to bring one Exportâ€¦ button; got {primary}")
+        raise AssertionError(f"Expected the form to bring one Export… button; got {primary}")
     click_control(browser, primary[0])
 
     def download():
