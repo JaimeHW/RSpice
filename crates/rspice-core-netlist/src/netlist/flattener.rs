@@ -2919,18 +2919,16 @@ impl<'a> Flattener<'a> {
                 raw_spec,
                 scope,
                 element_path,
-                true,
                 source_directions.as_ref(),
-                &mut provenance,
+                None,
                 abort,
             )?,
             ElementKind::CurrentSourceDeferred(raw_spec) => self.resolve_deferred_source_kind(
                 raw_spec,
                 scope,
                 element_path,
-                false,
                 source_directions.as_ref(),
-                &mut provenance,
+                Some(&mut provenance),
                 abort,
             )?,
 
@@ -4095,11 +4093,12 @@ impl<'a> Flattener<'a> {
         raw_spec: &str,
         scope: &ParamContext,
         element_path: &str,
-        voltage_source: bool,
         direction: Option<&std::cell::RefCell<[Derivative; 3]>>,
-        provenance: &mut super::ElementProvenance,
+        current_provenance: Option<&mut super::ElementProvenance>,
         abort: &dyn AbortSignal,
     ) -> Result<ElementKind, ParseWithAbortError> {
+        // Only a current source records a scale for subsequent DC updates.
+        let voltage_source = current_provenance.is_none();
         if scope.expression_references_spectre_statistics(raw_spec) {
             let prepared =
                 super::parser::map_source_spec_values(raw_spec, scope, abort, &|expression, nominal, abort| {
@@ -4123,10 +4122,13 @@ impl<'a> Flattener<'a> {
         match super::parser::parse_source_spec_text_with_direction_and_abort(
             raw_spec, 0, scope, direction, abort,
         ) {
-            Ok((spec, _)) if voltage_source => Ok(ElementKind::VoltageSource(spec)),
             Ok((spec, origin)) => {
-                *provenance = origin;
-                Ok(ElementKind::CurrentSource(spec))
+                if let Some(provenance) = current_provenance {
+                    *provenance = origin;
+                    Ok(ElementKind::CurrentSource(spec))
+                } else {
+                    Ok(ElementKind::VoltageSource(spec))
+                }
             }
             Err(ParseWithAbortError::Aborted) => Err(ParseWithAbortError::Aborted),
             Err(ParseWithAbortError::Parse(source_error)) => {
