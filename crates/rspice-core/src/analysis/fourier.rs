@@ -1413,13 +1413,18 @@ pub(crate) fn natural_spline_grid(
 
     let mut grid = Vec::with_capacity(grid_size);
     let mut grid_time = start;
+    // Successive grid points never move backwards. Locate the knots in
+    // one forward walk even when a period has millions of accepted rows.
+    if grid_time < time[0] || step < 0.0 {
+        return None;
+    }
+    let mut j = 0;
     for i in 0..grid_size {
         if i > 0 {
             grid_time += step;
         }
-        let mut j = n - 1;
-        while grid_time - time[j] < 0.0 {
-            j = j.checked_sub(1)?;
+        while j + 1 < n && time[j + 1] <= grid_time {
+            j += 1;
         }
         grid.push(if j == n - 1 {
             values[j]

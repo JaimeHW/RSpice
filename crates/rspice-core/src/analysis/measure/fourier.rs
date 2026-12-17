@@ -48,6 +48,27 @@ pub(super) fn xyce_total_harmonic_distortion(
         return Err("the Fourier grid cannot resolve a fundamental");
     }
 
+    // Repeated observations at a breakpoint can describe the same knot.
+    // Keep one copy so the spline never divides by a zero interval. Two
+    // distinct limits at the same time cannot define a single cubic spline.
+    let (mut times, mut samples);
+    let (time, values) = if let Some(i) = time.windows(2).position(|pair| pair[1] <= pair[0]) {
+        times = time[..=i].to_vec();
+        samples = values[..=i].to_vec();
+        for j in i + 1..time.len() {
+            if time[j] < time[j - 1] || (time[j] == time[j - 1] && values[j] != values[j - 1]) {
+                return Err("the Fourier spline requires a single value at each increasing time");
+            }
+            if time[j] > time[j - 1] {
+                times.push(time[j]);
+                samples.push(values[j]);
+            }
+        }
+        (times.as_slice(), samples.as_slice())
+    } else {
+        (time, values)
+    };
+
     // interpolateData_ and calculateFT_.
     let step = period / grid_size as Value;
     let grid = crate::analysis::fourier::natural_spline_grid(
@@ -89,6 +110,19 @@ pub(super) fn xyce_total_harmonic_distortion(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_breakpoint_values_use_one_spline_knot() {
+        let thd = |time: &[Value], values: &[Value]| {
+            xyce_total_harmonic_distortion(time, values, 1.0, 10, 200)
+        };
+        let times = [0.0, 0.25, 0.5, 0.75, 1.0];
+        let values = [0.0, 1.0, 0.0, -1.0, 0.0];
+        let expected = thd(&times, &values).unwrap();
+        let times = [0.0, 0.25, 0.5, 0.5, 0.75, 1.0];
+        assert_eq!(thd(&times, &[0.0, 1.0, 0.0, 0.0, -1.0, 0.0]), Ok(expected));
+        assert!(thd(&times, &[0.0, 1.0, 0.0, 2.0, -1.0, 0.0]).is_err());
+    }
 
     #[test]
     fn a_dc_offset_cannot_be_used_as_a_carrier() {

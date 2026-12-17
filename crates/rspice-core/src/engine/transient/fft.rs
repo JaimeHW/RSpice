@@ -905,7 +905,7 @@ fn calculate_metrics(
         return Err(request_error(
             request_index,
             format!(
-                "FFTOUT fundamental is zero or below numerical resolution at bin {fundamental_bin}"
+                "FFTOUT metrics require a finite first-harmonic magnitude above numerical resolution at fundamental bin {fundamental_bin}"
             ),
         ));
     }
