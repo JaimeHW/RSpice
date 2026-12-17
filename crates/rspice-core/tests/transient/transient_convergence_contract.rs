@@ -241,6 +241,32 @@ fn nested_voltage_comparisons_keep_both_edges_of_a_short_current_pulse() {
 }
 
 #[test]
+fn short_voltage_pulse_sets_a_hysteretic_switch_only_after_the_rising_edge() {
+    // The zero-volt control before and after the pulse is inside the
+    // hysteresis band. The switch must remember the pulse, and a trial
+    // crossing must never leak into a shorter retried step before the edge.
+    let netlist = Netlist::parse(
+        "* hysteretic gate\nVin in 0 PWL(0 0 1m 1)\nVS supply 0 1\n\
+         B1 gate 0 V=IF(V(in)>0.5001,IF(V(in)<0.5005,1,0),0)\n\
+         S1 supply out gate 0 latch OFF\n.model latch SW(RON=0.1 ROFF=1e9 VT=0.4 VH=0.5)\n\
+         R1 out 0 1k\n.tran 10u 1m\n.end",
+    )
+    .unwrap();
+    let result = Engine::default().run_tran(&netlist, 1e-3, 10e-6).unwrap();
+    let gate = result.try_voltage_waveform_named("gate").unwrap();
+    let out = result.try_voltage_waveform_named("out").unwrap();
+    assert!(gate.iter().any(|&v| v > 0.9));
+    assert!(gate.last().unwrap().abs() < 1e-9);
+    for (&time, &v) in result.time.iter().zip(out) {
+        if time < 500.1e-6 {
+            assert!(v < 2e-6, "premature switch at {time}: {v}");
+        } else if time > 500.5e-6 {
+            assert!(v > 0.999, "lost switch state at {time}: {v}");
+        }
+    }
+}
+
+#[test]
 fn a_grazing_pwl_control_does_not_open_a_strict_behavioral_gate() {
     let netlist = Netlist::parse(
         "* grazing threshold\nVin in 0 PWL(0 0 0.5m 0.5 1m 0)\n\
