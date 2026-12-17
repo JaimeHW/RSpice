@@ -12,8 +12,17 @@ import tarfile
 import zipfile
 from pathlib import Path
 
-from package_native import TARGETS, PackageError, archive_name, workspace_version
+from package_native import ROOT, TARGETS, PackageError, archive_name, workspace_version
 from verify_native import verify_identity
+
+
+def catalog() -> set[str]:
+    path = ROOT / "crates/rspice-veriloga-models/manifest.txt"
+    inventory = json.loads(path.read_text(encoding="utf-8").split("\n", 1)[1])
+    packages = {device["package_name"] for device in inventory["devices"]}
+    if not packages or len(packages) != inventory["device_count"]:
+        raise PackageError("incomplete or duplicate generated model inventory")
+    return packages
 
 
 def graph(package: str, target: str) -> set[tuple[str, str]]:
@@ -33,14 +42,16 @@ def graph(package: str, target: str) -> set[tuple[str, str]]:
         raise PackageError(f"catalog missing in {package}")
     if not {"veriloga-native", "veriloga-builtins"} <= features["rspice-core"]:
         raise PackageError(f"native backend or model catalog missing in {package}")
-    if not any(name.startswith("rspice-veriloga-model-") for name in features):
-        raise PackageError("model dependencies missing")
+    required = catalog()
+    models = {name for name in features if name.startswith("rspice-veriloga-model-")}
+    if models != required:
+        raise PackageError(f"unexpected model dependency set: {sorted(models ^ required)}")
     for name, enabled in features.items():
         if name == "rspice-conformance" or (
             name.startswith("rspice-") and enabled & {"test-support", "browser-qualification"}
         ):
             raise PackageError(f"test instrumentation in {package}: {name}")
-    print(f"{package} on {target}: {len(packages)} packages, native JIT and catalog enabled")
+    print(f"{package} on {target}: {len(packages)} packages, native JIT and {len(models)} models")
     return packages
 
 

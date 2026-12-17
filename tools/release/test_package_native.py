@@ -274,14 +274,17 @@ class NativePublisherTests(unittest.TestCase):
         tree = (
             "rspice-cli v0.1.0|default,generated-veriloga-catalog\n"
             "rspice-core v0.1.0|veriloga-builtins,veriloga-native\n"
-            "rspice-veriloga-model-mextram v0.1.0|default\n"
-        )
+        ) + "".join(f"{name} v0.1.0|default\n" for name in check_native.catalog())
         with mock.patch("check_native.subprocess.check_output") as cargo:
-            for graph in (tree.split("rspice-veriloga-model")[0], tree.replace(
-                    "veriloga-native", "veriloga-native,test-support")):
-                cargo.return_value = graph
-                with self.assertRaises(PackageError):
-                    check_native.graph("rspice-cli", next(iter(TARGETS)))
+            target = next(iter(TARGETS))
+            cargo.return_value = tree
+            check_native.graph("rspice-cli", target)
+            cargo.return_value = tree.rsplit("\n", 2)[0]
+            with self.assertRaisesRegex(PackageError, "model dependency set"):
+                check_native.graph("rspice-cli", target)
+            cargo.return_value = tree.replace("veriloga-native", "veriloga-native,test-support")
+            with self.assertRaisesRegex(PackageError, "test instrumentation"):
+                check_native.graph("rspice-cli", target)
 
     def test_sbom_must_cover_each_shipped_model_at_its_locked_version(self):
         model = {"name": "rspice-veriloga-model-angelov", "version": workspace_version()}
