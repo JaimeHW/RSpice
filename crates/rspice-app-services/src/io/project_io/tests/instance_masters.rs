@@ -292,10 +292,17 @@ fn a_project_from_before_the_current_binding_schema_does_not_load() {
     let Err(error) = load_project_text(&earlier, None) else {
         panic!("a binding without its identities has no reading");
     };
+    assert!(matches!(
+        error,
+        ProjectIoError::ParseError {
+            damage: rspice_project::FileDamage::Content,
+            ..
+        }
+    ));
     assert!(
         error
-            .to_string()
-            .contains("missing field `source_identity`"),
-        "{error}"
+            .cause()
+            .is_some_and(|cause| cause.contains("missing field `source_identity`")),
+        "{error:?}"
     );
 }
