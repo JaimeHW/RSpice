@@ -169,9 +169,14 @@ fn window(text: &str, at: usize) -> String {
 #[ignore = "release qualification: front-end compiles the shipped catalog"]
 fn every_shipped_model_survives_the_json_the_browser_worker_is_handed() {
     if let Some(filter) = shipped_model_filter() {
-        check_round_trips(&filter, shipped_census_models_for_env_filter());
-        return;
+        let bytes = check_round_trips(&filter, shipped_census_models_for_env_filter());
+        assert!(bytes > 0, "empty JSON census for {filter}");
+    } else {
+        check_full_catalog_in_children();
     }
+}
+
+fn check_full_catalog_in_children() {
     let exe = std::env::current_exe().unwrap();
     let mut completed = std::collections::BTreeSet::new();
     let mut sealed = 0usize;
