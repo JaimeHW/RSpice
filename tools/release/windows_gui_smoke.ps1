@@ -57,53 +57,56 @@ function Wait-SmokeControl([string]$Pattern, [Windows.Automation.ControlType]$Co
     }
     throw "No active control for $Pattern."
 }
-function Open-SmokeHelpMenu($control) {
-    # AccessKit exposes expanded state on menu headings, which excludes Invoke.
-    # Its Windows provider currently lacks ExpandCollapse. Down opens the
-    # focused heading. Post only to this instance, even if foreground changes.
-    if (-not ('RSpice.SmokeKeys' -as [type])) {
-        Add-Type -Namespace RSpice -Name SmokeKeys -MemberDefinition @'
-        [System.Runtime.InteropServices.DllImport("user32.dll")]
-        private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint owner);
-        [System.Runtime.InteropServices.DllImport("user32.dll")]
-        private static extern bool PostMessageW(IntPtr hwnd, uint message, IntPtr key, IntPtr data);
-        [System.Runtime.InteropServices.DllImport("user32.dll")]
-        private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
-        [System.Runtime.InteropServices.DllImport("user32.dll")]
-        private static extern bool SetForegroundWindow(IntPtr hwnd);
-        private static void CheckOwner(IntPtr hwnd, uint pid) {
-            uint owner;
-            if (GetWindowThreadProcessId(hwnd, out owner) == 0 || owner != pid)
-                throw new InvalidOperationException("The application no longer owns the window.");
-        }
-        public static bool RaiseApp(IntPtr hwnd, uint pid) {
-            CheckOwner(hwnd, pid);
-            // Limit the change to the disposable app window. Avoid interacting
-            // with any other window, including first-run prompts on hosted VMs.
-            if (!SetWindowPos(hwnd, new IntPtr(-1), 0, 0, 0, 0, 0x43)) // TOPMOST, SHOWWINDOW, NOMOVE, NOSIZE
-                throw new InvalidOperationException("Could not show the packaged application.");
-            return SetForegroundWindow(hwnd);
-        }
-        public static void OpenMenu(IntPtr hwnd, uint pid) {
-            CheckOwner(hwnd, pid);
-            var down = new IntPtr(0x28); // VK_DOWN, extended scan code 0x50
-            if (!PostMessageW(hwnd, 0x100, down, new IntPtr(0x01500001)) ||
-                !PostMessageW(hwnd, 0x101, down, new IntPtr(unchecked((int)0xC1500001))))
-                throw new InvalidOperationException("Could not post Down to the application.");
-        }
+# Read and click only the archived application. A hosted runner may have
+# an unrelated first-run screen covering the app and holding foreground.
+if (-not ('RSpice.SmokeWindow' -as [type])) {
+    Add-Type -Namespace RSpice -Name SmokeWindow -MemberDefinition @'
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint owner);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool PostMessageW(IntPtr hwnd, uint message, IntPtr key, IntPtr data);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool ScreenToClient(IntPtr hwnd, ref Point point);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    public static extern bool PrintWindow(IntPtr hwnd, IntPtr dc, uint flags);
+    private struct Point { public int x, y; }
+    public static void OpenMenu(IntPtr hwnd, uint pid, int x, int y) {
+        uint owner;
+        var p = new Point { x = x, y = y };
+        if (GetWindowThreadProcessId(hwnd, out owner) == 0 || owner != pid ||
+            !ScreenToClient(hwnd, ref p) || p.x < 0 || p.y < 0)
+            throw new InvalidOperationException("Invalid application window or menu bounds.");
+        var point = new IntPtr((p.y << 16) | p.x);
+        // Dispatch the move and both button events together. The real mouse
+        // may be outside the application on unattended hosts.
+        if (!PostMessageW(hwnd, 0x200, IntPtr.Zero, point) ||
+            !PostMessageW(hwnd, 0x201, new IntPtr(1), point) ||
+            !PostMessageW(hwnd, 0x202, IntPtr.Zero, point))
+            throw new InvalidOperationException("Could not post click to the application.");
+    }
 '@
+}
+function Open-SmokeHelpMenu($Control) {
+    # AccessKit exposes neither Invoke nor ExpandCollapse on Help.
+    $r = $Control.Current.BoundingRectangle
+    $type = [Windows.Automation.ControlType]::MenuItem
+    $condition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, $type)
+    # A modal close or the first paint can discard the posted move. Confirm
+    # that the heading actually expanded before invoking any menu item.
+    foreach ($offset in 0, 2, -2) {
+        $process.Refresh()
+        [RSpice.SmokeWindow]::OpenMenu($process.MainWindowHandle, $process.Id, ($r.X + $r.Width/2 + $offset), ($r.Y + $r.Height/2))
+        Write-SmokeEvent "Clicked Help at $r (offset $offset)"
+        $window = [Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
+        $until = $timer.Elapsed.TotalSeconds + 4
+        do {
+            Start-Sleep -Milliseconds 150
+            foreach ($item in $window.FindAll([Windows.Automation.TreeScope]::Descendants, $condition)) {
+                if ($item.Current.Name -match '^Examples') { return }
+            }
+        } while ($timer.Elapsed.TotalSeconds -lt $until)
     }
-    $raised = [RSpice.SmokeKeys]::RaiseApp($process.MainWindowHandle, $process.Id)
-    Write-SmokeEvent "Requested application foreground: $raised"
-    $control.SetFocus()
-    $until = $timer.Elapsed.TotalSeconds + 5
-    while (-not $control.Current.HasKeyboardFocus) {
-        if ($process.HasExited -or $timer.Elapsed.TotalSeconds -ge $until) { throw 'Help did not receive keyboard focus.' }
-        Start-Sleep -Milliseconds 50
-    }
-    $process.Refresh()
-    [RSpice.SmokeKeys]::OpenMenu($process.MainWindowHandle, $process.Id)
-    Write-SmokeEvent 'Opened Help using focused Down key'
+    throw 'The Help menu did not open.'
 }
 function Invoke-SmokeControl([string]$Pattern, [switch]$MenuItem) {
     $type = if ($MenuItem) { [Windows.Automation.ControlType]::MenuItem } else { [Windows.Automation.ControlType]::Button }
@@ -126,7 +129,10 @@ function Save-SmokeWindow([string]$Name) {
     $bitmap = [Drawing.Bitmap]::new([int]$r.Width,[int]$r.Height)
     $graphics = [Drawing.Graphics]::FromImage($bitmap)
     try {
-        $graphics.CopyFromScreen([int]$r.X,[int]$r.Y,0,0,$bitmap.Size)
+        $dc = $graphics.GetHdc()
+        try {
+            if (![RSpice.SmokeWindow]::PrintWindow($process.MainWindowHandle, $dc, 2)) { throw 'Window capture failed.' }
+        } finally { $graphics.ReleaseHdc($dc) }
         $bitmap.Save((Join-Path $evidence "$Name.png"),[Drawing.Imaging.ImageFormat]::Png)
     } finally {
         $graphics.Dispose()
