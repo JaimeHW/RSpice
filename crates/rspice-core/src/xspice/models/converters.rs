@@ -657,7 +657,7 @@ const DAC_OUT: usize = 0;
 const DAC_TARGET: usize = 1;
 const DAC_START_TIME: usize = 2;
 const DAC_START_VALUE: usize = 3;
-/// The reading the word held at the last clock edge (clocked form only).
+/// Effective code in LSB, held at the last sample (clock edge if clocked).
 const DAC_LATCHED: usize = 4;
 const DAC_STATES: usize = 5;
 const DAC_PREV_CLK: usize = 0;
@@ -832,17 +832,33 @@ impl CodeModel for MultiBitDac {
         true
     }
 
+    fn output_input_partials(&self, ctx: &CmContext, output_port: &str) -> Vec<(String, Value)> {
+        if !output_port.eq_ignore_ascii_case("out")
+            || ctx.input_analog("refp").is_none()
+            || ctx.input_analog("refn").is_none()
+            // A positive transient step evaluates the settling ramp, whose
+            // instantaneous response need not equal the settled gain.
+            || (ctx.is_transient() && ctx.time > 0.0)
+        {
+            return Vec::new();
+        }
+        let Ok(reading) = dac_reading(ctx) else {
+            return Vec::new();
+        };
+        // Hold the solved word, including coding and calibration. In
+        // particular, never divide by the reference span: it may be zero.
+        let fraction = ctx.state(DAC_LATCHED) / reading.transfer.levels();
+        vec![("refp".into(), fraction), ("refn".into(), 1.0 - fraction)]
+    }
+
     fn evaluate(&self, ctx: &mut CmContext) -> CmResult<()> {
         let reading = dac_reading(ctx)?;
         let commit = ctx.evaluation_phase() != EvaluationPhase::RollbackableProbe;
         let span = conversion_span(ctx, "dac", false)?;
         let lsb = (span.1 - span.0) / reading.transfer.levels();
         let word = |ctx: &CmContext| {
-            let bits = ctx
-                .input_digital_vector_values("in")
-                .map(|values| values.iter().map(|value| level(*value)).collect::<Vec<_>>())
-                .unwrap_or_default();
-            word_reading(reading.transfer, bits.into_iter())
+            let bits = ctx.input_digital_vector_values("in").unwrap_or_default();
+            word_reading(reading.transfer, bits.iter().copied().map(level))
         };
         let word_event_time = |ctx: &CmContext| {
             (0..reading.transfer.width)
@@ -864,16 +880,15 @@ impl CodeModel for MultiBitDac {
                     ctx.set_int_state(DAC_PREV_CLK, level_code(now));
                 }
                 if first_point || edge {
-                    let latched = word(ctx);
-                    if commit {
-                        ctx.set_state(DAC_LATCHED, latched);
-                    }
-                    (latched, ctx.input_digital_event_time("clk"))
+                    (word(ctx), ctx.input_digital_event_time("clk"))
                 } else {
                     (ctx.state_prev(DAC_LATCHED), None)
                 }
             }
         };
+        if commit {
+            ctx.set_state(DAC_LATCHED, code_reading);
+        }
         let target = span.0 + lsb * code_reading;
 
         if first_point {
