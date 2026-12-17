@@ -912,7 +912,7 @@ jobs:
         id: icarus
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y autoconf gperf flex bison make g++ libbz2-dev zlib1g-dev help2man perl
+          sudo apt-get install --no-install-recommends -y autoconf gperf flex libfl-dev bison make g++ libbz2-dev zlib1g-dev help2man perl
           git clone --depth 1 --branch v13_0 https://github.com/steveicarus/iverilog.git "$RUNNER_TEMP/iverilog"
           cd "$RUNNER_TEMP/iverilog"
           test "$(git rev-parse HEAD)" = dfeee909ed9f20b4870dd93423156c0170c0e1ff
@@ -957,7 +957,8 @@ jobs:
           test "$(git rev-parse HEAD)" = 5c5314b39cd888f427807d626e1502cbf222c292
           autoconf
           ./configure
-          make -j"$(nproc)" verilator_bin
+          # The top-level target builds both optimized and debug binaries.
+          make -C src -j"$(nproc)" opt
           VERILATOR_ROOT="$PWD" bin/verilator --version
           echo "VERILATOR_ROOT=$PWD" >> "$GITHUB_ENV"
           echo "RSPICE_VERILATOR_EXE=$PWD/bin/verilator" >> "$GITHUB_ENV"
