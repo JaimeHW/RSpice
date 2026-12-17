@@ -325,16 +325,23 @@ impl ExecutionRunner {
     /// — a damping artifact of the harness, not of RSpice's models. A deck
     /// that names `.options method=` still gets what it names; this is only
     /// the default when it does not.
-    fn engine(&self, locked_time_grid: Option<std::sync::Arc<Vec<f64>>>) -> Engine {
-        let defaults = SimulationConfig::default();
-        Engine::new(SimulationConfig {
-            max_iterations: defaults.max_iterations.max(1200),
+    fn engine(&self) -> Engine {
+        let mut config = Self::transient_config(None);
+        config.max_iterations = config.max_iterations.max(1200);
+        Engine::new(config)
+    }
+
+    // Keep the DC suite's enlarged Newton limit out of transient startup.
+    // As in the ngspice transient suite, let the normal ITL1 budget hand a
+    // stalled initial solve to convergence aids before spending the deck budget.
+    fn transient_config(locked_time_grid: Option<std::sync::Arc<Vec<f64>>>) -> SimulationConfig {
+        SimulationConfig {
             convergence_config: ConvergenceConfig::robust(),
             integration_method: rspice_core::numerics::integration::IntegrationMethod::Trapezoidal,
             locked_time_grid,
             spice_dialect: rspice_core::engine::SpiceDialect::Ngspice,
-            ..defaults
-        })
+            ..SimulationConfig::default()
+        }
     }
 }
 

@@ -277,7 +277,7 @@ impl ExecutionRunner {
             let oracle: ControlOracle = serde_json::from_str(&reference)
                 .map_err(|error| mismatch(format!("control oracle: {error}")))?;
             oracle.validate(&contract, source).map_err(mismatch)?;
-            let engine = self.engine(None);
+            let engine = self.engine();
             let abort = DeadlineAbort::new(start, self.config.max_time_per_deck_ms);
             let resources = engine.config().resource_limits;
             let program = ControlProgram::parse_deck_with_abort(

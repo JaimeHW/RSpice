@@ -119,7 +119,7 @@ impl ExecutionRunner {
             return (ExecutionOutcome::NoAnalysis, analyses, false);
         }
 
-        let engine = self.engine(None);
+        let engine = self.engine();
         let abort = DeadlineAbort::new(start, self.config.max_time_per_deck_ms);
         let reference_path = path.with_extension("oracle.out");
         let references = if reference_path.is_file() {
@@ -417,8 +417,7 @@ impl ExecutionRunner {
                     Ok(grid) => grid.flatten(),
                     Err(error) => return (AnalysisOutcome::ReferenceMismatch(error), true),
                 };
-                let locked_engine = locked_time_grid.map(|grid| self.engine(Some(grid)));
-                let transient_engine = locked_engine.as_ref().unwrap_or(engine);
+                let transient_engine = Engine::new(Self::transient_config(locked_time_grid));
                 match transient_engine.run_tran_with_startup_mode_and_abort(
                     netlist,
                     *stop,
@@ -690,6 +689,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn transient_startup_uses_the_normal_newton_budget_with_or_without_an_oracle() {
+        let defaults = SimulationConfig::default();
+        for grid in [None, Some(std::sync::Arc::new(vec![0.0, 1e-12]))] {
+            let config = ExecutionRunner::transient_config(grid.clone());
+            assert_eq!(config.max_iterations, defaults.max_iterations);
+            assert_eq!(config.locked_time_grid, grid);
+            assert!(config.convergence_config.gmin_stepping);
+            assert!(config.convergence_config.source_stepping);
+        }
+    }
+
+    #[test]
     fn dc_execution_preserves_list_logarithmic_and_nested_grids() {
         let temporary = tempfile::tempdir().unwrap();
         let runner = ExecutionRunner::new(
@@ -697,7 +708,7 @@ mod tests {
             temporary.path(),
             ExecutionConfig::default(),
         );
-        let engine = runner.engine(None);
+        let engine = runner.engine();
         for (primary, inner_values) in [
             ("V1 LIST 2 -1 2 .5", vec![2.0, -1.0, 2.0, 0.5]),
             ("DEC V1 1 100 1", vec![1.0, 10.0, 100.0]),
