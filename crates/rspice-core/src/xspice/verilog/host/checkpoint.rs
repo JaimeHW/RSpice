@@ -1199,6 +1199,162 @@ endmodule
     fn transport(image: &HostCheckpoint) -> HostCheckpoint {
         serde_json::from_slice(&serde_json::to_vec(image).unwrap()).unwrap()
     }
+
+    #[test]
+    fn wakeup_rearms_shared_waiters_once_and_restores_their_order() {
+        let mut original = host(
+            r#"
+`timescale 1ns/1ns
+module repeated;
+reg a,b;
+integer n, rising, twice;
+initial begin n=0; rising=0; twice=0; end
+always @(a or b) n=n+1;
+always @(posedge a) rising=rising+1;
+always begin repeat(2) @(a or b); twice=twice+1; end
+endmodule
+"#,
+        );
+        original.start().unwrap();
+        let drives = |v| {
+            [
+                (signal(&original, "a"), FourStateValue::from_u64(1, v)),
+                (signal(&original, "b"), FourStateValue::from_u64(1, v)),
+            ]
+        };
+        let low = drives(0);
+        let high = drives(1);
+        original.force_many(&low, 1).unwrap();
+        let checkpoint = transport(&image(&original));
+        let mut resumed = original
+            .restored_checkpoint(&checkpoint, HostCheckpointLimits::default())
+            .unwrap();
+        for tick in 2..=9 {
+            for host in [&mut original, &mut resumed] {
+                host.force_many_from_analog_ordered(
+                    if tick % 2 == 0 { &high } else { &low },
+                    tick,
+                    tick as f64 * 1e-9,
+                    tick as f64 * 1e-9,
+                )
+                .unwrap();
+                for (name, expected) in [("n", tick), ("rising", tick / 2), ("twice", tick)] {
+                    assert_eq!(
+                        host.read(signal(host, name)).unwrap().to_u64(),
+                        Some(expected),
+                        "{name} at {tick}"
+                    );
+                }
+            }
+            assert_eq!(image(&original), image(&resumed));
+        }
+    }
+
+    #[test]
+    fn wakeup_preserves_same_process_nba_order_and_independent_event_release() {
+        // Icarus Verilog 13.0, -g2012, yields q=1, r=0, e=1. The event
+        // capture has a separate destination so no driver race sets the result.
+        let mut original = host(
+            r#"
+`timescale 1ns/1ns
+module controls;
+reg trig, q, r, e;
+initial begin
+  trig=0; q=0; r=1; e=0;
+  #1;
+  q <= #2 0; q <= #2 1;
+  r <= #2 1; r <= #2 0;
+  e <= @(posedge trig) 1;
+  #2; #0 trig=1;
+end
+endmodule
+"#,
+        );
+        original.start().unwrap();
+        original.advance_to(2).unwrap();
+        let checkpoint = transport(&image(&original));
+        let mut resumed = original
+            .restored_checkpoint(&checkpoint, HostCheckpointLimits::default())
+            .unwrap();
+        for host in [&mut original, &mut resumed] {
+            host.advance_to(4).unwrap();
+            for (name, expected) in [("q", 1), ("r", 0), ("e", 1)] {
+                assert_eq!(
+                    host.read(signal(host, name)).unwrap().to_u64(),
+                    Some(expected),
+                    "{name}"
+                );
+            }
+        }
+        assert_eq!(image(&original), image(&resumed));
+    }
+
+    // Build the subscriber bank outside the timed section. Interned targets
+    // and dispatch are real, but no process activation or HDL compilation is
+    // charged to the transition that wakes them.
+    fn wakeup_fanout(count: usize, reverse: bool) -> std::time::Duration {
+        let mut host = host("module bank; reg a,b,q; always @(a or b) q=a; endmodule");
+        let a = signal(&host, "a");
+        let b = signal(&host, "b");
+        host.set_reverse_active(reverse);
+        host.analog_ready = Some(Vec::new());
+        for index in 0..count {
+            if index >= host.slots.len() {
+                host.intern_thread_target(0, index);
+                host.slots.push(ProcessSlot::start(0));
+            }
+            let terms = vec![
+                DigitalSensitivityTerm {
+                    signal: a,
+                    edge: None,
+                },
+                DigitalSensitivityTerm {
+                    signal: b,
+                    edge: None,
+                },
+            ];
+            host.subscribe(index, &terms);
+            host.slots[index].status = ProcessStatus::AwaitingEvent(terms);
+        }
+        let start = std::time::Instant::now();
+        host.prepare_forces(&[(a, FourStateValue::from_u64(1, 0))], 1)
+            .unwrap();
+        let elapsed = start.elapsed();
+        assert!(host.waiters[usize::from(a)].is_empty());
+        assert!(host.waiters[usize::from(b)].is_empty());
+        let ready = host.analog_ready.as_ref().unwrap();
+        assert_eq!(ready.len(), count);
+        for (position, target) in ready.iter().enumerate() {
+            let index = if reverse {
+                count - 1 - position
+            } else {
+                position
+            };
+            assert_eq!(*target, host.targets[index]);
+        }
+        elapsed
+    }
+
+    #[test]
+    fn wakeup_compacts_both_lists_in_the_selected_order() {
+        for reverse in [false, true] {
+            wakeup_fanout(100, reverse);
+        }
+    }
+
+    #[test]
+    #[ignore = "manual release-mode timing sweep"]
+    fn wakeup_fanout_sweep() {
+        for count in [100, 1_000, 10_000] {
+            let mut times = [std::time::Duration::ZERO; 11];
+            for time in &mut times {
+                *time = wakeup_fanout(count, false);
+            }
+            times.sort_unstable();
+            eprintln!("{count} subscribers, median {:?}", times[times.len() / 2]);
+        }
+    }
+
     fn prepared() -> DigitalHost {
         let mut host = host(SOURCE);
         host.start().unwrap();
