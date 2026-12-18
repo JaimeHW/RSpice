@@ -164,6 +164,32 @@ fn txl_transient_starts_from_its_operating_point_without_a_jump() {
     );
 }
 
+/// TXL's recurrence reads the far end's history one delay back, so no step
+/// may span the delay: like ngspice, RSpice caps the step at 0.9 of it,
+/// whatever the analysis allows. Without the cap a slow ramp took 1.95 ns
+/// steps on this 1.04 ns line, 25 mV off the exact response.
+#[test]
+fn txl_transient_steps_stay_within_the_line_delay() {
+    let netlist = Netlist::parse(&NATIVE.deck("pwl(0 0 1u 1)", "")).expect("TXL deck parses");
+    let result = engine()
+        .run_tran(&netlist, 2.0e-6, 1.0e-6)
+        .expect("TXL transient solves");
+    let cap = 0.9 * NATIVE.delay();
+    for pair in result.time.windows(2) {
+        // The slack covers the rounding of the two times themselves.
+        assert!(
+            pair[1] - pair[0] <= cap * (1.0 + 1.0e-9),
+            "a {:e} s step from {:e} s spans more than 0.9 of the delay",
+            pair[1] - pair[0],
+            pair[0]
+        );
+    }
+    assert!(
+        result.time.len() as f64 >= 2.0e-6 / cap,
+        "the run covers its span"
+    );
+}
+
 /// TXL's small-signal load is its DC two-port at every frequency, as
 /// ngspice's AC runs TXLload under MODEDC, so its AC is the operating
 /// point's slope.

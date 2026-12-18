@@ -1032,6 +1032,12 @@ impl TransmissionLine {
         self.txl.is_some()
     }
 
+    /// The native TXL runtime's delay, `len*sqrt(L*C)`, if this line uses it.
+    #[inline]
+    pub fn txl_delay(&self) -> Option<Value> {
+        self.txl.as_ref().map(|txl| txl.delay())
+    }
+
     /// Return the current transient TXL branch stamp.
     #[doc(hidden)]
     pub fn txl_transient_stamp(&self, time: Value) -> Option<TxlTransientStamp> {

@@ -142,6 +142,11 @@ impl TxlRuntime {
         Some(runtime)
     }
 
+    /// The line's delay, `len*sqrt(L*C)`, in seconds.
+    pub(in crate::device::transmission_line) fn delay(&self) -> Value {
+        self.taul
+    }
+
     pub(in crate::device::transmission_line) fn reset(&mut self) {
         self.ext = false;
         self.ratio = 0.0;

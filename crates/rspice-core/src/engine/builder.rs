@@ -11700,6 +11700,13 @@ impl Engine {
                             let branch1 = circuit.allocate_branch_named(&format!("{}#ibr1", name));
                             let branch2 = circuit.allocate_branch_named(&format!("{}#ibr2", name));
                             tline.set_txl_branch_ordinals(branch1, branch2);
+                            // TXL's recurrence reads the far end's history one
+                            // delay back, so no step may span the delay:
+                            // ngspice caps CKTmaxStep at 0.9 of it (txlload.c),
+                            // as it does for CPL.
+                            if let Some(delay) = tline.txl_delay() {
+                                circuit.tighten_transient_max_step_hint(0.9 * delay);
+                            }
                         }
                         if !native_txl
                             && !txl_lossless_branch
