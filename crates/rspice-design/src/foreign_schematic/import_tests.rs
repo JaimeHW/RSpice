@@ -2535,6 +2535,55 @@ fn an_ltspice_gate_with_a_ground_common_and_one_output_is_a_functional_gate() {
 }
 
 #[test]
+fn an_ltspice_xor_of_more_than_two_inputs_keeps_ltspices_device() {
+    // LTspice's XOR is high when exactly one input is, and RSpice's XOR Gate
+    // when an odd number are: the two agree on two inputs only.
+    let mut library = Library::default();
+    library.symbols.insert(
+        "logic\\xor".to_owned(),
+        ForeignSymbolSource {
+            definition: parse_asy(&LTSPICE_AND_ASY.replace("SpiceModel AND", "SpiceModel XOR"))
+                .expect("the test symbol reads"),
+            location: "logic/xor.asy".to_owned(),
+            schematic: None,
+        },
+    );
+    let drawing = parse_asc(
+        "Version 4\nSHEET 1 1600 400\n\
+         FLAG -32 32 in1\nFLAG -32 48 in2\nFLAG 32 48 y1\n\
+         SYMBOL logic\\xor 0 0 R0\nSYMATTR InstName A1\n\
+         FLAG 288 32 in1\nFLAG 288 48 in2\nFLAG 288 64 in3\nFLAG 352 48 y2\n\
+         SYMBOL logic\\xor 320 0 R0\nSYMATTR InstName A2\n",
+    )
+    .unwrap();
+    let imported = import_foreign_schematic(&drawing, "work", &library);
+    let functional = |name: &str| {
+        imported
+            .document
+            .components
+            .iter()
+            .find(|component| component.name == name)
+            .unwrap_or_else(|| panic!("{name} was placed"))
+            .library_cell
+            .as_ref()
+            .and_then(|binding| binding.builtin_functional.as_ref())
+            .map(|contract| contract.stable_id.clone())
+    };
+    assert_eq!(functional("A1").as_deref(), Some("rspice.functional.xor"));
+    assert_eq!(functional("A2"), None);
+    assert!(
+        imported
+            .notices
+            .iter()
+            .any(|notice| notice.message.starts_with("A2")
+                && notice.message.contains("reads 3 inputs")
+                && notice.message.contains("exactly one")),
+        "{:?}",
+        imported.notices
+    );
+}
+
+#[test]
 fn a_gate_input_a_jumper_grounds_is_not_read() {
     let mut library = Library::default();
     for (name, source) in [

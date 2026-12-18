@@ -114,7 +114,13 @@ IQ VP VN {IQ}
 * shorter than TD never does) and the edge takes TRISE or TFALL.
 * The gates take five inputs. An input tied to ground is no input at all, so
 * a gate drawn with fewer has the rest tied there: AND and OR read the inputs
-* left, and XOR is high when exactly one of them is, XNOR low.
+* left. XOR is high when an odd number of them are and XNOR when an even
+* number are. Each is a chain of native XOR stages, because the native XOR is
+* high when exactly one input is, as LTspice's XOR is: each stage takes two
+* inputs at most, where the two readings agree. The inner stages switch
+* between VTH-1 and VTH+1 at once, so only the last adds TD and the edges, and
+* the first takes a third input that is always low, so no stage is left with
+* none.
 * The Inverter's and the Buffer's OUTPUT is 0 for a push-pull output, 1 for
 * an open drain, which lets go instead of driving high, and 2 for an open
 * source, which lets go instead of driving low. An output let go leaves 1 GOhm
@@ -151,12 +157,20 @@ A1 A B C D E Y 0 0 OR VHIGH={VHIGH} VLOW={VLOW} REF={VTH} TD={TD} TRISE={TRISE}
 .ends RSPICE_FN_NOR
 .subckt RSPICE_FN_XOR A B C D E Y VHIGH=5 VLOW=0 VTH={(VHIGH+VLOW)/2} TD=10n TRISE=5n
 + TFALL=5n ROUT=50
-A1 A B C D E 0 Y 0 XOR VHIGH={VHIGH} VLOW={VLOW} REF={VTH} TD={TD} TRISE={TRISE}
+VZ NZ 0 {VTH-1}
+A1 A B NZ 0 0 0 N1 0 XOR VHIGH={VTH+1} VLOW={VTH-1} REF={VTH}
+A2 N1 C 0 0 0 0 N2 0 XOR VHIGH={VTH+1} VLOW={VTH-1} REF={VTH}
+A3 N2 D 0 0 0 0 N3 0 XOR VHIGH={VTH+1} VLOW={VTH-1} REF={VTH}
+A4 N3 E 0 0 0 0 Y 0 XOR VHIGH={VHIGH} VLOW={VLOW} REF={VTH} TD={TD} TRISE={TRISE}
 + TFALL={TFALL} ROUT={ROUT}
 .ends RSPICE_FN_XOR
 .subckt RSPICE_FN_XNOR A B C D E Y VHIGH=5 VLOW=0 VTH={(VHIGH+VLOW)/2} TD=10n TRISE=5n
 + TFALL=5n ROUT=50
-A1 A B C D E Y 0 0 XOR VHIGH={VHIGH} VLOW={VLOW} REF={VTH} TD={TD} TRISE={TRISE}
+VZ NZ 0 {VTH-1}
+A1 A B NZ 0 0 0 N1 0 XOR VHIGH={VTH+1} VLOW={VTH-1} REF={VTH}
+A2 N1 C 0 0 0 0 N2 0 XOR VHIGH={VTH+1} VLOW={VTH-1} REF={VTH}
+A3 N2 D 0 0 0 0 N3 0 XOR VHIGH={VTH+1} VLOW={VTH-1} REF={VTH}
+A4 N3 E 0 0 0 Y 0 0 XOR VHIGH={VHIGH} VLOW={VLOW} REF={VTH} TD={TD} TRISE={TRISE}
 + TFALL={TFALL} ROUT={ROUT}
 .ends RSPICE_FN_XNOR
 

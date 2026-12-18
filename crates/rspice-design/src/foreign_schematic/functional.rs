@@ -5,7 +5,8 @@
 //! and a common. A terminal on the common's net, or on none, is not part of
 //! the circuit. A part whose common is ground and which drives one output
 //! is exactly one of RSpice's functional gates; any other stays LTspice's
-//! own device.
+//! own device, and so does an XOR of more than two inputs, which LTspice
+//! reads differently.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -190,6 +191,14 @@ pub(super) fn ltspice_gate(
         }
         _ => (positive, negative),
     };
+    // Past two inputs LTspice's XOR is high when exactly one of them is, and
+    // RSpice's XOR Gate when an odd number are.
+    if positive == "xor" && inputs.len() > 2 {
+        return Some(Functional::Kept(format!(
+            "reads {} inputs, and LTspice's XOR is high when exactly one of them is high, where RSpice's XOR Gate is high when an odd number are, so it keeps LTspice's own device",
+            inputs.len()
+        )));
+    }
     let Some(part) = (if inverted { negative } else { Some(positive) }) else {
         return kept(
             "drives its inverted output, and RSpice has no inverting part of its kind, so it keeps LTspice's own device",

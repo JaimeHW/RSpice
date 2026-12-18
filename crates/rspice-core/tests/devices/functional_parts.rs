@@ -842,7 +842,8 @@ fn gates_follow_their_truth_tables_at_their_levels_for_two_to_five_inputs() {
     // Every input combination on every gate drawn with two to five inputs,
     // the inputs it leaves off tied to ground; both levels on the inverter
     // and the buffer. Unloaded, the output sits at its level. XOR is high
-    // when exactly one input is, and XNOR is its complement.
+    // when an odd number of inputs are, as ngspice's d_xor is, and XNOR is
+    // its complement.
     type Truth = fn(&[bool]) -> bool;
     let gates: [(&str, Truth); 6] = [
         ("RSPICE_FN_AND", |inputs| inputs.iter().all(|&high| high)),
@@ -850,10 +851,10 @@ fn gates_follow_their_truth_tables_at_their_levels_for_two_to_five_inputs() {
         ("RSPICE_FN_OR", |inputs| inputs.iter().any(|&high| high)),
         ("RSPICE_FN_NOR", |inputs| !inputs.iter().any(|&high| high)),
         ("RSPICE_FN_XOR", |inputs| {
-            inputs.iter().filter(|&&high| high).count() == 1
+            inputs.iter().filter(|&&high| high).count() % 2 == 1
         }),
         ("RSPICE_FN_XNOR", |inputs| {
-            inputs.iter().filter(|&&high| high).count() != 1
+            inputs.iter().filter(|&&high| high).count() % 2 == 0
         }),
     ];
     let level = |high: bool| if high { 3.3 } else { 0.0 };
@@ -1010,13 +1011,18 @@ fn tri_state_buffer_drives_while_enabled_at_either_enable_level_and_lets_go_othe
 #[test]
 fn a_gate_output_moves_its_delay_after_the_input_and_slews_its_edge_times() {
     // A 0.1 ns input edge at 1 us crosses 2.5 V 0.05 ns in. A 5 ns pulse is
-    // shorter than the 10 ns delay and never reaches the output.
+    // shorter than the 10 ns delay and never reaches the output. The edge
+    // reaches the five-input XOR and XNOR through the first stage of their
+    // chains, and they answer it with the buffer's delay.
     let deck = "* gate timing
 VA a 0 PULSE(0 5 1u 0.1n 0.1n 1u 4u)
 VG g 0 PULSE(0 5 1u 0.1n 0.1n 5n 4u)
+VH h 0 5
 X1 a y RSPICE_FN_BUF
 X2 a yn RSPICE_FN_INV TFALL=20n
 X3 g yg RSPICE_FN_BUF
+X4 a h h h h yx RSPICE_FN_XOR
+X5 a h h h h yxn RSPICE_FN_XNOR
 .end
 ";
     let tran = transient(deck, 3e-6, 1e-9);
@@ -1025,6 +1031,11 @@ X3 g yg RSPICE_FN_BUF
     let at = |level| rising_crossing(&tran.time, y, level);
     assert_close("buffer delay", at(2.5) - crossed, 10e-9 + 2.5e-9, 0.2e-9);
     assert_close("10-90% rise", at(4.5) - at(0.5), 0.8 * 5e-9, 0.2e-9);
+    // Five inputs high is an odd number.
+    let xor = rising_crossing(&tran.time, waveform(&tran, "yx"), 2.5);
+    assert_close("XOR delay", xor - crossed, 10e-9 + 2.5e-9, 0.2e-9);
+    let xnor = falling_crossing(&tran.time, waveform(&tran, "yxn"), 2.5);
+    assert_close("XNOR delay", xnor - crossed, 10e-9 + 2.5e-9, 0.2e-9);
     let yn = waveform(&tran, "yn");
     let at = |level| falling_crossing(&tran.time, yn, level);
     assert_close("inverter delay", at(2.5) - crossed, 10e-9 + 10e-9, 0.2e-9);
