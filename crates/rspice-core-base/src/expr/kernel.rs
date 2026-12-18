@@ -15,6 +15,7 @@ use super::{CompiledExpr, Context, Derivative, SdtState};
 use crate::Value;
 use std::fmt::Debug;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A compiled form of one [`CompiledExpr`], bound to that program's inputs.
 ///
@@ -41,10 +42,85 @@ pub trait ExpressionKernel: Debug + Send + Sync {
         &self,
         context: &BehavioralDerivativeContext<'_>,
     ) -> Option<Option<(Value, Derivative)>>;
+
+    /// [`Self::execute_raw`] and, in the same call, the program's partial
+    /// against each of its inputs, written as the derivative evaluator's
+    /// `Node` or `Branch` derivative reads as an ordinary double, before any
+    /// boundary rule: one per node voltage into `node_partials`, in
+    /// `node_map` order, and one per branch current into `branch_partials`,
+    /// in `branch_map` order.
+    ///
+    /// Declines, changing nothing, exactly where [`Self::execute_raw`] would.
+    fn linearize(
+        &self,
+        program: &CompiledExpr,
+        context: &Context<'_>,
+        sdt: &mut [SdtState],
+        node_partials: &mut [Value],
+        branch_partials: &mut [Value],
+    ) -> Option<Linearized>;
+}
+
+/// What [`ExpressionKernel::linearize`] computed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Linearized {
+    /// The value [`ExpressionKernel::execute_raw`] returns.
+    pub value: Value,
+    /// What the partials it wrote are.
+    pub partials: Partials,
+}
+
+/// Whether a kernel's partials stand for the derivative evaluator's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Partials {
+    /// Every partial is the evaluator's derivative.
+    Computed,
+    /// The evaluator abandons every input's derivative here.
+    Abandoned,
+    /// A derivative left the ordinary doubles, so none was written; the
+    /// caller takes them from the evaluator.
+    Wide,
 }
 
 /// A shared handle to an installed kernel.
 pub type ExprKernelRef = Arc<dyn ExpressionKernel>;
+
+/// Why an installed kernel left an evaluation to the evaluator it stands in
+/// for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[doc(hidden)]
+pub enum KernelDecline {
+    /// The context's dialect or logarithm domain is not the one the kernel
+    /// was compiled for.
+    Context,
+    /// The context holds fewer node or branch values than the program reads.
+    Inputs,
+    /// A derivative left the ordinary doubles.
+    Wide,
+    /// The derivative target is of a family the kernel does not compile.
+    Family,
+}
+
+impl KernelDecline {
+    /// Every reason, in [`kernel_declines`] order.
+    pub const ALL: [Self; 4] = [Self::Context, Self::Inputs, Self::Wide, Self::Family];
+}
+
+static DECLINES: [AtomicU64; KernelDecline::ALL.len()] = [const { AtomicU64::new(0) }; 4];
+
+/// Count one decline for `reason`.
+#[inline]
+#[doc(hidden)]
+pub fn record_kernel_decline(reason: KernelDecline) {
+    DECLINES[reason as usize].fetch_add(1, Ordering::Relaxed);
+}
+
+/// How many times this process's kernels declined, by reason, in
+/// [`KernelDecline::ALL`] order.
+#[doc(hidden)]
+pub fn kernel_declines() -> [u64; KernelDecline::ALL.len()] {
+    std::array::from_fn(|index| DECLINES[index].load(Ordering::Relaxed))
+}
 
 #[cfg(test)]
 mod tests {
@@ -74,6 +150,23 @@ mod tests {
             _: &BehavioralDerivativeContext<'_>,
         ) -> Option<Option<(Value, Derivative)>> {
             self.0.map(|value| Some((value, Derivative::from(value))))
+        }
+
+        fn linearize(
+            &self,
+            _: &CompiledExpr,
+            _: &Context<'_>,
+            _: &mut [SdtState],
+            node_partials: &mut [Value],
+            branch_partials: &mut [Value],
+        ) -> Option<Linearized> {
+            let value = self.0?;
+            node_partials.fill(value);
+            branch_partials.fill(value);
+            Some(Linearized {
+                value,
+                partials: Partials::Computed,
+            })
         }
     }
 

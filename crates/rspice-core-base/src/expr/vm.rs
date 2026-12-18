@@ -151,8 +151,10 @@ impl CompiledExpr {
         Self::default()
     }
 
-    /// From here on `smallsig()` reads 1: the program runs in a `.ac` or
-    /// `.noise` analysis, operating point included.
+    /// From here on `smallsig()` reads 1: the program runs in a small-signal
+    /// analysis (AC, noise, S-parameter, stability, pole-zero, distortion or
+    /// AC sensitivity), operating point included. Transfer-function and DC
+    /// sensitivity analyses keep it at 0.
     #[doc(hidden)]
     pub fn enter_small_signal_analysis(&mut self) {
         for &index in &self.small_signal_constants {
@@ -461,11 +463,45 @@ impl Vm {
         super::normalize_expression_boundary(value, ctx.expression_dialect)
     }
 
+    /// [`Self::execute`] and, from the program's installed kernel, its
+    /// partial against each input in the same call; see
+    /// [`ExpressionKernel::linearize`](super::ExpressionKernel::linearize).
+    /// `None`, having evaluated nothing, when no kernel is installed or the
+    /// kernel declines; the caller then evaluates as it would without one.
+    /// The value comes back past the boundary rule, as from
+    /// [`Self::execute`]; the partials do not.
+    #[inline]
+    #[doc(hidden)]
+    pub fn execute_linearized(
+        &mut self,
+        program: &CompiledExpr,
+        ctx: &Context,
+        node_partials: &mut [Value],
+        branch_partials: &mut [Value],
+    ) -> Option<super::Linearized> {
+        let kernel = program.kernel.as_ref()?;
+        if self.sdt_states.len() < program.sdt_count {
+            self.sdt_states
+                .resize(program.sdt_count, SdtState::default());
+        }
+        let mut linearized = kernel.linearize(
+            program,
+            ctx,
+            &mut self.sdt_states,
+            node_partials,
+            branch_partials,
+        )?;
+        linearized.value =
+            super::normalize_expression_boundary(linearized.value, ctx.expression_dialect);
+        Some(linearized)
+    }
+
     /// Evaluate bytecode inside an expression, retaining the raw result until
     /// its actual public boundary. Constant folding must not apply Xyce's
     /// nonfinite replacement to individual operators.
     #[inline]
-    pub(crate) fn execute_raw(&mut self, program: &CompiledExpr, ctx: &Context) -> Value {
+    #[doc(hidden)]
+    pub fn execute_raw(&mut self, program: &CompiledExpr, ctx: &Context) -> Value {
         if let Some(kernel) = &program.kernel {
             if self.sdt_states.len() < program.sdt_count {
                 self.sdt_states

@@ -32,7 +32,10 @@ pub use file_table::resolve_file_lookup_functions_with_limits;
 #[doc(hidden)]
 pub use file_table::{file_lookup_dependency, is_file_lookup_function};
 #[doc(hidden)]
-pub use kernel::{ExprKernelRef, ExpressionKernel};
+pub use kernel::{
+    ExprKernelRef, ExpressionKernel, KernelDecline, Linearized, Partials, kernel_declines,
+    record_kernel_decline,
+};
 pub use parser::{ParseError, parse_expression, parse_expression_strict};
 #[doc(hidden)]
 pub use parser::{ParseExpressionWithAbortError, parse_expression_strict_with_abort};
