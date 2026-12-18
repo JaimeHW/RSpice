@@ -83,6 +83,7 @@ pub(super) fn category_glyph(category: ComponentCategory) -> ShelfGlyph {
         ComponentCategory::AmplifiersComparators => ShelfGlyph::Amp,
         ComponentCategory::ControlledSourcesSwitches => ShelfGlyph::Text("E"),
         ComponentCategory::LogicTiming => ShelfGlyph::Text("&"),
+        ComponentCategory::MixedSignal => ShelfGlyph::Staircase,
         ComponentCategory::DigitalEventDriven => ShelfGlyph::Event,
         ComponentCategory::BehavioralMath => ShelfGlyph::Text("B"),
         ComponentCategory::Magnetics => ShelfGlyph::Text("K"),
@@ -128,8 +129,10 @@ pub(super) enum ShelfGlyph {
     Source,
     /// The amplifier triangle — the mockup's ▷ / △.
     Amp,
-    /// The event-driven / mixed-signal squared plus — the mockup's ⊞.
+    /// The event-driven squared plus — the mockup's ⊞.
     Event,
+    /// A converter's staircase: the Mixed-signal group and its converters.
+    Staircase,
     /// A supply rail's symbol, drawn from the strokes the canvas paints.
     Supply(rspice_design::schematic::net_label::SupplyGlyph),
 }
@@ -190,6 +193,19 @@ impl ShelfGlyph {
                     ],
                     stroke,
                 );
+            }
+            Self::Staircase => {
+                // Three equal treads rising left to right over the slot
+                // the squared plus fills.
+                let step = 14.0 / 3.0 * scale;
+                let start = rect.center() + egui::vec2(-7.0 * scale, 7.0 * scale);
+                let mut points = vec![start];
+                for tread in 0..3 {
+                    let rise = start + egui::vec2(tread as f32, -(tread as f32 + 1.0)) * step;
+                    points.push(rise);
+                    points.push(rise + egui::vec2(step, 0.0));
+                }
+                painter.add(egui::Shape::line(points, stroke));
             }
             Self::Supply(glyph) => {
                 let label =
@@ -952,7 +968,7 @@ fn resolve_shelf_entry(
             let descriptor = converter_part(id)?;
             Some(ShelfEntryRow {
                 entry: entry.clone(),
-                glyph: ShelfGlyph::Event,
+                glyph: ShelfGlyph::Staircase,
                 label: descriptor.display_name.to_owned(),
                 meta: None,
                 selected: placing_cell && converter_armed(pending, descriptor),
@@ -1784,7 +1800,7 @@ fn converter_row(
         );
     let response = shelf_part_row(
         ui,
-        ShelfGlyph::Event,
+        ShelfGlyph::Staircase,
         descriptor.display_name,
         selected,
         None,
