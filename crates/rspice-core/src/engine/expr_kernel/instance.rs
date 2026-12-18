@@ -273,7 +273,8 @@ impl ExpressionKernel for InstalledKernel {
         sdt: &mut [SdtState],
     ) -> Option<Value> {
         let shape = &*self.shape;
-        if self.short(context) {
+        // The short call's variables are its output alone.
+        if self.short(context) && shape.layout.scratch[0] == 0 {
             let mut variables = [0.0; variable::SDT + 1];
             return match self.run_short(shape.value, program, context, &mut variables) {
                 Err(RunError::Short) => {

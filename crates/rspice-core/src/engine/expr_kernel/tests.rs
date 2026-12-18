@@ -592,6 +592,73 @@ fn random_expressions_match_the_vm_and_the_derivative_evaluator_bit_for_bit() {
     assert!(tally.computed > tally.points / 4, "{tally:?}");
 }
 
+/// A table of computed knots compiles whatever its size. One of more knots
+/// than a call takes as operands reads them from the kernel's variables,
+/// where the kernel stores each as it computes it; both agree with the
+/// evaluators bit for bit.
+#[test]
+fn tables_of_many_computed_knots_match_the_evaluators_bit_for_bit() {
+    let node = |name: &str| Expr::NodeVoltage(name.into());
+    let binary = |op, left: Expr, right: Expr| Expr::Binary {
+        op,
+        left: Box::new(left),
+        right: Box::new(right),
+    };
+    // Ascending knots that move with v(b), every fifth a literal, and
+    // values that alternate between literals and multiples of v(c).
+    let table = |func, pairs: usize| {
+        let step = 10.0 / pairs as f64;
+        let mut args = vec![node("a")];
+        for index in 0..pairs {
+            let x = -5.0 + step * index as f64;
+            args.push(if index % 5 == 0 {
+                Expr::Const(x)
+            } else {
+                binary(
+                    BinaryOp::Add,
+                    Expr::Const(x),
+                    binary(BinaryOp::Mul, Expr::Const(step * 1e-3), node("b")),
+                )
+            });
+            args.push(if index % 2 == 0 {
+                Expr::Const(index as f64 * 0.25)
+            } else {
+                binary(BinaryOp::Mul, Expr::Const(index as f64), node("c"))
+            });
+        }
+        Expr::Function { func, args }
+    };
+    let trees = vec![
+        table(Function::Table, 7),
+        table(Function::Pwl, 8),
+        table(Function::Table, 10_000),
+        table(Function::Pwl, 10_000),
+    ];
+    // Seven pairs fit the operands; eight and more read the variables.
+    for (tree, wide) in trees.iter().zip([false, true, true, true]) {
+        let tree = Arc::new(tree.clone());
+        let program = compile_shared(&tree);
+        let lowered = super::lower::lower(
+            &program,
+            &tree,
+            ExpressionDialect::Ngspice,
+            LogarithmDomain::Ieee,
+        )
+        .expect("lowers");
+        assert_eq!(lowered.layout.scratch != [0, 0], wide);
+    }
+    let cases = cases(trees);
+    let mut rng = Rng(0x7ab1e_5);
+    let mut tally = Tally::default();
+    for case in &cases {
+        for point in 0..12 {
+            check_point(case, &mut rng, point % 6 == 5, &mut tally);
+        }
+    }
+    eprintln!("{tally:?}");
+    assert!(tally.computed > tally.points / 2, "{tally:?}");
+}
+
 /// Programs the compiler never emits, run through the bytecode lowering:
 /// instructions short of operands, counts out of range, and stray values.
 #[test]

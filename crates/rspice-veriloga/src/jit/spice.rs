@@ -230,10 +230,16 @@ pub enum Knots {
     /// In the caller's [`KnotTable`] the first operand indexes: knots that
     /// are literals.
     Instance,
+    /// In the caller's variables, from the variable the first operand
+    /// names for as many as the second operand counts, before `x` (and its
+    /// derivative): knots that are computed, as many as a table holds. A
+    /// compiled kernel stores each knot there as it computes it, so the
+    /// stack a call needs does not grow with its table.
+    Variables,
 }
 
 impl Knots {
-    const ALL: [Self; 2] = [Self::Operands, Self::Instance];
+    const ALL: [Self; 3] = [Self::Operands, Self::Instance, Self::Variables];
 }
 
 /// The knots of one inline table whose knots are literals, as the VM reads
@@ -366,6 +372,9 @@ impl SpiceFunction {
             Self::Table(function, Knots::Instance) => {
                 count == 2 + usize::from(function.reads_derivative())
             }
+            Self::Table(function, Knots::Variables) => {
+                count == 3 + usize::from(function.reads_derivative())
+            }
             Self::Table(function, Knots::Operands) => {
                 let leading = 1 + usize::from(function.reads_derivative());
                 // The VM interpolates at least two operands after `x`; the
@@ -388,7 +397,7 @@ pub struct Wide;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SpiceCall {
     function: SpiceFunction,
-    arity: u16,
+    arity: u32,
 }
 
 impl SpiceCall {
@@ -400,7 +409,7 @@ impl SpiceCall {
         }
         Some(Self {
             function,
-            arity: u16::try_from(arity).ok()?,
+            arity: u32::try_from(arity).ok()?,
         })
     }
 
@@ -429,8 +438,23 @@ impl SpiceCall {
         self.function
     }
 
+    /// A table of computed knots as the call that reads its knots from the
+    /// variables instead, and how many of its operands precede the knots:
+    /// `x`, and its derivative when the function reads one.
+    pub(crate) fn knots_in_variables(self) -> Option<(Self, usize)> {
+        let SpiceFunction::Table(function, Knots::Operands) = self.function else {
+            return None;
+        };
+        let leading = 1 + usize::from(function.reads_derivative());
+        let call = Self::new(
+            SpiceFunction::Table(function, Knots::Variables),
+            2 + leading,
+        )?;
+        Some((call, leading))
+    }
+
     pub fn arity(self) -> usize {
-        usize::from(self.arity)
+        self.arity as usize
     }
 
     /// Whether the call can report [`Wide`].
@@ -453,7 +477,7 @@ impl SpiceCall {
     /// operand-array helper receives them.
     #[cfg(feature = "native")]
     pub(crate) fn descriptor(self) -> usize {
-        self.function.code() as usize | (usize::from(self.arity) << 16)
+        self.function.code() as usize | ((self.arity as usize) << 16)
     }
 
     #[cfg(feature = "native")]
@@ -471,49 +495,103 @@ pub struct Tables<'a> {
     pub knots: &'a [KnotTable],
 }
 
+/// What [`evaluate`] reads besides its operands, as raw parts: the tables,
+/// and the variables of the kernel call in flight.
+#[derive(Clone, Copy)]
+struct Bound {
+    lookups: (*const LookupTable, usize),
+    knots: (*const KnotTable, usize),
+    variables: (*const f64, usize),
+}
+
+impl Bound {
+    const NONE: Self = Self {
+        lookups: (std::ptr::null(), 0),
+        knots: (std::ptr::null(), 0),
+        variables: (std::ptr::null(), 0),
+    };
+}
+
 thread_local! {
-    static TABLES: Cell<(*const LookupTable, usize, *const KnotTable, usize)> =
-        const { Cell::new((std::ptr::null(), 0, std::ptr::null(), 0)) };
+    static BOUND: Cell<Bound> = const { Cell::new(Bound::NONE) };
 }
 
 /// Run `f` with `tables` as the tables [`evaluate`] reads on this thread.
 pub fn with_tables<R>(tables: Tables<'_>, f: impl FnOnce() -> R) -> R {
-    struct Restore((*const LookupTable, usize, *const KnotTable, usize));
+    bind(tables, (std::ptr::null(), 0), f)
+}
+
+/// [`with_tables`], with the `count` variables at `variables` as those a
+/// table of [`Knots::Variables`] reads its knots from. They must stay valid
+/// for reads while `f` runs.
+#[cfg(feature = "native")]
+pub(crate) fn with_tables_and_variables<R>(
+    tables: Tables<'_>,
+    variables: *const f64,
+    count: usize,
+    f: impl FnOnce() -> R,
+) -> R {
+    bind(tables, (variables, count), f)
+}
+
+fn bind<R>(tables: Tables<'_>, variables: (*const f64, usize), f: impl FnOnce() -> R) -> R {
+    struct Restore(Bound);
     impl Drop for Restore {
         fn drop(&mut self) {
-            TABLES.with(|cell| cell.set(self.0));
+            BOUND.with(|cell| cell.set(self.0));
         }
     }
-    let bound = (
-        tables.lookups.as_ptr(),
-        tables.lookups.len(),
-        tables.knots.as_ptr(),
-        tables.knots.len(),
-    );
-    let _restore = Restore(TABLES.with(|cell| cell.replace(bound)));
+    let bound = Bound {
+        lookups: (tables.lookups.as_ptr(), tables.lookups.len()),
+        knots: (tables.knots.as_ptr(), tables.knots.len()),
+        variables,
+    };
+    let _restore = Restore(BOUND.with(|cell| cell.replace(bound)));
     f()
+}
+
+/// `count` elements at `start`, or none when unbound.
+///
+/// # Safety
+///
+/// Bound, `start` must be valid for reads of `count` elements.
+unsafe fn bound_slice<'a, T>((start, count): (*const T, usize)) -> &'a [T] {
+    if start.is_null() {
+        &[]
+    } else {
+        // SAFETY: the caller's.
+        unsafe { std::slice::from_raw_parts(start, count) }
+    }
 }
 
 /// The tables bound on this thread.
 fn bound_tables<R>(f: impl FnOnce(&[LookupTable], &[KnotTable]) -> R) -> R {
-    let (lookups, lookup_count, knots, knot_count) = TABLES.with(Cell::get);
+    let bound = BOUND.with(Cell::get);
     // SAFETY: `with_tables` binds slices that outlive the call it wraps and
     // unbinds them before they can be dropped; unbound, both are empty.
-    let (lookups, knots) = unsafe {
-        (
-            if lookups.is_null() {
-                &[][..]
-            } else {
-                std::slice::from_raw_parts(lookups, lookup_count)
-            },
-            if knots.is_null() {
-                &[][..]
-            } else {
-                std::slice::from_raw_parts(knots, knot_count)
-            },
-        )
-    };
+    let (lookups, knots) = unsafe { (bound_slice(bound.lookups), bound_slice(bound.knots)) };
     f(lookups, knots)
+}
+
+/// The variables bound on this thread.
+fn bound_variables<R>(f: impl FnOnce(&[f64]) -> R) -> R {
+    let bound = BOUND.with(Cell::get);
+    // SAFETY: `with_tables_and_variables` binds variables that stay valid
+    // for reads while the call it wraps runs, and unbinds them after it;
+    // unbound, they are empty.
+    f(unsafe { bound_slice(bound.variables) })
+}
+
+/// The variables a table of [`Knots::Variables`] reads: from `first`, as
+/// many as `count`, when both are whole numbers.
+fn knot_range(first: f64, count: f64) -> Option<std::ops::Range<usize>> {
+    // Every whole double below 2^53 converts to usize exactly.
+    let whole = |value: f64| {
+        (value >= 0.0 && value.fract() == 0.0 && value < 9_007_199_254_740_992.0)
+            .then_some(value as usize)
+    };
+    let first = whole(first)?;
+    Some(first..first.checked_add(whole(count)?)?)
 }
 
 /// The table a table-index operand names, if it names one.
@@ -576,17 +654,17 @@ pub fn evaluate(call: SpiceCall, operands: &[f64]) -> Result<f64, Wide> {
         SpiceFunction::Local(function) => Ok(function.eval(operands)),
         SpiceFunction::Table(function, Knots::Operands) => {
             let leading = 1 + usize::from(function.reads_derivative());
-            let knots = &operands[leading..];
-            if function.reads_pairs() {
-                let pairs = knots
-                    .chunks_exact(2)
-                    .map(|pair| (pair[0], pair[1]))
-                    .collect::<Vec<_>>();
-                table_pairs(function, operands, &pairs)
-            } else {
-                Ok(table_flat(function, operands[0], knots))
-            }
+            table_over(function, operands, &operands[leading..])
         }
+        SpiceFunction::Table(function, Knots::Variables) => bound_variables(|variables| {
+            // A kernel names only variables it stored; nothing else does.
+            let Some(knots) =
+                knot_range(operands[0], operands[1]).and_then(|range| variables.get(range))
+            else {
+                return Ok(f64::NAN);
+            };
+            table_over(function, &operands[2..], knots)
+        }),
         SpiceFunction::Table(function, Knots::Instance) => bound_tables(|_, tables| {
             let Some(table) = table_index(operands[0], tables.len()).map(|index| &tables[index])
             else {
@@ -616,6 +694,19 @@ pub fn evaluate(call: SpiceCall, operands: &[f64]) -> Result<f64, Wide> {
                 LookupFunction::Slope | LookupFunction::SlopeXyce => slope,
             })
         }),
+    }
+}
+
+/// A table function of `x` (and `dx`), which `leading` holds, over `knots`.
+fn table_over(function: TableFunction, leading: &[f64], knots: &[f64]) -> Result<f64, Wide> {
+    if function.reads_pairs() {
+        let pairs = knots
+            .chunks_exact(2)
+            .map(|pair| (pair[0], pair[1]))
+            .collect::<Vec<_>>();
+        table_pairs(function, leading, &pairs)
+    } else {
+        Ok(table_flat(function, leading[0], knots))
     }
 }
 

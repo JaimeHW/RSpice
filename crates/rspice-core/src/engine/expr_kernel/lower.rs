@@ -55,6 +55,9 @@ pub(super) struct Layout {
     /// The context variables either kernel reads, one bit per slot below
     /// [`variable::SDT`]; the caller writes only these.
     pub(super) environment: u8,
+    /// The variables the value and the linearization kernel use past their
+    /// outputs: where a table of many computed knots keeps them.
+    pub(super) scratch: [usize; 2],
 }
 
 /// When the derivative evaluator abandons the partials.
@@ -101,12 +104,12 @@ impl Layout {
 
     /// How many variables the value kernel needs.
     pub(super) fn value_variables(&self) -> usize {
-        self.abandon_flag()
+        self.abandon_flag() + self.scratch[0]
     }
 
     /// How many variables the linearization kernel needs.
     pub(super) fn linearize_variables(&self) -> usize {
-        self.partials() + self.nodes + self.branches
+        self.partials() + self.nodes + self.branches + self.scratch[1]
     }
 }
 
@@ -164,6 +167,7 @@ pub(super) fn lower(
         sdt: program.sdt_count,
         abandon: Abandon::Never,
         environment: 0,
+        scratch: [0, 0],
     };
     let mut pool = Pool::default();
     let mut knots = KnotPool::default();
@@ -214,6 +218,14 @@ pub(super) fn lower(
         lowering.finish()?
     };
 
+    layout.scratch = [
+        value
+            .variable_count()
+            .saturating_sub(layout.value_variables()),
+        linearize
+            .variable_count()
+            .saturating_sub(layout.linearize_variables()),
+    ];
     Ok(Lowered {
         value,
         linearize,

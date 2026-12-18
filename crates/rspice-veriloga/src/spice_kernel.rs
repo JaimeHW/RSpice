@@ -12,7 +12,10 @@
 //! writes a fourth array of variables, its outputs among them. Literals a
 //! front end wants to vary without recompiling are parameters; constants are
 //! folded into the code. Table functions read the caller's tables, which
-//! [`NativeKernels::run`] binds for the call.
+//! [`NativeKernels::run`] binds for the call. A table of more computed
+//! knots than [`OPERAND_KNOTS`] reads them from variables after every other
+//! the kernel reads or writes, where the kernel stores each knot as it
+//! computes it; [`Kernel::variable_count`] counts those too.
 
 pub use crate::jit::spice::{
     KnotTable, Knots, LocalFunction, LookupFunction, ScaledOp, SpiceCall, SpiceFunction, SpiceRule,
@@ -90,6 +93,13 @@ pub struct KernelBuilder {
 
 /// An unused operand of an interned operation: no value has this number.
 const NO_OPERAND: u32 = u32::MAX;
+
+/// The most operands a table of computed knots takes as operands. A call's
+/// operands are all live until it is made, and each back end copies them
+/// into an argument array on the stack, so the stack a call of operands
+/// needs grows with its table. A table of more reads its knots from the
+/// variables, where the kernel stores each knot as soon as it computes it.
+pub const OPERAND_KNOTS: usize = 16;
 
 impl KernelBuilder {
     pub fn new() -> Self {
@@ -234,6 +244,19 @@ impl KernelBuilder {
         // Each live value's position among the live values, which the shape
         // and the kernel name operands by.
         let mut position = vec![0_u32; self.nodes.len()];
+        // The first variable no input or output is: wide tables' knots go
+        // from there, one run of variables for each distinct list of knots,
+        // which a table and its derivative share.
+        let mut free = self.outputs.len();
+        for (index, &(node, _)) in self.nodes.iter().enumerate() {
+            if let Node::Input(Input::Variable(slot)) = node
+                && live[index]
+            {
+                free = free.max(slot + 1);
+            }
+        }
+        let mut regions: FxHashMap<Box<[u32]>, usize> = FxHashMap::default();
+        let mut spills = Vec::new();
         for (index, &(node, _)) in self.nodes.iter().enumerate() {
             if !live[index] {
                 continue;
@@ -251,14 +274,51 @@ impl KernelBuilder {
             let node_operands = self.operands_of(index);
             shape.extend(node.shape_words());
             shape.push(node_operands.len() as u64);
-            for operand in node_operands {
-                let at = position[operand.0 as usize];
-                shape.push(u64::from(at));
-                operands.push(at);
-            }
+            let ats = node_operands
+                .iter()
+                .map(|operand| position[operand.0 as usize]);
+            shape.extend(ats.clone().map(u64::from));
+            let node = match node {
+                Node::Call(call) if call.arity() > OPERAND_KNOTS => {
+                    match call.knots_in_variables() {
+                        Some((in_variables, leading)) => {
+                            let ats = ats.collect::<Vec<u32>>();
+                            let (leading, knots) = ats.split_at(leading);
+                            let first = *regions.entry(knots.into()).or_insert_with(|| {
+                                let first = free;
+                                spills.extend(
+                                    knots
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(offset, &at)| (at, first + offset)),
+                                );
+                                free += knots.len();
+                                first
+                            });
+                            // The call reads where its knots are, then `x`.
+                            for value in [first, knots.len()] {
+                                operands.push(nodes.len() as u32);
+                                nodes.push(Node::Constant((value as f64).to_bits()));
+                            }
+                            operands.extend_from_slice(leading);
+                            Node::Call(in_variables)
+                        }
+                        None => {
+                            operands.extend(ats);
+                            node
+                        }
+                    }
+                }
+                _ => {
+                    operands.extend(ats);
+                    node
+                }
+            };
             position[index] = nodes.len() as u32;
             nodes.push(node);
         }
+        extents.variables = extents.variables.max(free);
+        spills.sort_unstable();
         let mut stores = Vec::new();
         for (slot, value) in self.outputs.iter().enumerate() {
             let Some(value) = value else {
@@ -272,6 +332,7 @@ impl KernelBuilder {
         Ok(Kernel {
             nodes: nodes.into(),
             operands: operands.into(),
+            spills: spills.into(),
             stores: stores.into(),
             extents,
             shape: shape.into(),
@@ -379,6 +440,10 @@ pub struct Kernel {
     nodes: Box<[Node]>,
     /// Their operands, in order: positions in `nodes`.
     operands: Box<[u32]>,
+    /// Each knot a wide table reads from the variables: the position of its
+    /// value, and the variable the kernel stores it in as soon as it is
+    /// computed, in position order.
+    spills: Box<[(u32, usize)]>,
     /// Each output's slot and the position of its value.
     stores: Box<[(usize, u32)]>,
     extents: Extents,
@@ -412,31 +477,44 @@ impl Kernel {
         &self.shape
     }
 
-    /// How many operations the kernel performs: its values and its stores,
-    /// or a return of zero when it stores nothing.
+    /// How many operations the kernel performs: its values, the stores of
+    /// wide tables' knots, and its output stores, or a return of zero when
+    /// it stores nothing.
     pub fn operation_count(&self) -> usize {
-        self.nodes.len() + self.stores.len().max(1)
+        self.nodes.len() + self.spills.len() + self.stores.len().max(1)
     }
 
-    /// The kernel as a program the back ends compile: its operations, then
-    /// its stores, returning the last of them, or zero when it stores
-    /// nothing. A value's position among the operations is its SSA value.
+    /// The kernel as a program the back ends compile: its operations, each
+    /// knot of a wide table stored right after it is computed, then its
+    /// output stores, returning the last of them, or zero when it stores
+    /// nothing.
     fn program(&self) -> Result<BlockProgram, JitError> {
         let mut operands = self.operands.iter();
+        let mut spills = self.spills.iter().peekable();
         let mut instructions = Vec::with_capacity(self.operation_count());
-        for &node in self.nodes.iter() {
+        // Each position's SSA value.
+        let mut ids = Vec::with_capacity(self.nodes.len());
+        for (position, &node) in self.nodes.iter().enumerate() {
             let node_operands = operands
                 .by_ref()
                 .take(node.arity())
-                .map(|&at| ValueId::new(at as usize))
-                .collect::<Result<Box<[_]>, _>>()?;
+                .map(|&at| ids[at as usize])
+                .collect::<Box<[ValueId]>>();
+            let id = ValueId::new(instructions.len())?;
+            ids.push(id);
             instructions.push((node.op(), node_operands, ValueType::F64));
+            while let Some(&(_, slot)) = spills.next_if(|&&(at, _)| at as usize == position) {
+                instructions.push((
+                    NativeOp::StoreVariable(slot),
+                    Box::from([id]),
+                    ValueType::F64,
+                ));
+            }
         }
         for &(slot, at) in self.stores.iter() {
-            let source = ValueId::new(at as usize)?;
             instructions.push((
                 NativeOp::StoreVariable(slot),
-                Box::from([source]),
+                Box::from([ids[at as usize]]),
                 ValueType::F64,
             ));
         }
@@ -986,13 +1064,14 @@ mod native {
             {
                 return Err(RunError::Short);
             }
-            let mut call = move || {
+            let variable_count = variables.len();
+            let variables = variables.as_mut_ptr();
+            let call = move || {
                 CONTEXT.with(|context| {
                     let mut context = context.borrow_mut();
                     context.voltages = nodes.as_ptr();
                     context.internal_voltages = branches.as_ptr();
                     context.params = parameters.as_ptr();
-                    let variables = variables.as_mut_ptr();
                     #[cfg(not(all(debug_assertions, target_arch = "x86_64", windows)))]
                     // SAFETY: the context is bound to arrays at least as long
                     // as the kernel reads, and `variables` as long as it
@@ -1026,10 +1105,16 @@ mod native {
                     }
                 })
             };
-            // Binding the tables costs two thread-local writes; a kernel
-            // that reads none skips them.
+            // Binding the tables, and the variables a wide table reads its
+            // knots from, costs two thread-local writes; a kernel that
+            // reads no table skips them.
             if extents.tables {
-                crate::jit::spice::with_tables(tables, &mut call)
+                crate::jit::spice::with_tables_and_variables(
+                    tables,
+                    variables.cast_const(),
+                    variable_count,
+                    call,
+                )
             } else {
                 call()
             }
