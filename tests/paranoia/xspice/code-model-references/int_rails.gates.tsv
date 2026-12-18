@@ -1,0 +1,12 @@
+# The ramps integrate a constant input, which every integration rule does
+# exactly, so a crossing before any rail is set by the Newton bound alone:
+# 2*(reltol*1 V + vntol)/(1 V/ms) = 2 us at the default reltol = 1e-3. ngspice clamps and smooths the
+# integrator's own state within limit_range (0.02 V) of a rail, so after a
+# rail the output may lag the unclamped law by up to limit_range/slope
+# = 20 us, and a level on the rail differs by at most limit_range.
+v(o1)	cross	level=1.0	dir=rise	n=1	tol=2e-6
+v(o1)	cross	level=1.0	dir=fall	n=1	tol=20e-6
+v(o1)	cross	level=0	dir=fall	n=1	tol=20e-6
+v(o1)	cross	level=-0.5	dir=fall	n=1	tol=20e-6
+v(o1)	mean	t0=1.6e-3	t1=2.0e-3	tol_rel=0	tol_abs=0.02
+v(o1)	mean	t0=4.4e-3	t1=5.0e-3	tol_rel=0	tol_abs=0.02

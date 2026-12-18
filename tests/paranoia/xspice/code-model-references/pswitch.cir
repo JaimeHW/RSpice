@@ -1,0 +1,30 @@
+* pswitch, log and linear laws, swept through the transition, with a mid-transition operating point
+*
+* RSpice reference deck for the code-model translations (not upstream).
+* Tolerance (manifest): rel 2e-6, abs 2e-9: two simulators each within the
+* Newton bound reltol*|v| + vntol of the converged answer.
+*
+* ngspice-46 behaviour recorded, not compared: pswitch's AC branch stamps the
+* output conductance as -1/r and the control partial with its sign reversed,
+* and the log law's control partial also lacks the 1/(cntl_on - cntl_off)
+* factor. At control 1.5 V ngspice's AC gives v(o)/v(s) = 1.4625 (log) and
+* 1.2497 (linear), above the passive divider's limit of 1, and control-port
+* gains of 6.068 (log) and 0.2077 (linear) where the slopes of its own DC
+* curves are -1.5751 and -0.13856. The deck therefore runs no AC analysis.
+.options reltol=1e-6 vntol=1e-9 abstol=1e-15
+vs1 s1 0 dc 1
+vc1 c1 0 dc 1.5
+r1 s1 o1 1k
+a1 c1 0 o1 0 swlog
+vs2 s2 0 dc 1
+vc2 c2 0 dc 1.5
+r2 s2 o2 1k
+a2 c2 0 o2 0 swlin
+.model swlog pswitch (cntl_off=0.5 cntl_on=2.5 log=true r_on=10 r_off=1meg r_cntl_in=1meg)
+.model swlin pswitch (cntl_off=0.5 cntl_on=2.5 log=false r_on=10 r_off=10k r_cntl_in=1meg)
+.op
+.dc vc1 0 3 0.02
+.dc vc2 0 3 0.02
+.print op v(o1) v(o2)
+.print dc v(o1) v(o2) i(vc1) i(vc2)
+.end

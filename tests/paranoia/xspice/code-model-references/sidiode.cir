@@ -1,0 +1,51 @@
+* sidiode with knees (epsilon > 0), with and without current limits
+*
+* RSpice reference deck for the code-model translations (not upstream).
+* Tolerance (manifest): rel 2e-6, abs 2e-15: two simulators each within the
+* Newton bound reltol*|i| + abstol; each AC gain is set by a source-fixed
+* diode voltage. The operating points are source-fixed, so the deck
+* compares currents only through its sweep and its AC.
+*
+* ngspice-46 behaviour recorded, not compared: in the tanh limit branches
+* ngspice reports gon*(1 - tanh^2) as the conductance, where the derivative
+* of its current is (ilimit - i_d)*b2*(1 - tanh^2). At 1.2 V (forward limit)
+* it reports 0.091514 S against the derivative 0.082362 S; at -11 V (reverse
+* limit) 0.014130 S. Those two operating points (vb, vc) carry no AC source;
+* the sweep covers their currents.
+* Without a limit, ngspice's current is discontinuous where each knee meets
+* its straight line: it steps by epsilon*(gon - goff)/2 = 10 mA at
+* vfwd + epsilon and by -revepsilon*(grev - goff)/2 = -50 mA at
+* -(vrev + revepsilon). The sweep records both steps from points 10 mV
+* either side; a point on a step would compare the sweep's last bit of
+* rounding rather than the model.
+.options reltol=1e-6 vntol=1e-9 abstol=1e-15
+* one swept source drives both laws through zero-volt current probes
+vsw s 0 dc 1.2
+vp1 s n1 0
+a1 n1 0 sidlim
+vp2 s n2 0
+a2 n2 0 sidnolim
+* forward knee (vfwd < v < vfwd + epsilon)
+va a 0 dc 0.8 ac 1
+aa a 0 sidlim
+* forward limit (tanh) region
+vb b 0 dc 1.2
+ab b 0 sidlim
+* reverse limit (tanh) region
+vc c 0 dc -11
+ac c 0 sidlim
+* forward linear region without a limit
+vd d 0 dc 1.2 ac 1
+ad d 0 sidnolim
+* reverse knee (vrev - revepsilon < v < vrev)
+ve e 0 dc -10.3 ac 1
+ae e 0 sidnolim
+.model sidlim sidiode (ron=10 roff=1meg vfwd=0.7 vrev=10 ilimit=0.1
++ revilimit=0.05 epsilon=0.2 revepsilon=0.5 rrev=5)
+.model sidnolim sidiode (ron=10 roff=1meg vfwd=0.7 vrev=10
++ epsilon=0.2 revepsilon=0.5 rrev=5)
+.ac lin 1 1k 1k
+.dc vsw -12.01 2.01 0.02
+.print ac ir(va) ii(va) ir(vd) ii(vd) ir(ve) ii(ve)
+.print dc i(vp1) i(vp2)
+.end

@@ -1,0 +1,32 @@
+* ilimit with its operating point inside the output-resistance band
+*
+* RSpice reference deck for the code-model translations (not upstream).
+* Tolerance (manifest): rel 1.1e-8, abs 2e-12, at reltol 1e-9 and vntol
+* 1e-12. In the output-resistance band ngspice's partial of i_out in vout
+* is -1/r - vout*r'/r^2 where the derivative is -1/r + (veq - vout)*r'/r^2,
+* so its Newton steps contract by at most 0.723 over the sweep and can stop
+* 0.723/(1 - 0.723) = 2.61 times the step bound reltol*|v| + vntol from the
+* solution: 2.4 mV at the default reltol, hence the tight options. Allowing
+* 2.7 times the bound in each simulator gives 5.4e-9 relative on v(o1); the
+* supply current there is a quadratic corner in i_out, doubling it to
+* 1.1e-8.
+*
+* ngspice-46 behaviour recorded, not compared: ngspice reports an AC gain
+* v(o1)/v(in) of -0.403 here, while the slope of its own DC curve is +0.936.
+* Its pi_out_pvin uses veq where the derivative of (veq - vout)/r_out needs
+* veq - vout. The deck therefore runs no AC.
+.options reltol=1e-9 vntol=1e-12 abstol=1e-18
+vpos pos 0 dc 5
+vneg neg 0 dc -5
+* veq - vout lies inside +-r_out_domain
+vin in 0 dc 1
+a1 in pos neg o1 lim
+r1 o1 0 1.6k
+.model lim ilimit (in_offset=0 gain=1 r_out_source=100 r_out_sink=50
++ i_limit_source=10m i_limit_sink=10m v_pwr_range=0.1
++ i_source_range=1m i_sink_range=1m r_out_domain=0.1)
+.op
+.dc vin 0.9 1.1 0.005
+.print op v(o1)
+.print dc v(o1) i(vpos) i(vneg)
+.end

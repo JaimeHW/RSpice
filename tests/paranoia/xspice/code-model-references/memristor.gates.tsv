@@ -1,0 +1,8 @@
+# ngspice integrates the resistance with its own rule and gates the rate on
+# the accepted resistance, so at a bound it can overshoot by one step's
+# increment: beta*(3 V - vt)*h = 5e6*1.4*2e-6 = 14 ohm, 1.4% of rmin. The
+# current peak of each half-cycle is therefore within 1.4% between the two.
+v(m)	peak_abs	t0=0	t1=5e-3	tol_rel=0.014	tol_abs=0
+v(m)	peak_abs	t0=5e-3	t1=10e-3	tol_rel=0.014	tol_abs=0
+v(m)	peak_abs	t0=10e-3	t1=15e-3	tol_rel=0.014	tol_abs=0
+v(m)	peak_abs	t0=15e-3	t1=20e-3	tol_rel=0.014	tol_abs=0

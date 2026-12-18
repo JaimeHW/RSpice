@@ -1,0 +1,15 @@
+# RSPICE-NGSPICE-ORACLE 2
+# ngspice: ngspice-46 : Circuit level simulation program
+# input-blake3: dc26f281ee943d4bb44c087c34f91493dba5ed6cda9b559a92dd98bebbbe132f
+# analysis: .op
+Node Voltage
+---- -------
+v(w1) 2.10526315789473717e0
+v(w2) 2.11421717368202211e0
+
+# end-analysis
+# analysis: .ac lin 1 1.00000000000000000e3 1.00000000000000000e3
+Index frequency vi(w1) vi(w2) vr(w1) vr(w2)
+0 1.00000000000000000e3 0.00000000000000000e0 0.00000000000000000e0 2.10526315789473700e-1 2.11421717368202200e-1
+
+# end-analysis

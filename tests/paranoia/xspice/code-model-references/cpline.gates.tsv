@@ -1,0 +1,14 @@
+# Even and odd modes (60 and 40 ohm) meet 50 ohm ends, reflecting at most
+# |50 - 40|/90 = 0.111 of a wave at each end. A window that opens k round
+# trips (2*3.336 ns each) after an edge carries at most 0.5*0.111^(2k) V of
+# reflection: k = 3 for [30, 40] ns after the 1 ns edge and for [70, 80] ns
+# after the 41.1 ns edge, so 9.4e-7 V, plus the Newton bound 2*(reltol*0.5 V
+# + vntol) = 1.0e-6 V: tolerance 2e-6 V.
+v(p1)	mean	t0=30e-9	t1=40e-9	tol_rel=0	tol_abs=2e-6
+v(p2)	mean	t0=30e-9	t1=40e-9	tol_rel=0	tol_abs=2e-6
+v(p3)	mean	t0=30e-9	t1=40e-9	tol_rel=0	tol_abs=2e-6
+v(p4)	mean	t0=30e-9	t1=40e-9	tol_rel=0	tol_abs=2e-6
+v(p1)	mean	t0=70e-9	t1=80e-9	tol_rel=0	tol_abs=2e-6
+v(p2)	mean	t0=70e-9	t1=80e-9	tol_rel=0	tol_abs=2e-6
+v(p3)	mean	t0=70e-9	t1=80e-9	tol_rel=0	tol_abs=2e-6
+v(p4)	mean	t0=70e-9	t1=80e-9	tol_rel=0	tol_abs=2e-6

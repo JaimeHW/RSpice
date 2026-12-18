@@ -65,6 +65,16 @@ published on a public forum).
 If you re-vendor from upstream, re-run the exclusion scan rather than
 trusting this table — upstream adds vendor libraries over time.
 
+## RSpice-authored reference decks
+
+`xspice/code-model-references/` is not upstream material. It holds small
+decks RSpice wrote to pin ngspice-46's answers for the analog code models
+RSpice runs on native devices, captured with the same tool and judged by
+the same runner as the vendored decks. They fall under RSpice's own license,
+not the upstream one below. Each deck states its tolerance and the ngspice
+behaviour it records but does not compare; `execution-manifest.tsv` carries
+the tolerance as the row's `!rel=` and `!abs=` markers.
+
 ## License
 
 The retained decks are ngspice example files, which ngspice's `COPYING`

@@ -1,0 +1,6 @@
+! One-port magnitude/angle table for the xfer reference deck.
+# Hz S DB R 50
+0 0 0
+1000 -3 -45
+10000 -20 -90
+100000 -40 -135

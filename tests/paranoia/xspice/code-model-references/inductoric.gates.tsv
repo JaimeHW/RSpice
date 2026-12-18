@@ -1,0 +1,9 @@
+# v(n) relaxes as exp(-t/tau), tau = 10 us: from -1 V at t = 0, crossing
+# -0.5 V at tau*ln 2 = 6.9315 us, and from 0.95158 V at the end of the 1 us
+# edge at 101 us, crossing 0.5 V at 107.4352 us. ngspice-46's own answers
+# are 54.05 ns and 28.29 ns late and its peak 2.18e-4 low (relative), from
+# its integration at steps of at most 1 us. Each gate allows twice the
+# reference's own error: the reference's, plus as much again for RSpice.
+v(n)	cross	level=-0.5	dir=rise	n=1	tol=108e-9
+v(n)	cross	level=0.5	dir=fall	n=1	tol=57e-9
+v(n)	peak_abs	t0=100e-6	t1=200e-6	tol_rel=4.4e-4	tol_abs=0

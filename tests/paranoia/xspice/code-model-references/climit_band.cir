@@ -1,0 +1,37 @@
+* climit with its operating points inside the smoothing bands
+*
+* RSpice reference deck for the code-model translations (not upstream).
+* Tolerance (manifest): rel 2e-6, abs 2e-9. Both simulators stop Newton when
+* an update is below reltol*|v| + vntol, so two converged answers differ by at
+* most 2*(reltol*|v| + vntol). Every small-signal gain here depends only on
+* source-fixed inputs, so the operating-point difference does not reach it.
+*
+* ngspice-46 behaviour recorded, not compared: the control-port AC in the
+* band, d v(o2)/d v(hi2), is 0.5 (cm_smooth_discontinuity's blend), while
+* the slope of ngspice's own DC curve there (the second sweep) is 0.25.
+.options reltol=1e-6 vntol=1e-9
+* upper band: in = 0.95 lies within limit_range of cntl_upper
+vin in 0 dc 0.95 ac 1
+vhi hi 0 dc 1.0
+vlo lo 0 dc -1.0
+a1 in hi lo o1 clim
+* lower band: in = -0.95
+vin3 in3 0 dc -0.95 ac 1
+a3 in3 hi lo o3 clim
+* control-port copy: the AC drives the upper control instead of the input
+vin2 in2 0 dc 0.95
+vhi2 hi2 0 dc 1.0 ac 1
+a2 in2 hi2 lo o2 clim
+.model clim climit (in_offset=0 gain=1 upper_delta=0 lower_delta=0
++ limit_range=0.1 fraction=false)
+r1 o1 0 1k
+r2 o2 0 1k
+r3 o3 0 1k
+.op
+.ac lin 1 1k 1k
+.dc vin 0.85 1.15 0.005
+.dc vhi2 0.9 1.1 0.005
+.print op v(o1) v(o2) v(o3)
+.print ac vr(o1) vi(o1) vr(o3) vi(o3)
+.print dc v(o1) v(o2)
+.end

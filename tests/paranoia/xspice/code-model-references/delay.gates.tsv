@@ -1,0 +1,13 @@
+# ngspice outputs the input sampled on the tstep grid (10 us) and held, so a
+# crossing of its output is at most one tstep after the true delayed
+# crossing: tolerance 10 us. A held sample of the sine lies within half a
+# tstep of the crest, so the held peak is low by at most
+# A*(1 - cos(pi*f*tstep)) = 0.5*(1 - cos(0.0314)) = 2.5e-4 V.
+v(o1)	cross	level=0.75	dir=rise	n=1	tol=10e-6
+v(o1)	cross	level=0.25	dir=fall	n=1	tol=10e-6
+v(o1)	cross	level=0.75	dir=rise	n=2	tol=10e-6
+v(o1)	peak_abs	t0=0.5e-3	t1=3e-3	tol_rel=0	tol_abs=2.5e-4
+v(o2)	cross	level=0.75	dir=rise	n=1	tol=10e-6
+v(o2)	cross	level=0.25	dir=fall	n=1	tol=10e-6
+v(o2)	cross	level=0.75	dir=rise	n=2	tol=10e-6
+v(o2)	peak_abs	t0=0.5e-3	t1=3e-3	tol_rel=0	tol_abs=2.5e-4

@@ -1,0 +1,24 @@
+* inductoric: its current initial condition at the operating point, then an RL transient
+*
+* RSpice reference deck for the code-model translations (not upstream).
+* At the operating point inductoric forces its ic as a current, so v(n) is
+* -ic*rs. In transient the inductor relaxes with tau = L/rs = 10 us.
+* Tolerance (manifest): rel 2e-6, abs 2e-9 for the operating point (Newton
+* bound reltol*|v| + vntol, twice); the transient is gated by the measures in
+* inductoric.gates.tsv.
+*
+* ngspice-46 behaviour recorded, not compared: inductoric's AC stamps j*w*L
+* as the port's admittance, a capacitor's form. With rs = 1k and L = 10 mH
+* ngspice gives v(n) = 2.533e-10 - j1.5916e-5 at 1 kHz, where an inductor's
+* admittance 1/(j*w*L) gives v(n) = 0.003932 + j0.06258. The deck therefore
+* runs no AC.
+.options reltol=1e-6 vntol=1e-9 abstol=1e-15
+vin in 0 dc 0 pulse(0 1 100u 1u 1u 1 2)
+rs in n 1k
+a1 n 0 ind1
+.model ind1 inductoric (l=10m ic=1m)
+.op
+.tran 1u 200u 0 1u
+.print op v(n)
+.print tran v(n)
+.end

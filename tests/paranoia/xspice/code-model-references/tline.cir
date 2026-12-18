@@ -1,0 +1,32 @@
+* tline, a lossless line between a 50 ohm source and a 100 ohm load, and a lossy line at DC and in AC
+*
+* RSpice reference deck for the code-model translations (not upstream).
+* One metre of line: time of flight l/c0 = 3.336 ns. The load reflects a
+* third of the incident 0.5 V step and the matched source absorbs it, so both
+* ends settle at 2/3 V by 1 ns + 2*3.336 ns.
+* Tolerance (manifest): rel 2e-6, abs 2e-9 for OP and AC (linear; Newton
+* bound, twice); the transient is gated by the measures in tline.gates.tsv.
+*
+* ngspice-46 transient behaviour, not compared: before one time of flight
+* ngspice couples the two ends instantly (the far end follows the source
+* from 1 ns, then drops to 0 at 3.4 ns), it reads the history at or after
+* t - tau without interpolating, and it ignores the attenuation a. The gates
+* therefore read only the settled levels and the source end's falling edge.
+.options reltol=1e-6 vntol=1e-9
+vin in 0 dc 0 ac 1 pulse(0 1 1n 0.1n 0.1n 40n 100n)
+rs in p1 50
+a1 p1 0 p2 0 p1 0 p2 0 tl
+rl p2 0 100
+vin2 in2 0 dc 1 ac 1
+rs2 in2 q1 50
+a2 q1 0 q2 0 q1 0 q2 0 tlossy
+rl2 q2 0 100
+.model tl tline (l=1 z=50 a=0)
+.model tlossy tline (l=1 z=50 a=3)
+.op
+.ac dec 10 1meg 1g
+.tran 0.05n 80n 0 0.05n
+.print op v(p1) v(p2) v(q1) v(q2)
+.print ac vr(p1) vi(p1) vr(p2) vi(p2) vr(q1) vi(q1) vr(q2) vi(q2)
+.print tran v(p1) v(p2)
+.end

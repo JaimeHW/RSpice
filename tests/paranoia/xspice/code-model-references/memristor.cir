@@ -1,0 +1,15 @@
+* memristor driven by a sine strong enough to carry its resistance to both bounds
+*
+* RSpice reference deck for the code-model translations (not upstream).
+* Above the 1.6 V threshold the resistance moves at beta*(|v| - vt), up to
+* 7 Mohm/s, so it reaches rmax in the first positive half-cycle and rmin in
+* the next negative one. Transient gated by the measures in
+* memristor.gates.tsv.
+vin in 0 dc 0 sin(0 3 100)
+a1 in m mem
+* 1 ohm current sense: v(m) is the current in volts per ampere
+rsense m 0 1
+.model mem memristor (rmin=1k rmax=10k rinit=7k alpha=0 beta=5e6 vt=1.6)
+.tran 2u 20m 0 2u
+.print tran v(in) v(m)
+.end

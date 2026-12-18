@@ -1,0 +1,41 @@
+* multi_input_pwl, and/or/nand/nor with each controlling input on a sloped segment
+*
+* RSpice reference deck for the code-model translations (not upstream).
+* Tolerance (manifest): rel 2e-6, abs 2e-9: two simulators each within the
+* Newton bound reltol*|v| + vntol.
+*
+* ngspice's reverse lookup (nand, nor) never computes its segment slope, so
+* those outputs are piecewise constant in their controlling input: y[n-1-i]
+* on segment i. The DC sweeps record that, and keep their points off the
+* breakpoints, where that step makes the answer depend on the sweep's last
+* bit of rounding.
+*
+* ngspice-46 behaviour recorded, not compared: multi_input_pwl sets no AC
+* gain, so ngspice's AC output is 0 for all four gates, where the slopes of
+* its own DC curves at these operating points are 10 (and), 0 (nand),
+* 20 (or) and 0 (nor) volts per volt. The deck therefore runs no AC.
+.options reltol=1e-6 vntol=1e-9
+va a 0 dc 0.4
+vb b 0 dc 0.9
+vc c 0 dc 1.6
+a1 [%vd(a 0) %vd(b 0) %vd(c 0)] %vd(oand 0) andl
+a2 [%vd(a 0) %vd(b 0) %vd(c 0)] %vd(onand 0) nandl
+vd d 0 dc 0.4
+ve e 0 dc 0.9
+vf f 0 dc 1.6
+a3 [%vd(d 0) %vd(e 0) %vd(f 0)] %vd(oor 0) orl
+a4 [%vd(d 0) %vd(e 0) %vd(f 0)] %vd(onor 0) norl
+.model andl multi_input_pwl (x=[0 1 2] y=[0 10 30] model="and")
+.model nandl multi_input_pwl (x=[0 1 2] y=[0 10 30] model="nand")
+.model orl multi_input_pwl (x=[0 1 2] y=[0 10 30] model="or")
+.model norl multi_input_pwl (x=[0 1 2] y=[0 10 30] model="nor")
+r1 oand 0 1k
+r2 onand 0 1k
+r3 oor 0 1k
+r4 onor 0 1k
+.op
+.dc va 0.025 1.975 0.05
+.dc vf 0.025 1.975 0.05
+.print op v(oand) v(onand) v(oor) v(onor)
+.print dc v(oand) v(onand) v(oor) v(onor)
+.end

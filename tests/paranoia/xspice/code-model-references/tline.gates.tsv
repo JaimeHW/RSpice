@@ -1,0 +1,12 @@
+# The source end falls by 0.5 V at 41.1 ns and by the returning 1/6 V at
+# 41.1 + 2*3.336 ns. Both edges are 0.1 ns ramps resolved by steps of at
+# most 0.05 ns; ngspice reads the history at or after t - tau, up to one
+# step late, so each crossing is within 0.05 ns. Between edges the line is
+# settled (the matched source ends every reflection), so the window means
+# differ only by the Newton bound, 2*(reltol*2/3 V + vntol) = 1.4e-6 V.
+v(p1)	cross	level=0.4166667	dir=fall	n=1	tol=0.05e-9
+v(p1)	cross	level=0.0833333	dir=fall	n=1	tol=0.05e-9
+v(p1)	mean	t0=20e-9	t1=40e-9	tol_rel=0	tol_abs=1.4e-6
+v(p2)	mean	t0=20e-9	t1=40e-9	tol_rel=0	tol_abs=1.4e-6
+v(p1)	mean	t0=60e-9	t1=80e-9	tol_rel=0	tol_abs=1.4e-6
+v(p2)	mean	t0=60e-9	t1=80e-9	tol_rel=0	tol_abs=1.4e-6

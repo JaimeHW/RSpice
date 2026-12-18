@@ -1,0 +1,31 @@
+* delay, a fixed delay and a controlled delay on a 1 kHz sine
+*
+* RSpice reference deck for the code-model translations (not upstream).
+* At the operating point delay passes its input through. The controlled
+* delay is delmin + 0.25*(delmax - delmin) = 100 us, equal to the fixed one.
+* Tolerance (manifest): rel 2e-6, abs 2e-9 for the operating point (Newton
+* bound, twice); the transient is gated by the measures in delay.gates.tsv.
+*
+* ngspice-46 behaviour recorded, not compared: delay sets no AC gain, so
+* ngspice's AC output is 0 at every frequency. A delay line's response is
+* exp(-j*w*tau). The deck therefore runs no AC.
+*
+* ngspice-46 transient behaviour, gated only as far as the measures allow:
+* ngspice samples the input once per tstep (10 us here) and holds the sample
+* it outputs, so its delayed waveform is a staircase up to one tstep late.
+* A buffer_size is given because ngspice-46 sizes the buffer from
+* tstop/tstep, which is 0/0 outside transient, and then crashes.
+.options reltol=1e-6 vntol=1e-9
+vin in 0 dc 0.5 sin(0.5 0.5 1k)
+vc c 0 dc 0.25
+a1 in o1 null dfix
+.model dfix delay (delay=100u buffer_size=1000)
+a2 in o2 c dvar
+.model dvar delay (has_delay_cnt=true delmin=50u delmax=250u buffer_size=1000)
+r1 o1 0 1k
+r2 o2 0 1k
+.op
+.tran 10u 3m 0 10u
+.print op v(o1) v(o2)
+.print tran v(in) v(o1) v(o2)
+.end

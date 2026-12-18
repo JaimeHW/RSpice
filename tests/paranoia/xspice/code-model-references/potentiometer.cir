@@ -1,0 +1,18 @@
+* potentiometer, linear and logarithmic laws, with a loaded wiper
+*
+* RSpice reference deck for the code-model translations (not upstream).
+* Tolerance (manifest): rel 2e-6, abs 2e-9: a linear circuit, two
+* simulators each within the Newton bound reltol*|v| + vntol.
+.options reltol=1e-6 vntol=1e-9
+vtop top 0 dc 10 ac 1
+a1 0 w1 top potlin
+rl1 w1 0 10k
+a2 0 w2 top potlog
+rl2 w2 0 10k
+.model potlin potentiometer (position=0.25 r=10k log=false)
+.model potlog potentiometer (position=0.3 r=10k log=true log_multiplier=2)
+.op
+.ac lin 1 1k 1k
+.print op v(w1) v(w2)
+.print ac vr(w1) vi(w1) vr(w2) vi(w2)
+.end

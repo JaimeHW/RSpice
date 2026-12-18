@@ -129,3 +129,30 @@ xspice/delta-sigma/mod1-ct-test.cir	executes	continuous-time modulator transient
 xspice/pll/pll-xspice.cir	executes	PLL lock transient; 0.1 ns edges move more than a ramp under refinement !extended !measures
 xspice/pll/pll-xspice-fstep.cir	executes	PLL frequency-step transient, its steps made by stop, alter and resume !script !extended
 transient-noise/simple-noise.cir	executes	25k-step noise transient, run twice by .alter !script !extended
+#
+# ── Code-model reference decks ───────────────────────────────────────────────
+# RSpice-authored decks in xspice/code-model-references/, not upstream ones:
+# ngspice-46 references for the analog code models RSpice runs on native
+# devices. Each row carries the deck's own tolerance, derived in the deck's
+# header from its .options and what its models can differ by; transients
+# are gated on <deck>.gates.tsv. Where ngspice's answer is wrong physics
+# (a partial that is not its own derivative, a capacitor-form inductor, a
+# missing AC gain, the line models' transient start-up), the deck records
+# ngspice's value in its header and does not compare it.
+xspice/code-model-references/climit_band.cir	executes	in-port AC inside both smoothing bands; control-port AC is ngspice's blend, recorded !rel=2e-6 !abs=2e-9
+xspice/code-model-references/cpline.cir	executes	coupled pair OP and AC; transient settled levels !measures !rel=2e-6 !abs=2e-9
+xspice/code-model-references/delay.cir	executes	OP pass-through; transient held on the tstep grid; ngspice's zero AC recorded !measures !rel=2e-6 !abs=2e-9
+xspice/code-model-references/hyst_sweep.cir	executes	DC sweeps up and down carry the branch !rel=2e-6 !abs=2e-9
+xspice/code-model-references/ilimit_band.cir	executes	output-resistance band swept; its AC is ngspice's partial, recorded !rel=1.1e-8 !abs=2e-12
+xspice/code-model-references/ilimit_corner.cir	executes	current-limit corner AC and sweep !rel=1.3e-8 !abs=2e-12
+xspice/code-model-references/inductoric.cir	executes	ic at the operating point; RL transient; AC is ngspice's capacitor form, recorded !measures !rel=2e-6 !abs=2e-9
+xspice/code-model-references/int_rails.cir	executes	saturation and recovery at both rails !measures
+xspice/code-model-references/memristor.cir	executes	resistance carried to both bounds !measures
+xspice/code-model-references/multi_input_pwl.cir	executes	four gate kinds; ngspice's zero AC recorded !rel=2e-6 !abs=2e-9
+xspice/code-model-references/potentiometer.cir	executes	linear and log laws, loaded wiper !rel=2e-6 !abs=2e-9
+xspice/code-model-references/pswitch.cir	executes	log and linear laws swept; ngspice's AC signs recorded !rel=2e-6 !abs=2e-15
+xspice/code-model-references/pwlts.cir	executes	time table, point for point within the interpolation bound !rel=2e-6 !abs=3.2e-4
+xspice/code-model-references/sidiode.cir	executes	knees and limits swept; tanh-branch AC is ngspice's partial, recorded !rel=2e-6 !abs=2e-15
+xspice/code-model-references/spice2poly.cir	executes	three inputs at degree three !rel=2e-6 !abs=2e-9
+xspice/code-model-references/tline.cir	executes	lossless and lossy OP and AC; transient settled levels and source-end edges !measures !rel=2e-6 !abs=2e-9
+xspice/code-model-references/xfer.cir	executes	inline dB, inline real/imaginary and Touchstone tables !rel=2e-6 !abs=2e-9

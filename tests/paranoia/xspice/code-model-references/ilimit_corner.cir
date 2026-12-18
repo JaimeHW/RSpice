@@ -1,0 +1,26 @@
+* ilimit with its operating point inside the source current-limit corner
+*
+* RSpice reference deck for the code-model translations (not upstream).
+* Tolerance (manifest): rel 1.3e-8, abs 2e-12, at reltol 1e-9 and vntol
+* 1e-12. Here i_out lies within i_source_range of i_limit_source and
+* ngspice's partials are the derivative of its current, so two simulators
+* differ by at most 2*(reltol*|v| + vntol), 2e-9 relative, at the operating
+* point. The AC gain G = 0.441 at v(o2) = 1.043 V moves with that operating
+* point by |dG/dv(o2)| = 2.2 /V (from the DC sweep), adding
+* |v|*|dG/dv|/G = 5.2 times the operating-point bound: 6.2 * 2e-9 = 1.24e-8.
+.options reltol=1e-9 vntol=1e-12 abstol=1e-18
+vin2 in2 0 dc 2 ac 1
+vpos2 pos2 0 dc 5
+vneg2 neg2 0 dc -5
+a2 in2 pos2 neg2 o2 lim
+r2 o2 0 110
+.model lim ilimit (in_offset=0 gain=1 r_out_source=100 r_out_sink=50
++ i_limit_source=10m i_limit_sink=10m v_pwr_range=0.1
++ i_source_range=1m i_sink_range=1m r_out_domain=0.1)
+.op
+.ac lin 1 1k 1k
+.dc vin2 1.9 2.1 0.005
+.print op v(o2)
+.print ac vr(o2) vi(o2)
+.print dc v(o2) i(vpos2) i(vneg2)
+.end

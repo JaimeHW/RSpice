@@ -1,0 +1,24 @@
+* xfer, an inline table in dB and degrees, an inline real/imaginary table, and a Touchstone file
+*
+* RSpice reference deck for the code-model translations (not upstream).
+* The sweep puts points between table entries (interpolated on the real and
+* imaginary parts) and beyond the last (held). Outside AC, xfer is the real
+* part of its first entry times the input.
+* Tolerance (manifest): rel 2e-6, abs 2e-9: a linear deck, two simulators
+* each within the Newton bound reltol*|v| + vntol.
+.options reltol=1e-6 vntol=1e-9
+vin in 0 dc 1 ac 1
+a1 in o1 xtab
+.model xtab xfer (table=[0 0 0 1k -3 -45 10k -20 -90 100k -40 -135] db=true rad=false)
+a2 in o2 xri
+.model xri xfer (table=[0 2 0 1k 0.5 -0.5 10k 0.1 -0.2] r_i=true)
+a3 in o3 xfile
+.model xfile xfer (file="xfer_oneport.s1p" span=3 offset=1)
+r1 o1 0 1k
+r2 o2 0 1k
+r3 o3 0 1k
+.op
+.ac dec 5 100 1meg
+.print op v(o1) v(o2) v(o3)
+.print ac vr(o1) vi(o1) vr(o2) vi(o2) vr(o3) vi(o3)
+.end

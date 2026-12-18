@@ -1,0 +1,35 @@
+* cpline, a coupled pair: line one driven, line two terminated at both ends
+*
+* RSpice reference deck for the code-model translations (not upstream).
+* p1 to p2 is the driven line; p4 is the quiet line's near end and p3 its
+* far end. One metre: time of flight l/c0 = 3.336 ns (ngspice's transient
+* uses l/c0 whatever ere and ero are, so the transient pair has ere = ero = 1).
+* Tolerance (manifest): rel 2e-6, abs 2e-9 for OP and AC (linear; Newton
+* bound, twice); the transient is gated by the measures in cpline.gates.tsv.
+*
+* ngspice-46 transient behaviour, not compared: before one time of flight
+* ngspice holds every port at 0 V (the source end does not move at 1 ns), it
+* reads the history at or after t - tau without interpolating, and it ignores
+* ae and ao. The gates therefore read only the settled levels.
+.options reltol=1e-6 vntol=1e-9
+vin in 0 dc 0 ac 1 pulse(0 1 1n 0.1n 0.1n 40n 100n)
+rs in p1 50
+a1 p1 0 p2 0 p3 0 p4 0 p1 0 p2 0 p3 0 p4 0 cpl
+rl p2 0 50
+rf p3 0 50
+rn p4 0 50
+vin2 in2 0 dc 1 ac 1
+rs2 in2 q1 50
+a2 q1 0 q2 0 q3 0 q4 0 q1 0 q2 0 q3 0 q4 0 cplossy
+rl2 q2 0 50
+rf2 q3 0 50
+rn2 q4 0 50
+.model cpl cpline (l=1 ze=60 zo=40 ere=1 ero=1 ae=0 ao=0)
+.model cplossy cpline (l=1 ze=60 zo=40 ere=4 ero=3 ae=2 ao=3)
+.op
+.ac dec 10 1meg 1g
+.tran 0.05n 80n 0 0.05n
+.print op v(p1) v(p2) v(p3) v(p4) v(q1) v(q2) v(q3) v(q4)
+.print ac vr(p2) vi(p2) vr(p3) vi(p3) vr(p4) vi(p4) vr(q2) vi(q2) vr(q3) vi(q3) vr(q4) vi(q4)
+.print tran v(p1) v(p2) v(p3) v(p4)
+.end
