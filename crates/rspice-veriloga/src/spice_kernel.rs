@@ -491,6 +491,325 @@ mod native {
         static CONTEXT: RefCell<EvalContext> = RefCell::new(EvalContext::unbound());
     }
 
+    /// What `entry` damaged of the state the Windows x64 calling convention
+    /// makes nonvolatile, one bit each in [`CHECKED_REGISTERS`] order. Each
+    /// register is loaded with a sentinel before the call and compared after
+    /// it. Debug builds call every kernel through this, so every test that
+    /// runs a kernel holds the code generator to the calling convention.
+    #[cfg(all(debug_assertions, target_arch = "x86_64", windows))]
+    unsafe fn call_checked(entry: Entry, context: *const EvalContext, variables: *mut f64) -> u64 {
+        let mut saved = [0_u128; 10];
+        let damaged: u64;
+        // SAFETY: every nonvolatile register is saved before it is loaded
+        // with a sentinel and restored after the comparison, the call is
+        // made on a 16-byte aligned stack with its shadow space, and the
+        // arguments are those `entry` takes.
+        unsafe {
+            std::arch::asm!(
+                "push rbx",
+                "push rbp",
+                "push rsi",
+                "push rdi",
+                "push r12",
+                "push r13",
+                "push r14",
+                "push r15",
+                "movdqu [r9 + 0], xmm6",
+                "movdqu [r9 + 16], xmm7",
+                "movdqu [r9 + 32], xmm8",
+                "movdqu [r9 + 48], xmm9",
+                "movdqu [r9 + 64], xmm10",
+                "movdqu [r9 + 80], xmm11",
+                "movdqu [r9 + 96], xmm12",
+                "movdqu [r9 + 112], xmm13",
+                "movdqu [r9 + 128], xmm14",
+                "movdqu [r9 + 144], xmm15",
+                "push r9",
+                "mov rax, rsp",
+                "and rsp, -16",
+                "push rax",
+                "sub rsp, 40",
+                "mov [rsp + 32], rsp",
+                "mov rbx, 0x5a5a0013579bdf00",
+                "mov rbp, 0x5a5a0013579bdf01",
+                "mov rsi, 0x5a5a0013579bdf02",
+                "mov rdi, 0x5a5a0013579bdf03",
+                "mov r12, 0x5a5a0013579bdf04",
+                "mov r13, 0x5a5a0013579bdf05",
+                "mov r14, 0x5a5a0013579bdf06",
+                "mov r15, 0x5a5a0013579bdf07",
+                "mov rax, 0x5a5a0013579bdf10",
+                "movq xmm6, rax",
+                "mov rax, 0x5a5a0013579bdf11",
+                "pinsrq xmm6, rax, 1",
+                "mov rax, 0x5a5a0013579bdf12",
+                "movq xmm7, rax",
+                "mov rax, 0x5a5a0013579bdf13",
+                "pinsrq xmm7, rax, 1",
+                "mov rax, 0x5a5a0013579bdf14",
+                "movq xmm8, rax",
+                "mov rax, 0x5a5a0013579bdf15",
+                "pinsrq xmm8, rax, 1",
+                "mov rax, 0x5a5a0013579bdf16",
+                "movq xmm9, rax",
+                "mov rax, 0x5a5a0013579bdf17",
+                "pinsrq xmm9, rax, 1",
+                "mov rax, 0x5a5a0013579bdf18",
+                "movq xmm10, rax",
+                "mov rax, 0x5a5a0013579bdf19",
+                "pinsrq xmm10, rax, 1",
+                "mov rax, 0x5a5a0013579bdf1a",
+                "movq xmm11, rax",
+                "mov rax, 0x5a5a0013579bdf1b",
+                "pinsrq xmm11, rax, 1",
+                "mov rax, 0x5a5a0013579bdf1c",
+                "movq xmm12, rax",
+                "mov rax, 0x5a5a0013579bdf1d",
+                "pinsrq xmm12, rax, 1",
+                "mov rax, 0x5a5a0013579bdf1e",
+                "movq xmm13, rax",
+                "mov rax, 0x5a5a0013579bdf1f",
+                "pinsrq xmm13, rax, 1",
+                "mov rax, 0x5a5a0013579bdf20",
+                "movq xmm14, rax",
+                "mov rax, 0x5a5a0013579bdf21",
+                "pinsrq xmm14, rax, 1",
+                "mov rax, 0x5a5a0013579bdf22",
+                "movq xmm15, rax",
+                "mov rax, 0x5a5a0013579bdf23",
+                "pinsrq xmm15, rax, 1",
+                "call r8",
+                "xor r10, r10",
+                "cmp rsp, [rsp + 32]",
+                "je 2f",
+                "bts r10, 0",
+                "2:",
+                "add rsp, 40",
+                "pop rsp",
+                "mov r11, 0x5a5a0013579bdf00",
+                "cmp rbx, r11",
+                "je 3f",
+                "bts r10, 1",
+                "3:",
+                "mov r11, 0x5a5a0013579bdf01",
+                "cmp rbp, r11",
+                "je 4f",
+                "bts r10, 2",
+                "4:",
+                "mov r11, 0x5a5a0013579bdf02",
+                "cmp rsi, r11",
+                "je 5f",
+                "bts r10, 3",
+                "5:",
+                "mov r11, 0x5a5a0013579bdf03",
+                "cmp rdi, r11",
+                "je 6f",
+                "bts r10, 4",
+                "6:",
+                "mov r11, 0x5a5a0013579bdf04",
+                "cmp r12, r11",
+                "je 7f",
+                "bts r10, 5",
+                "7:",
+                "mov r11, 0x5a5a0013579bdf05",
+                "cmp r13, r11",
+                "je 8f",
+                "bts r10, 6",
+                "8:",
+                "mov r11, 0x5a5a0013579bdf06",
+                "cmp r14, r11",
+                "je 9f",
+                "bts r10, 7",
+                "9:",
+                "mov r11, 0x5a5a0013579bdf07",
+                "cmp r15, r11",
+                "je 12f",
+                "bts r10, 8",
+                "12:",
+                "movq r11, xmm6",
+                "mov rax, 0x5a5a0013579bdf10",
+                "cmp r11, rax",
+                "je 13f",
+                "bts r10, 9",
+                "13:",
+                "pextrq r11, xmm6, 1",
+                "mov rax, 0x5a5a0013579bdf11",
+                "cmp r11, rax",
+                "je 14f",
+                "bts r10, 10",
+                "14:",
+                "movq r11, xmm7",
+                "mov rax, 0x5a5a0013579bdf12",
+                "cmp r11, rax",
+                "je 15f",
+                "bts r10, 11",
+                "15:",
+                "pextrq r11, xmm7, 1",
+                "mov rax, 0x5a5a0013579bdf13",
+                "cmp r11, rax",
+                "je 16f",
+                "bts r10, 12",
+                "16:",
+                "movq r11, xmm8",
+                "mov rax, 0x5a5a0013579bdf14",
+                "cmp r11, rax",
+                "je 17f",
+                "bts r10, 13",
+                "17:",
+                "pextrq r11, xmm8, 1",
+                "mov rax, 0x5a5a0013579bdf15",
+                "cmp r11, rax",
+                "je 18f",
+                "bts r10, 14",
+                "18:",
+                "movq r11, xmm9",
+                "mov rax, 0x5a5a0013579bdf16",
+                "cmp r11, rax",
+                "je 19f",
+                "bts r10, 15",
+                "19:",
+                "pextrq r11, xmm9, 1",
+                "mov rax, 0x5a5a0013579bdf17",
+                "cmp r11, rax",
+                "je 20f",
+                "bts r10, 16",
+                "20:",
+                "movq r11, xmm10",
+                "mov rax, 0x5a5a0013579bdf18",
+                "cmp r11, rax",
+                "je 21f",
+                "bts r10, 17",
+                "21:",
+                "pextrq r11, xmm10, 1",
+                "mov rax, 0x5a5a0013579bdf19",
+                "cmp r11, rax",
+                "je 22f",
+                "bts r10, 18",
+                "22:",
+                "movq r11, xmm11",
+                "mov rax, 0x5a5a0013579bdf1a",
+                "cmp r11, rax",
+                "je 23f",
+                "bts r10, 19",
+                "23:",
+                "pextrq r11, xmm11, 1",
+                "mov rax, 0x5a5a0013579bdf1b",
+                "cmp r11, rax",
+                "je 24f",
+                "bts r10, 20",
+                "24:",
+                "movq r11, xmm12",
+                "mov rax, 0x5a5a0013579bdf1c",
+                "cmp r11, rax",
+                "je 25f",
+                "bts r10, 21",
+                "25:",
+                "pextrq r11, xmm12, 1",
+                "mov rax, 0x5a5a0013579bdf1d",
+                "cmp r11, rax",
+                "je 26f",
+                "bts r10, 22",
+                "26:",
+                "movq r11, xmm13",
+                "mov rax, 0x5a5a0013579bdf1e",
+                "cmp r11, rax",
+                "je 27f",
+                "bts r10, 23",
+                "27:",
+                "pextrq r11, xmm13, 1",
+                "mov rax, 0x5a5a0013579bdf1f",
+                "cmp r11, rax",
+                "je 28f",
+                "bts r10, 24",
+                "28:",
+                "movq r11, xmm14",
+                "mov rax, 0x5a5a0013579bdf20",
+                "cmp r11, rax",
+                "je 29f",
+                "bts r10, 25",
+                "29:",
+                "pextrq r11, xmm14, 1",
+                "mov rax, 0x5a5a0013579bdf21",
+                "cmp r11, rax",
+                "je 30f",
+                "bts r10, 26",
+                "30:",
+                "movq r11, xmm15",
+                "mov rax, 0x5a5a0013579bdf22",
+                "cmp r11, rax",
+                "je 31f",
+                "bts r10, 27",
+                "31:",
+                "pextrq r11, xmm15, 1",
+                "mov rax, 0x5a5a0013579bdf23",
+                "cmp r11, rax",
+                "je 32f",
+                "bts r10, 28",
+                "32:",
+                "pop r9",
+                "movdqu xmm6, [r9 + 0]",
+                "movdqu xmm7, [r9 + 16]",
+                "movdqu xmm8, [r9 + 32]",
+                "movdqu xmm9, [r9 + 48]",
+                "movdqu xmm10, [r9 + 64]",
+                "movdqu xmm11, [r9 + 80]",
+                "movdqu xmm12, [r9 + 96]",
+                "movdqu xmm13, [r9 + 112]",
+                "movdqu xmm14, [r9 + 128]",
+                "movdqu xmm15, [r9 + 144]",
+                "pop r15",
+                "pop r14",
+                "pop r13",
+                "pop r12",
+                "pop rdi",
+                "pop rsi",
+                "pop rbp",
+                "pop rbx",
+                in("r8") entry,
+                in("rcx") context,
+                in("rdx") variables,
+                in("r9") saved.as_mut_ptr(),
+                out("r10") damaged,
+                clobber_abi("C"),
+            );
+        }
+        damaged
+    }
+
+    /// The state [`call_checked`] reports, by bit.
+    #[cfg(all(debug_assertions, target_arch = "x86_64", windows))]
+    const CHECKED_REGISTERS: [&str; 29] = [
+        "the stack pointer",
+        "rbx",
+        "rbp",
+        "rsi",
+        "rdi",
+        "r12",
+        "r13",
+        "r14",
+        "r15",
+        "xmm6 low",
+        "xmm6 high",
+        "xmm7 low",
+        "xmm7 high",
+        "xmm8 low",
+        "xmm8 high",
+        "xmm9 low",
+        "xmm9 high",
+        "xmm10 low",
+        "xmm10 high",
+        "xmm11 low",
+        "xmm11 high",
+        "xmm12 low",
+        "xmm12 high",
+        "xmm13 low",
+        "xmm13 high",
+        "xmm14 low",
+        "xmm14 high",
+        "xmm15 low",
+        "xmm15 high",
+    ];
+
     /// Kernels compiled into one executable image.
     pub struct NativeKernels {
         entries: Vec<(Entry, Extents)>,
@@ -581,10 +900,29 @@ mod native {
                     context.voltages = nodes.as_ptr();
                     context.internal_voltages = branches.as_ptr();
                     context.params = parameters.as_ptr();
+                    let variables = variables.as_mut_ptr();
+                    #[cfg(not(all(debug_assertions, target_arch = "x86_64", windows)))]
                     // SAFETY: the context is bound to arrays at least as long
                     // as the kernel reads, and `variables` as long as it
                     // reads and writes.
-                    unsafe { entry(&*context, variables.as_mut_ptr()) };
+                    unsafe {
+                        entry(&*context, variables)
+                    };
+                    #[cfg(all(debug_assertions, target_arch = "x86_64", windows))]
+                    {
+                        // SAFETY: as above.
+                        let damaged = unsafe { call_checked(entry, &*context, variables) };
+                        assert!(
+                            damaged == 0,
+                            "a compiled expression kernel did not preserve {:?}",
+                            CHECKED_REGISTERS
+                                .iter()
+                                .enumerate()
+                                .filter(|&(bit, _)| damaged & (1 << bit) != 0)
+                                .map(|(_, name)| *name)
+                                .collect::<Vec<_>>()
+                        );
+                    }
                     context.voltages = std::ptr::null();
                     context.internal_voltages = std::ptr::null();
                     context.params = std::ptr::null();
@@ -604,6 +942,38 @@ mod native {
                 call()
             }
         }
+    }
+
+    #[cfg(all(test, debug_assertions, target_arch = "x86_64", windows))]
+    #[test]
+    fn the_register_check_reports_what_a_kernel_damages() {
+        let damaged = |code: &[u8]| {
+            let memory = ExecutableMemory::allocate(code).expect("allocate the code");
+            let pointer = memory.ptr_at(0).expect("the code's entry");
+            // SAFETY: each body below reads no argument, and returns.
+            let entry = unsafe { std::mem::transmute::<*const u8, Entry>(pointer) };
+            // SAFETY: as above.
+            unsafe { call_checked(entry, std::ptr::null(), std::ptr::null_mut()) }
+        };
+        let bit = |name: &str| {
+            1 << CHECKED_REGISTERS
+                .iter()
+                .position(|&checked| checked == name)
+                .expect("a checked register")
+        };
+        // ret
+        assert_eq!(damaged(&[0xC3]), 0);
+        // xor ebx, ebx; ret
+        assert_eq!(damaged(&[0x31, 0xDB, 0xC3]), bit("rbx"));
+        // mov rsi, rdx; ret
+        assert_eq!(damaged(&[0x48, 0x89, 0xD6, 0xC3]), bit("rsi"));
+        // movsd xmm9, xmm0; ret
+        assert_eq!(
+            damaged(&[0xF2, 0x44, 0x0F, 0x10, 0xC8, 0xC3]),
+            bit("xmm9 low")
+        );
+        // movlhps xmm12, xmm0; ret
+        assert_eq!(damaged(&[0x44, 0x0F, 0x16, 0xE0, 0xC3]), bit("xmm12 high"));
     }
 }
 
