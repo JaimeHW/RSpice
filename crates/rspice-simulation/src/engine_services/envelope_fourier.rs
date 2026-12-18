@@ -1303,13 +1303,17 @@ pub(crate) fn run_fourier_from_impulses_with_abort(
         normalize_fourier_decomposition(&mut decomposition)?;
     }
     let output_label = fourier_output_label(config);
+    // LTspice, ngspice and Xyce all complete a .FOUR whose fundamental is
+    // zero (a DC node) and print a THD made of roundoff. The spectrum and DC
+    // still stand; the ratio has no value, so it is left out rather than
+    // failing the analysis.
     let thd_percent = if config.compute_thd {
-        Some(decomposition.thd_percent.ok_or_else(|| {
-            ServiceRunError::Failure(
-                "Fourier THD is undefined because the fundamental component is exactly zero"
-                    .to_owned(),
-            )
-        })?)
+        if decomposition.thd_percent.is_none() {
+            log::warn!(
+                "Fourier THD of {output_label} is undefined because its fundamental is zero or below numerical resolution; the spectrum and DC are still reported"
+            );
+        }
+        decomposition.thd_percent
     } else {
         None
     };
@@ -2168,12 +2172,15 @@ mod tests {
         assert_eq!(result.output_label, "I(V1)");
     }
 
+    /// A DC node has no fundamental. Like LTspice, ngspice and Xyce, the
+    /// analysis completes with its spectrum and DC; only the THD, a ratio to
+    /// that missing fundamental, is left out. An exact zero and a roundoff
+    /// fundamental read the same.
     #[test]
-    fn requested_thd_with_zero_fundamental_fails_closed() {
+    fn requested_thd_with_zero_fundamental_reports_the_spectrum_without_a_thd() {
         let time = (0..=100)
             .map(|index| index as Value / 100.0)
             .collect::<Vec<_>>();
-        let signal = vec![0.0; time.len()];
         let config = FourierRunConfig {
             fundamental_freq: 1.0,
             num_harmonics: 3,
@@ -2187,10 +2194,22 @@ mod tests {
             method: rspice_core::analysis::FourierMethod::Interpolant,
         };
 
-        let error = run_fourier_from_signal_with_abort(&time, &signal, &config, &NoAbort)
-            .expect_err("zero fundamental cannot produce a THD ratio");
+        for level in [0.0, 2.5] {
+            let signal = vec![level; time.len()];
+            let result = run_fourier_from_signal_with_abort(&time, &signal, &config, &NoAbort)
+                .expect("a DC signal still decomposes");
 
-        assert!(error.to_string().contains("THD is undefined"));
+            assert_eq!(result.thd_percent, None, "level {level}");
+            assert_eq!(result.response.len(), 4);
+            // The mean sums one rounded interval area per sample: recursive
+            // summation of n positive terms errs by at most n unit roundoffs.
+            let bound = time.len() as Value * Value::EPSILON * level;
+            assert!(
+                (result.dc_component - level).abs() <= bound,
+                "level {level}: DC {}",
+                result.dc_component
+            );
+        }
     }
 
     #[test]
