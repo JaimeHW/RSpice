@@ -16,9 +16,9 @@ pub(crate) use crate::expr::behavioral_derivative::{
     eval_binary_with_derivative,
 };
 use crate::expr::{
-    BinaryOp, CompiledExpr, Context, EXPR_ZERO_TOLERANCE, Expr, Function, LogarithmDomain, UnaryOp,
-    Vm, compile, compile_shared, normalize_expression_boundary, parse_expression_strict,
-    resolve_file_lookup_functions_with_limits,
+    BinaryOp, CompiledExpr, Context, EXPR_ZERO_TOLERANCE, Expr, Function, Linearized,
+    LogarithmDomain, Partials, UnaryOp, Vm, compile, compile_shared, normalize_expression_boundary,
+    parse_expression_strict, resolve_file_lookup_functions_with_limits,
 };
 use crate::solver::StaticMatrix;
 use std::path::Path;
@@ -689,6 +689,31 @@ impl BehavioralVoltageSource {
         self.vm.execute(&self.program, &ctx)
     }
 
+    /// [`Self::evaluate_with_cached_inputs`] and every input's partial from
+    /// the compiled kernel in one call, into `node_partials` and
+    /// `branch_partials`, when the linearization wants partials and a kernel
+    /// is installed; `None`, having evaluated nothing, otherwise.
+    fn linearize_compiled(&mut self, time: Value) -> Option<Linearized> {
+        if !self.jacobian
+            || self.constant_partials.get().is_some()
+            || self.program.kernel().is_none()
+        {
+            return None;
+        }
+        let ctx = Context::transient(&self.node_values, &self.branch_values, time)
+            .with_frequency(self.frequency)
+            .with_temperature(self.temperature)
+            .with_gmin(self.gmin)
+            .with_expression_dialect(self.expression_dialect)
+            .with_ieee_logarithm();
+        self.vm.execute_linearized(
+            &self.program,
+            &ctx,
+            &mut self.node_partials,
+            &mut self.branch_partials,
+        )
+    }
+
     /// Set the circuit temperature (degrees Celsius) surfaced as `temper`.
     pub fn set_temperature(&mut self, temperature: Value) {
         self.invalidate_cached_exact_constraint();
@@ -729,6 +754,11 @@ impl BehavioralVoltageSource {
     pub fn set_jacobian(&mut self, jacobian: bool) {
         self.invalidate_cached_exact_constraint();
         self.jacobian = jacobian;
+    }
+
+    /// The dialect the expression is evaluated in.
+    pub fn expression_dialect(&self) -> ExpressionDialect {
+        self.expression_dialect
     }
 
     /// Set dialect-specific expression-function semantics.
@@ -800,7 +830,11 @@ impl BehavioralVoltageSource {
     ) -> Result<Value, BehavioralEvaluationError> {
         self.invalidate_cached_exact_constraint();
         self.refresh_expression_inputs(solution);
-        let f0 = self.evaluate_with_cached_inputs(time);
+        let compiled = self.linearize_compiled(time);
+        let f0 = match compiled {
+            Some(linearized) => linearized.value,
+            None => self.evaluate_with_cached_inputs(time),
+        };
 
         if !f0.is_finite() {
             self.node_partials.fill(0.0);
@@ -824,25 +858,35 @@ impl BehavioralVoltageSource {
                 expression_dialect: self.expression_dialect,
                 logarithm_domain: LogarithmDomain::Ieee,
             };
-            self.analytic_partials.evaluate(
-                &self.ast,
-                &self.program,
-                &self.node_values,
-                &self.branch_values,
-                environment,
-            );
+            let compiled = compiled.map(|linearized| linearized.partials);
+            if !matches!(compiled, Some(Partials::Computed | Partials::Abandoned)) {
+                self.analytic_partials.evaluate(
+                    &self.ast,
+                    &self.program,
+                    &self.node_values,
+                    &self.branch_values,
+                    environment,
+                );
+            }
             let mut analytic_everywhere = true;
             for idx in 0..self.node_bindings.len() {
                 self.node_partials[idx] = if self.node_bindings[idx].is_some() {
-                    let analytic = self.analytic_partials.node(idx).unwrap_or_else(|| {
-                        analytic_expression_partial(
-                            &self.ast,
-                            &self.program,
-                            &self.node_values,
-                            &self.branch_values,
-                            environment,
-                            DerivativeTarget::Node(idx),
-                        )
+                    let analytic = compiled_partial(
+                        compiled,
+                        self.node_partials[idx],
+                        self.expression_dialect,
+                    )
+                    .unwrap_or_else(|| {
+                        self.analytic_partials.node(idx).unwrap_or_else(|| {
+                            analytic_expression_partial(
+                                &self.ast,
+                                &self.program,
+                                &self.node_values,
+                                &self.branch_values,
+                                environment,
+                                DerivativeTarget::Node(idx),
+                            )
+                        })
                     });
                     analytic_everywhere &= analytic.is_some();
                     analytic
@@ -855,15 +899,22 @@ impl BehavioralVoltageSource {
             }
             for idx in 0..self.branch_bindings.len() {
                 self.branch_partials[idx] = if self.branch_bindings[idx].is_some() {
-                    let analytic = self.analytic_partials.branch(idx).unwrap_or_else(|| {
-                        analytic_expression_partial(
-                            &self.ast,
-                            &self.program,
-                            &self.node_values,
-                            &self.branch_values,
-                            environment,
-                            DerivativeTarget::Branch(idx),
-                        )
+                    let analytic = compiled_partial(
+                        compiled,
+                        self.branch_partials[idx],
+                        self.expression_dialect,
+                    )
+                    .unwrap_or_else(|| {
+                        self.analytic_partials.branch(idx).unwrap_or_else(|| {
+                            analytic_expression_partial(
+                                &self.ast,
+                                &self.program,
+                                &self.node_values,
+                                &self.branch_values,
+                                environment,
+                                DerivativeTarget::Branch(idx),
+                            )
+                        })
                     });
                     analytic_everywhere &= analytic.is_some();
                     analytic
@@ -1394,6 +1445,26 @@ pub(crate) fn expression_depends_on_frequency(expr: &Expr) -> bool {
         | Expr::ThermalVoltage
         | Expr::Gmin => false,
         Expr::LookupTable { input, .. } => expression_depends_on_frequency(input),
+    }
+}
+
+/// The analytic partial a compiled kernel's `partials` give for an input
+/// whose raw partial is `raw`, as [`analytic_expression_partial`] gives it:
+/// `Some(answer)` when the kernel computed the partials (an abandoned one is
+/// `Some(None)`), `None` when the caller must take the evaluator's.
+#[inline]
+fn compiled_partial(
+    partials: Option<Partials>,
+    raw: Value,
+    dialect: ExpressionDialect,
+) -> Option<Option<Value>> {
+    match partials? {
+        Partials::Computed => {
+            let partial = normalize_expression_boundary(raw, dialect);
+            Some(partial.is_finite().then_some(partial))
+        }
+        Partials::Abandoned => Some(None),
+        Partials::Wide => None,
     }
 }
 
@@ -1956,6 +2027,31 @@ impl BehavioralCurrentSource {
         self.vm.execute(&self.program, &ctx)
     }
 
+    /// [`Self::evaluate_with_cached_inputs`] and every input's partial from
+    /// the compiled kernel in one call, into `node_partials` and
+    /// `branch_partials`, when the linearization wants partials and a kernel
+    /// is installed; `None`, having evaluated nothing, otherwise.
+    fn linearize_compiled(&mut self, time: Value) -> Option<Linearized> {
+        if !self.jacobian
+            || self.constant_partials.get().is_some()
+            || self.program.kernel().is_none()
+        {
+            return None;
+        }
+        let ctx = Context::transient(&self.node_values, &self.branch_values, time)
+            .with_frequency(self.frequency)
+            .with_temperature(self.temperature)
+            .with_gmin(self.gmin)
+            .with_expression_dialect(self.expression_dialect)
+            .with_ieee_logarithm();
+        self.vm.execute_linearized(
+            &self.program,
+            &ctx,
+            &mut self.node_partials,
+            &mut self.branch_partials,
+        )
+    }
+
     /// Set the circuit temperature (degrees Celsius) surfaced as `temper`.
     pub fn set_temperature(&mut self, temperature: Value) {
         self.temperature = temperature;
@@ -1990,6 +2086,11 @@ impl BehavioralCurrentSource {
     #[doc(hidden)]
     pub fn set_jacobian(&mut self, jacobian: bool) {
         self.jacobian = jacobian;
+    }
+
+    /// The dialect the expression is evaluated in.
+    pub fn expression_dialect(&self) -> ExpressionDialect {
+        self.expression_dialect
     }
 
     /// Set dialect-specific expression-function semantics.
@@ -2072,7 +2173,11 @@ impl BehavioralCurrentSource {
         time: Value,
     ) -> Result<Value, BehavioralEvaluationError> {
         self.refresh_expression_inputs(solution);
-        let f0 = self.evaluate_with_cached_inputs(time);
+        let compiled = self.linearize_compiled(time);
+        let f0 = match compiled {
+            Some(linearized) => linearized.value,
+            None => self.evaluate_with_cached_inputs(time),
+        };
 
         if !f0.is_finite() {
             self.node_partials.fill(0.0);
@@ -2096,25 +2201,35 @@ impl BehavioralCurrentSource {
                 expression_dialect: self.expression_dialect,
                 logarithm_domain: LogarithmDomain::Ieee,
             };
-            self.analytic_partials.evaluate(
-                &self.ast,
-                &self.program,
-                &self.node_values,
-                &self.branch_values,
-                environment,
-            );
+            let compiled = compiled.map(|linearized| linearized.partials);
+            if !matches!(compiled, Some(Partials::Computed | Partials::Abandoned)) {
+                self.analytic_partials.evaluate(
+                    &self.ast,
+                    &self.program,
+                    &self.node_values,
+                    &self.branch_values,
+                    environment,
+                );
+            }
             let mut analytic_everywhere = true;
             for idx in 0..self.node_bindings.len() {
                 self.node_partials[idx] = if self.node_bindings[idx].is_some() {
-                    let analytic = self.analytic_partials.node(idx).unwrap_or_else(|| {
-                        analytic_expression_partial(
-                            &self.ast,
-                            &self.program,
-                            &self.node_values,
-                            &self.branch_values,
-                            environment,
-                            DerivativeTarget::Node(idx),
-                        )
+                    let analytic = compiled_partial(
+                        compiled,
+                        self.node_partials[idx],
+                        self.expression_dialect,
+                    )
+                    .unwrap_or_else(|| {
+                        self.analytic_partials.node(idx).unwrap_or_else(|| {
+                            analytic_expression_partial(
+                                &self.ast,
+                                &self.program,
+                                &self.node_values,
+                                &self.branch_values,
+                                environment,
+                                DerivativeTarget::Node(idx),
+                            )
+                        })
                     });
                     analytic_everywhere &= analytic.is_some();
                     analytic
@@ -2127,15 +2242,22 @@ impl BehavioralCurrentSource {
             }
             for idx in 0..self.branch_bindings.len() {
                 self.branch_partials[idx] = if self.branch_bindings[idx].is_some() {
-                    let analytic = self.analytic_partials.branch(idx).unwrap_or_else(|| {
-                        analytic_expression_partial(
-                            &self.ast,
-                            &self.program,
-                            &self.node_values,
-                            &self.branch_values,
-                            environment,
-                            DerivativeTarget::Branch(idx),
-                        )
+                    let analytic = compiled_partial(
+                        compiled,
+                        self.branch_partials[idx],
+                        self.expression_dialect,
+                    )
+                    .unwrap_or_else(|| {
+                        self.analytic_partials.branch(idx).unwrap_or_else(|| {
+                            analytic_expression_partial(
+                                &self.ast,
+                                &self.program,
+                                &self.node_values,
+                                &self.branch_values,
+                                environment,
+                                DerivativeTarget::Branch(idx),
+                            )
+                        })
                     });
                     analytic_everywhere &= analytic.is_some();
                     analytic
