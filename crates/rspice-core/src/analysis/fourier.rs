@@ -37,7 +37,10 @@ use std::f64::consts::PI;
 /// real and imaginary sums, and calibration). Scale and fundamental use
 /// the same normalization, so changing volts to millivolts or normalizing
 /// all bins changes neither the decision nor the inferred distortion.
-pub(crate) fn resolved_fundamental(fundamental: Value, scale: Value, samples: usize) -> bool {
+///
+/// Public so that a reader re-deriving published FFTOUT metrics admits the
+/// same spectra the engine does.
+pub fn resolved_fundamental(fundamental: Value, scale: Value, samples: usize) -> bool {
     let levels = samples.max(1).ilog2() + 1;
     fundamental.is_finite()
         && scale.is_finite()

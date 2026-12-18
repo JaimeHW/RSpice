@@ -141,7 +141,16 @@ pub(crate) fn fft_metric_expectations(
     sfdr_search_minimum_bin: usize,
 ) -> Option<FftMetricExpectations> {
     let fundamental_magnitude = *magnitudes.get(fundamental_bin)?;
-    if !fundamental_magnitude.is_finite() || fundamental_magnitude <= FFT_DB_NOISE_FLOOR {
+    // The engine's admission and arithmetic: every power is taken relative
+    // to the fundamental and the reporting floor bounds that dimensionless
+    // ratio, so a clean tone reads the same at any amplitude, as Xyce's
+    // zero-noise SNR (1/noiseFloor) does.
+    let scale = magnitudes.iter().copied().fold(0.0, f64::max);
+    if !rspice_core::analysis::fourier::resolved_fundamental(
+        fundamental_magnitude,
+        scale,
+        magnitudes.len().saturating_sub(1).saturating_mul(2),
+    ) {
         return None;
     }
 
@@ -149,9 +158,9 @@ pub(crate) fn fft_metric_expectations(
     for bin in
         (fundamental_bin.saturating_mul(2)..=maximum_metric_bin).step_by(fundamental_bin.max(1))
     {
-        distortion_power += magnitudes.get(bin)?.powi(2);
+        distortion_power += (magnitudes.get(bin)? / fundamental_magnitude).powi(2);
     }
-    let thd_ratio = distortion_power.sqrt() / fundamental_magnitude;
+    let thd_ratio = distortion_power.sqrt();
     let thd_db = 20.0 * thd_ratio.max(FFT_DB_NOISE_FLOOR).log10();
 
     let noise_and_distortion_power = magnitudes
@@ -159,10 +168,10 @@ pub(crate) fn fft_metric_expectations(
         .enumerate()
         .skip(1)
         .filter(|(bin, _)| *bin != fundamental_bin)
-        .map(|(_, magnitude)| magnitude.powi(2))
+        .map(|(_, magnitude)| (magnitude / fundamental_magnitude).powi(2))
         .sum::<f64>();
     let sndr_denominator = noise_and_distortion_power.sqrt().max(FFT_DB_NOISE_FLOOR);
-    let sndr_db = 20.0 * (fundamental_magnitude / sndr_denominator).log10();
+    let sndr_db = -20.0 * sndr_denominator.log10();
     let enob_bits = (sndr_db - 1.76) / 6.02;
 
     let signal_frequency_limit = maximum_metric_bin.max(fundamental_bin);
@@ -171,10 +180,9 @@ pub(crate) fn fft_metric_expectations(
         .enumerate()
         .skip(1)
         .filter(|(bin, _)| *bin % fundamental_bin != 0 || *bin > signal_frequency_limit)
-        .map(|(_, magnitude)| magnitude.powi(2))
+        .map(|(_, magnitude)| (magnitude / fundamental_magnitude).powi(2))
         .sum::<f64>();
-    let snr_ratio = fundamental_magnitude / noise_power.sqrt().max(FFT_DB_NOISE_FLOOR);
-    let snr_db = 20.0 * snr_ratio.log10();
+    let snr_db = -20.0 * noise_power.sqrt().max(FFT_DB_NOISE_FLOOR).log10();
 
     let mut sfdr_spur_bin = None;
     for bin in sfdr_search_minimum_bin..=maximum_metric_bin {
@@ -185,8 +193,10 @@ pub(crate) fn fft_metric_expectations(
         }
     }
     let sfdr_spur_magnitude = sfdr_spur_bin.map_or(0.0, |bin| magnitudes[bin]);
-    let sfdr_db =
-        20.0 * (fundamental_magnitude / sfdr_spur_magnitude.max(FFT_DB_NOISE_FLOOR)).log10();
+    let sfdr_db = -20.0
+        * (sfdr_spur_magnitude / fundamental_magnitude)
+            .max(FFT_DB_NOISE_FLOOR)
+            .log10();
 
     let ranked_len = magnitudes
         .len()
