@@ -232,23 +232,24 @@ pub fn pasted_table_rows(text: &str) -> Result<Vec<[String; 3]>, String> {
         }
     }
     let row = |values: &[String]| -> [String; 3] { std::array::from_fn(|c| values[c].clone()) };
+    let values = |count: usize| match count {
+        1 => "1 value".to_owned(),
+        count => format!("{count} values"),
+    };
     if lines.len() > 1 {
         if let Some((number, line)) = lines.iter().find(|(_, line)| line.len() != 3) {
             return Err(format!(
-                "line {number} has {} values, and every line needs three: a frequency and its response's two parts",
-                line.len()
+                "line {number} holds {}, but each row needs 3: a frequency and the two parts of its response",
+                values(line.len())
             ));
         }
         return Ok(lines.iter().map(|(_, line)| row(line)).collect());
     }
     let (_, line) = lines.remove(0);
     if !line.len().is_multiple_of(3) {
-        let values = match line.len() {
-            1 => "1 value".to_owned(),
-            count => format!("{count} values"),
-        };
         return Err(format!(
-            "the clipboard holds {values}, but each row needs 3: a frequency and the two parts of its response"
+            "the clipboard holds {}, but each row needs 3: a frequency and the two parts of its response",
+            values(line.len())
         ));
     }
     Ok(line.chunks(3).map(row).collect())
@@ -423,10 +424,21 @@ mod tests {
             pasted_table_rows("(0, 0, 0) (1k, -3, -45)"),
             Ok(rows(&[["0", "0", "0"], ["1k", "-3", "-45"]]))
         );
-        assert!(
-            pasted_table_rows("0 0 0\n1k -3\n")
-                .unwrap_err()
-                .starts_with("line 2 has 2 values")
+        assert_eq!(
+            pasted_table_rows("0 0 0\n1k -3\n"),
+            Err(
+                "line 2 holds 2 values, but each row needs 3: a frequency and the two parts of \
+                 its response"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            pasted_table_rows("0 0 0\n1k\n"),
+            Err(
+                "line 2 holds 1 value, but each row needs 3: a frequency and the two parts of its \
+                 response"
+                    .to_owned()
+            )
         );
         assert_eq!(
             pasted_table_rows("0 1k"),
