@@ -58,8 +58,8 @@
 use crate::Value;
 use crate::circuit::CircuitData;
 
-/// How many ends a search may try before it keeps the side past the
-/// crossing as it stands.
+/// How many ends a search may try before it lands on the latest end short of
+/// the crossing, however far from it that still is.
 const SEARCH_ENDS: usize = 64;
 
 /// The first step from a landing is this fraction of the step the mesh took
@@ -233,6 +233,9 @@ struct Search {
     /// How close the two sides must come.
     resolution: Value,
     ends: usize,
+    /// Whether `target` is the end short of the crossing, solved again to
+    /// land there.
+    closing: bool,
 }
 
 /// The accepted point a crossing was landed short of.
@@ -478,6 +481,7 @@ impl SwitchCrossings {
             kept_after: true,
             resolution,
             ends: ends + 1,
+            closing: false,
         });
         true
     }
@@ -490,7 +494,11 @@ impl SwitchCrossings {
     /// not becomes the end short of it, when the search chose its end. Once
     /// the two sides are within two resolutions, no end between them is a
     /// resolution from both, and the step is accepted at the side short of
-    /// the crossing, solved again if the latest candidate was past it.
+    /// the crossing, solved again if the latest candidate was past it. So it
+    /// is once the search has tried [`SEARCH_ENDS`] ends, wherever between
+    /// the sides the crossing lies: no switch changes inside an accepted
+    /// step, whose trapezoid would average the slopes either side of the
+    /// change over the whole step.
     ///
     /// An end may hold a control on its threshold exactly. The switch changes
     /// past the threshold, not on it, so that end is short of the crossing,
@@ -517,6 +525,11 @@ impl SwitchCrossings {
         let to = |index: usize| read(candidate, index, true);
         let controls = || -> Vec<Value> { (0..controls_of.count()).map(to).collect() };
         if let Some(from_start) = controls_of.earliest(start, to) {
+            // The end short of the crossing, solved again to land on, crossed
+            // after all: nothing short of it is left to land on.
+            if current.as_ref().is_some_and(|search| search.closing) {
+                return SwitchCrossingStep::Accept;
+            }
             let fraction = before.map_or(Some(from_start), |end| {
                 controls_of.earliest(|index| end.controls[index], to)
             });
@@ -528,13 +541,12 @@ impl SwitchCrossings {
                 ),
                 |search| (search.resolution, search.ends, search.kept_after),
             );
-            if ends >= SEARCH_ENDS {
-                return SwitchCrossingStep::Accept;
-            }
-            let target = if step_time - lower < 2.0 * resolution {
-                // The sides have met: solve the end short of the crossing
-                // again and land there. A crossing within a resolution of
-                // the accepted point is dated there already.
+            // The sides have met, or the search has tried every end it may:
+            // solve the end short of the crossing again and land there. A
+            // crossing within a resolution of the accepted point is dated
+            // there already.
+            let closing = step_time - lower < 2.0 * resolution || ends >= SEARCH_ENDS;
+            let target = if closing {
                 match before {
                     Some(end) => end.time,
                     None => return SwitchCrossingStep::Accept,
@@ -559,14 +571,15 @@ impl SwitchCrossings {
                 target,
                 resolution,
                 ends: ends + 1,
+                closing,
             });
             return SwitchCrossingStep::Retry;
         }
         // A candidate short of the crossing that the search did not ask for,
         // or the end past it solved again and no longer past it, is the step.
-        let Some(mut current) = current.filter(|search| {
-            search.target == step_time && step_time < search.after.time && search.ends < SEARCH_ENDS
-        }) else {
+        let Some(mut current) =
+            current.filter(|search| search.target == step_time && step_time < search.after.time)
+        else {
             return SwitchCrossingStep::Accept;
         };
         let before = End {
@@ -574,7 +587,10 @@ impl SwitchCrossings {
             controls: controls(),
         };
         let upper = current.after.time;
-        if upper - step_time < 2.0 * current.resolution {
+        if current.closing
+            || current.ends >= SEARCH_ENDS
+            || upper - step_time < 2.0 * current.resolution
+        {
             let crossed: Vec<bool> = (0..controls_of.count())
                 .map(|index| {
                     controls_of
@@ -662,6 +678,17 @@ mod tests {
         controls: impl Fn(Value) -> [Value; 2],
         converges: impl Fn(Value) -> bool,
     ) -> (Value, Vec<bool>, Option<usize>) {
+        land_resolved(end, 1.0e-9, controls, converges)
+    }
+
+    /// [`land_failing`], with the search resolving `resolution`, or the
+    /// least time it can tell apart, whichever is the longer.
+    fn land_resolved(
+        end: Value,
+        resolution: Value,
+        controls: impl Fn(Value) -> [Value; 2],
+        converges: impl Fn(Value) -> bool,
+    ) -> (Value, Vec<bool>, Option<usize>) {
         let netlist = crate::Netlist::parse(
             "switches\nvc c 0 1\nvd d 0 1\nvb b 0 1\ns1 b x c 0 swm on\ns2 b x d 0 swm on\n\
              rx x 0 1k\n.model swm sw vt=0.5 vh=0.25 ron=1 roff=1meg\n.end\n",
@@ -685,13 +712,13 @@ mod tests {
             let candidate = solution(time);
             if !converges(time) {
                 assert!(
-                    search.fail(&circuit, (0.0, &accepted), (time, &candidate), 1.0e-9),
+                    search.fail(&circuit, (0.0, &accepted), (time, &candidate), resolution),
                     "the search gives up the step failing to {time}"
                 );
                 time = search.target(0.0).expect("a shorter attempt");
                 continue;
             }
-            match search.advance(&circuit, (0.0, &accepted), (time, &candidate), 1.0e-9) {
+            match search.advance(&circuit, (0.0, &accepted), (time, &candidate), resolution) {
                 SwitchCrossingStep::Accept => {
                     let crossed = search
                         .landing
@@ -740,6 +767,37 @@ mod tests {
         });
         assert!(time <= 0.5 && 0.5 - time <= 2.0e-9, "{time}");
         assert_eq!((crossed, dated_by), (vec![true, true], Some(1)));
+    }
+
+    /// S1's control rests 0.0025 above the level that opens it and falls to
+    /// -1 where the step reaches 0.375, as a flip-flop's output does when
+    /// another input's crossing makes it jump, with no control on its way
+    /// there to date the crossing. The chord across the jump puts each end a
+    /// fifth of a percent into the bracket, and at the least time the search
+    /// can tell apart it tries every end it may before its sides meet. It
+    /// lands at its end short of the crossing, where S1 still holds, and S1
+    /// opens at the start of the next step. It used to keep its last end,
+    /// here 1.2e-11 past the crossing, so S1 opened inside the accepted step
+    /// with no restart after it.
+    #[test]
+    fn a_search_that_runs_out_of_ends_lands_short_of_the_crossing() {
+        let candidates = std::cell::Cell::new(0);
+        let (time, crossed, _) = land_resolved(
+            1.0,
+            0.0,
+            |time| {
+                candidates.set(candidates.get() + 1);
+                [if time < 0.375 { 0.2525 } else { -1.0 }, 1.0]
+            },
+            |_| true,
+        );
+        assert!(
+            candidates.get() > SEARCH_ENDS,
+            "the search tries every end it may: {}",
+            candidates.get()
+        );
+        assert!(time < 0.375, "the step ends short of the crossing: {time}");
+        assert_eq!(crossed.first(), Some(&true), "S1 opens at the landing");
     }
 
     /// Newton fails on every step that reaches more than 0.01 past the

@@ -744,6 +744,21 @@ mod tests {
                                .TRAN 10n 5u\n\
                                .END\n";
 
+    /// An ideal switch whose control jumps across its threshold, with no path
+    /// of its own toward it, as a flip-flop's output does: a behavioral
+    /// source holds C at 2.51 V while V(r) is negative and at 0 V while it is
+    /// positive, and S1 is closed above 2.5 V. S1 charges X toward 0.5 V
+    /// while it is closed, and X decays toward 1/1001 V while it is open.
+    const JUMP_DECK: &str = "segment across a jumping switch control\n\
+                             V1 r 0 SIN(0 1 1meg)\n\
+                             B1 c 0 V=if(V(r)>0,0,2.51)\n\
+                             VS vs 0 1\n\
+                             S1 vs x c 0 sw\n\
+                             R1 x 0 1k\n\
+                             C1 x 0 1n\n\
+                             .model sw sw vt=2.5 vh=0 ron=1k roff=1meg\n\
+                             .END\n";
+
     /// A segment from a live image over a run's own later accepted times and
     /// steps is that run, bit for bit: the image's time is a capture, so a
     /// hard breakpoint the run restarts its integrator and predictor at, and
@@ -916,6 +931,123 @@ mod tests {
             let last = captured.pop().expect("two captures");
             ((run, last), (segment, end), first)
         }
+    }
+
+    /// A segment across [`JUMP_DECK`]'s 60 switch changes, which fall at
+    /// scattered places in its 7.3 ns locked steps. The chord across each
+    /// jump of C puts the search's next end within 0.4% of one side of its
+    /// bracket, so at some of the crossings the search runs out of ends
+    /// before its sides meet. Every change still lands short of its
+    /// crossing, and the integration restarts there, so V(x) follows the
+    /// piecewise exponential of S1 changing at each zero of V(r).
+    ///
+    /// The bound is the sum of four terms:
+    /// - order one leaving the image, A·(h/τ)²/2;
+    /// - in each half period, the trapezoid, A·(h/τ)²/12·(1 + h/τ), and an order-one
+    ///   restart over at most a tenth of a step, A·(h/10τ)²/2;
+    /// - the change dated as far from its crossing as a landing lies, at the
+    ///   jump in slope Δf;
+    /// - each half period's error carried into the later ones, which damp it
+    ///   by at least e^(-T/2τ_open) each.
+    ///
+    /// Here A = 0.5 V bounds V(x)'s distance from the level it settles
+    /// toward, and τ is the shorter time constant. A step kept past the
+    /// crossing ends with S1 changed, so its trapezoid averages the slopes
+    /// either side of the change over the whole step and leaves V(x) up to
+    /// h·Δf/2 off, 2e-3 V. Kept so, three of the 60 changes left V(x)
+    /// 1.4e-3 V off.
+    #[test]
+    fn a_segment_lands_a_jumping_switch_control_short_of_its_crossing() {
+        let netlist = Netlist::parse(JUMP_DECK).expect("the deck parses");
+        let engine = Engine::default();
+        let (t0, max_step, h) = (1.03e-6, 1.0e-8, 7.3e-9);
+        let (_, mut captured) = engine
+            .run_tran_capturing_states(
+                &netlist,
+                t0,
+                max_step,
+                TransientStartupMode::OperatingPoint,
+                &[t0],
+                &NoAbort,
+            )
+            .expect("the captured run converges");
+        let image = captured.remove(0);
+        let x = image.circuit.get_node_by_name("x").expect("x") - 1;
+        let start = image.solution[x];
+        let mesh: Vec<Value> = (1..=4110).map(|k| t0 + Value::from(k) * h).collect();
+        let (segment, _) = engine
+            .run_tran_segment_from_image(&netlist, &image, (&mesh, None), max_step, None, &NoAbort)
+            .expect("the segment converges");
+        let values = segment.try_voltage_waveform_named("x").expect("x");
+        let times = &segment.time;
+        // S1 is closed while V(r) is negative, on the odd half periods: X
+        // settles toward 0.5 V through 1k || 1k, and toward 1k/(1k + 1meg)
+        // of 1 V through 1k || 1meg while S1 is open.
+        let half = 0.5e-6;
+        let closed = (0.5, 500.0e-9);
+        let open = (1.0e3 / 1.001e6, 1.0e9 / 1.001e6 * 1.0e-9);
+        let piecewise = |time: Value| {
+            let (mut value, mut from) = (start, t0);
+            let mut piece = (t0 / half).floor();
+            loop {
+                let end = ((piece + 1.0) * half).min(time);
+                let (level, tau) = if piece % 2.0 == 1.0 { closed } else { open };
+                value = level + (value - level) * (-(end - from) / tau).exp();
+                if end >= time {
+                    return value;
+                }
+                (from, piece) = (end, piece + 1.0);
+            }
+        };
+        let last = *mesh.last().expect("a mesh");
+        let crossings: Vec<Value> = ((t0 / half).ceil() as u32..)
+            .map(|index| Value::from(index) * half)
+            .take_while(|time| *time < last)
+            .collect();
+        assert_eq!(crossings.len(), 60);
+        // Each crossing's nearest accepted time, and whether it is past it.
+        let nearest = |crossing: Value| {
+            let after = times.partition_point(|time| *time <= crossing);
+            let short = crossing - times[after - 1];
+            let past = times[after] - crossing;
+            if short <= past {
+                (short, false)
+            } else {
+                (past, true)
+            }
+        };
+        let kept_past: Vec<Value> = crossings
+            .iter()
+            .copied()
+            .filter(|crossing| nearest(*crossing).1)
+            .collect();
+        let dated = crossings
+            .iter()
+            .map(|crossing| nearest(*crossing).0)
+            .fold(0.0, Value::max);
+        let a = 0.5;
+        let tau = closed.1;
+        let slope_jump = a / closed.1 + a / open.1;
+        let damped = (-half / open.1).exp();
+        let bound = a * (h / tau).powi(2) / 2.0
+            + (a * ((h / tau).powi(2) / 12.0 * (1.0 + h / tau) + (0.1 * h / tau).powi(2) / 2.0)
+                + slope_jump * dated)
+                / (1.0 - damped);
+        let (miss, at) = times
+            .iter()
+            .zip(values)
+            .map(|(time, value)| ((value - piecewise(*time)).abs(), *time))
+            .fold(
+                (0.0, t0),
+                |worst, point| {
+                    if point.0 > worst.0 { point } else { worst }
+                },
+            );
+        assert!(
+            kept_past.is_empty() && miss <= bound,
+            "changes kept past their crossings at {kept_past:?}; V(x) misses the piecewise \
+             exponential by {miss:e} V at t={at:e} s, against {bound:e} V"
+        );
     }
 
     /// The shooting coordinates a caller writes into an image are where the
