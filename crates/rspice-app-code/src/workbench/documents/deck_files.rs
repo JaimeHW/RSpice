@@ -152,6 +152,9 @@ pub struct OpenFile {
     pub pending_save: Option<u64>,
     /// Whether the text holds edits not yet saved.
     pub dirty: bool,
+    /// Whether the file was deleted on disk since it was last read or
+    /// written: its tab says so, and Save writes it again.
+    pub deleted: bool,
     /// What the file on disk became while the tab held edits, until the
     /// reader reloads it, keeps theirs or compares the two.
     pub disk_change: Option<Box<DiskChange>>,
@@ -178,17 +181,17 @@ impl OpenFile {
         bytes: &[u8],
         messages: MessageCatalog,
     ) -> Result<Self, String> {
-        let (text, encoding) = TextEncoding::decode(bytes)
-            .map_err(|error| unreadable(messages, &file_name(&path), &error))?;
-        let (text, line_ending) = LineEnding::read(text);
+        let (text, encoding, line_ending) =
+            decoded(bytes).map_err(|error| unreadable(messages, &file_name(&path), &error))?;
         Ok(Self {
             line_ending,
             path,
-            text: RevisedText::new(text),
+            text,
             encoding,
             disk: None,
             pending_save: None,
             dirty: false,
+            deleted: false,
             disk_change: None,
             digest: None,
         })
@@ -220,6 +223,7 @@ impl OpenFile {
             disk: None,
             pending_save: None,
             dirty: false,
+            deleted: false,
             disk_change: None,
             digest: None,
         }
@@ -377,6 +381,7 @@ impl OpenDeck {
                 disk: None,
                 pending_save: None,
                 dirty: false,
+                deleted: false,
                 disk_change: None,
                 digest: None,
             },
@@ -460,6 +465,15 @@ impl OpenDeck {
             stored_files: None,
         }
     }
+}
+
+/// A file's `bytes` as the editor holds them: its text, every line ending in
+/// `\n`, the encoding it is in and the separators it was written with. Why
+/// they are not text, when they are not.
+fn decoded(bytes: &[u8]) -> Result<(RevisedText, TextEncoding, LineEnding), String> {
+    let (text, encoding) = TextEncoding::decode(bytes)?;
+    let (text, line_ending) = LineEnding::read(text);
+    Ok((RevisedText::new(text), encoding, line_ending))
 }
 
 fn file_name(path: &Path) -> String {
@@ -615,21 +629,28 @@ enum OnDisk {
     /// A file too large for this machine to read, as an open would refuse
     /// it: why, in the words the open says it in.
     Refused(String),
-    /// No file there, or none that reads.
-    Gone,
+    /// No file there: it was deleted, or moved away.
+    Missing,
+    /// A file there that did not read, or not as text: why.
+    Unreadable(String),
 }
 
 /// What the file's length and time on disk say of it.
 #[cfg(not(target_arch = "wasm32"))]
 enum ByMetadata<'a> {
-    /// Enough: the file is as last read or written, or not there.
+    /// Enough: the file is as last read or written, or it is still known
+    /// to be deleted.
     Settled,
+    /// No file there any more, since the stamp was taken.
+    Missing(&'a DiskStamp),
     /// They moved since the stamp was taken: the file's text decides.
     Moved(&'a DiskStamp),
 }
 
 /// Look at the file's length and time on disk: the same as when it was
-/// last read or written means unchanged. Nothing of the file is read.
+/// last read or written means unchanged. Nothing of the file is read. A
+/// file known to be deleted that is there again is read whatever its
+/// length and time, as a file put back where it was keeps both.
 #[cfg(not(target_arch = "wasm32"))]
 fn by_metadata(file: &OpenFile) -> ByMetadata<'_> {
     if file.pending_save.is_some() {
@@ -638,10 +659,14 @@ fn by_metadata(file: &OpenFile) -> ByMetadata<'_> {
     let Some(stamp) = &file.disk else {
         return ByMetadata::Settled;
     };
-    let Ok(metadata) = std::fs::metadata(&file.path) else {
-        return ByMetadata::Settled;
+    let metadata = match std::fs::metadata(&file.path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && !file.deleted => {
+            return ByMetadata::Missing(stamp);
+        }
+        Err(_) => return ByMetadata::Settled,
     };
-    if metadata.len() == stamp.len && metadata.modified().ok() == stamp.modified {
+    if !file.deleted && metadata.len() == stamp.len && metadata.modified().ok() == stamp.modified {
         return ByMetadata::Settled;
     }
     ByMetadata::Moved(stamp)
@@ -655,22 +680,26 @@ fn read_against(path: &Path, since: &DiskStamp, messages: MessageCatalog) -> OnD
     if let Some(refused) = super::deck_memory::refusal_before_reading(path, messages) {
         return OnDisk::Refused(refused);
     }
-    let Ok(read) = read_file(path, messages) else {
-        return OnDisk::Gone;
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return OnDisk::Missing,
+        Err(error) => return OnDisk::Unreadable(error.to_string()),
     };
-    let Some(now) = read.disk else {
-        return OnDisk::Gone;
+    let (text, encoding, line_ending) = match decoded(&bytes) {
+        Ok(decoded) => decoded,
+        Err(why) => return OnDisk::Unreadable(why),
     };
+    let now = disk_stamp(path, &text, &bytes);
     if now.bytes == since.bytes && now.identity == since.identity {
         return OnDisk::Touched(now);
     }
     // What the editor reads of the text when it first shows it is made here,
     // away from the frame that puts it in the tab.
-    read.text.ready_for_editor();
+    text.ready_for_editor();
     OnDisk::Changed(DiskChange {
-        text: read.text,
-        encoding: read.encoding,
-        line_ending: read.line_ending,
+        text,
+        encoding,
+        line_ending,
         stamp: now,
     })
 }
@@ -735,15 +764,18 @@ pub fn check_disk(
             .enumerate()
         {
             cancel.check()?;
-            if let ByMetadata::Moved(since) = by_metadata(file) {
-                changes.push(DiskLook {
-                    id: deck.id,
-                    include: (index > 0).then(|| file.key()),
-                    path: file.path.clone(),
-                    since: since.clone(),
-                    found: read_against(&file.path, since, messages),
-                });
-            }
+            let (since, found) = match by_metadata(file) {
+                ByMetadata::Settled => continue,
+                ByMetadata::Missing(since) => (since, OnDisk::Missing),
+                ByMetadata::Moved(since) => (since, read_against(&file.path, since, messages)),
+            };
+            changes.push(DiskLook {
+                id: deck.id,
+                include: (index > 0).then(|| file.key()),
+                path: file.path.clone(),
+                since: since.clone(),
+                found,
+            });
         }
         Ok(changes)
     });
@@ -836,9 +868,12 @@ pub fn land_disk_looks(
 
 /// Take what a look at the disk found for the file `include` names (the
 /// deck for `None`): the stamp of the same text written again; a change on
-/// disk read into a tab with no edits, or shown on one holding edits. The
-/// notice to show for a file read again, or for one grown past what this
-/// machine can read, whose tab keeps its text.
+/// disk read into a tab with no edits, or shown on one holding edits; a
+/// file deleted, whose tab keeps its text and says so until Save writes it
+/// again or the file is back. The notice to show for a file read again,
+/// for one deleted, or for one grown past what this machine can read, whose
+/// tab keeps its text. A file that did not read is passed over: another
+/// program may hold it for a moment, and a save says why it cannot.
 #[cfg(not(target_arch = "wasm32"))]
 fn take_look(
     model: &mut Model,
@@ -852,17 +887,30 @@ fn take_look(
         .as_mut()
         .and_then(|deck| deck.file_mut(include))?;
     match found {
-        OnDisk::Gone => None,
+        OnDisk::Unreadable(_) => None,
         OnDisk::Refused(why) => Some(why),
+        OnDisk::Missing if file.deleted => None,
+        OnDisk::Missing => {
+            // What changed on disk under the edits is gone with the file.
+            file.deleted = true;
+            file.disk_change = None;
+            Some(messages.format(
+                MessageId::NetlistDeckDeletedOnDisk,
+                &[("name", &file.name())],
+            ))
+        }
         OnDisk::Touched(stamp) => {
+            file.deleted = false;
             file.disk = Some(stamp);
             None
         }
         OnDisk::Changed(change) if file.dirty => {
+            file.deleted = false;
             file.disk_change = Some(Box::new(change));
             None
         }
         OnDisk::Changed(change) => {
+            file.deleted = false;
             let name = file.name();
             take_disk_text(model, netlist, include, change);
             Some(messages.format(MessageId::NetlistDeckReloadedChanged, &[("name", &name)]))
@@ -964,6 +1012,7 @@ fn take_disk_text(
         file.line_ending = line_ending;
         file.disk = Some(stamp);
         file.dirty = false;
+        file.deleted = false;
         file.disk_change = None;
     }
     // The deck read again is weighed as an open weighs it: its language
@@ -1082,6 +1131,7 @@ fn save_file_with(
             mark_committed(&file.path, save, &stamp);
             file.disk = Some(stamp);
             file.dirty = false;
+            file.deleted = false;
             Ok(())
         }
         Err(error) => {
@@ -1092,16 +1142,15 @@ fn save_file_with(
 }
 
 /// Re-read after staging, without trusting timestamps. A new file is
-/// authorized only while its destination remains absent.
+/// authorized only while its destination remains absent; a file deleted on
+/// disk since it was read is written again, as nothing there is lost.
 #[cfg(not(target_arch = "wasm32"))]
 fn validate_write(edit: &mut EditedFile, messages: MessageCatalog) -> Result<(), String> {
     let path = &edit.path;
     let name = file_name(path);
     let metadata = match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
-        Err(error) if edit.disk.is_none() && error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(());
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(not_saved(messages, &name, &error)),
     };
     if metadata.file_type().is_symlink() {
@@ -1120,10 +1169,15 @@ fn validate_write(edit: &mut EditedFile, messages: MessageCatalog) -> Result<(),
     }
     if let Some(stamp) = &edit.disk {
         match read_against(path, stamp, messages) {
-            OnDisk::Touched(_) => return Ok(()),
+            OnDisk::Touched(_) | OnDisk::Missing => return Ok(()),
             OnDisk::Changed(change) => edit.conflict = Some(Box::new(change)),
             OnDisk::Refused(why) => return Err(why),
-            OnDisk::Gone => {}
+            OnDisk::Unreadable(why) => {
+                return Err(messages.format(
+                    MessageId::NetlistSaveUnreadable,
+                    &[("name", &name), ("why", &why)],
+                ));
+            }
         }
     }
     Err(messages.format(MessageId::NetlistSaveChangedOnDisk, &[("name", &name)]))
@@ -2182,6 +2236,7 @@ pub fn land_saved_before_run(
         match written {
             Some((stamp, line_ending)) => {
                 file.disk = Some(stamp);
+                file.deleted = false;
                 if file.line_ending == LineEnding::None {
                     file.line_ending = line_ending;
                 }
@@ -3602,6 +3657,7 @@ pub fn show_include(
                 disk: None,
                 pending_save: None,
                 dirty: false,
+                deleted: false,
                 disk_change: None,
                 digest: None,
             });

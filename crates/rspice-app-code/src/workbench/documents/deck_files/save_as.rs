@@ -512,6 +512,7 @@ impl Review {
             });
             file.disk_change = None;
             file.dirty = false;
+            file.deleted = false;
             if root {
                 next.root = file;
             } else if let Some(i) = tab {

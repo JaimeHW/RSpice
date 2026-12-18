@@ -94,7 +94,7 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
         documents.push(WorkspaceDocument {
             id: WorkspaceDocumentId::NetlistOwned(root),
             library: None,
-            name: deck.root.name(),
+            name: deck_file_label(&deck.root, messages),
             kind: None,
             dirty: deck.root.dirty,
         });
@@ -106,7 +106,7 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
             open_documents.contains(&id).then(|| WorkspaceDocument {
                 id,
                 library: None,
-                name: file.name(),
+                name: deck_file_label(file, messages),
                 kind: None,
                 dirty: file.dirty,
             })
@@ -165,6 +165,23 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
         documents.push(deck_document(model));
     }
     documents
+}
+
+/// A deck file's tab label: its name, marked when the file was deleted on
+/// disk, as VS Code marks it: "amp.cir (deleted)".
+fn deck_file_label(
+    file: &crate::workbench::documents::deck_files::OpenFile,
+    messages: MessageCatalog,
+) -> String {
+    let name = file.name();
+    if file.deleted {
+        messages.format(
+            crate::workbench::MessageId::NetlistTabDeleted,
+            &[("name", &name)],
+        )
+    } else {
+        name
+    }
 }
 
 /// A comparison's tab label, its two sides: "amp_tb.cir on disk vs

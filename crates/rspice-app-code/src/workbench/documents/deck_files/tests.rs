@@ -178,3 +178,45 @@ fn a_file_read_again_from_disk_weighs_the_deck_as_an_open_does() {
     assert_eq!(root(&harness).text, again.as_str());
     assert_eq!(harness.state.netlist.language_off(), None);
 }
+
+/// A file whose bytes on disk no longer read as text is not saved over: the
+/// save says why it could not check the file, and a look at the disk passes
+/// it over without a notice, as another program may hold a file a moment.
+#[test]
+fn a_file_that_cannot_be_read_back_says_why() {
+    let folder = Folder::new("unreadable");
+    let path = folder.write("unread.cir", DECK.as_bytes());
+    let mut harness = opened(&path);
+    let messages = harness.wb.messages();
+    assert!(edit_deck_file(
+        &mut harness.model,
+        &mut harness.state.netlist,
+        format!("{DECK}* mine\n")
+    ));
+    // UTF-8's byte-order mark, then bytes that are not UTF-8.
+    let unreadable = b"\xef\xbb\xbf* \xff\xfe\n";
+    std::fs::write(&path, unreadable).expect("another writer");
+
+    assert_eq!(look(&mut harness), Vec::<String>::new());
+    assert!(!root(&harness).deleted);
+    assert!(root(&harness).disk_change.is_none());
+
+    let file = &mut harness
+        .state
+        .netlist
+        .open_deck
+        .as_mut()
+        .expect("a deck is open")
+        .root;
+    assert_eq!(
+        save_file(file, messages),
+        Err(
+            "unread.cir was not saved, because it could not be read to check that nothing else \
+             changed it: the file could not be read as text: invalid utf-8 sequence of 1 bytes \
+             from index 2"
+                .to_owned()
+        )
+    );
+    assert_eq!(std::fs::read(&path).expect("the file"), unreadable);
+    assert!(root(&harness).dirty);
+}

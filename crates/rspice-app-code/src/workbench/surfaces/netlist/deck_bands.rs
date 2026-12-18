@@ -1,5 +1,6 @@
 //! The bands over a deck's file: a file changed on disk while its tab held
-//! edits, an include's edits the check does not read yet, a deck whose
+//! edits, a file deleted on disk, which Save writes again, an include's
+//! edits the check does not read yet, a deck whose
 //! language features are off for want of memory to index it, and in the
 //! browser a deck that is a file on the desktop, which it cannot read or
 //! run. A deck whose file is not where the project says has no band: the
@@ -109,6 +110,15 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
             Ok(said) | Err(said) => cx.wb.prompt(said),
         }
         return;
+    }
+    if file.deleted {
+        super::advisory_band(ui, Some(super::Problem::Warning), |ui| {
+            band_row::<()>(
+                ui,
+                &messages.format(MessageId::NetlistDeckDeletedBand, &[("name", &name)]),
+                &[],
+            );
+        });
     }
     if file.dirty && cx.state.netlist.front.include().is_some() {
         super::advisory_band(ui, None, |ui| {

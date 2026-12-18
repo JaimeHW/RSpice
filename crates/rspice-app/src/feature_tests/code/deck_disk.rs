@@ -693,3 +693,126 @@ fn a_key_typed_in_the_deck_is_what_its_check_run_and_save_read() {
         .expect("saved");
     assert_eq!(std::fs::read_to_string(&path).expect("the deck"), TYPED);
 }
+
+/// The labels of the document bar's tabs.
+fn tab_labels(state: &AppState) -> Vec<String> {
+    rspice_app_workbench::workbench::chrome::document_bar::document_descriptors(state)
+        .into_iter()
+        .map(|tab| tab.label)
+        .collect()
+}
+
+/// A deck deleted on disk keeps its text in its tab, which is marked
+/// deleted, as VS Code marks it; the status bar and the band over the deck
+/// say so once, and Save writes the file again.
+#[test]
+fn a_deck_deleted_on_disk_says_so_and_save_writes_it_back() {
+    let folder = Folder::new();
+    let path = folder.write("amp.cir", DECK);
+    let mut app = app_with_deck(&path);
+    let ctx = themed_context();
+    frame(&ctx, &mut app, DESKTOP);
+    std::fs::remove_file(&path).expect("deleted by another program");
+
+    let output = show_the_page_again(&ctx, &mut app);
+
+    assert!(root(&app.state).deleted);
+    assert_eq!(root(&app.state).text, DECK);
+    assert_eq!(
+        app.state.prompt_text(),
+        Some("amp.cir was deleted from disk.")
+    );
+    let painted = painted_text(&output);
+    assert!(
+        painted.contains("amp.cir was deleted from disk. Save writes it again."),
+        "{painted}"
+    );
+    assert!(
+        tab_labels(&app.state).contains(&"amp.cir (deleted)".to_owned()),
+        "{:?}",
+        tab_labels(&app.state)
+    );
+    app.state.workbench.prompt = None;
+    show_the_page_again(&ctx, &mut app);
+    assert_eq!(
+        app.state.prompt_text(),
+        None,
+        "a later look says nothing more"
+    );
+
+    deck_files::save_shown_file(&mut app.state.code.netlist, app.state.workbench.messages())
+        .expect("saved");
+
+    assert_eq!(std::fs::read_to_string(&path).expect("the deck"), DECK);
+    assert!(!root(&app.state).deleted);
+    assert!(
+        tab_labels(&app.state).contains(&"amp.cir".to_owned()),
+        "{:?}",
+        tab_labels(&app.state)
+    );
+    let painted = painted_text(&frame(&ctx, &mut app, DESKTOP));
+    assert!(!painted.contains("deleted from disk"), "{painted}");
+}
+
+/// An include deleted on disk is marked on its tab and its band, and Save
+/// writes it again; one put back where it was, as it was, is no longer
+/// marked.
+#[test]
+fn an_include_deleted_on_disk_says_so_until_it_is_back() {
+    let folder = Folder::new();
+    let include = folder.write("models.inc", ".model dmod d is=1e-14\n");
+    let deck = folder.write(
+        "inc.cir",
+        "* include\n.include models.inc\nV1 in 0 1\nR1 in a 1k\nD1 a 0 dmod\n.op\n.end\n",
+    );
+    let mut app = app_with_deck(&deck);
+    app.state.workbench.activate(Workspace::Netlist);
+    let state = &mut app.state;
+    deck_files::show_include(
+        &mut state.model,
+        &mut state.code.netlist,
+        &mut state.code.netlist_open_documents,
+        &mut state.runs,
+        &include,
+        state.workbench.messages(),
+    )
+    .expect("the include opens");
+    let ctx = themed_context();
+    frame(&ctx, &mut app, DESKTOP);
+    let kept = std::fs::read(&include).expect("the include");
+    std::fs::remove_file(&include).expect("deleted by another program");
+
+    let output = show_the_page_again(&ctx, &mut app);
+
+    assert_eq!(
+        app.state.prompt_text(),
+        Some("models.inc was deleted from disk.")
+    );
+    assert!(
+        painted_text(&output).contains("models.inc was deleted from disk. Save writes it again.")
+    );
+    assert!(
+        tab_labels(&app.state).contains(&"models.inc (deleted)".to_owned()),
+        "{:?}",
+        tab_labels(&app.state)
+    );
+
+    std::fs::write(&include, &kept).expect("put back");
+    show_the_page_again(&ctx, &mut app);
+    assert!(
+        tab_labels(&app.state).contains(&"models.inc".to_owned()),
+        "{:?}",
+        tab_labels(&app.state)
+    );
+
+    std::fs::remove_file(&include).expect("deleted again");
+    show_the_page_again(&ctx, &mut app);
+    deck_files::save_shown_file(&mut app.state.code.netlist, app.state.workbench.messages())
+        .expect("saved");
+    assert_eq!(std::fs::read(&include).expect("written again"), kept);
+    assert!(
+        tab_labels(&app.state).contains(&"models.inc".to_owned()),
+        "{:?}",
+        tab_labels(&app.state)
+    );
+}
