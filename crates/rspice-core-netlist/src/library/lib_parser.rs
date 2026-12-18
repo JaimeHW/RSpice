@@ -935,16 +935,38 @@ struct Card {
     text: String,
 }
 
+/// Joins each card's `+` lines to it. A comment or a blank line between a
+/// card and its continuations does not end the card, as no simulator ends
+/// one there: GF180's `pmos_6p0` card heads its parameter groups with
+/// `***** Flag Parameter ***` lines. A comment a continuation follows is
+/// inside the card and is dropped; one the next card follows comes after the
+/// card it closes, so it still describes that next card.
 fn join_continuations(lines: impl IntoIterator<Item = SourceLine>) -> Vec<Card> {
     let mut cards = Vec::new();
     let mut current: Option<Card> = None;
+    let mut comments_after_current = Vec::new();
     for SourceLine { file, line, text } in lines {
         let trimmed = if text.trim_start().starts_with('*') {
             text.trim()
         } else {
             crate::netlist::strip_semicolon_comment(&text).trim()
         };
-        if trimmed.starts_with('+') {
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with('*') {
+            let comment = Card {
+                file,
+                line,
+                text: trimmed.to_owned(),
+            };
+            if current.is_some() {
+                comments_after_current.push(comment);
+            } else {
+                cards.push(comment);
+            }
+        } else if trimmed.starts_with('+') {
+            comments_after_current.clear();
             let card = current.get_or_insert_with(|| Card {
                 file,
                 line,
@@ -953,11 +975,8 @@ fn join_continuations(lines: impl IntoIterator<Item = SourceLine>) -> Vec<Card> 
             card.text.push(' ');
             card.text.push_str(trimmed.trim_start_matches('+').trim());
         } else {
-            if let Some(card) = current.take()
-                && !card.text.is_empty()
-            {
-                cards.push(card);
-            }
+            cards.extend(current.take());
+            cards.append(&mut comments_after_current);
             current = Some(Card {
                 file,
                 line,
@@ -965,11 +984,8 @@ fn join_continuations(lines: impl IntoIterator<Item = SourceLine>) -> Vec<Card> 
             });
         }
     }
-    if let Some(card) = current
-        && !card.text.is_empty()
-    {
-        cards.push(card);
-    }
+    cards.extend(current);
+    cards.append(&mut comments_after_current);
     cards
 }
 
@@ -2604,6 +2620,34 @@ c1 a b {local*1p}\n\
                 "{name}"
             );
         }
+    }
+
+    /// GF180 heads each parameter group of its `pmos_6p0` card with a
+    /// comment, and a blank line or a comment between a card and its
+    /// continuations ends the card for no simulator; the comment above the
+    /// next card still describes it.
+    #[test]
+    fn comments_and_blank_lines_inside_a_card_do_not_end_it() {
+        let mut parser = LibParser::new(".");
+        let result = parser.parse_string(
+            ".model pmos_6p0.0 pmos\n\
+             ***** Flag Parameter ***\n\
+             +level = 54                    version = 4.6\n\
+             \n\
+             ***** Process Parameter ***\n\
+             +toxe = 1.56e-8 ; the oxide\n\
+             \n\
+             * a diode\n\
+             .model dio d is=1e-14\n",
+        );
+
+        assert!(result.is_ok(), "{:?}", result.errors);
+        let pmos = &result.top_level_models[0];
+        assert_eq!(pmos.level, Some(54));
+        assert_eq!(pmos.parameters.get("toxe").copied(), Some(1.56e-8));
+        assert_eq!(pmos.description, None);
+        let diode = &result.top_level_models[1];
+        assert_eq!(diode.description.as_deref(), Some("a diode"));
     }
 
     #[test]
