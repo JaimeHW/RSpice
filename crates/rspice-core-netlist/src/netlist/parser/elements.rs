@@ -6639,9 +6639,6 @@ pub(super) enum XyceYDeviceOwnership {
     AnalogModelProgramMissing,
     /// Digital family already delivered through the XSPICE digital bridge.
     DigitalXspiceBridge(XyceYDeviceLowering),
-    /// Digital or mixed-signal code model owned by the separate digital
-    /// effort. This plan neither parses nor lowers it.
-    DigitalSeparateEffort,
     /// Device whose values an outside program sets while Xyce runs, through
     /// Xyce's simulator interface. RSpice runs no outside program.
     ExternallyDriven,
@@ -6868,7 +6865,12 @@ impl XyceYDeviceFamily {
             | Self::GateXnor
             | Self::GateXor
             | Self::Inverter
-            | Self::FlipFlopD => Ownership::DigitalXspiceBridge(Lowering::Digital),
+            | Self::Buffer
+            | Self::DigitalAdder
+            | Self::DLatch
+            | Self::FlipFlopD
+            | Self::FlipFlopJk
+            | Self::FlipFlopT => Ownership::DigitalXspiceBridge(Lowering::Digital),
             Self::AnalogToDigitalConverter => {
                 Ownership::DigitalXspiceBridge(Lowering::AnalogToDigital)
             }
@@ -6877,12 +6879,6 @@ impl XyceYDeviceFamily {
             // hands it through Simulator::updateTimeVoltagePairs
             // (N_CIR_Xyce.C); a netlist alone gives it no waveform.
             Self::DigitalToAnalogConverter => Ownership::ExternallyDriven,
-
-            Self::Buffer
-            | Self::DigitalAdder
-            | Self::DLatch
-            | Self::FlipFlopJk
-            | Self::FlipFlopT => Ownership::DigitalSeparateEffort,
 
             Self::ExternalSimulator
             | Self::GeneralExternal
@@ -6963,15 +6959,6 @@ fn lower_xyce_ydevice(
                  refusing to parse it as a Y-line transmission line"
             ),
         }),
-        XyceYDeviceOwnership::DigitalSeparateEffort => Err(ParseError::UnsupportedCapability {
-            origin: NetlistSourceLocation::in_memory(line_num),
-            capability: "netlist.xyce.ydevice.digital_separate_effort",
-            detail: format!(
-                "the Xyce Y-device keyword '{keyword}' names the \
-                 {description} family ({canonical}), which is owned by the separate \
-                 digital/mixed-signal effort and is not parsed by the analog netlist grammar"
-            ),
-        }),
         XyceYDeviceOwnership::ExternallyDriven => Err(ParseError::UnsupportedCapability {
             origin: NetlistSourceLocation::in_memory(line_num),
             capability: "netlist.xyce.ydevice.externally_driven",
@@ -7041,7 +7028,14 @@ const fn xyce_y_digital_spec(family: XyceYDeviceFamily) -> Option<XyceYDigitalSp
         XyceYDeviceFamily::GateXnor => ("d_xnor", 2, 1),
         XyceYDeviceFamily::GateXor => ("d_xor", 2, 1),
         XyceYDeviceFamily::Inverter => ("d_inverter", 1, 1),
+        XyceYDeviceFamily::Buffer => ("d_buffer", 1, 1),
+        XyceYDeviceFamily::DigitalAdder => ("d_add", 3, 2),
+        XyceYDeviceFamily::DLatch => ("d_dlatch", 4, 2),
         XyceYDeviceFamily::FlipFlopD => ("d_dff", 4, 2),
+        XyceYDeviceFamily::FlipFlopJk => ("d_jkff", 5, 2),
+        // The T flip-flop's U lowering names its code model and rail ports
+        // itself.
+        XyceYDeviceFamily::FlipFlopT => ("xyce_d_tff", 2, 2),
         _ => return None,
     };
     Some(XyceYDigitalSpec {
@@ -7124,8 +7118,22 @@ fn parse_xyce_y_digital(
     }
     let timing_model = expect_model_name(stream, line_num)?;
     let (instance_params, expr_params) = match family {
-        XyceYDeviceFamily::FlipFlopD => (
+        XyceYDeviceFamily::FlipFlopD
+        | XyceYDeviceFamily::FlipFlopJk
+        | XyceYDeviceFamily::FlipFlopT
+        | XyceYDeviceFamily::DLatch => (
             parse_xyce_y_flip_flop_params(stream, line_num, params, keyword)?,
+            Vec::new(),
+        ),
+        // The adder's two outputs take IC1 and IC2 as the sum and carry.
+        XyceYDeviceFamily::DigitalAdder => (
+            parse_xyce_y_flip_flop_params(stream, line_num, params, keyword)?
+                .into_iter()
+                .map(|(name, value)| {
+                    let output = if name == "ic1" { "ic_sum" } else { "ic_carry" };
+                    (output.to_string(), value)
+                })
+                .collect(),
             Vec::new(),
         ),
         _ => parse_xyce_y_gate_params(
@@ -7139,17 +7147,39 @@ fn parse_xyce_y_digital(
     };
 
     let (inputs, outputs) = nodes.split_at(spec.inputs);
+    // Xyce orders a flip-flop's or latch's inputs PREB, CLRB, then the
+    // clock or enable and the data (N_DEV_Digital.C); the U-device lowering
+    // takes the data first and PREB and CLRB last.
+    let reordered = |order: &[usize]| -> Vec<XspicePort> {
+        order
+            .iter()
+            .map(|&index| XspicePort::Digital(inputs[index].clone()))
+            .collect()
+    };
     let mut ports = match family {
-        // Xyce orders a DFF's inputs PREB, CLRB, CLK, D; the U-device
-        // lowering takes D, CLK, PREB, CLRB.
-        XyceYDeviceFamily::FlipFlopD => [3, 2, 0, 1]
-            .into_iter()
-            .map(|index| XspicePort::Digital(inputs[index].clone()))
-            .collect(),
+        XyceYDeviceFamily::FlipFlopD | XyceYDeviceFamily::DLatch => reordered(&[3, 2, 0, 1]),
+        XyceYDeviceFamily::FlipFlopJk => reordered(&[3, 4, 2, 0, 1]),
+        // The T flip-flop's code model takes its rails as its first ports.
+        XyceYDeviceFamily::FlipFlopT => {
+            let rail = |node: Option<&String>| {
+                node.map_or(XspicePort::Null, |node| XspicePort::Analog(node.clone()))
+            };
+            let rails = power_pins.as_ref();
+            vec![
+                rail(rails.map(|(high, _)| high)),
+                rail(rails.map(|(_, low)| low)),
+                XspicePort::Digital(inputs[0].clone()),
+                XspicePort::Digital(inputs[1].clone()),
+            ]
+        }
         _ if spec.inputs == 1 => vec![XspicePort::Digital(inputs[0].clone())],
         _ => vec![XspicePort::DigitalVector(inputs.to_vec())],
     };
-    ports.extend(outputs.iter().cloned().map(XspicePort::Digital));
+    let output_port = |node: &String| match family {
+        XyceYDeviceFamily::FlipFlopT => XspicePort::Conductance(node.clone()),
+        _ => XspicePort::Digital(node.clone()),
+    };
+    ports.extend(outputs.iter().map(output_port));
 
     elements.push(Element {
         name: instance_name,
@@ -7292,6 +7322,61 @@ fn parse_xyce_y_ic_value(token: &Token, params: &ParamContext) -> Option<Value> 
         TokenKind::Number(value) => Some(*value),
         _ => None,
     }
+}
+
+/// Warn, as Xyce does, that each Y-device DIG line is the deprecated form of
+/// a U-device.
+pub(super) fn warn_deprecated_xyce_y_devices(netlist: &mut Netlist) {
+    fn walk(
+        elements: &[Element],
+        subcircuits: &[SubcircuitDef],
+        scope: Option<&str>,
+        origins: &crate::netlist::ElementOrigins,
+        warnings: &mut Vec<ParseDiagnostic>,
+    ) {
+        for element in elements {
+            let ElementKind::Xspice {
+                pspice_u_timing: Some(timing),
+                ..
+            } = &element.kind
+            else {
+                continue;
+            };
+            if !timing.xyce_y_device {
+                continue;
+            }
+            let message = format!(
+                "Device instance {}: Y-type digital device is deprecated. Consider using \
+                 U-type digital device instead.",
+                element.name
+            );
+            let code = "xyce-y-device-deprecated";
+            warnings.push(
+                match origins.get(&crate::netlist::element_origin_key(scope, &element.name)) {
+                    Some(origin) => ParseDiagnostic::warning_at(origin.clone(), code, message),
+                    None => ParseDiagnostic::warning(0, code, message),
+                },
+            );
+        }
+        for subcircuit in subcircuits {
+            walk(
+                &subcircuit.elements,
+                &subcircuit.nested_subcircuits,
+                Some(&subcircuit.name),
+                origins,
+                warnings,
+            );
+        }
+    }
+    let mut warnings = Vec::new();
+    walk(
+        &netlist.elements,
+        &netlist.subcircuits,
+        None,
+        &netlist.element_origins,
+        &mut warnings,
+    );
+    netlist.diagnostics.extend(warnings);
 }
 
 /// The prefix Xyce qualifies a `YADC` instance's name with, as it prints the

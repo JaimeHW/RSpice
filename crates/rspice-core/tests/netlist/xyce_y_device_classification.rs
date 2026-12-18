@@ -221,18 +221,39 @@ fn ydac_is_refused_because_an_outside_program_drives_it() {
 }
 
 #[test]
-fn digital_and_mixed_signal_families_name_the_owning_effort() {
-    for (line, family) in [
-        ("YBUF b1 in out DMOD", "digital buffer"),
-        ("YJKFF ff1 j k clk q qb DMOD", "digital JK flip-flop"),
-        ("YTFF ff1 t clk q qb DMOD", "digital T flip-flop"),
-        ("YDLTCH l1 d en q qb DMOD", "digital D latch"),
-        ("YADD a1 in1 in2 out DMOD", "digital adder"),
+fn every_digital_family_lowers_onto_its_u_device_model() {
+    for (line, instance, model) in [
+        ("YBUF B1 in out DMOD", "B1", "d_buffer"),
+        ("YADD A1 in1 in2 cin sum cout DMOD", "A1", "d_add"),
+        ("YDLTCH L1 preb clrb en d q qb DMOD", "L1", "d_dlatch"),
+        ("YJKFF F1 preb clrb clk j k q qb DMOD", "F1", "d_jkff"),
+        ("YTFF F2 t clk q qb DMOD", "F2", "xyce_d_tff"),
+        ("YTFF F3 lo hi t clk q qb DMOD", "F3", "xyce_d_tff"),
+    ] {
+        let netlist = Netlist::parse(&deck(line))
+            .unwrap_or_else(|error| panic!("`{line}` must parse: {error}"));
+        let element = netlist
+            .elements
+            .iter()
+            .find(|element| element.name == instance)
+            .unwrap_or_else(|| panic!("`{line}` must produce instance {instance}"));
+        let ElementKind::Xspice { model: lowered, .. } = &element.kind else {
+            panic!("`{line}` must lower to an XSPICE instance");
+        };
+        assert_eq!(lowered, model, "{line}");
+    }
+}
+
+#[test]
+fn a_digital_line_naming_one_or_three_rail_nodes_is_refused_with_the_reason() {
+    for line in [
+        "YAND A1 hi in1 in2 out DMOD",
+        "YAND A1 lo hi ref in1 in2 out DMOD",
     ] {
         let message = parse_error(line);
         assert!(
-            message.contains("separate digital/mixed-signal effort") && message.contains(family),
-            "expected the digital-ownership refusal for `{line}`, got: {message}"
+            message.contains("two rail nodes or none"),
+            "`{line}` must be refused for its rail nodes, got: {message}"
         );
     }
 }

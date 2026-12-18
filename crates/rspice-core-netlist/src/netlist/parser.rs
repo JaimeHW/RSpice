@@ -1268,6 +1268,7 @@ fn parse_netlist_impl(
     netlist.skip_unreferenced_models = options.skip_unreferenced_models;
     // Every card is read now, so a Xyce `YADC` can take its width from its card.
     elements::lower_xyce_adcs(&mut netlist)?;
+    elements::warn_deprecated_xyce_y_devices(&mut netlist);
     if let Some(redefinitions) = replay.redefinitions {
         *redefinitions = root_redefinitions;
     }

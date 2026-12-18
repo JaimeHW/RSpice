@@ -1097,14 +1097,14 @@ mod tests {
     fn parse_capability_refusals_become_engine_refusals_with_their_span() {
         let error = CliError::from(rspice_core::error::ParseError::UnsupportedCapability {
             origin: rspice_core::netlist::NetlistSourceLocation::in_memory(7),
-            capability: "netlist.xyce.ydevice.digital_separate_effort",
-            detail: "owned by the separate digital effort".to_string(),
+            capability: "netlist.xyce.ydevice.externally_driven",
+            detail: "an outside program drives it".to_string(),
         });
         assert_eq!(error.exit_code(), ExitCode::Capability);
         let details = error.details();
         assert_eq!(
             details.capability,
-            Some("netlist.xyce.ydevice.digital_separate_effort")
+            Some("netlist.xyce.ydevice.externally_driven")
         );
         assert_eq!(details.line, Some(7));
     }
