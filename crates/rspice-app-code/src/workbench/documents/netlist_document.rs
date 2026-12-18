@@ -1057,6 +1057,9 @@ pub struct NetlistDocumentState {
     /// the machine had no memory free for, until the reader asks for them.
     /// Read through [`NetlistDocumentState::language_off`].
     pub(crate) language_off: Option<super::deck_memory::LanguageOff>,
+    /// The deck the reader asked to index anyway, as its band offers: the
+    /// files its include lines read are not weighed against it again.
+    pub(crate) indexed_anyway: Option<crate::state::DeckId>,
     /// A deck file opened from disk that did not read as text, and why: its
     /// open was undone as its read landed, and the shell gives up a project
     /// it made around it.
@@ -1275,7 +1278,7 @@ impl NetlistDocumentState {
     /// Index the open deck anyway, its language features on again, as its
     /// band offers.
     pub fn index_anyway(&mut self) {
-        self.language_off = None;
+        self.indexed_anyway = self.language_off.take().map(|off| off.deck);
     }
 
     /// Whether the buffer stands where an edit typed in the editor left it,

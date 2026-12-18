@@ -1,0 +1,213 @@
+//! A deck's language features read the files its include lines read that no
+//! tab holds, as the check of the deck read them: a library's lines outside
+//! every section and those of the sections the deck selects. The files are
+//! weighed with the deck, unless the reader chose to index it anyway.
+
+use rspice_simulation::execution::preparation::MachineMemory;
+
+use super::*;
+use crate::workbench::code::tests::{SourceHarness, harness};
+use crate::workbench::documents::deck_files::{OpenDeck, show_deck};
+use crate::workbench::documents::deck_memory::assume_machine_memory_here;
+
+/// A library of two corners, each defining its own transistor model.
+const LIBRARY: &str = "* corners\n.lib tt\n.model nch nmos level=1 vto=0.4\n.endl tt\n.lib ff\n.model nfast nmos level=1 vto=0.3\n.endl ff\n";
+
+/// A deck that reads the library's `tt` corner.
+const DECK: &str = "bench\n.lib corners.lib tt\nM1 d g 0 0 nch\nV1 d 0 1\nV2 g 0 1\n.op\n.end\n";
+
+/// A folder of its own for one test's files, gone when it ends.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(label: &str) -> Self {
+        let path = crate::fixture_root::canonical_temp_dir().join(format!(
+            "rspice-read-include-{label}-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&path).expect("the folder");
+        Self(path)
+    }
+
+    fn write(&self, name: &str, text: &str) -> PathBuf {
+        let path = self.0.join(name);
+        std::fs::write(&path, text).expect("the file");
+        path
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The deck at `path`, of `text`, open and in front, checked once.
+fn opened(path: &Path, text: &str) -> SourceHarness {
+    let mut harness = harness();
+    harness.state.netlist.open_deck = Some(OpenDeck::in_memory(path, text));
+    assert!(show_deck(&mut harness.model, &mut harness.state.netlist));
+    check(&mut harness);
+    harness
+}
+
+/// Check the text in front, as the editor does once the writer pauses.
+fn check(harness: &mut SourceHarness) {
+    let revision = harness.state.netlist.revision;
+    validate_visible_source_in(
+        &harness.model,
+        &mut harness.state.netlist,
+        &harness.state.source_editing.include_resolutions,
+        revision,
+        MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates),
+    );
+}
+
+fn deck(harness: &SourceHarness) -> &OpenDeck {
+    harness
+        .state
+        .netlist
+        .open_deck
+        .as_ref()
+        .expect("a deck is open")
+}
+
+/// Put the caret on the start of `word` in the shown text, after `after`.
+fn caret_on(harness: &mut SourceHarness, after: &str, word: &str) {
+    let text = &harness.model.simulation.source.netlist_content;
+    let from = text.find(after).expect("the text holds the anchor");
+    let byte = from
+        + text[from..]
+            .find(word)
+            .expect("the word follows the anchor");
+    harness.state.netlist.cursor_char_index = text[..byte].chars().count();
+}
+
+fn go_to_definition(harness: &mut SourceHarness) -> Result<String, String> {
+    super::super::language::go_to_definition_at_cursor_in(
+        &mut harness.model,
+        &mut harness.state.netlist,
+        &mut harness.state.netlist_open_documents,
+        &mut harness.runs,
+        &mut harness.wb,
+    )
+}
+
+/// Go to definition and Find references reach a model the deck's `.lib`
+/// line reads from a library no tab holds, and nothing of the section it
+/// does not select.
+#[test]
+fn go_to_definition_and_find_references_reach_the_section_of_a_library_no_tab_holds() {
+    let folder = Folder::new("reach");
+    folder.write("corners.lib", LIBRARY);
+    let path = folder.write("top.cir", DECK);
+    let mut harness = opened(&path, DECK);
+
+    let read = &deck(&harness).read_includes;
+    assert!(
+        deck(&harness).includes.is_empty(),
+        "no tab holds the library"
+    );
+    assert_eq!(
+        read.iter()
+            .map(|read| (read.name(), read.text.as_str().to_owned()))
+            .collect::<Vec<_>>(),
+        [(
+            "corners.lib".to_owned(),
+            "* corners\n\n.model nch nmos level=1 vto=0.4\n\n\n\n\n".to_owned()
+        )],
+        "the deck reads the lines outside every section and the tt corner's"
+    );
+
+    caret_on(&mut harness, "M1", "nch");
+    let said = super::super::references::find_references(
+        &harness.model,
+        &mut harness.state.netlist,
+        &mut harness.wb,
+    )
+    .expect("the model has places");
+    let rows = harness
+        .wb
+        .source_references
+        .as_ref()
+        .expect("the References page holds a list")
+        .rows
+        .iter()
+        .map(|row| (row.logical_path.clone(), row.line, row.text.clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rows,
+        [
+            ("top.cir".to_owned(), 3, "M1 d g 0 0 nch".to_owned()),
+            (
+                "corners.lib".to_owned(),
+                3,
+                ".model nch nmos level=1 vto=0.4".to_owned()
+            ),
+        ],
+        "{said}"
+    );
+
+    assert_eq!(go_to_definition(&mut harness).map(|_| ()), Ok(()));
+    let front = harness.state.netlist.front.include().map(str::to_owned);
+    assert_eq!(
+        front.as_deref().map(Path::new).and_then(Path::file_name),
+        Some(std::ffi::OsStr::new("corners.lib")),
+        "the library opens"
+    );
+    assert_eq!(harness.state.netlist.requested_line, Some(3));
+}
+
+/// A model only the corner the deck does not select defines is defined
+/// nowhere the deck reads.
+#[test]
+fn a_model_of_a_corner_the_deck_does_not_select_is_not_reached() {
+    let folder = Folder::new("unselected");
+    folder.write("corners.lib", LIBRARY);
+    let text = DECK.replace("M1 d g 0 0 nch\n", "M1 d g 0 0 nch\nM2 d g 0 0 nfast\n");
+    let path = folder.write("top.cir", &text);
+    let mut harness = opened(&path, &text);
+
+    caret_on(&mut harness, "M2", "nfast");
+    assert!(go_to_definition(&mut harness).is_err());
+    assert_eq!(harness.state.netlist.front.include(), None);
+}
+
+/// The files a deck's include lines read are weighed with it: once the
+/// check reads a library too big for the memory free, the deck's language
+/// features go off. Indexed anyway, the deck is not weighed again when the
+/// library changes.
+#[test]
+fn the_files_a_deck_reads_are_weighed_with_it_unless_it_was_indexed_anyway() {
+    let folder = Folder::new("weighed");
+    let padding = "* the corners as measured\n".repeat(400);
+    let library = folder.write("corners.lib", &format!("{padding}{LIBRARY}"));
+    let path = folder.write("top.cir", DECK);
+    // Room for the deck's own indexes, not for the library's.
+    let free = 4 * DECK.len() as u64 + 1000;
+    assume_machine_memory_here(Some(MachineMemory {
+        installed_bytes: 64 << 30,
+        free_bytes: free,
+    }));
+    let mut harness = opened(&path, DECK);
+
+    let read = deck(&harness).read_includes[0].text.len() as u64;
+    let id = deck(&harness).id;
+    assert_eq!(
+        harness
+            .state
+            .netlist
+            .language_off()
+            .map(|off| (off.deck, off.deck_bytes, off.free)),
+        Some((id, DECK.len() as u64 + read, free))
+    );
+
+    harness.state.netlist.index_anyway();
+    std::fs::write(&library, format!("{padding}{padding}{LIBRARY}")).expect("another writer");
+    check(&mut harness);
+    assert!(
+        deck(&harness).read_includes[0].text.len() as u64 > read,
+        "the check read the library again"
+    );
+    assert_eq!(harness.state.netlist.language_off(), None);
+}

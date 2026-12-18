@@ -111,7 +111,8 @@ fn indexed_texts(
 }
 
 /// The text of the file `identity` names under `root`, the root itself for
-/// `None`.
+/// `None`: for the open deck, a file no tab holds as the last check of the
+/// deck read it.
 fn file_text(
     model: &Model,
     netlist: &NetlistDocumentState,
@@ -119,11 +120,15 @@ fn file_text(
     identity: Option<&str>,
 ) -> Option<String> {
     if root == NetlistRoot::Deck {
-        return netlist
-            .open_deck
-            .as_ref()?
+        let deck = netlist.open_deck.as_ref()?;
+        return deck
             .file(identity)
-            .map(|file| file.text.as_str().to_owned());
+            .map(|file| file.text.as_str().to_owned())
+            .or_else(|| {
+                deck.unopened_includes()
+                    .find(|read| Some(read.key().as_str()) == identity)
+                    .map(|read| read.text.as_str().to_owned())
+            });
     }
     let document = canonical_root_document_in(model, netlist, root)?;
     match identity {

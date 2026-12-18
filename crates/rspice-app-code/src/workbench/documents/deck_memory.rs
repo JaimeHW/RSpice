@@ -120,12 +120,15 @@ impl LanguageOff {
         })
     }
 
-    /// `deck` as it opens, with its language features off when its indexes
-    /// need more memory than the machine has free.
+    /// `deck` as it stands, with its language features off when its
+    /// indexes need more memory than the machine has free: those of its
+    /// open files and of the files its include lines read that no tab
+    /// holds, as the last check of it read them.
     pub(crate) fn as_opened(deck: &super::deck_files::OpenDeck) -> Option<Self> {
         let deck_bytes = std::iter::once(&deck.root)
             .chain(&deck.includes)
             .map(|file| file.text.len() as u64)
+            .chain(deck.unopened_includes().map(|read| read.text.len() as u64))
             .sum();
         Self::for_deck(deck.id, deck_bytes)
     }

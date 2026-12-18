@@ -421,7 +421,9 @@ struct IndexText {
 }
 
 /// The files the index of `root` reads: the generated netlist and the files
-/// it includes, or the open deck and the includes open beside it.
+/// it includes, or the open deck, the includes open beside it and the files
+/// its include lines read that no tab holds, as the last check of it read
+/// them.
 fn index_texts_in(
     model: &Model,
     netlist: &NetlistDocumentState,
@@ -447,6 +449,12 @@ fn index_texts_in(
                             .iter()
                             .map(|include| file(include, Some(include.key()))),
                     )
+                    .chain(deck.unopened_includes().map(|read| IndexText {
+                        dependency_identity: Some(read.key()),
+                        display_name: read.name(),
+                        path: read.path.clone(),
+                        text: read.text.clone(),
+                    }))
                     .collect(),
             )
         }
@@ -1150,8 +1158,9 @@ fn location_in(files: &[IndexedFile], location: &DeckLocation) -> ProjectSourceL
 
 /// What the project index of a root was built from: the generated
 /// document's identity and revision, or the open deck's identity, the
-/// editor's revision of its text and how many of its includes are open.
-type ProjectIndexKey = (crate::state::NetlistDocumentId, u64, usize);
+/// editor's revision of its text, how many of its includes are open and
+/// the files its include lines read as a check last read them.
+type ProjectIndexKey = (crate::state::NetlistDocumentId, u64, usize, usize);
 
 /// The project index of the root the editor shows, kept in the netlist
 /// editor's state against what it was built from and built away from the
@@ -1170,11 +1179,16 @@ fn shown_root_in(
                 return None;
             }
             let deck = netlist.open_deck.as_ref()?;
-            (deck.tab_id(), netlist.revision, deck.includes.len())
+            (
+                deck.tab_id(),
+                netlist.revision,
+                deck.includes.len(),
+                Arc::as_ptr(&deck.read_includes).cast::<()>() as usize,
+            )
         }
         _ => {
             let document = canonical_root_document_in(model, netlist, root)?;
-            (document.id(), document.revision().get(), 0)
+            (document.id(), document.revision().get(), 0, 0)
         }
     };
     Some((root, key))

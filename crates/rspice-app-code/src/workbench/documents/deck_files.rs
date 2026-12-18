@@ -376,6 +376,37 @@ pub struct OpenDeck {
     /// For a deck the project keeps as text, the files its include lines
     /// read, as the project keeps them; `None` for a deck that is a file.
     pub stored_files: Option<Vec<StoredDeckFile>>,
+    /// The files the deck's include lines read, as the last check of the
+    /// deck read them, each once, whether open beside it or not.
+    pub read_includes: Arc<[ReadInclude]>,
+}
+
+/// A file a deck's `.include` and `.lib` lines read, as a check of the deck
+/// read it: the lines outside every inline section and those of the
+/// sections the lines select, each other line blank, so every line keeps
+/// its number. What the deck's language features read of a file no tab
+/// holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadInclude {
+    /// The file, by the path opening it reads: for a deck the project keeps
+    /// as text, its path from the deck.
+    pub path: PathBuf,
+    /// The file's text as the deck reads it.
+    pub text: RevisedText,
+}
+
+impl ReadInclude {
+    /// The identity the file goes by once open: its path.
+    #[must_use]
+    pub fn key(&self) -> String {
+        self.path.to_string_lossy().into_owned()
+    }
+
+    /// The file's name, as its tab would show it.
+    #[must_use]
+    pub fn name(&self) -> String {
+        file_name(&self.path)
+    }
 }
 
 impl OpenDeck {
@@ -400,6 +431,7 @@ impl OpenDeck {
             },
             includes: Vec::new(),
             stored_files: Some(deck.files.clone()),
+            read_includes: Arc::from([]),
         }
     }
 
@@ -442,6 +474,14 @@ impl OpenDeck {
         self.includes.iter().find(|file| file.key() == key)
     }
 
+    /// The files the deck's include lines read that no tab of it holds, as
+    /// the last check of the deck read them.
+    pub fn unopened_includes(&self) -> impl Iterator<Item = &ReadInclude> + '_ {
+        self.read_includes
+            .iter()
+            .filter(|read| !self.includes.iter().any(|open| open.path == read.path))
+    }
+
     /// The first of the deck's open files holding edits not yet saved.
     #[must_use]
     pub fn unsaved(&self) -> Option<&OpenFile> {
@@ -476,6 +516,7 @@ impl OpenDeck {
             root: OpenFile::in_memory(path, text),
             includes: Vec::new(),
             stored_files: None,
+            read_includes: Arc::from([]),
         }
     }
 }
@@ -1302,6 +1343,7 @@ fn save_stored_deck_as_files(
         root: read_file(path, messages)?,
         includes: Vec::new(),
         stored_files: None,
+        read_includes: Arc::from([]),
     })
 }
 
@@ -2573,6 +2615,7 @@ pub fn locate_deck(
                     root,
                     includes: Vec::new(),
                     stored_files: None,
+                    read_includes: Arc::from([]),
                 })
             },
         )?;
@@ -2590,6 +2633,7 @@ pub fn locate_deck(
             root,
             includes: Vec::new(),
             stored_files: None,
+            read_includes: Arc::from([]),
         },
     );
     Ok(true)
@@ -2711,6 +2755,7 @@ pub fn keep_stored_edit(model: &mut Model, deck: &mut OpenDeck, include: Option<
         root,
         includes,
         stored_files: Some(files),
+        ..
     } = deck
     else {
         return;
@@ -2922,6 +2967,7 @@ fn open_read_deck(
             root,
             includes: Vec::new(),
             stored_files: None,
+            read_includes: Arc::from([]),
         },
     );
 }
@@ -2945,6 +2991,7 @@ fn read_project_deck(
             root,
             includes: Vec::new(),
             stored_files: None,
+            read_includes: Arc::from([]),
         })
     }
     #[cfg(target_arch = "wasm32")]
@@ -3393,6 +3440,7 @@ pub fn read_deck_file_away(
             root,
             includes: Vec::new(),
             stored_files: None,
+            read_includes: Arc::from([]),
         })
     })
     .map_err(|error| unreadable(messages, &path.display().to_string(), &error))?;

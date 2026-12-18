@@ -29,6 +29,7 @@ use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::Tokens;
 use crate::ui::widgets::Problem;
 use crate::workbench::code::commands::NetlistEditorRequest;
+use crate::workbench::documents::deck_files::ReadInclude;
 use crate::workbench::state::WorkbenchSession;
 use crate::workbench::text_editor::text_editor_commands::show_go_to_line;
 use crate::workbench::{MessageCatalog, MessageId};
@@ -876,6 +877,19 @@ fn publish_check(netlist: &mut super::NetlistDocumentState, checked: CheckedSour
             .with_reading(reading)
             .with_includes(checked.includes.map_or_else(|| Arc::from([]), Arc::from)),
     );
+    // The files the deck's include lines read, once they read otherwise,
+    // and the deck weighed again with them: their indexes are the deck's,
+    // unless the reader chose to index it anyway.
+    if let Some((id, read)) = checked.read_includes
+        && let Some(deck) = netlist.open_deck.as_mut().filter(|deck| deck.id == id)
+        && !Arc::ptr_eq(&deck.read_includes, &read)
+    {
+        deck.read_includes = read;
+        if netlist.indexed_anyway != Some(id) {
+            netlist.language_off =
+                crate::workbench::documents::deck_memory::LanguageOff::as_opened(deck);
+        }
+    }
     if let Some(symbols) = checked.symbols {
         netlist.symbols = symbols;
     }
@@ -1157,6 +1171,9 @@ struct CheckedSource {
     /// the file it found; absent when the check did not read the buffer as
     /// its own deck.
     includes: Option<Vec<CheckedInclude>>,
+    /// The files the open deck's include lines read, as this check read
+    /// them, with the deck; absent when the check did not read the deck.
+    read_includes: Option<(crate::state::DeckId, Arc<[ReadInclude]>)>,
     /// What the buffer, read as a root deck, says of the program that wrote
     /// it; absent for a dependency.
     dialect_hint: Option<super::dialect::DialectHint>,
@@ -1180,6 +1197,7 @@ impl CheckedSource {
             unread: None,
             reading: None,
             includes: None,
+            read_includes: None,
             dialect_hint: None,
             marks: Arc::from([]),
             missing_file_lines: Arc::from([]),
@@ -1222,6 +1240,10 @@ struct SourceCheck {
     /// as a run reads it: the check holds the deck to the limits a run of
     /// it is held to, sized to that memory.
     machine: Option<rspice_simulation::execution::run_memory::MachineMemory>,
+    /// For the open deck in front, the deck and the files its include lines
+    /// read as the last check of it read them, whose text a file that reads
+    /// the same keeps.
+    read_before: Option<(crate::state::DeckId, Arc<[ReadInclude]>)>,
 }
 
 /// The model libraries a check of a deck the project keeps seals, shared
@@ -1365,6 +1387,11 @@ impl SourceCheck {
                 .filter(|path| !path.as_os_str().is_empty()),
             messages,
             machine: rspice_simulation::execution::run_memory::machine_memory(),
+            read_before: netlist
+                .open_deck
+                .as_ref()
+                .filter(|_| netlist.front.root_kind() == super::NetlistRoot::Deck && !is_dependency)
+                .map(|deck| (deck.id, Arc::clone(&deck.read_includes))),
         }
     }
 
@@ -1401,7 +1428,9 @@ impl SourceCheck {
             shown_path,
             messages,
             machine,
+            read_before,
         } = self;
+        let kept_as_text = stored.is_some();
         let include_search = include_search.with_editor_sources(
             editor_sources
                 .into_iter()
@@ -1476,6 +1505,7 @@ impl SourceCheck {
                     unread: None,
                     reading: None,
                     includes: None,
+                    read_includes: None,
                     dialect_hint,
                     marks: Arc::from([]),
                     missing_file_lines: Arc::from([]),
@@ -1496,7 +1526,7 @@ impl SourceCheck {
                 Some(Vec::new()),
                 Some(Vec::new()),
                 Some(DeckReading::of(&Default::default(), spectre)),
-                Some(Vec::new()),
+                Some(CheckedIncludes::default()),
             )
         } else {
             match materialized {
@@ -1544,6 +1574,7 @@ impl SourceCheck {
         // read the deck's includes, else from the last run's walk.
         let walked = includes.as_ref().map(|includes| {
             includes
+                .lines
                 .iter()
                 .map(|include| (include.requested.clone(), include.resolution.clone()))
                 .collect::<BTreeMap<_, _>>()
@@ -1559,6 +1590,14 @@ impl SourceCheck {
             shown_path.as_deref(),
             messages,
         );
+        let read_includes = read_before
+            .zip(includes.as_ref())
+            .map(|((deck, before), includes)| {
+                (
+                    deck,
+                    read_includes(&includes.sources, &before, kept_as_text),
+                )
+            });
         CheckedSource {
             revision,
             basis,
@@ -1566,7 +1605,8 @@ impl SourceCheck {
             symbols,
             unread: Some(unread),
             reading,
-            includes,
+            includes: includes.map(|includes| includes.lines),
+            read_includes,
             dialect_hint,
             marks: Arc::from([]),
             missing_file_lines: Arc::from([]),
@@ -1625,16 +1665,105 @@ type BufferParse = (
     Option<Vec<completion::SymbolEntry>>,
     Option<Vec<rspice_core::netlist::UnreadSourceRegion>>,
     Option<DeckReading>,
-    Option<Vec<CheckedInclude>>,
+    Option<CheckedIncludes>,
 );
+
+/// The `.include` and `.lib` lines a parse read, and the files they read.
+#[derive(Default)]
+struct CheckedIncludes {
+    /// Each line, with the file it found.
+    lines: Vec<CheckedInclude>,
+    /// Each file the lines read, once.
+    sources: Vec<IncludedSource>,
+}
+
+/// A file a parse's include lines read, once, as it read it.
+struct IncludedSource {
+    /// Where the parse found it.
+    path: PathBuf,
+    /// The inline sections the `.lib` lines that read it select.
+    sections: Vec<String>,
+    /// All of it.
+    text: Arc<str>,
+}
+
+/// The files `sources` names, each as the lines that read it read it: a
+/// file that reads as one of `before` does keeps its text, and `before`
+/// stands when every file does. A deck `kept_as_text` names its files by
+/// their path from the deck.
+fn read_includes(
+    sources: &[IncludedSource],
+    before: &Arc<[ReadInclude]>,
+    kept_as_text: bool,
+) -> Arc<[ReadInclude]> {
+    let read = sources
+        .iter()
+        .filter_map(|source| {
+            let path = if kept_as_text {
+                PathBuf::from(rspice_design::deck::stored_file_path(&source.path))
+            } else {
+                source.path.clone()
+            };
+            let selected = source
+                .sections
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>();
+            let (text, _) =
+                rspice_core::netlist::read_library_sections(&source.text, &selected).ok()?;
+            let kept = before
+                .iter()
+                .find(|read| read.path == path && read.text == *text);
+            Some(kept.cloned().unwrap_or_else(|| ReadInclude {
+                path,
+                text: crate::state::RevisedText::new(text.into_owned()),
+            }))
+        })
+        .collect::<Vec<_>>();
+    let unchanged = read.len() == before.len()
+        && read.iter().zip(before.iter()).all(|(now, then)| {
+            now.path == then.path && now.text.revision() == then.text.revision()
+        });
+    if unchanged {
+        Arc::clone(before)
+    } else {
+        read.into()
+    }
+}
 
 /// The `.include` and `.lib` lines a parse read, each with the file it
 /// found, and for a `.lib` line that selects a section, the sections that
-/// file declares: a library two lines name is read for them once.
-fn checked_includes(netlist: &rspice_core::Netlist) -> Vec<CheckedInclude> {
+/// file declares: a library two lines name is read for them once. Then each
+/// file they read, once, with the sections its lines select.
+fn checked_includes(netlist: &rspice_core::Netlist) -> CheckedIncludes {
+    let mut sources = Vec::<IncludedSource>::new();
+    for edge in netlist.resolved_includes() {
+        let at = match sources
+            .iter()
+            .position(|source| source.path == edge.resolved_path())
+        {
+            Some(at) => at,
+            None => {
+                sources.push(IncludedSource {
+                    path: edge.resolved_path().to_path_buf(),
+                    sections: Vec::new(),
+                    text: Arc::from(edge.source()),
+                });
+                sources.len() - 1
+            }
+        };
+        let selected = &mut sources[at].sections;
+        if let Some(section) = edge.selected_section()
+            && !selected
+                .iter()
+                .any(|kept| kept.eq_ignore_ascii_case(section))
+        {
+            selected.push(section.to_owned());
+        }
+    }
     let mut sections: BTreeMap<PathBuf, Arc<[rspice_core::library::LibSectionSummary]>> =
         BTreeMap::new();
-    netlist
+    let lines = netlist
         .resolved_includes()
         .iter()
         .map(|edge| {
@@ -1659,7 +1788,8 @@ fn checked_includes(netlist: &rspice_core::Netlist) -> Vec<CheckedInclude> {
                 sections: declared,
             }
         })
-        .collect()
+        .collect();
+    CheckedIncludes { lines, sources }
 }
 
 /// Check `buffer`, the text of the file `source_path`, or of no file and
@@ -2495,6 +2625,9 @@ mod tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod library_folder_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod read_include_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod include_shadow_tests {
