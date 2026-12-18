@@ -1,8 +1,10 @@
 //! The compiled kernels against the evaluators they stand in for, bit for
 //! bit: the bytecode VM's raw value and `sdt` state, and the derivative
-//! evaluator's value, abandonment and every Newton partial.
+//! evaluator's value, abandonment, every Newton partial and its derivative
+//! along a direction.
 
 use super::install::{Refusal, Site, install};
+use super::lower::{Entries, Entry};
 use super::set_behavioral_kernels;
 use crate::config::ExpressionDialect;
 use crate::expr::behavioral_derivative::{
@@ -391,11 +393,22 @@ fn cases(trees: Vec<Expr>) -> Vec<Case> {
         .collect::<Vec<_>>();
     let sites = programs
         .iter_mut()
-        .map(|(program, dialect, domain)| Site {
-            name: "b1",
-            program,
-            dialect: *dialect,
-            domain: *domain,
+        .map(|(program, dialect, domain)| {
+            // An expression of node inputs alone also takes a derivative
+            // along a direction, as an integral's equation does.
+            let entries = if program.branch_map.is_empty() {
+                Entries::SOURCE.with(Entries::DIRECTION)
+            } else {
+                Entries::SOURCE
+            };
+            Site {
+                owner: "Behavioural source",
+                name: "b1",
+                program: program.into(),
+                dialect: *dialect,
+                domain: *domain,
+                entries,
+            }
         })
         .collect();
     // Across workers, so the shapes split among several images.
@@ -413,6 +426,9 @@ struct Tally {
     computed: usize,
     abandoned: usize,
     wide: usize,
+    /// Derivatives along a direction the kernel computed, found abandoned,
+    /// and declined because they left the ordinary doubles.
+    directions: [usize; 3],
 }
 
 /// Hold `case`'s kernel to the evaluators at one random point.
@@ -572,6 +588,54 @@ fn check_point(case: &Case, rng: &mut Rng, small_signal: bool, tally: &mut Tally
             ),
         }
     }
+
+    // Along a direction: unit rates, and random ones with zeros among them.
+    if !plain.branch_map.is_empty() {
+        return;
+    }
+    let kernel = compiled.kernel().expect("installed");
+    for unit in [None, Some(rng.below(nodes.len().max(1)))] {
+        let seeds: Vec<Derivative> = (0..nodes.len())
+            .map(|index| match unit {
+                Some(lane) => Derivative::from(f64::from(index == lane)),
+                None if rng.chance(1, 4) => Derivative::from(0.0),
+                None => Derivative::from(rng.input()),
+            })
+            .collect();
+        let derivative_context = |program| BehavioralDerivativeContext {
+            program,
+            node_values: &nodes,
+            branch_values: &[],
+            time,
+            frequency,
+            temperature,
+            gmin,
+            expression_dialect: case.dialect,
+            logarithm_domain: case.domain,
+            target: DerivativeTarget::NodeDirection(&seeds),
+        };
+        let walked =
+            eval_behavioral_expr_with_derivative(&case.source, &derivative_context(&plain));
+        match kernel.derivative(&derivative_context(&compiled)) {
+            Some(computed) => {
+                assert!(
+                    same_derivative(computed, walked),
+                    "derivative {computed:?} != {walked:?} along {seeds:?}: {}",
+                    describe()
+                );
+                tally.directions[usize::from(computed.is_none())] += 1;
+            }
+            // Declined only where the derivative left the ordinary doubles.
+            None => {
+                assert!(
+                    walked.is_some(),
+                    "declined along {seeds:?} where the evaluator abandons: {}",
+                    describe()
+                );
+                tally.directions[2] += 1;
+            }
+        }
+    }
 }
 
 #[test]
@@ -590,6 +654,7 @@ fn random_expressions_match_the_vm_and_the_derivative_evaluator_bit_for_bit() {
     }
     eprintln!("{tally:?}");
     assert!(tally.computed > tally.points / 4, "{tally:?}");
+    assert!(tally.directions[0] > tally.points / 4, "{tally:?}");
 }
 
 /// A table of computed knots compiles whatever its size. One of more knots
@@ -643,9 +708,10 @@ fn tables_of_many_computed_knots_match_the_evaluators_bit_for_bit() {
             &tree,
             ExpressionDialect::Ngspice,
             LogarithmDomain::Ieee,
+            Entries::SOURCE.with(Entries::DIRECTION),
         )
         .expect("lowers");
-        assert_eq!(lowered.layout.scratch != [0, 0], wide);
+        assert_eq!(lowered.layout.scratch != [0; 3], wide);
     }
     let cases = cases(trees);
     let mut rng = Rng(0x007a_b1e5);
@@ -682,10 +748,12 @@ fn malformed_bytecode_matches_the_vm() {
     let sites = compiled
         .iter_mut()
         .map(|(program, dialect)| Site {
+            owner: "Behavioural source",
             name: "b1",
-            program,
+            program: program.into(),
             dialect: *dialect,
             domain: LogarithmDomain::Ieee,
+            entries: Entries::SOURCE,
         })
         .collect();
     install(sites, usize::MAX, 1).expect("malformed bytecode compiles");
@@ -795,16 +863,18 @@ fn an_expression_without_a_kernel_is_refused_by_name() {
     let mut without_source = Arc::new(compile(&Expr::Const(1.0)));
     let refused = install(
         vec![Site {
+            owner: "Behavioural source",
             name: "b_no_tree",
-            program: &mut without_source,
+            program: (&mut without_source).into(),
             dialect: ExpressionDialect::Ngspice,
             domain: LogarithmDomain::Ieee,
+            entries: Entries::SOURCE,
         }],
         usize::MAX,
         1,
     )
     .expect_err("a program without its source tree has nothing to lower");
-    assert!(matches!(refused, Refusal::Site(name, _) if name == "b_no_tree"));
+    assert!(matches!(refused, Refusal::Site(_, name, _) if name == "b_no_tree"));
 
     let source = Arc::new(Expr::Const(0.0));
     let mut program = compile_shared(&source);
@@ -812,16 +882,18 @@ fn an_expression_without_a_kernel_is_refused_by_name() {
     let mut program = Arc::new(program);
     let refused = install(
         vec![Site {
+            owner: "Behavioural source",
             name: "b_sdt",
-            program: &mut program,
+            program: (&mut program).into(),
             dialect: ExpressionDialect::Ngspice,
             domain: LogarithmDomain::Ieee,
+            entries: Entries::SOURCE,
         }],
         usize::MAX,
         1,
     )
     .expect_err("an sdt occurrence without integral state has no compiled form");
-    assert!(matches!(refused, Refusal::Site(name, _) if name == "b_sdt"));
+    assert!(matches!(refused, Refusal::Site(_, name, _) if name == "b_sdt"));
 }
 
 /// Expressions that differ only in their literals lower to one shape, and
@@ -836,11 +908,20 @@ fn expressions_differing_only_in_literals_share_a_shape() {
             &source,
             ExpressionDialect::Ngspice,
             LogarithmDomain::Ieee,
+            Entries::SOURCE,
         )
         .expect("lowers")
     });
-    assert_eq!(lowered[0].value.shape(), lowered[1].value.shape());
-    assert_eq!(lowered[0].linearize.shape(), lowered[1].linearize.shape());
+    for entry in [Entry::Value, Entry::Linearize] {
+        let shape = |lowered: &super::lower::Lowered| {
+            lowered.kernels[entry as usize]
+                .as_ref()
+                .expect("lowered")
+                .shape()
+                .to_vec()
+        };
+        assert_eq!(shape(&lowered[0]), shape(&lowered[1]));
+    }
     assert_ne!(lowered[0].pool, lowered[1].pool);
 }
 

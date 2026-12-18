@@ -25,6 +25,19 @@ use std::path::Path;
 use std::sync::Arc;
 use thiserror::Error;
 
+/// What the circuit builder compiles of an expression's owner: the program
+/// its solves evaluate, for its value and every partial, and the equations
+/// of its integrals, which they differentiate along a direction. All of
+/// them evaluate in the owner's dialect and logarithm domain.
+#[doc(hidden)]
+pub struct KernelPrograms<'a, P> {
+    pub name: &'a str,
+    pub dialect: ExpressionDialect,
+    pub domain: LogarithmDomain,
+    pub program: &'a mut P,
+    pub equations: Vec<&'a mut CompiledExpr>,
+}
+
 #[doc(hidden)]
 pub mod breakpoints;
 mod history;
@@ -1453,7 +1466,7 @@ pub(crate) fn expression_depends_on_frequency(expr: &Expr) -> bool {
 /// `Some(answer)` when the kernel computed the partials (an abandoned one is
 /// `Some(None)`), `None` when the caller must take the evaluator's.
 #[inline]
-fn compiled_partial(
+pub(crate) fn compiled_partial(
     partials: Option<Partials>,
     raw: Value,
     dialect: ExpressionDialect,

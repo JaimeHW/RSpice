@@ -25,14 +25,16 @@ enum Input {
 
 #[derive(Debug, Clone)]
 struct Equation {
-    ast: Expr,
+    ast: Arc<Expr>,
     program: CompiledExpr,
     inputs: Vec<Input>,
 }
 
 impl Equation {
     fn new(ast: Expr, inputs: &HashMap<String, Input>) -> Self {
-        let program = compile(&ast);
+        // The program keeps its tree, so the circuit builder can compile it.
+        let ast = Arc::new(ast);
+        let program = compile_shared(&ast);
         let mut bindings = vec![Input::Node(0); program.node_map.len()];
         for (name, &index) in &program.node_map {
             bindings[index] = inputs[name];
@@ -123,6 +125,15 @@ impl Lower<'_> {
 }
 
 impl IntegralEquations {
+    /// The programs of every rate and of the output, which the evaluators
+    /// differentiate along a direction.
+    pub(crate) fn programs_mut(&mut self) -> impl Iterator<Item = &mut CompiledExpr> {
+        self.rates
+            .iter_mut()
+            .chain(std::iter::once(&mut self.output))
+            .map(|equation| &mut equation.program)
+    }
+
     /// Direct noise forcing of dz/dt, with all accepted integral coordinates
     /// held fixed. Their state-to-state response belongs to the period map.
     pub(crate) fn append_rate_directions(
@@ -288,6 +299,23 @@ macro_rules! integral_source {
                     },
                     output,
                 )
+            }
+
+            /// What the circuit builder compiles of this source: its
+            /// program, and its integrals' equations.
+            #[doc(hidden)]
+            pub fn kernel_programs(&mut self) -> KernelPrograms<'_, Arc<CompiledExpr>> {
+                KernelPrograms {
+                    name: &self.name,
+                    dialect: self.expression_dialect,
+                    domain: LogarithmDomain::Ieee,
+                    program: &mut self.program,
+                    equations: self
+                        .integral_equations
+                        .iter_mut()
+                        .flat_map(IntegralEquations::programs_mut)
+                        .collect(),
+                }
             }
 
             pub(super) fn integral_partial(

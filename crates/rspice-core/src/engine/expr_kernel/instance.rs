@@ -1,6 +1,6 @@
 //! The kernel installed on one behavioural expression's program.
 
-use super::lower::{Abandon, Layout, variable};
+use super::lower::{Abandon, Entry, Layout, variable};
 use crate::Value;
 use crate::config::ExpressionDialect;
 use crate::expr::behavioral_derivative::{BehavioralDerivativeContext, DerivativeTarget};
@@ -12,14 +12,13 @@ use rspice_veriloga::spice_kernel::{Arrays, KnotTable, NativeKernels, RunError, 
 use std::cell::RefCell;
 use std::sync::Arc;
 
-/// One shape's two compiled entries, shared by every expression of that
-/// shape.
+/// One shape's compiled entries, shared by every expression of that shape.
 #[derive(Debug)]
 pub(super) struct CompiledShape {
     pub(super) kernels: Arc<NativeKernels>,
-    /// The value entry's index in `kernels`; the linearization entry
-    /// follows it.
-    pub(super) value: usize,
+    /// Each entry's index in `kernels`, by [`Entry`]; `None` for one the
+    /// shape's owners do not call.
+    pub(super) entries: [Option<usize>; 3],
     pub(super) layout: Layout,
     /// The `sdt` occurrences whose trial state the entries write.
     pub(super) sdt: Box<[usize]>,
@@ -83,6 +82,17 @@ impl InstalledKernel {
         &self.shape.layout
     }
 
+    /// `entry`'s index among the shape's kernels, counting the decline when
+    /// the owner was given none: it calls no evaluator that would use it.
+    #[inline(always)]
+    fn entry(&self, entry: Entry) -> Option<usize> {
+        let index = self.shape.entries[entry as usize];
+        if index.is_none() {
+            record_kernel_decline(KernelDecline::Family);
+        }
+        index
+    }
+
     /// Whether this kernel computes for `dialect` and `domain`, counting the
     /// decline where it does not.
     fn accepts(&self, dialect: ExpressionDialect, domain: LogarithmDomain) -> bool {
@@ -93,17 +103,20 @@ impl InstalledKernel {
         true
     }
 
-    /// Run entry `entry` at `point` with `sdt`'s accepted history, leave its
-    /// trial state in `sdt`, then hand the variables, outputs included, and
-    /// whether a derivative went wide, to `read`. `None`, the decline
-    /// counted and nothing changed, when the point holds fewer node or
-    /// branch values than the kernel reads.
+    /// Run entry `entry` at `point` with `sdt`'s accepted history and the
+    /// direction `seeds`, all regular, leave its trial state in `sdt`, then
+    /// hand the variables, outputs included, and whether a derivative went
+    /// wide, to `read`. `None`, the decline counted and nothing changed,
+    /// when the point holds fewer node or branch values than the kernel
+    /// reads.
+    #[allow(clippy::too_many_arguments)]
     fn run<R>(
         &self,
         entry: usize,
         variables: usize,
         point: &Point<'_>,
         sdt: &mut [SdtState],
+        seeds: &[Derivative],
         read: impl FnOnce(&[f64], bool) -> R,
     ) -> Option<R> {
         let layout = self.layout();
@@ -130,6 +143,9 @@ impl InstalledKernel {
                 buffer[base] = state.accepted_time;
                 buffer[base + 1] = state.accepted_input;
                 buffer[base + 2] = state.accepted_integral;
+            }
+            for (index, seed) in seeds.iter().enumerate() {
+                buffer[layout.seed(index)] = seed.binary64();
             }
             let status = self.shape.kernels.run(
                 entry,
@@ -209,16 +225,18 @@ impl InstalledKernel {
         context: &Context<'_>,
         sdt: &mut [SdtState],
     ) -> Option<Value> {
+        let entry = self.entry(Entry::Value)?;
         if !self.accepts(context.expression_dialect, context.logarithm_domain()) {
             return None;
         }
         let layout = *self.layout();
         let point = Self::point(program, context);
         self.run(
-            self.shape.value,
+            entry,
             layout.value_variables(),
             &point,
             sdt,
+            &[],
             |outputs, _| outputs[layout.value()],
         )
     }
@@ -233,6 +251,7 @@ impl InstalledKernel {
         node_partials: &mut [Value],
         branch_partials: &mut [Value],
     ) -> Option<Linearized> {
+        let entry = self.entry(Entry::Linearize)?;
         let layout = *self.layout();
         if node_partials.len() != layout.nodes || branch_partials.len() != layout.branches {
             record_kernel_decline(KernelDecline::Inputs);
@@ -243,12 +262,73 @@ impl InstalledKernel {
         }
         let point = Self::point(program, context);
         self.run(
-            self.shape.value + 1,
+            entry,
             layout.linearize_variables(),
             &point,
             sdt,
+            &[],
             |outputs, wide| linearized(&layout, outputs, wide, node_partials, branch_partials),
         )
+    }
+
+    /// [`ExpressionKernel::derivative`] along `seeds`, one rate per node
+    /// input.
+    fn direction(
+        &self,
+        context: &BehavioralDerivativeContext<'_>,
+        seeds: &[Derivative],
+    ) -> Option<Option<(Value, Derivative)>> {
+        let entry = self.entry(Entry::Direction)?;
+        let layout = *self.layout();
+        if seeds.len() != layout.nodes {
+            record_kernel_decline(KernelDecline::Inputs);
+            return None;
+        }
+        if !seeds.iter().all(|seed| seed.regular().is_some()) {
+            // A rate outside the ordinary doubles.
+            record_kernel_decline(KernelDecline::Wide);
+            return None;
+        }
+        if !self.accepts(context.expression_dialect, context.logarithm_domain) {
+            return None;
+        }
+        let abandon = layout.direction_abandon;
+        if abandon == Abandon::Always {
+            return Some(None);
+        }
+        self.run(
+            entry,
+            layout.direction_variables(),
+            &Self::derivative_point(context),
+            &mut [],
+            seeds,
+            |outputs, wide| {
+                if abandon == Abandon::AtRuntime && outputs[layout.abandon_flag()] != 0.0 {
+                    return Some(None);
+                }
+                if wide {
+                    record_kernel_decline(KernelDecline::Wide);
+                    return None;
+                }
+                Some(Some((
+                    outputs[layout.walked_value()],
+                    Derivative::from(outputs[layout.partials()]),
+                )))
+            },
+        )?
+    }
+
+    fn derivative_point<'a>(context: &'a BehavioralDerivativeContext<'_>) -> Point<'a> {
+        Point {
+            nodes: context.node_values,
+            branches: context.branch_values,
+            time: context.time,
+            frequency: context.frequency,
+            temperature: context.temperature,
+            gmin: context.gmin,
+            program: context.program,
+            tables: &context.program.lookup_tables,
+        }
     }
 
     fn point<'a>(program: &'a CompiledExpr, context: &'a Context<'_>) -> Point<'a> {
@@ -274,9 +354,12 @@ impl ExpressionKernel for InstalledKernel {
     ) -> Option<Value> {
         let shape = &*self.shape;
         // The short call's variables are its output alone.
-        if self.short(context) && shape.layout.scratch[0] == 0 {
+        if let Some(entry) = shape.entries[Entry::Value as usize]
+            && self.short(context)
+            && shape.layout.scratch[0] == 0
+        {
             let mut variables = [0.0; variable::SDT + 1];
-            return match self.run_short(shape.value, program, context, &mut variables) {
+            return match self.run_short(entry, program, context, &mut variables) {
                 Err(RunError::Short) => {
                     record_kernel_decline(KernelDecline::Inputs);
                     None
@@ -301,32 +384,25 @@ impl ExpressionKernel for InstalledKernel {
                 record_kernel_decline(KernelDecline::Inputs);
                 return None;
             }
+            DerivativeTarget::NodeDirection(seeds) => return self.direction(context, seeds),
             _ => {
                 record_kernel_decline(KernelDecline::Family);
                 return None;
             }
         };
+        let entry = self.entry(Entry::Linearize)?;
         if !self.accepts(context.expression_dialect, context.logarithm_domain) {
             return None;
         }
         if layout.abandon == Abandon::Always {
             return Some(None);
         }
-        let point = Point {
-            nodes: context.node_values,
-            branches: context.branch_values,
-            time: context.time,
-            frequency: context.frequency,
-            temperature: context.temperature,
-            gmin: context.gmin,
-            program: context.program,
-            tables: &context.program.lookup_tables,
-        };
         self.run(
-            self.shape.value + 1,
+            entry,
             layout.linearize_variables(),
-            &point,
+            &Self::derivative_point(context),
             &mut [],
+            &[],
             |outputs, wide| {
                 if layout.abandon == Abandon::AtRuntime && outputs[layout.abandon_flag()] != 0.0 {
                     return Some(None);
@@ -354,14 +430,15 @@ impl ExpressionKernel for InstalledKernel {
         let shape = &*self.shape;
         let layout = &shape.layout;
         let count = layout.linearize_variables();
-        if count <= SHORT_VARIABLES
+        if let Some(entry) = shape.entries[Entry::Linearize as usize]
+            && count <= SHORT_VARIABLES
             && node_partials.len() == layout.nodes
             && branch_partials.len() == layout.branches
             && self.short(context)
         {
             let mut variables = [0.0; SHORT_VARIABLES];
             let variables = &mut variables[..count];
-            return match self.run_short(shape.value + 1, program, context, variables) {
+            return match self.run_short(entry, program, context, variables) {
                 Err(RunError::Short) => {
                     record_kernel_decline(KernelDecline::Inputs);
                     None

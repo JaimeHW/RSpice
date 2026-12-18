@@ -1,40 +1,51 @@
-//! Installing compiled kernels on a circuit's behavioural sources.
+//! Installing compiled kernels on a circuit's behavioural expressions.
 //!
-//! Every source's expression is lowered; the shapes no earlier build compiled
-//! are compiled together into one executable image, and each source gets its
+//! Every expression is lowered; the shapes no earlier build compiled are
+//! compiled together into one executable image, and each expression gets its
 //! shape bound to its own literals. Compiled shapes stay in a process-wide
 //! cache within the shared cache budget, so a `.step` point, a Monte Carlo
 //! trial or a rerun of the same deck compiles nothing.
 
 use super::instance::{CompiledShape, InstalledKernel};
-use super::lower::{Layout, Lowered, Unsupported, lower};
+use super::lower::{Entries, Entry, Layout, Lowered, Unsupported, lower};
 use crate::SimulationError;
 use crate::analysis::error::UnsupportedCapabilityError;
 use crate::config::ExpressionDialect;
-use crate::device::BehavioralSources;
+use crate::device::behavioral::{BehavioralSources, KernelPrograms};
 use crate::engine::Engine;
-use crate::expr::{CompiledExpr, LogarithmDomain};
+use crate::expr::{CompiledExpr, ExprKernelRef, LogarithmDomain};
 use crate::resource::{BoundedCache, estimated_cache_entry_bytes};
 use rspice_veriloga::spice_kernel::{JitError, Kernel, NativeKernels};
 use rustc_hash::FxHashMap;
 use std::cell::Cell;
 use std::sync::{Arc, LazyLock, Mutex};
 
-/// A shape: both kernels' operations and the layout they share.
+/// A shape: its kernels' operations, by [`Entry`], and the layout they
+/// share.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct ShapeKey {
-    value: Box<[u64]>,
-    linearize: Box<[u64]>,
+    kernels: [Option<Box<[u64]>>; 3],
     layout: Layout,
 }
 
 impl ShapeKey {
     fn of(lowered: &Lowered) -> Self {
         Self {
-            value: lowered.value.shape().into(),
-            linearize: lowered.linearize.shape().into(),
+            kernels: lowered
+                .kernels
+                .each_ref()
+                .map(|kernel| kernel.as_ref().map(|kernel| kernel.shape().into())),
             layout: lowered.layout,
         }
+    }
+
+    /// How many words of operations the key holds.
+    fn words(&self) -> usize {
+        self.kernels
+            .iter()
+            .flatten()
+            .map(|kernel| kernel.len())
+            .sum()
     }
 }
 
@@ -54,13 +65,85 @@ pub fn set_behavioral_kernels(enabled: bool) {
     ENABLED.with(|cell| cell.set(enabled));
 }
 
-/// One expression to install a kernel on, and the context its evaluators
-/// run in.
+/// A program a kernel is installed on, as its owner holds it.
+pub(super) enum Program<'a> {
+    Shared(&'a mut Arc<CompiledExpr>),
+    Owned(&'a mut CompiledExpr),
+}
+
+impl Program<'_> {
+    fn get(&self) -> &CompiledExpr {
+        match self {
+            Self::Shared(program) => program,
+            Self::Owned(program) => program,
+        }
+    }
+
+    fn install(&mut self, kernel: ExprKernelRef) {
+        match self {
+            Self::Shared(program) => Arc::make_mut(program).install_kernel(kernel),
+            Self::Owned(program) => program.install_kernel(kernel),
+        }
+    }
+}
+
+impl<'a> From<&'a mut Arc<CompiledExpr>> for Program<'a> {
+    fn from(program: &'a mut Arc<CompiledExpr>) -> Self {
+        Self::Shared(program)
+    }
+}
+
+impl<'a> From<&'a mut CompiledExpr> for Program<'a> {
+    fn from(program: &'a mut CompiledExpr) -> Self {
+        Self::Owned(program)
+    }
+}
+
+/// One expression to install a kernel on, the context its evaluators run
+/// in, and the kernels its owner calls.
 pub(super) struct Site<'a> {
+    /// What owns the expression, as a refusal names it, such as
+    /// "Capacitor".
+    pub(super) owner: &'static str,
     pub(super) name: &'a str,
-    pub(super) program: &'a mut Arc<CompiledExpr>,
+    pub(super) program: Program<'a>,
     pub(super) dialect: ExpressionDialect,
     pub(super) domain: LogarithmDomain,
+    pub(super) entries: Entries,
+}
+
+impl<'a> Site<'a> {
+    /// The sites of an owner's programs: its own, whose value and partials
+    /// its solves take, then its integrals' equations, which they
+    /// differentiate along a direction.
+    fn of<P>(owner: &'static str, programs: KernelPrograms<'a, P>, sites: &mut Vec<Self>)
+    where
+        &'a mut P: Into<Program<'a>>,
+    {
+        let KernelPrograms {
+            name,
+            dialect,
+            domain,
+            program,
+            equations,
+        } = programs;
+        sites.push(Self {
+            owner,
+            name,
+            program: program.into(),
+            dialect,
+            domain,
+            entries: Entries::SOURCE,
+        });
+        sites.extend(equations.into_iter().map(|program| Self {
+            owner,
+            name,
+            program: program.into(),
+            dialect,
+            domain,
+            entries: Entries::DIRECTION,
+        }));
+    }
 }
 
 /// Sites a worker must have to repay handing it work: lowering and compiling
@@ -78,42 +161,31 @@ const SITES_PER_WORKER: usize = 16;
 const SITES_TO_START_POOL: usize = 128;
 
 impl Engine {
-    /// Lower and compile every behavioural source of `sources`, and install
-    /// each kernel on its program, keeping compiled shapes within the shared
-    /// cache budget, across the engine's workers when there are enough
-    /// sources to share. An expression the lowering has no kernel for is
-    /// refused, naming its source.
+    /// Lower and compile every behavioural source of `sources` and the
+    /// equations of their integrals, and install each kernel on its
+    /// program. An expression the lowering has no kernel for is refused,
+    /// naming its owner.
     pub(in crate::engine) fn install_behavioral_kernels(
         &self,
         sources: &mut BehavioralSources,
     ) -> Result<(), SimulationError> {
-        if !ENABLED.with(Cell::get) {
+        let mut sites = Vec::new();
+        for source in &mut sources.voltage_sources {
+            Site::of("Behavioural source", source.kernel_programs(), &mut sites);
+        }
+        for source in &mut sources.current_sources {
+            Site::of("Behavioural source", source.kernel_programs(), &mut sites);
+        }
+        self.install_kernels(sites)
+    }
+
+    /// Lower and compile every site's expression, and install each kernel,
+    /// keeping compiled shapes within the shared cache budget, across the
+    /// engine's workers when there are enough sites to share.
+    fn install_kernels(&self, sites: Vec<Site<'_>>) -> Result<(), SimulationError> {
+        if !ENABLED.with(Cell::get) || sites.is_empty() {
             return Ok(());
         }
-        let sites = sources
-            .voltage_sources
-            .iter_mut()
-            .map(|source| {
-                let dialect = source.expression_dialect();
-                // A behavioural source evaluates with IEEE logarithms.
-                Site {
-                    name: &source.name,
-                    program: &mut source.program,
-                    dialect,
-                    domain: LogarithmDomain::Ieee,
-                }
-            })
-            .chain(sources.current_sources.iter_mut().map(|source| {
-                let dialect = source.expression_dialect();
-                // A behavioural source evaluates with IEEE logarithms.
-                Site {
-                    name: &source.name,
-                    program: &mut source.program,
-                    dialect,
-                    domain: LogarithmDomain::Ieee,
-                }
-            }))
-            .collect::<Vec<_>>();
         let cache_bytes = self.config.resource_limits.max_shared_cache_bytes;
         #[cfg(feature = "parallel")]
         let installed = {
@@ -130,37 +202,43 @@ impl Engine {
         };
         #[cfg(not(feature = "parallel"))]
         let installed = install(sites, cache_bytes, 1);
-        installed.map_err(|refusal| match refusal {
-            Refusal::Site(source, unsupported) => SimulationError::from(
+        installed.map_err(SimulationError::from)
+    }
+}
+
+impl From<Refusal> for SimulationError {
+    fn from(refusal: Refusal) -> Self {
+        match refusal {
+            Refusal::Site(owner, name, unsupported) => SimulationError::from(
                 UnsupportedCapabilityError::new(
                     "behavioral.compiled_expression",
                     format!(
-                        "Behavioural source {source} has an expression RSpice cannot compile: {}.",
+                        "{owner} {name} has an expression RSpice cannot compile: {}.",
                         unsupported.0
                     ),
                 )
-                .for_instance(source),
+                .for_instance(name),
             ),
             Refusal::Memory { bytes } => SimulationError::Circuit(format!(
                 "There was not enough memory for the {bytes} bytes of code the circuit's \
                  behavioural expressions compile to."
             )),
-        })
+        }
     }
 }
 
 /// Why a circuit's kernels were not installed.
 #[derive(Debug)]
 pub(super) enum Refusal {
-    /// The named site's expression has no kernel, or its kernels did not
-    /// compile.
-    Site(String, Unsupported),
+    /// The site of the owner and name given has an expression with no
+    /// kernel, or its kernels did not compile.
+    Site(&'static str, String, Unsupported),
     /// There was not enough memory for this many bytes of compiled code.
     Memory { bytes: usize },
 }
 
 /// Shapes, by their positions among the lowered expressions, and the image
-/// that holds their kernels.
+/// that holds their kernels, in that order.
 type Image<'g> = (&'g [usize], Arc<NativeKernels>);
 
 /// Compile the shapes at `group`'s positions of `lowered` into images, one
@@ -175,15 +253,19 @@ fn compile_shapes<'g>(
 ) -> Result<Vec<Image<'g>>, Refusal> {
     let batch = group
         .iter()
-        .flat_map(|&position| [&lowered[position].1.value, &lowered[position].1.linearize])
+        .flat_map(|&position| lowered[position].1.kernels.iter().flatten())
         .collect::<Vec<&Kernel>>();
     match NativeKernels::compile(&batch) {
         Ok(kernels) => Ok(vec![(group, Arc::new(kernels))]),
         Err(JitError::OutOfMemory { bytes }) => Err(Refusal::Memory { bytes }),
-        Err(error) if group.len() == 1 => Err(Refusal::Site(
-            sites[lowered[group[0]].0].name.to_owned(),
-            Unsupported(format!("the expression kernels did not compile: {error}")),
-        )),
+        Err(error) if group.len() == 1 => {
+            let site = &sites[lowered[group[0]].0];
+            Err(Refusal::Site(
+                site.owner,
+                site.name.to_owned(),
+                Unsupported(format!("the expression kernels did not compile: {error}")),
+            ))
+        }
         Err(_) => {
             let (first, second) = group.split_at(group.len() / 2);
             let mut images = compile_shapes(first, lowered, sites)?;
@@ -219,24 +301,35 @@ pub(super) fn install(
 ) -> Result<(), Refusal> {
     // Lower every site that has a source tree and no kernel yet.
     let lowered = map_items(&sites, workers, |site| {
-        if site.program.kernel().is_some() {
+        let program = site.program.get();
+        if program.kernel().is_some() {
             return None;
         }
-        let Some(source) = site.program.source() else {
+        let Some(source) = program.source() else {
             return Some(Err(Unsupported(
                 "an expression compiled without its source tree".into(),
             )));
         };
-        Some(lower(site.program, source, site.dialect, site.domain))
+        Some(lower(
+            program,
+            source,
+            site.dialect,
+            site.domain,
+            site.entries,
+        ))
     });
     let lowered = lowered
         .into_iter()
         .enumerate()
         .filter_map(|(index, lowered)| {
             lowered.map(|lowered| {
-                lowered
-                    .map(|shape| (index, shape))
-                    .map_err(|unsupported| Refusal::Site(sites[index].name.to_owned(), unsupported))
+                lowered.map(|shape| (index, shape)).map_err(|unsupported| {
+                    Refusal::Site(
+                        sites[index].owner,
+                        sites[index].name.to_owned(),
+                        unsupported,
+                    )
+                })
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -284,16 +377,24 @@ pub(super) fn install(
         for (group, kernels) in images {
             // Each shape's share of its image, as the cache weighs it.
             let image_share = kernels.code_bytes() / group.len();
-            for (index, &position) in group.iter().enumerate() {
+            let mut next = 0;
+            for &position in group {
                 let key = &keys[position];
+                let shape = &lowered[position].1;
+                let entries = Entry::ALL.map(|entry| {
+                    shape.kernels[entry as usize].as_ref().map(|_| {
+                        next += 1;
+                        next - 1
+                    })
+                });
                 let shape = Arc::new(CompiledShape {
                     kernels: Arc::clone(&kernels),
-                    value: 2 * index,
-                    layout: lowered[position].1.layout,
-                    sdt: lowered[position].1.sdt.clone().into_boxed_slice(),
+                    entries,
+                    layout: shape.layout,
+                    sdt: shape.sdt.clone().into_boxed_slice(),
                 });
                 let bytes = estimated_cache_entry_bytes::<ShapeKey, Arc<CompiledShape>>(
-                    8 * (key.value.len() + key.linearize.len()),
+                    8 * key.words(),
                     image_share + std::mem::size_of::<CompiledShape>() + 8 * shape.sdt.len(),
                 );
                 let shape = cache.insert_or_get(key.clone(), shape, bytes, cache_bytes);
@@ -310,7 +411,7 @@ pub(super) fn install(
     for ((index, shape), compiled) in lowered.into_iter().zip(shapes) {
         let site = &mut sites[index];
         let compiled = compiled.expect("every shape is found or compiled");
-        Arc::make_mut(site.program).install_kernel(Arc::new(InstalledKernel {
+        site.program.install(Arc::new(InstalledKernel {
             shape: compiled,
             pool: shape.pool.into_boxed_slice(),
             knots: shape.knots.into_boxed_slice(),

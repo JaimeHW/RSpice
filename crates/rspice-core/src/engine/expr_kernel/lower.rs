@@ -1,4 +1,4 @@
-//! Lowering one behavioural expression into its two kernels.
+//! Lowering one behavioural expression into the kernels its owner calls.
 //!
 //! The value kernel is what the bytecode VM computes: the program's
 //! instructions run on a stack of kernel values instead of doubles, which
@@ -6,7 +6,9 @@
 //! included. The linearization kernel adds what the derivative evaluator
 //! computes for every node and branch input at once: its value, whether it
 //! abandons the derivative, and one derivative per input, each built from
-//! the same rule the evaluator applies to the same operands.
+//! the same rule the evaluator applies to the same operands. The direction
+//! kernel is the derivative evaluator along a direction the caller gives,
+//! one derivative for every node input's rate.
 //!
 //! Every literal of the program is a parameter, so expressions that differ
 //! only in their numbers share one kernel. Everything the evaluators read
@@ -41,6 +43,42 @@ pub(super) mod variable {
     pub(crate) const SDT: usize = 6;
 }
 
+/// A kernel an expression can have, by its place among a shape's kernels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Entry {
+    /// What the bytecode VM computes.
+    Value,
+    /// The VM's value and the derivative evaluator's toward every input.
+    Linearize,
+    /// The derivative evaluator's along a direction.
+    Direction,
+}
+
+impl Entry {
+    pub(super) const ALL: [Self; 3] = [Self::Value, Self::Linearize, Self::Direction];
+}
+
+/// The kernels an expression's owner calls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct Entries(u8);
+
+impl Entries {
+    /// A source's value, and its value with every partial.
+    pub(super) const SOURCE: Self = Self(1 << Entry::Value as u8 | 1 << Entry::Linearize as u8);
+    /// A derivative along a direction alone.
+    pub(super) const DIRECTION: Self = Self(1 << Entry::Direction as u8);
+
+    pub(super) fn has(self, entry: Entry) -> bool {
+        self.0 & 1 << entry as u8 != 0
+    }
+
+    /// These entries and `other`'s.
+    #[cfg(test)]
+    pub(super) const fn with(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
 /// Where a kernel's variables and outputs sit, and what its partials are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Layout {
@@ -52,12 +90,14 @@ pub(super) struct Layout {
     pub(super) sdt: usize,
     /// Whether the derivative evaluator abandons every partial.
     pub(super) abandon: Abandon,
+    /// Whether it abandons the derivative along a direction.
+    pub(super) direction_abandon: Abandon,
     /// The context variables either kernel reads, one bit per slot below
     /// [`variable::SDT`]; the caller writes only these.
     pub(super) environment: u8,
-    /// The variables the value and the linearization kernel use past their
-    /// outputs: where a table of many computed knots keeps them.
-    pub(super) scratch: [usize; 2],
+    /// The variables each kernel, by [`Entry`], uses past its outputs and
+    /// inputs: where a table of many computed knots keeps them.
+    pub(super) scratch: [usize; 3],
 }
 
 /// When the derivative evaluator abandons the partials.
@@ -97,9 +137,14 @@ impl Layout {
     }
 
     /// The first partial; the node partials come first, then the branch
-    /// partials.
+    /// partials. The direction kernel's one derivative is here too.
     pub(super) fn partials(&self) -> usize {
         self.walked_value() + 1
+    }
+
+    /// The direction kernel's rate for node input `index`, which it reads.
+    pub(super) fn seed(&self, index: usize) -> usize {
+        self.partials() + 1 + index
     }
 
     /// How many variables the value kernel needs.
@@ -111,12 +156,26 @@ impl Layout {
     pub(super) fn linearize_variables(&self) -> usize {
         self.partials() + self.nodes + self.branches + self.scratch[1]
     }
+
+    /// How many variables the direction kernel needs.
+    pub(super) fn direction_variables(&self) -> usize {
+        self.seed(self.nodes) + self.scratch[2]
+    }
+
+    /// How many variables `entry`'s kernel needs.
+    fn variables(&self, entry: Entry) -> usize {
+        match entry {
+            Entry::Value => self.value_variables(),
+            Entry::Linearize => self.linearize_variables(),
+            Entry::Direction => self.direction_variables(),
+        }
+    }
 }
 
-/// An expression lowered into its two kernels.
+/// An expression lowered into the kernels its owner calls.
 pub(super) struct Lowered {
-    pub(super) value: Kernel,
-    pub(super) linearize: Kernel,
+    /// The kernels, by [`Entry`]; `None` for one the owner does not call.
+    pub(super) kernels: [Option<Kernel>; 3],
     /// The literals, by parameter slot.
     pub(super) pool: Vec<f64>,
     /// The inline tables of literal knots, by index.
@@ -132,13 +191,14 @@ pub(super) struct Lowered {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Unsupported(pub(crate) String);
 
-/// Lower `program`, compiled from `source`, for the dialect and logarithm
-/// domain its evaluators run in.
+/// Lower `program`, compiled from `source`, into the kernels of `entries`,
+/// for the dialect and logarithm domain its evaluators run in.
 pub(super) fn lower(
     program: &CompiledExpr,
     source: &Expr,
     dialect: ExpressionDialect,
     domain: LogarithmDomain,
+    entries: Entries,
 ) -> Result<Lowered, Unsupported> {
     let tables = table_order(source);
     if tables.len() != program.lookup_tables.len()
@@ -166,69 +226,88 @@ pub(super) fn lower(
         branches: lanes(&program.branch_map),
         sdt: program.sdt_count,
         abandon: Abandon::Never,
+        direction_abandon: Abandon::Never,
         environment: 0,
-        scratch: [0, 0],
+        scratch: [0; 3],
     };
+    if entries.has(Entry::Direction) && layout.branches != 0 {
+        return Err(Unsupported(
+            "a derivative along a direction of an expression that reads a branch current".into(),
+        ));
+    }
     let mut pool = Pool::default();
     let mut knots = KnotPool::default();
+    let mut kernels: [Option<Kernel>; 3] = [None, None, None];
+    let mut sdt = Vec::new();
 
-    let (value, sdt) = {
+    for entry in Entry::ALL {
+        if !entries.has(entry) {
+            continue;
+        }
+        let family = match entry {
+            Entry::Direction => Family::Direction,
+            Entry::Value | Entry::Linearize => Family::Newton,
+        };
         let mut lowering = Lowering::new(
-            program, dialect, domain, &mut pool, &mut knots, layout, &tables,
+            program, dialect, domain, &mut pool, &mut knots, layout, &tables, family,
         );
-        let value = lowering.vm()?;
-        lowering.builder.output(layout.value(), value);
-        let mut sdt = std::mem::take(&mut lowering.sdt);
-        sdt.sort_unstable();
-        layout.environment |= lowering.environment;
-        (lowering.finish()?, sdt)
-    };
-
-    let linearize = {
-        let mut lowering = Lowering::new(
-            program, dialect, domain, &mut pool, &mut knots, layout, &tables,
-        );
-        let value = lowering.vm()?;
-        lowering.builder.output(layout.value(), value);
-        match lowering.walk(source)? {
-            Ok(walked) => {
-                let abandon = walked
-                    .abandon
-                    .map(|flag| (flag, lowering.builder.constant_value(flag)));
-                layout.abandon = match abandon {
-                    None | Some((_, Some(0.0))) => Abandon::Never,
-                    Some((_, Some(_))) => Abandon::Always,
-                    Some((_, None)) => Abandon::AtRuntime,
-                };
-                if let Some((flag, None)) = abandon {
-                    lowering.builder.output(layout.abandon_flag(), flag);
-                }
-                lowering.builder.output(layout.walked_value(), walked.value);
-                if layout.abandon != Abandon::Always {
-                    for (index, lane) in walked.lanes.iter().enumerate() {
-                        lowering
-                            .builder
-                            .output(layout.partials() + index, lane.node);
-                    }
-                }
+        if entry != Entry::Direction {
+            let value = lowering.vm()?;
+            lowering.builder.output(layout.value(), value);
+            if sdt.is_empty() {
+                sdt = std::mem::take(&mut lowering.sdt);
+                sdt.sort_unstable();
             }
-            Err(Abandoned) => layout.abandon = Abandon::Always,
+        }
+        if entry != Entry::Value {
+            let lanes = lowering.lanes();
+            let abandon = match lowering.walk(source)? {
+                Ok(walked) => {
+                    let abandon = walked
+                        .abandon
+                        .map(|flag| (flag, lowering.builder.constant_value(flag)));
+                    let abandon = match abandon {
+                        None | Some((_, Some(0.0))) => Abandon::Never,
+                        Some((_, Some(_))) => Abandon::Always,
+                        Some((_, None)) => Abandon::AtRuntime,
+                    };
+                    if let Some((flag, None)) = walked
+                        .abandon
+                        .map(|flag| (flag, lowering.builder.constant_value(flag)))
+                    {
+                        lowering.builder.output(layout.abandon_flag(), flag);
+                    }
+                    lowering.builder.output(layout.walked_value(), walked.value);
+                    if abandon != Abandon::Always {
+                        debug_assert_eq!(walked.lanes.len(), lanes);
+                        for (index, lane) in walked.lanes.iter().enumerate() {
+                            lowering
+                                .builder
+                                .output(layout.partials() + index, lane.node);
+                        }
+                    }
+                    abandon
+                }
+                Err(Abandoned) => Abandon::Always,
+            };
+            match entry {
+                Entry::Direction => layout.direction_abandon = abandon,
+                Entry::Value | Entry::Linearize => layout.abandon = abandon,
+            }
         }
         layout.environment |= lowering.environment;
-        lowering.finish()?
-    };
+        kernels[entry as usize] = Some(lowering.finish()?);
+    }
 
-    layout.scratch = [
-        value
-            .variable_count()
-            .saturating_sub(layout.value_variables()),
-        linearize
-            .variable_count()
-            .saturating_sub(layout.linearize_variables()),
-    ];
+    for entry in Entry::ALL {
+        if let Some(kernel) = &kernels[entry as usize] {
+            layout.scratch[entry as usize] = kernel
+                .variable_count()
+                .saturating_sub(layout.variables(entry));
+        }
+    }
     Ok(Lowered {
-        value,
-        linearize,
+        kernels,
         pool: pool.values,
         knots: knots.tables,
         layout,
@@ -323,6 +402,15 @@ struct Walked {
 /// The evaluator abandons the derivative whatever the inputs.
 struct Abandoned;
 
+/// What a kernel's derivatives are taken toward.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Family {
+    /// Every node and branch input, one derivative each.
+    Newton,
+    /// The direction the caller writes, one rate per node input.
+    Direction,
+}
+
 type Walk = Result<Walked, Abandoned>;
 
 struct Lowering<'a> {
@@ -341,9 +429,11 @@ struct Lowering<'a> {
     sdt: Vec<usize>,
     /// The context variables read so far, as [`Layout::environment`].
     environment: u8,
+    family: Family,
 }
 
 impl<'a> Lowering<'a> {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         program: &'a CompiledExpr,
         dialect: ExpressionDialect,
@@ -352,6 +442,7 @@ impl<'a> Lowering<'a> {
         knots: &'a mut KnotPool,
         layout: Layout,
         tables: &'a [&'a LookupTable],
+        family: Family,
     ) -> Self {
         Self {
             builder: KernelBuilder::new(),
@@ -365,6 +456,7 @@ impl<'a> Lowering<'a> {
             tables,
             sdt: Vec::new(),
             environment: 0,
+            family,
         }
     }
 
@@ -859,7 +951,10 @@ impl<'a> Lowering<'a> {
     // ---- the derivative evaluator ----
 
     fn lanes(&self) -> usize {
-        self.layout.nodes + self.layout.branches
+        match self.family {
+            Family::Newton => self.layout.nodes + self.layout.branches,
+            Family::Direction => 1,
+        }
     }
 
     fn zero_lanes(&mut self) -> Vec<Lane> {
@@ -1115,9 +1210,20 @@ impl<'a> Lowering<'a> {
         })
     }
 
+    /// Input `lane`'s value, whose derivative is 1 toward itself, or, along
+    /// a direction, the rate the caller gives node input `lane`.
     fn input_leaf(&mut self, value: Node, lane: usize) -> Walked {
         let mut lanes = self.zero_lanes();
-        lanes[lane] = self.dconst(1.0);
+        match self.family {
+            Family::Newton => lanes[lane] = self.dconst(1.0),
+            Family::Direction => {
+                let seed = self.layout.seed(lane);
+                lanes[0] = Lane {
+                    node: self.variable(seed),
+                    zero: false,
+                };
+            }
+        }
         Walked {
             value,
             abandon: None,
