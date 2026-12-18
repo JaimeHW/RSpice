@@ -176,8 +176,9 @@ const PSS_KRYLOV_REL_TOL: Value = 1e-9;
 const PSS_CHORD_CONTRACTION: Value = 0.1;
 // Affine period maps keep one Jacobian per mesh, and re-sampled delay bases
 // take fixed-point chord steps. A switching orbit's mesh follows its own
-// truncation error and is retained with it.
-const PSS_OPERATING_POINT_IDENTITY_VERSION: u32 = 109;
+// truncation error and is retained with it. A point names the resource
+// limits its PSS ran under.
+const PSS_OPERATING_POINT_IDENTITY_VERSION: u32 = 110;
 
 fn pss_identity_field(hasher: &mut blake3::Hasher, name: &str, bytes: &[u8]) {
     hasher.update(&(name.len() as u64).to_le_bytes());
@@ -1146,6 +1147,12 @@ pub struct PssOperatingPointIdentity {
     pss_config_identity: String,
     #[cfg_attr(feature = "veriloga", serde(default))]
     retained_state_identity: String,
+    /// The resource limits the PSS ran under. Work the PSS's analyses do
+    /// again on its behalf, such as forming an event orbit afresh, spends
+    /// these, never the limits of the analysis that asks for it. No part of
+    /// the semantic identity: an analysis under other limits reads the same
+    /// orbit.
+    resource_limits: crate::resource::ResourceLimits,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1153,6 +1160,7 @@ struct PssOperatingPointProducerInputs {
     semantic_netlist_identity: String,
     resolved_simulation_identity: String,
     pss_config_identity: String,
+    resource_limits: crate::resource::ResourceLimits,
 }
 
 impl PssOperatingPointIdentity {
@@ -1179,6 +1187,7 @@ impl PssOperatingPointIdentity {
             semantic_netlist_identity,
             resolved_simulation_identity: pss_resolved_simulation_identity(simulation_config),
             pss_config_identity: pss_config_identity(pss_config),
+            resource_limits: simulation_config.resource_limits,
         })
     }
 
@@ -1200,6 +1209,7 @@ impl PssOperatingPointIdentity {
                 shooting_state_basis,
                 shooting_state,
             ),
+            resource_limits: producer.resource_limits,
         }
     }
 
@@ -1357,6 +1367,15 @@ impl PssOperatingPoint {
     /// What the small-signal analyses on an event orbit share.
     pub(in crate::engine) fn event_orbit(&self) -> &super::pss_event::EventOrbitCache {
         &self.event_orbit
+    }
+
+    /// The resource limits the PSS ran under, which work done again on its
+    /// behalf spends; `None` for a legacy identityless point, which no
+    /// dependent analysis reads.
+    pub(in crate::engine) fn producer_limits(&self) -> Option<crate::resource::ResourceLimits> {
+        self.producer_identity
+            .as_ref()
+            .map(|identity| identity.resource_limits)
     }
 
     /// Highest Fourier harmonic that can be projected without exceeding the

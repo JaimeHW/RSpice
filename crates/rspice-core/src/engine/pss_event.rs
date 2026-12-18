@@ -1019,8 +1019,15 @@ impl Engine {
         if let Some(kept) = cache.kept().as_ref() {
             return Ok(kept.prepared.clone());
         }
+        // Forming the orbit again is the PSS's own work: it spends the limits
+        // the PSS ran under, not this analysis's, and the engine it keeps for
+        // the analyses after this one holds the PSS's limits too.
+        let mut engine = self.resolved_for_netlist(netlist);
+        if let Some(limits) = operating_point.producer_limits() {
+            engine.config.resource_limits = limits;
+        }
         let prepared =
-            self.prepare_event_orbit(netlist, None, operating_point.config(), None, abort)?;
+            engine.prepare_event_orbit(netlist, None, operating_point.config(), None, abort)?;
         cache.kept().get_or_insert_with(|| SharedOrbit {
             prepared: prepared.clone(),
             rebuilt: None,

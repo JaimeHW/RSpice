@@ -3577,3 +3577,93 @@ fn the_recurrence_meets_the_differenced_period_map_of_a_buck_under_an_ota_error_
          error"
     );
 }
+
+/// Forming an event orbit again is its PSS's own work. A point carried
+/// through transport keeps no orbit, and the first analysis on it forms the
+/// orbit afresh under the limits the PSS ran under, not its own. Under a
+/// result budget of 64 values, which a PNOISE's answer fits but forming this
+/// RC's orbit does not (its traversal rows alone ask 132), a carried point
+/// reads bit for bit what the PSS's own point reads, and an analysis refused
+/// on it leaves every later one's answer as it was.
+#[test]
+fn a_carried_event_orbit_is_formed_again_under_its_pss_limits() {
+    use crate::analysis::{PacConfig, PacSweepType};
+    use crate::engine::PssOperatingPoint;
+    use crate::netlist::AnalysisCommand;
+    let netlist = Netlist::parse(
+        "budget\nV1 in 0 DC 0\nR1 in out 1k\nC1 out 0 1n\nS9 x 0 xc 0 idle\nRX x 0 1k\n\
+         VXC xc 0 DC 0\n.model idle sw vt=0.5 ron=1 roff=1meg\n\
+         .pnoise LIN 2 1 2 OUT=out INPUT=V1 MAXSIDEBAND=1\n.end\n",
+    )
+    .expect("the RC parses");
+    let AnalysisCommand::Pnoise(card) = &netlist.analyses[0] else {
+        panic!("the deck holds a PNOISE card")
+    };
+    let point = Engine::new(SimulationConfig::default())
+        .run_pss_operating_point_with_abort(
+            &netlist,
+            PssConfig::new(1.0e3)
+                .with_harmonics(2)
+                .with_points_per_period(32)
+                .with_tstab_periods(0),
+            &NoAbort,
+        )
+        .expect("event shooting solves the RC");
+    assert!(point.is_event_orbit(), "the idle switch puts it on events");
+    let limited = |values: usize| {
+        let mut config = SimulationConfig::default();
+        config.resource_limits.max_result_values = values;
+        Engine::new(config)
+    };
+    let pnoise = |values: usize, point: &PssOperatingPoint| {
+        limited(values)
+            .run_pnoise_card_from_pss_with_abort(&netlist, card, point, &NoAbort)
+            .map(|noise| format!("{noise:?}"))
+    };
+    let pac = |values: usize, point: &PssOperatingPoint, input: &str| {
+        let config = PacConfig::new()
+            .with_sweep(10.0, 100.0, 2)
+            .with_sweep_type(PacSweepType::Linear)
+            .with_sidebands(-1, 1)
+            .with_input_source(input)
+            .with_output_node("out");
+        limited(values)
+            .run_pac_from_pss_with_abort(&netlist, config, point, &NoAbort)
+            .map(|pac| format!("{:?}", pac.result))
+    };
+    let noise = pnoise(64, &point).expect("the PNOISE fits 64 values");
+    let transfer = pac(64, &point, "V1").expect("the PAC fits 64 values");
+    let carried = || {
+        PssOperatingPoint::try_from_authenticated_parts(
+            point
+                .producer_identity()
+                .expect("the PSS names its producer")
+                .clone(),
+            point.config().clone(),
+            point.analysis().clone(),
+            point.shooting_state_basis().to_vec(),
+            point.shooting_state().to_vec(),
+        )
+        .expect("the point is carried")
+    };
+    // Refused first: once on its own budget before the orbit forms, once on
+    // an input the circuit lacks after it has formed.
+    let first = carried();
+    assert!(pnoise(1, &first).is_err(), "two offsets outgrow one value");
+    assert!(pac(64, &first, "V9").is_err(), "the circuit has no V9");
+    assert_eq!(pnoise(64, &first).expect("PNOISE runs"), noise);
+    assert_eq!(pnoise(1 << 20, &first).expect("PNOISE runs"), noise);
+    assert_eq!(pac(64, &first, "V1").expect("PAC runs"), transfer);
+    // Formed first by an analysis under a large budget.
+    let second = carried();
+    assert_eq!(pac(1 << 20, &second, "V1").expect("PAC runs"), transfer);
+    assert_eq!(pnoise(64, &second).expect("PNOISE runs"), noise);
+    #[cfg(feature = "veriloga")]
+    {
+        let stored: PssOperatingPoint =
+            serde_json::from_str(&serde_json::to_string(&point).expect("the point serializes"))
+                .expect("the point reads back");
+        assert_eq!(pnoise(64, &stored).expect("PNOISE runs"), noise);
+        assert_eq!(pac(64, &stored, "V1").expect("PAC runs"), transfer);
+    }
+}
