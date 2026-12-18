@@ -785,25 +785,53 @@ fn analysis_cards(model: &Model) -> Result<Vec<String>, PreparationError> {
 /// the two texts are compared line by line: a line the generator wrote that
 /// stands unchanged keeps what it was written for, and every other line is
 /// written for nothing.
+///
+/// The model cards binding writes inline are left out of the comparison:
+/// nothing in them was the generator's, and a process kit's block runs to
+/// tens of thousands of lines, which a line diff pays for in proportion to
+/// the lines it inserts. Without them the diff costs as much as the few
+/// lines written around the generator's.
 fn carried_line_map(
     written: &str,
     map: Vec<rspice_simulation::netlist_gen::WrittenLine>,
     deck: &str,
 ) -> Vec<rspice_simulation::netlist_gen::WrittenLine> {
+    use rspice_simulation::netlist_preparation::{
+        REFERENCE_MODEL_BINDING_BEGIN, REFERENCE_MODEL_BINDING_END,
+    };
     let mut map = map.into_iter().map(Some).collect::<Vec<_>>();
-    let mut carried =
-        vec![rspice_simulation::netlist_gen::WrittenLine::default(); deck.lines().count()];
-    for operation in similar::TextDiff::from_lines(written, deck).ops() {
+    let lines = deck.lines().collect::<Vec<_>>();
+    let mut carried = vec![rspice_simulation::netlist_gen::WrittenLine::default(); lines.len()];
+    // The deck's lines outside the model block, by their place in the deck.
+    let mut compared = Vec::with_capacity(lines.len());
+    let mut in_block = false;
+    for (index, line) in lines.iter().enumerate() {
+        if in_block {
+            in_block = !line.starts_with(REFERENCE_MODEL_BINDING_END);
+        } else if line.starts_with(REFERENCE_MODEL_BINDING_BEGIN) {
+            in_block = true;
+        } else {
+            compared.push(index);
+        }
+    }
+    let written = written.lines().collect::<Vec<_>>();
+    let outside = compared
+        .iter()
+        .map(|&index| lines[index])
+        .collect::<Vec<_>>();
+    for operation in similar::capture_diff_slices(similar::Algorithm::Myers, &written, &outside) {
         if let similar::DiffOp::Equal {
             old_index,
             new_index,
             len,
-        } = *operation
+        } = operation
         {
             for offset in 0..len {
                 if let (Some(origin), Some(line)) = (
                     map.get_mut(old_index + offset).and_then(Option::take),
-                    carried.get_mut(new_index + offset),
+                    compared
+                        .get(new_index + offset)
+                        .and_then(|&index| carried.get_mut(index)),
                 ) {
                     *line = origin;
                 }

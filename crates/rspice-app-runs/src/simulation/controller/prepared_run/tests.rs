@@ -1904,3 +1904,48 @@ fn a_rewritten_line_keeps_the_origins_of_the_lines_below_it() {
         [None, None, None, Some("R1"), Some("R2"), None, None]
     );
 }
+
+/// The model cards binding writes inline take no origin, even a line that
+/// repeats one the generator wrote, and the lines around them keep theirs.
+#[test]
+fn an_inline_model_block_takes_no_origin_from_the_lines_it_repeats() {
+    use rspice_simulation::netlist_gen::WrittenLine;
+    use rspice_simulation::netlist_preparation::{
+        REFERENCE_MODEL_BINDING_BEGIN, REFERENCE_MODEL_BINDING_END,
+    };
+    let card = |element: &str| WrittenLine {
+        element: Some(element.to_owned()),
+        ..WrittenLine::default()
+    };
+    let written = "title\nR1 a b 1k\nR2 b 0 1k\n.end\n";
+    let deck = format!(
+        "title\n* bound\nR1 a b 1k\n{REFERENCE_MODEL_BINDING_BEGIN} 2\nR2 b 0 1k\n.model d1 d\n\
+         {REFERENCE_MODEL_BINDING_END}\nR2 b 0 1k\n.tran 1n 1u\n.end\n"
+    );
+    let map = vec![
+        WrittenLine::default(),
+        card("R1"),
+        card("R2"),
+        WrittenLine::default(),
+    ];
+    let elements = carried_line_map(written, map, &deck)
+        .into_iter()
+        .map(|line| line.element)
+        .collect::<Vec<_>>();
+    let r = |name: &str| Some(name.to_owned());
+    assert_eq!(
+        elements,
+        [
+            None,
+            None,
+            r("R1"),
+            None,
+            None,
+            None,
+            None,
+            r("R2"),
+            None,
+            None
+        ]
+    );
+}
