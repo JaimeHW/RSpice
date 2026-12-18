@@ -8,9 +8,10 @@
 //! (`.step`, or a `.temp` list) is an axis of the plan's run set, and a
 //! `.meas` card a measurement the plan defines. A transient's stop at steady
 //! state, the settings `.options` gives it and its `.wave` files are fields
-//! of its draft. Any other card the netlist can carry goes into the design's
-//! Added lines, which every run appends to the generated netlist. A card none
-//! of these can hold stays on the sheet, with the reason.
+//! of its draft. Any other card the netlist can carry goes onto the SPICE
+//! directive note of the block that held it, which every run writes into the
+//! generated netlist. A card none of these can hold stays on the sheet, with
+//! the reason.
 
 use rspice_design::foreign_schematic::{ForeignCard, ForeignCardRole, ForeignTool};
 use rspice_design::schematic::component_type::ComponentType;
@@ -41,8 +42,9 @@ pub(super) struct ForeignPlan {
     pub(super) model_text: Vec<String>,
     /// `.include` and `.lib` cards, for the files they name.
     pub(super) includes: Vec<ForeignCard>,
-    /// Cards the plan has no field for, for the design's Added lines.
-    pub(super) added_lines: Vec<ForeignCard>,
+    /// Cards the netlist carries and no plan field holds: each goes onto the
+    /// SPICE directive note of the block it came from.
+    pub(super) directive_cards: Vec<ForeignCard>,
     /// Cards that stay on the sheet, and why.
     pub(super) kept: Vec<(ForeignCard, String)>,
     /// Words left out of cards that otherwise came across, each sentence
@@ -142,14 +144,15 @@ pub(super) fn plan_from_cards(
                         "RSpice keeps every waveform, and a probe chooses what is plotted"
                             .to_owned(),
                     ));
-                } else if let Some(refusal) =
-                    rspice_simulation::netlist_gen::added_lines_refusals(&card.text)
+                } else if let Some(refused) =
+                    rspice_design::schematic::spice_directive::refused_directive_lines(&card.text)
                         .into_iter()
                         .next()
                 {
-                    plan.kept.push((card, refusal.message));
+                    // A directive note would refuse the card, so it stays.
+                    plan.kept.push((card, refused.reason()));
                 } else {
-                    plan.added_lines.push(card);
+                    plan.directive_cards.push(card);
                 }
             }
         }
@@ -728,7 +731,8 @@ fn options(plan: &mut ForeignPlan, card: ForeignCard, steady: &mut Vec<(ForeignC
 /// `.wave` cards, as fields of the plan's first transient: the form's
 /// settings and its WAV files. A setting or a file the engine refuses stays
 /// on the sheet with the engine's reason. With no transient they pass through
-/// as the design's Added lines, which the engine reads as it would have.
+/// onto their block's SPICE directive note, which the engine reads as it
+/// would have.
 fn transient_cards(
     plan: &mut ForeignPlan,
     steady: Vec<(ForeignCard, String)>,
@@ -742,9 +746,9 @@ fn transient_cards(
         for (mut card, word) in steady {
             card.text = format!("{} {word}", card.tokens[0]);
             card.tokens = vec![card.tokens[0].clone(), word];
-            plan.added_lines.push(card);
+            plan.directive_cards.push(card);
         }
-        plan.added_lines.extend(waves);
+        plan.directive_cards.extend(waves);
         return;
     };
     for (card, word) in steady {

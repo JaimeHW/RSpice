@@ -196,7 +196,7 @@ fn an_imported_steady_state_stop_keeps_its_settings_and_its_wav_files() {
         card(Other, ".wave out.wav 16 44.1k V(out)"),
     ]);
     assert_eq!(
-        plan.added_lines
+        plan.directive_cards
             .iter()
             .map(|card| card.text.as_str())
             .collect::<Vec<_>>(),
@@ -322,14 +322,15 @@ fn parameters_options_and_temperature_find_their_plan_places() {
         kept,
         [".options cshunt=1p", ".four 1k V(out)", ".plot tran V(out)"]
     );
-    // A card the netlist can carry and the plan has no field for is the
-    // design's Added lines; an analysis there would be refused, so it stays.
-    let added = plan
-        .added_lines
+    // A card the netlist can carry and the plan has no field for goes onto
+    // its block's SPICE directive note; an analysis there would be refused,
+    // so it stays.
+    let carried = plan
+        .directive_cards
         .iter()
         .map(|card| card.text.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(added, ["K1 L1 L2 1", ".nodeset V(out)=0"]);
+    assert_eq!(carried, ["K1 L1 L2 1", ".nodeset V(out)=0"]);
     assert!(plan.notices[0].contains("plotwinsize=0"));
     // A temperature list and a stepped parameter are axes of the run set.
     assert_eq!(
@@ -696,13 +697,6 @@ fn an_imported_schematic_is_project_content_a_run_reads() {
             rspice_app_state::state::DesignNoteKind::SpiceDirective,
             ".nodeset V(out)=0"
         )]
-    );
-    assert_eq!(
-        rspice_design::added_lines::added_lines_of(
-            &model.workspace.content.added_lines,
-            &model.workspace.content.active_view,
-        ),
-        None
     );
     assert!(
         log.iter()
@@ -1098,12 +1092,6 @@ fn an_imported_initial_condition_starts_the_transient_where_it_says() {
             ".ic V(out)=0.3".to_owned()
         )]
     );
-    let content = &app.state.model.workspace.content;
-    assert_eq!(
-        rspice_design::added_lines::added_lines_of(&content.added_lines, &content.active_view),
-        None,
-        "the note is the only place the card is written"
-    );
 
     run_the_active_plan(&mut app);
     let run = app.state.model.simulation.active_run().expect("a run");
@@ -1122,6 +1110,123 @@ fn an_imported_initial_condition_starts_the_transient_where_it_says() {
     assert!(
         (end - 1e-3).abs() < 1e-9 && (at_end - charged).abs() < 5e-3,
         "{at_end} V at {end} s, against {charged} V"
+    );
+}
+
+/// A carried card that no directive block of the drawing stands for is
+/// reported as not come across, never lost.
+#[test]
+fn a_carried_card_with_no_block_to_go_on_is_reported_not_lost() {
+    let mut plan = plan_cards(vec![card(ForeignCardRole::Other, ".nodeset V(out)=0")]);
+    assert_eq!(plan.directive_cards.len(), 1);
+    let mut tree = ImportedTree {
+        document: SchematicDocument::default(),
+        stated: StatedSheet::default(),
+        cells: Vec::new(),
+        cards: Vec::new(),
+        model_cards: Vec::new(),
+        notices: Vec::new(),
+        objects: Vec::new(),
+        directive_blocks: vec![(None, Point::new(500, 500), vec![".op".to_owned()])],
+    };
+    let mut notices = Vec::new();
+    draw_directive_notes(&mut tree, &mut plan, &mut notices);
+    assert_eq!(
+        notices,
+        [(
+            ForeignNoticeSeverity::Refusal,
+            "`.nodeset V(out)=0` did not come across: it has no directive block on the sheet to go on."
+                .to_owned()
+        )]
+    );
+    assert!(plan.directive_cards.is_empty());
+    assert!(tree.document.design_notes.is_empty());
+}
+
+/// The notes and log lines of a drawing imported into an empty project.
+fn imported_notes_and_log(
+    name: &str,
+    drawing: &str,
+) -> (
+    Vec<(rspice_app_state::state::DesignNoteKind, String)>,
+    Vec<String>,
+) {
+    let folder = drawing_folder();
+    let file = folder.join(name);
+    std::fs::write(&file, drawing).expect("schematic");
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    import_foreign_schematic_file(&mut app, &file, ForeignTool::Ltspice, &mut replace)
+        .expect("imports");
+    std::fs::remove_dir_all(&folder).ok();
+    let model = &app.state.model;
+    let notes = model
+        .schematic
+        .document()
+        .design_notes
+        .iter()
+        .map(|note| (note.kind, note.text.clone()))
+        .collect();
+    let log = model
+        .log_buffer
+        .entries()
+        .map(|entry| entry.message.clone())
+        .collect();
+    (notes, log)
+}
+
+/// A steady-state option with no transient to hold it is still read as
+/// LTspice reads it: the card stays with its block, as a SPICE directive
+/// note, without the words that only say how LTspice writes its files.
+#[test]
+fn a_steady_state_option_with_no_transient_runs_from_its_blocks_note() {
+    let (notes, log) = imported_notes_and_log(
+        "steady.asc",
+        "Version 4\nSHEET 1 880 680\n\
+         SYMBOL res 32 64 R0\nSYMATTR InstName R1\nSYMATTR Value 1k\n\
+         TEXT 32 240 Left 2 !.op\\n.options sstol=2m plotwinsize=0\n",
+    );
+    assert_eq!(
+        notes,
+        [(
+            rspice_app_state::state::DesignNoteKind::SpiceDirective,
+            ".options sstol=2m".to_owned()
+        )]
+    );
+    assert!(
+        log.iter()
+            .any(|line| line == "`.options sstol=2m` runs from the SPICE directive on the sheet."),
+        "{log:#?}"
+    );
+}
+
+/// A directive block the drawing could not draw still runs: its cards stand
+/// on a SPICE directive note of their own where the block stood, and a card
+/// no note can hold says why it did not come across.
+#[test]
+fn a_block_the_drawing_could_not_draw_runs_from_a_note_of_its_own() {
+    let (notes, log) = imported_notes_and_log(
+        "undrawn.asc",
+        "Version 4\nSHEET 1 880 680\n\
+         SYMBOL res 32 64 R0\nSYMATTR InstName R1\nSYMATTR Value 1k\n\
+         TEXT 32 240 Left 2 !.op\\n.nodeset V(out)=0.3\\n.ic V(out)=0.1\u{1}\n",
+    );
+    assert_eq!(
+        notes,
+        [(
+            rspice_app_state::state::DesignNoteKind::SpiceDirective,
+            ".nodeset V(out)=0.3".to_owned()
+        )]
+    );
+    assert!(
+        log.iter()
+            .any(|line| line == "`.nodeset V(out)=0.3` runs from the SPICE directive on the sheet."),
+        "{log:#?}"
+    );
+    assert!(
+        log.iter().any(|line| line
+            == "`.ic V(out)=0.1\u{1}` did not come across: Text contains an unsupported control character."),
+        "{log:#?}"
     );
 }
 
@@ -1944,12 +2049,6 @@ fn a_kicad_control_block_stays_text_and_is_named_once_as_not_come_across() {
 
     let model = &app.state.model;
     assert_eq!(model.sim_setup.options.reltol, 1e-3);
-    let content = &model.workspace.content;
-    assert_eq!(
-        rspice_design::added_lines::added_lines_of(&content.added_lines, &content.active_view),
-        None,
-        "no line of the script is added to the deck"
-    );
     let notes = model
         .schematic
         .document()

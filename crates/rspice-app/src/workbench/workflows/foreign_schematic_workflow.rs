@@ -10,9 +10,8 @@
 //! model text and the source program's own cards for the models its parts
 //! name a model library of the project, and every file the drawing includes
 //! a model library bound in place. Any other card the netlist can carry is a
-//! SPICE directive note where its block stood, or, when the block was not
-//! drawn, the design's Added lines. A card with no project place stays on the
-//! sheet as text. Every notice is written to the log.
+//! SPICE directive note where its block stood. A card with no project place
+//! stays on the sheet as text. Every notice is written to the log.
 
 use rspice_app_state::diagnostics::display_source_path;
 mod plan;
@@ -153,9 +152,10 @@ struct ImportedTree {
     /// What each of the top drawing's own notices, the first of `notices`,
     /// is about in `document`.
     objects: Vec<Option<u64>>,
-    /// The top drawing's directive blocks: the note each is drawn as, where
-    /// the block stands, and the text of each of its cards.
-    directive_blocks: Vec<(u64, rspice_design_model::Point, Vec<String>)>,
+    /// The top drawing's directive blocks: the note each is drawn as, when
+    /// it was drawn, where the block stands, and the text of each of its
+    /// cards.
+    directive_blocks: Vec<(Option<u64>, rspice_design_model::Point, Vec<String>)>,
 }
 
 /// Imports the schematic at `path` into the open project, or into a new one
@@ -260,7 +260,6 @@ pub(crate) fn import_foreign_schematic_file(
         SchematicLoadOrigin::PersistentPath(path),
     )?;
     own_sheets.extend(top_sheet.map(|sheet| (reference.clone(), sheet)));
-    add_added_lines(&mut app.state, &reference, &plan, &mut notices);
     give_own_sheets(
         &mut app.state,
         own_sheets,
@@ -429,15 +428,13 @@ fn import_tree(
         imported
             .directives
             .iter()
-            .filter_map(|directive| {
+            .map(|directive| {
                 let cards = foreign_directive_cards(std::slice::from_ref(directive));
-                directive.note.map(|note| {
-                    (
-                        note,
-                        directive.position,
-                        cards.into_iter().map(|card| card.text).collect(),
-                    )
-                })
+                (
+                    directive.note,
+                    directive.position,
+                    cards.into_iter().map(|card| card.text).collect(),
+                )
             })
             .collect()
     } else {
@@ -700,80 +697,138 @@ fn resolve_includes(
 /// Makes each directive block of the drawing a SPICE directive note of the
 /// cards the netlist carries that no project place took, so editing the
 /// note on the sheet edits what runs, as editing the block did in the source
-/// program. Cards the plan or the model libraries took leave the sheet, which
-/// would otherwise show a second, inert copy of them. Cards nothing runs stay
-/// as plain text, below the directive's lines. A card no note can hold stays
-/// in the design's Added lines.
+/// program. A carried card belongs to the block standing where it was drawn,
+/// so a card the plan rewrote, as a steady-state option with no transient to
+/// hold it, stays with its block; a block the drawing could not draw gets a
+/// note of its own there. Cards the plan or the model libraries took leave
+/// the sheet, which would otherwise show a second, inert copy of them. Cards
+/// nothing runs stay as plain text, below the directive's lines. A card no
+/// note can hold, or no block stands for, did not come across, and the log
+/// says why.
 fn draw_directive_notes(
     tree: &mut ImportedTree,
     plan: &mut ForeignPlan,
     notices: &mut Vec<(ForeignNoticeSeverity, String)>,
 ) {
-    use rspice_design::schematic::design_note::{DesignNoteKind, lettered_note_line_advance};
+    use rspice_design::schematic::design_note::{
+        DesignNote, DesignNoteKind, lettered_note_line_advance, normalize_design_note_text,
+        validate_kind_text,
+    };
+    use rspice_design::schematic::identity::SchematicIdentity;
 
-    for (id, position, texts) in &tree.directive_blocks {
-        let of_block =
-            |card: &ForeignCard| card.position == *position && texts.contains(&card.text);
-        let (carried, others): (Vec<_>, Vec<_>) = std::mem::take(&mut plan.added_lines)
+    let first_line = |card: &ForeignCard| card.text.lines().next().unwrap_or_default().to_owned();
+    let did_not_come_across = |card: &ForeignCard, error: &dyn std::fmt::Display| {
+        (
+            ForeignNoticeSeverity::Refusal,
+            format!("`{}` did not come across: {error}", first_line(card)),
+        )
+    };
+    let mut identity = SchematicIdentity::with_cursor(
+        tree.document
+            .design_notes
+            .iter()
+            .map(|note| note.id)
+            .max()
+            .unwrap_or(0)
+            + 1,
+    );
+    for (drawn, position, texts) in &tree.directive_blocks {
+        let (carried, others): (Vec<_>, Vec<_>) = std::mem::take(&mut plan.directive_cards)
             .into_iter()
-            .partition(|card| of_block(card));
-        plan.added_lines = others;
+            .partition(|card| card.position == *position);
+        plan.directive_cards = others;
         let kept = plan
             .kept
             .iter()
-            .filter(|(card, _)| of_block(card))
+            .filter(|(card, _)| card.position == *position && texts.contains(&card.text))
             .map(|(card, _)| card.text.as_str())
             .collect::<Vec<_>>()
             .join("\n");
+        let mut carried_cards = Vec::new();
+        for card in carried {
+            match normalize_design_note_text(&card.text)
+                .and_then(|text| validate_kind_text(DesignNoteKind::SpiceDirective, &text))
+            {
+                Ok(()) => carried_cards.push(card),
+                Err(error) => notices.push(did_not_come_across(&card, &error)),
+            }
+        }
         let notes = &mut tree.document.design_notes;
-        let Some(index) = notes.iter().position(|note| note.id == *id) else {
-            plan.added_lines.extend(carried);
-            continue;
-        };
-        if carried.is_empty() && kept.is_empty() {
-            notes.remove(index);
+        let index = drawn.and_then(|id| notes.iter().position(|note| note.id == id));
+        if carried_cards.is_empty() {
+            match index {
+                Some(index) if kept.is_empty() => {
+                    notes.remove(index);
+                }
+                Some(index) => {
+                    let _ = notes[index].update(DesignNoteKind::PlainText, kept);
+                }
+                None => {}
+            }
             continue;
         }
-        if carried.is_empty() {
-            let note = &mut notes[index];
-            let _ = note.update(DesignNoteKind::PlainText, kept);
-            continue;
-        }
-        let directive = carried
+        let directive = carried_cards
             .iter()
             .map(|card| card.text.as_str())
             .collect::<Vec<_>>()
             .join("\n");
-        let note = &mut notes[index];
-        if let Err(error) = note.update(DesignNoteKind::SpiceDirective, directive.clone()) {
-            notices.push((
-                ForeignNoticeSeverity::Notice,
-                format!("A directive block could not become a SPICE directive note: {error}."),
-            ));
-            plan.added_lines.extend(carried);
-            continue;
-        }
-        for card in &carried {
+        let written = match index {
+            Some(index) => notes[index]
+                .update(DesignNoteKind::SpiceDirective, directive.clone())
+                .map(|()| index),
+            None => {
+                let id = identity.allocate(&tree.document);
+                DesignNote::new(
+                    id,
+                    *position,
+                    DesignNoteKind::SpiceDirective,
+                    directive.clone(),
+                )
+                .map(|note| {
+                    tree.document.design_notes.push(note);
+                    tree.document.design_notes.len() - 1
+                })
+            }
+        };
+        let index = match written {
+            Ok(index) => index,
+            Err(error) => {
+                notices.extend(
+                    carried_cards
+                        .iter()
+                        .map(|card| did_not_come_across(card, &error)),
+                );
+                continue;
+            }
+        };
+        for card in &carried_cards {
             notices.push((
                 ForeignNoticeSeverity::Notice,
                 format!(
                     "`{}` runs from the SPICE directive on the sheet.",
-                    card.text.lines().next().unwrap_or_default()
+                    first_line(card)
                 ),
             ));
         }
         if kept.is_empty() {
             continue;
         }
-        let mut plain = note.clone();
+        let mut plain = tree.document.design_notes[index].clone();
         let advance = lettered_note_line_advance(plain.text_size_percent);
         let lines = directive.lines().count() as f32;
         plain.pos.y += (advance * lines).round() as i32;
-        plain.id = rspice_design::schematic::identity::SchematicIdentity::with_cursor(*id + 1)
-            .allocate(&tree.document);
+        plain.id = identity.allocate(&tree.document);
         if plain.update(DesignNoteKind::PlainText, kept).is_ok() {
             tree.document.design_notes.push(plain);
         }
+    }
+    // A carried card stands with a block of the drawing; one that does not
+    // is said not to have come across rather than lost.
+    for card in std::mem::take(&mut plan.directive_cards) {
+        notices.push(did_not_come_across(
+            &card,
+            &"it has no directive block on the sheet to go on.",
+        ));
     }
 }
 
@@ -795,39 +850,6 @@ fn note_cards_with_no_place(
         notices.push((
             ForeignNoticeSeverity::Refusal,
             format!("`{named}` stays on the sheet as text: {reason}."),
-        ));
-    }
-}
-
-/// Makes the cards no plan field holds the imported design's Added lines,
-/// which every run of the design appends to its generated netlist. The
-/// design's name is new to the project, so lines an earlier cell of that
-/// name left behind are replaced.
-fn add_added_lines(
-    state: &mut AppState,
-    design: &CellViewRef,
-    plan: &ForeignPlan,
-    notices: &mut Vec<(ForeignNoticeSeverity, String)>,
-) {
-    let text = plan
-        .added_lines
-        .iter()
-        .map(|card| card.text.as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
-    rspice_design::added_lines::set_added_lines(
-        &mut state.model.workspace.content.added_lines,
-        design,
-        text,
-    );
-    for card in &plan.added_lines {
-        notices.push((
-            ForeignNoticeSeverity::Notice,
-            format!(
-                "`{}` runs from the Added lines of {}.",
-                card.text.lines().next().unwrap_or_default(),
-                design.display_path()
-            ),
         ));
     }
 }
