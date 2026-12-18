@@ -1,0 +1,1905 @@
+//! Lowering one behavioural expression into its two kernels.
+//!
+//! The value kernel is what the bytecode VM computes: the program's
+//! instructions run on a stack of kernel values instead of doubles, which
+//! reproduces the VM exactly, an instruction that finds too few operands
+//! included. The linearization kernel adds what the derivative evaluator
+//! computes for every node and branch input at once: its value, whether it
+//! abandons the derivative, and one derivative per input, each built from
+//! the same rule the evaluator applies to the same operands.
+//!
+//! Every literal of the program is a parameter, so expressions that differ
+//! only in their numbers share one kernel. Everything the evaluators read
+//! from their context is a variable the host writes before the call.
+
+use crate::config::ExpressionDialect;
+use crate::expr::{
+    BinaryOp, CompiledExpr, EXPR_ZERO_TOLERANCE, Expr, Function, Instruction,
+    LOGARITHM_MIN_ARGUMENT, LogarithmDomain, LookupTable, UnaryOp, XYCE_ATANH_EPSILON,
+    XYCE_TANH_SATURATION_THRESHOLD,
+};
+use rspice_veriloga::spice_kernel::{
+    Comparison, Input, Kernel, KernelBuilder, KnotTable, Knots, LocalFunction, LookupFunction,
+    ScaledOp, SpiceCall, SpiceFunction, SpiceOp, SpiceRule, SpiceWaveform, TableFunction,
+    Value as Node,
+};
+use rspice_veriloga_runtime::spice_expr::DEFAULT_RANDOM_SEED;
+use rustc_hash::FxHashMap;
+use std::sync::Arc;
+
+/// The variables every kernel reads, by slot: the context the evaluators
+/// read, then three per `sdt` occurrence (its accepted time, input and
+/// integral).
+pub(super) mod variable {
+    pub(crate) const TIME: usize = 0;
+    pub(crate) const FREQUENCY: usize = 1;
+    pub(crate) const TEMPERATURE: usize = 2;
+    pub(crate) const GMIN: usize = 3;
+    pub(crate) const THERMAL_VOLTAGE: usize = 4;
+    pub(crate) const SMALL_SIGNAL: usize = 5;
+    /// The first `sdt` occurrence's accepted time.
+    pub(crate) const SDT: usize = 6;
+}
+
+/// Where a kernel's variables and outputs sit, and what its partials are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct Layout {
+    /// Node inputs, and so node partials.
+    pub(super) nodes: usize,
+    /// Branch inputs, and so branch partials.
+    pub(super) branches: usize,
+    /// `sdt` occurrences.
+    pub(super) sdt: usize,
+    /// Whether the derivative evaluator abandons every partial.
+    pub(super) abandon: Abandon,
+}
+
+/// When the derivative evaluator abandons the partials.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Abandon {
+    Never,
+    Always,
+    /// The linearization kernel writes the flag.
+    AtRuntime,
+}
+
+impl Layout {
+    /// How many variables precede the outputs.
+    pub(super) fn inputs(&self) -> usize {
+        variable::SDT + 3 * self.sdt
+    }
+
+    /// The VM's raw value.
+    pub(super) fn value(&self) -> usize {
+        self.inputs()
+    }
+
+    /// The trial input `sdt` occurrence `index` leaves; its trial integral
+    /// follows it.
+    pub(super) fn sdt_trial(&self, index: usize) -> usize {
+        self.value() + 1 + 2 * index
+    }
+
+    /// The abandon flag, 1 or 0, of the linearization kernel.
+    pub(super) fn abandon_flag(&self) -> usize {
+        self.sdt_trial(self.sdt)
+    }
+
+    /// The derivative evaluator's own value.
+    pub(super) fn walked_value(&self) -> usize {
+        self.abandon_flag() + 1
+    }
+
+    /// The first partial; the node partials come first, then the branch
+    /// partials.
+    pub(super) fn partials(&self) -> usize {
+        self.walked_value() + 1
+    }
+
+    /// How many variables the value kernel needs.
+    pub(super) fn value_variables(&self) -> usize {
+        self.abandon_flag()
+    }
+
+    /// How many variables the linearization kernel needs.
+    pub(super) fn linearize_variables(&self) -> usize {
+        self.partials() + self.nodes + self.branches
+    }
+}
+
+/// An expression lowered into its two kernels.
+pub(super) struct Lowered {
+    pub(super) value: Kernel,
+    pub(super) linearize: Kernel,
+    /// The literals, by parameter slot.
+    pub(super) pool: Vec<f64>,
+    /// The inline tables of literal knots, by index.
+    pub(super) knots: Vec<KnotTable>,
+    pub(super) layout: Layout,
+    /// The `sdt` occurrences the program runs, whose trial state the
+    /// kernels write; the virtual machine leaves the others' alone.
+    pub(super) sdt: Vec<usize>,
+}
+
+/// A construct the lowering has no kernel for. No expression the parser
+/// builds reaches one; the builder refuses the circuit if one does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Unsupported(pub(crate) String);
+
+/// Lower `program`, compiled from `source`, for the dialect and logarithm
+/// domain its evaluators run in.
+pub(super) fn lower(
+    program: &CompiledExpr,
+    source: &Expr,
+    dialect: ExpressionDialect,
+    domain: LogarithmDomain,
+) -> Result<Lowered, Unsupported> {
+    let tables = table_order(source);
+    if tables.len() != program.lookup_tables.len()
+        || tables
+            .iter()
+            .zip(&program.lookup_tables)
+            .any(|(table, compiled)| !Arc::ptr_eq(&table.points, &compiled.points))
+    {
+        return Err(Unsupported(
+            "a lookup table the program does not hold in source order".into(),
+        ));
+    }
+    if program.instructions.iter().any(
+        |instruction| matches!(instruction, Instruction::Sdt(index) if *index >= program.sdt_count),
+    ) {
+        return Err(Unsupported(
+            "an sdt occurrence outside the program's integral state".into(),
+        ));
+    }
+    let lanes = |map: &std::collections::HashMap<String, usize>| {
+        map.values().map(|index| index + 1).max().unwrap_or(0)
+    };
+    let mut layout = Layout {
+        nodes: lanes(&program.node_map),
+        branches: lanes(&program.branch_map),
+        sdt: program.sdt_count,
+        abandon: Abandon::Never,
+    };
+    let mut pool = Pool::default();
+    let mut knots = KnotPool::default();
+
+    let (value, sdt) = {
+        let mut lowering = Lowering::new(
+            program, dialect, domain, &mut pool, &mut knots, layout, &tables,
+        );
+        let value = lowering.vm()?;
+        lowering.builder.output(layout.value(), value);
+        let mut sdt = std::mem::take(&mut lowering.sdt);
+        sdt.sort_unstable();
+        (lowering.finish()?, sdt)
+    };
+
+    let linearize = {
+        let mut lowering = Lowering::new(
+            program, dialect, domain, &mut pool, &mut knots, layout, &tables,
+        );
+        let value = lowering.vm()?;
+        lowering.builder.output(layout.value(), value);
+        match lowering.walk(source)? {
+            Ok(walked) => {
+                let abandon = walked
+                    .abandon
+                    .map(|flag| (flag, lowering.builder.constant_value(flag)));
+                layout.abandon = match abandon {
+                    None | Some((_, Some(0.0))) => Abandon::Never,
+                    Some((_, Some(_))) => Abandon::Always,
+                    Some((_, None)) => Abandon::AtRuntime,
+                };
+                if let Some((flag, None)) = abandon {
+                    lowering.builder.output(layout.abandon_flag(), flag);
+                }
+                lowering.builder.output(layout.walked_value(), walked.value);
+                if layout.abandon != Abandon::Always {
+                    for (index, lane) in walked.lanes.iter().enumerate() {
+                        lowering
+                            .builder
+                            .output(layout.partials() + index, lane.node);
+                    }
+                }
+            }
+            Err(Abandoned) => layout.abandon = Abandon::Always,
+        }
+        lowering.finish()?
+    };
+
+    Ok(Lowered {
+        value,
+        linearize,
+        pool: pool.values,
+        knots: knots.tables,
+        layout,
+        sdt,
+    })
+}
+
+/// The lookup tables of `source` in the order the bytecode compiler stores
+/// them: after its input's, in post-order over every operand.
+fn table_order(source: &Expr) -> Vec<&LookupTable> {
+    fn visit<'a>(expr: &'a Expr, tables: &mut Vec<&'a LookupTable>) {
+        match expr {
+            Expr::LookupTable { input, table } => {
+                visit(input, tables);
+                tables.push(table);
+            }
+            Expr::Binary { left, right, .. } => {
+                visit(left, tables);
+                visit(right, tables);
+            }
+            Expr::Unary { operand, .. } => visit(operand, tables),
+            Expr::Function { args, .. } => args.iter().for_each(|arg| visit(arg, tables)),
+            Expr::Const(_)
+            | Expr::NodeVoltage(_)
+            | Expr::BranchCurrent(_)
+            | Expr::StringLiteral(_)
+            | Expr::Time
+            | Expr::Frequency
+            | Expr::Temperature
+            | Expr::ThermalVoltage
+            | Expr::Gmin => {}
+        }
+    }
+    let mut tables = Vec::new();
+    visit(source, &mut tables);
+    tables
+}
+
+/// The literals of one expression, each value once.
+#[derive(Default)]
+struct Pool {
+    slots: FxHashMap<u64, usize>,
+    values: Vec<f64>,
+}
+
+impl Pool {
+    fn slot(&mut self, value: f64) -> usize {
+        *self.slots.entry(value.to_bits()).or_insert_with(|| {
+            self.values.push(value);
+            self.values.len() - 1
+        })
+    }
+}
+
+/// The inline tables of literal knots of one expression, each once.
+#[derive(Default)]
+struct KnotPool {
+    indices: FxHashMap<Box<[u64]>, usize>,
+    tables: Vec<KnotTable>,
+}
+
+impl KnotPool {
+    fn index(&mut self, knots: &[f64]) -> usize {
+        let key = knots
+            .iter()
+            .map(|knot| knot.to_bits())
+            .collect::<Box<[u64]>>();
+        *self.indices.entry(key).or_insert_with(|| {
+            self.tables.push(KnotTable::new(knots));
+            self.tables.len() - 1
+        })
+    }
+}
+
+/// A derivative: the kernel value holding it, and whether that value is
+/// certainly ±0 or NaN, where the extended-range arithmetic is the plain one.
+#[derive(Clone, Copy, Debug)]
+struct Lane {
+    node: Node,
+    zero: bool,
+}
+
+/// What the derivative evaluator computes at one subexpression.
+struct Walked {
+    value: Node,
+    /// 1 where the evaluator abandons, 0 elsewhere; `None` where it never
+    /// does.
+    abandon: Option<Node>,
+    lanes: Vec<Lane>,
+}
+
+/// The evaluator abandons the derivative whatever the inputs.
+struct Abandoned;
+
+type Walk = Result<Walked, Abandoned>;
+
+struct Lowering<'a> {
+    builder: KernelBuilder,
+    program: &'a CompiledExpr,
+    dialect: ExpressionDialect,
+    domain: LogarithmDomain,
+    pool: &'a mut Pool,
+    knots: &'a mut KnotPool,
+    /// The values known when the kernel is built: literals, and their
+    /// negations.
+    literals: FxHashMap<Node, f64>,
+    layout: Layout,
+    tables: &'a [&'a LookupTable],
+    /// The `sdt` occurrences lowered so far.
+    sdt: Vec<usize>,
+}
+
+impl<'a> Lowering<'a> {
+    fn new(
+        program: &'a CompiledExpr,
+        dialect: ExpressionDialect,
+        domain: LogarithmDomain,
+        pool: &'a mut Pool,
+        knots: &'a mut KnotPool,
+        layout: Layout,
+        tables: &'a [&'a LookupTable],
+    ) -> Self {
+        Self {
+            builder: KernelBuilder::new(),
+            program,
+            dialect,
+            domain,
+            pool,
+            knots,
+            literals: FxHashMap::default(),
+            layout,
+            tables,
+            sdt: Vec::new(),
+        }
+    }
+
+    fn finish(self) -> Result<Kernel, Unsupported> {
+        self.builder
+            .finish()
+            .map_err(|error| Unsupported(format!("the kernel did not build: {error}")))
+    }
+
+    // ---- leaves ----
+
+    fn constant(&mut self, value: f64) -> Node {
+        self.builder.constant(value)
+    }
+
+    fn literal(&mut self, value: f64) -> Node {
+        let slot = self.pool.slot(value);
+        let node = self.builder.input(Input::Parameter(slot));
+        self.literals.insert(node, value);
+        node
+    }
+
+    /// A table function of `x` (and `dx`) over `knots`: against an inline
+    /// table of the instance's where every knot is a literal, otherwise with
+    /// the knots as operands.
+    fn table_call(
+        &mut self,
+        function: TableFunction,
+        leading: &[Node],
+        knots: &[Node],
+    ) -> Result<Node, Unsupported> {
+        let literal = knots
+            .iter()
+            .map(|knot| self.literals.get(knot).copied())
+            .collect::<Option<Vec<f64>>>();
+        let mut operands = Vec::with_capacity(leading.len() + knots.len() + 1);
+        match literal {
+            Some(values) => {
+                let index = self.knots.index(&values);
+                operands.push(self.constant(index as f64));
+                operands.extend_from_slice(leading);
+                self.call(SpiceFunction::Table(function, Knots::Instance), &operands)
+            }
+            None => {
+                operands.extend_from_slice(leading);
+                operands.extend_from_slice(knots);
+                self.call(SpiceFunction::Table(function, Knots::Operands), &operands)
+            }
+        }
+    }
+
+    fn variable(&mut self, slot: usize) -> Node {
+        self.builder.input(Input::Variable(slot))
+    }
+
+    fn call(&mut self, function: SpiceFunction, operands: &[Node]) -> Result<Node, Unsupported> {
+        let call = SpiceCall::new(function, operands.len()).ok_or_else(|| {
+            Unsupported(format!(
+                "{function:?} of {} operands has no compiled form",
+                operands.len()
+            ))
+        })?;
+        Ok(self.builder.call(call, operands))
+    }
+
+    fn compare(&mut self, comparison: Comparison, a: Node, b: Node) -> Node {
+        self.builder.compare(comparison, a, b)
+    }
+
+    fn compare_constant(&mut self, comparison: Comparison, a: Node, b: f64) -> Node {
+        let b = self.constant(b);
+        self.compare(comparison, a, b)
+    }
+
+    fn select_constants(&mut self, condition: Node, then: f64, otherwise: f64) -> Node {
+        let then = self.constant(then);
+        let otherwise = self.constant(otherwise);
+        self.builder.select(condition, then, otherwise)
+    }
+
+    // ---- the shared table ----
+
+    /// `op` of `args`, inlined where an exact IEEE sequence exists.
+    fn op(&mut self, op: SpiceOp, args: &[Node]) -> Node {
+        use Comparison::*;
+        let a = args[0];
+        let b = || args[1];
+        match op {
+            SpiceOp::Negate => {
+                let negated = self.builder.negate(a);
+                if let Some(value) = self.literals.get(&a).copied() {
+                    self.literals.insert(negated, -value);
+                }
+                negated
+            }
+            SpiceOp::Not => self.compare_constant(Equal, a, 0.0),
+            SpiceOp::Abs => self.builder.abs(a),
+            SpiceOp::Sqr => self.builder.multiply(a, a),
+            SpiceOp::Sign => self.ordered_sign(a),
+            SpiceOp::Stp => self.compare_constant(Greater, a, EXPR_ZERO_TOLERANCE),
+            SpiceOp::Ustep => {
+                let below = self.compare_constant(Less, a, 0.0);
+                let at = self.select_constants(below, 0.0, 0.5);
+                let above = self.compare_constant(Greater, a, 0.0);
+                let one = self.constant(1.0);
+                self.builder.select(above, one, at)
+            }
+            SpiceOp::U2 => {
+                let above = self.compare_constant(Greater, a, 1.0);
+                let one = self.constant(1.0);
+                let upper = self.builder.select(above, one, a);
+                let below = self.compare_constant(Less, a, 0.0);
+                let zero = self.constant(0.0);
+                self.builder.select(below, zero, upper)
+            }
+            SpiceOp::Eq0 => {
+                let magnitude = self.builder.abs(a);
+                self.compare_constant(Less, magnitude, EXPR_ZERO_TOLERANCE)
+            }
+            SpiceOp::Ne0 => {
+                let magnitude = self.builder.abs(a);
+                self.compare_constant(GreaterEqual, magnitude, EXPR_ZERO_TOLERANCE)
+            }
+            SpiceOp::Gt0 => self.compare_constant(Greater, a, 0.0),
+            SpiceOp::Lt0 => self.compare_constant(Less, a, 0.0),
+            SpiceOp::Ge0 => self.compare_constant(GreaterEqual, a, 0.0),
+            SpiceOp::Le0 => self.compare_constant(LessEqual, a, 0.0),
+            SpiceOp::Add => self.builder.add(a, b()),
+            SpiceOp::Subtract => self.builder.subtract(a, b()),
+            SpiceOp::Multiply => self.builder.multiply(a, b()),
+            SpiceOp::Divide => {
+                let quotient = self.builder.divide(a, b());
+                let defined = self.compare_constant(NotEqual, b(), 0.0);
+                let zero = self.constant(0.0);
+                self.builder.select(defined, quotient, zero)
+            }
+            SpiceOp::Less => self.compare(Less, a, b()),
+            SpiceOp::LessEqual => self.compare(LessEqual, a, b()),
+            SpiceOp::Greater => self.compare(Greater, a, b()),
+            SpiceOp::GreaterEqual => self.compare(GreaterEqual, a, b()),
+            SpiceOp::Equal | SpiceOp::NotEqual => {
+                let difference = self.builder.subtract(a, b());
+                let magnitude = self.builder.abs(difference);
+                let comparison = if op == SpiceOp::Equal {
+                    Less
+                } else {
+                    GreaterEqual
+                };
+                self.compare_constant(comparison, magnitude, EXPR_ZERO_TOLERANCE)
+            }
+            SpiceOp::And => {
+                let left = self.compare_constant(NotEqual, a, 0.0);
+                let right = self.compare_constant(NotEqual, b(), 0.0);
+                let zero = self.constant(0.0);
+                self.builder.select(left, right, zero)
+            }
+            SpiceOp::Or => {
+                let left = self.compare_constant(NotEqual, a, 0.0);
+                let right = self.compare_constant(NotEqual, b(), 0.0);
+                let one = self.constant(1.0);
+                self.builder.select(left, one, right)
+            }
+            SpiceOp::HspiceSign => {
+                let magnitude = self.builder.abs(a);
+                let sign = self.ordered_sign(b());
+                self.builder.multiply(magnitude, sign)
+            }
+            _ => self.builder.call(SpiceCall::op(op), args),
+        }
+    }
+
+    /// 1 above zero, -1 below it, 0 at either zero and at NaN.
+    fn ordered_sign(&mut self, a: Node) -> Node {
+        let below = self.compare_constant(Comparison::Less, a, 0.0);
+        let negative = self.select_constants(below, -1.0, 0.0);
+        let above = self.compare_constant(Comparison::Greater, a, 0.0);
+        let one = self.constant(1.0);
+        self.builder.select(above, one, negative)
+    }
+
+    fn op_of(&mut self, op: SpiceOp, args: &[Node]) -> Node {
+        debug_assert_eq!(args.len(), op.arity());
+        self.op(op, args)
+    }
+
+    // ---- the VM ----
+
+    /// The VM's raw value, and the `sdt` trial outputs it leaves.
+    fn vm(&mut self) -> Result<Node, Unsupported> {
+        let program = self.program;
+        let mut stack: Vec<Node> = Vec::new();
+        for (index, instruction) in program.instructions.iter().enumerate() {
+            match instruction {
+                Instruction::PushConst(value) => {
+                    let node = if program.small_signal_constants.contains(&index) {
+                        self.variable(variable::SMALL_SIGNAL)
+                    } else {
+                        self.literal(*value)
+                    };
+                    stack.push(node);
+                }
+                Instruction::PushTime => stack.push(self.variable(variable::TIME)),
+                Instruction::Dup => {
+                    let top = match stack.last() {
+                        Some(top) => *top,
+                        None => self.constant(0.0),
+                    };
+                    stack.push(top);
+                }
+                Instruction::PushFreq => stack.push(self.variable(variable::FREQUENCY)),
+                Instruction::PushTemperature => stack.push(self.variable(variable::TEMPERATURE)),
+                Instruction::PushThermalVoltage => {
+                    stack.push(self.variable(variable::THERMAL_VOLTAGE))
+                }
+                Instruction::PushGmin => stack.push(self.variable(variable::GMIN)),
+                Instruction::LoadVoltage(index) => {
+                    stack.push(self.builder.input(Input::Node(*index)))
+                }
+                Instruction::LoadCurrent(index) => {
+                    stack.push(self.builder.input(Input::Branch(*index)))
+                }
+                Instruction::Add => self.vm_binary(&mut stack, SpiceOp::Add),
+                Instruction::Sub => self.vm_binary(&mut stack, SpiceOp::Subtract),
+                Instruction::Mul => self.vm_binary(&mut stack, SpiceOp::Multiply),
+                Instruction::Div => self.vm_binary(&mut stack, SpiceOp::Divide),
+                Instruction::Pow | Instruction::FunctionPow => {
+                    self.vm_binary(&mut stack, SpiceOp::Pow)
+                }
+                Instruction::Lt => self.vm_binary(&mut stack, SpiceOp::Less),
+                Instruction::Le => self.vm_binary(&mut stack, SpiceOp::LessEqual),
+                Instruction::Gt => self.vm_binary(&mut stack, SpiceOp::Greater),
+                Instruction::Ge => self.vm_binary(&mut stack, SpiceOp::GreaterEqual),
+                Instruction::Eq => self.vm_binary(&mut stack, SpiceOp::Equal),
+                Instruction::Ne => self.vm_binary(&mut stack, SpiceOp::NotEqual),
+                Instruction::And => self.vm_binary(&mut stack, SpiceOp::And),
+                Instruction::Or => self.vm_binary(&mut stack, SpiceOp::Or),
+                Instruction::Neg => self.vm_unary(&mut stack, SpiceOp::Negate),
+                Instruction::Not => self.vm_unary(&mut stack, SpiceOp::Not),
+                Instruction::Abs => self.vm_unary(&mut stack, SpiceOp::Abs),
+                Instruction::Sqrt => self.vm_unary(&mut stack, SpiceOp::Sqrt),
+                Instruction::Exp => self.vm_unary(&mut stack, SpiceOp::Exp),
+                Instruction::Log => {
+                    let op = self.log_op();
+                    self.vm_unary(&mut stack, op)
+                }
+                Instruction::Ln => {
+                    let op = self.ln_op();
+                    self.vm_unary(&mut stack, op)
+                }
+                Instruction::Log10 => {
+                    let op = self.log10_op();
+                    self.vm_unary(&mut stack, op)
+                }
+                Instruction::Sin => self.vm_unary(&mut stack, SpiceOp::Sin),
+                Instruction::Cos => self.vm_unary(&mut stack, SpiceOp::Cos),
+                Instruction::Tan => self.vm_unary(&mut stack, SpiceOp::Tan),
+                Instruction::Asin => self.vm_unary(&mut stack, SpiceOp::Asin),
+                Instruction::Acos => self.vm_unary(&mut stack, SpiceOp::Acos),
+                Instruction::Atan => self.vm_unary(&mut stack, SpiceOp::Atan),
+                Instruction::Atan2 => self.vm_binary(&mut stack, SpiceOp::Atan2),
+                Instruction::Sinh => self.vm_unary(&mut stack, SpiceOp::Sinh),
+                Instruction::Cosh => self.vm_unary(&mut stack, SpiceOp::Cosh),
+                Instruction::Tanh => {
+                    let op = SpiceOp::tanh(self.dialect);
+                    self.vm_unary(&mut stack, op)
+                }
+                Instruction::Asinh => self.vm_unary(&mut stack, SpiceOp::Asinh),
+                Instruction::Acosh => self.vm_unary(&mut stack, SpiceOp::Acosh),
+                Instruction::Atanh => {
+                    let op = SpiceOp::atanh(self.dialect);
+                    self.vm_unary(&mut stack, op)
+                }
+                Instruction::Trunc => self.vm_unary(&mut stack, SpiceOp::Trunc),
+                Instruction::Floor => self.vm_unary(&mut stack, SpiceOp::Floor),
+                Instruction::Ceil => self.vm_unary(&mut stack, SpiceOp::Ceil),
+                Instruction::Round => self.vm_unary(&mut stack, SpiceOp::Round),
+                Instruction::Sqr => self.vm_unary(&mut stack, SpiceOp::Sqr),
+                Instruction::Sign => self.vm_unary(&mut stack, SpiceOp::Sign),
+                Instruction::HspiceSign => self.vm_binary(&mut stack, SpiceOp::HspiceSign),
+                Instruction::Uramp => self.vm_unary(&mut stack, SpiceOp::Uramp),
+                Instruction::Stp => self.vm_unary(&mut stack, SpiceOp::Stp),
+                Instruction::Ustep => self.vm_unary(&mut stack, SpiceOp::Ustep),
+                Instruction::U2 => self.vm_unary(&mut stack, SpiceOp::U2),
+                Instruction::Eq0 => self.vm_unary(&mut stack, SpiceOp::Eq0),
+                Instruction::Ne0 => self.vm_unary(&mut stack, SpiceOp::Ne0),
+                Instruction::Gt0 => self.vm_unary(&mut stack, SpiceOp::Gt0),
+                Instruction::Lt0 => self.vm_unary(&mut stack, SpiceOp::Lt0),
+                Instruction::Ge0 => self.vm_unary(&mut stack, SpiceOp::Ge0),
+                Instruction::Le0 => self.vm_unary(&mut stack, SpiceOp::Le0),
+                Instruction::Min(count) => self.vm_reduce(&mut stack, *count, SpiceOp::Min),
+                Instruction::Max(count) => self.vm_reduce(&mut stack, *count, SpiceOp::Max),
+                Instruction::Pwr => {
+                    let op = SpiceOp::pwr(self.dialect);
+                    self.vm_binary(&mut stack, op)
+                }
+                Instruction::Pwrs => self.vm_binary(&mut stack, SpiceOp::Pwrs),
+                Instruction::Mod => self.vm_binary(&mut stack, SpiceOp::Modulo),
+                Instruction::Table(count) | Instruction::Pwl(count) => {
+                    if *count >= 3 && stack.len() >= *count {
+                        let start = stack.len() - count;
+                        let function = if matches!(instruction, Instruction::Table(_)) {
+                            TableFunction::Table
+                        } else {
+                            TableFunction::Pwl
+                        };
+                        let args = stack.split_off(start);
+                        let result = self.table_call(function, &args[..1], &args[1..])?;
+                        stack.push(result);
+                    }
+                }
+                Instruction::LookupTable(table) => {
+                    if let Some(x) = stack.pop() {
+                        let result = if *table < self.program.lookup_tables.len() {
+                            self.lookup(LookupKind::Value, *table, x)?
+                        } else {
+                            self.constant(0.0)
+                        };
+                        stack.push(result);
+                    }
+                }
+                Instruction::SpicePulse(count)
+                | Instruction::SpiceSin(count)
+                | Instruction::SpiceExp(count)
+                | Instruction::SpiceSffm(count) => {
+                    if stack.len() >= *count {
+                        let waveform = match instruction {
+                            Instruction::SpicePulse(_) => SpiceWaveform::Pulse,
+                            Instruction::SpiceSin(_) => SpiceWaveform::Sin,
+                            Instruction::SpiceExp(_) => SpiceWaveform::Exp,
+                            _ => SpiceWaveform::Sffm,
+                        };
+                        let start = stack.len() - count;
+                        let mut operands = stack.split_off(start);
+                        // A count the waveform does not take reads 0, as in
+                        // the virtual machine.
+                        let result = if waveform.accepts(*count) {
+                            operands.push(self.variable(variable::TIME));
+                            self.call(SpiceFunction::Waveform(waveform), &operands)?
+                        } else {
+                            self.constant(0.0)
+                        };
+                        stack.push(result);
+                    }
+                }
+                Instruction::SeededRandom(function, count) => {
+                    let seed = if *count == 2 {
+                        match stack.pop() {
+                            Some(seed) => seed,
+                            None => self.constant(DEFAULT_RANDOM_SEED),
+                        }
+                    } else {
+                        self.constant(DEFAULT_RANDOM_SEED)
+                    };
+                    let x = match stack.pop() {
+                        Some(x) => x,
+                        None => self.constant(0.0),
+                    };
+                    let op = random_op(*function);
+                    let result = self.op_of(op, &[x, seed]);
+                    stack.push(result);
+                }
+                Instruction::Sdt(index) => {
+                    let input = match stack.pop() {
+                        Some(input) => input,
+                        None => self.constant(0.0),
+                    };
+                    let integral = self.sdt(*index, input);
+                    stack.push(integral);
+                }
+                Instruction::Limit(count) => match count {
+                    2 if stack.len() >= 2 => {
+                        let start = stack.len() - 2;
+                        let nominal = stack[start];
+                        stack.truncate(start);
+                        stack.push(nominal);
+                    }
+                    3 if stack.len() >= 3 => {
+                        let upper = stack.pop().expect("three operands");
+                        let lower = stack.pop().expect("three operands");
+                        let x = stack.pop().expect("three operands");
+                        let op = SpiceOp::limit(self.dialect);
+                        let result = self.op_of(op, &[x, lower, upper]);
+                        stack.push(result);
+                    }
+                    _ => {}
+                },
+                Instruction::IfElse => {
+                    if stack.len() >= 3 {
+                        let otherwise = stack.pop().expect("three operands");
+                        let then = stack.pop().expect("three operands");
+                        let condition = stack.pop().expect("three operands");
+                        stack.push(self.builder.select(condition, then, otherwise));
+                    }
+                }
+            }
+        }
+        Ok(match stack.pop() {
+            Some(value) => value,
+            None => self.constant(0.0),
+        })
+    }
+
+    fn vm_unary(&mut self, stack: &mut [Node], op: SpiceOp) {
+        if let Some(top) = stack.last_mut() {
+            let a = *top;
+            *top = self.op_of(op, &[a]);
+        }
+    }
+
+    fn vm_binary(&mut self, stack: &mut Vec<Node>, op: SpiceOp) {
+        if stack.len() >= 2 {
+            let b = stack.pop().expect("two operands");
+            let a = stack.pop().expect("two operands");
+            let result = self.op_of(op, &[a, b]);
+            stack.push(result);
+        }
+    }
+
+    fn vm_reduce(&mut self, stack: &mut Vec<Node>, count: usize, op: SpiceOp) {
+        if count == 0 || stack.len() < count {
+            return;
+        }
+        let start = stack.len() - count;
+        let operands = stack.split_off(start);
+        let mut result = operands[0];
+        for operand in &operands[1..] {
+            result = self.op_of(op, &[result, *operand]);
+        }
+        stack.push(result);
+    }
+
+    /// The trapezoidal step of `sdt` occurrence `index` at `input`: its
+    /// trial integral, with the trial input and integral as outputs.
+    fn sdt(&mut self, index: usize, input: Node) -> Node {
+        let base = variable::SDT + 3 * index;
+        let accepted_time = self.variable(base);
+        let accepted_input = self.variable(base + 1);
+        let accepted_integral = self.variable(base + 2);
+        let time = self.variable(variable::TIME);
+        // dt = 0 at time 0, else max(time - accepted_time, 0).
+        let elapsed = self.builder.subtract(time, accepted_time);
+        let forward = self.compare_constant(Comparison::Greater, elapsed, 0.0);
+        let zero = self.constant(0.0);
+        let step = self.builder.select(forward, elapsed, zero);
+        let at_origin = self.compare_constant(Comparison::Equal, time, 0.0);
+        let step = self.builder.select(at_origin, zero, step);
+        let sum = self.builder.add(accepted_input, input);
+        let half = self.constant(0.5);
+        let mean = self.builder.multiply(half, sum);
+        let area = self.builder.multiply(mean, step);
+        let integral = self.builder.add(accepted_integral, area);
+        let slot = self.layout.sdt_trial(index);
+        if !self.sdt.contains(&index) {
+            self.sdt.push(index);
+        }
+        self.builder.output(slot, input);
+        self.builder.output(slot + 1, integral);
+        integral
+    }
+
+    fn log_op(&self) -> SpiceOp {
+        if self.dialect == ExpressionDialect::Xyce {
+            self.log10_op()
+        } else {
+            self.ln_op()
+        }
+    }
+
+    fn ln_op(&self) -> SpiceOp {
+        SpiceOp::ln(self.domain)
+    }
+
+    fn log10_op(&self) -> SpiceOp {
+        SpiceOp::log10(self.domain)
+    }
+
+    fn lookup(&mut self, kind: LookupKind, table: usize, x: Node) -> Result<Node, Unsupported> {
+        let xyce = self.dialect == ExpressionDialect::Xyce;
+        let function = match (kind, xyce) {
+            (LookupKind::Value, false) => LookupFunction::Value,
+            (LookupKind::Value, true) => LookupFunction::ValueXyce,
+            (LookupKind::Slope, false) => LookupFunction::Slope,
+            (LookupKind::Slope, true) => LookupFunction::SlopeXyce,
+        };
+        let index = self.constant(table as f64);
+        self.call(SpiceFunction::Lookup(function), &[index, x])
+    }
+
+    // ---- the derivative evaluator ----
+
+    fn lanes(&self) -> usize {
+        self.layout.nodes + self.layout.branches
+    }
+
+    fn zero_lanes(&mut self) -> Vec<Lane> {
+        let zero = self.dconst(0.0);
+        vec![zero; self.lanes()]
+    }
+
+    fn dconst(&mut self, value: f64) -> Lane {
+        Lane {
+            node: self.constant(value),
+            zero: value == 0.0 || value.is_nan(),
+        }
+    }
+
+    /// A value read as a derivative operand.
+    fn dvalue(&self, node: Node) -> Lane {
+        Lane {
+            node,
+            zero: self
+                .builder
+                .constant_value(node)
+                .is_some_and(|value| value == 0.0 || value.is_nan()),
+        }
+    }
+
+    fn dneg(&mut self, a: Lane) -> Lane {
+        Lane {
+            node: self.builder.negate(a.node),
+            zero: a.zero,
+        }
+    }
+
+    /// `a op b` in the derivative's extended-range arithmetic.
+    fn scaled(&mut self, op: ScaledOp, a: Lane, b: Lane) -> Lane {
+        if a.zero || b.zero {
+            // An operand that is ±0 or NaN keeps the arithmetic on its plain
+            // path, which never leaves the ordinary doubles.
+            let node = match op {
+                ScaledOp::Add => self.builder.add(a.node, b.node),
+                ScaledOp::Mul => self.builder.multiply(a.node, b.node),
+                ScaledOp::Div => self.builder.divide(a.node, b.node),
+            };
+            let zero = match op {
+                ScaledOp::Add => a.zero && b.zero,
+                ScaledOp::Mul => true,
+                ScaledOp::Div => a.zero,
+            };
+            return Lane { node, zero };
+        }
+        let node = self.builder.call(SpiceCall::scaled(op), &[a.node, b.node]);
+        self.dvalue(node)
+    }
+
+    fn dadd(&mut self, a: Lane, b: Lane) -> Lane {
+        self.scaled(ScaledOp::Add, a, b)
+    }
+
+    fn dsub(&mut self, a: Lane, b: Lane) -> Lane {
+        let b = self.dneg(b);
+        self.dadd(a, b)
+    }
+
+    /// `d * v`, and so `v * d`.
+    fn dmul(&mut self, d: Lane, v: Node) -> Lane {
+        let v = self.dvalue(v);
+        self.scaled(ScaledOp::Mul, d, v)
+    }
+
+    fn dmul_constant(&mut self, d: Lane, v: f64) -> Lane {
+        let v = self.constant(v);
+        self.dmul(d, v)
+    }
+
+    fn ddiv(&mut self, d: Lane, v: Node) -> Lane {
+        let v = self.dvalue(v);
+        self.scaled(ScaledOp::Div, d, v)
+    }
+
+    fn dselect(&mut self, condition: Node, then: Lane, otherwise: Lane) -> Lane {
+        Lane {
+            node: self.builder.select(condition, then.node, otherwise.node),
+            zero: then.zero && otherwise.zero,
+        }
+    }
+
+    /// A checked derivative rule.
+    fn rule(&mut self, rule: SpiceRule, operands: &[Node]) -> Lane {
+        let node = self.builder.call(SpiceCall::rule(rule), operands);
+        self.dvalue(node)
+    }
+
+    /// `(d0·f0 + d1·f1) / (g0·h0 + g1·h1)`.
+    #[allow(clippy::too_many_arguments)]
+    fn product_ratio(
+        &mut self,
+        d0: Lane,
+        f0: Node,
+        d1: Lane,
+        f1: Node,
+        g0: Node,
+        h0: Node,
+        g1: Node,
+        h1: Node,
+    ) -> Lane {
+        self.rule(
+            SpiceRule::ProductRatio,
+            &[d0.node, f0, d1.node, f1, g0, h0, g1, h1],
+        )
+    }
+
+    /// Either abandon flag: 1 where either is nonzero, else 0.
+    fn or(&mut self, a: Option<Node>, b: Option<Node>) -> Option<Node> {
+        match (a, b) {
+            (None, flag) | (flag, None) => flag,
+            (Some(a), Some(b)) => match (
+                self.builder.constant_value(a),
+                self.builder.constant_value(b),
+            ) {
+                (Some(0.0), _) => Some(b),
+                (_, Some(0.0)) => Some(a),
+                (Some(_), _) => Some(a),
+                (_, Some(_)) => Some(b),
+                (None, None) => {
+                    let one = self.constant(1.0);
+                    Some(self.builder.select(a, one, b))
+                }
+            },
+        }
+    }
+
+    /// Per-lane `rule(lane)` over every lane of `lanes`.
+    fn map_lanes(
+        &mut self,
+        lanes: &[Lane],
+        mut rule: impl FnMut(&mut Self, Lane) -> Result<Lane, Unsupported>,
+    ) -> Result<Vec<Lane>, Unsupported> {
+        lanes.iter().map(|lane| rule(self, *lane)).collect()
+    }
+
+    /// The derivative evaluator at `expr`, for every Newton input at once:
+    /// what it computes, or that it abandons whatever the inputs.
+    fn walk(&mut self, expr: &Expr) -> Result<Walk, Unsupported> {
+        Ok(match expr {
+            Expr::Const(value) => {
+                let value = self.literal(*value);
+                self.leaf(value)
+            }
+            Expr::Time => {
+                let value = self.variable(variable::TIME);
+                self.leaf(value)
+            }
+            Expr::Frequency => {
+                let value = self.variable(variable::FREQUENCY);
+                self.leaf(value)
+            }
+            Expr::Temperature => {
+                let value = self.variable(variable::TEMPERATURE);
+                self.leaf(value)
+            }
+            Expr::ThermalVoltage => {
+                let value = self.variable(variable::THERMAL_VOLTAGE);
+                self.leaf(value)
+            }
+            Expr::Gmin => {
+                let value = self.variable(variable::GMIN);
+                self.leaf(value)
+            }
+            Expr::StringLiteral(_) => {
+                let value = self.constant(0.0);
+                self.leaf(value)
+            }
+            Expr::LookupTable { input, table } => {
+                let Ok(input) = self.walk(input)? else {
+                    return Ok(Err(Abandoned));
+                };
+                let index = self
+                    .tables
+                    .iter()
+                    .position(|candidate| std::ptr::eq(*candidate, table))
+                    .ok_or_else(|| Unsupported("a lookup table outside its program".into()))?;
+                let value = self.lookup(LookupKind::Value, index, input.value)?;
+                let slope = self.lookup(LookupKind::Slope, index, input.value)?;
+                let lanes = self.map_lanes(&input.lanes, |this, lane| {
+                    let still = this.compare_constant(Comparison::Equal, lane.node, 0.0);
+                    let zero = this.dconst(0.0);
+                    let carried = this.dmul(lane, slope);
+                    Ok(this.dselect(still, zero, carried))
+                })?;
+                Ok(Walked {
+                    value,
+                    abandon: input.abandon,
+                    lanes,
+                })
+            }
+            Expr::NodeVoltage(name) => match self.program.node_map.get(name) {
+                Some(&index) if index < self.layout.nodes => {
+                    let value = self.builder.input(Input::Node(index));
+                    Ok(self.input_leaf(value, index))
+                }
+                _ => Err(Abandoned),
+            },
+            Expr::BranchCurrent(name) => match self.program.branch_map.get(name) {
+                Some(&index) if index < self.layout.branches => {
+                    let value = self.builder.input(Input::Branch(index));
+                    let lane = self.layout.nodes + index;
+                    Ok(self.input_leaf(value, lane))
+                }
+                _ => Err(Abandoned),
+            },
+            Expr::Unary { op, operand } => {
+                let Ok(operand) = self.walk(operand)? else {
+                    return Ok(Err(Abandoned));
+                };
+                Ok(match op {
+                    UnaryOp::Neg => {
+                        let value = self.op_of(SpiceOp::Negate, &[operand.value]);
+                        let lanes =
+                            self.map_lanes(&operand.lanes, |this, lane| Ok(this.dneg(lane)))?;
+                        Walked {
+                            value,
+                            abandon: operand.abandon,
+                            lanes,
+                        }
+                    }
+                    UnaryOp::Not => {
+                        let value = self.op_of(SpiceOp::Not, &[operand.value]);
+                        Walked {
+                            value,
+                            abandon: operand.abandon,
+                            lanes: self.zero_lanes(),
+                        }
+                    }
+                })
+            }
+            Expr::Binary { op, left, right } => {
+                let Ok(left) = self.walk(left)? else {
+                    return Ok(Err(Abandoned));
+                };
+                let Ok(right) = self.walk(right)? else {
+                    return Ok(Err(Abandoned));
+                };
+                Ok(self.binary(*op, left, right))
+            }
+            Expr::Function { func, args } => self.function(*func, args)?,
+        })
+    }
+
+    fn leaf(&mut self, value: Node) -> Walk {
+        Ok(Walked {
+            value,
+            abandon: None,
+            lanes: self.zero_lanes(),
+        })
+    }
+
+    fn input_leaf(&mut self, value: Node, lane: usize) -> Walked {
+        let mut lanes = self.zero_lanes();
+        lanes[lane] = self.dconst(1.0);
+        Walked {
+            value,
+            abandon: None,
+            lanes,
+        }
+    }
+
+    /// `left op right` once both operands are walked.
+    fn binary(&mut self, op: BinaryOp, left: Walked, right: Walked) -> Walked {
+        let abandon = self.or(left.abandon, right.abandon);
+        let (l, r) = (left.value, right.value);
+        let pairs: Vec<(Lane, Lane)> = left.lanes.into_iter().zip(right.lanes).collect();
+        let (value, lanes) = match op {
+            BinaryOp::Add => {
+                let value = self.op_of(SpiceOp::Add, &[l, r]);
+                let lanes = pairs.iter().map(|(a, b)| self.dadd(*a, *b)).collect();
+                (value, lanes)
+            }
+            BinaryOp::Sub => {
+                let value = self.op_of(SpiceOp::Subtract, &[l, r]);
+                let lanes = pairs.iter().map(|(a, b)| self.dsub(*a, *b)).collect();
+                (value, lanes)
+            }
+            BinaryOp::Mul => {
+                let value = self.op_of(SpiceOp::Multiply, &[l, r]);
+                let lanes = pairs
+                    .iter()
+                    .map(|(a, b)| {
+                        let first = self.dmul(*a, r);
+                        let second = self.dmul(*b, l);
+                        self.dadd(first, second)
+                    })
+                    .collect();
+                (value, lanes)
+            }
+            BinaryOp::Div => {
+                let undefined = self.compare_constant(Comparison::Equal, r, 0.0);
+                let abandon = self.or(abandon, Some(undefined));
+                let value = self.op_of(SpiceOp::Divide, &[l, r]);
+                let zero = self.constant(0.0);
+                let lanes = pairs
+                    .iter()
+                    .map(|(a, b)| {
+                        let negated = self.dneg(*b);
+                        self.product_ratio(*a, r, negated, l, r, r, zero, zero)
+                    })
+                    .collect();
+                return Walked {
+                    value,
+                    abandon,
+                    lanes,
+                };
+            }
+            BinaryOp::Mod => return self.modulo(abandon, l, r, &pairs),
+            BinaryOp::Pow => return self.power(abandon, l, r, &pairs, PowerFunction::Pow),
+            BinaryOp::Lt => (self.op_of(SpiceOp::Less, &[l, r]), self.zero_lanes()),
+            BinaryOp::Le => (self.op_of(SpiceOp::LessEqual, &[l, r]), self.zero_lanes()),
+            BinaryOp::Gt => (self.op_of(SpiceOp::Greater, &[l, r]), self.zero_lanes()),
+            BinaryOp::Ge => (
+                self.op_of(SpiceOp::GreaterEqual, &[l, r]),
+                self.zero_lanes(),
+            ),
+            BinaryOp::Eq => (self.op_of(SpiceOp::Equal, &[l, r]), self.zero_lanes()),
+            BinaryOp::Ne => (self.op_of(SpiceOp::NotEqual, &[l, r]), self.zero_lanes()),
+            BinaryOp::And => (self.op_of(SpiceOp::And, &[l, r]), self.zero_lanes()),
+            BinaryOp::Or => (self.op_of(SpiceOp::Or, &[l, r]), self.zero_lanes()),
+        };
+        Walked {
+            value,
+            abandon,
+            lanes,
+        }
+    }
+
+    /// `mod(l, r)`, abandoned where `r` is zero.
+    fn modulo(
+        &mut self,
+        abandon: Option<Node>,
+        l: Node,
+        r: Node,
+        pairs: &[(Lane, Lane)],
+    ) -> Walked {
+        let undefined = self.compare_constant(Comparison::Equal, r, 0.0);
+        let abandon = self.or(abandon, Some(undefined));
+        let value = self.op_of(SpiceOp::Modulo, &[l, r]);
+        let ratio = self.builder.divide(l, r);
+        let quotient = self.op_of(SpiceOp::Trunc, &[ratio]);
+        let lanes = pairs
+            .iter()
+            .map(|(a, b)| {
+                let scaled = self.dmul(*b, quotient);
+                self.dsub(*a, scaled)
+            })
+            .collect();
+        Walked {
+            value,
+            abandon,
+            lanes,
+        }
+    }
+
+    /// A power function: the value the evaluator carries and the rule its
+    /// slope follows, by function and dialect.
+    fn power(
+        &mut self,
+        abandon: Option<Node>,
+        base: Node,
+        exponent: Node,
+        pairs: &[(Lane, Lane)],
+        function: PowerFunction,
+    ) -> Walked {
+        let xyce = self.dialect == ExpressionDialect::Xyce;
+        let (value, rule) = match (function, xyce) {
+            (PowerFunction::Pow, false) => (
+                self.op_of(SpiceOp::Pow, &[base, exponent]),
+                SpiceRule::PowDerivative,
+            ),
+            (PowerFunction::Pow | PowerFunction::Pwr, true) => (
+                self.op_of(SpiceOp::Pow, &[base, exponent]),
+                SpiceRule::PowDerivativeXyce,
+            ),
+            (PowerFunction::Pwr | PowerFunction::Pwrs, false) => (
+                self.signed_power(base, exponent),
+                SpiceRule::SignedPowerDerivative,
+            ),
+            // Xyce's `pwrs` keeps the VM's value at a zero base.
+            (PowerFunction::Pwrs, true) => {
+                let at_zero = self.compare_constant(Comparison::Equal, base, 0.0);
+                let operation = self.op_of(SpiceOp::Pwrs, &[base, exponent]);
+                let signed = self.signed_power(base, exponent);
+                (
+                    self.builder.select(at_zero, operation, signed),
+                    SpiceRule::SignedPowerDerivativeXyce,
+                )
+            }
+        };
+        let lanes = pairs
+            .iter()
+            .map(|(a, b)| self.rule(rule, &[base, a.node, exponent, b.node]))
+            .collect();
+        Walked {
+            value,
+            abandon,
+            lanes,
+        }
+    }
+
+    /// The evaluator's sign-preserving magnitude power, `±1 · |x|^y`. The
+    /// power of a magnitude is the plain one, so the table's `pow` computes
+    /// it.
+    fn signed_power(&mut self, base: Node, exponent: Node) -> Node {
+        let magnitude = self.builder.abs(base);
+        let power = self.op_of(SpiceOp::Pow, &[magnitude, exponent]);
+        let negative = self.compare_constant(Comparison::Less, base, 0.0);
+        let polarity = self.select_constants(negative, -1.0, 1.0);
+        self.builder.multiply(polarity, power)
+    }
+
+    /// Walk argument `index` of a function, as the evaluator's `eval_arg`
+    /// does: a missing argument abandons.
+    fn argument(&mut self, args: &[Expr], index: usize) -> Result<Walk, Unsupported> {
+        match args.get(index) {
+            Some(arg) => self.walk(arg),
+            None => Ok(Err(Abandoned)),
+        }
+    }
+
+    fn function(&mut self, func: Function, args: &[Expr]) -> Result<Walk, Unsupported> {
+        macro_rules! arg {
+            ($index:expr) => {
+                match self.argument(args, $index)? {
+                    Ok(walked) => walked,
+                    Err(Abandoned) => return Ok(Err(Abandoned)),
+                }
+            };
+        }
+        let dialect = self.dialect;
+        let xyce = dialect == ExpressionDialect::Xyce;
+        Ok(Ok(match func {
+            Function::Abs => {
+                let x = arg!(0);
+                let value = self.op_of(SpiceOp::Abs, &[x.value]);
+                let sign = self.call(SpiceFunction::Local(LocalFunction::Signum), &[x.value])?;
+                let lanes = self.map_lanes(&x.lanes, |this, lane| Ok(this.dmul(lane, sign)))?;
+                Walked {
+                    value,
+                    abandon: x.abandon,
+                    lanes,
+                }
+            }
+            Function::Sqrt => {
+                let x = arg!(0);
+                let value = self.op_of(SpiceOp::Sqrt, &[x.value]);
+                let at_zero = self.compare_constant(Comparison::Equal, value, 0.0);
+                let lanes = self.map_lanes(&x.lanes, |this, lane| {
+                    let half = this.dmul_constant(lane, 0.5);
+                    let slope = this.ddiv(half, value);
+                    let zero = this.dconst(0.0);
+                    Ok(this.dselect(at_zero, zero, slope))
+                })?;
+                Walked {
+                    value,
+                    abandon: x.abandon,
+                    lanes,
+                }
+            }
+            Function::Exp => {
+                let x = arg!(0);
+                let value = self.op_of(SpiceOp::Exp, &[x.value]);
+                self.slope_rule(x, value, value)
+            }
+            Function::Log | Function::Ln | Function::Log10 => {
+                let x = arg!(0);
+                let base10 = match func {
+                    Function::Log => xyce,
+                    Function::Log10 => true,
+                    _ => false,
+                };
+                let op = if base10 {
+                    self.log10_op()
+                } else {
+                    self.ln_op()
+                };
+                let value = self.op_of(op, &[x.value]);
+                let clamped = self.logarithm_argument(x.value);
+                let ln10 = self.constant(std::f64::consts::LN_10);
+                let lanes = self.map_lanes(&x.lanes, |this, lane| {
+                    let slope = this.ddiv(lane, clamped);
+                    Ok(if base10 {
+                        this.ddiv(slope, ln10)
+                    } else {
+                        slope
+                    })
+                })?;
+                Walked {
+                    value,
+                    abandon: x.abandon,
+                    lanes,
+                }
+            }
+            Function::Sin => {
+                let x = arg!(0);
+                let value = self.op_of(SpiceOp::Sin, &[x.value]);
+                let slope = self.op_of(SpiceOp::Cos, &[x.value]);
+                self.slope_rule(x, value, slope)
+            }
+            Function::Cos => {
+                let x = arg!(0);
+                let value = self.op_of(SpiceOp::Cos, &[x.value]);
+                let sine = self.op_of(SpiceOp::Sin, &[x.value]);
+                let slope = self.builder.negate(sine);
+                self.slope_rule(x, value, slope)
+            }
+            Function::Tan => {
+                let x = arg!(0);
+                let value = self.op_of(SpiceOp::Tan, &[x.value]);
+                let cosine = self.op_of(SpiceOp::Cos, &[x.value]);
+                let square = self.builder.multiply(cosine, cosine);
+                let one = self.constant(1.0);
+                let slope = self.builder.divide(one, square);
+                self.slope_rule(x, value, slope)
+            }
+            Function::Asin | Function::Acos => {
+                let x = arg!(0);
+                let op = if func == Function::Asin {
+                    SpiceOp::Asin
+                } else {
+                    SpiceOp::Acos
+                };
+                let value = self.op_of(op, &[x.value]);
+                let square = self.builder.multiply(x.value, x.value);
+                let one = self.constant(1.0);
+                let complement = self.builder.subtract(one, square);
+                let root = self.builder.sqrt(complement);
+                let numerator = self.constant(if func == Function::Asin { 1.0 } else { -1.0 });
+                let slope = self.builder.divide(numerator, root);
+                self.slope_rule(x, value, slope)
+            }
+            Function::Atan => {
+                let x = arg!(0);
+                let value = self.op_of(SpiceOp::Atan, &[x.value]);
+                let one = self.constant(1.0);
+                let zero = self.dconst(0.0);
+                let lanes = self.map_lanes(&x.lanes, |this, lane| {
+                    Ok(this.product_ratio(lane, one, zero, zero.node, one, one, x.value, x.value))
+                })?;
+                Walked {
+                    value,
+                    abandon: x.abandon,
+                    lanes,
+                }
+            }
+            Function::Atan2 => {
+                let y = arg!(0);
+                let x = arg!(1);
+                let x_zero = self.compare_constant(Comparison::Equal, x.value, 0.0);
+                let y_zero = self.compare_constant(Comparison::Equal, y.value, 0.0);
+                let zero = self.constant(0.0);
+                let undefined = self.builder.select(x_zero, y_zero, zero);
+                let abandon = self.or(y.abandon, x.abandon);
+                let abandon = self.or(abandon, Some(undefined));
+                let value = self.op_of(SpiceOp::Atan2, &[y.value, x.value]);
+                let mut lanes = Vec::with_capacity(y.lanes.len());
+                for (dy, dx) in y.lanes.iter().zip(&x.lanes) {
+                    let negated = self.dneg(*dx);
+                    lanes.push(self.product_ratio(
+                        *dy, x.value, negated, y.value, x.value, x.value, y.value, y.value,
+                    ));
+                }
+                Walked {
+                    value,
+                    abandon,
+                    lanes,
+                }
+            }
+            Function::Sinh => {
+                let x = arg!(0);
+                let value = self.op_of(SpiceOp::Sinh, &[x.value]);
+                let slope = self.op_of(SpiceOp::Cosh, &[x.value]);
+                self.slope_rule(x, value, slope)
+            }
+            Function::Cosh => {
+                let x = arg!(0);
+                let value = self.op_of(SpiceOp::Cosh, &[x.value]);
+                let slope = self.op_of(SpiceOp::Sinh, &[x.value]);
+                self.slope_rule(x, value, slope)
+            }
+            Function::Tanh if xyce => {
+                let x = arg!(0);
+                let value = self.op_of(SpiceOp::XyceTanh, &[x.value]);
+                let above = self.compare_constant(
+                    Comparison::GreaterEqual,
+                    x.value,
+                    -XYCE_TANH_SATURATION_THRESHOLD,
+                );
+                let below = self.compare_constant(
+                    Comparison::LessEqual,
+                    x.value,
+                    XYCE_TANH_SATURATION_THRESHOLD,
+                );
+                let zero = self.constant(0.0);
+                let inside = self.builder.select(above, below, zero);
+                let cosh = self.op_of(SpiceOp::Cosh, &[x.value]);
+                let square = self.builder.multiply(cosh, cosh);
+                let lanes = self.map_lanes(&x.lanes, |this, lane| {
+                    let slope = this.ddiv(lane, square);
+                    let zero = this.dconst(0.0);
+                    Ok(this.dselect(inside, slope, zero))
+                })?;
+                Walked {
+                    value,
+                    abandon: x.abandon,
+                    lanes,
+                }
+            }
+            Function::Tanh => {
+                let x = arg!(0);
+                let value = self.op_of(SpiceOp::Tanh, &[x.value]);
+                let magnitude = self.builder.abs(x.value);
+                let minus_two = self.constant(-2.0);
+                let argument = self.builder.multiply(minus_two, magnitude);
+                let decay = self.op_of(SpiceOp::Exp, &[argument]);
+                let one = self.constant(1.0);
+                let denominator = self.builder.add(one, decay);
+                let lanes = self.map_lanes(&x.lanes, |this, lane| {
+                    let scaled = this.dmul_constant(lane, 4.0);
+                    let once = this.ddiv(scaled, denominator);
+                    let twice = this.ddiv(once, denominator);
+                    Ok(this.rule(SpiceRule::MultiplyExp, &[twice.node, argument]))
+                })?;
+                Walked {
+                    value,
+                    abandon: x.abandon,
+                    lanes,
+                }
+            }
+            Function::Asinh => {
+                let x = arg!(0);
+                let value = self.op_of(SpiceOp::Asinh, &[x.value]);
+                let hypot = self.call(SpiceFunction::Local(LocalFunction::Hypot1), &[x.value])?;
+                let lanes = self.map_lanes(&x.lanes, |this, lane| Ok(this.ddiv(lane, hypot)))?;
+                Walked {
+                    value,
+                    abandon: x.abandon,
+                    lanes,
+                }
+            }
+            Function::Acosh => {
+                let x = arg!(0);
+                let value = self.op_of(SpiceOp::Acosh, &[x.value]);
+                let one = self.constant(1.0);
+                let below = self.builder.subtract(x.value, one);
+                let below = self.builder.sqrt(below);
+                let above = self.builder.add(x.value, one);
+                let above = self.builder.sqrt(above);
+                let lanes = self.map_lanes(&x.lanes, |this, lane| {
+                    let once = this.ddiv(lane, below);
+                    Ok(this.ddiv(once, above))
+                })?;
+                Walked {
+                    value,
+                    abandon: x.abandon,
+                    lanes,
+                }
+            }
+            Function::Atanh => {
+                let x = arg!(0);
+                let op = SpiceOp::atanh(dialect);
+                let value = self.op_of(op, &[x.value]);
+                let one = self.constant(1.0);
+                let square = self.builder.multiply(x.value, x.value);
+                let complement = self.builder.subtract(one, square);
+                let inside = if xyce {
+                    let lower = self.compare_constant(
+                        Comparison::GreaterEqual,
+                        x.value,
+                        XYCE_ATANH_EPSILON - 1.0,
+                    );
+                    let upper = self.compare_constant(
+                        Comparison::LessEqual,
+                        x.value,
+                        1.0 - XYCE_ATANH_EPSILON,
+                    );
+                    let zero = self.constant(0.0);
+                    Some(self.builder.select(lower, upper, zero))
+                } else {
+                    None
+                };
+                let lanes = self.map_lanes(&x.lanes, |this, lane| {
+                    let slope = this.ddiv(lane, complement);
+                    Ok(match inside {
+                        Some(inside) => {
+                            let zero = this.dconst(0.0);
+                            this.dselect(inside, slope, zero)
+                        }
+                        None => slope,
+                    })
+                })?;
+                Walked {
+                    value,
+                    abandon: x.abandon,
+                    lanes,
+                }
+            }
+            Function::Trunc
+            | Function::Floor
+            | Function::Ceil
+            | Function::Round
+            | Function::Sign
+            | Function::Stp
+            | Function::Ustep
+            | Function::Eq0
+            | Function::Ne0
+            | Function::Gt0
+            | Function::Lt0
+            | Function::Ge0
+            | Function::Le0 => {
+                let x = arg!(0);
+                let op = match func {
+                    Function::Trunc => SpiceOp::Trunc,
+                    Function::Floor => SpiceOp::Floor,
+                    Function::Ceil => SpiceOp::Ceil,
+                    Function::Round => SpiceOp::Round,
+                    Function::Sign => SpiceOp::Sign,
+                    Function::Stp => SpiceOp::Stp,
+                    Function::Ustep => SpiceOp::Ustep,
+                    Function::Eq0 => SpiceOp::Eq0,
+                    Function::Ne0 => SpiceOp::Ne0,
+                    Function::Gt0 => SpiceOp::Gt0,
+                    Function::Lt0 => SpiceOp::Lt0,
+                    Function::Ge0 => SpiceOp::Ge0,
+                    _ => SpiceOp::Le0,
+                };
+                let value = self.op_of(op, &[x.value]);
+                Walked {
+                    value,
+                    abandon: x.abandon,
+                    lanes: self.zero_lanes(),
+                }
+            }
+            Function::Sqr => {
+                let x = arg!(0);
+                let value = self.op_of(SpiceOp::Sqr, &[x.value]);
+                let lanes = self.map_lanes(&x.lanes, |this, lane| {
+                    let doubled = this.dmul_constant(lane, 2.0);
+                    Ok(this.dmul(doubled, x.value))
+                })?;
+                Walked {
+                    value,
+                    abandon: x.abandon,
+                    lanes,
+                }
+            }
+            Function::Pwr | Function::Pwrs | Function::Pow => {
+                let base = arg!(0);
+                let exponent = arg!(1);
+                let abandon = self.or(base.abandon, exponent.abandon);
+                let pairs: Vec<(Lane, Lane)> = base
+                    .lanes
+                    .iter()
+                    .copied()
+                    .zip(exponent.lanes.iter().copied())
+                    .collect();
+                let function = match func {
+                    Function::Pwr => PowerFunction::Pwr,
+                    Function::Pwrs => PowerFunction::Pwrs,
+                    _ => PowerFunction::Pow,
+                };
+                self.power(abandon, base.value, exponent.value, &pairs, function)
+            }
+            Function::Limit => match args.len() {
+                2 => arg!(0),
+                3 => {
+                    let x = arg!(0);
+                    let lower = arg!(1);
+                    let upper = arg!(2);
+                    let abandon = self.or(x.abandon, lower.abandon);
+                    let abandon = self.or(abandon, upper.abandon);
+                    let operands = [x.value, lower.value, upper.value];
+                    let value = self.op_of(SpiceOp::limit(dialect), &operands);
+                    let retains = if xyce {
+                        LocalFunction::LimitRetainsXyce
+                    } else {
+                        LocalFunction::LimitRetains
+                    };
+                    let retains = self.call(SpiceFunction::Local(retains), &operands)?;
+                    let lanes = self.map_lanes(&x.lanes, |this, lane| {
+                        let zero = this.dconst(0.0);
+                        Ok(this.dselect(retains, lane, zero))
+                    })?;
+                    Walked {
+                        value,
+                        abandon,
+                        lanes,
+                    }
+                }
+                _ => return Ok(Err(Abandoned)),
+            },
+            Function::Min | Function::Max => {
+                let mut best = arg!(0);
+                let comparison = if func == Function::Min {
+                    Comparison::Less
+                } else {
+                    Comparison::Greater
+                };
+                for index in 1..args.len() {
+                    let candidate = arg!(index);
+                    let better = self.compare(comparison, candidate.value, best.value);
+                    let abandon = self.or(best.abandon, candidate.abandon);
+                    let value = self.builder.select(better, candidate.value, best.value);
+                    let lanes = best
+                        .lanes
+                        .iter()
+                        .zip(&candidate.lanes)
+                        .map(|(kept, taken)| self.dselect(better, *taken, *kept))
+                        .collect();
+                    best = Walked {
+                        value,
+                        abandon,
+                        lanes,
+                    };
+                }
+                best
+            }
+            Function::HspiceSign => {
+                let magnitude = arg!(0);
+                let polarity = arg!(1);
+                let abandon = self.or(magnitude.abandon, polarity.abandon);
+                let value = self.op_of(SpiceOp::HspiceSign, &[magnitude.value, polarity.value]);
+                let sign = self.ordered_sign(polarity.value);
+                let nonnegative =
+                    self.compare_constant(Comparison::GreaterEqual, magnitude.value, 0.0);
+                let lanes = self.map_lanes(&magnitude.lanes, |this, lane| {
+                    let negated = this.dneg(lane);
+                    let oriented = this.dselect(nonnegative, lane, negated);
+                    Ok(this.dmul(oriented, sign))
+                })?;
+                Walked {
+                    value,
+                    abandon,
+                    lanes,
+                }
+            }
+            Function::Uramp => {
+                let x = arg!(0);
+                let value = self.op_of(SpiceOp::Uramp, &[x.value]);
+                let rising = self.compare_constant(Comparison::Greater, x.value, 0.0);
+                let lanes = self.map_lanes(&x.lanes, |this, lane| {
+                    let zero = this.dconst(0.0);
+                    Ok(this.dselect(rising, lane, zero))
+                })?;
+                Walked {
+                    value,
+                    abandon: x.abandon,
+                    lanes,
+                }
+            }
+            Function::U2 => {
+                let x = arg!(0);
+                let value = self.op_of(SpiceOp::U2, &[x.value]);
+                let above = self.compare_constant(Comparison::Greater, x.value, 0.0);
+                let below = self.compare_constant(Comparison::Less, x.value, 1.0);
+                let zero = self.constant(0.0);
+                let inside = self.builder.select(above, below, zero);
+                let lanes = self.map_lanes(&x.lanes, |this, lane| {
+                    let zero = this.dconst(0.0);
+                    Ok(this.dselect(inside, lane, zero))
+                })?;
+                Walked {
+                    value,
+                    abandon: x.abandon,
+                    lanes,
+                }
+            }
+            Function::Mod => {
+                let left = arg!(0);
+                let right = arg!(1);
+                let abandon = self.or(left.abandon, right.abandon);
+                let pairs: Vec<(Lane, Lane)> = left
+                    .lanes
+                    .iter()
+                    .copied()
+                    .zip(right.lanes.iter().copied())
+                    .collect();
+                self.modulo(abandon, left.value, right.value, &pairs)
+            }
+            Function::Table | Function::Pwl => {
+                if args.len() < 3 {
+                    return Ok(Err(Abandoned));
+                }
+                let x = arg!(0);
+                let mut abandon = x.abandon;
+                let mut knots = Vec::with_capacity(args.len() - 1);
+                for pair in args[1..].chunks(2) {
+                    if pair.len() < 2 {
+                        return Ok(Err(Abandoned));
+                    }
+                    let Ok(px) = self.walk(&pair[0])? else {
+                        return Ok(Err(Abandoned));
+                    };
+                    let Ok(py) = self.walk(&pair[1])? else {
+                        return Ok(Err(Abandoned));
+                    };
+                    abandon = self.or(abandon, px.abandon);
+                    abandon = self.or(abandon, py.abandon);
+                    knots.push(px.value);
+                    knots.push(py.value);
+                }
+                let (walked, derivative) = if func == Function::Table {
+                    (TableFunction::TableWalk, TableFunction::TableDerivative)
+                } else {
+                    (TableFunction::PwlWalk, TableFunction::PwlDerivative)
+                };
+                let value = self.table_call(walked, &[x.value], &knots)?;
+                let mut lanes = Vec::with_capacity(x.lanes.len());
+                for lane in &x.lanes {
+                    let node = self.table_call(derivative, &[x.value, lane.node], &knots)?;
+                    lanes.push(self.dvalue(node));
+                }
+                Walked {
+                    value,
+                    abandon,
+                    lanes,
+                }
+            }
+            Function::TableFile
+            | Function::FastTable
+            | Function::FastTableFile
+            | Function::Cubic
+            | Function::CubicFile
+            | Function::Akima
+            | Function::AkimaFile
+            | Function::Wodicka
+            | Function::WodickaFile
+            | Function::Barycentric
+            | Function::BarycentricFile => {
+                let value = self.constant(0.0);
+                return Ok(self.leaf(value));
+            }
+            Function::Sdt
+            | Function::SpicePulse
+            | Function::SpiceSin
+            | Function::SpiceExp
+            | Function::SpiceSffm => return Ok(Err(Abandoned)),
+            Function::SmallSig => {
+                let value = self.variable(variable::SMALL_SIGNAL);
+                return Ok(self.leaf(value));
+            }
+            Function::Rand | Function::Random | Function::White => {
+                let x = arg!(0);
+                let (seed, abandon) = if args.len() == 2 {
+                    let seed = arg!(1);
+                    (seed.value, self.or(x.abandon, seed.abandon))
+                } else {
+                    (self.constant(DEFAULT_RANDOM_SEED), x.abandon)
+                };
+                let value = self.op_of(random_op(func), &[x.value, seed]);
+                let slope = match func {
+                    Function::Rand => LocalFunction::RandSlope,
+                    Function::Random => LocalFunction::RandomSlope,
+                    _ => LocalFunction::WhiteSlope,
+                };
+                let slope = self.call(SpiceFunction::Local(slope), &[x.value, seed])?;
+                let lanes = self.map_lanes(&x.lanes, |this, lane| Ok(this.dmul(lane, slope)))?;
+                Walked {
+                    value,
+                    abandon,
+                    lanes,
+                }
+            }
+            Function::If => {
+                let condition = arg!(0);
+                let then = self.argument(args, 1)?;
+                let otherwise = self.argument(args, 2)?;
+                let (then, otherwise) = (self.arm(then), self.arm(otherwise));
+                let value = self
+                    .builder
+                    .select(condition.value, then.value, otherwise.value);
+                let arm_abandon = match (then.abandon, otherwise.abandon) {
+                    (None, None) => None,
+                    (then_flag, otherwise_flag) => {
+                        let zero = self.constant(0.0);
+                        Some(self.builder.select(
+                            condition.value,
+                            then_flag.unwrap_or(zero),
+                            otherwise_flag.unwrap_or(zero),
+                        ))
+                    }
+                };
+                let abandon = self.or(condition.abandon, arm_abandon);
+                let lanes = then
+                    .lanes
+                    .iter()
+                    .zip(&otherwise.lanes)
+                    .map(|(a, b)| self.dselect(condition.value, *a, *b))
+                    .collect();
+                Walked {
+                    value,
+                    abandon,
+                    lanes,
+                }
+            }
+        }))
+    }
+
+    /// An `if` arm as its select reads it: an arm the evaluator abandons
+    /// abandons where it is taken.
+    fn arm(&mut self, walk: Walk) -> Walked {
+        match walk {
+            Ok(walked) => walked,
+            Err(Abandoned) => {
+                let one = self.constant(1.0);
+                Walked {
+                    value: self.constant(0.0),
+                    abandon: Some(one),
+                    lanes: self.zero_lanes(),
+                }
+            }
+        }
+    }
+
+    /// The argument a logarithm takes of `x` in the lowering's domain: `x`
+    /// raised to the smallest argument (NaN included), and NaN below zero in
+    /// the IEEE domain.
+    fn logarithm_argument(&mut self, x: Node) -> Node {
+        let inside = self.compare_constant(Comparison::GreaterEqual, x, LOGARITHM_MIN_ARGUMENT);
+        let floor = self.constant(LOGARITHM_MIN_ARGUMENT);
+        let guarded = self.builder.select(inside, x, floor);
+        match self.domain {
+            LogarithmDomain::Guarded => guarded,
+            LogarithmDomain::Ieee => {
+                let negative = self.compare_constant(Comparison::Less, x, 0.0);
+                let nan = self.constant(f64::NAN);
+                self.builder.select(negative, nan, guarded)
+            }
+        }
+    }
+
+    /// `value` and its slope `slope`, carried as `slope · d` on every lane.
+    fn slope_rule(&mut self, x: Walked, value: Node, slope: Node) -> Walked {
+        let lanes = x.lanes.iter().map(|lane| self.dmul(*lane, slope)).collect();
+        Walked {
+            value,
+            abandon: x.abandon,
+            lanes,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PowerFunction {
+    Pow,
+    Pwr,
+    Pwrs,
+}
+
+#[derive(Clone, Copy)]
+enum LookupKind {
+    Value,
+    Slope,
+}
+
+fn random_op(function: Function) -> SpiceOp {
+    match function {
+        Function::Rand => SpiceOp::Rand,
+        Function::Random => SpiceOp::Random,
+        _ => SpiceOp::White,
+    }
+}

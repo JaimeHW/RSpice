@@ -78,7 +78,13 @@ mod dc;
 mod dcmatch;
 mod distortion;
 mod exact_constraints;
+#[cfg(feature = "veriloga-native")]
+mod expr_kernel;
 use crate::analysis::error;
+/// Whether circuits built on this thread get compiled behavioural kernels.
+#[cfg(feature = "veriloga-native")]
+#[doc(hidden)]
+pub use expr_kernel::set_behavioral_kernels;
 mod hb;
 mod health;
 mod matrix;

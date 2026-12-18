@@ -7142,6 +7142,20 @@ impl Engine {
             .circuit
             .configure_analog_hdl(&self.config.hdl, &self.hdl_run_files)
             .map_err(SimulationError::Circuit)?;
+        #[cfg(feature = "veriloga-native")]
+        super::expr_kernel::install_behavioral_kernels(&mut built.circuit.behavioral_sources)
+            .map_err(|(source, unsupported)| {
+                SimulationError::from(
+                    crate::analysis::error::UnsupportedCapabilityError::new(
+                        "behavioral.compiled_expression",
+                        format!(
+                            "Behavioural source {source} has an expression RSpice cannot compile: {}.",
+                            unsupported.0
+                        ),
+                    )
+                    .for_instance(source),
+                )
+            })?;
         if default_ports.is_empty()
             && (transient_stop_time.is_none() || !stop_time_reshapes(&built.circuit))
         {

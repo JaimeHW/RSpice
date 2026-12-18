@@ -1,0 +1,831 @@
+//! The compiled kernels against the evaluators they stand in for, bit for
+//! bit: the bytecode VM's raw value and `sdt` state, and the derivative
+//! evaluator's value, abandonment and every Newton partial.
+
+use super::install::{Site, install};
+use super::set_behavioral_kernels;
+use crate::config::ExpressionDialect;
+use crate::expr::behavioral_derivative::{
+    BehavioralDerivativeContext, DerivativeTarget, eval_behavioral_expr_with_derivative,
+};
+use crate::expr::{
+    AcceptedSdtState, BinaryOp, CompiledExpr, Context, Derivative, Expr, Function, Instruction,
+    LogarithmDomain, LookupInterpolation, LookupTable, Partials, UnaryOp, Vm, compile,
+    compile_shared, normalize_expression_boundary,
+};
+use std::sync::Arc;
+
+const DIALECTS: [ExpressionDialect; 2] = [ExpressionDialect::Ngspice, ExpressionDialect::Xyce];
+const DOMAINS: [LogarithmDomain; 2] = [LogarithmDomain::Guarded, LogarithmDomain::Ieee];
+const NODES: [&str; 3] = ["a", "b", "c"];
+const BRANCHES: [&str; 2] = ["v1", "v2"];
+
+/// Operand values that sit on an edge of some function: signed zeros,
+/// infinities, NaN, the ends of the normal range, the tolerance and
+/// saturation thresholds, the logarithm floor and the domain edges.
+const EDGES: &[f64] = &[
+    0.0,
+    -0.0,
+    1.0,
+    -1.0,
+    0.5,
+    -0.5,
+    2.0,
+    -2.0,
+    3.0,
+    -3.0,
+    0.25,
+    1.0 / 3.0,
+    1e-12,
+    -1e-12,
+    1e-13,
+    1e-38,
+    1e-300,
+    -1e-300,
+    1e300,
+    -1e300,
+    f64::MIN_POSITIVE,
+    5e-324,
+    f64::MAX,
+    -f64::MAX,
+    f64::INFINITY,
+    f64::NEG_INFINITY,
+    f64::NAN,
+    20.0,
+    -20.0,
+    21.0,
+    0.999_999_999_999,
+    710.0,
+    -710.0,
+    1e154,
+];
+
+/// A xorshift stream: reproducible, and enough for operand coverage.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, count: usize) -> usize {
+        (self.next() % count as u64) as usize
+    }
+
+    fn chance(&mut self, numerator: u64, denominator: u64) -> bool {
+        self.next() % denominator < numerator
+    }
+
+    fn unit(&mut self) -> f64 {
+        (self.next() >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    /// An edge one time in three, otherwise a value of either sign spread
+    /// over a few decades around one, or a small one.
+    fn value(&mut self) -> f64 {
+        match self.below(6) {
+            0 | 1 => EDGES[self.below(EDGES.len())],
+            2 => (self.unit() - 0.5) * 10.0,
+            3 => (self.unit() - 0.5) * 2.4,
+            _ => {
+                let magnitude = 10f64.powf(self.unit() * 12.0 - 6.0);
+                if self.chance(1, 2) {
+                    magnitude
+                } else {
+                    -magnitude
+                }
+            }
+        }
+    }
+
+    fn input(&mut self) -> f64 {
+        if self.chance(1, 8) {
+            EDGES[self.below(EDGES.len())]
+        } else {
+            (self.unit() - 0.5) * 6.0
+        }
+    }
+}
+
+const UNARY: &[Function] = &[
+    Function::Abs,
+    Function::Sqrt,
+    Function::Exp,
+    Function::Log,
+    Function::Ln,
+    Function::Log10,
+    Function::Sin,
+    Function::Cos,
+    Function::Tan,
+    Function::Asin,
+    Function::Acos,
+    Function::Atan,
+    Function::Sinh,
+    Function::Cosh,
+    Function::Tanh,
+    Function::Asinh,
+    Function::Acosh,
+    Function::Atanh,
+    Function::Trunc,
+    Function::Floor,
+    Function::Ceil,
+    Function::Round,
+    Function::Sqr,
+    Function::Sign,
+    Function::Uramp,
+    Function::Stp,
+    Function::Ustep,
+    Function::U2,
+    Function::Eq0,
+    Function::Ne0,
+    Function::Gt0,
+    Function::Lt0,
+    Function::Ge0,
+    Function::Le0,
+    Function::Sdt,
+];
+
+const BINARY: &[Function] = &[
+    Function::Atan2,
+    Function::Pwr,
+    Function::Pwrs,
+    Function::Pow,
+    Function::HspiceSign,
+    Function::Mod,
+];
+
+const BINARY_OPS: &[BinaryOp] = &[
+    BinaryOp::Add,
+    BinaryOp::Sub,
+    BinaryOp::Mul,
+    BinaryOp::Div,
+    BinaryOp::Mod,
+    BinaryOp::Pow,
+    BinaryOp::Lt,
+    BinaryOp::Le,
+    BinaryOp::Gt,
+    BinaryOp::Ge,
+    BinaryOp::Eq,
+    BinaryOp::Ne,
+    BinaryOp::And,
+    BinaryOp::Or,
+];
+
+/// Random expression trees over every construct the parser builds, with
+/// the argument counts the parser leaves unchecked sometimes wrong.
+struct Trees {
+    rng: Rng,
+}
+
+impl Trees {
+    fn leaf(&mut self) -> Expr {
+        let rng = &mut self.rng;
+        match rng.below(20) {
+            0..=7 => Expr::Const(rng.value()),
+            8..=12 => Expr::NodeVoltage(NODES[rng.below(NODES.len())].into()),
+            13..=15 => Expr::BranchCurrent(BRANCHES[rng.below(BRANCHES.len())].into()),
+            16 => Expr::Time,
+            17 => [Expr::Frequency, Expr::Temperature][rng.below(2)].clone(),
+            18 => [Expr::ThermalVoltage, Expr::Gmin][rng.below(2)].clone(),
+            _ => Expr::Function {
+                func: Function::SmallSig,
+                args: Vec::new(),
+            },
+        }
+    }
+
+    /// Mostly the count a function takes, sometimes one off.
+    fn count(&mut self, usual: usize) -> usize {
+        match self.rng.below(16) {
+            0 if usual > 0 => usual - 1,
+            1 => usual + 1,
+            _ => usual,
+        }
+    }
+
+    fn args(&mut self, count: usize, depth: usize) -> Vec<Expr> {
+        (0..count).map(|_| self.tree(depth)).collect()
+    }
+
+    fn function(&mut self, func: Function, count: usize, depth: usize) -> Expr {
+        Expr::Function {
+            func,
+            args: self.args(count, depth),
+        }
+    }
+
+    fn tree(&mut self, depth: usize) -> Expr {
+        if depth == 0 || self.rng.chance(1, 4) {
+            return self.leaf();
+        }
+        let depth = depth - 1;
+        match self.rng.below(24) {
+            0..=2 => Expr::Unary {
+                op: [UnaryOp::Neg, UnaryOp::Not][self.rng.below(2)],
+                operand: Box::new(self.tree(depth)),
+            },
+            3..=8 => Expr::Binary {
+                op: BINARY_OPS[self.rng.below(BINARY_OPS.len())],
+                left: Box::new(self.tree(depth)),
+                right: Box::new(self.tree(depth)),
+            },
+            9..=13 => {
+                let func = UNARY[self.rng.below(UNARY.len())];
+                // The parser holds sdt to one argument.
+                let count = if func == Function::Sdt {
+                    1
+                } else {
+                    self.count(1)
+                };
+                self.function(func, count, depth)
+            }
+            14..=15 => {
+                let func = BINARY[self.rng.below(BINARY.len())];
+                let count = self.count(2);
+                self.function(func, count, depth)
+            }
+            16 => {
+                let count = if self.rng.chance(1, 8) {
+                    [1, 4][self.rng.below(2)]
+                } else {
+                    2 + self.rng.below(2)
+                };
+                self.function(Function::Limit, count, depth)
+            }
+            17 => {
+                let func = [Function::Min, Function::Max][self.rng.below(2)];
+                let count = self.rng.below(5);
+                self.function(func, count, depth)
+            }
+            18 => {
+                let func = [Function::Table, Function::Pwl][self.rng.below(2)];
+                let pairs = 1 + self.rng.below(4);
+                let count = 1 + 2 * pairs + usize::from(self.rng.chance(1, 8));
+                let mut args = vec![self.tree(depth)];
+                // Knots mostly constant and ordered, as decks write them.
+                let mut knot = self.rng.value().clamp(-4.0, 4.0);
+                for index in 1..count {
+                    args.push(if index % 2 == 1 && self.rng.chance(3, 4) {
+                        knot += self.rng.unit() * 2.0;
+                        Expr::Const(knot)
+                    } else {
+                        self.tree(depth.min(1))
+                    });
+                }
+                Expr::Function { func, args }
+            }
+            19 => {
+                let count = self.count(3);
+                self.function(Function::If, count, depth)
+            }
+            20 => {
+                let func = [Function::Rand, Function::Random, Function::White][self.rng.below(3)];
+                let count = 1 + self.rng.below(2);
+                self.function(func, count, depth)
+            }
+            21 => {
+                let (func, low, high) = [
+                    (Function::SpicePulse, 1, 7),
+                    (Function::SpiceSin, 3, 6),
+                    (Function::SpiceExp, 2, 6),
+                    (Function::SpiceSffm, 2, 5),
+                ][self.rng.below(4)];
+                // Counts outside the waveform's range too: the parser
+                // refuses them, but a program holding one reads 0.
+                let count = (low + self.rng.below(high - low + 1) + self.rng.below(4)).max(2) - 2;
+                self.function(func, count, depth.min(1))
+            }
+            22 => Expr::LookupTable {
+                input: Box::new(self.tree(depth)),
+                table: self.table(),
+            },
+            _ => Expr::Function {
+                func: Function::TableFile,
+                args: vec![Expr::StringLiteral("table.txt".into())],
+            },
+        }
+    }
+
+    fn table(&mut self) -> LookupTable {
+        let count = 1 + self.rng.below(5);
+        let mut x = self.rng.value().clamp(-3.0, 3.0);
+        let points: Arc<[(f64, f64)]> = (0..count)
+            .map(|_| {
+                x += 0.1 + self.rng.unit();
+                (x, self.rng.value())
+            })
+            .collect();
+        let interpolation = if self.rng.chance(1, 2) {
+            LookupInterpolation::Linear
+        } else {
+            LookupInterpolation::NaturalCubic {
+                second_derivatives: (0..count).map(|_| self.rng.input()).collect(),
+            }
+        };
+        LookupTable {
+            points,
+            interpolation,
+            transient_breakpoints: false,
+        }
+    }
+}
+
+/// Equal doubles, any NaN equal to any other.
+fn same(a: f64, b: f64) -> bool {
+    a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
+}
+
+fn same_history(a: &[AcceptedSdtState], b: &[AcceptedSdtState]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(a, b)| {
+            same(a.time, b.time) && same(a.input, b.input) && same(a.integral, b.integral)
+        })
+}
+
+/// The derivative evaluator's result as the kernel must reproduce it.
+fn same_derivative(a: Option<(f64, Derivative)>, b: Option<(f64, Derivative)>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some((a, da)), Some((b, db))) => {
+            same(a, b) && da.regular().is_some() == db.regular().is_some() && {
+                same(da.binary64(), db.binary64())
+            }
+        }
+        _ => false,
+    }
+}
+
+/// One expression compiled for one dialect and domain, and its plain twin.
+struct Case {
+    source: Arc<Expr>,
+    plain: Arc<CompiledExpr>,
+    compiled: Arc<CompiledExpr>,
+    dialect: ExpressionDialect,
+    domain: LogarithmDomain,
+}
+
+/// Compile every tree for every dialect and domain in one batch.
+fn cases(trees: Vec<Expr>) -> Vec<Case> {
+    let mut cases = Vec::new();
+    for tree in trees {
+        let source = Arc::new(tree);
+        let plain = Arc::new(compile_shared(&source));
+        for dialect in DIALECTS {
+            for domain in DOMAINS {
+                cases.push(Case {
+                    source: Arc::clone(&source),
+                    plain: Arc::clone(&plain),
+                    compiled: Arc::new((*plain).clone()),
+                    dialect,
+                    domain,
+                });
+            }
+        }
+    }
+    let mut programs = cases
+        .iter()
+        .map(|case| (Arc::clone(&case.compiled), case.dialect, case.domain))
+        .collect::<Vec<_>>();
+    let sites = programs
+        .iter_mut()
+        .map(|(program, dialect, domain)| Site {
+            name: "b1",
+            program,
+            dialect: *dialect,
+            domain: *domain,
+        })
+        .collect();
+    install(sites).expect("every parsed expression compiles");
+    for (case, (program, _, _)) in cases.iter_mut().zip(programs) {
+        assert!(program.kernel().is_some());
+        case.compiled = program;
+    }
+    cases
+}
+
+#[derive(Default, Debug)]
+struct Tally {
+    points: usize,
+    computed: usize,
+    abandoned: usize,
+    wide: usize,
+}
+
+/// Hold `case`'s kernel to the evaluators at one random point.
+fn check_point(case: &Case, rng: &mut Rng, small_signal: bool, tally: &mut Tally) {
+    let mut plain = (*case.plain).clone();
+    let mut compiled = (*case.compiled).clone();
+    if small_signal {
+        plain.enter_small_signal_analysis();
+        compiled.enter_small_signal_analysis();
+    }
+    let nodes: Vec<f64> = (0..plain.node_map.len()).map(|_| rng.input()).collect();
+    let branches: Vec<f64> = (0..plain.branch_map.len()).map(|_| rng.input()).collect();
+    let time = match rng.below(4) {
+        0 => 0.0,
+        1 => rng.value(),
+        _ => rng.unit() * 1e-3,
+    };
+    let frequency = rng.value();
+    let temperature = rng.value();
+    let gmin = rng.value();
+    let history: Vec<AcceptedSdtState> = (0..plain.sdt_count)
+        .map(|_| AcceptedSdtState {
+            time: if rng.chance(1, 2) {
+                rng.unit() * 1e-3
+            } else {
+                rng.value()
+            },
+            input: rng.value(),
+            integral: rng.value(),
+        })
+        .collect();
+    let mut context = Context::transient(&nodes, &branches, time)
+        .with_frequency(frequency)
+        .with_temperature(temperature)
+        .with_gmin(gmin)
+        .with_expression_dialect(case.dialect);
+    if case.domain == LogarithmDomain::Ieee {
+        context = context.with_ieee_logarithm();
+    }
+    let describe = || {
+        format!(
+            "{:?} {:?} {:?} at nodes {nodes:?} branches {branches:?} time {time:e} \
+             frequency {frequency:e} temperature {temperature:e} gmin {gmin:e} history {history:?}",
+            case.source, case.dialect, case.domain
+        )
+    };
+
+    // The VM: raw value and sdt state.
+    let mut reference = Vm::new();
+    reference.restore_sdt_history(&history);
+    let expected = reference.execute_raw(&plain, &context);
+    reference.accept_transient_step(time);
+    let mut vm = Vm::new();
+    vm.restore_sdt_history(&history);
+    let actual = vm.execute_raw(&compiled, &context);
+    vm.accept_transient_step(time);
+    assert!(
+        same(actual, expected),
+        "value {actual} != {expected}: {}",
+        describe()
+    );
+    let count = plain.sdt_count;
+    assert!(
+        same_history(
+            &vm.accepted_sdt_history(count),
+            &reference.accepted_sdt_history(count)
+        ),
+        "sdt state differs: {}",
+        describe()
+    );
+
+    // The fused linearization: value, sdt state and every partial.
+    let mut node_partials = vec![f64::NAN; plain.node_map.len()];
+    let mut branch_partials = vec![f64::NAN; plain.branch_map.len()];
+    let mut vm = Vm::new();
+    vm.restore_sdt_history(&history);
+    let linearized = vm
+        .execute_linearized(
+            &compiled,
+            &context,
+            &mut node_partials,
+            &mut branch_partials,
+        )
+        .unwrap_or_else(|| panic!("the kernel declined its own context: {}", describe()));
+    vm.accept_transient_step(time);
+    assert!(
+        same(
+            linearized.value,
+            normalize_expression_boundary(expected, case.dialect)
+        ),
+        "linearized value differs: {}",
+        describe()
+    );
+    assert!(
+        same_history(
+            &vm.accepted_sdt_history(count),
+            &reference.accepted_sdt_history(count)
+        ),
+        "linearized sdt state differs: {}",
+        describe()
+    );
+    tally.points += 1;
+    match linearized.partials {
+        Partials::Computed => tally.computed += 1,
+        Partials::Abandoned => tally.abandoned += 1,
+        Partials::Wide => tally.wide += 1,
+    }
+
+    let targets = (0..nodes.len())
+        .map(DerivativeTarget::Node)
+        .chain((0..branches.len()).map(DerivativeTarget::Branch));
+    for (lane, target) in targets.enumerate() {
+        let derivative_context = |program| BehavioralDerivativeContext {
+            program,
+            node_values: &nodes,
+            branch_values: &branches,
+            time,
+            frequency,
+            temperature,
+            gmin,
+            expression_dialect: case.dialect,
+            logarithm_domain: case.domain,
+            target,
+        };
+        let walked =
+            eval_behavioral_expr_with_derivative(&case.source, &derivative_context(&plain));
+        let hooked =
+            eval_behavioral_expr_with_derivative(&case.source, &derivative_context(&compiled));
+        assert!(
+            same_derivative(hooked, walked),
+            "derivative {hooked:?} != {walked:?} toward lane {lane}: {}",
+            describe()
+        );
+        let partial = if lane < nodes.len() {
+            node_partials[lane]
+        } else {
+            branch_partials[lane - nodes.len()]
+        };
+        match (linearized.partials, walked) {
+            (Partials::Abandoned, None) | (Partials::Wide, Some(_)) => {}
+            (Partials::Computed, Some((_, derivative))) => {
+                let expected = derivative.regular().unwrap_or_else(|| {
+                    panic!(
+                        "a wide derivative was computed toward lane {lane}: {}",
+                        describe()
+                    )
+                });
+                assert!(
+                    same(partial, expected),
+                    "partial {partial} != {expected} toward lane {lane}: {}",
+                    describe()
+                );
+            }
+            (partials, walked) => panic!(
+                "{partials:?} where the evaluator gives {walked:?} toward lane {lane}: {}",
+                describe()
+            ),
+        }
+    }
+}
+
+#[test]
+fn random_expressions_match_the_vm_and_the_derivative_evaluator_bit_for_bit() {
+    let mut trees = Trees {
+        rng: Rng(0x5eed_0f_b5_0bce),
+    };
+    let expressions = (0..2500).map(|_| trees.tree(6)).collect::<Vec<_>>();
+    let cases = cases(expressions);
+    let mut rng = Rng(0x0dd_ba11);
+    let mut tally = Tally::default();
+    for case in &cases {
+        for point in 0..100 {
+            check_point(case, &mut rng, point % 6 == 5, &mut tally);
+        }
+    }
+    eprintln!("{tally:?}");
+    assert!(tally.computed > tally.points / 4, "{tally:?}");
+}
+
+/// Programs the compiler never emits, run through the bytecode lowering:
+/// instructions short of operands, counts out of range, and stray values.
+#[test]
+fn malformed_bytecode_matches_the_vm() {
+    let mut rng = Rng(0xbad_c0de);
+    let source = Arc::new(Expr::Const(0.0));
+    let mut programs = Vec::new();
+    for _ in 0..3000 {
+        let mut program = compile_shared(&source);
+        program.sdt_count = 2;
+        program.instructions = (0..1 + rng.below(12))
+            .map(|_| random_instruction(&mut rng))
+            .collect();
+        programs.push(program);
+    }
+    let plain = programs.clone();
+    let mut compiled = programs
+        .into_iter()
+        .map(|program| (Arc::new(program), DIALECTS[rng.below(2)]))
+        .collect::<Vec<_>>();
+    let sites = compiled
+        .iter_mut()
+        .map(|(program, dialect)| Site {
+            name: "b1",
+            program,
+            dialect: *dialect,
+            domain: LogarithmDomain::Ieee,
+        })
+        .collect();
+    install(sites).expect("malformed bytecode compiles");
+    let nodes = [0.25, -1.5, 3.0];
+    let branches = [1e-3, -2.0];
+    for ((program, dialect), plain) in compiled.iter().zip(&plain) {
+        for _ in 0..4 {
+            let time = [0.0, 1e-4, rng.value()][rng.below(3)];
+            let context = Context::transient(&nodes, &branches, time)
+                .with_temperature(rng.value())
+                .with_expression_dialect(*dialect)
+                .with_ieee_logarithm();
+            let history = [AcceptedSdtState {
+                time: 5e-5,
+                input: rng.value(),
+                integral: rng.value(),
+            }; 2];
+            let mut reference = Vm::new();
+            reference.restore_sdt_history(&history);
+            let expected = reference.execute_raw(plain, &context);
+            reference.accept_transient_step(time);
+            let mut vm = Vm::new();
+            vm.restore_sdt_history(&history);
+            let actual = vm.execute_raw(program, &context);
+            vm.accept_transient_step(time);
+            assert!(
+                same(actual, expected),
+                "{actual} != {expected} for {:?}",
+                plain.instructions
+            );
+            assert!(
+                same_history(
+                    &vm.accepted_sdt_history(2),
+                    &reference.accepted_sdt_history(2)
+                ),
+                "sdt state differs for {:?}",
+                plain.instructions
+            );
+        }
+    }
+}
+
+fn random_instruction(rng: &mut Rng) -> Instruction {
+    use Instruction as I;
+    let simple = [
+        I::PushTime,
+        I::Dup,
+        I::PushFreq,
+        I::PushTemperature,
+        I::PushThermalVoltage,
+        I::PushGmin,
+        I::Add,
+        I::Sub,
+        I::Mul,
+        I::Div,
+        I::Pow,
+        I::FunctionPow,
+        I::Lt,
+        I::Eq,
+        I::And,
+        I::Or,
+        I::Neg,
+        I::Not,
+        I::Abs,
+        I::Sqrt,
+        I::Log,
+        I::Tanh,
+        I::Atanh,
+        I::Atan2,
+        I::Round,
+        I::Sign,
+        I::HspiceSign,
+        I::Uramp,
+        I::Ustep,
+        I::U2,
+        I::Pwr,
+        I::Pwrs,
+        I::Mod,
+        I::IfElse,
+    ];
+    match rng.below(12) {
+        0..=2 => I::PushConst(rng.value()),
+        3 => [I::LoadVoltage(rng.below(3)), I::LoadCurrent(rng.below(2))][rng.below(2)].clone(),
+        4 => [I::Min(rng.below(4)), I::Max(rng.below(4))][rng.below(2)].clone(),
+        5 => I::Limit(rng.below(5)),
+        6 => [I::Table(rng.below(7)), I::Pwl(rng.below(7))][rng.below(2)].clone(),
+        7 => I::SeededRandom(
+            [Function::Rand, Function::Random, Function::White][rng.below(3)],
+            rng.below(4),
+        ),
+        8 => [I::Sdt(rng.below(2)), I::LookupTable(rng.below(2))][rng.below(2)].clone(),
+        9 => [
+            I::SpicePulse(rng.below(10)),
+            I::SpiceSin(rng.below(10)),
+            I::SpiceExp(rng.below(10)),
+            I::SpiceSffm(rng.below(10)),
+        ][rng.below(4)]
+        .clone(),
+        _ => simple[rng.below(simple.len())].clone(),
+    }
+}
+
+/// The kernel install refuses what it cannot compile rather than leave the
+/// interpreter in its place; no expression the parser builds reaches this.
+#[test]
+fn an_expression_without_a_kernel_is_refused_by_name() {
+    let mut without_source = Arc::new(compile(&Expr::Const(1.0)));
+    let refused = install(vec![Site {
+        name: "b_no_tree",
+        program: &mut without_source,
+        dialect: ExpressionDialect::Ngspice,
+        domain: LogarithmDomain::Ieee,
+    }])
+    .expect_err("a program without its source tree has nothing to lower");
+    assert_eq!(refused.0, "b_no_tree");
+
+    let source = Arc::new(Expr::Const(0.0));
+    let mut program = compile_shared(&source);
+    program.instructions = vec![Instruction::PushTime, Instruction::Sdt(0)];
+    let mut program = Arc::new(program);
+    let refused = install(vec![Site {
+        name: "b_sdt",
+        program: &mut program,
+        dialect: ExpressionDialect::Ngspice,
+        domain: LogarithmDomain::Ieee,
+    }])
+    .expect_err("an sdt occurrence without integral state has no compiled form");
+    assert_eq!(refused.0, "b_sdt");
+}
+
+/// Expressions that differ only in their literals lower to one shape, and
+/// keep their literals apart.
+#[test]
+fn expressions_differing_only_in_literals_share_a_shape() {
+    let lowered = ["v(a)*2.5+exp(v(b)/0.026)", "v(a)*3.5+exp(v(b)/0.025)"].map(|text| {
+        let source = Arc::new(crate::expr::parse_expression_strict(text).expect("parses"));
+        let program = compile_shared(&source);
+        super::lower::lower(
+            &program,
+            &source,
+            ExpressionDialect::Ngspice,
+            LogarithmDomain::Ieee,
+        )
+        .expect("lowers")
+    });
+    assert_eq!(lowered[0].value.shape(), lowered[1].value.shape());
+    assert_eq!(lowered[0].linearize.shape(), lowered[1].linearize.shape());
+    assert_ne!(lowered[0].pool, lowered[1].pool);
+}
+
+/// Whole decks give the same output, bit for bit, with every behavioural
+/// source on its kernel and with every one on the interpreter.
+#[test]
+fn decks_answer_identically_with_and_without_kernels() {
+    let deck = "compiled behavioural sources
+V1 in 0 SIN(0 2 1k)
+R1 in a 1k
+C1 a 0 1u
+B1 b 0 V=tanh(v(a)*3)+limit(v(in),-1,1)*0.2+table(v(a),-1,-0.5,0,0,1,0.5)
+R2 b 0 1k
+B2 a 0 I=1m*(exp(min(v(a)/0.05,40))-1)*1e-9+if(v(in)>0, pwr(v(in),1.5), -sqrt(abs(v(in))))*1e-4
+B3 c 0 V=sdt(v(in))*1e3+atan2(v(b),v(a)+1e-3)+uramp(v(in)-0.5)
+R3 c 0 1k
+B4 d 0 V=pwl(time,0,0,1m,1,2m,0)+i(V1)*10+log(1+abs(v(b)))
+R4 d 0 1k
+.tran 10u 3m
+.end
+";
+    for dialect in DIALECTS {
+        let mut netlist = crate::netlist::Netlist::parse(deck).expect("deck parses");
+        netlist.params.set_expression_dialect(dialect);
+        let run = |enabled: bool| {
+            set_behavioral_kernels(enabled);
+            let result = crate::engine::Engine::default().run_tran(&netlist, 3e-3, 10e-6);
+            set_behavioral_kernels(true);
+            result.expect("transient runs")
+        };
+        let compiled = run(true);
+        let interpreted = run(false);
+        assert_eq!(compiled.time.len(), interpreted.time.len(), "{dialect:?}");
+        let bits = |values: &[Vec<f64>]| {
+            values
+                .iter()
+                .map(|wave| wave.iter().map(|v| v.to_bits()).collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            compiled
+                .time
+                .iter()
+                .map(|t| t.to_bits())
+                .collect::<Vec<_>>(),
+            interpreted
+                .time
+                .iter()
+                .map(|t| t.to_bits())
+                .collect::<Vec<_>>(),
+            "{dialect:?}"
+        );
+        assert_eq!(
+            bits(&compiled.voltages),
+            bits(&interpreted.voltages),
+            "{dialect:?}"
+        );
+        assert_eq!(
+            bits(&compiled.branch_currents),
+            bits(&interpreted.branch_currents),
+            "{dialect:?}"
+        );
+    }
+}
