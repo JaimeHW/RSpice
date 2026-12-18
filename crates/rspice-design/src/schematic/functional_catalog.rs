@@ -486,21 +486,19 @@ const GATE_PINS: &[FunctionalPin] = &[
 const GATE_INPUTS: FunctionalInputs = FunctionalInputs { fewest: 2, most: 5 };
 
 const LOGIC_LEVELS: [FunctionalParameter; 2] = [
-    number(
-        "VHIGH",
-        "High level",
-        "V",
-        "5",
-        "Output high voltage; an input is high at or above the midpoint of the two levels.",
-    ),
-    number(
-        "VLOW",
-        "Low level",
-        "V",
-        "0",
-        "Output low voltage; an input is low below the midpoint of the two levels.",
-    ),
+    number("VHIGH", "High level", "V", "5", "Output high voltage."),
+    number("VLOW", "Low level", "V", "0", "Output low voltage."),
 ];
+
+/// The input level a logic part switches at. Left blank, the subcircuit
+/// takes the midpoint of the output levels.
+pub(super) const INPUT_THRESHOLD: FunctionalParameter = number(
+    "VTH",
+    "Input threshold",
+    "V",
+    "",
+    "An input is high at or above this voltage and low below it. Left blank, it is the midpoint of the high and low levels.",
+);
 
 const LOGIC_TIMING: [FunctionalParameter; 4] = [
     number(
@@ -537,6 +535,7 @@ const LOGIC_TIMING: [FunctionalParameter; 4] = [
 const LOGIC_PARAMETERS: &[FunctionalParameter] = &[
     LOGIC_LEVELS[0],
     LOGIC_LEVELS[1],
+    INPUT_THRESHOLD,
     LOGIC_TIMING[0],
     LOGIC_TIMING[1],
     LOGIC_TIMING[2],
@@ -561,6 +560,7 @@ const OUTPUT_STAGE: FunctionalParameter = selector(
 const ONE_INPUT_PARAMETERS: &[FunctionalParameter] = &[
     LOGIC_LEVELS[0],
     LOGIC_LEVELS[1],
+    INPUT_THRESHOLD,
     LOGIC_TIMING[0],
     LOGIC_TIMING[1],
     LOGIC_TIMING[2],
@@ -783,6 +783,7 @@ const COUNTER_PARAMETERS: &[FunctionalParameter] = &[
     ),
     LOGIC_LEVELS[0],
     LOGIC_LEVELS[1],
+    INPUT_THRESHOLD,
     LOGIC_TIMING[1],
     LOGIC_TIMING[2],
     LOGIC_TIMING[3],
@@ -2082,6 +2083,20 @@ mod tests {
                 descriptor.display_name
             );
             for parameter in descriptor.parameters {
+                // A blank default is the subcircuit's own expression, as an
+                // input threshold left blank is the midpoint of the levels.
+                if parameter.default.is_empty() {
+                    assert!(
+                        subcircuit
+                            .expr_params
+                            .iter()
+                            .any(|(name, _)| name.eq_ignore_ascii_case(parameter.name)),
+                        "{}.{}: a blank default needs the subcircuit's own expression",
+                        descriptor.subcircuit,
+                        parameter.name
+                    );
+                    continue;
+                }
                 let default = subcircuit
                     .params
                     .iter()

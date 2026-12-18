@@ -92,6 +92,13 @@ const VCO_PARAMETERS: &[FunctionalParameter] = &[
         "1",
         "Resistance each output drives through.",
     ),
+    number(
+        "PHASE",
+        "Start phase",
+        "°",
+        "0",
+        "Where in its cycle the oscillator starts, in degrees: at 90 the sine starts at its crest. The square and the triangle start at the same point of their cycles.",
+    ),
 ];
 
 pub(super) const VCO: FunctionalPartDescriptor = FunctionalPartDescriptor {

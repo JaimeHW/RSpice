@@ -6,9 +6,8 @@ use rspice_design_model::symbol_pin::SymbolPinSide;
 use crate::symbol_generation::GENERATED_WIDTH;
 
 use super::{
-    FunctionalBlock, FunctionalParameter, FunctionalPartDescriptor, FunctionalPin, In,
-    LOGIC_LEVELS, LOGIC_PARAMETERS, LOGIC_TIMING, Out, choice, gate_part, logic_part, pin,
-    selector,
+    FunctionalBlock, FunctionalParameter, FunctionalPartDescriptor, FunctionalPin, INPUT_THRESHOLD,
+    In, LOGIC_LEVELS, LOGIC_TIMING, Out, choice, gate_part, logic_part, pin, selector,
 };
 
 pub(super) const XNOR: FunctionalPartDescriptor = gate_part(
@@ -26,6 +25,27 @@ pub(super) const XNOR: FunctionalPartDescriptor = gate_part(
 );
 
 const TRISTATE_PINS: &[FunctionalPin] = &[pin("A", In), pin("EN", In), pin("Y", Out)];
+
+/// Which level of EN enables the output.
+const ENABLE_LEVEL: FunctionalParameter = selector(
+    "ENLEVEL",
+    "Enable active",
+    "High",
+    "The level of EN that lets the output drive. High enables while EN is high; Low enables while EN is low, as an active-low output enable does.",
+    &[choice("High", "1"), choice("Low", "0")],
+);
+
+/// The logic sheet and the enable's active level.
+const TRISTATE_PARAMETERS: &[FunctionalParameter] = &[
+    LOGIC_LEVELS[0],
+    LOGIC_LEVELS[1],
+    INPUT_THRESHOLD,
+    LOGIC_TIMING[0],
+    LOGIC_TIMING[1],
+    LOGIC_TIMING[2],
+    LOGIC_TIMING[3],
+    ENABLE_LEVEL,
+];
 
 /// A buffer triangle, its enable a full pin's length above the upper edge.
 const TRISTATE_BLOCK: FunctionalBlock = FunctionalBlock {
@@ -55,7 +75,7 @@ pub(super) const TRISTATE: FunctionalPartDescriptor = FunctionalPartDescriptor {
             "high impedance",
             "74hc125",
         ],
-        LOGIC_PARAMETERS,
+        TRISTATE_PARAMETERS,
     )
 };
 
@@ -72,11 +92,32 @@ const INITIAL_STATE: FunctionalParameter = selector(
 const SEQUENTIAL_PARAMETERS: &[FunctionalParameter] = &[
     LOGIC_LEVELS[0],
     LOGIC_LEVELS[1],
+    INPUT_THRESHOLD,
     LOGIC_TIMING[0],
     LOGIC_TIMING[1],
     LOGIC_TIMING[2],
     LOGIC_TIMING[3],
     INITIAL_STATE,
+];
+
+/// The flip-flop's sheet: the sequential sheet and the level its preset and
+/// clear act on.
+const D_FLIP_FLOP_PARAMETERS: &[FunctionalParameter] = &[
+    LOGIC_LEVELS[0],
+    LOGIC_LEVELS[1],
+    INPUT_THRESHOLD,
+    LOGIC_TIMING[0],
+    LOGIC_TIMING[1],
+    LOGIC_TIMING[2],
+    LOGIC_TIMING[3],
+    INITIAL_STATE,
+    selector(
+        "PCLEVEL",
+        "Preset and clear active",
+        "High",
+        "The level of PRE and CLR that sets or clears Q. High acts while the pin is high; Low acts while it is low, as a 74HC74's active-low preset and clear do.",
+        &[choice("High", "1"), choice("Low", "0")],
+    ),
 ];
 
 const D_FLIP_FLOP_PINS: &[FunctionalPin] = &[
@@ -120,7 +161,7 @@ pub(super) const D_FLIP_FLOP: FunctionalPartDescriptor = FunctionalPartDescripto
             "edge triggered",
             "74hc74",
         ],
-        SEQUENTIAL_PARAMETERS,
+        D_FLIP_FLOP_PARAMETERS,
     )
 };
 
