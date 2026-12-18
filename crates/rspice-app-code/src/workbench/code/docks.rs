@@ -2,10 +2,9 @@
 //! the docks that draw them.
 
 use crate::workbench::MessageId;
-use crate::workbench::app_state::diagnostic_store::DiagnosticRoute;
 use crate::workbench::design_system::inspector::muted_inspector_copy;
 use crate::workbench::docks::inspector::source_editing::{
-    FindingPress, SourceInspector, source_editing_inspector,
+    SourceInspector, source_editing_inspector,
 };
 use crate::workbench::docks::inspector::veriloga;
 use crate::workbench::docks::navigator::netlist::{NetlistNavigator, netlist as netlist_navigator};
@@ -154,7 +153,7 @@ pub(super) fn show_inspector(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui) 
     } else {
         None
     };
-    let pressed = source_editing_inspector(
+    source_editing_inspector(
         ui,
         &SourceInspector {
             model: cx.model,
@@ -168,20 +167,6 @@ pub(super) fn show_inspector(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui) 
             messages: cx.wb.messages(),
         },
     );
-    match pressed {
-        // A pressed finding takes the road a Problems row takes to its line.
-        Some(FindingPress::Row(finding)) => {
-            cx.model
-                .diagnostics
-                .request_route(DiagnosticRoute::NetlistDiagnostic(finding));
-        }
-        Some(FindingPress::Fix(finding)) => {
-            cx.wb
-                .outbox
-                .push(SourceRequest::ApplyNetlistFindingFix(finding));
-        }
-        None => {}
-    }
 }
 
 /// Whether the docks are the Design page's of a project whose simulation is

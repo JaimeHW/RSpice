@@ -1,23 +1,17 @@
-//! The Netlist workspace's inspector: the findings of the text in front, and
-//! where that text comes from: the deck's file, an include, the generated
-//! netlist's design, or the run a run input is of.
+//! The Netlist workspace's inspector: where the text in front comes from:
+//! the deck's file, an include, the generated netlist's design, or the run a
+//! run input is of. Its findings are listed in Problems, not here.
 
-use egui::{Color32, Pos2, Rect, Sense, Ui, Vec2};
-use rspice_ui_kit::panels::{
-    Problem, code_inspector_section, panel_bleed, panel_inset, rule_over_row, section_header,
-};
+use egui::Ui;
+use rspice_ui_kit::panels::{Problem, section_header};
 
-use crate::ui::theme::{self, FontWeight};
-use crate::ui::tokens::{self, Tokens};
 use crate::workbench::documents::netlist_document::{
     NetlistDocumentState, active_deck_file_in, active_dependency_in,
 };
 use crate::workbench::{MessageCatalog, MessageId};
 use rspice_app_state::workbench::app_state::model::Model;
 
-use super::super::super::design_system::{
-    Fact, WorkbenchIcon, fact_rows, paint_problem_mark, property_row, property_row_problem,
-};
+use super::super::super::design_system::{Fact, fact_rows, property_row, property_row_problem};
 
 /// What the Netlist workspace's inspector reads: the model, the netlist
 /// editor's state and the message catalogue.
@@ -33,270 +27,26 @@ pub(crate) struct SourceInspector<'a> {
     pub(crate) messages: MessageCatalog,
 }
 
-/// What the reader pressed on one of the inspector's findings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::workbench) enum FindingPress {
-    /// The finding's row, which goes to its line as a Problems row does.
-    Row(uuid::Uuid),
-    /// The fix the finding offers, applied as a Problems row applies it.
-    Fix(uuid::Uuid),
-}
-
-/// Draw the deck's inspector. Returns what was pressed on a finding: its
-/// row, which the caller sends down the route a Problems row takes, or the
-/// fix it offers.
-pub(in crate::workbench) fn source_editing_inspector(
-    ui: &mut Ui,
-    reads: &SourceInspector<'_>,
-) -> Option<FindingPress> {
+/// Draw the Netlist workspace's inspector: where the text in front comes
+/// from. Its findings are listed once, in Problems, and marked in the
+/// editor's gutter beside their lines.
+pub(in crate::workbench) fn source_editing_inspector(ui: &mut Ui, reads: &SourceInspector<'_>) {
     use crate::workbench::documents::netlist_document::NetlistRoot;
-
-    let messages = reads.messages;
-    const DIAGNOSTIC_PREVIEW_LIMIT: usize = 20;
-    let diagnostics = std::sync::Arc::clone(&reads.netlist.diagnostics);
-    let summary = diagnostics.summary();
-    let mut pressed = None;
-    let mut listed = false;
-
-    // Errors, then warnings, then notes, each its own section counting what
-    // it lists, as the status bar counts them. A kind with nothing in it has
-    // no section: a heading spent on the absence of a problem says nothing.
-    let sections = [
-        (
-            MessageId::NetlistErrors,
-            summary.current_errors,
-            Some(Problem::Failure),
-        ),
-        (
-            MessageId::NetlistAdvisories,
-            summary.current_warnings,
-            Some(Problem::Warning),
-        ),
-        (
-            MessageId::NetlistNotes,
-            summary.current_information + summary.current_hints,
-            None,
-        ),
-    ];
-    for (title, count, problem) in sections {
-        if count == 0 {
-            continue;
-        }
-        listed = true;
-        code_inspector_section(
-            ui,
-            &messages.text(title),
-            Some(&count.to_string()),
-            problem,
-            |ui| {
-                for (index, diagnostic) in diagnostics
-                    .iter()
-                    .filter(|diagnostic| {
-                        diagnostic.is_current() && section_of(diagnostic.severity) == title
-                    })
-                    .take(DIAGNOSTIC_PREVIEW_LIMIT)
-                    .enumerate()
-                {
-                    if let Some(press) = diagnostic_row(ui, diagnostic, index > 0, messages) {
-                        pressed = Some(press);
-                    }
-                }
-                if count > DIAGNOSTIC_PREVIEW_LIMIT {
-                    // The note is the list's last row, ruled off the one
-                    // above it like any other.
-                    rule_over_row(
-                        ui,
-                        Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 0.0)),
-                    );
-                    empty_diagnostic_row(
-                        ui,
-                        &messages.format(
-                            MessageId::NetlistMoreInProblems,
-                            &[("count", &(count - DIAGNOSTIC_PREVIEW_LIMIT).to_string())],
-                        ),
-                    );
-                }
-            },
-        );
-    }
 
     if active_dependency_in(reads.model, reads.netlist).is_some() {
         dependency_provenance(ui, reads);
-    } else {
-        match &reads.netlist.front {
-            crate::workbench::documents::netlist_document::NetlistTab::RunInput { run, point } => {
-                run_input_facts(ui, reads, *run, *point);
-            }
-            front => {
-                let top = ui.cursor().min;
-                let headed = match front.root_kind() {
-                    NetlistRoot::Deck => {
-                        deck_file_provenance(ui, reads);
-                        false
-                    }
-                    NetlistRoot::Comparison => {
-                        comparison_facts(ui, reads);
-                        true
-                    }
-                    _ => {
-                        generated_provenance(ui, reads.model, messages);
-                        false
-                    }
-                };
-                // Facts with no header of their own are ruled off the last
-                // finding above them, where a header's band would be.
-                if listed && !headed && ui.cursor().min.y > top.y {
-                    rule_over_row(
-                        ui,
-                        Rect::from_min_size(top, Vec2::new(ui.available_width(), 0.0)),
-                    );
-                }
-            }
+        return;
+    }
+    match &reads.netlist.front {
+        crate::workbench::documents::netlist_document::NetlistTab::RunInput { run, point } => {
+            run_input_facts(ui, reads, *run, *point);
         }
+        front => match front.root_kind() {
+            NetlistRoot::Deck => deck_file_provenance(ui, reads),
+            NetlistRoot::Comparison => comparison_facts(ui, reads),
+            _ => generated_provenance(ui, reads.model, reads.messages),
+        },
     }
-    pressed
-}
-
-/// The inspector section a finding of `severity` is listed in, named by
-/// its title: a note or a hint is not a warning.
-fn section_of(
-    severity: crate::workbench::documents::netlist_document::DiagnosticSeverity,
-) -> MessageId {
-    use crate::workbench::documents::netlist_document::DiagnosticSeverity;
-
-    match severity {
-        DiagnosticSeverity::Error => MessageId::NetlistErrors,
-        DiagnosticSeverity::Warning => MessageId::NetlistAdvisories,
-        DiagnosticSeverity::Info | DiagnosticSeverity::Hint => MessageId::NetlistNotes,
-    }
-}
-
-/// One finding: its message, the file and line it is on, and the fix it
-/// offers. `ruled` rows are ruled off the row above, across the section's
-/// full width; nothing follows the last. Pressing the row goes there; what
-/// was pressed.
-fn diagnostic_row(
-    ui: &mut Ui,
-    diagnostic: &crate::state::netlist_diagnostics::Diagnostic,
-    ruled: bool,
-    messages: MessageCatalog,
-) -> Option<FindingPress> {
-    const ICON_COLUMN_W: f32 = 14.0;
-    const COLUMN_GAP: f32 = 7.0;
-    const PADDING_Y: f32 = 8.0;
-    const DETAIL_GAP: f32 = 3.0;
-
-    let t = Tokens::get(ui.ctx());
-    let padding_x = panel_inset(ui);
-    let width = ui.available_width().max(1.0);
-    let text_width = (width - padding_x * 2.0 - ICON_COLUMN_W - COLUMN_GAP).max(1.0);
-    let message_galley = ui.painter().layout(
-        diagnostic.message.clone(),
-        theme::sans(tokens::FS_0, FontWeight::Medium),
-        t.color.text,
-        text_width,
-    );
-    let location = diagnostic_location(diagnostic, messages);
-    let location_galley = ui.painter().layout(
-        location.clone(),
-        theme::mono(tokens::FS_0, FontWeight::Regular),
-        t.color.text_faint,
-        text_width,
-    );
-    let message_height = message_galley.size().y;
-    let height = PADDING_Y * 2.0 + message_height + DETAIL_GAP + location_galley.size().y;
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
-    // The row reaches the section's edges, as its rule does: the wash, the
-    // press and the focus ring all take the whole width.
-    let row = panel_bleed(ui, rect);
-    if ruled {
-        rule_over_row(ui, rect);
-    }
-    let response = ui.interact(
-        row,
-        ui.id()
-            .with(("netlist-finding", diagnostic.canonical.diagnostic_id)),
-        Sense::click(),
-    );
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::WidgetType::Button,
-            ui.is_enabled(),
-            format!(
-                "{}: {}. {location}",
-                diagnostic_severity_name(diagnostic.severity, messages),
-                diagnostic.message
-            ),
-        )
-    });
-    if response.hovered() {
-        ui.painter().rect_filled(row, 0.0, t.color.bg_hover);
-    }
-    rspice_ui_kit::theme::paint_focus_ring(ui, &response, row);
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-
-    let mark = Rect::from_min_size(
-        Pos2::new(rect.left() + padding_x, rect.top() + PADDING_Y),
-        Vec2::splat(ICON_COLUMN_W),
-    );
-    match diagnostic.severity {
-        crate::workbench::documents::netlist_document::DiagnosticSeverity::Hint
-        | crate::workbench::documents::netlist_document::DiagnosticSeverity::Info => {
-            WorkbenchIcon::Info.paint(ui.painter(), mark, diagnostic_tone(&t, diagnostic.severity));
-        }
-        crate::workbench::documents::netlist_document::DiagnosticSeverity::Warning => {
-            paint_problem_mark(ui.painter(), mark, Problem::Warning);
-        }
-        crate::workbench::documents::netlist_document::DiagnosticSeverity::Error => {
-            paint_problem_mark(ui.painter(), mark, Problem::Failure);
-        }
-    }
-
-    let text_x = rect.left() + padding_x + ICON_COLUMN_W + COLUMN_GAP;
-    ui.painter().galley(
-        Pos2::new(text_x, rect.top() + PADDING_Y),
-        message_galley,
-        t.color.text,
-    );
-    ui.painter().galley(
-        Pos2::new(text_x, rect.top() + PADDING_Y + message_height + DETAIL_GAP),
-        location_galley,
-        t.color.text_faint,
-    );
-    let id = diagnostic.canonical.diagnostic_id;
-    let mut pressed = response.clicked().then_some(FindingPress::Row(id));
-    // The fix a finding offers stands under it, as on its Problems row: a
-    // current finding's only, since a fix reads the text it was found in.
-    if let Some(fix) = diagnostic
-        .is_current()
-        .then(|| diagnostic.canonical.quick_fixes.first())
-        .flatten()
-    {
-        let control_h = crate::ui::widgets::compact_height(&t.metrics);
-        let (band, _) =
-            ui.allocate_exact_size(Vec2::new(width, control_h + PADDING_Y), Sense::hover());
-        let mut strip = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(Rect::from_min_max(
-                    Pos2::new(text_x, band.top()),
-                    Pos2::new(band.right() - padding_x, band.top() + control_h),
-                ))
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        );
-        if crate::ui::widgets::Button::new(&fix.label)
-            .compact()
-            .show(&mut strip)
-            .clicked()
-        {
-            pressed = Some(FindingPress::Fix(id));
-        }
-    }
-    pressed
-}
-
-fn empty_diagnostic_row(ui: &mut Ui, message: &str) {
-    let faint = Tokens::get(ui.ctx()).color.text_faint;
-    rspice_ui_kit::panels::inspector::toned_inspector_copy(ui, message, faint);
 }
 
 /// Where the generated deck came from, and what is wrong with it.
@@ -594,77 +344,6 @@ fn generated_state(model: &Model) -> Option<(MessageId, Problem)> {
     } else {
         None
     }
-}
-
-fn diagnostic_location(
-    diagnostic: &crate::state::netlist_diagnostics::Diagnostic,
-    messages: MessageCatalog,
-) -> String {
-    let location = match (
-        diagnostic.source_line.or(diagnostic.line),
-        diagnostic.column,
-    ) {
-        (Some(line), Some(column)) => messages.format(
-            MessageId::NetlistLineColumn,
-            &[
-                ("line", &(line + 1).to_string()),
-                ("column", &(column + 1).to_string()),
-            ],
-        ),
-        (Some(line), None) => messages.format(
-            MessageId::NetlistNavigatorLine,
-            &[("line", &(line + 1).to_string())],
-        ),
-        (None, _) => messages.text(MessageId::NetlistDocumentScope),
-    };
-    // The file is named the way its tab names it.
-    let file = |path: &std::path::Path| {
-        path.file_name().map_or_else(
-            || path.display().to_string(),
-            |name| name.to_string_lossy().into_owned(),
-        )
-    };
-    match diagnostic.source_path.as_deref() {
-        Some(path) if diagnostic.source_line.is_some() => format!("{} · {location}", file(path)),
-        Some(path) => file(path),
-        None => location,
-    }
-}
-
-fn diagnostic_tone(
-    tokens: &Tokens,
-    severity: crate::workbench::documents::netlist_document::DiagnosticSeverity,
-) -> Color32 {
-    match severity {
-        crate::workbench::documents::netlist_document::DiagnosticSeverity::Hint => {
-            tokens.color.text_dim
-        }
-        // An informational diagnostic is not a problem, so it is not news:
-        // it reads as the hint beside it does. Warning and error keep their
-        // tones because those are the two the reader must act on.
-        crate::workbench::documents::netlist_document::DiagnosticSeverity::Info => {
-            tokens.color.text_dim
-        }
-        crate::workbench::documents::netlist_document::DiagnosticSeverity::Warning => {
-            tokens.color.warn
-        }
-        crate::workbench::documents::netlist_document::DiagnosticSeverity::Error => {
-            tokens.color.err
-        }
-    }
-}
-
-fn diagnostic_severity_name(
-    severity: crate::workbench::documents::netlist_document::DiagnosticSeverity,
-    messages: MessageCatalog,
-) -> String {
-    use crate::workbench::documents::netlist_document::DiagnosticSeverity;
-    messages.text(match severity {
-        DiagnosticSeverity::Hint => MessageId::SourceDiagnosticSeverityHint,
-        DiagnosticSeverity::Info => MessageId::SourceDiagnosticSeverityInformation,
-        DiagnosticSeverity::Warning => MessageId::SourceDiagnosticSeverityWarning,
-        DiagnosticSeverity::Error => MessageId::SourceDiagnosticSeverityError,
-    })
 }
 
 #[cfg(test)]
