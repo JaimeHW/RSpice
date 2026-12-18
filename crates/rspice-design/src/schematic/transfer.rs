@@ -243,9 +243,12 @@ pub fn pasted_table_rows(text: &str) -> Result<Vec<[String; 3]>, String> {
     }
     let (_, line) = lines.remove(0);
     if !line.len().is_multiple_of(3) {
+        let values = match line.len() {
+            1 => "1 value".to_owned(),
+            count => format!("{count} values"),
+        };
         return Err(format!(
-            "it holds {} values, and each entry is three: a frequency and its response's two parts",
-            line.len()
+            "the clipboard holds {values}, but each row needs 3: a frequency and the two parts of its response"
         ));
     }
     Ok(line.chunks(3).map(row).collect())
@@ -425,7 +428,22 @@ mod tests {
                 .unwrap_err()
                 .starts_with("line 2 has 2 values")
         );
-        assert!(pasted_table_rows("0 0 0 1k").is_err());
+        assert_eq!(
+            pasted_table_rows("0 1k"),
+            Err(
+                "the clipboard holds 2 values, but each row needs 3: a frequency and the two \
+                 parts of its response"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            pasted_table_rows("1k"),
+            Err(
+                "the clipboard holds 1 value, but each row needs 3: a frequency and the two \
+                 parts of its response"
+                    .to_owned()
+            )
+        );
         assert!(pasted_table_rows("\n\n").is_err());
     }
 
