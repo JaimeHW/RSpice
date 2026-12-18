@@ -13,6 +13,11 @@ use std::collections::HashMap;
 /// Source components return a normalized, descriptive label (owned), one
 /// line per excitation.
 pub fn component_value_label(component: &Component) -> Cow<'_, str> {
+    if matches!(component.kind, ComponentType::Vcvs | ComponentType::Vccs)
+        && let Some(label) = super::transfer::value_label(component)
+    {
+        return Cow::Owned(label);
+    }
     if !component.kind.is_source() {
         return Cow::Borrowed(component.value.as_str());
     }

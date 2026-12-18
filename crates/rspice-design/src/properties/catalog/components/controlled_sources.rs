@@ -3,6 +3,12 @@
 
 use super::*;
 
+use crate::schematic::transfer::{
+    DEFAULT_LAPLACE, DEFAULT_TABLE, FREQUENCY_TABLE as FREQUENCY_TABLE_MODE, GAIN as GAIN_MODE,
+    LAPLACE as LAPLACE_MODE, LAPLACE_FIELD, MODE as TRANSFER_MODE, TABLE_DELAY_FIELD, TABLE_FIELD,
+    TABLE_UNITS as FREQUENCY_TABLE_UNITS, TABLE_UNITS_FIELD,
+};
+
 /// The switch transition-steepness control, shared by all three switch
 /// families. Left blank the engine keeps its own default; the netlister only
 /// writes SMOOTH onto the model card when it carries a value.
@@ -34,6 +40,99 @@ fn initial_state_property() -> PropertyDefinition {
         ))
         .with_order(20)
         .with_category("Electrical")
+}
+
+/// What a transfer source's output is.
+#[derive(Clone, Copy)]
+enum Transfer {
+    Voltage,
+    Current,
+}
+
+/// Shown while the Mode is `mode`.
+fn in_mode(mode: &str) -> VisibilityCondition {
+    VisibilityCondition::WhenPropertyEquals {
+        property: TRANSFER_MODE.to_owned(),
+        value: mode.to_owned(),
+    }
+}
+
+/// Add the Mode setting and the Laplace and frequency-table fields to an E
+/// or G source's sheet.
+fn add_transfer_modes(sheet: &mut PropertySheet, output: Transfer) {
+    let (gain, unit) = match output {
+        Transfer::Voltage => ("output voltage over control voltage", ""),
+        Transfer::Current => ("output current over control voltage, in siemens", "S"),
+    };
+    sheet.add(
+        PropertyDefinition::new(TRANSFER_MODE)
+            .with_display_name("Mode")
+            .with_description(
+                "Gain multiplies the control voltage. Laplace applies a transfer function of s. A frequency table applies a measured response.",
+            )
+            .with_type(PropertyType::Enum)
+            .with_default(PropertyValue::enumeration(
+                GAIN_MODE,
+                vec![
+                    GAIN_MODE.to_owned(),
+                    LAPLACE_MODE.to_owned(),
+                    FREQUENCY_TABLE_MODE.to_owned(),
+                ],
+            ))
+            .with_order(5)
+            .with_category("Electrical"),
+    );
+    sheet.add(
+        PropertyDefinition::new(LAPLACE_FIELD)
+            .with_display_name("Transfer function H(s)")
+            .with_description(format!(
+                "The {gain} as a rational function of s, such as 1/(1+s*1m); a factor exp(-s*T) adds a delay of T"
+            ))
+            .with_type(PropertyType::String)
+            .with_default(PropertyValue::string(DEFAULT_LAPLACE))
+            .with_unit(unit)
+            .with_order(10)
+            .with_category("Electrical")
+            .with_visibility(in_mode(LAPLACE_MODE)),
+    );
+    sheet.add(
+        PropertyDefinition::new(TABLE_FIELD)
+            .with_display_name("Frequency table")
+            .with_description(format!(
+                "The {gain} at each frequency, one (frequency, gain, phase) entry per point, read between entries"
+            ))
+            .with_type(PropertyType::String)
+            .with_default(PropertyValue::string(DEFAULT_TABLE))
+            .with_order(10)
+            .with_category("Electrical")
+            .with_visibility(in_mode(FREQUENCY_TABLE_MODE)),
+    );
+    sheet.add(
+        PropertyDefinition::new(TABLE_UNITS_FIELD)
+            .with_display_name("Table units")
+            .with_description("How each entry states the response after its frequency")
+            .with_type(PropertyType::Enum)
+            .with_default(PropertyValue::enumeration(
+                FREQUENCY_TABLE_UNITS[0],
+                FREQUENCY_TABLE_UNITS.map(str::to_owned).to_vec(),
+            ))
+            .with_order(11)
+            .with_category("Electrical")
+            .with_visibility(in_mode(FREQUENCY_TABLE_MODE)),
+    );
+    sheet.add(
+        PropertyDefinition::new(TABLE_DELAY_FIELD)
+            .with_display_name("Delay in the table")
+            .with_description(
+                "A transport delay the table's phase includes; a transient run fits the table without it and adds it back exactly",
+            )
+            .with_type(PropertyType::Expression)
+            .with_default(PropertyValue::expression(""))
+            .with_unit("s")
+            .with_order(12)
+            .with_category("Electrical")
+            .with_visibility(in_mode(FREQUENCY_TABLE_MODE)),
+    );
 }
 
 impl PropertyCatalog {
@@ -403,6 +502,7 @@ impl PropertyCatalog {
                 .with_description("Output voltage / Input voltage (linear multiplier)")
                 .with_type(PropertyType::Expression)
                 .with_default(PropertyValue::number(1.0))
+                .with_visibility(in_mode(GAIN_MODE))
                 .with_order(10)
                 .with_category("Electrical")
                 .required(),
@@ -425,6 +525,7 @@ impl PropertyCatalog {
                 .with_description("Polynomial coefficients: output = c0 + c1*v + c2*v² + ...")
                 .with_type(PropertyType::String)
                 .with_default(PropertyValue::string(""))
+                .with_visibility(in_mode(GAIN_MODE))
                 .with_order(20)
                 .with_category("Polynomial"),
         );
@@ -436,6 +537,7 @@ impl PropertyCatalog {
                 .with_description("AC analysis gain (if different from DC)")
                 .with_type(PropertyType::Expression)
                 .with_default(PropertyValue::number(0.0))
+                .with_visibility(in_mode(GAIN_MODE))
                 .with_order(30)
                 .with_category("AC"),
         );
@@ -446,6 +548,7 @@ impl PropertyCatalog {
                 .with_type(PropertyType::Number)
                 .with_default(PropertyValue::number(0.0))
                 .with_unit("°")
+                .with_visibility(in_mode(GAIN_MODE))
                 .with_order(31)
                 .with_category("AC"),
         );
@@ -458,6 +561,7 @@ impl PropertyCatalog {
                 .with_type(PropertyType::Expression)
                 .with_default(PropertyValue::number(1e308))
                 .with_unit("V")
+                .with_visibility(in_mode(GAIN_MODE))
                 .with_order(40)
                 .with_category("Limits"),
         );
@@ -468,10 +572,12 @@ impl PropertyCatalog {
                 .with_type(PropertyType::Expression)
                 .with_default(PropertyValue::number(-1e308))
                 .with_unit("V")
+                .with_visibility(in_mode(GAIN_MODE))
                 .with_order(41)
                 .with_category("Limits"),
         );
 
+        add_transfer_modes(&mut sheet, Transfer::Voltage);
         self.sheets.insert(ComponentType::Vcvs, sheet);
     }
 
@@ -496,6 +602,7 @@ impl PropertyCatalog {
                 .with_type(PropertyType::Expression)
                 .with_default(PropertyValue::number(1e-3))
                 .with_unit("S")
+                .with_visibility(in_mode(GAIN_MODE))
                 .with_order(10)
                 .with_category("Electrical")
                 .required(),
@@ -517,6 +624,7 @@ impl PropertyCatalog {
                 .with_description("Polynomial: output = c0 + c1*v + c2*v² ...")
                 .with_type(PropertyType::String)
                 .with_default(PropertyValue::string(""))
+                .with_visibility(in_mode(GAIN_MODE))
                 .with_order(20)
                 .with_category("Polynomial"),
         );
@@ -528,6 +636,7 @@ impl PropertyCatalog {
                 .with_type(PropertyType::Expression)
                 .with_default(PropertyValue::number(0.0))
                 .with_unit("S")
+                .with_visibility(in_mode(GAIN_MODE))
                 .with_order(30)
                 .with_category("AC"),
         );
@@ -540,6 +649,7 @@ impl PropertyCatalog {
                 .with_type(PropertyType::Expression)
                 .with_default(PropertyValue::number(1e308))
                 .with_unit("A")
+                .with_visibility(in_mode(GAIN_MODE))
                 .with_order(40)
                 .with_category("Limits"),
         );
@@ -550,10 +660,12 @@ impl PropertyCatalog {
                 .with_type(PropertyType::Expression)
                 .with_default(PropertyValue::number(-1e308))
                 .with_unit("A")
+                .with_visibility(in_mode(GAIN_MODE))
                 .with_order(41)
                 .with_category("Limits"),
         );
 
+        add_transfer_modes(&mut sheet, Transfer::Current);
         self.sheets.insert(ComponentType::Vccs, sheet);
     }
 
