@@ -842,15 +842,18 @@ fn gates_follow_their_truth_tables_at_their_levels_for_two_to_five_inputs() {
     // Every input combination on every gate drawn with two to five inputs,
     // the inputs it leaves off tied to ground; both levels on the inverter
     // and the buffer. Unloaded, the output sits at its level. XOR is high
-    // when exactly one input is.
+    // when exactly one input is, and XNOR is its complement.
     type Truth = fn(&[bool]) -> bool;
-    let gates: [(&str, Truth); 5] = [
+    let gates: [(&str, Truth); 6] = [
         ("RSPICE_FN_AND", |inputs| inputs.iter().all(|&high| high)),
         ("RSPICE_FN_NAND", |inputs| !inputs.iter().all(|&high| high)),
         ("RSPICE_FN_OR", |inputs| inputs.iter().any(|&high| high)),
         ("RSPICE_FN_NOR", |inputs| !inputs.iter().any(|&high| high)),
         ("RSPICE_FN_XOR", |inputs| {
             inputs.iter().filter(|&&high| high).count() == 1
+        }),
+        ("RSPICE_FN_XNOR", |inputs| {
+            inputs.iter().filter(|&&high| high).count() != 1
         }),
     ];
     let level = |high: bool| if high { 3.3 } else { 0.0 };
@@ -874,7 +877,7 @@ fn gates_follow_their_truth_tables_at_their_levels_for_two_to_five_inputs() {
             deck.push_str(
                 "XI a yi RSPICE_FN_INV VHIGH=3.3\nXB a yb RSPICE_FN_BUF VHIGH=3.3\n.end\n",
             );
-            let nodes = ["y0", "y1", "y2", "y3", "y4", "yi", "yb"];
+            let nodes = ["y0", "y1", "y2", "y3", "y4", "y5", "yi", "yb"];
             let outputs = op_voltages(&deck, &nodes);
             let expected = gates
                 .iter()
@@ -895,6 +898,113 @@ fn an_input_is_high_from_the_midpoint_of_the_levels() {
     };
     assert_close("below", op_voltages(&deck(1.79), &["y"])[0], 0.3, 1e-9);
     assert_close("at", op_voltages(&deck(1.8), &["y"])[0], 3.3, 1e-9);
+}
+
+#[test]
+fn a_logic_input_is_high_from_its_threshold_when_one_is_given() {
+    // VTH=1.2 V with VHIGH=5: just below it reads low and at it high, on
+    // every combinational part, a two-input gate's inputs tied together, and
+    // on the tri-state buffer's data input while it is enabled.
+    type Logic = fn(bool) -> bool;
+    let parts: [(&str, &str, Logic); 9] = [
+        ("RSPICE_FN_INV", "a", |high| !high),
+        ("RSPICE_FN_BUF", "a", |high| high),
+        ("RSPICE_FN_AND", "a a 0 0 0", |high| high),
+        ("RSPICE_FN_NAND", "a a 0 0 0", |high| !high),
+        ("RSPICE_FN_OR", "a a 0 0 0", |high| high),
+        ("RSPICE_FN_NOR", "a a 0 0 0", |high| !high),
+        ("RSPICE_FN_XOR", "a 0 0 0 0", |high| high),
+        ("RSPICE_FN_XNOR", "a 0 0 0 0", |high| !high),
+        ("RSPICE_FN_TRISTATE", "a en", |high| high),
+    ];
+    for (input, high) in [(1.19, false), (1.2, true)] {
+        let mut deck = format!("* threshold\nVA a 0 {input}\nVE en 0 5\n");
+        for (index, (part, pins, _)) in parts.iter().enumerate() {
+            deck.push_str(&format!("X{index} {pins} y{index} {part} VTH=1.2\n"));
+        }
+        deck.push_str(".end\n");
+        let nodes = (0..parts.len())
+            .map(|index| format!("y{index}"))
+            .collect::<Vec<_>>();
+        let names = nodes.iter().map(String::as_str).collect::<Vec<_>>();
+        for ((part, _, truth), output) in parts.iter().zip(op_voltages(&deck, &names)) {
+            let expected = if truth(high) { 5.0 } else { 0.0 };
+            // The tri-state buffer drives through its 50 Ohm beside 1 GOhm.
+            let tolerance = 5.0 * 50.0 / 1e9 * 1.01;
+            assert_close(&format!("{part} at {input} V"), output, expected, tolerance);
+        }
+    }
+}
+
+#[test]
+fn open_drain_and_open_source_outputs_let_go_of_the_level_they_do_not_drive() {
+    // A 1 kOhm pull-up to 5 V and a 1 kOhm pull-down: an output that lets go
+    // leaves 1 GOhm to its level, and one that drives sits behind 50 Ohm.
+    let divider = |level: f64, rout: f64, pull: f64, resistor: f64| {
+        (level / rout + pull / resistor) / (1.0 / rout + 1.0 / resistor)
+    };
+    for (part, inverting) in [("RSPICE_FN_BUF", false), ("RSPICE_FN_INV", true)] {
+        for input in [0.0, 5.0] {
+            let drives_high = (input > 2.5) != inverting;
+            let deck = format!(
+                "* open outputs\nVA a 0 {input}\nVP p 0 5\n\
+                 X1 a yd {part} OUTPUT=1\nRU yd p 1k\n\
+                 X2 a ys {part} OUTPUT=2\nRD ys 0 1k\n.end\n"
+            );
+            let [drain, source] = op_voltages(&deck, &["yd", "ys"])[..] else {
+                unreachable!()
+            };
+            let (drain_rout, source_rout) = if drives_high {
+                (1e9, 50.0)
+            } else {
+                (50.0, 1e9)
+            };
+            let level = if drives_high { 5.0 } else { 0.0 };
+            assert_close(
+                &format!("{part} open drain at {input} V"),
+                drain,
+                divider(level, drain_rout, 5.0, 1e3),
+                1e-9,
+            );
+            assert_close(
+                &format!("{part} open source at {input} V"),
+                source,
+                divider(level, source_rout, 0.0, 1e3),
+                1e-9,
+            );
+        }
+    }
+}
+
+#[test]
+fn tri_state_buffer_drives_while_enabled_at_either_enable_level_and_lets_go_otherwise() {
+    // The output loaded by 1 kOhm to 2.5 V. Enabled it drives the input's
+    // level behind 50 Ohm; disabled only 1 GOhm to ground is left.
+    let enabled = |level: f64| (level / 50.0 + 2.5 / 1e3) / (1.0 / 50.0 + 1.0 / 1e3 + 1e-9);
+    let disabled = (2.5 / 1e3) / (1.0 / 1e3 + 1e-9);
+    for (enable_level, enable, active) in [
+        (1, 5.0, true),
+        (1, 0.0, false),
+        (0, 0.0, true),
+        (0, 5.0, false),
+        // An active-low enable is read reflected about the threshold.
+        (0, 2.49, true),
+        (0, 2.51, false),
+    ] {
+        for input in [0.0, 5.0] {
+            let deck = format!(
+                "* tri-state\nVA a 0 {input}\nVE en 0 {enable}\nVL l 0 2.5\n\
+                 X1 a en y RSPICE_FN_TRISTATE ENLEVEL={enable_level}\nRL y l 1k\n.end\n"
+            );
+            let expected = if active { enabled(input) } else { disabled };
+            assert_close(
+                &format!("ENLEVEL={enable_level}, EN at {enable} V, A at {input} V"),
+                op_voltages(&deck, &["y"])[0],
+                expected,
+                1e-9,
+            );
+        }
+    }
 }
 
 #[test]
@@ -1390,6 +1500,223 @@ X4 clk rst q4 RSPICE_FN_COUNTER N=4 DUTY=0.25
         let start = tran.time.iter().position(|&t| t >= rises[1]).unwrap();
         let fall = falling_crossing(&tran.time[start..], &out[start..], 2.5);
         assert_close(node, fall - rises[1], high_counts * 1e-6, 1e-9);
+    }
+}
+
+/// Each instance's output at each time, settled to its level: high or low
+/// at 5 V or 0 V within the stage's exponential tail.
+fn assert_states(tran: &TransientResult, cases: &[(&str, &[(f64, bool)])]) {
+    for (node, states) in cases {
+        let wave = waveform(tran, node);
+        for &(at, high) in *states {
+            let expected = if high { 5.0 } else { 0.0 };
+            assert_close(
+                &format!("{node} at {at:e} s"),
+                value_at(&tran.time, wave, at),
+                expected,
+                1e-6,
+            );
+        }
+    }
+}
+
+#[test]
+fn d_flip_flop_takes_d_on_the_rising_clock_and_presets_and_clears_at_either_level() {
+    // Rising clock edges at 1, 2, 3, 4 and 5 us; D is high for the edges at
+    // 2 and 3 us. X1 and X2 only clock, with preset and clear held inactive
+    // at either level. X3 and X4 are cleared from 2.2 to 2.4 us and preset
+    // from 4.2 to 4.4 us, active high and active low; X5 has both held
+    // active at once from 2.2 to 2.4 us, where clear wins. Each change lands
+    // 10 ns after its cause and slews 5 ns, so every sample is at least
+    // 85 ns past one.
+    let deck = "* d flip-flop
+VC clk 0 PULSE(0 5 1u 1n 1n 0.5u 1u)
+VD d 0 PWL(0 0 1.7u 0 1.701u 5 3.7u 5 3.701u 0)
+VLO lo 0 0
+VHI hi 0 5
+VCH clrh 0 PULSE(0 5 2.2u 1n 1n 0.2u 10u)
+VPH preh 0 PULSE(0 5 4.2u 1n 1n 0.2u 10u)
+VCL clrl 0 PULSE(5 0 2.2u 1n 1n 0.2u 10u)
+VPL prel 0 PULSE(5 0 4.2u 1n 1n 0.2u 10u)
+X1 d clk lo lo q1 qb1 RSPICE_FN_DFF
+X2 d clk hi hi q2 qb2 RSPICE_FN_DFF PCLEVEL=0
+X3 d clk preh clrh q3 qb3 RSPICE_FN_DFF
+X4 d clk prel clrl q4 qb4 RSPICE_FN_DFF PCLEVEL=0
+X5 d clk clrh clrh q5 qb5 RSPICE_FN_DFF
+.end
+";
+    let tran = transient(deck, 6e-6, 1e-9);
+    let clocked: &[(f64, bool)] = &[
+        (0.5e-6, false),
+        (1.5e-6, false),
+        (2.5e-6, true),
+        (3.5e-6, true),
+        (4.5e-6, false),
+        (5.5e-6, false),
+    ];
+    let asynchronous: &[(f64, bool)] = &[
+        (1.5e-6, false),
+        (2.1e-6, true),
+        (2.3e-6, false),
+        (2.6e-6, false),
+        (3.5e-6, true),
+        (4.1e-6, false),
+        (4.3e-6, true),
+        (4.6e-6, true),
+        (5.5e-6, false),
+    ];
+    let complement = |states: &[(f64, bool)]| {
+        states
+            .iter()
+            .map(|&(at, high)| (at, !high))
+            .collect::<Vec<_>>()
+    };
+    let both: &[(f64, bool)] = &[(2.1e-6, true), (2.3e-6, false), (2.6e-6, false)];
+    let (clocked_b, asynchronous_b) = (complement(clocked), complement(asynchronous));
+    assert_states(
+        &tran,
+        &[
+            ("q1", clocked),
+            ("q2", clocked),
+            ("qb1", &clocked_b),
+            ("qb2", &clocked_b),
+            ("q3", asynchronous),
+            ("q4", asynchronous),
+            ("qb3", &asynchronous_b),
+            ("qb4", &asynchronous_b),
+            ("q5", both),
+        ],
+    );
+}
+
+#[test]
+fn d_flip_flop_and_latch_start_in_their_initial_state_and_read_their_threshold() {
+    // IC=1 starts Q high through the operating point and the first clock
+    // edge, with D low, takes it low. With VTH=1.2 a clock and D or S that
+    // only reach 1.3 V are read high; at the default 2.5 V threshold the
+    // same signals are never read. A latch holds its initial state through
+    // the operating point and takes its inputs from the first step.
+    let deck = "* initial state and threshold
+VC clk 0 PULSE(0 1.3 1u 1n 1n 0.5u 1u)
+VD d 0 1.3
+VZ z 0 0
+X1 z clk z z q1 qb1 RSPICE_FN_DFF IC=1 VTH=1.2
+X2 d clk z z q2 qb2 RSPICE_FN_DFF VTH=1.2
+X3 d clk z z q3 qb3 RSPICE_FN_DFF
+X4 z z q4 qb4 RSPICE_FN_SRLATCH IC=1
+X5 d z q5 qb5 RSPICE_FN_SRLATCH VTH=1.2
+X6 d z q6 qb6 RSPICE_FN_SRLATCH
+.end
+";
+    let tran = transient(deck, 2e-6, 1e-9);
+    assert_states(
+        &tran,
+        &[
+            ("q1", &[(0.5e-6, true), (1.5e-6, false)]),
+            ("q2", &[(0.5e-6, false), (1.5e-6, true)]),
+            ("q3", &[(0.5e-6, false), (1.5e-6, false)]),
+            ("q4", &[(0.5e-6, true), (1.5e-6, true)]),
+            ("q5", &[(0.5e-6, true)]),
+            ("q6", &[(0.5e-6, false)]),
+        ],
+    );
+}
+
+#[test]
+fn sr_latch_sets_resets_holds_and_resets_with_both_inputs_high() {
+    // S alone sets Q, R alone resets it, neither holds it, and with both
+    // high R wins, from either state. S is high from 1 to 1.2 us, 3 to 3.2,
+    // 4 to 4.2 and 5 to 5.4 us; R from 2 to 2.2, 3 to 3.2 and 5.2 to 5.3 us.
+    let deck = "* sr latch
+VS s 0 PWL(0 0 1u 0 1.001u 5 1.2u 5 1.201u 0 3u 0 3.001u 5 3.2u 5 3.201u 0
++ 4u 0 4.001u 5 4.2u 5 4.201u 0 5u 0 5.001u 5 5.4u 5 5.401u 0)
+VR r 0 PWL(0 0 2u 0 2.001u 5 2.2u 5 2.201u 0 3u 0 3.001u 5 3.2u 5 3.201u 0
++ 5.2u 0 5.201u 5 5.3u 5 5.301u 0)
+X1 s r q qb RSPICE_FN_SRLATCH
+.end
+";
+    let tran = transient(deck, 6e-6, 1e-9);
+    let states: &[(f64, bool)] = &[
+        (0.5e-6, false),
+        (1.1e-6, true),
+        (1.5e-6, true),
+        (2.1e-6, false),
+        (2.5e-6, false),
+        (3.1e-6, false),
+        (3.5e-6, false),
+        (4.1e-6, true),
+        (4.5e-6, true),
+        (5.1e-6, true),
+        (5.25e-6, false),
+        (5.37e-6, true),
+        (5.6e-6, true),
+    ];
+    let complement = states
+        .iter()
+        .map(|&(at, high)| (at, !high))
+        .collect::<Vec<_>>();
+    assert_states(&tran, &[("q", states), ("qb", &complement)]);
+}
+
+#[test]
+fn vco_runs_at_its_linear_law_and_starts_at_its_phase() {
+    // F0=1 kHz, KV=1 kHz/V: 1.5 kHz at 0.5 V and 0.5 kHz at -0.5 V. Each
+    // output starts at its value PHASE degrees into the cycle: the sine at
+    // sin(PHASE) and the triangle, which peaks with the sine at RISE=0.5,
+    // at the matching point of its ramp.
+    let deck = "* vco
+VF f 0 0.5
+VS sl 0 -0.5
+X1 f s1 q1 t1 RSPICE_FN_VCO
+X2 sl s2 q2 t2 RSPICE_FN_VCO
+.end
+";
+    let tran = transient(deck, 10e-3, 1e-6);
+    for (node, frequency) in [("s1", 1.5e3), ("s2", 0.5e3)] {
+        let rises = rising_crossings(&tran.time, waveform(&tran, node), 0.0);
+        let cycles = rises.len() - 1;
+        let period = (rises[cycles] - rises[0]) / cycles as f64;
+        assert_close(node, period, 1.0 / frequency, 1e-9);
+    }
+    for (phase, sine, triangle) in [
+        (0.0, 0.0, 0.0),
+        (90.0, 1.0, 1.0),
+        (180.0, 0.0, 0.0),
+        (-90.0, -1.0, -1.0),
+        (30.0, 0.5, 1.0 / 3.0),
+    ] {
+        let deck = format!("* vco phase\nVF f 0 0\nX1 f s q t RSPICE_FN_VCO PHASE={phase}\n.end\n");
+        let [s, t] = op_voltages(&deck, &["s", "t"])[..] else {
+            unreachable!()
+        };
+        assert_close(&format!("sine at {phase} degrees"), s, sine, 1e-12);
+        assert_close(&format!("triangle at {phase} degrees"), t, triangle, 1e-12);
+    }
+}
+
+#[test]
+fn potentiometer_divides_at_its_wiper_linearly_or_as_an_audio_taper() {
+    // 1 V across A to B. The wiper sits at the share of R from A that the
+    // taper gives: POS itself, or (81^POS - 1)/80 for the audio taper, never
+    // under 1 mOhm either side.
+    for (position, taper, share) in [
+        (0.25, 0, 0.25),
+        (0.5, 0, 0.5),
+        (0.25, 1, 0.025),
+        (0.5, 1, 0.1),
+        (1.0, 1, 1.0),
+    ] {
+        let deck = format!(
+            "* potentiometer\nVA a 0 1\nX1 a w 0 RSPICE_FN_POT POS={position} TAPER={taper}\n.end\n"
+        );
+        let upper = f64::max(10e3 * share, 1e-3);
+        let lower = f64::max(10e3 * (1.0 - share), 1e-3);
+        assert_close(
+            &format!("POS={position} TAPER={taper}"),
+            op_voltages(&deck, &["w"])[0],
+            lower / (upper + lower),
+            1e-12,
+        );
     }
 }
 
