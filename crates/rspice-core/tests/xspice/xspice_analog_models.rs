@@ -53,7 +53,7 @@ acap %hd[n 0] capmod
         .expect("official capacitor alias builds");
     assert!(
         !cap_circuit.has_xspice_devices(),
-        "official capacitor alias should use the native reactive lowering"
+        "official capacitor alias should translate onto a native capacitor"
     );
 
     let ind_deck = "\
@@ -67,8 +67,8 @@ aind %gd[n 0] indmod
         .build_circuit(&ind_netlist)
         .expect("official inductor alias builds");
     assert!(
-        ind_circuit.has_xspice_devices(),
-        "official inductor alias should resolve to the XSPICE conductance-output model"
+        !ind_circuit.has_xspice_devices(),
+        "official inductor alias should translate onto a native inductor"
     );
 }
 
@@ -5014,20 +5014,22 @@ r4 onor 0 1k
     }
 }
 
-/// inductoric's AC admittance is an inductor's, 1/(jωL): through 1 kΩ from a
-/// unit drive, V(n) = jωL/(R + jωL), 0.003932 + j0.06258 at 1 kHz for 10 mH,
-/// as LTspice 26.1.1 gives for the native inductor. ngspice-46 stamps jωL, a
+/// Under `.option ramptime` inductoric stays on the code-model host, whose
+/// AC admittance is an inductor's, 1/(jωL): through 1 kΩ from a unit drive,
+/// V(n) = jωL/(R + jωL), 0.003932 + j0.06258 at 1 kHz for 10 mH, as LTspice
+/// 26.1.1 gives for the native inductor. ngspice-46 stamps jωL, a
 /// capacitor's admittance, and gives 2.533e-10 − j1.5916e-5. At DC the
 /// inductor is a short its conductance port cannot hold, which AC refuses by
-/// name.
+/// name; without the ramp inductoric is a native inductor, which shorts there.
 #[test]
-fn inductoric_ac_admittance_is_an_inductors() {
+fn inductoric_on_the_code_model_host_has_an_inductors_ac_admittance() {
     let deck = "\
-* inductoric AC
+* inductoric AC on the code-model host
 vin in 0 dc 0 ac 1
 rs in n 1k
 a1 n 0 ind1
 .model ind1 inductoric (l=10m ic=1m)
+.options ramptime=1n
 .end
 ";
     let reactance = Complex64::new(0.0, 2.0 * std::f64::consts::PI * 1e3 * 10e-3);

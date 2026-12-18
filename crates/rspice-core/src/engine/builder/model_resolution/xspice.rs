@@ -12,13 +12,8 @@ pub(in crate::engine::builder) struct ResolvedXspiceModel {
 }
 
 pub(in crate::engine::builder) enum NativeXtradevReactiveModel {
-    Capacitor {
-        capacitance: f64,
-        initial_voltage: Option<f64>,
-    },
-    Inductor {
-        inductance: f64,
-    },
+    Capacitor { capacitance: f64 },
+    Inductor { inductance: f64 },
 }
 
 fn unknown_xspice_model_error(model_name: &str, alias: Option<(&str, &str)>) -> SimulationError {
@@ -1058,11 +1053,7 @@ pub(in crate::engine::builder) fn resolve_native_xtradev_reactive_model(
                      resolved to invalid capacitance C={capacitance}"
                 )));
             }
-            let initial_voltage = model_param(&params, &["IC"]);
-            Ok(Some(NativeXtradevReactiveModel::Capacitor {
-                capacitance,
-                initial_voltage,
-            }))
+            Ok(Some(NativeXtradevReactiveModel::Capacitor { capacitance }))
         }
         "inductoric" => {
             let inductance = model_param(&params, &["L"]).ok_or_else(|| {

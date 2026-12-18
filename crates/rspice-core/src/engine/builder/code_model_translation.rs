@@ -16,7 +16,8 @@
 //! the code model refuses is refused with the same words. An instance a
 //! translation cannot carry is refused with the reason. Only a lossy `tline`
 //! stays on the code-model host, until the native lossy line's operating
-//! point includes its conductance.
+//! point includes its conductance, and `capacitoric` and `inductoric` under
+//! `.option ramptime`, whose ramp no native element makes.
 
 use super::*;
 use crate::circuit::TranslatedTransfer;
@@ -34,6 +35,8 @@ use crate::xspice::{
 pub(super) struct TranslationSettings {
     pub(super) temperature: f64,
     pub(super) spice_dialect: SpiceDialect,
+    /// Whether `.option ramptime` ramps the code models' held values.
+    pub(super) ramp_active: bool,
 }
 
 /// What the translation pass leaves for the rest of the build.
@@ -75,6 +78,11 @@ pub(super) fn translate_code_models(
         let Some(model_type) = translatable_model_type(netlist, element) else {
             continue;
         };
+        // Under `.option ramptime` the reactive code models ramp their held
+        // value up from zero, which a native element cannot.
+        if settings.ramp_active && matches!(model_type, "capacitoric" | "inductoric") {
+            continue;
+        }
         if let Some(translated) =
             translate_instance(netlist, registry, element, model_type, &mut meter_readings)?
         {
@@ -131,7 +139,17 @@ fn translatable_model_type<'a>(
         .iter()
         .copied()
         .find(|name| name.eq_ignore_ascii_case(model_type))
+        .or_else(|| {
+            TRANSLATED_ALIASES
+                .iter()
+                .find(|(alias, _)| alias.eq_ignore_ascii_case(model_type))
+                .map(|&(_, name)| name)
+        })
 }
+
+/// ngspice's xtradev registers its reactive models under a second name.
+const TRANSLATED_ALIASES: &[(&str, &str)] =
+    &[("capacitor", "capacitoric"), ("inductor", "inductoric")];
 
 /// The code models this module translates.
 const TRANSLATED_MODELS: &[&str] = &[
@@ -143,6 +161,8 @@ const TRANSLATED_MODELS: &[&str] = &[
     "s_xfer",
     "lcouple",
     "tline",
+    "capacitoric",
+    "inductoric",
 ];
 
 fn translate_instance(
@@ -190,7 +210,12 @@ fn translate_instance(
         )),
         error => error,
     })?;
-    if !resolved.code_model.name().eq_ignore_ascii_case(model_type) {
+    let resolved_name = resolved.code_model.name();
+    if !resolved_name.eq_ignore_ascii_case(model_type)
+        && !TRANSLATED_ALIASES
+            .iter()
+            .any(|&(alias, name)| name == model_type && alias.eq_ignore_ascii_case(resolved_name))
+    {
         return Ok(None);
     }
     let mut names = PortNames::default();
@@ -233,6 +258,9 @@ fn translate_instance(
         "cmeter" | "lmeter" => translate_meter(&mut emitter, &ports, &instance)?,
         "s_xfer" => translate_s_xfer(&mut emitter, &ports, &instance)?,
         "lcouple" => translate_lcouple(&mut emitter, &ports, &instance)?,
+        "capacitoric" | "inductoric" => {
+            translate_reactive(&mut emitter, &ports, &instance, model_type)?;
+        }
         "tline" => {
             if !translate_tline(&mut emitter, &ports, &instance)? {
                 return Ok(None);
@@ -493,6 +521,18 @@ impl Ports<'_> {
         match self.connection(port)? {
             (spec, PortConnection::Analog(node)) if spec.default_type == PortType::Conductance => {
                 Some(self.names.name(*node))
+            }
+            _ => None,
+        }
+    }
+
+    /// The two nodes a differential conductance port connects, as `%gd` does.
+    fn conductance_pair(&self, port: &str) -> Option<(String, String)> {
+        match self.connection(port)? {
+            (spec, PortConnection::Differential(pos, neg))
+                if spec.default_type == PortType::DifferentialConductance =>
+            {
+                Some((self.names.name(*pos), self.names.name(*neg)))
             }
             _ => None,
         }
@@ -1022,6 +1062,55 @@ fn translate_lcouple(
             deferred_params: Vec::new(),
         },
         CodeModelTranslationRole::Helper,
+    );
+    Ok(())
+}
+
+/// `capacitoric` and `inductoric`: a capacitor of `c` across the hybrid port
+/// `cap`, or an inductor of `l` across the conductance port `ind`, holding
+/// its `ic` through every operating point. The code model's DC output is
+/// `ic` itself, at `.op` and at every `.dc` point, not the element's
+/// equilibrium, so the native element is a held state, whose IC holds there
+/// in every dialect; from the transient bias on it integrates as the code
+/// model does.
+fn translate_reactive(
+    emitter: &mut Emitter<'_>,
+    ports: &Ports<'_>,
+    instance: &XspiceInstance,
+    model_type: &'static str,
+) -> Result<(), SimulationError> {
+    let owner = emitter.owner.to_string();
+    let ic = instance.param("ic");
+    let ((pos, neg), kind) = if model_type == "capacitoric" {
+        (
+            ports.require(&owner, model_type, "cap", ports.hybrid("cap"))?,
+            ElementKind::Capacitor {
+                value: instance.param("c"),
+                value_expr: None,
+                initial_voltage: Some(ic),
+                model: None,
+                instance_params: Vec::new(),
+                deferred_params: Vec::new(),
+            },
+        )
+    } else {
+        (
+            ports.require(&owner, model_type, "ind", ports.conductance_pair("ind"))?,
+            ElementKind::Inductor {
+                value: instance.param("l"),
+                value_expr: None,
+                initial_current: Some(ic),
+                model: None,
+                instance_params: Vec::new(),
+                deferred_params: Vec::new(),
+            },
+        )
+    };
+    emitter.push(
+        owner,
+        vec![pos, neg],
+        kind,
+        CodeModelTranslationRole::HeldState,
     );
     Ok(())
 }

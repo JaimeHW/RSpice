@@ -7462,6 +7462,7 @@ impl Engine {
             code_model_translation::TranslationSettings {
                 temperature: self.config.temperature,
                 spice_dialect: self.config.spice_dialect,
+                ramp_active: self.config.ramptime.is_finite() && self.config.ramptime > 0.0,
             },
         )?;
         circuit.translated_transfers = translations.transfers;
@@ -11958,70 +11959,6 @@ impl Engine {
                     real_vector_params,
                     real_vector_expr_params,
                 } => {
-                    let xspice_ramp_active =
-                        self.config.ramptime.is_finite() && self.config.ramptime > 0.0;
-                    if !xspice_ramp_active
-                        && let Some(native_model) = resolve_native_xtradev_reactive_model(
-                            netlist,
-                            model,
-                            &element.name,
-                            XspiceInstanceParams {
-                                params,
-                                expr_params,
-                                string_params,
-                                string_expr_params,
-                                string_vector_params,
-                                string_vector_expr_params,
-                                real_vector_params,
-                                real_vector_expr_params,
-                            },
-                        )?
-                    {
-                        let lowered_to_native = match native_model {
-                            NativeXtradevReactiveModel::Capacitor {
-                                capacitance,
-                                initial_voltage,
-                            } => {
-                                let (pos, neg) = xtradev_two_terminal_nodes(
-                                    &element.name,
-                                    model,
-                                    "capacitoric",
-                                    ports,
-                                )?;
-                                let np = circuit.get_or_create_node(&pos);
-                                let nn = circuit.get_or_create_node(&neg);
-                                if let Some(ic) = initial_voltage {
-                                    circuit.capacitors.add_with_ic(
-                                        element.name.clone(),
-                                        np,
-                                        nn,
-                                        capacitance,
-                                        ic,
-                                    );
-                                } else {
-                                    circuit.capacitors.add(
-                                        element.name.clone(),
-                                        np,
-                                        nn,
-                                        capacitance,
-                                    );
-                                }
-                                true
-                            }
-                            // ngspice inductoric is an XSPICE gd current-output
-                            // model at DC/AC, not a native SPICE inductor.
-                            NativeXtradevReactiveModel::Inductor { .. } => false,
-                        };
-                        if lowered_to_native {
-                            log::debug!(
-                                "Lowered XSPICE xtradev instance {} model={} to native reactive device",
-                                element.name,
-                                model
-                            );
-                            continue;
-                        }
-                    }
-
                     let dig_rails =
                         dig_rail_ports(netlist, &element.name, model, pspice_u_timing.as_ref())?;
                     let dig_gate_model =

@@ -477,3 +477,197 @@ fn harmonic_balance_and_periodic_ac_name_a_translated_pole_they_land_on() {
         out.coefficients[1]
     );
 }
+
+/// `capacitoric` (C = 1 µF, ic = 2 V) and `inductoric` (L = 10 mH,
+/// ic = 1 mA), each fed from `vin` through 1 kΩ.
+fn reactive_deck(source: &str) -> String {
+    format!(
+        "\
+* capacitoric and inductoric
+vin in 0 {source}
+rs in n 1k
+a1 n 0 cap1
+.model cap1 capacitoric(c=1u ic=2)
+rs2 in m 1k
+a2 m 0 ind1
+.model ind1 inductoric(l=10m ic=1m)
+.end
+"
+    )
+}
+
+/// A few roundings of a solve this small: the held values are stamped
+/// exactly, and V(m) = vin − 1 kΩ·1 mA is one product and one difference.
+const HELD_TOLERANCE: f64 = 16.0 * f64::EPSILON;
+
+/// The code models' DC output is their `ic`, at the operating point and at
+/// every point of a DC sweep, in every dialect: capacitoric holds V(n) at
+/// 2 V, inductoric holds its 1 mA, so V(m) = vin − 1 V. ngspice-46 gives
+/// 2.000 and −0.500 at `.op` with vin = 0.5 V, and −1, −0.5, 0 over the
+/// sweep. The capacitor the builder used to lower capacitoric to held its IC
+/// at the transient bias alone, and gave V(n) = 0.5 at `.op`.
+#[test]
+fn capacitoric_and_inductoric_hold_their_ic_at_every_operating_point() {
+    use rspice_core::engine::{SimulationConfig, SpiceDialect};
+    let netlist = parse(&reactive_deck("dc 0.5"));
+    for dialect in [
+        SpiceDialect::BestAvailable,
+        SpiceDialect::Ngspice,
+        SpiceDialect::Xyce,
+    ] {
+        let engine = Engine::new(SimulationConfig {
+            spice_dialect: dialect,
+            ..SimulationConfig::default()
+        });
+        let op = engine
+            .run_dc_op(&netlist)
+            .unwrap_or_else(|error| panic!("{dialect:?} operating point: {error}"));
+        let held = |name: &str| op.try_voltage_named(name).expect("node voltage");
+        let (n, m) = (held("n"), held("m"));
+        assert!(
+            (n - 2.0).abs() <= HELD_TOLERANCE * 2.0,
+            "{dialect:?} V(n) {n}"
+        );
+        assert!((m + 0.5).abs() <= HELD_TOLERANCE, "{dialect:?} V(m) {m}");
+        let sweep = engine
+            .run_dc_sweep(&netlist, "vin", 0.0, 1.0, 0.5)
+            .unwrap_or_else(|error| panic!("{dialect:?} DC sweep: {error}"));
+        assert_eq!(sweep.len(), 3);
+        for (vin, point) in &sweep {
+            let n = point.try_voltage_named("n").expect("V(n)");
+            let m = point.try_voltage_named("m").expect("V(m)");
+            assert!(
+                (n - 2.0).abs() <= HELD_TOLERANCE * 2.0,
+                "{dialect:?} V(n) {n} at {vin}"
+            );
+            assert!(
+                (m - (vin - 1.0)).abs() <= HELD_TOLERANCE,
+                "{dialect:?} V(m) {m} at {vin}"
+            );
+        }
+    }
+}
+
+/// From the held values the elements integrate as the code models do:
+/// V(n) = 0.5 + 1.5·e^(−t/1 ms) and V(m) = −0.5·e^(−t/10 µs). At a step of
+/// a thousandth of each time constant the trapezoidal rule's global error
+/// is (h/τ)²/12 of the swing, under 1e-7 of it; its first steps, which may
+/// be backward Euler, add at most (h/τ)²/2. The bound is 1e-6 of the swing.
+#[test]
+fn capacitoric_and_inductoric_integrate_from_their_held_values() {
+    let netlist = parse(&reactive_deck("dc 0.5"));
+    for (name, tau, stop, swing, start) in [
+        ("n", 1.0e-3, 3.0e-3, 1.5, 2.0),
+        ("m", 10.0e-6, 30.0e-6, 0.5, -0.5),
+    ] {
+        let result = Engine::default()
+            .run_tran(&netlist, stop, tau / 1000.0)
+            .unwrap_or_else(|error| panic!("transient for V({name}): {error}"));
+        let index = node(&result.node_names, name);
+        let wave = &result.voltages[index];
+        assert_eq!(wave[0], start, "V({name}) starts at its held value");
+        let settle = if name == "n" { 0.5 } else { 0.0 };
+        for (time, got) in result.time.iter().zip(wave) {
+            let want = settle + (start - settle) * (-time / tau).exp();
+            assert!(
+                (got - want).abs() <= 1.0e-6 * swing,
+                "V({name}) {got} at {time:e} against {want}"
+            );
+        }
+    }
+}
+
+/// In AC the elements are a capacitor and an inductor: V(n) = 1/(1 + jωRC)
+/// and V(m) = jωL/(R + jωL), and at 0 Hz the capacitor is open and the
+/// inductor a short. ngspice-46's capacitoric gives the same at 500 Hz and
+/// 1 kHz (0.0920 − j0.2890 at 500 Hz) and NaN at 0 Hz; its inductoric
+/// stamps jωL as an admittance and gives 1.0132e-9 − j3.1831e-5 at 500 Hz,
+/// where its native inductor gives 0.00098599 + j0.031385, the closed form.
+#[test]
+fn capacitoric_and_inductoric_are_a_capacitor_and_an_inductor_in_ac() {
+    let netlist = parse(&reactive_deck("dc 0.5 ac 1"));
+    let results = Engine::default()
+        .run_ac(&netlist, &[0.0, 500.0, 1.0e3])
+        .expect("AC solves");
+    for result in results {
+        let omega = 2.0 * std::f64::consts::PI * result.frequency;
+        let n = result.voltages[node(&result.node_names, "n")];
+        let m = result.voltages[node(&result.node_names, "m")];
+        let want_n = Complex64::new(1.0, 0.0) / Complex64::new(1.0, omega * 1e3 * 1e-6);
+        let reactance = Complex64::new(0.0, omega * 10e-3);
+        let want_m = reactance / (reactance + 1e3);
+        // A complex solve of five unknowns: a few dozen roundings.
+        for (label, got, want) in [("n", n, want_n), ("m", m, want_m)] {
+            assert!(
+                (got - want).norm() <= 64.0 * f64::EPSILON * want.norm().max(1.0),
+                "V({label}) {got} against {want} at {} Hz",
+                result.frequency
+            );
+        }
+    }
+}
+
+/// The periodic steady state sees the elements, not their held values:
+/// driven by SIN(0.5 1 1k), V(n) is 0.5 plus the AC answer to the sine and
+/// V(m) the AC answer alone, the inductor shorting the DC. Harmonic balance
+/// gives those harmonics, and the shooting PSS those waveforms to the
+/// accuracy that certifies its orbit: the engine's default voltage reltol
+/// (1e-3) of the waveform's peak plus its vntol (1e-6).
+#[test]
+fn capacitoric_and_inductoric_run_a_periodic_steady_state() {
+    let netlist = parse(&reactive_deck("sin(0.5 1 1k) ac 1"));
+    let engine = Engine::default();
+    let ac = engine
+        .run_ac(&netlist, &[1e3])
+        .expect("AC solves")
+        .pop()
+        .expect("one point");
+    let phasor = |name: &str| ac.voltages[node(&ac.node_names, name)];
+    let (dc_n, dc_m) = (0.5, 0.0);
+    let config = HbConfig::new(1e3);
+    let hb = engine
+        .run_hb(&netlist, config.clone())
+        .unwrap_or_else(|error| panic!("harmonic balance runs: {error}"));
+    assert!(hb.converged);
+    for (name, dc) in [("n", dc_n), ("m", dc_m)] {
+        let row = hb
+            .result
+            .spectral_voltages
+            .iter()
+            .find(|row| row.node_name.eq_ignore_ascii_case(name))
+            .expect("solved");
+        // SIN's phasor is −j against the AC drive's 1.
+        let want = phasor(name) * Complex64::new(0.0, -1.0);
+        let bound = config.tolerance + config.abstol;
+        assert!(
+            (row.coefficients[0].re - dc).abs() <= bound,
+            "HB V({name}) DC {} against {dc}",
+            row.coefficients[0]
+        );
+        assert!(
+            (row.coefficients[1] - want).norm() <= bound,
+            "HB V({name}) fundamental {} against {want}",
+            row.coefficients[1]
+        );
+    }
+    let pss = engine
+        .run_pss(&netlist, PssConfig::new(1e3).with_harmonics(10))
+        .unwrap_or_else(|error| panic!("PSS runs: {error}"))
+        .result;
+    for (name, dc) in [("n", dc_n), ("m", dc_m)] {
+        let wave = pss
+            .waveform(1 + node(&pss.node_names, name))
+            .unwrap_or_else(|| panic!("V({name})"));
+        let phasor = phasor(name);
+        let bound = 1e-3 * (dc + phasor.norm()) + 1e-6;
+        for (time, got) in pss.time.iter().zip(&wave.values) {
+            let rotation = Complex64::from_polar(1.0, 2.0 * std::f64::consts::PI * 1e3 * time);
+            // sin(ωt) is Im(e^{jωt}): the steady state is Im(phasor·e^{jωt}).
+            let want = dc + (phasor * rotation).im;
+            assert!(
+                (got - want).abs() <= bound,
+                "PSS V({name}) {got} at {time:e} against {want}"
+            );
+        }
+    }
+}
