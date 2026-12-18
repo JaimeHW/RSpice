@@ -454,11 +454,14 @@ struct DigitalRails {
 fn digital_rails(ctx: &CmContext) -> CmResult<DigitalRails> {
     let low = DigitalRail::from_port_or_param(ctx, "dgnd", "vlo")?;
     let high = DigitalRail::from_port_or_param(ctx, "dpwr", "vhi")?;
+    // A Y-device whose card leaves out VREF reads its inputs against its
+    // VREF node; one whose card gives VREF, against that; a U-device, as
+    // Xyce's does, against DGND.
     let vref = ctx.param_or("vref", f64::NAN);
-    let reference = if vref.is_finite() {
-        DigitalRail::Fixed(vref)
-    } else {
-        low
+    let reference = match ctx.port_node_pair("dref") {
+        Some(pair) => DigitalRail::Node { port: "dref", pair },
+        None if vref.is_finite() => DigitalRail::Fixed(vref),
+        None => low,
     };
     Ok(DigitalRails {
         low,
@@ -467,8 +470,9 @@ fn digital_rails(ctx: &CmContext) -> CmResult<DigitalRails> {
     })
 }
 
-/// A DIG device's DPWR or DGND port, which a Y-device whose card fixes VHI
-/// or VLO leaves unconnected.
+/// A DIG device's DPWR, DGND or input-reference port. A Y-device leaves one
+/// unconnected when its card gives that rail, and a U-device leaves its input
+/// reference unconnected and reads its inputs against DGND.
 fn rail_port(name: &str, description: &str) -> PortSpec {
     PortSpec {
         null_allowed: true,
@@ -881,6 +885,10 @@ fn q_ports() -> &'static [PortSpec] {
                 vector_max_len: None,
                 description: "Finite-impedance complemented Q output".to_string(),
             },
+            rail_port(
+                "dref",
+                "Input reference rail: DGND, or the card's VREF or a Y-device's VREF node",
+            ),
         ]
     })
 }
@@ -1481,6 +1489,10 @@ impl XyceDGate {
                     vector_max_len: None,
                     description: "Finite-impedance analog gate output".to_string(),
                 },
+                rail_port(
+                    "dref",
+                    "Input reference rail: DGND, or the card's VREF or a Y-device's VREF node",
+                ),
             ]
         })
     }
@@ -2010,6 +2022,10 @@ impl XyceDAdd {
                     .with_description("Three analog full-adder inputs referenced to DGND"),
                 output("sum", "Finite-impedance sum output"),
                 output("carry", "Finite-impedance carry output"),
+                rail_port(
+                    "dref",
+                    "Input reference rail: DGND, or the card's VREF or a Y-device's VREF node",
+                ),
             ]
         })
     }
@@ -2412,6 +2428,10 @@ impl XyceDSequential {
                                 ),
                             output("q", "Finite-impedance analog Q output"),
                             output("qbar", "Finite-impedance analog complemented Q output"),
+                            rail_port(
+                                "dref",
+                                "Input reference rail: DGND, or the card's VREF or a Y-device's VREF node",
+                            ),
                         ]
                     })
                     .as_slice()
@@ -2431,6 +2451,10 @@ impl XyceDSequential {
                                 ),
                             output("q", "Finite-impedance analog Q output"),
                             output("qbar", "Finite-impedance analog complemented Q output"),
+                            rail_port(
+                                "dref",
+                                "Input reference rail: DGND, or the card's VREF or a Y-device's VREF node",
+                            ),
                         ]
                     })
                     .as_slice()
@@ -2450,6 +2474,10 @@ impl XyceDSequential {
                                 ),
                             output("q", "Finite-impedance analog Q output"),
                             output("qbar", "Finite-impedance analog complemented Q output"),
+                            rail_port(
+                                "dref",
+                                "Input reference rail: DGND, or the card's VREF or a Y-device's VREF node",
+                            ),
                         ]
                     })
                     .as_slice()
@@ -3243,7 +3271,7 @@ mod tests {
                 .iter()
                 .map(|port| port.name.as_str())
                 .collect::<Vec<_>>(),
-            vec!["dpwr", "dgnd", "t", "clk", "q", "qbar"]
+            vec!["dpwr", "dgnd", "t", "clk", "q", "qbar", "dref"]
         );
         assert_eq!(ports[4].direction, PortDirection::InOut);
         assert_eq!(ports[4].default_type, PortType::Conductance);

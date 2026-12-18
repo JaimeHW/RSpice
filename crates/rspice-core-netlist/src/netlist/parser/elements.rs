@@ -5530,7 +5530,7 @@ fn pspice_u_timing_from_token(
         timing_model,
         delay_mode: pspice_u_delay_mode(fields, fields.len(), params, line_num),
         power_pins: None,
-        xyce_y_device: false,
+        xyce_y_rail_nodes: None,
     })
 }
 
@@ -7050,9 +7050,9 @@ const fn xyce_y_digital_spec(family: XyceYDeviceFamily) -> Option<XyceYDigitalSp
 /// the deprecated form of.
 ///
 /// Xyce gives a Y-device a node for each of VLO, VHI and VREF its DIG card
-/// leaves out, in that order and ahead of its pins (`N_DEV_Digital.C`).
-/// RSpice reads VREF from the card, so the line names two rail nodes, VLO's
-/// and VHI's, or none. The builder checks that against the card.
+/// leaves out, in that order and ahead of its pins (`N_DEV_Digital.C`). The
+/// card may come later in the deck, so the line's rail nodes are kept in
+/// order and the builder matches them to the card.
 fn parse_xyce_y_digital(
     stream: &mut TokenStream,
     line_num: usize,
@@ -7082,36 +7082,20 @@ fn parse_xyce_y_digital(
         });
     };
     let instance_name = expect_element_name(stream, line_num)?;
-    let power_pins = match rail_nodes {
-        0 => None,
-        2 => {
-            let low = expect_node(stream, line_num)?;
-            let high = expect_node(stream, line_num)?;
-            Some((high, low))
-        }
-        1 | 3 => {
-            return Err(ParseError::UnsupportedCapability {
-                origin: NetlistSourceLocation::in_memory(line_num),
-                capability: "netlist.xyce.ydevice.reference_node",
-                detail: format!(
-                    "{instance_name}: this {keyword} line names {rail_nodes} rail nodes. Xyce \
-                     adds a node for each of VLO, VHI and VREF that the DIG card leaves out. \
-                     RSpice reads VREF from the card, and VLO and VHI either both from the \
-                     card or both from nodes, so the line must name two rail nodes or none"
-                ),
-            });
-        }
-        _ => {
-            return Err(ParseError::Syntax {
-                line: line_num,
-                message: format!(
-                    "Xyce {keyword} device {instance_name} names {} nodes; it takes {pins} \
-                     pins and at most two rail nodes",
-                    rail_nodes + pins
-                ),
-            });
-        }
-    };
+    if rail_nodes > 3 {
+        return Err(ParseError::Syntax {
+            line: line_num,
+            message: format!(
+                "Xyce {keyword} device {instance_name} names {} nodes; it takes {pins} pins \
+                 and at most three rail nodes, for VLO, VHI and VREF",
+                rail_nodes + pins
+            ),
+        });
+    }
+    let mut rail_node_names = Vec::with_capacity(rail_nodes);
+    for _ in 0..rail_nodes {
+        rail_node_names.push(expect_node(stream, line_num)?);
+    }
     let mut nodes = Vec::with_capacity(pins);
     for _ in 0..pins {
         nodes.push(expect_node(stream, line_num)?);
@@ -7159,19 +7143,14 @@ fn parse_xyce_y_digital(
     let mut ports = match family {
         XyceYDeviceFamily::FlipFlopD | XyceYDeviceFamily::DLatch => reordered(&[3, 2, 0, 1]),
         XyceYDeviceFamily::FlipFlopJk => reordered(&[3, 4, 2, 0, 1]),
-        // The T flip-flop's code model takes its rails as its first ports.
-        XyceYDeviceFamily::FlipFlopT => {
-            let rail = |node: Option<&String>| {
-                node.map_or(XspicePort::Null, |node| XspicePort::Analog(node.clone()))
-            };
-            let rails = power_pins.as_ref();
-            vec![
-                rail(rails.map(|(high, _)| high)),
-                rail(rails.map(|(_, low)| low)),
-                XspicePort::Digital(inputs[0].clone()),
-                XspicePort::Digital(inputs[1].clone()),
-            ]
-        }
+        // The T flip-flop's code model takes DPWR and DGND as its first
+        // ports, which the builder fills from the card.
+        XyceYDeviceFamily::FlipFlopT => vec![
+            XspicePort::Null,
+            XspicePort::Null,
+            XspicePort::Digital(inputs[0].clone()),
+            XspicePort::Digital(inputs[1].clone()),
+        ],
         _ if spec.inputs == 1 => vec![XspicePort::Digital(inputs[0].clone())],
         _ => vec![XspicePort::DigitalVector(inputs.to_vec())],
     };
@@ -7188,8 +7167,8 @@ fn parse_xyce_y_digital(
             pspice_u_timing: Some(PspiceUTiming {
                 timing_model,
                 delay_mode: PspiceUTimingMode::Typ,
-                power_pins,
-                xyce_y_device: true,
+                power_pins: None,
+                xyce_y_rail_nodes: Some(rail_node_names),
             }),
             ports,
             params: instance_params,
@@ -7342,7 +7321,7 @@ pub(super) fn warn_deprecated_xyce_y_devices(netlist: &mut Netlist) {
             else {
                 continue;
             };
-            if !timing.xyce_y_device {
+            if timing.xyce_y_rail_nodes.is_none() {
                 continue;
             }
             let message = format!(

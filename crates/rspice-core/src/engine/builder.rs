@@ -4182,7 +4182,7 @@ fn pspice_u_dig_model_params(
         .unwrap_or_default();
     // Xyce ignores a U-device card's VLO, VHI and VREF: its rails are DPWR
     // and DGND, and its inputs read against DGND (N_DEV_Digital.C).
-    if !timing.is_some_and(|timing| timing.xyce_y_device) {
+    if timing.is_none_or(|timing| timing.xyce_y_rail_nodes.is_none()) {
         params.retain(|(name, _)| {
             !["vlo", "vhi", "vref"]
                 .iter()
@@ -4211,8 +4211,8 @@ fn pspice_u_dig_gate_model(
     if !timing_model.model_type.eq_ignore_ascii_case("DIG") {
         return None;
     }
-    // A Y-device may take both rails from its card and name no rail nodes.
-    if !timing.xyce_y_device {
+    // A Y-device's rails come from its card and its line's rail nodes.
+    if timing.xyce_y_rail_nodes.is_none() {
         timing.power_pins.as_ref()?;
     }
 
@@ -4235,7 +4235,7 @@ fn pspice_u_dig_gate_model(
 
 fn pspice_u_dig_gate_ports(
     ports: &[XspicePort],
-    timing: &crate::netlist::PspiceUTiming,
+    rails: &[XspicePort; 3],
     model: &str,
 ) -> Option<Vec<XspicePort>> {
     let model_lower = model.to_ascii_lowercase();
@@ -4288,15 +4288,9 @@ fn pspice_u_dig_gate_ports(
             _ => return None,
         }
     };
-    // A Y-device whose card fixes VLO and VHI leaves DPWR and DGND open.
-    let (dpwr, dgnd) = match timing.power_pins.as_ref() {
-        Some((dpwr, dgnd)) => (
-            XspicePort::Analog(dpwr.clone()),
-            XspicePort::Analog(dgnd.clone()),
-        ),
-        None if timing.xyce_y_device => (XspicePort::Null, XspicePort::Null),
-        None => return None,
-    };
+    // DPWR and DGND come first and the input reference last, as the DIG
+    // models list them.
+    let [dpwr, dgnd, reference] = rails.clone();
     let mut effective_ports = vec![dpwr, dgnd, analog_inputs];
     for output in outputs {
         let analog_output = match output {
@@ -4308,23 +4302,37 @@ fn pspice_u_dig_gate_ports(
         };
         effective_ports.push(analog_output);
     }
+    effective_ports.push(reference);
     Some(effective_ports)
 }
 
-/// Check a Y-device's rails against its DIG card. Xyce gives a Y-device a
-/// rail node for each of VLO, VHI and VREF its card leaves out
-/// (`N_DEV_Digital.C`). RSpice reads VREF from the card, and VLO and VHI
-/// from the line's two rail nodes or from the card.
-fn check_xyce_y_device_rails(
+/// A DIG device's three rail ports, DPWR, DGND and its input reference, or
+/// `None` for a U-device without power pins.
+///
+/// A U-device's rails are its DPWR and DGND pins, and it reads its inputs
+/// against DGND. A Y-device has a rail node for each of VLO, VHI and VREF
+/// that its card leaves out, in that order (`N_DEV_Digital.C`); a rail its
+/// card gives is left open here and read from the card. A line whose rail
+/// nodes do not match its card is refused.
+fn dig_rail_ports(
     netlist: &Netlist,
     element_name: &str,
     model: &str,
     timing: Option<&crate::netlist::PspiceUTiming>,
-) -> Result<(), SimulationError> {
-    let Some(timing) = timing.filter(|timing| timing.xyce_y_device) else {
-        return Ok(());
+) -> Result<Option<[XspicePort; 3]>, SimulationError> {
+    let Some(timing) = timing else {
+        return Ok(None);
     };
-    let refuse = |kind, message: String| -> Result<(), SimulationError> {
+    let Some(rail_nodes) = timing.xyce_y_rail_nodes.as_ref() else {
+        return Ok(timing.power_pins.as_ref().map(|(dpwr, dgnd)| {
+            [
+                XspicePort::Analog(dpwr.clone()),
+                XspicePort::Analog(dgnd.clone()),
+                XspicePort::Null,
+            ]
+        }));
+    };
+    let refuse = |kind, message: String| -> Result<Option<[XspicePort; 3]>, SimulationError> {
         Err(crate::ElaborationError::new(kind, message)
             .instance(element_name)
             .module(model)
@@ -4341,42 +4349,48 @@ fn check_xyce_y_device_rails(
             ),
         );
     };
-    let given = |rail: &str| {
-        card.params
-            .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case(rail))
-    };
-    if !given("vref") {
+    let omitted: Vec<&str> = ["VLO", "VHI", "VREF"]
+        .into_iter()
+        .filter(|rail| {
+            !card
+                .params
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case(rail))
+        })
+        .collect();
+    if omitted.len() != rail_nodes.len() {
+        let count = |n: usize| match n {
+            1 => "1 rail node".to_string(),
+            n => format!("{n} rail nodes"),
+        };
+        let left_out = match omitted.as_slice() {
+            [] => "none of VLO, VHI and VREF".to_string(),
+            [only] => (*only).to_string(),
+            [first, last] => format!("{first} and {last}"),
+            [first, second, last] => format!("{first}, {second} and {last}"),
+            _ => unreachable!("a card leaves out at most three rails"),
+        };
         return refuse(
-            crate::ElaborationErrorKind::ParameterValue,
+            crate::ElaborationErrorKind::PortCount,
             format!(
-                "Xyce digital device {element_name} has no VREF on its DIG card {}. Xyce then \
-                 reads its inputs against a reference node; RSpice reads them against the \
-                 card's VREF, so give the card VREF",
-                card.name
+                "Xyce digital device {element_name} names {}, but its DIG card {} leaves out \
+                 {left_out}. Xyce gives a Y-device one rail node, ahead of its pins, for each \
+                 of VLO, VHI and VREF its card leaves out, so this line needs {}.",
+                count(rail_nodes.len()),
+                card.name,
+                count(omitted.len())
             ),
         );
     }
-    match (timing.power_pins.is_some(), given("vlo"), given("vhi")) {
-        (false, true, true) | (true, false, false) => Ok(()),
-        (false, ..) => refuse(
-            crate::ElaborationErrorKind::PortCount,
-            format!(
-                "Xyce digital device {element_name} names no rail nodes, so its DIG card {} \
-                 must give both VLO and VHI",
-                card.name
-            ),
-        ),
-        (true, ..) => refuse(
-            crate::ElaborationErrorKind::PortCount,
-            format!(
-                "Xyce digital device {element_name} names two rail nodes, but its DIG card {} \
-                 fixes VLO or VHI as well. Xyce gives a Y-device a rail node only for each \
-                 rail its card leaves out",
-                card.name
-            ),
-        ),
-    }
+    let node_for = |rail: &str| {
+        omitted
+            .iter()
+            .position(|omitted| *omitted == rail)
+            .map_or(XspicePort::Null, |index| {
+                XspicePort::Analog(rail_nodes[index].clone())
+            })
+    };
+    Ok(Some([node_for("VHI"), node_for("VLO"), node_for("VREF")]))
 }
 
 fn merge_pspice_u_numeric_params(
@@ -11998,22 +12012,33 @@ impl Engine {
                         }
                     }
 
-                    check_xyce_y_device_rails(
-                        netlist,
-                        &element.name,
-                        model,
-                        pspice_u_timing.as_ref(),
-                    )?;
+                    let dig_rails =
+                        dig_rail_ports(netlist, &element.name, model, pspice_u_timing.as_ref())?;
                     let dig_gate_model =
                         pspice_u_dig_gate_model(netlist, model, pspice_u_timing.as_ref());
                     let effective_model = dig_gate_model.unwrap_or(model.as_str());
-                    let effective_ports = dig_gate_model
-                        .and_then(|_| {
-                            pspice_u_timing
-                                .as_ref()
-                                .and_then(|timing| pspice_u_dig_gate_ports(ports, timing, model))
-                        })
-                        .unwrap_or_else(|| ports.clone());
+                    let effective_ports = match (dig_gate_model, dig_rails.as_ref()) {
+                        (Some(_), Some(rails)) => pspice_u_dig_gate_ports(ports, rails, model)
+                            .unwrap_or_else(|| ports.clone()),
+                        // A Y T flip-flop's lowering names its code model and
+                        // leaves DPWR and DGND open; the input reference
+                        // follows its outputs.
+                        (None, Some([dpwr, dgnd, reference]))
+                            if model.eq_ignore_ascii_case("xyce_d_tff")
+                                && pspice_u_timing
+                                    .as_ref()
+                                    .is_some_and(|timing| timing.xyce_y_rail_nodes.is_some())
+                                && ports.len() > 2 =>
+                        {
+                            [dpwr, dgnd]
+                                .into_iter()
+                                .chain(&ports[2..])
+                                .chain([reference])
+                                .cloned()
+                                .collect()
+                        }
+                        _ => ports.clone(),
+                    };
                     let dig_model_params = pspice_u_dig_model_params(
                         netlist,
                         effective_model,

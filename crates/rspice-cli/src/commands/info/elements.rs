@@ -381,6 +381,7 @@ impl<'a> ElementDetails<'a> {
                     "model": timing.timing_model,
                     "mode": match timing.delay_mode { PspiceUTimingMode::Min => "min", PspiceUTimingMode::Typ => "typ", PspiceUTimingMode::Max => "max" },
                     "power_pins": timing.power_pins,
+                    "xyce_y_rail_nodes": timing.xyce_y_rail_nodes,
                 }));
                 record!(
                     "xspice",

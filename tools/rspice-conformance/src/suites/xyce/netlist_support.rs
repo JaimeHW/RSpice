@@ -2118,7 +2118,7 @@ impl XyceTestRunner {
         let Some(timing) = timing else {
             return false;
         };
-        (timing.xyce_y_device || timing.power_pins.is_some())
+        (timing.xyce_y_rail_nodes.is_some() || timing.power_pins.is_some())
             && Self::find_unique_model_in(&netlist.models, &timing.timing_model)
                 .is_some_and(|model| model.model_type.eq_ignore_ascii_case("DIG"))
     }

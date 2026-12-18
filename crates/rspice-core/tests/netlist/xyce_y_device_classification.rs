@@ -245,17 +245,98 @@ fn every_digital_family_lowers_onto_its_u_device_model() {
 }
 
 #[test]
-fn a_digital_line_naming_one_or_three_rail_nodes_is_refused_with_the_reason() {
-    for line in [
-        "YAND A1 hi in1 in2 out DMOD",
-        "YAND A1 lo hi ref in1 in2 out DMOD",
+fn a_digital_line_keeps_its_rail_nodes_in_order_for_its_card_to_claim() {
+    for (line, rails) in [
+        ("YAND A1 in1 in2 out DMOD", &[][..]),
+        ("YAND A1 ref in1 in2 out DMOD", &["ref"][..]),
+        ("YAND A1 lo hi in1 in2 out DMOD", &["lo", "hi"][..]),
+        (
+            "YAND A1 lo hi ref in1 in2 out DMOD",
+            &["lo", "hi", "ref"][..],
+        ),
     ] {
-        let message = parse_error(line);
-        assert!(
-            message.contains("two rail nodes or none"),
-            "`{line}` must be refused for its rail nodes, got: {message}"
-        );
+        let netlist = Netlist::parse(&deck(line))
+            .unwrap_or_else(|error| panic!("`{line}` must parse: {error}"));
+        let element = netlist
+            .elements
+            .iter()
+            .find(|element| element.name == "A1")
+            .unwrap_or_else(|| panic!("`{line}` must produce instance A1"));
+        let ElementKind::Xspice {
+            pspice_u_timing: Some(timing),
+            ..
+        } = &element.kind
+        else {
+            panic!("`{line}` must lower to a DIG instance");
+        };
+        let kept = timing
+            .xyce_y_rail_nodes
+            .as_ref()
+            .unwrap_or_else(|| panic!("`{line}` must be marked a Y-device"));
+        assert_eq!(kept.len(), rails.len(), "{line}: {kept:?}");
+        for (kept, rail) in kept.iter().zip(rails) {
+            assert!(
+                kept.eq_ignore_ascii_case(rail),
+                "{line}: {kept} is not {rail}"
+            );
+        }
+        assert_eq!(timing.power_pins, None, "{line}");
     }
+}
+
+#[test]
+fn a_digital_line_naming_more_than_three_rail_nodes_is_refused() {
+    let message = parse_error("YAND A1 a b c d in1 in2 out DMOD");
+    assert!(message.contains("at most three rail nodes"), "{message}");
+}
+
+/// A gate whose inputs sit at 2 V, which decodes HIGH against ground and LOW
+/// against a reference 1.5 V up, on a card that gives `rails`.
+fn y_and_deck(rails: &str, line_rails: &str) -> String {
+    format!(
+        "* Y-device rails from its card and its line\n\
+         vh vh 0 3\n\
+         vr vr 0 1.5\n\
+         va a 0 2\n\
+         vb b 0 2\n\
+         YAND G1 {line_rails} a b y DMOD\n\
+         ry y 0 100k\n\
+         .model DMOD DIG (clo=1p chi=1p cload=1p rload=1k s0rlo=5 s0rhi=200 s0tsw=5n \
+         s0vlo=-1 s0vhi=1.8 s1rlo=200 s1rhi=5 s1tsw=5n s1vlo=1 s1vhi=3 delay=20n {rails})\n\
+         .op\n\
+         .end\n"
+    )
+}
+
+fn y_and_output(rails: &str, line_rails: &str) -> Result<f64, String> {
+    let netlist = Netlist::parse(&y_and_deck(rails, line_rails)).map_err(|e| e.to_string())?;
+    let op = rspice_core::engine::Engine::default()
+        .run_dc_op(&netlist)
+        .map_err(|e| e.to_string())?;
+    Ok(op.try_voltage_named("y").expect("y is a node"))
+}
+
+#[test]
+fn a_digital_line_reads_its_inputs_against_its_vref_node() {
+    // Every rail on the card, VREF at 0 V: the 2 V inputs are HIGH.
+    let card_vref = y_and_output("vlo=0 vhi=3 vref=0", "").expect("card rails run");
+    assert!(card_vref > 2.5, "{card_vref}");
+    // VREF left out: the line's third rail node is the reference, 1.5 V up.
+    let node_vref = y_and_output("", "0 vh vr").expect("VREF node runs");
+    assert!(node_vref < 0.5, "{node_vref}");
+    // VHI left out alone: its node is the line's one rail node.
+    let node_vhi = y_and_output("vlo=0 vref=0", "vh").expect("VHI node runs");
+    assert!(node_vhi > 2.5, "{node_vhi}");
+}
+
+#[test]
+fn a_digital_line_whose_rail_nodes_do_not_fit_its_card_is_refused() {
+    // The card leaves out VLO and VREF, so the line needs two rail nodes.
+    let error = y_and_output("vhi=3", "0").expect_err("one rail node for two rails");
+    assert!(
+        error.contains("names 1 rail node,") && error.contains("leaves out VLO and VREF"),
+        "{error}"
+    );
 }
 
 #[test]

@@ -1279,12 +1279,16 @@ impl<'a> Flattener<'a> {
                 pspice_u_timing,
                 ..
             } => {
-                if let Some((dpwr, dgnd)) = pspice_u_timing
-                    .as_mut()
-                    .and_then(|timing| timing.power_pins.as_mut())
-                {
-                    visit(dpwr);
-                    visit(dgnd);
+                if let Some(timing) = pspice_u_timing.as_mut() {
+                    if let Some((dpwr, dgnd)) = timing.power_pins.as_mut() {
+                        visit(dpwr);
+                        visit(dgnd);
+                    }
+                    timing
+                        .xyce_y_rail_nodes
+                        .iter_mut()
+                        .flatten()
+                        .for_each(&mut *visit);
                 }
                 for port in ports {
                     match port {
@@ -2152,6 +2156,9 @@ impl<'a> Flattener<'a> {
                     if let Some((dpwr, dgnd)) = timing.power_pins.as_mut() {
                         *dpwr = self.remap_node(dpwr, prefix, node_map);
                         *dgnd = self.remap_node(dgnd, prefix, node_map);
+                    }
+                    for node in timing.xyce_y_rail_nodes.iter_mut().flatten() {
+                        *node = self.remap_node(node, prefix, node_map);
                     }
                     timing
                 });

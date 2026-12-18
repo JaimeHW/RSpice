@@ -106,10 +106,17 @@ pub(super) fn names_ground(element: &Element) -> bool {
                 ports
                     .iter()
                     .any(|port| port.node_names().into_iter().any(ground))
-                    || pspice_u_timing
-                        .as_ref()
-                        .and_then(|timing| timing.power_pins.as_ref())
-                        .is_some_and(|(power, reference)| ground(power) || ground(reference))
+                    || pspice_u_timing.as_ref().is_some_and(|timing| {
+                        timing
+                            .power_pins
+                            .as_ref()
+                            .is_some_and(|(power, reference)| ground(power) || ground(reference))
+                            || timing
+                                .xyce_y_rail_nodes
+                                .iter()
+                                .flatten()
+                                .any(|node| ground(node))
+                    })
             }
             _ => false,
         }
