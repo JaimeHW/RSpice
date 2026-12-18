@@ -1539,11 +1539,7 @@ impl XyceTestRunner {
     /// Compare a DC sweep the way its removed sidecar did: render the run as
     /// Xyce's `.prn`, with one Index over every point, and compare both
     /// tables as Release 7.10's `file_compare.pl` does at the sidecar's
-    /// tolerances, but without its FFT-phase escape. That clause lacks an
-    /// outer absolute value, so it passes any pair of values below 180 in
-    /// magnitude, every value of a DC voltage table; kept, the comparison
-    /// could not see a wrong number. A DC table has no phase column for it
-    /// to serve.
+    /// tolerances.
     pub(super) fn compare_file_compare_dc_batches(
         &self,
         reference: &XycePrnTable,
@@ -1579,7 +1575,7 @@ impl XyceTestRunner {
             ));
         }
         test.columns.clone_from(&reference.columns);
-        self.compare_file_compare_tables(reference, &test, tolerance, false)
+        self.compare_release_7_10_file_compare_tables(reference, &test, tolerance)
     }
 
     /// Reproduce the numeric-table comparison performed by Xyce Release
@@ -1588,26 +1584,20 @@ impl XyceTestRunner {
     /// `gold` is intentionally the denominator of the asymmetric relative
     /// error calculation. Values are compared only after the default Xyce
     /// PRN serialization round trip, matching the Perl script's view of the
-    /// generated files. The final clause preserves the script's historical
-    /// FFT-phase bug literally: it omitted an outer absolute value around
-    /// `abs(value) - 180`.
+    /// generated files.
+    ///
+    /// The script's last clause lets an FFT phase in degrees that wrapped
+    /// from -180 to +180 match, but it omits the outer absolute value around
+    /// `abs(value) - 180`, so as written it passes any pair of values below
+    /// 180 in magnitude, in any column. That would leave a DC or transient
+    /// table blind to any error below 180. Here it applies only to a column
+    /// whose header names a phase (see [`Self::is_phase_column`]), and only
+    /// when both values lie within the absolute tolerance of +/-180.
     pub(super) fn compare_release_7_10_file_compare_tables(
         &self,
         gold: &XycePrnTable,
         test: &XycePrnTable,
         tolerance: XyceFileCompareTolerance,
-    ) -> Result<Vec<XyceValueMismatch>, String> {
-        self.compare_file_compare_tables(gold, test, tolerance, true)
-    }
-
-    /// [`Self::compare_release_7_10_file_compare_tables`], with or without
-    /// the script's FFT-phase escape.
-    fn compare_file_compare_tables(
-        &self,
-        gold: &XycePrnTable,
-        test: &XycePrnTable,
-        tolerance: XyceFileCompareTolerance,
-        phase_escape: bool,
     ) -> Result<Vec<XyceValueMismatch>, String> {
         let tolerance = tolerance.validate()?;
         if gold.columns != test.columns {
@@ -1656,9 +1646,9 @@ impl XyceTestRunner {
                 let both_zero = actual.abs() <= tolerance.zero && expected.abs() <= tolerance.zero;
                 let within_both =
                     absolute_error < tolerance.absolute && relative_error < tolerance.relative;
-                let phase_clause = phase_escape
-                    && (expected.abs() - 180.0) < tolerance.absolute
-                    && (actual.abs() - 180.0) < tolerance.absolute;
+                let phase_clause = Self::is_phase_column(probe)
+                    && (expected.abs() - 180.0).abs() < tolerance.absolute
+                    && (actual.abs() - 180.0).abs() < tolerance.absolute;
                 if exact || both_zero || within_both || phase_clause {
                     continue;
                 }
@@ -1676,6 +1666,17 @@ impl XyceTestRunner {
             }
         }
         Ok(mismatches)
+    }
+
+    /// Whether a `.prn` header names a phase in degrees: Xyce's `VP(...)`,
+    /// `IP(...)` and `P(...)` outputs, the `PH(...)` function, or an FFT
+    /// column whose name says phase.
+    fn is_phase_column(header: &str) -> bool {
+        let header = header.trim_start_matches('{').to_ascii_uppercase();
+        ["VP(", "IP(", "P(", "PH("]
+            .iter()
+            .any(|prefix| header.starts_with(prefix))
+            || header.contains("PHASE")
     }
 
     pub(super) fn compare_bug655_continuation_tables(
@@ -6956,7 +6957,7 @@ mod release_7_10_file_compare_tests {
     }
 
     #[test]
-    fn release_7_10_file_compare_preserves_zero_and_phase_clauses() {
+    fn release_7_10_file_compare_keeps_the_zero_clause_and_wraps_phase_at_180() {
         let runner = runner();
         let zero_gold = table(&["V(1)"], &[&[1.0e-12]]);
         let zero_test = table(&["V(1)"], &[&[-1.0e-12]]);
@@ -6971,12 +6972,25 @@ mod release_7_10_file_compare_tests {
                 .is_empty()
         );
 
-        // This pair is neither exact, near zero, nor within either numeric
-        // tolerance. It passes only because the Perl phase clause compares
-        // `abs(value) - 180` directly instead of taking its outer absolute.
+        // A phase that wrapped from +180 to -180 matches.
+        let wrapped_gold = table(&["P(V(1))"], &[&[179.999_999_9]]);
+        let wrapped_test = table(&["P(V(1))"], &[&[-179.999_999_9]]);
+        assert!(
+            runner
+                .compare_release_7_10_file_compare_tables(
+                    &wrapped_gold,
+                    &wrapped_test,
+                    tolerance(1.0e-6, 0.0, 0.0),
+                )
+                .unwrap()
+                .is_empty()
+        );
+
+        // The Perl clause, lacking its outer absolute value, passes this pair
+        // too: neither exact, near zero, within tolerance, nor near 180.
         let phase_gold = table(&["P(V(1))"], &[&[100.0]]);
         let phase_test = table(&["P(V(1))"], &[&[-170.0]]);
-        assert!(
+        assert_eq!(
             runner
                 .compare_release_7_10_file_compare_tables(
                     &phase_gold,
@@ -6984,7 +6998,23 @@ mod release_7_10_file_compare_tests {
                     tolerance(1.0e-6, 0.0, 0.0),
                 )
                 .unwrap()
-                .is_empty()
+                .len(),
+            1
+        );
+
+        // A column that is not a phase gets no wrap at all.
+        let voltage_gold = table(&["V(1)"], &[&[179.999_999_9]]);
+        let voltage_test = table(&["V(1)"], &[&[-179.999_999_9]]);
+        assert_eq!(
+            runner
+                .compare_release_7_10_file_compare_tables(
+                    &voltage_gold,
+                    &voltage_test,
+                    tolerance(1.0e-6, 0.0, 0.0),
+                )
+                .unwrap()
+                .len(),
+            1
         );
     }
 
