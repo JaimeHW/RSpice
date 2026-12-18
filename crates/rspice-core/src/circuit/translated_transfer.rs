@@ -42,13 +42,18 @@ impl TranslatedTransfer {
             magnitude = magnitude * x + coefficient.abs();
         }
         let frequency_hz = omega / (2.0 * std::f64::consts::PI);
+        let at = if frequency_hz == 0.0 {
+            "at DC".to_string()
+        } else {
+            format!("at {frequency_hz:.6e} Hz")
+        };
         if magnitude.is_finite() {
             let operations = (4 * order + 2) as f64 * f64::EPSILON / 2.0;
             let bound = operations / (1.0 - operations) * magnitude;
             if value.norm() <= bound {
                 return Some(format!(
-                    "{} has no finite small-signal answer at {frequency_hz:e} Hz: its s_xfer \
-                     transfer has a pole at that frequency",
+                    "{} has no finite small-signal answer {at}: its s_xfer transfer has a \
+                     pole there",
                     self.owner
                 ));
             }
@@ -64,8 +69,8 @@ impl TranslatedTransfer {
             let lowest = self.input_gain.abs().log2() + 1.0 - order as f64 * x.log2();
             if lowest < f64::MIN_POSITIVE.log2() {
                 return Some(format!(
-                    "{}'s s_xfer internal state at {frequency_hz:e} Hz is smaller than the \
-                     smallest representable number, so it has no small-signal answer there",
+                    "{}'s s_xfer internal state is too small to represent {at}, so it has no \
+                     small-signal answer there",
                     self.owner
                 ));
             }
