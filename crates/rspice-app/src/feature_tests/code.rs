@@ -6,6 +6,7 @@
 use crate::workbench::app::veriloga_interface_tests;
 use rspice_app_code::workbench::app::dialogs::source_language_tools::navigate_source_bundle;
 
+mod deck_check;
 mod deck_dialects;
 mod deck_disk;
 mod deck_disk_away;
