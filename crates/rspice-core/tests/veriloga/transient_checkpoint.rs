@@ -25,12 +25,18 @@ c1 out 0 159.155p
 .end
 ";
 
-const XSPICE_GAIN_DECK: &str = "\
-* checkpoint bench: stateless xspice gain
+/// Code models the builder translates onto native devices: `gain` onto a
+/// controlled source, and `s_xfer` onto integrator states that hold their
+/// `int_ic` through the operating point.
+const XSPICE_TRANSLATED_DECK: &str = "\
+* checkpoint bench: translated xspice gain and filter
 vin in 0 sin(0 1 1meg)
 a1 in out amp
 .model amp gain (gain=2)
 rload out 0 1k
+a2 in f lowpass
+.model lowpass s_xfer (num_coeff=[1] den_coeff=[1 1.414 1] int_ic=[0.25 -0.5] denormalized_freq=6.283e6)
+rf f 0 1k
 .tran 1n 40n
 .end
 ";
@@ -1882,10 +1888,10 @@ fn resume_requires_a_later_stop_time() {
 }
 
 #[test]
-fn stateless_xspice_checkpoint_resume_tracks_unsegmented_gain() {
+fn translated_xspice_checkpoint_resume_tracks_unsegmented_gain_and_filter() {
     assert_scheduled_deck_resumes_exactly(
-        "stateless XSPICE gain",
-        XSPICE_GAIN_DECK,
+        "translated XSPICE gain and filter",
+        XSPICE_TRANSLATED_DECK,
         40e-9,
         20e-9,
         TAU_STEP,

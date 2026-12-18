@@ -587,7 +587,7 @@ impl CircuitData {
 mod tests {
     use super::*;
     use crate::device::{BehavioralVoltageSource, Vdmos};
-    use crate::xspice::{PortConnection, XspiceInstance, models::Gain};
+    use crate::xspice::{PortConnection, XspiceInstance, models::SlewRateFollower};
     use crate::{Engine, Netlist};
     use std::sync::Arc;
 
@@ -702,7 +702,7 @@ mod tests {
         let branch = circuit.allocate_branch_named("a1#in#sense");
         let instance = XspiceInstance::new(
             "a1",
-            Arc::new(Gain),
+            Arc::new(SlewRateFollower),
             vec![
                 PortConnection::CurrentProbe {
                     pos: sense,
@@ -716,7 +716,7 @@ mod tests {
             &[],
             &[],
         )
-        .expect("gain instance with current probe constructs");
+        .expect("slew instance with current probe constructs");
         circuit.add_xspice_instance(instance);
 
         let reachable = circuit.force_accept_ground_reachable_nodes();
@@ -735,7 +735,7 @@ mod tests {
         let out = circuit.get_or_create_node("out");
         let instance = XspiceInstance::new(
             "a1",
-            Arc::new(Gain),
+            Arc::new(SlewRateFollower),
             vec![
                 PortConnection::Analog(input),
                 PortConnection::CurrentOutput { pos: out, neg: 0 },
@@ -745,7 +745,7 @@ mod tests {
             &[],
             &[],
         )
-        .expect("gain instance with current output constructs");
+        .expect("slew instance with current output constructs");
         circuit.add_xspice_instance(instance);
 
         let protected = circuit.force_accept_protected_nodes();

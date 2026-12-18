@@ -711,7 +711,7 @@ fn a_bridge_driven_node_and_a_digital_net_have_no_dc_path_warning() {
 }
 
 /// Every code model's single-ended voltage output drives its node from
-/// ground, not only `dac_bridge`'s: neither a `gain` output nor a `summer`
+/// ground, not only `dac_bridge`'s: neither a `slew` output nor an `astate`
 /// output, nor the RC loads behind them, float. A capacitor midpoint still
 /// floats and is still warned.
 #[test]
@@ -719,14 +719,14 @@ fn a_node_any_code_model_voltage_output_drives_has_no_dc_path_warning() {
     let directory = common::test_dir("dc_path_voltage_output");
     std::fs::write(
         directory.join("outputs.cir"),
-        "* gain and summer outputs into RC loads beside a floating capacitor midpoint\n\
+        "* slew and astate outputs into RC loads beside a floating capacitor midpoint\n\
          vin in 0 0.5\n\
-         again in g gain1\n\
-         .model gain1 gain(gain=2)\n\
+         aslew in g slew1\n\
+         .model slew1 slew(rise_slope=1e9 fall_slope=1e9)\n\
          r1 g gl 1k\n\
          c1 gl 0 1p\n\
-         asum [in in] s sum1\n\
-         .model sum1 summer(in_gain=[1 1])\n\
+         astate in s state1\n\
+         .model state1 astate(astate_no=1)\n\
          r2 s sl 1k\n\
          c2 sl 0 1p\n\
          c3 in mid 1n\n\
