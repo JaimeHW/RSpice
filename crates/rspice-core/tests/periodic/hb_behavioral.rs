@@ -282,6 +282,70 @@ fn behavioral_explicit_time_hb_and_retained_pss_share_modulation_and_current_out
     }
 }
 
+/// Beside a switch, which only event shooting follows, a mixer's periodic
+/// noise folds every sideband of its gain of time: `(1 + sin ω₀t)` passes
+/// `1 + ¼ + ¼` of its resistor's `4kTR`, and `sin ω₀t` passes `¼ + ¼`, as
+/// harmonic balance and native shooting pass them. Event PNOISE read the
+/// gain's `time` at t = 0, and passed 1 and 0. Over the period it takes the
+/// trapezoidal rule on the orbit's mesh, whose error for a squared gain with
+/// `|f″| ≤ κω₀²` is at most `κω₀²·Σh³/(12T)`.
+#[test]
+fn event_pnoise_folds_every_sideband_of_a_behavioral_gain_of_time() {
+    use rspice_core::analysis::PssConfig;
+    let unit = 4.0 * K_BOLTZMANN * TEMP_REFERENCE * 1e3;
+    let (period, omega) = (1e-3, std::f64::consts::TAU * 1e3);
+    let engine = Engine::default();
+    for (gain, every_sideband, curvature) in [
+        ("(1+sin(2*pi*1k*time))", 1.5, 4.0),
+        ("sin(2*pi*1k*time)", 0.5, 2.0),
+    ] {
+        let netlist = Netlist::parse(&format!(
+            "Behavioral mixer beside an idle switch\nrnoise noise 0 1k\nitest 0 noise dc 1m\n\
+             bvol out 0 v={gain}*v(noise)\nrload out 0 1k noisy=0\n\
+             S9 x 0 xc 0 idle\nRX x 0 1k\nVXC xc 0 DC 0\n.model idle sw vt=0.5 ron=1 roff=1meg\n.end\n"
+        ))
+        .unwrap();
+        let point = engine
+            .run_pss_operating_point_with_abort(
+                &netlist,
+                PssConfig::new(1e3)
+                    .with_points_per_period(128)
+                    .with_tstab_periods(0),
+                &NoAbort,
+            )
+            .unwrap();
+        assert!(
+            !point.analysis().mesh.is_empty(),
+            "the switch takes event shooting"
+        );
+        let cubes: f64 = point
+            .analysis()
+            .result
+            .time
+            .windows(2)
+            .map(|pair| (pair[1] - pair[0]).powi(3))
+            .sum();
+        let bound = curvature * omega * omega * cubes / (12.0 * period);
+        let noise = engine
+            .run_pnoise_from_pss_with_abort(
+                &netlist,
+                &[10.0],
+                "out",
+                None,
+                None,
+                1,
+                &point,
+                &NoAbort,
+            )
+            .unwrap();
+        let actual = noise.output_noise[0] / unit;
+        assert!(
+            (actual - every_sideband).abs() <= bound,
+            "{gain}: {actual} of 4kTR, every sideband {every_sideband} (bound {bound:e})"
+        );
+    }
+}
+
 #[test]
 fn behavioral_explicit_time_respects_configured_grid_and_diagnoses_clock_aliasing() {
     let pulse = Netlist::parse(

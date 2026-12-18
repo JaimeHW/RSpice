@@ -556,14 +556,26 @@ impl CircuitData {
         state: &[Value],
         frequency: Value,
     ) -> Result<(), String> {
+        self.prepare_behavioral_small_signal_at_instant(state, 0.0, frequency)
+    }
+
+    /// Linearize every behavioral source at an instant of a periodic orbit:
+    /// its state there, the instant itself, which an expression of `time`
+    /// reads where an AC analysis reads t = 0, and the active frequency.
+    pub(crate) fn prepare_behavioral_small_signal_at_instant(
+        &mut self,
+        state: &[Value],
+        time: Value,
+        frequency: Value,
+    ) -> Result<(), String> {
         for source in &mut self.behavioral_sources.voltage_sources {
             source
-                .linearize_at_state_and_frequency(state, frequency)
+                .linearize_at_state_time_and_frequency(state, time, frequency)
                 .map_err(|error| error.to_string())?;
         }
         for source in &mut self.behavioral_sources.current_sources {
             source
-                .linearize_at_state_and_frequency(state, frequency)
+                .linearize_at_state_time_and_frequency(state, time, frequency)
                 .map_err(|error| error.to_string())?;
         }
         self.capacitors

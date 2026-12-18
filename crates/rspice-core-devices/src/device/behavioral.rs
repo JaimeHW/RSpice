@@ -960,8 +960,20 @@ impl BehavioralVoltageSource {
         solution: &[Value],
         frequency: Value,
     ) -> Result<(), BehavioralEvaluationError> {
+        self.linearize_at_state_time_and_frequency(solution, 0.0, frequency)
+    }
+
+    /// Linearize at a state, an instant and a frequency: an expression of
+    /// `time` takes its value at that instant, as on a periodic orbit.
+    #[doc(hidden)]
+    pub fn linearize_at_state_time_and_frequency(
+        &mut self,
+        solution: &[Value],
+        time: Value,
+        frequency: Value,
+    ) -> Result<(), BehavioralEvaluationError> {
         self.set_frequency(frequency);
-        self.linearize_expression(solution, 0.0)?;
+        self.linearize_expression(solution, time)?;
         Ok(())
     }
 
@@ -2218,8 +2230,20 @@ impl BehavioralCurrentSource {
         solution: &[Value],
         frequency: Value,
     ) -> Result<(), BehavioralEvaluationError> {
+        self.linearize_at_state_time_and_frequency(solution, 0.0, frequency)
+    }
+
+    /// Linearize at a state, an instant and a frequency: an expression of
+    /// `time` takes its value at that instant, as on a periodic orbit.
+    #[doc(hidden)]
+    pub fn linearize_at_state_time_and_frequency(
+        &mut self,
+        solution: &[Value],
+        time: Value,
+        frequency: Value,
+    ) -> Result<(), BehavioralEvaluationError> {
         self.frequency = frequency;
-        self.linearize_expression(solution, 0.0)?;
+        self.linearize_expression(solution, time)?;
         Ok(())
     }
 

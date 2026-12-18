@@ -766,8 +766,15 @@ impl<'a> Linearizer<'a> {
         let circuit = &mut self.circuit;
         circuit.restore_nonlinear_state(run.transient_trial_state_snapshot());
         Engine::prepare_small_signal_state(circuit, solution)?;
+        // A behavioural expression of `time` is read at this point of the
+        // orbit, not at the t = 0 an AC analysis reads it at: a mixer's
+        // gain is the one it has here.
         circuit
-            .prepare_behavioral_small_signal_at_frequency(solution, omega / std::f64::consts::TAU)
+            .prepare_behavioral_small_signal_at_instant(
+                solution,
+                time,
+                omega / std::f64::consts::TAU,
+            )
             .map_err(SimulationError::Circuit)?;
         Engine::try_fill_small_signal_matrix_with_vbic_delay_mode(
             circuit,
