@@ -121,6 +121,7 @@ pub use include::{
     ExpandedLineMap, IncludeProcessor, IncludeResolution, IncludeSearchCandidate,
     IncludeSearchStage, MODEL_SOURCE_EXTENSIONS, ResolvedIncludeDependency, SealedSourceBundle,
     SealedSourceEdge, normalize_source_path_literal, parse_include_directive, parse_lib_directive,
+    read_library_sections,
 };
 pub use initcond::{
     DeviceInitialConditionSourceProvider, DeviceInitialConditionSourceText,
@@ -2258,7 +2259,7 @@ impl Netlist {
         // A root selects no inline library section, from a path or from
         // memory alike; the processor that leaves them out of a path-backed
         // root does not run here.
-        let (read, unread_sections) = include::read_inline_library_sections(input)?;
+        let (read, unread_sections) = include::read_library_sections(input, &[])?;
         let (declarative, control_script) =
             control_source::prepare_text(&read, options.retain_control_script, abort)?;
         let options = options.with_control_script(control_script.is_some());

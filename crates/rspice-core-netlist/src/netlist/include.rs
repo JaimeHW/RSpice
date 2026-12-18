@@ -737,10 +737,13 @@ impl InlineLibrarySections {
         self.frames.last().is_none_or(|frame| frame.selected)
     }
 
-    /// Open the section `name` on `line`, answering whether it is selected.
-    fn open(&mut self, name: String, line: usize, selected_section: Option<&str>) -> bool {
+    /// Open the section `name` on `line`, answering whether it is one of
+    /// the `selected` sections, ignoring case.
+    fn open(&mut self, name: String, line: usize, selected: &[&str]) -> bool {
         let selected = self.reading()
-            && selected_section.is_some_and(|wanted| name.eq_ignore_ascii_case(wanted));
+            && selected
+                .iter()
+                .any(|wanted| name.eq_ignore_ascii_case(wanted));
         self.frames.push(InlineLibFrame {
             name,
             opened_at_line: line,
@@ -804,19 +807,27 @@ impl InlineLibrarySections {
     }
 }
 
-/// The text of an in-memory root as a parse reads it, and the lines it
-/// leaves out.
+/// The text of a source as the lines that bring it in read it, and the lines
+/// it leaves out: the inline `.lib name` ... `.endl` sections those lines
+/// select by name, `selected`, ignoring case, and the lines outside every
+/// section.
 ///
-/// A root selects no inline `.lib name` ... `.endl` section, so the include
-/// processor leaves every one out of a deck parsed from a path. A deck parsed
-/// from memory has no processor; this leaves the same sections out of it,
-/// decided by the same [`InlineLibrarySections`]. Each line left out, the two
-/// cards around a section included, becomes an empty line, so every line
-/// after it keeps its number. `.include` and external `.lib` cards outside a
-/// section are left to the parser, which cannot resolve them from memory.
-pub(crate) fn read_inline_library_sections(
-    content: &str,
-) -> Result<(std::borrow::Cow<'_, str>, Vec<UnreadSourceRegion>), ParseError> {
+/// A root selects no section, so the include processor leaves every one out
+/// of a deck parsed from a path. A deck parsed from memory has no processor;
+/// this leaves the same sections out of it, decided by the same
+/// [`InlineLibrarySections`], and reads a library as the `.lib` lines that
+/// select its sections do. Each line left out, the two cards around a
+/// section included, becomes an empty line, so every line after it keeps
+/// its number. `.include` and external `.lib` cards outside a section are
+/// left to the parser, which cannot resolve them from memory.
+///
+/// # Errors
+///
+/// A section the source closes without opening, or opens and never closes.
+pub fn read_library_sections<'a>(
+    content: &'a str,
+    selected: &[&str],
+) -> Result<(std::borrow::Cow<'a, str>, Vec<UnreadSourceRegion>), ParseError> {
     let defines_sections = content.lines().any(|line| {
         split_directive(line.trim()).is_some_and(|(directive, _)| {
             directive.eq_ignore_ascii_case(".lib") || directive.eq_ignore_ascii_case(".endl")
@@ -835,7 +846,7 @@ pub(crate) fn read_inline_library_sections(
             .filter(|(directive, _)| directive.eq_ignore_ascii_case(".lib"))
             .and_then(|_| parse_lib_directive(trimmed))
         {
-            sections.open(name, line_number, None);
+            sections.open(name, line_number, selected);
             false
         } else if let Some(end_name) = parse_endl_directive(trimmed, line_number)? {
             sections.close(end_name.as_deref(), line_number, None, &mut unread)?;
@@ -2052,7 +2063,7 @@ impl IncludeProcessor {
                 };
                 if section.is_none() {
                     selected_section_found |=
-                        inline_sections.open(filename, line_number, selected_section);
+                        inline_sections.open(filename, line_number, selected_section.as_slice());
                     continue;
                 }
                 if !inline_sections.reading() {
@@ -3175,7 +3186,7 @@ Rkept 1 0 2
     fn an_in_memory_root_leaves_out_the_inline_sections_a_path_backed_root_does() {
         let deck = "title\n.lib Unused\nRhidden 1 0 1\n.lib nested\nRdeeper 1 0 1\n.endl NESTED\n.endl unused\nRkept 1 0 2\n.end\n";
 
-        let (read, unread) = read_inline_library_sections(deck).expect("sections balance");
+        let (read, unread) = read_library_sections(deck, &[]).expect("sections balance");
 
         assert_eq!(read, "title\n\n\n\n\n\n\nRkept 1 0 2\n.end\n");
         assert_eq!(
@@ -3202,9 +3213,27 @@ Rkept 1 0 2
                 .expect("path-backed deck parses");
         assert_eq!(element_names(from_memory), element_names(from_path));
         assert!(
-            read_inline_library_sections("title\n.lib open\nR1 1 0 1\n").is_err(),
+            read_library_sections("title\n.lib open\nR1 1 0 1\n", &[]).is_err(),
             "an unclosed section fails from memory as it does from a path"
         );
+    }
+
+    /// A library read for the sections its `.lib` lines select keeps their
+    /// lines and those outside every section, ignoring the case of a
+    /// section's name, and leaves out the other sections and the cards
+    /// around every section, each line keeping its number.
+    #[test]
+    fn a_library_is_read_for_the_sections_its_lines_select() {
+        let library = "* corners\n.param shared=1\n.LIB TT\n.param corner=0\n.lib 'x.l' MOS\n.ENDL TT\n.lib ff\n.param corner=1\n.endl ff\n.lib mos\n.model n nmos\n.endl mos\n";
+
+        let (read, _) = read_library_sections(library, &["tt", "MOS"]).expect("sections balance");
+
+        assert_eq!(
+            read,
+            "* corners\n.param shared=1\n\n.param corner=0\n.lib 'x.l' MOS\n\n\n\n\n\n.model n nmos\n\n"
+        );
+        let (read, _) = read_library_sections(library, &[]).expect("sections balance");
+        assert_eq!(read, "* corners\n.param shared=1\n\n\n\n\n\n\n\n\n\n\n");
     }
 
     #[test]
