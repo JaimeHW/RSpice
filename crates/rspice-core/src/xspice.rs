@@ -140,6 +140,7 @@ pub use external::{
     DigitalCosimStep, DigitalProcessRuntime, DigitalProcessRuntimeFactory, DigitalProcessSpec,
     set_digital_cosim_runtime_factory, set_digital_process_runtime_factory,
 };
+pub(crate) use instance::EventSourceNodes;
 #[cfg(feature = "veriloga")]
 #[doc(hidden)]
 pub use instance::checkpoint as instance_checkpoint;

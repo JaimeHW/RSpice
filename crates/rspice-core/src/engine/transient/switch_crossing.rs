@@ -247,6 +247,8 @@ struct Landing {
     /// The control whose crossing the landing is, which the others that
     /// change there follow.
     dated_by: Option<usize>,
+    /// That control's nodes, when it is a logic input.
+    dated_logic: Option<(usize, usize)>,
     /// How many of the controls are switches.
     switches: usize,
     /// The interval the order-one step that leaves it takes, when that step
@@ -328,6 +330,16 @@ impl SwitchCrossings {
             .as_ref()
             .filter(|landing| landing.time == from)
             .and_then(|landing| landing.dated_by.filter(|&index| index < landing.switches))
+    }
+
+    /// The nodes across the logic input whose crossing dated the start of
+    /// the step from `from`, when that point is a landing a logic input's
+    /// crossing dated.
+    pub(super) fn dated_logic(&self, from: Value) -> Option<(usize, usize)> {
+        self.landing
+            .as_ref()
+            .filter(|landing| landing.time == from)
+            .and_then(|landing| landing.dated_logic)
     }
 
     /// Hold `order`, the integration order at the landing at `t`, for the
@@ -585,11 +597,15 @@ impl SwitchCrossings {
                 .as_ref()
                 .filter(|landing| landing.time == t || landing.damped == Some(t))
                 .and_then(|landing| landing.order);
+            let dated_logic = dated_by
+                .and_then(|index| index.checked_sub(controls_of.switches))
+                .map(|index| controls_of.logic[index].nodes);
             self.landing = Some(Landing {
                 time: step_time,
                 start: t,
                 crossed,
                 dated_by,
+                dated_logic,
                 switches: controls_of.switches,
                 restart: None,
                 order,

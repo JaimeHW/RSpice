@@ -3578,6 +3578,91 @@ fn the_recurrence_meets_the_differenced_period_map_of_a_buck_under_an_ota_error_
     );
 }
 
+/// The worst miss, as a share of the largest entry, of the period map's
+/// recurrence against its central differences of relative step `relative`,
+/// on the event orbit `deck` settles into at `frequency` after `tstab`.
+fn recurrence_miss(
+    deck: &str,
+    frequency: Value,
+    tstab: Value,
+    relative: Value,
+) -> (Value, (usize, usize)) {
+    let config = PssConfig::new(frequency).with_tstab(tstab);
+    let netlist = Netlist::parse(deck).expect("the deck parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let prepared = engine
+        .prepare_event_orbit(&netlist, None, &config, None, &NoAbort)
+        .expect("the orbit stabilizes");
+    let orbit = prepared.orbit(&netlist, &config, &NoAbort);
+    let (image, mesh) = (&prepared.image, &prepared.mesh);
+    let z = prepared
+        .basis
+        .read(image)
+        .expect("the boundary's coordinates");
+    let base = orbit.traverse(image, &z, mesh).expect("one period");
+    let exact = orbit
+        .variational_jacobian(image, &z, mesh)
+        .expect("the recurrence runs")
+        .expect("the recurrence carries the code models");
+    let central = central_monodromy(&orbit, image, (&z, mesh), &base, relative);
+    worst_relative(&exact, &central)
+}
+
+/// A phase detector whose B input rises 1 us after its A input pumps
+/// 100 uA into 10 kOhm and 1 nF for that microsecond. Event shooting
+/// carries the detector's state, and the recurrence carries it as a
+/// coordinate of the map: its pump starts and stops where its inputs cross.
+///
+/// Central differences of relative step `h` err by their truncation `c·h²`
+/// and their rounding `ρ/h`. Between steps of 1e-3 and 1e-4 they change by
+/// 3.0e-12 of the largest entry, at most `c` = 3.1e-6. Between 1e-4 and
+/// 1e-5 they change by 3.9e-11, all rounding: `ρ` = 4.3e-16. At 1e-3 they
+/// err by at most 3.1e-12 + 4.3e-13 = 3.5e-12, and the recurrence meets
+/// them to 2.2e-13.
+#[test]
+fn the_recurrence_meets_the_differenced_period_map_of_a_phase_detector_pumping_an_rc() {
+    let (miss, at) = recurrence_miss(
+        "phase detector pumping an RC\nVA a 0 PULSE(0 1 0 1n 1n 4u 10u)\n\
+         VB b 0 PULSE(0 1 1u 1n 1n 4u 10u)\nA1 a b 0 0 0 0 out 0 PHASEDET IOUT=100u\n\
+         R1 out 0 10k\nC1 out 0 1n\n.end\n",
+        100.0e3,
+        50.0e-6,
+        1.0e-3,
+    );
+    eprintln!("phase detector: |exact - central| = {miss:e} of the largest entry at {at:?}");
+    assert!(
+        miss <= 3.5e-12,
+        "the recurrence misses the map by {miss:e} at {at:?}, beyond the differences' own \
+         error"
+    );
+}
+
+/// A sample-and-hold that samples a 10 kHz sine twice a period onto 10 nF.
+/// Its sampled step holds the input's value where the clock crossed; the
+/// held value is a coordinate of the map, and the recurrence carries it.
+///
+/// Between steps of 1e-3 and 1e-4 the central differences change by 1.2e-8
+/// of the largest entry, at most `c` = 1.2e-2. Between 1e-4 and 1e-5 they
+/// change by 6.3e-8, all rounding: `ρ` = 7.0e-13. At 1e-3 they err by at
+/// most 1.2e-8 + 7.0e-10 = 1.3e-8, and the recurrence meets them to
+/// 1.1e-9.
+#[test]
+fn the_recurrence_meets_the_differenced_period_map_of_a_sample_and_hold() {
+    let (miss, at) = recurrence_miss(
+        "sample-and-hold\nVS in 0 SIN(0 1 10k)\nVCLK clk 0 PULSE(0 1 12.5u 1n 1n 10u 50u)\n\
+         A1 in 0 clk 0 0 0 out 0 SAMPLEHOLD\nC1 out 0 10n\n.end\n",
+        10.0e3,
+        500.0e-6,
+        1.0e-3,
+    );
+    eprintln!("sample-and-hold: |exact - central| = {miss:e} of the largest entry at {at:?}");
+    assert!(
+        miss <= 1.3e-8,
+        "the recurrence misses the map by {miss:e} at {at:?}, beyond the differences' own \
+         error"
+    );
+}
+
 /// Forming an event orbit again is its PSS's own work. A point carried
 /// through transport keeps no orbit, and the first analysis on it forms the
 /// orbit afresh under the limits the PSS ran under, not its own. Under a

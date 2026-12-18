@@ -779,6 +779,19 @@ impl<'a> Linearizer<'a> {
         // A code model that probes on its live instance keeps no copy in the
         // run's trial state, so the restore above leaves this copy as it was
         // last evaluated: at the boundary, or at the point before this one.
+        // One whose every move event shooting's recurrence states is read as
+        // the run holds it here, its inputs at this point: its output
+        // partials follow the state it keeps.
+        for (instance, live) in circuit
+            .xspice_instances
+            .iter_mut()
+            .zip(&run.xspice_instances)
+        {
+            if live.event_sources_are_complete() {
+                *instance = live.clone();
+                instance.make_mut().read_inputs(solution);
+            }
+        }
         // One whose partials are its outputs' exact derivatives is evaluated
         // here at this point's solution, which its stamp then linearizes.
         for instance in &mut circuit.xspice_instances {

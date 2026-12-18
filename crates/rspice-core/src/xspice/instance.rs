@@ -1036,6 +1036,16 @@ impl Clone for SharedXspiceInstance {
     }
 }
 
+/// An [`super::XspiceEventSource`] with the nodes `(positive, negative)` its
+/// port drives, and those each input it reads is across with its partials
+/// there.
+#[derive(Debug, Clone)]
+pub(crate) struct EventSourceNodes {
+    pub(crate) drive: (usize, usize),
+    pub(crate) inputs: Vec<((usize, usize), Value, Value)>,
+    pub(crate) source: super::XspiceEventSource,
+}
+
 impl XspiceInstance {
     /// Make this instance a copy of `source`, reusing the buffers it already
     /// holds; see [`CmContext::refill_from`]. Every field is named, so a
@@ -2118,7 +2128,8 @@ impl XspiceInstance {
             .collect()
     }
 
-    /// The nodes `(positive, negative)` port `name` is connected across.
+    /// The nodes `(positive, negative)` port `name` is connected across: an
+    /// output's current leaves the positive one.
     fn port_nodes(&self, name: &str) -> Option<(usize, usize)> {
         let index = self
             .ports
@@ -2126,11 +2137,65 @@ impl XspiceInstance {
             .position(|port| port.name.eq_ignore_ascii_case(name))?;
         match &self.connections[index] {
             PortConnection::Analog(node) => Some((*node, 0)),
-            PortConnection::Differential(pos, neg) | PortConnection::VoltageOutput { pos, neg } => {
-                Some((*pos, *neg))
-            }
+            PortConnection::Differential(pos, neg)
+            | PortConnection::VoltageOutput { pos, neg }
+            | PortConnection::CurrentOutput { pos, neg } => Some((*pos, *neg)),
             _ => None,
         }
+    }
+
+    /// The accepted state, every slot.
+    pub(crate) fn accepted_states(&self) -> Vec<Value> {
+        self.context.accepted_states().to_vec()
+    }
+
+    /// The sources this instance drives its outputs from over the accepted
+    /// step between the accepted states `start` and `end`, at the times
+    /// `times` ([`super::CodeModel::event_sources`]), each with the nodes
+    /// its port drives and those each input it reads is across.
+    pub(crate) fn event_sources(
+        &self,
+        start: &[Value],
+        end: &[Value],
+        times: (Value, Value),
+    ) -> Option<Vec<EventSourceNodes>> {
+        self.model
+            .event_sources(start, end, times)
+            .into_iter()
+            .map(|source| {
+                let drive = self.port_nodes(source.drive)?;
+                let inputs = source
+                    .inputs
+                    .iter()
+                    .map(|&(port, at_start, at_end)| {
+                        Some((self.port_nodes(port)?, at_start, at_end))
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                Some(EventSourceNodes {
+                    drive,
+                    inputs,
+                    source,
+                })
+            })
+            .collect()
+    }
+
+    /// The instant the accepted point at `time`, with accepted state
+    /// `state`, moves with, where it is a breakpoint this instance asked for
+    /// a fixed interval after one ([`super::CodeModel::event_moves`]).
+    pub(crate) fn event_moves(&self, state: &[Value], time: Value) -> Option<Value> {
+        self.model.event_moves(state, time)
+    }
+
+    /// Whether the period map's recurrence can carry this instance
+    /// ([`super::CodeModel::event_sources_are_complete`]).
+    pub(crate) fn event_sources_are_complete(&self) -> bool {
+        self.model.event_sources_are_complete()
+    }
+
+    /// Read this instance's inputs from `solution`, its state left as it is.
+    pub(crate) fn read_inputs(&mut self, solution: &[Value]) {
+        self.set_inputs_from(solution);
     }
 
     /// Set every input to its value in `solution`, the complete circuit

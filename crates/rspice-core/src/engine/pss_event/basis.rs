@@ -354,6 +354,15 @@ impl ShootingBasis {
         self.discrete_names.splice(at..at, names);
     }
 
+    /// Each carried code model coordinate's instance and accepted-state
+    /// slot, in the order they close `z`.
+    pub(super) fn code_model_slots(&self) -> Vec<(usize, usize)> {
+        self.code_models
+            .iter()
+            .flat_map(|model| model.slots.iter().map(|&slot| (model.instance, slot)))
+            .collect()
+    }
+
     /// How many coordinates the carried code models hold.
     fn code_model_reals(&self) -> usize {
         self.code_models.iter().map(|model| model.slots.len()).sum()

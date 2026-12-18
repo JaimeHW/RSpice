@@ -80,6 +80,25 @@
 //! backward Euler's, the trapezoid's or Gear's; elsewhere it is the nearest
 //! the recurrence states, and the directions decide.
 //!
+//! **Code models.** A logic gate, Schmitt trigger, flip-flop, phase
+//! detector or sample-and-hold whose state event shooting carries changes
+//! where an input crosses its level, and its landing is an instant as a
+//! switch's is, its control the input's two nodes. An output's source `q`
+//! is a state of the recurrence: over a step,
+//!
+//! - `δq_{k+1} = carried·δq_k + Σ rate_i·(δT_end,i − δT_start,i) +
+//!   ∂q/∂u_k·δu_k + ∂q/∂u_{k+1}·δu_{k+1}`,
+//!
+//! each interval `i` running between the step's ends and the output's edge,
+//! `Td` after the instant its input crossed at, and the port's current
+//! moves by `∂i/∂q·δq_{k+1}` with it. A point the model asked for a fixed
+//! interval after such an instant (the edge, `Tripdt` after it, a ramp's
+//! end) moves with that instant as the end of the order-one step after a
+//! landing does. An instant the step into it ends at moves each source by
+//! its rate there, as it moves the circuit by `w`, and that rate joins
+//! `ḃ(τ)`. The sources a code model holds as coordinates close `z`, and
+//! their rows and columns close `Φ`.
+//!
 //! The noise response alone can continue through a drive corner where
 //! the linearized operators stay constant (see [`continue_noise_trapezoids`]).
 //! Its forward and transpose solves share that choice and production
@@ -97,6 +116,7 @@ use crate::engine::transient::state_capture::{
 };
 use crate::numerics::integration::CompanionCoefficients;
 use crate::solver::{FactorizationRequest, NumericFactorizationPolicy, StaticMatrix};
+use crate::xspice::{EventSourceNodes, XspiceEventTime};
 use crate::{CircuitData, Value};
 
 /// How many columns go through the steps together.
@@ -134,6 +154,8 @@ struct Point {
     switches: Vec<SwitchSample>,
     /// Every device noise source here, when the traversal collects them.
     noise: Vec<PointNoise>,
+    /// The accepted state here of each code model the recurrence carries.
+    models: Vec<Vec<Value>>,
 }
 
 /// A corner of the independent drive restarts transient integration even
@@ -162,7 +184,7 @@ fn continue_noise_trapezoids(points: &mut [Point]) {
             || step.step > left.step.max(right.step)
             || [left, step, right]
                 .iter()
-                .any(|s| s.follows != 0.0 || s.dated_by.is_some())
+                .any(|s| s.follows != 0.0 || s.dated_by.is_some() || s.dated_logic.is_some())
         {
             continue;
         }
@@ -197,8 +219,189 @@ struct Saltation {
     charge: Vec<Value>,
     /// `g/h_A·C_τ·w − (Q̇_τ + i₁·Q̇_{k−1})/h_A`.
     history: Vec<Value>,
+    /// Each code model source's rate at `τ`, with the circuit's own move
+    /// `w` read through the source's partials there: `δq_τ += rate·δτ`.
+    sources: Vec<Value>,
     /// The last step the instant moves.
     last: usize,
+}
+
+/// A code model source over one step:
+/// `δq_end = carried·δq_start + Σ_p rate_p·δτ_p + start·δx_start +
+/// end·δx_end`, the port's current moving by `conductance·δq_end`.
+struct SourceStep {
+    /// The rows of the port's positive and negative nodes.
+    rows: (Option<usize>, Option<usize>),
+    conductance: Value,
+    carried: Value,
+    /// Each instant that moves the source over the step, and how far.
+    instants: Vec<(usize, Value)>,
+    /// The partials in the variation at the step's start (at a fixed end,
+    /// where an instant starts the step: the instant's own move of the
+    /// start is among `instants`) and at its end.
+    start: Vec<(usize, Value)>,
+    end: Vec<(usize, Value)>,
+    /// `∂q_end/∂t_end`, every other time held: how an instant the step
+    /// ends at moves the source.
+    end_rate: Value,
+    /// Where `end` feeds the step's own balance back through `conductance`:
+    /// `ζ = A⁻¹·u`, `u` the balance one unit of the source adds, and
+    /// `1 − end·ζ`.
+    coupling: Option<(Vec<Value>, Value)>,
+}
+
+/// A traversal's steps, the matrix they are solved in, and each code model
+/// source they carry as its instance and accepted-state slot.
+type RecurrenceSteps = (Vec<Step>, Working, Vec<(usize, usize)>);
+
+/// Where a code model dated the change a time follows from.
+enum Dated {
+    /// At one of the traversal's instants.
+    Instant(usize),
+    /// Before the traversal, which keeps it.
+    Before,
+    /// Inside the traversal, but at no instant it dated.
+    Unknown,
+}
+
+/// The instant whose landing dated a change at `since`: the latest whose
+/// landing is at or before it, the change inside the step that leaves it.
+/// `landings` holds each instant's point.
+fn dated_instant(landings: &[usize], times: &[Value], since: Value) -> Dated {
+    let slack = 4.0 * Value::EPSILON * since.abs();
+    if since < times[0] - slack {
+        return Dated::Before;
+    }
+    landings
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|&(_, &point)| {
+            times[point] - slack <= since
+                && times
+                    .get(point + 1)
+                    .is_some_and(|&next| since <= next + slack)
+        })
+        .map_or(Dated::Unknown, |(instant, _)| Dated::Instant(instant))
+}
+
+/// The instant a point moves with and how far it follows it, where it
+/// moves.
+type Follows = Option<(usize, Value)>;
+
+/// Add `value` to `instant`'s entry of `list`.
+fn add_to(list: &mut Vec<(usize, Value)>, instant: usize, value: Value) {
+    match list.iter_mut().find(|(known, _)| *known == instant) {
+        Some((_, total)) => *total += value,
+        None => list.push((instant, value)),
+    }
+}
+
+impl SourceStep {
+    /// The source `listed` over a step whose start and end move with the
+    /// instants `ends`, each with its share, whose output edge moves with
+    /// `edge`, and whose start moves by `w` with `moved` where an instant
+    /// starts it; `None` where a jump the step's times do not cancel
+    /// leaves it no finite derivative.
+    fn of(
+        listed: &EventSourceNodes,
+        ends: (Follows, Follows),
+        edge: Follows,
+        moved: Option<(usize, &[Value])>,
+    ) -> Option<Self> {
+        let source = &listed.source;
+        let at = |time: XspiceEventTime| match time {
+            XspiceEventTime::Start => ends.0,
+            XspiceEventTime::Edge => edge,
+            XspiceEventTime::End => ends.1,
+        };
+        let mut instants: Vec<(usize, Value)> = Vec::new();
+        let mut end_rate = 0.0;
+        for &(from, to, rate) in &source.intervals {
+            if to == XspiceEventTime::End {
+                end_rate += rate;
+            }
+            // The interval's length moves by its end's move less its
+            // start's.
+            let mut lengths: Vec<(usize, Value)> = Vec::new();
+            for (time, sign) in [(to, 1.0), (from, -1.0)] {
+                if let Some((instant, share)) = at(time) {
+                    add_to(&mut lengths, instant, sign * share);
+                }
+            }
+            for (instant, length) in lengths {
+                if length == 0.0 {
+                    continue;
+                }
+                if !rate.is_finite() {
+                    return None;
+                }
+                add_to(&mut instants, instant, rate * length);
+            }
+        }
+        let (mut start, mut end) = (Vec::new(), Vec::new());
+        for &(nodes, at_start, at_end) in &listed.inputs {
+            for (row, sign) in node_gradient(nodes) {
+                if at_start != 0.0 {
+                    start.push((row, sign * at_start));
+                }
+                if at_end != 0.0 {
+                    end.push((row, sign * at_end));
+                }
+            }
+        }
+        // An instant at the step's start moves the inputs there by `w`.
+        if let Some((instant, slope)) = moved {
+            let shift: Value = start
+                .iter()
+                .map(|&(row, partial)| partial * slope[row])
+                .sum();
+            if shift != 0.0 {
+                add_to(&mut instants, instant, shift);
+            }
+        }
+        instants.retain(|&(_, value)| value != 0.0);
+        if !source.carried.is_finite()
+            || !source.conductance.is_finite()
+            || instants.iter().any(|(_, value)| !value.is_finite())
+            || start
+                .iter()
+                .chain(&end)
+                .any(|(_, value)| !value.is_finite())
+        {
+            return None;
+        }
+        Some(Self {
+            rows: (row(listed.drive.0), row(listed.drive.1)),
+            conductance: source.conductance,
+            carried: source.carried,
+            instants,
+            start,
+            end,
+            end_rate,
+            coupling: None,
+        })
+    }
+
+    /// Add to `rhs` the balance `q` of the source adds: the port's current
+    /// moves by `conductance·q`, out of its positive node.
+    fn stamp(&self, rhs: &mut [Value], q: Value) {
+        let current = self.conductance * q;
+        if let Some(row) = self.rows.0 {
+            rhs[row] -= current;
+        }
+        if let Some(row) = self.rows.1 {
+            rhs[row] += current;
+        }
+    }
+
+    /// `end·δx`.
+    fn read_end(&self, x: &[Value]) -> Value {
+        self.end
+            .iter()
+            .map(|&(row, partial)| partial * x[row])
+            .sum()
+    }
 }
 
 /// What an instant does to a step whose start moves by `a·δτ` and whose end
@@ -228,6 +431,8 @@ struct Step {
     /// What each instant that moves the step, its start, its end or the
     /// length of the step before it, does to it, the latest instant first.
     moves: Vec<(usize, Move)>,
+    /// Each code model source over the step.
+    sources: Vec<SourceStep>,
 }
 
 /// The matrix every step is solved in, one step's values at a time. An orbit
@@ -253,6 +458,14 @@ fn row(node: usize) -> Option<usize> {
     node.checked_sub(1)
 }
 
+/// `e₊ − e₋` on the rows of the nodes `(positive, negative)`.
+fn node_gradient((positive, negative): (usize, usize)) -> Vec<(usize, Value)> {
+    [(positive, 1.0), (negative, -1.0)]
+        .into_iter()
+        .filter_map(|(node, sign)| row(node).map(|index| (index, sign)))
+        .collect()
+}
+
 impl SwitchSite {
     fn sites(circuit: &CircuitData) -> Vec<Self> {
         let voltage = circuit.vswitches.iter().map(|switch| Self {
@@ -268,10 +481,7 @@ impl SwitchSite {
 
     fn gradient(&self) -> Vec<(usize, Value)> {
         match self.control {
-            SwitchControl::Voltage(positive, negative) => [(positive, 1.0), (negative, -1.0)]
-                .into_iter()
-                .filter_map(|(node, sign)| row(node).map(|index| (index, sign)))
-                .collect(),
+            SwitchControl::Voltage(positive, negative) => node_gradient((positive, negative)),
             SwitchControl::Current(index) => {
                 row(index).map(|index| (index, 1.0)).into_iter().collect()
             }
@@ -321,19 +531,35 @@ impl Orbit<'_> {
     /// Whether the recurrence is the exact derivative of this circuit's
     /// traversals, before any is linearized.
     pub(super) fn admits_variational(&self, image: &CapturedTransientState) -> bool {
+        self.admits_recurrence(image, false)
+    }
+
+    /// [`Orbit::admits_variational`], and where `carrying`, with the code
+    /// models event shooting carries whose every move the recurrence
+    /// states. Only the period map's own Jacobian carries them yet.
+    fn admits_recurrence(&self, image: &CapturedTransientState, carrying: bool) -> bool {
         // The continuous stamp alone omits the digital scheduler. Difference
         // full, signature-preserving traversals of a mixed orbit instead.
         #[cfg(feature = "veriloga")]
         if image.circuit.has_mixed_signal_hosts() {
             return false;
         }
+        let circuit = &image.circuit;
+        let (sources, charges) = if carrying {
+            (
+                self.basis.code_model_slots().len(),
+                circuit.segment_takes_every_other_charge_from_its_start(),
+            )
+        } else {
+            (0, circuit.segment_takes_every_charge_from_its_start())
+        };
         // A solution-controlled capacitance steps `½(C₀ + C₁)·Δv`, whose
         // derivative no charge at either end carries; its law joins the
         // operators of a forced period instead.
         self.engine.config.spice_dialect != crate::SpiceDialect::Xyce
-            && self.basis.dimension() == image.solution.len()
-            && image.circuit.segment_takes_every_charge_from_its_start()
-            && !image.circuit.capacitors.has_solution_controlled_values()
+            && self.basis.dimension() == image.solution.len() + sources
+            && charges
+            && !circuit.capacitors.has_solution_controlled_values()
     }
 
     /// `Φ` at `z` by the variational recurrence of one traversal over `mesh`,
@@ -344,7 +570,7 @@ impl Orbit<'_> {
         z: &[Value],
         mesh: &[Value],
     ) -> Result<Option<Vec<Vec<Value>>>, SimulationError> {
-        match self.linearize(image, z, mesh)? {
+        match self.linearize_traversal(image, z, mesh, None, true)? {
             Some(linearized) => Ok(Some(linearized.recurrence.monodromy()?)),
             None => Ok(None),
         }
@@ -371,10 +597,31 @@ impl Orbit<'_> {
         mesh: &[Value],
         noise: Option<&NoiseCatalog>,
     ) -> Result<Option<Linearized>, SimulationError> {
-        if !self.admits_variational(image) {
+        self.linearize_traversal(image, z, mesh, noise, false)
+    }
+
+    /// [`Orbit::linearize_with_noise`], carrying the code models event
+    /// shooting carries where `carrying`.
+    fn linearize_traversal(
+        &self,
+        image: &CapturedTransientState,
+        z: &[Value],
+        mesh: &[Value],
+        noise: Option<&NoiseCatalog>,
+        carrying: bool,
+    ) -> Result<Option<Linearized>, SimulationError> {
+        if !self.admits_recurrence(image, carrying) {
             return Ok(None);
         }
         let start = self.basis.write(image, z)?;
+        let carried: Vec<usize> = start
+            .circuit
+            .xspice_instances
+            .iter()
+            .enumerate()
+            .filter(|(_, instance)| instance.event_sources_are_complete())
+            .map(|(index, _)| index)
+            .collect();
         let structure = self.engine.build_matrix(&start.circuit)?;
         let n = start.solution.len();
         let positions: Vec<(usize, usize)> = structure.stored_positions().collect();
@@ -384,15 +631,26 @@ impl Orbit<'_> {
             mesh.len().saturating_mul(2 * positions.len() + n),
             self.engine.config.resource_limits.max_result_values,
         )?;
-        let Some(mut points) = self.linearized_points(&start, mesh, &structure, noise)? else {
+        let Some(mut points) = self.linearized_points(&start, mesh, &structure, noise, &carried)?
+        else {
             return Ok(None);
         };
         if noise.is_some() {
             continue_noise_trapezoids(&mut points);
         }
         let sites = SwitchSite::sites(&start.circuit);
-        let Some((steps, working)) =
-            Self::recurrence_steps(&start.circuit, &mut points, &structure, &sites)?
+        let Some((steps, working, sources)) =
+            Self::recurrence_steps(&start.circuit, &mut points, &structure, &sites, &carried)?
+        else {
+            return Ok(None);
+        };
+        // Each source a code model holds as a coordinate of `z`.
+        let Some(coordinates) = self
+            .basis
+            .code_model_slots()
+            .into_iter()
+            .map(|slot| sources.iter().position(|source| *source == slot))
+            .collect::<Option<Vec<_>>>()
         else {
             return Ok(None);
         };
@@ -414,6 +672,8 @@ impl Orbit<'_> {
                 c0,
                 steps,
                 instants,
+                sources: sources.len(),
+                coordinates,
                 working: RefCell::new(working),
             },
             times,
@@ -431,8 +691,15 @@ impl Orbit<'_> {
         mesh: &[Value],
         structure: &StaticMatrix,
         noise: Option<&NoiseCatalog>,
+        carried: &[usize],
     ) -> Result<Option<Vec<Point>>, SimulationError> {
         let sites = SwitchSite::sites(&start.circuit);
+        let models = |circuit: &CircuitData| -> Vec<Vec<Value>> {
+            carried
+                .iter()
+                .map(|&index| circuit.xspice_instances[index].accepted_states())
+                .collect()
+        };
         let with_noise = noise.is_some();
         let mut linearizer = Linearizer::new(&start.circuit, structure, noise);
         let first =
@@ -461,6 +728,7 @@ impl Orbit<'_> {
             solution: start.solution.clone(),
             step: None,
             noise: first.noise,
+            models: models(&start.circuit),
         };
         let linearizer = RefCell::new(linearizer);
         let points = RefCell::new(vec![first]);
@@ -477,6 +745,7 @@ impl Orbit<'_> {
                     solution: solution.to_vec(),
                     step,
                     noise: operator.noise,
+                    models: models(circuit),
                 };
                 let mut points = points.borrow_mut();
                 // The segment offers its start, and an instant it accepts twice
@@ -511,14 +780,18 @@ impl Orbit<'_> {
     }
 
     /// Each step's matrix, charge operator, weights and saltation, with the
-    /// matrix they are solved in, or `None` for a step the recurrence cannot
-    /// state. The steps take the operators of `points`, all but the first's.
+    /// matrix they are solved in and the code model sources the steps carry,
+    /// each as its instance and accepted-state slot; or `None` for a step the
+    /// recurrence cannot state. The steps take the operators of `points`,
+    /// all but the first's. `carried` lists the code models whose sources
+    /// the recurrence carries.
     fn recurrence_steps(
         circuit: &CircuitData,
         points: &mut [Point],
         structure: &StaticMatrix,
         sites: &[SwitchSite],
-    ) -> Result<Option<(Vec<Step>, Working)>, SimulationError> {
+        carried: &[usize],
+    ) -> Result<Option<RecurrenceSteps>, SimulationError> {
         let n = points[0].solution.len();
         let positions: Vec<(usize, usize)> = structure.stored_positions().collect();
         let mut options = structure.solver_options();
@@ -542,12 +815,20 @@ impl Orbit<'_> {
         };
         // The companions' charge derivatives at the latest three points, and
         // the latest two charge steps, which a saltation moves with its
-        // instant. A circuit with no switch has none.
-        let mut derivatives = Derivatives::new(if sites.is_empty() { 0 } else { n });
+        // instant. A circuit with no switch and no code model has none.
+        let mut derivatives = Derivatives::new(if sites.is_empty() && carried.is_empty() {
+            0
+        } else {
+            n
+        });
         let mut steps: Vec<Step> = Vec::with_capacity(points.len() - 1);
-        // The instant each point's time moves with: a landing's own, and an
-        // end a fixed interval after it.
-        let mut moves_with: Vec<Option<usize>> = vec![None; points.len()];
+        // The instant each point's time moves with, and how far: a
+        // landing's own, and a point a fixed interval after it.
+        let mut moves_with: Vec<Follows> = vec![None; points.len()];
+        let times: Vec<Value> = points.iter().map(|point| point.time).collect();
+        // Each instant's landing point, and the sources the steps carry.
+        let mut landings: Vec<usize> = Vec::new();
+        let mut sources: Vec<(usize, usize)> = Vec::new();
         let mut instants = 0;
         // The latest landing's instant, which an end that follows one moves
         // with.
@@ -587,11 +868,16 @@ impl Orbit<'_> {
             let changes = |site: &usize| {
                 sites[*site].is_ideal_change(&before.switches[*site], &after.switches[*site])
             };
-            let gradient = step
-                .dated_by
-                .filter(changes)
-                .or_else(|| (0..sites.len()).find(changes))
-                .map_or_else(Vec::new, |site| sites[site].gradient());
+            // A logic input's landing changes its device, which no switch
+            // sample shows.
+            let gradient = match step.dated_by.filter(changes) {
+                Some(site) => sites[site].gradient(),
+                None => step.dated_logic.map(node_gradient).unwrap_or_else(|| {
+                    (0..sites.len())
+                        .find(changes)
+                        .map_or_else(Vec::new, |site| sites[site].gradient())
+                }),
+            };
             // A change on the step from the image has no step into its
             // instant: the image is where it was dated.
             if let (Some(previous), false) = (index.checked_sub(1), gradient.is_empty()) {
@@ -605,7 +891,20 @@ impl Orbit<'_> {
                 let Some(sources) = source_rate(circuit, before.time, n) else {
                     return Ok(None);
                 };
-                let moved: Vec<Value> = reach.iter().zip(&sources).map(|(a, b)| a + b).collect();
+                let mut moved: Vec<Value> =
+                    reach.iter().zip(&sources).map(|(a, b)| a + b).collect();
+                // A code model source moves with the step's end too, unless
+                // its end partials feed the step back.
+                let into_sources = &steps[previous].sources;
+                if into_sources
+                    .iter()
+                    .any(|source| !source.end_rate.is_finite() || source.coupling.is_some())
+                {
+                    return Ok(None);
+                }
+                for source in into_sources {
+                    source.stamp(&mut moved, source.end_rate);
+                }
                 let mut w = vec![0.0; n];
                 working
                     .of(previous, &steps[previous])
@@ -632,6 +931,10 @@ impl Orbit<'_> {
                     .zip(&reach)
                     .map(|(q, reach)| into_g / into.step * q - reach)
                     .collect();
+                let source_rates = into_sources
+                    .iter()
+                    .map(|source| source.end_rate + source.read_end(&w))
+                    .collect();
                 saltation = Some(Box::new(Saltation {
                     instant: instants,
                     gradient,
@@ -639,18 +942,43 @@ impl Orbit<'_> {
                     slope: w,
                     charge,
                     history,
+                    sources: source_rates,
                     last: index,
                 }));
-                moves_with[index] = Some(instants);
+                moves_with[index] = Some((instants, 1.0));
+                landings.push(index);
                 latest = Some(instants);
                 instants += 1;
             }
             // The order-one step that leaves a landing ends a fixed interval
-            // after it.
+            // after it, and a code model's breakpoint lies a fixed interval
+            // after the instant it dated its change from.
             if step.follows != 0.0 {
-                moves_with[index + 1] = latest;
+                moves_with[index + 1] = latest.map(|instant| (instant, step.follows));
+            } else {
+                let mut moving = None;
+                for (model, &instance) in carried.iter().enumerate() {
+                    let Some(since) = circuit.xspice_instances[instance]
+                        .event_moves(&after.models[model], after.time)
+                    else {
+                        continue;
+                    };
+                    match dated_instant(&landings, &times, since) {
+                        Dated::Instant(instant) => {
+                            if moving
+                                .replace(instant)
+                                .is_some_and(|other| other != instant)
+                            {
+                                return Ok(None);
+                            }
+                        }
+                        Dated::Before => {}
+                        Dated::Unknown => return Ok(None),
+                    }
+                }
+                moves_with[index + 1] = moving.map(|instant| (instant, 1.0));
             }
-            let end_follows = moves_with[index + 1];
+            let end_follows = moves_with[index + 1].map(|(instant, _)| instant);
             // Each instant moves the step by how much its start and its end
             // follow it, and the step before it by how much that one grew.
             let mut touching: Vec<usize> = [
@@ -658,28 +986,24 @@ impl Orbit<'_> {
                     .checked_sub(1)
                     .and_then(|previous| moves_with[previous]),
                 moves_with[index],
-                end_follows,
+                moves_with[index + 1],
             ]
             .into_iter()
             .flatten()
+            .map(|(instant, _)| instant)
             .collect();
             touching.sort_unstable_by(|a, b| b.cmp(a));
             touching.dedup();
             let mut moves = Vec::with_capacity(touching.len());
             for instant in touching {
                 let share = |point: Option<usize>| -> Value {
-                    if point.and_then(|point| moves_with[point]) == Some(instant) {
-                        1.0
-                    } else {
-                        0.0
+                    match point.and_then(|point| moves_with[point]) {
+                        Some((moving, share)) if moving == instant => share,
+                        _ => 0.0,
                     }
                 };
                 let start = share(Some(index));
-                let end = if end_follows == Some(instant) {
-                    step.follows
-                } else {
-                    0.0
-                };
+                let end = share(Some(index + 1));
                 let grown = start - share(index.checked_sub(1));
                 if start == 0.0 && end == 0.0 && (grown == 0.0 || stretch.one_step()) {
                     continue;
@@ -698,6 +1022,54 @@ impl Orbit<'_> {
                 }
                 moves.push((instant, Move { rhs, end_rate }));
             }
+            // The code model sources over the step, in one order throughout.
+            let mut step_sources = Vec::new();
+            let mut listed_here = Vec::new();
+            for (model, &instance) in carried.iter().enumerate() {
+                let Some(listed) = circuit.xspice_instances[instance].event_sources(
+                    &before.models[model],
+                    &after.models[model],
+                    (before.time, after.time),
+                ) else {
+                    return Ok(None);
+                };
+                for listed in listed {
+                    listed_here.push((instance, listed.source.slot));
+                    let edge = match listed.source.dated {
+                        None => None,
+                        Some(since) => match dated_instant(&landings, &times, since) {
+                            Dated::Instant(instant) => Some((instant, 1.0)),
+                            Dated::Before => None,
+                            Dated::Unknown => return Ok(None),
+                        },
+                    };
+                    let moved = saltation
+                        .as_ref()
+                        .map(|saltation| (saltation.instant, saltation.slope.as_slice()));
+                    let Some(source) = SourceStep::of(
+                        &listed,
+                        (moves_with[index], moves_with[index + 1]),
+                        edge,
+                        moved,
+                    ) else {
+                        return Ok(None);
+                    };
+                    step_sources.push(source);
+                }
+            }
+            if index == 0 {
+                sources = listed_here;
+            } else if listed_here != sources {
+                return Ok(None);
+            }
+            // One source at most may read the step's end and drive it too.
+            let mut coupled = (0..step_sources.len()).filter(|&source| {
+                step_sources[source].conductance != 0.0 && !step_sources[source].end.is_empty()
+            });
+            let coupled = match (coupled.next(), coupled.next()) {
+                (_, Some(_)) => return Ok(None),
+                (coupled, None) => coupled,
+            };
             if let Some(previous) = index.checked_sub(1) {
                 steps[previous].c = std::mem::take(&mut earlier[index].c);
             }
@@ -709,7 +1081,33 @@ impl Orbit<'_> {
                 end_follows,
                 saltation,
                 moves,
+                sources: step_sources,
             });
+            if let Some(coupled) = coupled {
+                let mut unit = vec![0.0; n];
+                steps[index].sources[coupled].stamp(&mut unit, 1.0);
+                let mut response = vec![0.0; n];
+                working
+                    .of(index, &steps[index])
+                    .solve_many_into_with_factorization(
+                        &unit,
+                        1,
+                        &mut response,
+                        FactorizationRequest::Automatic,
+                    )
+                    .map_err(|error| {
+                        SimulationError::Circuit(format!(
+                            "the period map's recurrence does not solve the source of its \
+                             step {index}: {error}"
+                        ))
+                    })?;
+                let source = &mut steps[index].sources[coupled];
+                let remaining = 1.0 - source.read_end(&response);
+                if !remaining.is_finite() || remaining == 0.0 {
+                    return Ok(None);
+                }
+                source.coupling = Some((response, remaining));
+            }
         }
         // Each instant's saltation knows the last step it moves.
         let mut salted = vec![0; instants];
@@ -729,7 +1127,7 @@ impl Orbit<'_> {
         if let (Some(step), Some(point)) = (steps.last_mut(), points.last_mut()) {
             step.c = std::mem::take(&mut point.c);
         }
-        Ok(Some((steps, working)))
+        Ok(Some((steps, working, sources)))
     }
 }
 
@@ -909,6 +1307,11 @@ pub(super) struct Recurrence {
     steps: Vec<Step>,
     /// How many instants the traversal's landings date.
     instants: usize,
+    /// How many code model sources the steps carry.
+    sources: usize,
+    /// The source each code model coordinate of `z` is, in `z`'s order
+    /// after the circuit's unknowns.
+    coordinates: Vec<usize>,
     working: RefCell<Working>,
 }
 
@@ -929,6 +1332,8 @@ pub(super) struct Variations {
     /// The instant of the change at the start of the step that reached the
     /// point.
     latest: Option<usize>,
+    /// `δq` of each code model source.
+    sources: Vec<Value>,
 }
 
 impl Variations {
@@ -987,6 +1392,8 @@ pub(super) struct Work {
     /// The transposed step's own.
     charge: Vec<Value>,
     product: Vec<Value>,
+    /// The sources at the step's end.
+    sources: Vec<Value>,
 }
 
 impl Recurrence {
@@ -1036,6 +1443,11 @@ impl Recurrence {
 
     /// The variations a period starts from, `δx_0` for each of `count`.
     pub(super) fn start(&self, x: Vec<Value>, count: usize) -> Variations {
+        self.start_with_sources(x, vec![0.0; self.sources * count], count)
+    }
+
+    /// [`Recurrence::start`], with the code model sources' `δq_0`.
+    fn start_with_sources(&self, x: Vec<Value>, sources: Vec<Value>, count: usize) -> Variations {
         let n = self.n;
         let mut charge = vec![0.0; n * count];
         for (x, charge) in x.chunks_exact(n).zip(charge.chunks_exact_mut(n)) {
@@ -1049,6 +1461,7 @@ impl Recurrence {
             rate: vec![0.0; n * count],
             delays: vec![Vec::new(); self.instants],
             latest: None,
+            sources,
         }
     }
 
@@ -1061,7 +1474,7 @@ impl Recurrence {
         forcing: Option<&[Value]>,
         work: &mut Work,
     ) -> Result<(), SimulationError> {
-        let n = self.n;
+        let (n, m) = (self.n, self.sources);
         let count = variations.count;
         let step = &self.steps[index];
         let (g, v1, v2, i1) = step.weights;
@@ -1072,6 +1485,7 @@ impl Recurrence {
             rate,
             delays,
             latest,
+            sources,
             ..
         } = variations;
         // An instant at the step's start moves the charges and their
@@ -1089,6 +1503,12 @@ impl Recurrence {
                     .sum();
                 let delay = -moved / saltation.rate;
                 dated.push(delay);
+                for (q, rate) in sources[j * m..(j + 1) * m]
+                    .iter_mut()
+                    .zip(&saltation.sources)
+                {
+                    *q += rate * delay;
+                }
                 let range = j * n..(j + 1) * n;
                 for ((q, qdot), (shift, history)) in charge[range.clone()]
                     .iter_mut()
@@ -1134,14 +1554,60 @@ impl Recurrence {
                     ))
                 })
         };
-        match forcing {
-            Some(forcing) => {
+        // The sources at the step's end, but for their end partials.
+        let next = &mut work.sources;
+        next.clear();
+        for j in 0..count {
+            let start = &x[j * n..(j + 1) * n];
+            for (s, source) in step.sources.iter().enumerate() {
+                let mut q = source.carried * sources[j * m + s];
+                for &(instant, rate) in &source.instants {
+                    q += rate * delays[instant][j];
+                }
+                for &(row, partial) in &source.start {
+                    q += partial * start[row];
+                }
+                next.push(q);
+            }
+        }
+        let driven = step.sources.iter().any(|source| source.conductance != 0.0);
+        match (forcing, driven) {
+            (None, false) => solve(rhs, x)?,
+            (forcing, _) => {
                 let total = &mut work.total;
-                total.clear();
-                total.extend(rhs.iter().zip(forcing).map(|(b, f)| b + f));
+                total.clone_from(rhs);
+                if let Some(forcing) = forcing {
+                    for (b, f) in total.iter_mut().zip(forcing) {
+                        *b += f;
+                    }
+                }
+                for j in 0..count {
+                    let total = &mut total[j * n..(j + 1) * n];
+                    for (s, source) in step.sources.iter().enumerate() {
+                        source.stamp(total, next[j * m + s]);
+                    }
+                }
                 solve(total, x)?;
             }
-            None => solve(rhs, x)?,
+        }
+        if m > 0 {
+            for j in 0..count {
+                let end = &mut x[j * n..(j + 1) * n];
+                // `δq = δq_e + end·δx` drives the balance it is read from:
+                // `δx = y + ζ·(end·y)/(1 − end·ζ)`.
+                for source in &step.sources {
+                    if let Some((response, remaining)) = &source.coupling {
+                        let shift = source.read_end(end) / remaining;
+                        for (x, z) in end.iter_mut().zip(response) {
+                            *x += z * shift;
+                        }
+                    }
+                }
+                for (s, source) in step.sources.iter().enumerate() {
+                    next[j * m + s] += source.read_end(end);
+                }
+            }
+            std::mem::swap(sources, next);
         }
         std::mem::swap(earlier, charge);
         charge.fill(0.0);
@@ -1174,27 +1640,41 @@ impl Recurrence {
     /// `Φ`, row-major, through the steps a block of columns at a time. A
     /// coordinate no charge reads maps to zero.
     pub(super) fn monodromy(&self) -> Result<Vec<Vec<Value>>, SimulationError> {
-        let n = self.n;
+        let (n, m) = (self.n, self.sources);
+        // The code model coordinates close `z`.
+        let dimension = n + self.coordinates.len();
         let mut read = vec![false; n];
         for (&(_, col), value) in self.positions.iter().zip(&self.c0) {
             read[col] |= *value != 0.0;
         }
-        let columns: Vec<usize> = (0..n).filter(|&col| read[col]).collect();
-        let mut phi = vec![vec![0.0; n]; n];
+        let columns: Vec<usize> = (0..n)
+            .filter(|&col| read[col])
+            .chain(n..dimension)
+            .collect();
+        let mut phi = vec![vec![0.0; dimension]; dimension];
         let mut work = Work::default();
         for chunk in columns.chunks(COLUMNS_PER_BLOCK) {
             let count = chunk.len();
             let mut x = vec![0.0; n * count];
+            let mut sources = vec![0.0; m * count];
             for (j, &col) in chunk.iter().enumerate() {
-                x[j * n + col] = 1.0;
+                match col.checked_sub(n) {
+                    None => x[j * n + col] = 1.0,
+                    Some(coordinate) => sources[j * m + self.coordinates[coordinate]] = 1.0,
+                }
             }
-            let mut variations = self.start(x, count);
+            let mut variations = self.start_with_sources(x, sources, count);
             for index in 0..self.steps.len() {
                 self.advance(index, &mut variations, None, &mut work)?;
             }
             for (j, &col) in chunk.iter().enumerate() {
                 for (row, values) in phi.iter_mut().enumerate() {
-                    values[col] = variations.x[j * n + row];
+                    values[col] = match row.checked_sub(n) {
+                        None => variations.x[j * n + row],
+                        Some(coordinate) => {
+                            variations.sources[j * m + self.coordinates[coordinate]]
+                        }
+                    };
                 }
             }
         }
@@ -1310,6 +1790,12 @@ impl Recurrence {
         let n = self.n;
         let count = adjoints.count;
         let step = &self.steps[index];
+        if !step.sources.is_empty() {
+            return Err(SimulationError::Circuit(format!(
+                "the period map's transposed recurrence does not carry the code model \
+                 sources of its step {index}"
+            )));
+        }
         let (g, v1, v2, i1) = step.weights;
         let Adjoints {
             x,
@@ -1454,8 +1940,10 @@ fn noise_restarts_only_continue_across_a_constant_linear_system() {
             },
             follows: 0.0,
             dated_by: None,
+            dated_logic: None,
             restart: index == 2,
         }),
+        models: Vec::new(),
     };
     let carries_history = |edit: fn(&mut [Point])| {
         let mut points = (0..4).map(point).collect::<Vec<_>>();
