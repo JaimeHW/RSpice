@@ -2,7 +2,7 @@
 //! bit: the bytecode VM's raw value and `sdt` state, and the derivative
 //! evaluator's value, abandonment and every Newton partial.
 
-use super::install::{Site, install};
+use super::install::{Refusal, Site, install};
 use super::set_behavioral_kernels;
 use crate::config::ExpressionDialect;
 use crate::expr::behavioral_derivative::{
@@ -737,7 +737,7 @@ fn an_expression_without_a_kernel_is_refused_by_name() {
         1,
     )
     .expect_err("a program without its source tree has nothing to lower");
-    assert_eq!(refused.0, "b_no_tree");
+    assert!(matches!(refused, Refusal::Site(name, _) if name == "b_no_tree"));
 
     let source = Arc::new(Expr::Const(0.0));
     let mut program = compile_shared(&source);
@@ -754,7 +754,7 @@ fn an_expression_without_a_kernel_is_refused_by_name() {
         1,
     )
     .expect_err("an sdt occurrence without integral state has no compiled form");
-    assert_eq!(refused.0, "b_sdt");
+    assert!(matches!(refused, Refusal::Site(name, _) if name == "b_sdt"));
 }
 
 /// Expressions that differ only in their literals lower to one shape, and
