@@ -642,3 +642,51 @@ fn a_quick_fix_and_a_section_switch_stay_undoable_after_typing() {
         "the section switch is taken back"
     );
 }
+
+/// Format writes an include's first line as the card it is, where a deck's
+/// first line is its title and stays as written.
+#[test]
+fn format_writes_an_includes_first_line_and_keeps_a_decks_title() {
+    const RAGGED: &str =
+        "amp_tb   \n.include \"models/resistor.inc\"\nV1 a 0 1   \nR1 a 0 rmodel\n.op\n.end\n";
+    const RAGGED_INCLUDE: &str = ".param rmodel=1k   \n.param rload=2k\n";
+    let errors = |replay: &Replay| {
+        replay
+            .app
+            .state
+            .code
+            .netlist
+            .diagnostics
+            .iter()
+            .filter(|finding| finding.is_current())
+            .map(|finding| finding.message.clone())
+            .collect::<Vec<_>>()
+    };
+    let mut replay = deck_with_include(RAGGED, RAGGED_INCLUDE);
+    answer(
+        &mut features::cx::<SourceFeature>(&mut replay.app),
+        SourceRequest::FormatNetlistDocument,
+    );
+    replay.frames(Vec::new());
+    assert_eq!(
+        file_text(&replay, None),
+        RAGGED.replace("1   \n", "1\n"),
+        "a deck's title stays as written and its cards lose their blanks: {:?} {:?}",
+        replay.app.state.prompt_text(),
+        errors(&replay)
+    );
+
+    open_include(&mut replay);
+    answer(
+        &mut features::cx::<SourceFeature>(&mut replay.app),
+        SourceRequest::FormatNetlistDocument,
+    );
+    replay.frames(Vec::new());
+    assert_eq!(
+        file_text(&replay, Some(DECK_INCLUDE)),
+        RAGGED_INCLUDE.replace("   \n", "\n"),
+        "the include's first line loses its blanks: {:?} {:?}",
+        replay.app.state.prompt_text(),
+        errors(&replay)
+    );
+}

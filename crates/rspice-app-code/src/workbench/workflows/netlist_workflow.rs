@@ -20,7 +20,10 @@ pub const NETLIST_EXTENSIONS: &[&str] = &[
     "cir", "sp", "spi", "spice", "net", "ckt", "cki", "scs", "lib", "inc", "txt",
 ];
 
-pub fn normalize_owned_netlist_whitespace(source: &str) -> String {
+/// `source` with the blanks at the end of each line taken off, ending with a
+/// line end. A deck's first line is its `title`, kept as written; an
+/// include's first line is a card like any other.
+pub fn normalize_owned_netlist_whitespace(source: &str, title: bool) -> String {
     if source.is_empty() {
         return String::new();
     }
@@ -39,9 +42,9 @@ pub fn normalize_owned_netlist_whitespace(source: &str) -> String {
             },
             |body| (body, "\r\n"),
         );
-        // The first physical card is the circuit title and is user data, not
-        // executable whitespace. Preserve it byte-for-byte.
-        if line == 0 {
+        // A deck's first physical line is the circuit title and is user
+        // data, not executable whitespace. Preserve it byte-for-byte.
+        if line == 0 && title {
             formatted.push_str(body);
         } else {
             formatted.push_str(body.trim_end_matches([' ', '\t']));
@@ -62,12 +65,12 @@ fn continued(body: &str) -> Option<&str> {
 /// A deck as Format writes it: what [`normalize_owned_netlist_whitespace`]
 /// writes, with each `+` continuation line written `+ ` and its words, and
 /// the `name=value` pairs of a card's continuation lines set in columns when
-/// every word on them is one. The title, comment lines and inline comments
-/// are kept as written, and so are Spectre lines (`spectre` for a Spectre
-/// file, and the lines after `simulator lang=spectre`), which `+` does not
-/// continue.
-pub fn formatted_deck_text(source: &str, spectre: bool) -> String {
-    let normalized = normalize_owned_netlist_whitespace(source);
+/// every word on them is one. The title (a deck's first line, when `title`),
+/// comment lines and inline comments are kept as written, and so are
+/// Spectre lines (`spectre` for a Spectre file, and the lines after
+/// `simulator lang=spectre`), which `+` does not continue.
+pub fn formatted_deck_text(source: &str, spectre: bool, title: bool) -> String {
+    let normalized = normalize_owned_netlist_whitespace(source, title);
     let lines = normalized
         .split_inclusive('\n')
         .map(|segment| {
@@ -93,7 +96,7 @@ pub fn formatted_deck_text(source: &str, spectre: bool) -> String {
                 spectre = false;
             }
         }
-        if index == 0 || spectre || continued(body).is_none() {
+        if (index == 0 && title) || spectre || continued(body).is_none() {
             formatted.push_str(body);
             formatted.push_str(eol);
             index += 1;

@@ -22,8 +22,8 @@ fn shows_spectre(cx: &Cx<'_, SourceFeature>) -> bool {
 
 /// Format the deck or the include the netlist editor shows, when it is
 /// editable and its check finds no error: trailing blanks come off every
-/// card but the title, and the text ends with a line end. The formatting is
-/// one step of the page's history, after the typing before it.
+/// card but a deck's title, and the text ends with a line end. The
+/// formatting is one step of the page's history, after the typing before it.
 pub fn format_owned_netlist(cx: &mut Cx<'_, SourceFeature>) {
     if !crate::workbench::documents::netlist_document::active_netlist_source_is_editable_in(
         cx.model,
@@ -45,7 +45,9 @@ pub fn format_owned_netlist(cx: &mut Cx<'_, SourceFeature>) {
         return;
     }
     let source = cx.model.simulation.source.netlist_content.clone();
-    let formatted = formatted_deck_text(&source, shows_spectre(cx));
+    // A deck's first line is its title; an include has none.
+    let title = cx.state.netlist.front.include().is_none();
+    let formatted = formatted_deck_text(&source, shows_spectre(cx), title);
     if formatted == source {
         cx.wb.prompt(
             cx.wb
