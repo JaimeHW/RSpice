@@ -840,6 +840,63 @@ fn dependent_basis_includes_the_carrier_outside_the_conversion_window() {
     }
 }
 
+/// Event shooting reads periodic AC of the carrier-bandwidth deck, beside an
+/// idle switch, to native shooting's bound: `1/(1 + jωRC)` at sideband 0,
+/// and nothing at the sidebands a time-invariant circuit cannot reach. The
+/// orbit's mesh grades its steps from 49 µs to 0.49 ms, where the line
+/// between two samples misses the sideband by about `(ωh)²/12` of each
+/// step, 1.2e-8 in all, and the period's first step, taken at order one,
+/// misses it by `ω·h₀²/(2T)`, 4.7e-10, if it is read at its end's value.
+/// The cubics through the samples, and the line over that first step, read
+/// it to 1e-13.
+#[test]
+fn event_pac_reads_the_carrier_bandwidths_closed_form_beside_an_idle_switch() {
+    let deck = Netlist::parse(
+        "Carrier bandwidth beside an idle switch\nI1 0 out SIN(0 1 10)\nR1 out 0 RM 1\nC1 out 0 1u\n\
+         .model RM R(KF=1 AF=2 EF=1)\nS9 x 0 xc 0 idle\nRX x 0 1k\nVXC xc 0 DC 0\n\
+         .model idle sw vt=0.5 ron=1 roff=1meg\n.end\n",
+    )
+    .unwrap();
+    let engine = Engine::default();
+    let point = engine
+        .run_pss_operating_point_with_abort(
+            &deck,
+            PssConfig::new(1.0)
+                .with_harmonics(2)
+                .with_points_per_period(1024)
+                .with_tstab(0.0),
+            &NoAbort,
+        )
+        .unwrap();
+    assert!(
+        !point.analysis().mesh.is_empty(),
+        "the idle switch takes the deck to event shooting"
+    );
+    let config = PacConfig::new()
+        .with_fundamental(1.0)
+        .with_sweep(0.25, 0.25, 1)
+        .with_sweep_type(PacSweepType::Linear)
+        .with_sidebands(-2, 2)
+        .with_input_source("I1")
+        .with_output_node("out");
+    let pac = engine
+        .run_pac_from_pss_with_abort(&deck, config, &point, &NoAbort)
+        .unwrap();
+    let omega_c = std::f64::consts::TAU * 1e-6;
+    for sideband in -2..=2 {
+        let transfer = pac.result.conversion_matrix.get(0, sideband, 0).unwrap();
+        let expected = if sideband == 0 {
+            num_complex::Complex64::new(1.0, 0.0) / num_complex::Complex64::new(1.0, 0.25 * omega_c)
+        } else {
+            num_complex::Complex64::new(0.0, 0.0)
+        };
+        assert!(
+            (transfer - expected).norm() < 2e-12,
+            "sideband {sideband}: {transfer} against {expected}"
+        );
+    }
+}
+
 /// Periodic noise on a shooting orbit reads every harmonic the orbit holds,
 /// not only those of its folding window: a diode driven hard into conduction
 /// carries its current's harmonics far above the window's two, and its
