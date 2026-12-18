@@ -4091,6 +4091,55 @@ fn event_shooting_reads_a_winding_at_a_source_corner_by_the_slope_that_leaves_it
     }
 }
 
+/// Beside a switch, event shooting integrates by the formula the PSS names,
+/// as native shooting does: under backward Euler a sine-driven RC's orbit is
+/// the periodic solution of backward Euler's recurrence on the orbit's own
+/// mesh, `x_k = (x_{k-1} + r_k·u_k)/(1 + r_k)` with `r_k = h_k/RC`, within
+/// what the periodicity tolerance `ε` leaves of it, `2ε/(1 - M)`, `M` the
+/// recurrence's gain over the period. Event shooting took the deck's
+/// trapezoid whatever the PSS named, 3.6e-4 V from that recurrence here.
+#[test]
+fn event_shooting_integrates_by_the_formula_the_pss_names() {
+    use rspice_core::numerics::integration::IntegrationMethod;
+    let netlist = Netlist::parse(&format!(
+        "RC beside an idle switch\nV1 in 0 SIN(0 1 1meg)\nR1 in out 1k\nC1 out 0 159.154943091895p\n{IDLE_SWITCH}.end\n"
+    ))
+    .unwrap();
+    let mut config = PssConfig::new(F0)
+        .with_tstab_periods(0)
+        .with_points_per_period(256);
+    config.integration_method = Some(IntegrationMethod::BackwardEuler);
+    let analysis = Engine::default().run_pss(&netlist, config.clone()).unwrap();
+    assert!(!analysis.mesh.is_empty(), "the switch takes event shooting");
+    let result = &analysis.result;
+    let out = result
+        .node_names
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case("out"))
+        .unwrap();
+    let (time, actual) = (&result.time, &result.waveforms[out].values);
+    let omega = std::f64::consts::TAU * F0;
+    let ratio = |k: usize| (time[k] - time[k - 1]) / (R * C);
+    let step = |x: f64, k: usize| (x + ratio(k) * (omega * time[k]).sin()) / (1.0 + ratio(k));
+    let gain: f64 = (1..time.len()).map(|k| 1.0 / (1.0 + ratio(k))).product();
+    let from_rest = (1..time.len()).fold(0.0, step);
+    let peak = actual
+        .iter()
+        .fold(0.0_f64, |peak, value| peak.max(value.abs()));
+    let bound = 2.0 * (config.tolerance * peak).max(config.abstol) / (1.0 - gain);
+    let mut expected = from_rest / (1.0 - gain);
+    for (k, &value) in actual.iter().enumerate() {
+        if k > 0 {
+            expected = step(expected, k);
+        }
+        assert!(
+            (value - expected).abs() <= bound,
+            "t={:e}: {value} vs backward Euler's {expected} (bound {bound:e})",
+            time[k]
+        );
+    }
+}
+
 /// Beside a switch, a winding's ripple voltage under a prescribed current
 /// does not depend on the current's bias, under every formula the card can
 /// ask for, as native shooting's does

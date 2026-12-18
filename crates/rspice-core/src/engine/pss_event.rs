@@ -1044,12 +1044,23 @@ impl Engine {
             .map_err(crate::engine::PssError::InvalidConfig)?;
         let resolved = self.resolved_for_netlist(netlist);
         let traversals = {
-            let mut config = resolved.config.clone();
-            let newton = &mut config.convergence_config;
+            use crate::numerics::integration::IntegrationMethod;
+            let mut traversal = resolved.config.clone();
+            let newton = &mut traversal.convergence_config;
             newton.voltage_reltol = newton.voltage_reltol.min(TRAVERSAL_RELTOL);
             newton.voltage_abstol = resolved.voltage_abstol() * TRAVERSAL_ABSTOL_FRACTION;
             newton.current_abstol = resolved.current_abstol() * TRAVERSAL_ABSTOL_FRACTION;
-            Arc::new(Engine::new_with_resolved_config(config))
+            // The formula the PSS names, as native shooting integrates by
+            // it, and else the deck's own. TrapGear takes the trapezoid, as
+            // on native shooting's fixed grid: a formula the state switches
+            // would make the period map jump where it switches.
+            if let Some(method) = config.integration_method {
+                traversal.integration_method = match method {
+                    IntegrationMethod::TrapGear => IntegrationMethod::Trapezoidal,
+                    method => method,
+                };
+            }
+            Arc::new(Engine::new_with_resolved_config(traversal))
         };
         let period = config.period();
         let points = config.points_per_period.max(2);
