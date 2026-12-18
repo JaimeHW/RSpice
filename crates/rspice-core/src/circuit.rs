@@ -31,9 +31,9 @@ pub(crate) struct ElectronicLoadTerminals {
 mod storage;
 pub(crate) use magnetic::XyceCoreCompanionMode;
 pub(crate) use storage::{
-    CapacitanceAtInstant, PrescribedWindingCurrents, PwlSnapshot, ResistorValues,
+    CapacitanceAtInstant, PrescribedParts, PwlSnapshot, ResistorValues,
     SolutionDependentCompanionStep, SourceExcitation, SourceTimeBasis, SourceTimeSide, SteadyDrive,
-    ThermalUpdateError, inline_pwl_points,
+    ThermalUpdateError, capacitor_loop_sources, inline_pwl_points,
 };
 pub use storage::{
     Capacitors, CurrentSources, Diodes, InductorIcMode, Inductors, PreparedSourceSpec,

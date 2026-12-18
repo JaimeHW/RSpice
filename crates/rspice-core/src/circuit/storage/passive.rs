@@ -952,6 +952,10 @@ pub struct Capacitors {
     /// constraint. Other dialects retain the IC for UIC history seeding but
     /// do not allocate or stamp this operating-point branch.
     pub ic_branch_indices: Vec<Option<NodeId>>,
+    /// The voltages independent sources prescribe across capacitors, whose
+    /// companions then difference only the rest: set on an event-shooting
+    /// traversal's circuit alone.
+    pub(crate) prescribed: Option<Box<PrescribedParts>>,
     /// Pre-linked entries for the IC branch stamp:
     /// `[branch,pos; pos,branch; branch,neg; neg,branch; branch,branch]`.
     ic_branch_csc_indices: Vec<[Option<CscIndex>; 5]>,
@@ -1181,6 +1185,20 @@ impl Capacitors {
             expression.bind_references(resolve_node, resolve_branch)?;
         }
         Ok(())
+    }
+
+    /// What capacitor `index`'s companion current gains from the voltage
+    /// sources prescribe across it: its capacitance times their exact
+    /// outgoing rate, in place of the companion's difference of that voltage.
+    pub(crate) fn prescribed_current(
+        &self,
+        index: usize,
+        dt: Value,
+        coeff: &CompanionCoefficients,
+    ) -> Value {
+        self.prescribed.as_deref().map_or(0.0, |prescribed| {
+            prescribed.current(index, self.capacitances[index], dt, coeff)
+        })
     }
 
     /// Access a retained solution-dependent capacitance evaluator by storage
@@ -2221,7 +2239,7 @@ impl Capacitors {
                     self.v_prev[i],
                     self.v_prev_prev[i],
                     self.i_prev[i],
-                );
+                ) - self.prescribed_current(i, dt, coeff);
                 stamp.stamp_direct(matrix, geq);
                 if stamp.pp.row != 0 {
                     rhs[stamp.pp.row - 1] += i_eq;
@@ -2279,7 +2297,7 @@ impl Capacitors {
                 self.v_prev[index],
                 self.v_prev_prev[index],
                 self.i_prev[index],
-            )
+            ) + self.prescribed_current(index, dt, coeff)
         });
     }
 

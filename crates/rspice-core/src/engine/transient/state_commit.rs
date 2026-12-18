@@ -1209,7 +1209,7 @@ impl Engine {
                             circuit.capacitors.v_prev[cap_idx],
                             circuit.capacitors.v_prev_prev[cap_idx],
                             circuit.capacitors.i_prev[cap_idx],
-                        )
+                        ) + circuit.capacitors.prescribed_current(cap_idx, dt, coeff)
                     };
                     (v_new, i_new)
                 };
@@ -1256,6 +1256,7 @@ impl Engine {
             }
         }
         circuit.commit_prescribed_winding_currents(accepted_time);
+        circuit.commit_prescribed_capacitor_voltages(accepted_time);
         circuit.update_coupled_inductor_pair_state(accepted_solution);
         circuit.update_multi_winding_transformer_state(accepted_solution);
         circuit.refresh_jiles_atherton_inductances(accepted_solution);

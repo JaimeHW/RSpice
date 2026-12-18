@@ -4091,6 +4091,60 @@ fn event_shooting_reads_a_winding_at_a_source_corner_by_the_slope_that_leaves_it
     }
 }
 
+/// Beside a switch, a capacitor a voltage triangle holds draws `C·dv/dt` at
+/// every sample, and at a corner the slope that leaves it, as a winding a
+/// current triangle drives reads its voltage: the source's current is
+/// `−(C·dv/dt + v/R)`. A transient reads the corner at the slope that
+/// reaches it, 4 mA away here.
+#[test]
+fn event_shooting_draws_a_capacitors_current_at_a_source_corner_by_the_slope_that_leaves_it() {
+    let engine = Engine::default();
+    for source in [
+        "PWL(0 0.2 0.5u 1.2 1u 0.2) R=0",
+        "PULSE(0.2 1.2 0 0.5u 0.5u 0 1u)",
+    ] {
+        let netlist = Netlist::parse(&format!(
+            "voltage triangle beside an idle switch\nV1 a 0 {source}\nC1 a 0 1n\nR1 a 0 1k\n{IDLE_SWITCH}.end\n"
+        ))
+        .unwrap();
+        let analysis = engine
+            .run_pss(
+                &netlist,
+                PssConfig::new(F0)
+                    .with_tstab_periods(0)
+                    .with_points_per_period(128),
+            )
+            .unwrap_or_else(|error| panic!("{source}: {error}"));
+        assert!(!analysis.mesh.is_empty(), "{source} takes event shooting");
+        let result = &analysis.result;
+        let branch = result
+            .branch_names
+            .iter()
+            .position(|name| name.eq_ignore_ascii_case("v1") || name.eq_ignore_ascii_case("i(v1)"))
+            .unwrap();
+        for (&time, &actual) in result
+            .time
+            .iter()
+            .zip(&result.branch_waveforms[branch].values)
+        {
+            // A sample within rounding of a corner is the corner, and the
+            // period's end is its start.
+            let phase = time / 1e-6;
+            let falling = phase > 0.5 - 1e-9 && phase < 1.0 - 1e-9;
+            let volts = if phase <= 0.5 {
+                0.2 + 2.0 * phase
+            } else {
+                1.2 - 2.0 * (phase - 0.5)
+            };
+            let expected = -(1e-9 * if falling { -2e6 } else { 2e6 } + volts / 1e3);
+            assert!(
+                (actual - expected).abs() < 1e-12,
+                "{source} at {time:e}: {actual} vs {expected}"
+            );
+        }
+    }
+}
+
 /// Beside a switch, event shooting integrates by the formula the PSS names,
 /// as native shooting does: under backward Euler a sine-driven RC's orbit is
 /// the periodic solution of backward Euler's recurrence on the orbit's own

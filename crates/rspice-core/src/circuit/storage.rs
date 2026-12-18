@@ -16,7 +16,7 @@ use std::sync::{Arc, OnceLock, RwLock};
 mod inductors;
 mod nonlinear;
 mod passive;
-mod prescribed_windings;
+mod prescribed;
 mod sources;
 
 pub(crate) use inductors::DC_LOOP_RESISTANCE;
@@ -32,7 +32,7 @@ pub use passive::{
     Capacitors, ResistorBranches, ResistorFlickerNoise, Resistors, ThermalResistorState,
 };
 pub(crate) use passive::{ResistorValues, SolutionDependentCompanionStep, ThermalUpdateError};
-pub(crate) use prescribed_windings::PrescribedWindingCurrents;
+pub(crate) use prescribed::{PrescribedParts, capacitor_loop_sources};
 pub use sources::{CurrentSources, PreparedSourceSpec, VoltageSources};
 pub(crate) use sources::{
     PwlSnapshot, SourceExcitation, SourceTimeBasis, SourceTimeSide, SteadyDrive, inline_pwl_points,

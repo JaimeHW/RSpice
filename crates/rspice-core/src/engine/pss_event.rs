@@ -1148,12 +1148,23 @@ impl Engine {
             .cloned()
             .ok_or_else(|| SimulationError::Circuit("PSS lost its boundary image".to_string()))?;
         // A winding a current source's current runs through takes that
-        // current's exact rate, as native shooting's does: differenced, it
+        // current's exact rate, as native shooting's does, and so does a
+        // capacitor a voltage source's voltage holds: differenced, either
         // would lose a ripple under a large bias and read a corner's slope
         // from the segment before it.
-        image.circuit.inductors.prescribed = crate::circuit::PrescribedWindingCurrents::starting(
+        image.circuit.inductors.prescribed = crate::circuit::PrescribedParts::starting(
             super::pss::winding_current_source_weights(&image.circuit),
             &image.circuit.current_sources,
+            image.time,
+        )
+        .map(Box::new);
+        image.circuit.capacitors.prescribed = crate::circuit::PrescribedParts::starting(
+            crate::circuit::capacitor_loop_sources(
+                &image.circuit.capacitors,
+                &image.circuit.voltage_sources,
+                image.circuit.num_nodes(),
+            ),
+            &image.circuit.voltage_sources,
             image.time,
         )
         .map(Box::new);

@@ -57,7 +57,7 @@ pub struct Inductors {
     /// The currents independent sources prescribe in windings, whose
     /// companions then difference only the rest: set on an event-shooting
     /// traversal's circuit alone.
-    pub(crate) prescribed: Option<Box<PrescribedWindingCurrents>>,
+    pub(crate) prescribed: Option<Box<PrescribedParts>>,
 }
 
 impl Inductors {

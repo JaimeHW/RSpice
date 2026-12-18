@@ -1797,6 +1797,7 @@ impl Engine {
             )
             .map_err(SimulationError::Circuit)?;
         circuit.prepare_prescribed_winding_currents(time, ctx.source_time_side);
+        circuit.prepare_prescribed_capacitor_voltages(time, ctx.source_time_side);
         circuit.stamp_transient_inductor_companions(matrix, rhs, dt, &companion_coeff, num_nodes);
         if ctx.xyce_one_step_order2 {
             circuit

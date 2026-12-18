@@ -9615,6 +9615,7 @@ impl Engine {
             } else {
                 crate::circuit::SourceTimeSide::Published
             };
+            circuit.prepare_prescribed_capacitor_voltages(step_time, trial_source_side);
             // Where the clock stood before this attempt. The accepted time is
             // not necessarily `t + dt`: exact clocks survive arithmetic
             // roundoff, and ordinary non-phase paths may snap breakpoints.

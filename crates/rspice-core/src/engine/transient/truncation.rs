@@ -601,7 +601,7 @@ impl Engine {
                 circuit.capacitors.v_prev[idx],
                 circuit.capacitors.v_prev_prev[idx],
                 circuit.capacitors.i_prev[idx],
-            );
+            ) + circuit.capacitors.prescribed_current(idx, dt, &coeff);
             let cq_prev = circuit.capacitors.i_prev[idx];
             if let Some(states) = accepted_states_out.as_deref_mut() {
                 let accepted_current =
@@ -876,6 +876,7 @@ impl Engine {
         let v_prev_prev_prev = circuit.capacitors.v_prev_prev_prev.as_slice();
         let i_prev = circuit.capacitors.i_prev.as_slice();
         let ic_branch_indices = circuit.capacitors.ic_branch_indices.as_slice();
+        let prescribed = circuit.capacitors.prescribed.as_deref();
         // Reuse the engine's existing bounded per-device pool. These kernels
         // execute at disjoint phases, so sharing it preserves the global
         // no-oversubscription contract without creating another worker set.
@@ -903,7 +904,9 @@ impl Engine {
                             v_prev[idx],
                             v_prev_prev[idx],
                             i_prev[idx],
-                        );
+                        ) + prescribed.map_or(0.0, |prescribed| {
+                            prescribed.current(idx, capacitance, dt, &coeff)
+                        });
                         let cq_prev = i_prev[idx];
                         let accepted_current = if let Some(branch_ordinal) = ic_branch_indices[idx]
                         {
