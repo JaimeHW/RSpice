@@ -2,7 +2,7 @@
 
 use crate::xspice::{
     CmContext, CmError, CmResult, CodeModel, ParamSpec, PortDirection, PortSpec, PortType,
-    XspiceSmallSignalDescriptor, data_file,
+    XspicePeriodicSupport, XspiceSmallSignalDescriptor, data_file,
 };
 use crate::{Complex64, Value};
 use std::sync::{
@@ -2027,6 +2027,12 @@ impl CodeModel for Table2D {
         Ok(XspiceSmallSignalDescriptor::AffineAc)
     }
 
+    /// The output and its partials are the table at the present inputs; the
+    /// per-input cache only spares a repeated lookup.
+    fn periodic_support(&self, _ctx: &CmContext) -> XspicePeriodicSupport {
+        XspicePeriodicSupport::Memoryless
+    }
+
     fn input_data_file_parameters(&self) -> &[crate::xspice::InputDataFileParameter] {
         &[crate::xspice::InputDataFileParameter {
             name: "file",
@@ -2093,6 +2099,12 @@ impl CodeModel for Table2D {
 impl CodeModel for Table3D {
     fn small_signal_descriptor(&self, _ctx: &CmContext) -> CmResult<XspiceSmallSignalDescriptor> {
         Ok(XspiceSmallSignalDescriptor::AffineAc)
+    }
+
+    /// The output and its partials are the table at the present inputs; the
+    /// per-input cache only spares a repeated lookup.
+    fn periodic_support(&self, _ctx: &CmContext) -> XspicePeriodicSupport {
+        XspicePeriodicSupport::Memoryless
     }
 
     fn input_data_file_parameters(&self) -> &[crate::xspice::InputDataFileParameter] {

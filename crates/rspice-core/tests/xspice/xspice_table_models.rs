@@ -1220,3 +1220,75 @@ rload out 0 1
         "too-large ENO order error should identify model, order, and grid issue, got {message}"
     );
 }
+
+/// table2d and table3d are pure functions of their present inputs, so a
+/// periodic steady state runs through them and each output is its table at
+/// every instant: −(x + 2y) and −(x + 2y + 3z) from linear tables, driven
+/// into 1 Ω.
+#[test]
+fn table_models_run_a_periodic_steady_state() {
+    let _plane = RegisteredDataFile("virtual://table/periodic-plane");
+    register_data_file(
+        "virtual://table/periodic-plane",
+        "2\n2\n0 1\n0 1\n0 1\n2 3\n",
+    )
+    .expect("register the plane");
+    let _volume = RegisteredDataFile("virtual://table/periodic-volume");
+    register_data_file(
+        "virtual://table/periodic-volume",
+        "2\n2\n2\n0 1\n0 1\n0 1\n0 1\n2 3\n3 4\n5 6\n",
+    )
+    .expect("register the volume");
+    let netlist = Netlist::parse(
+        "\
+* periodic table models
+vx x 0 sin(0.5 0.25 1k)
+vy y 0 sin(0.25 0.1 1k 0 0 90)
+vz z 0 sin(0.5 0.2 1k 0 0 45)
+aplane x y plane_out plane
+.model plane table2d (file=\"virtual://table/periodic-plane\" order=2)
+rplane plane_out 0 1
+avolume x y z volume_out volume
+.model volume table3d (file=\"virtual://table/periodic-volume\" order=2)
+rvolume volume_out 0 1
+.end
+",
+    )
+    .expect("deck parses");
+    let result = Engine::default()
+        .run_pss(
+            &netlist,
+            rspice_core::analysis::PssConfig::new(1e3).with_harmonics(10),
+        )
+        .unwrap_or_else(|error| panic!("PSS runs through the tables: {error}"))
+        .result;
+    let wave = |name: &str| {
+        let index = result
+            .node_names
+            .iter()
+            .position(|node| node.eq_ignore_ascii_case(name))
+            .unwrap_or_else(|| panic!("node {name}"));
+        result
+            .waveform(1 + index)
+            .unwrap_or_else(|| panic!("V({name})"))
+            .values
+            .clone()
+    };
+    let (x, y, z) = (wave("x"), wave("y"), wave("z"));
+    let (plane, volume) = (wave("plane_out"), wave("volume_out"));
+    for index in 0..x.len() {
+        // Each output is solved to the shooting's tolerance on its own scale.
+        let close = |label: &str, got: f64, want: f64| {
+            assert!(
+                (got - want).abs() <= 1e-6 * want.abs().max(1.0),
+                "{label} at sample {index}: {got} against {want}"
+            );
+        };
+        close("table2d", plane[index], -(x[index] + 2.0 * y[index]));
+        close(
+            "table3d",
+            volume[index],
+            -(x[index] + 2.0 * y[index] + 3.0 * z[index]),
+        );
+    }
+}

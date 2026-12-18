@@ -175,6 +175,10 @@ impl CodeModel for MetadataOverlayModel {
         self.inner.small_signal_descriptor(ctx)
     }
 
+    fn periodic_support(&self, ctx: &CmContext) -> super::XspicePeriodicSupport {
+        self.inner.periodic_support(ctx)
+    }
+
     fn output_input_vector_ac_partials(
         &self,
         ctx: &CmContext,
