@@ -257,8 +257,9 @@ fn told(output: &egui::FullOutput) -> Vec<(String, bool, bool, egui::Rect)> {
 /// The deck the launch reopens is missing: the workspace stands on its tab,
 /// in its missing state alone. The deck's verbs are there and unavailable,
 /// Run names the deck and cannot run it, nothing of the generated netlist's
-/// view is shown, the outline holds just the missing file, and the two ways
-/// out are offered once, in the page's body, where Remove asks first.
+/// view is shown, the outline is just the missing file's heading, and the
+/// two ways out are offered once, in the page's body, where Remove asks
+/// first.
 #[test]
 fn a_deck_whose_file_went_between_launches_stands_on_its_tab_in_its_missing_state() {
     let (deck, include) = deck_on_disk();
@@ -352,15 +353,23 @@ fn a_deck_whose_file_went_between_launches_stands_on_its_tab_in_its_missing_stat
         [1, 1, 1, 0, 0],
         "the body asks before it removes: {asking:?}"
     );
-    // The outline is the left dock's column of rows, right of the rail.
-    let outline = nodes
+    // The outline is the left dock's column, right of the rail: the missing
+    // file's heading, and no rows.
+    let in_outline = |(_, _, _, rect): &&(String, bool, bool, egui::Rect)| {
+        rect.min.x > 50.0 && rect.max.x < 320.0
+    };
+    let rows = nodes
         .iter()
-        .filter(|(_, row, _, rect)| *row && rect.min.x > 50.0 && rect.max.x < 320.0)
+        .filter(in_outline)
+        .filter(|(_, row, ..)| *row)
         .map(|(label, ..)| label.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(
-        outline,
-        ["long.cir"],
-        "the outline holds just the missing file"
+    assert_eq!(rows, Vec::<&str>::new(), "the outline has no rows");
+    assert!(
+        nodes
+            .iter()
+            .filter(in_outline)
+            .any(|(label, ..)| label.starts_with("long.cir")),
+        "the outline's heading names the missing file: {nodes:?}"
     );
 }

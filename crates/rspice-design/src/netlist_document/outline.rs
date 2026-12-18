@@ -408,8 +408,7 @@ impl std::fmt::Debug for OutlineEntries<'_> {
 
 /// A navigator section containing source-order entry indices.
 ///
-/// What the navigator lists of a section, its declarations and the rows
-/// they fall in under the subcircuits they are written in, is worked out
+/// What the navigator lists of a section, its declarations, is worked out
 /// with the outline, where the outline is built, and shared: a frame that
 /// lists a deck of a million devices reads them, it does not walk them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -420,9 +419,6 @@ pub struct OutlineSection {
     /// entries: a subcircuit's end shares the subcircuits' section and
     /// declares nothing.
     declared: Option<Arc<[usize]>>,
-    /// The rows the declarations are listed in when one is written inside a
-    /// subcircuit; `None` when every one is at the top level.
-    rows: Option<Arc<[OutlineRow]>>,
 }
 
 impl OutlineSection {
@@ -442,70 +438,6 @@ impl OutlineSection {
     pub fn declarations(&self) -> &Arc<[usize]> {
         self.declared.as_ref().unwrap_or(&self.entry_indices)
     }
-
-    /// The rows the declarations are listed in when one of them is written
-    /// inside a subcircuit, as [`rows_by_scope`] lists them; `None` when
-    /// every one is at the top level and the rows are the declarations.
-    #[must_use]
-    pub const fn rows(&self) -> Option<&Arc<[OutlineRow]>> {
-        self.rows.as_ref()
-    }
-}
-
-/// One row of a section whose declarations are listed under the subcircuits
-/// they are written in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OutlineRow {
-    /// A declaration's entry, and whether it is listed under a subcircuit.
-    Declaration { entry: usize, nested: bool },
-    /// The entry of the `.subckt` card whose declarations follow.
-    Subcircuit(usize),
-}
-
-/// The rows `declarations`, entries of `entries`, are listed in when one of
-/// them is written inside a subcircuit: the top level's first, then each
-/// subcircuit's under a row naming it, subcircuits in the order the deck
-/// defines them. `None` when every declaration is at the top level.
-#[must_use]
-pub fn rows_by_scope(
-    declarations: &[usize],
-    entries: OutlineEntries<'_>,
-) -> Option<Vec<OutlineRow>> {
-    rows_of(declarations, entries.recs)
-}
-
-fn rows_of(declarations: &[usize], entries: &[EntryRec]) -> Option<Vec<OutlineRow>> {
-    let scope_of = |position: &usize| {
-        entries
-            .get(*position)
-            .map(|entry| entry.scope)
-            .filter(|scope| *scope != NONE)
-    };
-    if declarations
-        .iter()
-        .all(|position| scope_of(position).is_none())
-    {
-        return None;
-    }
-    let mut inside = std::collections::BTreeMap::<u32, Vec<usize>>::new();
-    let mut rows = Vec::with_capacity(declarations.len());
-    for position in declarations {
-        match scope_of(position) {
-            Some(subcircuit) => inside.entry(subcircuit).or_default().push(*position),
-            None => rows.push(OutlineRow::Declaration {
-                entry: *position,
-                nested: false,
-            }),
-        }
-    }
-    for (subcircuit, declared) in inside {
-        rows.push(OutlineRow::Subcircuit(subcircuit as usize));
-        rows.extend(declared.into_iter().map(|entry| OutlineRow::Declaration {
-            entry,
-            nested: true,
-        }));
-    }
-    Some(rows)
 }
 
 /// Parsed, deterministic navigation model for exact source text.
@@ -825,13 +757,10 @@ fn sections_of(entries: &[EntryRec]) -> Vec<OutlineSection> {
                         .filter(|index| entries[*index].kind != OutlineEntryKind::EndSubcircuit)
                         .collect::<Arc<[usize]>>()
                 });
-            let rows =
-                rows_of(declared.as_deref().unwrap_or(&entry_indices), entries).map(Arc::from);
             OutlineSection {
                 kind,
                 entry_indices: entry_indices.into(),
                 declared,
-                rows,
             }
         })
         .collect()

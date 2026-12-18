@@ -38,7 +38,6 @@ fn netlist_projection(source: &str, query: &str) -> NetlistNavigatorProjection {
     NetlistNavigatorProjection::from_index(
         &netlist_index(source),
         query,
-        "top.sp",
         true,
         &std::collections::BTreeSet::new(),
         &[],
@@ -71,16 +70,6 @@ fn netlist_navigator_projects_exact_live_counts_and_include_lines() {
             .find(|group| group.row.kind == kind)
             .and_then(|group| group.row.meta.as_deref())
     };
-    // The root row names the document and carries no meta: the tab above the
-    // editor already says which document this outline is of.
-    assert!(projection.root_row.is_some());
-    assert_eq!(
-        projection
-            .root_row
-            .as_ref()
-            .and_then(|row| row.meta.as_deref()),
-        None
-    );
     // One row to a parameter: `.param gain=10 offset=1m` declares two.
     assert_eq!(count(NetlistNavigatorRowKind::Parameters), Some("2"));
     assert_eq!(count(NetlistNavigatorRowKind::Instances), Some("2"));
@@ -131,7 +120,6 @@ fn an_include_row_names_the_fate_of_its_own_dependency() {
     let projection = NetlistNavigatorProjection::from_index(
         &netlist_index(OUTLINE_DECK),
         "",
-        "top.sp",
         true,
         &std::collections::BTreeSet::new(),
         &states,
@@ -205,15 +193,8 @@ fn every_outline_group_discloses_the_declarations_it_counts() {
 fn a_collapsed_group_keeps_its_count_and_stands_in_for_its_declarations() {
     let index = netlist_index(OUTLINE_DECK);
     let collapsed = std::collections::BTreeSet::from([crate::state::OutlineSectionKind::Devices]);
-    let projection = NetlistNavigatorProjection::from_index(
-        &index,
-        "",
-        "top.sp",
-        true,
-        &collapsed,
-        &[],
-        english(),
-    );
+    let projection =
+        NetlistNavigatorProjection::from_index(&index, "", true, &collapsed, &[], english());
 
     let instances = projection
         .groups
@@ -307,8 +288,11 @@ fn a_category_the_deck_does_not_declare_is_left_out_of_the_index() {
     );
 }
 
+/// A declaration is one row, wherever it is written: a subcircuit's
+/// declarations are listed with the rest, never again under a row naming
+/// the subcircuit.
 #[test]
-fn a_declaration_inside_a_subcircuit_is_listed_under_it() {
+fn a_declaration_inside_a_subcircuit_is_listed_once() {
     let source = "amp test
 .param vdd=1.8
 .subckt amp in out params: gain=2
@@ -335,34 +319,33 @@ R2 b 0 1k
             &index,
         )
         .into_iter()
-        .map(|child| (child.label, child.meta, child.line, child.nested))
+        .map(|child| (child.label, child.meta, child.line))
         .collect::<Vec<_>>()
     };
-    let row = |label: &str, meta: Option<&str>, line, nested| {
-        (label.to_owned(), meta.map(str::to_owned), line, nested)
-    };
+    let row =
+        |label: &str, meta: Option<&str>, line| (label.to_owned(), meta.map(str::to_owned), line);
 
-    // The deck's own instances first, then the subcircuit's under its row.
     assert_eq!(
         rows(NetlistNavigatorRowKind::Instances),
         [
-            row("XA", Some("amp"), 9, false),
-            row("R2", Some("1k"), 10, false),
-            row("amp", Some(".subckt"), 3, false),
-            row("R1", Some("{gain}"), 4, true),
-            row("M1", Some("nch"), 6, true),
+            row("R1", Some("{gain}"), 4),
+            row("M1", Some("nch"), 6),
+            row("XA", Some("amp"), 9),
+            row("R2", Some("1k"), 10),
         ]
     );
     assert_eq!(
         rows(NetlistNavigatorRowKind::Parameters),
         [
-            row("vdd", Some("1.8"), 2, false),
-            row("amp", Some(".subckt"), 3, false),
-            row("gain", Some("2"), 3, true),
-            row("bias", Some("0.6"), 7, true),
+            row("vdd", Some("1.8"), 2),
+            row("gain", Some("2"), 3),
+            row("bias", Some("0.6"), 7),
         ]
     );
-    // The count is of declarations, not of rows.
+    assert_eq!(
+        rows(NetlistNavigatorRowKind::Subcircuits),
+        [row("amp", Some("2 ports"), 3)]
+    );
     let instances = projection
         .groups
         .iter()
@@ -384,7 +367,6 @@ fn a_section_is_found_by_the_name_it_draws_in_the_locale_that_drew_it() {
         let projection = NetlistNavigatorProjection::from_index(
             &netlist_index(OUTLINE_DECK),
             &drawn,
-            "top.sp",
             true,
             &std::collections::BTreeSet::new(),
             &[],
@@ -404,7 +386,6 @@ fn a_section_is_found_by_the_name_it_draws_in_the_locale_that_drew_it() {
         let projection = NetlistNavigatorProjection::from_index(
             &netlist_index(OUTLINE_DECK),
             &heading,
-            "top.sp",
             true,
             &std::collections::BTreeSet::new(),
             &[],
@@ -423,7 +404,6 @@ fn netlist_navigator_filter_matches_symbols_and_exact_source_lines() {
     let index = netlist_index(source);
 
     let symbol = netlist_projection(source, "r2");
-    assert!(symbol.root_row.is_none());
     assert_eq!(symbol.groups.len(), 1);
     assert_eq!(
         symbol.groups[0].row.kind,
@@ -447,15 +427,8 @@ fn netlist_navigator_filter_matches_symbols_and_exact_source_lines() {
 fn a_filter_discloses_what_it_kept_even_where_the_group_was_collapsed() {
     let index = netlist_index("deck\nR1 in out 1k\nR2 out 0 2k\n.end\n");
     let collapsed = std::collections::BTreeSet::from([crate::state::OutlineSectionKind::Devices]);
-    let projection = NetlistNavigatorProjection::from_index(
-        &index,
-        "r2",
-        "top.sp",
-        true,
-        &collapsed,
-        &[],
-        english(),
-    );
+    let projection =
+        NetlistNavigatorProjection::from_index(&index, "r2", true, &collapsed, &[], english());
 
     assert_eq!(projection.groups.len(), 1);
     assert!(projection.groups[0].expanded);
@@ -628,7 +601,6 @@ fn a_hundred_thousand_card_deck_projects_within_a_frame() {
     let projection = NetlistNavigatorProjection::from_index(
         &index,
         "",
-        "flat.sp",
         false,
         &std::collections::BTreeSet::new(),
         &[],
@@ -690,7 +662,6 @@ fn an_include_row_states_the_chain_stage_it_resolved_through() {
         let projection = NetlistNavigatorProjection::from_index(
             &netlist_index(source),
             "",
-            "top.sp",
             true,
             &std::collections::BTreeSet::new(),
             std::slice::from_ref(&facts),
@@ -764,7 +735,6 @@ fn a_shadowed_include_row_carries_a_warning_marker_and_names_the_other_file() {
     let projection = NetlistNavigatorProjection::from_index(
         &netlist_index(source),
         "",
-        "top.sp",
         true,
         &std::collections::BTreeSet::new(),
         std::slice::from_ref(&facts),
@@ -859,7 +829,6 @@ fn library_projection(source: &str, locator: &str) -> NetlistNavigatorProjection
     NetlistNavigatorProjection::from_index(
         &netlist_index(source),
         "",
-        "top.sp",
         true,
         &std::collections::BTreeSet::new(),
         std::slice::from_ref(&library_facts(locator)),
@@ -949,7 +918,6 @@ fn an_include_of_a_file_without_sections_gains_nothing() {
     let projection = NetlistNavigatorProjection::from_index(
         &netlist_index("plain deck\n.include models.lib\n.end\n"),
         "",
-        "top.sp",
         true,
         &std::collections::BTreeSet::new(),
         std::slice::from_ref(&facts),

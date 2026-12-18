@@ -73,8 +73,8 @@ pub use netlist_document::{
     DiagnosticSeverity, FindDirection, FindError, FindMatch, FindOptions, GeneratedArtifact,
     GeneratedProvenance, GeneratedSourceMapEntry, GenerationInput, NetlistDocument,
     NetlistDocumentId, NetlistSourceIndex, OutlineEntries, OutlineEntry, OutlineEntryKind,
-    OutlineRow, OutlineSection, OutlineSectionKind, SourceLocator, ValidationDiagnostic,
-    content_digest, find_all_in_source_bounded, replace_source_ranges, rows_by_scope,
+    OutlineSection, OutlineSectionKind, SourceLocator, ValidationDiagnostic, content_digest,
+    find_all_in_source_bounded, replace_source_ranges,
 };
 pub use netlist_document::{
     card_tokens, find_all_in_source_range_bounded_filter, parse_include_directives,

@@ -19,7 +19,7 @@ use super::*;
 use egui::{Response, ScrollArea, Ui};
 
 use crate::state::OutlineEntry;
-use crate::state::{OutlineRow, OutlineSection, OutlineSectionKind};
+use crate::state::{OutlineSection, OutlineSectionKind};
 use crate::ui::panels::{WorkbenchIcon, section_header, section_header_words};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
@@ -108,8 +108,7 @@ pub(in crate::workbench) fn netlist(
         reading_outline(ui, parts, &mut asked, false);
         return asked;
     }
-    let root_label =
-        active_netlist_artifact_name(parts.model, parts.netlist, parts.runs, parts.messages);
+    let heading = outline_heading(parts.model, parts.netlist, parts.runs, parts.messages);
     let messages = parts.messages;
     let Some(index) = crate::workbench::documents::netlist_document::visible_source_index_in(
         ui.ctx(),
@@ -125,7 +124,6 @@ pub(in crate::workbench) fn netlist(
         &index,
         ProjectionInputs {
             query: parts.filter.to_owned(),
-            root_label,
             source_mapped: parts.netlist.front.shows_generated(),
             collapsed: parts.outline_collapsed.clone(),
             includes: retained_include_facts(
@@ -223,35 +221,9 @@ pub(in crate::workbench) fn netlist(
             ui.set_width(ui.available_width());
             decks::list(ui, parts, height, &mut asked);
 
-            if projection.root_row.is_some() || !projection.groups.is_empty() {
-                // No line count: the editor's own gutter numbers every line
-                // of the deck this outline is drawn from.
-                section_header(
-                    ui,
-                    &messages.text(MessageId::NetlistNavigatorStructure),
-                    None,
-                );
-            }
-            if let Some(root) = &projection.root_row
-                && netlist_outline_row(
-                    ui,
-                    OutlineRowVisual {
-                        label: &root.label,
-                        meta: root.meta.as_deref(),
-                        meta_tone: None,
-                        icon: Some(netlist_outline_icon(root.kind)),
-                        shape: NetlistOutlineRowShape::Leaf,
-                        selected: root.contains_line(active_line),
-                        enabled: root.target_line.is_some(),
-                        height,
-                        hover: None,
-                        path: false,
-                    },
-                )
-                .clicked()
-            {
-                goto = root.target_line;
-            }
+            // The file in front heads what it declares. No line count: the
+            // editor's own gutter numbers every line of it.
+            section_header(ui, &heading, None);
             for group in &projection.groups {
                 if outline_group_row(ui, group, &index, active_line, height) {
                     toggled = Some(group.section);
@@ -273,11 +245,7 @@ pub(in crate::workbench) fn netlist(
                             meta: child.meta.as_deref(),
                             meta_tone: None,
                             icon: None,
-                            shape: if child.nested {
-                                NetlistOutlineRowShape::NestedChild
-                            } else {
-                                NetlistOutlineRowShape::Child
-                            },
+                            shape: NetlistOutlineRowShape::Child,
                             selected: child.contains_line(active_line),
                             enabled: true,
                             height,
@@ -703,32 +671,15 @@ fn missing_deck_outline(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             decks::list(ui, parts, height, asked);
-            section_header(
-                ui,
-                &messages.text(MessageId::NetlistNavigatorStructure),
-                None,
-            );
-            let _ = netlist_outline_row(
-                ui,
-                OutlineRowVisual {
-                    label: &missing.name,
-                    meta: Some(not_found.as_str()),
-                    meta_tone: Some(Tokens::get(ui.ctx()).color.warn),
-                    icon: Some(WorkbenchIcon::File),
-                    shape: NetlistOutlineRowShape::Leaf,
-                    selected: true,
-                    enabled: false,
-                    height,
-                    hover: Some(&path),
-                    path: false,
-                },
-            );
+            // The file's heading says it was not found, and where it was
+            // looked for last on hover.
+            crate::ui::panels::section_header_explained(ui, &missing.name, &not_found, &path);
         });
 }
 
 /// The outline while the text in front is read for the first time
-/// (`reading`): the decks, the Structure header and a busy line where the
-/// rows will be, so the navigator says the text is being read rather than
+/// (`reading`): the decks, the heading named for the file and a busy line
+/// where the rows will be, so the navigator says the text is being read rather than
 /// that it is empty. Else the deck's language features are off, and the line
 /// says so.
 fn reading_outline(
@@ -739,17 +690,14 @@ fn reading_outline(
 ) {
     let messages = parts.messages;
     let height = outline_row_height(ui);
+    let heading = outline_heading(parts.model, parts.netlist, parts.runs, messages);
     ScrollArea::vertical()
         .id_salt("workbench.netlist.navigator")
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             decks::list(ui, parts, height, asked);
-            section_header(
-                ui,
-                &messages.text(MessageId::NetlistNavigatorStructure),
-                None,
-            );
+            section_header(ui, &heading, None);
             // Laid as a row: the mark in the rows' icon column.
             ui.allocate_ui_with_layout(
                 egui::vec2(ui.available_width(), height),
@@ -774,7 +722,6 @@ fn reading_outline(
 #[derive(Clone, PartialEq)]
 struct ProjectionInputs {
     query: String,
-    root_label: String,
     source_mapped: bool,
     collapsed: BTreeSet<OutlineSectionKind>,
     includes: Vec<IncludeRowFacts>,
@@ -804,7 +751,6 @@ fn kept_projection(
     let projection = std::sync::Arc::new(NetlistNavigatorProjection::from_index(
         index,
         &inputs.query,
-        &inputs.root_label,
         inputs.source_mapped,
         &inputs.collapsed,
         &inputs.includes,
@@ -911,6 +857,37 @@ fn open_deck_include(parts: &mut NetlistNavigator<'_>, requested: &str) -> Resul
         &path,
         parts.messages,
     )
+}
+
+/// What the outline's heading names: the file in front, as its tab names it.
+fn outline_heading(
+    model: &Model,
+    netlist: &NetlistDocumentState,
+    runs: &RunsState,
+    messages: MessageCatalog,
+) -> String {
+    if let Some(include) = netlist.front.include() {
+        let opened = netlist
+            .open_deck
+            .as_ref()
+            .filter(|_| netlist.front.shows_deck())
+            .and_then(|deck| deck.include(include))
+            .map(crate::workbench::documents::deck_files::OpenFile::name);
+        let retained = || {
+            active_canonical_netlist_document(model, netlist)?
+                .dependencies()
+                .iter()
+                .find(|dependency| dependency.locator().logical_identity() == include)
+                .map(|dependency| dependency.locator().display_name().to_owned())
+        };
+        return opened.or_else(retained).unwrap_or_else(|| {
+            std::path::Path::new(include).file_name().map_or_else(
+                || include.to_owned(),
+                |name| name.to_string_lossy().into_owned(),
+            )
+        });
+    }
+    active_netlist_artifact_name(model, netlist, runs, messages)
 }
 
 pub(crate) fn active_netlist_artifact_name(
@@ -1597,7 +1574,6 @@ pub(super) fn diff_totals(diff: &str) -> (usize, usize) {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum NetlistNavigatorRowKind {
-    Root,
     Parameters,
     Subcircuits,
     Instances,
@@ -1656,16 +1632,13 @@ impl NetlistNavigatorRow {
     }
 }
 
-/// One row under a structure group: a declaration, or the subcircuit the
-/// declarations after it are written inside.
+/// One row under a structure group: a declaration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct NetlistOutlineChild {
     pub(super) label: String,
     pub(super) meta: Option<String>,
     pub(super) line: usize,
     pub(super) end_line: usize,
-    /// Drawn under a subcircuit's row.
-    pub(super) nested: bool,
 }
 
 impl NetlistOutlineChild {
@@ -1685,12 +1658,8 @@ pub(super) struct NetlistOutlineGroup {
     pub(super) section: OutlineSectionKind,
     /// Indices into the source index's entries, in source order: unfiltered,
     /// the section's own, shared with the outline rather than listed again.
+    /// One row each: a declaration is listed once, wherever it is written.
     entries: std::sync::Arc<[usize]>,
-    /// The rows the group draws when a declaration sits inside a subcircuit:
-    /// the top level's declarations, then each subcircuit's row and its own.
-    /// `None` when every declaration is at the top level and the rows are the
-    /// declarations.
-    scoped: Option<std::sync::Arc<[OutlineRow]>>,
     pub(super) expanded: bool,
 }
 
@@ -1702,12 +1671,9 @@ impl NetlistOutlineGroup {
         self.entries.len()
     }
 
-    /// How many rows the group draws when disclosed: its declarations, and a
-    /// row for each subcircuit they are written inside.
+    /// How many rows the group draws when disclosed: one a declaration.
     pub(super) fn row_count(&self) -> usize {
-        self.scoped
-            .as_ref()
-            .map_or(self.entries.len(), |rows| rows.len())
+        self.entries.len()
     }
 
     /// The row at `position`, named from the index.
@@ -1716,30 +1682,11 @@ impl NetlistOutlineGroup {
         position: usize,
         index: &crate::state::NetlistSourceIndex,
     ) -> Option<NetlistOutlineChild> {
-        let entries = index.outline().entries();
-        let slot = match &self.scoped {
-            Some(rows) => *rows.get(position)?,
-            None => OutlineRow::Declaration {
-                entry: *self.entries.get(position)?,
-                nested: false,
-            },
-        };
-        match slot {
-            OutlineRow::Declaration { entry, nested } => Some(NetlistOutlineChild {
-                nested,
-                ..outline_child(self.section, &entries.get(entry)?)
-            }),
-            OutlineRow::Subcircuit(entry) => {
-                let subcircuit = entries.get(entry)?;
-                Some(NetlistOutlineChild {
-                    label: subcircuit.name().into_owned(),
-                    meta: Some(subcircuit.keyword().into_owned()),
-                    line: subcircuit.line(),
-                    end_line: subcircuit.end_line(),
-                    nested: false,
-                })
-            }
-        }
+        let entry = *self.entries.get(position)?;
+        Some(outline_child(
+            self.section,
+            &index.outline().entries().get(entry)?,
+        ))
     }
 
     /// Whether one of the declarations this group holds contains `line`.
@@ -1838,7 +1785,6 @@ const STRUCTURE_GROUPS: [GroupSpec; 11] = [
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct NetlistNavigatorProjection {
     pub(super) line_count: usize,
-    pub(super) root_row: Option<NetlistNavigatorRow>,
     pub(super) groups: Vec<NetlistOutlineGroup>,
     pub(super) include_rows: Vec<NetlistNavigatorRow>,
     pub(super) show_source_mapping: bool,
@@ -1848,7 +1794,6 @@ impl NetlistNavigatorProjection {
     pub(super) fn from_index(
         index: &crate::state::NetlistSourceIndex,
         query: &str,
-        root_label: &str,
         source_mapped: bool,
         collapsed: &BTreeSet<OutlineSectionKind>,
         include_states: &[IncludeRowFacts],
@@ -1872,21 +1817,6 @@ impl NetlistNavigatorProjection {
                 .filter_map(|index| entries.get(*index))
                 .collect()
         };
-
-        let root_entries = resolved(section_of(OutlineSectionKind::Source));
-        let root_target = root_entries.first().copied().or_else(|| entries.first());
-        let root_row = query
-            .matches_group(root_label, root_entries.iter().copied())
-            .then(|| {
-                // No meta: the row names the document the tab above already
-                // names, and "source of truth" named nothing at all.
-                navigator_root_row(
-                    NetlistNavigatorRowKind::Root,
-                    root_label,
-                    root_target,
-                    &root_entries,
-                )
-            });
 
         let groups = STRUCTURE_GROUPS
             .iter()
@@ -2026,7 +1956,6 @@ impl NetlistNavigatorProjection {
 
         Self {
             line_count: index.line_count(),
-            root_row,
             groups,
             include_rows,
             show_source_mapping: source_mapped
@@ -2037,10 +1966,7 @@ impl NetlistNavigatorProjection {
     }
 
     fn is_empty(&self) -> bool {
-        self.root_row.is_none()
-            && self.groups.is_empty()
-            && self.include_rows.is_empty()
-            && !self.show_source_mapping
+        self.groups.is_empty() && self.include_rows.is_empty() && !self.show_source_mapping
     }
 }
 
@@ -2073,16 +1999,14 @@ fn outline_group(
     // whatever the stored preference says.
     let filtering = !query.is_empty() && !query.matches_text(&label);
     let expanded = filtering || !collapsed.contains(&spec.section);
-    let (selected, scoped) = if filtering {
-        let kept = declared
+    let selected = if filtering {
+        declared
             .iter()
             .copied()
             .filter(|position| entry_of(position).is_some_and(|entry| query.matches_entry(&entry)))
-            .collect::<Vec<_>>();
-        let scoped = crate::state::rows_by_scope(&kept, entries).map(std::sync::Arc::from);
-        (std::sync::Arc::from(kept), scoped)
+            .collect()
     } else {
-        (std::sync::Arc::clone(declared), section.rows().cloned())
+        std::sync::Arc::clone(declared)
     };
     let meta = if filtering {
         format!("{} of {declarations}", selected.len())
@@ -2106,7 +2030,6 @@ fn outline_group(
             refusal: None,
         },
         section: spec.section,
-        scoped,
         entries: selected,
         expanded,
     })
@@ -2129,7 +2052,6 @@ fn outline_child(section: OutlineSectionKind, entry: &OutlineEntry) -> NetlistOu
         meta,
         line: entry.line(),
         end_line: entry.end_line(),
-        nested: false,
     }
 }
 
@@ -2200,48 +2122,6 @@ fn contains_folded(text: &str, needle: &str) -> bool {
             .any(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
 }
 
-/// The outline's own root row, which names the document and nothing else.
-pub(super) fn navigator_root_row(
-    kind: NetlistNavigatorRowKind,
-    label: &str,
-    target: Option<OutlineEntry<'_>>,
-    entries: &[OutlineEntry<'_>],
-) -> NetlistNavigatorRow {
-    NetlistNavigatorRow {
-        meta: None,
-        ..navigator_group_row(kind, label, String::new(), target, entries)
-    }
-}
-
-pub(super) fn navigator_group_row(
-    kind: NetlistNavigatorRowKind,
-    label: &str,
-    meta: String,
-    target: Option<OutlineEntry<'_>>,
-    entries: &[OutlineEntry<'_>],
-) -> NetlistNavigatorRow {
-    NetlistNavigatorRow {
-        kind,
-        label: label.to_owned(),
-        meta: Some(meta),
-        tooltip: None,
-        shadowed: false,
-        sections: None,
-        refusal: None,
-        target_line: target.map(|entry| entry.line()),
-        source_ranges: if entries.is_empty() {
-            target
-                .map(|entry| vec![(entry.line(), entry.end_line())])
-                .unwrap_or_default()
-        } else {
-            entries
-                .iter()
-                .map(|entry| (entry.line(), entry.end_line()))
-                .collect()
-        },
-    }
-}
-
 pub(super) fn include_entry_label(label: &str) -> String {
     label
         .split_once(char::is_whitespace)
@@ -2294,8 +2174,6 @@ pub(super) enum NetlistOutlineRowShape {
     Group { expanded: bool },
     /// A declaration under a group: guide line, indent, monospaced label.
     Child,
-    /// A declaration under a subcircuit's row in a group: one indent further.
-    NestedChild,
     /// A semantic-index row: label and count only, flush to the panel edge.
     Index,
 }
@@ -2337,7 +2215,6 @@ impl NetlistOutlineRowShape {
                     + NETLIST_OUTLINE_ICON_GAP
                     + NETLIST_OUTLINE_CHILD_INDENT
             }
-            Self::NestedChild => Self::Child.label_left() + NETLIST_OUTLINE_CHILD_INDENT,
         }
     }
 }
@@ -2421,19 +2298,9 @@ fn netlist_outline_row_beside(ui: &mut Ui, row: OutlineRowVisual<'_>, trailing: 
             t.color.text_faint,
         );
     }
-    if matches!(
-        row.shape,
-        NetlistOutlineRowShape::Child | NetlistOutlineRowShape::NestedChild
-    ) {
+    if row.shape == NetlistOutlineRowShape::Child {
         ui.painter().vline(
             icon_center_x,
-            rect.y_range(),
-            egui::Stroke::new(1.0, t.color.border),
-        );
-    }
-    if row.shape == NetlistOutlineRowShape::NestedChild {
-        ui.painter().vline(
-            icon_center_x + NETLIST_OUTLINE_CHILD_INDENT,
             rect.y_range(),
             egui::Stroke::new(1.0, t.color.border),
         );
@@ -2450,10 +2317,7 @@ fn netlist_outline_row_beside(ui: &mut Ui, row: OutlineRowVisual<'_>, trailing: 
     }
 
     let meta_font = theme::mono(tokens::FS_0, FontWeight::Regular);
-    let label_font = if matches!(
-        row.shape,
-        NetlistOutlineRowShape::Child | NetlistOutlineRowShape::NestedChild
-    ) {
+    let label_font = if row.shape == NetlistOutlineRowShape::Child {
         theme::mono(tokens::FS_0, FontWeight::Regular)
     } else {
         theme::sans(tokens::FS_0, FontWeight::Regular)
@@ -2526,7 +2390,6 @@ fn netlist_outline_row_beside(ui: &mut Ui, row: OutlineRowVisual<'_>, trailing: 
 
 pub(super) fn netlist_outline_icon(kind: NetlistNavigatorRowKind) -> WorkbenchIcon {
     match kind {
-        NetlistNavigatorRowKind::Root => WorkbenchIcon::Code,
         NetlistNavigatorRowKind::Parameters => WorkbenchIcon::Sliders,
         NetlistNavigatorRowKind::Instances => WorkbenchIcon::Component,
         NetlistNavigatorRowKind::Models => WorkbenchIcon::Models,
