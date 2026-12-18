@@ -15,6 +15,7 @@ use super::*;
 use crate::preparation::{PreparationError, PreparationStage};
 use rspice_design::schematic::design_note::{DesignNote, DesignNoteKind};
 use rspice_design::schematic::spice_directive::{directive_keyword, refused_directive_lines};
+use rspice_simulation_contract::options::{NodeVoltage, StartupKind};
 
 /// Where one line of a SPICE directive note is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -212,6 +213,12 @@ pub struct PlanStatements<'a> {
     /// Whether the plan sets a temperature of its own: a reference other than
     /// the default, or a run set that steps temperature.
     pub temperature: bool,
+    /// The nets Simulate ▸ Options holds while the operating point is solved
+    /// (`.IC`).
+    pub initial_conditions: &'a [NodeVoltage],
+    /// The nets Simulate ▸ Options starts the operating point's search from
+    /// (`.NODESET`).
+    pub nodesets: &'a [NodeVoltage],
 }
 
 /// Every line of the design's directive notes that states again what the
@@ -276,11 +283,60 @@ pub fn plan_clashes(
                         }
                     }
                 }
+                ".ic" | ".nodeset" => {
+                    let (kind, rows) = if keyword == ".ic" {
+                        (StartupKind::InitialCondition, plan.initial_conditions)
+                    } else {
+                        (StartupKind::NodeSet, plan.nodesets)
+                    };
+                    for net in voltage_nets(&card) {
+                        if rows
+                            .iter()
+                            .any(|row| row.deck_net().eq_ignore_ascii_case(net))
+                        {
+                            refuse(format!(
+                                "the test's {} already set V({net}): delete it here, or change \
+                                 it in Simulate ▸ Options",
+                                kind.label().to_ascii_lowercase()
+                            ));
+                        }
+                    }
+                }
                 _ => {}
             }
         }
     }
     defects
+}
+
+/// The nets a `.ic` or `.nodeset` card sets, each `v(<net>)` after its
+/// keyword with the spaces inside the parentheses trimmed: `out` and `x1.n2`
+/// for `.ic v( out )=0 V(x1.n2)=1`. A difference of two nets sets neither.
+fn voltage_nets(card: &str) -> Vec<&str> {
+    let body = card
+        .split_once(char::is_whitespace)
+        .map_or("", |(_, body)| body);
+    let mut nets = Vec::new();
+    for (at, character) in body.char_indices() {
+        let starts_word = body[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|before| before.is_whitespace() || before == ',');
+        if !matches!(character, 'v' | 'V') || !starts_word {
+            continue;
+        }
+        let Some(inside) = body[at + 1..].trim_start().strip_prefix('(') else {
+            continue;
+        };
+        let Some((net, _)) = inside.split_once(')') else {
+            continue;
+        };
+        let net = net.trim();
+        if !net.is_empty() && !net.contains(',') {
+            nets.push(net);
+        }
+    }
+    nets
 }
 
 /// The failure that stops a deck the generator raised `errors` and
@@ -380,6 +436,8 @@ mod tests {
                 design_variables: &[],
                 options_block: ".OPTIONS\n+ RELTOL=1e-4",
                 temperature: true,
+                initial_conditions: &[],
+                nodesets: &[],
             },
         );
         let place = |line| DirectiveNoteLine {
@@ -403,6 +461,56 @@ mod tests {
                         .to_owned(),
                 },
             ]
+        );
+    }
+
+    /// A start-up voltage a note sets on a net Simulate ▸ Options already
+    /// sets is refused, by the net however the note spaces or cases it;
+    /// another kind, or another net, is not.
+    #[test]
+    fn a_note_setting_a_net_the_options_set_is_refused_on_its_line() {
+        let row = |net: &str| NodeVoltage {
+            net: net.to_owned(),
+            value: "0.4".to_owned(),
+        };
+        let mut document = SchematicDocument::default();
+        document.design_notes.push(
+            DesignNote::new(
+                5,
+                Point::new(0, 0),
+                DesignNoteKind::SpiceDirective,
+                ".nodeset v( OUT )=0.5 v(mid)=0\n.ic v(out)=0.1\n.ic V(x1.n2, 0)=1 vdd(a)=2",
+            )
+            .expect("a directive note"),
+        );
+        let cell_view = CellViewRef::new("work", "amp", "schematic");
+        let clashes = plan_clashes(
+            &document,
+            &cell_view,
+            PlanStatements {
+                design_variables: &[],
+                options_block: "",
+                temperature: false,
+                initial_conditions: &[row("x1.n2"), row("a")],
+                nodesets: &[row("out")],
+            },
+        );
+        assert_eq!(
+            clashes,
+            [NetlistDefect::DirectiveLine {
+                place: DirectiveNoteLine {
+                    cell_view: Some(cell_view.clone()),
+                    note: 5,
+                    line: 1,
+                },
+                message: "the test's node sets already set V(OUT): delete it here, or change \
+                          it in Simulate ▸ Options"
+                    .to_owned(),
+            }]
+        );
+        assert_eq!(
+            voltage_nets(".ic v( out )=0 V(x1.n2)=1 v(a,b)=2 vdd(c)=3"),
+            ["out", "x1.n2"]
         );
     }
 

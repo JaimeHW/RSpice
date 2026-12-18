@@ -242,6 +242,31 @@ fn a_param_the_plan_also_defines_stops_the_run_on_the_notes_line() {
     );
 }
 
+/// A note's `.nodeset` on a net Simulate ▸ Options also sets would leave
+/// one start-up guess hiding the other, so the run stops on the note's line.
+#[test]
+fn a_nodeset_the_options_also_set_stops_the_run_on_the_notes_line() {
+    let mut state = divider(
+        "1k",
+        (ComponentType::Resistor, "1k"),
+        ".nodeset V(out)=0.5",
+        operating_point(),
+    );
+    state.model.sim_setup.options.nodesets =
+        vec![rspice_simulation_contract::options::NodeVoltage {
+            net: "out".to_owned(),
+            value: "0.4".to_owned(),
+        }];
+    let reference = state.model.workspace.content.active_schematic_reference();
+    assert_eq!(
+        refusal_route(&mut state),
+        crate::state::PreflightRemediation::Drawing {
+            cell_view: reference,
+            object: crate::state::DrawnObject::Note { id: 9_001, line: 1 },
+        }
+    );
+}
+
 #[test]
 fn a_card_the_engine_refuses_on_a_note_leads_to_the_notes_line() {
     let mut state = divider(

@@ -973,6 +973,8 @@ impl SimulationController {
                 design_variables: &variables,
                 options_block: &model.sim_setup.options_block(),
                 temperature: model.sim_setup.plan_states_temperature(),
+                initial_conditions: &model.sim_setup.options.initial_conditions,
+                nodesets: &model.sim_setup.options.nodesets,
             },
         ));
         if let Some(error) = rspice_simulation::netlist_gen::refusal_of(&generated.errors, &defects)

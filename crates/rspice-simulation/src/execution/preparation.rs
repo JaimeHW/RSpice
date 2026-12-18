@@ -508,6 +508,8 @@ where
             design_variables: &variables,
             options_block: &sim_setup.options_block(),
             temperature: sim_setup.plan_states_temperature(),
+            initial_conditions: &sim_setup.options.initial_conditions,
+            nodesets: &sim_setup.options.nodesets,
         },
     ));
     if let Some(error) = crate::netlist_gen::refusal_of(&generated.errors, &defects) {
