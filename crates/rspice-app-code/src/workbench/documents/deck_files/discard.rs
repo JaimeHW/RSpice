@@ -1,0 +1,329 @@
+//! Save, Don't save or Cancel: the question asked before unsaved work in
+//! the open deck's files would be left behind, and letting that work go.
+
+use super::jobs::Job;
+use super::*;
+
+/// What goes on once the question is answered with Save or Don't save.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AfterDeckChoice {
+    /// The tab closes: an include's, or the deck's, whose include tabs
+    /// close with it.
+    CloseTab(WorkspaceDocumentId),
+}
+
+/// The answer to the question, while what follows it is carried out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeckAnswer {
+    /// The files are being saved, and what follows waits for the save.
+    Save,
+    /// The files' unsaved work is let go as what follows goes on.
+    DontSave,
+}
+
+/// A question about files of the open deck that hold unsaved work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeckChoice {
+    /// The deck the files are of.
+    pub deck: DeckId,
+    /// The files asked about, the deck itself first: an include by its key,
+    /// the deck itself as `None`.
+    pub files: Vec<Option<String>>,
+    /// What follows the answer.
+    pub then: AfterDeckChoice,
+    /// The answer, once given.
+    pub answer: Option<DeckAnswer>,
+}
+
+impl DeckChoice {
+    /// The question closing `tab` asks, when files behind it hold unsaved
+    /// work: the include on an include's tab; on the deck's tab, the deck
+    /// and every include of it, whose tabs close with it. None for a deck
+    /// the project keeps as text: its edits are the project's, which the
+    /// project's own questions cover.
+    #[must_use]
+    pub fn closing(netlist: &NetlistDocumentState, tab: &WorkspaceDocumentId) -> Option<Self> {
+        let deck = netlist
+            .open_deck
+            .as_ref()
+            .filter(|deck| !deck.is_stored())?;
+        let files = match tab {
+            WorkspaceDocumentId::NetlistOwned(id) if *id == deck.tab_id() => unsaved_files(deck),
+            WorkspaceDocumentId::NetlistDependency {
+                root,
+                logical_identity,
+            } if *root == deck.tab_id() => deck
+                .include(logical_identity)
+                .filter(|file| holds_unsaved_work(file))
+                .map(|file| vec![Some(file.key())])
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        (!files.is_empty()).then(|| Self {
+            deck: deck.id,
+            files,
+            then: AfterDeckChoice::CloseTab(tab.clone()),
+            answer: None,
+        })
+    }
+
+    /// Whether the question asks about closing `tab`.
+    #[must_use]
+    pub fn closes(&self, tab: &WorkspaceDocumentId) -> bool {
+        matches!(&self.then, AfterDeckChoice::CloseTab(closing) if closing == tab)
+    }
+
+    /// What the question says: its title, its sentence, and the names of
+    /// the files, one per line, when it asks about more than one.
+    #[must_use]
+    pub fn words(
+        &self,
+        netlist: &NetlistDocumentState,
+        messages: MessageCatalog,
+    ) -> (String, String, Vec<String>) {
+        let deck = netlist
+            .open_deck
+            .as_ref()
+            .filter(|deck| deck.id == self.deck);
+        let names = self
+            .files
+            .iter()
+            .filter_map(|key| deck?.file(key.as_deref()).map(OpenFile::name))
+            .collect::<Vec<_>>();
+        let name = names.first().cloned().unwrap_or_default();
+        match names.len() {
+            0 | 1 => (
+                messages.format(MessageId::NetlistSaveChangesTo, &[("name", &name)]),
+                messages.format(MessageId::NetlistChangesLostUnlessSaved, &[("name", &name)]),
+                Vec::new(),
+            ),
+            count => (
+                if count == 2 {
+                    messages.format(
+                        MessageId::NetlistSaveChangesToAndOneOther,
+                        &[("name", &name)],
+                    )
+                } else {
+                    messages.format(
+                        MessageId::NetlistSaveChangesToAndOthers,
+                        &[("name", &name), ("count", &(count - 1).to_string())],
+                    )
+                },
+                messages.text(MessageId::NetlistChangesToFilesLostUnlessSaved),
+                names,
+            ),
+        }
+    }
+}
+
+/// Whether `file` holds work closing it would lose: edits not yet saved,
+/// or a file deleted on disk, which Save writes again.
+#[must_use]
+pub fn holds_unsaved_work(file: &OpenFile) -> bool {
+    file.dirty || file.deleted
+}
+
+/// The files of `deck` that hold unsaved work, the deck itself first.
+fn unsaved_files(deck: &OpenDeck) -> Vec<Option<String>> {
+    std::iter::once((None, &deck.root))
+        .chain(deck.includes.iter().map(|file| (Some(file.key()), file)))
+        .filter(|(_, file)| holds_unsaved_work(file))
+        .map(|(key, _)| key)
+        .collect()
+}
+
+/// Don't save: let the unsaved work in `files` of the open deck go. An
+/// include is no longer held open, so the check and a run read it from
+/// disk, as they read any include not opened, and its Undo steps go with
+/// it. The deck itself is read again from disk away from the frame
+/// ([`Reread`]), which replaces its text with no Undo step; a deck deleted
+/// on disk keeps its text, marked deleted, until another deck takes its
+/// place. The read of the deck, when one was started.
+pub fn drop_edits(
+    model: &mut Model,
+    netlist: &mut NetlistDocumentState,
+    files: &[Option<String>],
+    messages: MessageCatalog,
+) -> Result<Option<Reread>, String> {
+    let Some(deck) = netlist.open_deck.as_mut() else {
+        return Ok(None);
+    };
+    let held = deck.includes.len();
+    deck.includes
+        .retain(|file| !files.contains(&Some(file.key())));
+    let dropped_includes = deck.includes.len() != held;
+    let reread_root = files.contains(&None) && deck.root.dirty && !deck.root.deleted;
+    if dropped_includes {
+        let dropped = files
+            .iter()
+            .filter(|key| key.is_some())
+            .cloned()
+            .collect::<Vec<_>>();
+        crate::workbench::documents::netlist_document::forget_edits_to(netlist, &dropped);
+        netlist.revision = netlist.revision.wrapping_add(1);
+        model.invalidate_source_evidence();
+    }
+    if !reread_root {
+        return Ok(None);
+    }
+    Reread::start(netlist, None, false, messages).map(Some)
+}
+
+/// A file of the open deck read again from disk away from the frame, to
+/// take the place of the text on its tab: the deck's own text once Don't
+/// save let its edits go, or a file Revert puts back.
+#[derive(Debug, Clone)]
+pub struct Reread {
+    deck: DeckId,
+    include: Option<String>,
+    path: PathBuf,
+    /// The revision of the text the read replaces: a tab typed in since
+    /// keeps what was typed.
+    revision: u64,
+    /// Whether Undo brings back the text replaced (Revert) or not (Don't
+    /// save).
+    undoable: bool,
+    job: Job<DiskChange>,
+}
+
+impl Reread {
+    /// Read the file `include` names (the deck itself for `None`) again,
+    /// away from the frame; `undoable` says whether Undo brings back the
+    /// text it replaces.
+    pub fn start(
+        netlist: &NetlistDocumentState,
+        include: Option<&str>,
+        undoable: bool,
+        messages: MessageCatalog,
+    ) -> Result<Self, String> {
+        let deck = netlist
+            .open_deck
+            .as_ref()
+            .ok_or_else(|| not_open(messages, include))?;
+        let file = deck
+            .file(include)
+            .ok_or_else(|| not_open(messages, include))?;
+        let path = file.path.clone();
+        let read = path.clone();
+        let job = Job::start(move |cancel| {
+            let OpenFile {
+                text,
+                encoding,
+                line_ending,
+                disk,
+                ..
+            } = read_file(&read, messages)?;
+            cancel.check()?;
+            let stamp = disk.ok_or_else(|| {
+                unreadable(
+                    messages,
+                    &read.display().to_string(),
+                    &std::io::Error::from(std::io::ErrorKind::InvalidData),
+                )
+            })?;
+            // What the editor reads of the text when it first shows it is
+            // made here, away from the frame that puts it in the tab.
+            text.ready_for_editor();
+            Ok(DiskChange {
+                text,
+                encoding,
+                line_ending,
+                stamp,
+            })
+        })?;
+        Ok(Self {
+            deck: deck.id,
+            include: include.map(str::to_owned),
+            path,
+            revision: file.text.revision(),
+            undoable,
+            job,
+        })
+    }
+
+    /// Stop the read: what it read is never taken in.
+    pub fn cancel(&self) {
+        self.job.cancel();
+    }
+
+    /// Take the read in once it is done: the text read takes the place of
+    /// the tab's, unless the tab moved on meanwhile, typed in, saved, or
+    /// another deck opened, and keeps what it holds. Why the file could not
+    /// be read, when it could not.
+    pub fn land(
+        &self,
+        model: &mut Model,
+        netlist: &mut NetlistDocumentState,
+    ) -> Option<Result<(), String>> {
+        let change = match self.job.poll()? {
+            Ok(change) => change,
+            Err(why) => return Some(Err(why)),
+        };
+        let current = netlist
+            .open_deck
+            .as_ref()
+            .filter(|deck| deck.id == self.deck)
+            .and_then(|deck| deck.file(self.include.as_deref()))
+            .is_some_and(|file| {
+                file.path == self.path
+                    && file.text.revision() == self.revision
+                    && file.pending_save.is_none()
+            });
+        if current {
+            if self.undoable {
+                take_disk_text(model, netlist, self.include.as_deref(), change);
+            } else {
+                self.replace_text(model, netlist, change);
+            }
+        }
+        Some(Ok(()))
+    }
+
+    /// Put `change` in the tab with no Undo step: the steps over the file
+    /// go, since the text they were made on is gone.
+    fn replace_text(
+        &self,
+        model: &mut Model,
+        netlist: &mut NetlistDocumentState,
+        change: DiskChange,
+    ) {
+        let Some(file) = netlist
+            .open_deck
+            .as_mut()
+            .and_then(|deck| deck.file_mut(self.include.as_deref()))
+        else {
+            return;
+        };
+        let DiskChange {
+            text,
+            encoding,
+            line_ending,
+            stamp,
+        } = change;
+        file.text = text;
+        file.encoding = encoding;
+        file.line_ending = line_ending;
+        file.disk = Some(stamp);
+        file.dirty = false;
+        file.deleted = false;
+        file.disk_change = None;
+        if crate::workbench::documents::netlist_document::active_deck_file_in(netlist)
+            .is_some_and(|shown| shown.path == self.path)
+            && let Some(shown) = netlist
+                .open_deck
+                .as_ref()
+                .and_then(|deck| deck.file(self.include.as_deref()))
+        {
+            model.simulation.source.netlist_content = shown.text.clone();
+        }
+        crate::workbench::documents::netlist_document::forget_edits_to(
+            netlist,
+            std::slice::from_ref(&self.include),
+        );
+        netlist.revision = netlist.revision.wrapping_add(1);
+        model.invalidate_source_evidence();
+        if let Some(deck) = netlist.open_deck.as_ref() {
+            netlist.language_off = super::super::deck_memory::LanguageOff::as_opened(deck);
+        }
+    }
+}

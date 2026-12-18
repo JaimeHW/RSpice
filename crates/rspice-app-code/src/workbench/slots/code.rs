@@ -26,6 +26,15 @@ pub struct SourceState {
     pub save_as_form: Option<Box<crate::workbench::documents::deck_files::save_as::SaveAsForm>>,
     #[cfg(not(target_arch = "wasm32"))]
     pub save_as_review: Option<Box<crate::workbench::documents::deck_files::save_as::Review>>,
+    /// Save, Don't save or Cancel, asked before unsaved work in the open
+    /// deck's files would be left behind, until it is answered and what
+    /// follows the answer is done.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub deck_choice: Option<Box<crate::workbench::documents::deck_files::discard::DeckChoice>>,
+    /// A file of the open deck being read again from disk to take the
+    /// place of its tab's text, until the frame loop takes it in.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub deck_reread: Option<Box<crate::workbench::documents::deck_files::discard::Reread>>,
     /// New Verilog-A device: a cell whose module the reader writes next.
     pub new_veriloga_device:
         crate::workbench::app::dialogs::library::new_veriloga_device::NewVerilogADeviceFormState,
@@ -104,6 +113,10 @@ impl SourceState {
             }
             self.save_as_review = None;
             self.save_as_form = None;
+            self.deck_choice = None;
+            if let Some(reread) = self.deck_reread.take() {
+                reread.cancel();
+            }
         }
         self.netlist = Default::default();
         self.deck_rename = None;

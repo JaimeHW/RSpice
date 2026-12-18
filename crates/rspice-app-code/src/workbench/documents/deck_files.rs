@@ -13,6 +13,8 @@
 //! and saving the project keeps it.
 
 #[cfg(not(target_arch = "wasm32"))]
+pub mod discard;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod drafts;
 #[cfg(not(target_arch = "wasm32"))]
 mod jobs;

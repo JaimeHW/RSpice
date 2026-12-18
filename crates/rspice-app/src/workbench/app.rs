@@ -549,6 +549,8 @@ impl RSpiceApp {
         #[cfg(not(target_arch = "wasm32"))]
         self.state.poll_deck_save_as();
         #[cfg(not(target_arch = "wasm32"))]
+        self.state.poll_deck_reread();
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(event) = self.state.poll_external_save() {
             self.handle_save_continuation_event(event);
         }

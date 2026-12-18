@@ -1406,6 +1406,14 @@ impl DocumentHost for AppState {
                     state, document,
                 ) && state.close_active_document(),
             ),
+            // A tab with unsaved work in the files behind it stays until the
+            // reader answers Save, Don't save or Cancel.
+            WorkspaceDocumentId::NetlistDependency { .. }
+            | WorkspaceDocumentId::NetlistOwned(_)
+                if state.keeps_tab_to_ask(document) =>
+            {
+                Some(false)
+            }
             WorkspaceDocumentId::NetlistDependency { .. } => {
                 rspice_app_code::workbench::chrome::document_bar::code::close_netlist_dependency(
                     &mut state.code.netlist_open_documents,

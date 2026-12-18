@@ -947,6 +947,16 @@ define_messages! {
     NetlistExportNeedsStoredDeck => "Open a deck kept in the project to export it.",
     NetlistSaveBeforeRemoving => "Save {file} before removing {name} from the project.",
     NetlistSaveNotADeckFile => "Only a deck file or an include it reads is saved on its own.",
+    // Save, Don't save or Cancel, asked before unsaved work in the open
+    // deck's files would be left behind: the question's title for one file
+    // and for several, its sentence, and the title of a file that could not
+    // be read again once its edits were let go.
+    NetlistSaveChangesTo => "Save changes to {name}?",
+    NetlistSaveChangesToAndOneOther => "Save changes to {name} and 1 other file?",
+    NetlistSaveChangesToAndOthers => "Save changes to {name} and {count} other files?",
+    NetlistChangesLostUnlessSaved => "Your changes to {name} are lost if you don't save them.",
+    NetlistChangesToFilesLostUnlessSaved => "Your changes to these files are lost if you don't save them:",
+    NetlistFileNotReadAgainTitle => "File not read again",
     NetlistNoDeckToAdd => "No deck was found to add.",
     NetlistDeckOnDesktop => "{name} is a file on the desktop ({path}). Open the project on the desktop to edit or run it.",
     NetlistDeckFilter => "SPICE deck",

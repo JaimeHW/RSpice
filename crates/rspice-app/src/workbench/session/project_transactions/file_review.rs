@@ -21,6 +21,11 @@ impl AppState {
             self.code.save_as_form.is_some()
                 || self.code.save_as_review.is_some()
                 || self.code.deck_drafts.offering()
+                || self
+                    .code
+                    .deck_choice
+                    .as_ref()
+                    .is_some_and(|choice| choice.answer.is_none())
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -221,6 +226,129 @@ impl AppState {
         )
     }
 
+    /// Before the tab `tab` closes with unsaved work in the files behind
+    /// it, ask Save, Don't save or Cancel; whether the tab stays for the
+    /// answer. A tab answered with Don't save closes as answered.
+    pub(crate) fn keeps_tab_to_ask(
+        &mut self,
+        tab: &rspice_app_workbench::workbench::state::workbench_session::WorkspaceDocumentId,
+    ) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use deck_files::discard::{DeckAnswer, DeckChoice};
+            let Some(question) = DeckChoice::closing(&self.code.netlist, tab) else {
+                return false;
+            };
+            match self.code.deck_choice.as_deref() {
+                Some(choice)
+                    if choice.closes(tab) && choice.answer == Some(DeckAnswer::DontSave) =>
+                {
+                    false
+                }
+                Some(_) => {
+                    self.prompt("Wait for the file save to finish.");
+                    true
+                }
+                None => {
+                    self.code.deck_choice = Some(Box::new(question));
+                    true
+                }
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = tab;
+            false
+        }
+    }
+
+    /// Carry out the answer to the question about the open deck's unsaved
+    /// files. Save writes the file in front. Don't save lets the files'
+    /// edits go once what follows is done.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn answer_deck_choice(&mut self, answer: deck_files::discard::DeckAnswer) {
+        use deck_files::discard::DeckAnswer;
+        let Some(mut choice) = self.code.deck_choice.take() else {
+            return;
+        };
+        match answer {
+            DeckAnswer::Save => {
+                let messages = self.workbench.messages();
+                if let Err(why) = self.code.save_front_file(messages) {
+                    self.report_failure(messages.text(MessageId::NetlistFileNotSavedTitle), why);
+                }
+            }
+            DeckAnswer::DontSave => {
+                choice.answer = Some(DeckAnswer::DontSave);
+                let files = choice.files.clone();
+                let then = choice.then.clone();
+                self.code.deck_choice = Some(choice);
+                let done = self.follow_deck_choice(&then);
+                self.code.deck_choice = None;
+                if done {
+                    self.drop_deck_edits(&files);
+                }
+            }
+        }
+    }
+
+    /// Do what follows an answered question; whether it was done.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn follow_deck_choice(&mut self, then: &deck_files::discard::AfterDeckChoice) -> bool {
+        use deck_files::discard::AfterDeckChoice;
+        match then {
+            AfterDeckChoice::CloseTab(tab) => {
+                use rspice_app_workbench::workbench::chrome::document_bar::{
+                    close_document, visible_documents,
+                };
+                let documents = visible_documents(self);
+                close_document(self, tab, &documents)
+            }
+        }
+    }
+
+    /// Let the unsaved work in `files` of the open deck go: the deck itself
+    /// is read again from disk away from the frame.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn drop_deck_edits(&mut self, files: &[Option<String>]) {
+        let messages = self.workbench.messages();
+        match deck_files::discard::drop_edits(
+            &mut self.model,
+            &mut self.code.netlist,
+            files,
+            messages,
+        ) {
+            Ok(Some(reread)) => {
+                if let Some(earlier) = self.code.deck_reread.replace(Box::new(reread)) {
+                    earlier.cancel();
+                }
+                self.poll_deck_reread();
+            }
+            Ok(None) => {}
+            Err(why) => {
+                self.report_failure(messages.text(MessageId::NetlistFileNotReadAgainTitle), why);
+            }
+        }
+    }
+
+    /// Take in a file of the open deck read again from disk, once it is.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn poll_deck_reread(&mut self) {
+        let Some(landed) = self
+            .code
+            .deck_reread
+            .as_ref()
+            .and_then(|reread| reread.land(&mut self.model, &mut self.code.netlist))
+        else {
+            return;
+        };
+        self.code.deck_reread = None;
+        if let Err(why) = landed {
+            let messages = self.workbench.messages();
+            self.report_failure(messages.text(MessageId::NetlistFileNotReadAgainTitle), why);
+        }
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn log_saved_files(&mut self, paths: &[String]) {
         for path in paths {
@@ -306,7 +434,62 @@ impl RSpiceApp {
             }
             return true;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(choice) = self
+            .state
+            .code
+            .deck_choice
+            .as_deref()
+            .filter(|choice| choice.answer.is_none())
+        {
+            use deck_files::discard::DeckAnswer;
+            let (title, sentence, names) =
+                choice.words(&self.state.code.netlist, self.state.workbench.messages());
+            // The question every save prompt in the application asks, in
+            // its words.
+            let answer = Dialog::new(title, "Save")
+                .description(sentence.clone())
+                .size(DialogSize::Confirmation)
+                .secondary("Don't save")
+                .secondary_leading()
+                .ghost("Cancel")
+                .show(_ctx, |ui| deck_question(ui, &sentence, &names));
+            match answer {
+                DialogChoice::Primary => self.state.answer_deck_choice(DeckAnswer::Save),
+                DialogChoice::Secondary => self.state.answer_deck_choice(DeckAnswer::DontSave),
+                DialogChoice::Ghost | DialogChoice::Cancelled => self.state.code.deck_choice = None,
+                DialogChoice::None => {}
+            }
+            return true;
+        }
         false
+    }
+}
+
+/// The question's sentence, and the files it names, one per line, when it
+/// names more than one.
+#[cfg(not(target_arch = "wasm32"))]
+fn deck_question(ui: &mut egui::Ui, sentence: &str, names: &[String]) {
+    use rspice_app_workbench::ui::theme::{self, FontWeight};
+    use rspice_app_workbench::ui::tokens::{self, Tokens};
+    let t = Tokens::get(ui.ctx());
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(sentence)
+                .font(theme::sans(tokens::FS_2, FontWeight::Regular))
+                .color(t.color.text),
+        )
+        .wrap(),
+    );
+    for name in names {
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(name)
+                    .font(theme::sans(tokens::FS_1, FontWeight::Regular))
+                    .color(t.color.text_dim),
+            )
+            .truncate(),
+        );
     }
 }
 

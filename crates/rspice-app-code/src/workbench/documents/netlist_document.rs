@@ -212,6 +212,22 @@ fn clear_netlist_edit_journal(state: &mut NetlistDocumentState) {
     state.edit_redo.clear();
 }
 
+/// Forget the Undo and Redo steps that change any of `files` (an include by
+/// its key, the deck itself as `None`), whose edits were let go: the text
+/// they were made on is gone.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn forget_edits_to(state: &mut NetlistDocumentState, files: &[Option<String>]) {
+    let touches = |entry: &NetlistEditJournalEntry| {
+        entry.forward.iter().any(|replacement| {
+            files
+                .iter()
+                .any(|file| file.as_deref() == replacement.include())
+        })
+    };
+    state.edit_undo.retain(|entry| !touches(entry));
+    state.edit_redo.retain(|entry| !touches(entry));
+}
+
 /// Apply a set of replacements to the open deck and its open includes, all
 /// or none: every file's text is checked against the text the replacement
 /// was prepared from before any of them changes.
