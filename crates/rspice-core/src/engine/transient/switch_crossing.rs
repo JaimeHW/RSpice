@@ -266,6 +266,9 @@ struct Landing {
 pub(super) struct SwitchCrossings {
     search: Option<Search>,
     landing: Option<Landing>,
+    /// The landing a crossing within the step that leaves it replaced: that
+    /// step still starts at the instant it dated.
+    left: Option<Landing>,
     /// The least time the segment resolves.
     resolved: Value,
 }
@@ -323,12 +326,19 @@ impl SwitchCrossings {
             .is_some_and(|landing| landing.time == t)
     }
 
+    /// The landing at `from`, which the next one may have replaced once the
+    /// step from it was accepted.
+    fn landing_at(&self, from: Value) -> Option<&Landing> {
+        [&self.landing, &self.left]
+            .into_iter()
+            .flatten()
+            .find(|landing| landing.time == from)
+    }
+
     /// The switch whose crossing dated the start of the step from `from`,
     /// when that point is a landing.
     pub(super) fn dated_by(&self, from: Value) -> Option<usize> {
-        self.landing
-            .as_ref()
-            .filter(|landing| landing.time == from)
+        self.landing_at(from)
             .and_then(|landing| landing.dated_by.filter(|&index| index < landing.switches))
     }
 
@@ -336,9 +346,7 @@ impl SwitchCrossings {
     /// the step from `from`, when that point is a landing a logic input's
     /// crossing dated.
     pub(super) fn dated_logic(&self, from: Value) -> Option<(usize, usize)> {
-        self.landing
-            .as_ref()
-            .filter(|landing| landing.time == from)
+        self.landing_at(from)
             .and_then(|landing| landing.dated_logic)
     }
 
@@ -600,6 +608,7 @@ impl SwitchCrossings {
             let dated_logic = dated_by
                 .and_then(|index| index.checked_sub(controls_of.switches))
                 .map(|index| controls_of.logic[index].nodes);
+            self.left = self.landing.take().filter(|landing| landing.time == t);
             self.landing = Some(Landing {
                 time: step_time,
                 start: t,
