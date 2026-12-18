@@ -3421,6 +3421,12 @@ mod source_mapping_tests {
     /// A deck with an include of three lines on its line 2, and `cards` from
     /// its line 3: what the parse of it from its file fails with.
     fn root_card_error_below_an_include(cards: &str) -> ParseError {
+        parsed_below_an_include(cards).expect_err("the deck has a card in error")
+    }
+
+    /// A deck with an include of three lines on its line 2, and `cards` from
+    /// its line 3, parsed from its file.
+    fn parsed_below_an_include(cards: &str) -> Result<Netlist, ParseError> {
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .expect("system clock after epoch")
@@ -3435,13 +3441,12 @@ mod source_mapping_tests {
             "* models\n.model dmod d\n.model dmod2 d\n",
         )
         .expect("write the include");
-        let error = Netlist::parse_with_path(
+        let parsed = Netlist::parse_with_path(
             &format!("root line\n.include \"models.inc\"\n{cards}"),
             &directory.join("main.cir"),
-        )
-        .expect_err("the deck has a card in error");
+        );
         let _ = std::fs::remove_dir_all(&directory);
-        error
+        parsed
     }
 
     /// A card of the deck's own file below an include fails on its line in
@@ -3471,6 +3476,94 @@ mod source_mapping_tests {
                 other => panic!("{cards:?}: expected a syntax error, got {other:?}"),
             }
         }
+    }
+
+    /// A refusal the deck's own lines below an include earn outside any one
+    /// card names the line in their file too: a `.DATA` table's, a
+    /// Verilog-A source directive continued, a `.CONNECTRULES` card's, each
+    /// at the line it is about.
+    #[test]
+    fn a_refusal_below_an_include_names_the_line_in_its_file() {
+        let wrong = [
+            (
+                "R1 in 0 1k\n.data t1 x\n1\n.data t2 y\n",
+                6,
+                ".DATA cannot be nested",
+            ),
+            (
+                "R1 in 0 1k\n.data t1 x y\n1 2 3\n.enddata\n.op\n.end\n",
+                6,
+                "",
+            ),
+            (
+                "R1 in 0 1k\n.if (1)\nR2 in 0 1k\n.op\n",
+                4,
+                ".if without a matching .endif",
+            ),
+            (
+                "R1 in 0 1k\n.data t1 x\n1\n.op\n.end\n",
+                4,
+                ".DATA without a matching .ENDDATA",
+            ),
+            (
+                "R1 in 0 1k\n.data t1 x\n1\n",
+                4,
+                ".DATA without a matching .ENDDATA",
+            ),
+            ("R1 in 0 1k\n.data\n.op\n", 4, ".DATA requires a table name"),
+            (
+                "R1 in 0 1k\n.enddata\n.op\n.end\n",
+                4,
+                ".ENDDATA without matching .DATA",
+            ),
+            (
+                "R1 in 0 1k\n.veriloga \"amp.va\"\n+ extra\n.op\n.end\n",
+                5,
+                "the Verilog-A source directive on line 4 takes no",
+            ),
+            (
+                "R1 in 0 1k\n.connectrules cr\n+ bogus;\n.op\n.end\n",
+                5,
+                "holds only connect statements",
+            ),
+            (
+                "R1 in 0 1k\n.connectrules cr\n+ connect a b\n.op\n.end\n",
+                4,
+                "does not end with ';'",
+            ),
+        ]
+        .into_iter()
+        .filter_map(
+            |(cards, line, said)| match root_card_error_below_an_include(cards) {
+                ParseError::Syntax {
+                    line: reported,
+                    message,
+                } if reported == line && message.contains(said) => None,
+                other => Some(format!("{cards:?}: expected line {line}, got {other:?}")),
+            },
+        )
+        .collect::<Vec<_>>();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// A continuation line that follows no card below an include is named by
+    /// its line in its file.
+    #[test]
+    fn an_orphan_continuation_below_an_include_is_named_by_its_line_in_its_file() {
+        let netlist =
+            parsed_below_an_include("R1 in 0 1k\n.data t1 x\n1\n.enddata\n+ orphan\n.op\n.end\n")
+                .expect("an orphan continuation is a warning");
+        let warning = netlist
+            .diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.code == "orphan-continuation")
+            .expect("the orphan continuation is reported");
+        assert_eq!(warning.line, 7);
+        assert!(
+            warning.message.contains("continuation line 7 "),
+            "{}",
+            warning.message
+        );
     }
 
     /// A value error of a card below an include names the card's line in its
@@ -5556,7 +5649,7 @@ fn process_card(
             capture.has_uncaptured_dependencies = true;
         }
         return state
-            .apply_conditional_directive(directive, line_num, origin, abort)
+            .apply_conditional_directive(directive, line_num, origin, source_is_included, abort)
             .map_err(|error| match error {
                 ParseWithAbortError::Aborted => ParseWithAbortError::Aborted,
                 ParseWithAbortError::Parse(error) => map_current_error(error),

@@ -37,8 +37,13 @@ pub(super) struct ConditionalFrame {
     unresolved: bool,
     /// Whether `.else` has been seen (no further branches are legal).
     else_seen: bool,
-    /// Line number of the opening `.if`, for unbalanced-block diagnostics.
+    /// Line number of the opening `.if` in the text read, for
+    /// unbalanced-block diagnostics.
     pub(super) opened_at_line: usize,
+    /// The file and line that wrote the opening `.if`, and whether that file
+    /// is an include.
+    pub(super) opened_at: NetlistSourceLocation,
+    pub(super) opened_in_include: bool,
     /// The directive that opened the current branch.
     branch_opened_at: NetlistSourceLocation,
     /// Why this block skips the current branch, when it is this block's own
@@ -176,6 +181,7 @@ impl ParseState {
         directive: ConditionalDirective<'_>,
         line_num: usize,
         origin: &NetlistSourceLocation,
+        source_is_included: bool,
         abort: &dyn AbortSignal,
     ) -> Result<(), ParseWithAbortError> {
         match directive {
@@ -194,6 +200,8 @@ impl ParseState {
                     unresolved: decision.is_none(),
                     else_seen: false,
                     opened_at_line: line_num,
+                    opened_at: origin.clone(),
+                    opened_in_include: source_is_included,
                     branch_opened_at: origin.clone(),
                     skipped_because: (parent_active && decision == Some(false)).then(|| {
                         UnreadSourceReason::ConditionalBranch {

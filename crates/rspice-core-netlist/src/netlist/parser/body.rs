@@ -17,13 +17,18 @@ pub(super) fn parse(
     let mut continuation_line = None;
     let mut continuation_origin = None;
     let mut data_table: Option<DataTableBuilder> = None;
+    // Where the open `.DATA` table and `.CONNECTRULES` card were written,
+    // for a refusal about either as a whole.
+    let mut data_opened: Option<Written> = None;
+    let mut connect_rules_opened: Option<Written> = None;
     let mut active_sources = Vec::new();
     let mut deferred_source_boundaries = Vec::new();
     let mut termination = None;
     let mut root_eof = None;
-    // The line a Verilog-A source directive was taken from, while it is still
-    // the line immediately before. A directive is consumed whole and leaves no
-    // card open, so a `+` line here continues nothing.
+    // The line a Verilog-A source directive was taken from, in the file that
+    // wrote it, while it is still the line immediately before. A directive
+    // is consumed whole and leaves no card open, so a `+` line here
+    // continues nothing.
     let mut veriloga_directive_line: Option<usize> = None;
     // The `.CONNECTRULES` card being read. Its lines are Verilog-AMS text, so
     // they are taken before SPICE comment stripping reaches them; `None`
@@ -76,6 +81,15 @@ pub(super) fn parse(
             .and_then(|schedule| schedule.origin(zero_based_line))
             .cloned()
             .unwrap_or_else(|| NetlistSourceLocation::in_memory(line_num));
+        // `line_num` counts the lines of the text read, an include's lines
+        // standing for its card; a refusal names the line of the file that
+        // wrote this one.
+        let included = active_sources.len() > 1;
+        let here = |error: ParseError| {
+            ParseWithAbortError::from(source_map_logical_line_error(
+                error, line_num, &origin, included,
+            ))
+        };
 
         if xyce_syntax && xyce_physical_line_is_comment(line) {
             continue;
@@ -86,15 +100,17 @@ pub(super) fn parse(
             if let Some(text) = raw.strip_prefix('+') {
                 if let Some(Some(card)) = connect_rules.as_mut() {
                     card.continue_with(text, origin.clone())
-                        .map_err(|message| ParseError::Syntax {
-                            line: line_num,
-                            message,
+                        .map_err(|message| {
+                            here(ParseError::Syntax {
+                                line: line_num,
+                                message,
+                            })
                         })?;
                 }
                 continue;
             }
             if !raw.is_empty() && !raw.starts_with('*') {
-                close_connect_rules(connect_rules.take(), state)?;
+                close_connect_rules(connect_rules.take(), connect_rules_opened.take(), state)?;
             }
         }
 
@@ -147,26 +163,45 @@ pub(super) fn parse(
 
         let head = trimmed.split_whitespace().next().unwrap_or("");
         if let Some(table) = data_table.as_mut() {
+            // A refusal names this line, or the `.DATA` line it opened on.
+            let in_table = |error: ParseWithAbortError| match error {
+                ParseWithAbortError::Parse(ParseError::Syntax { line, message })
+                    if line != line_num =>
+                {
+                    let error = ParseError::Syntax { line, message };
+                    match &data_opened {
+                        Some(opened) => opened.locate(error),
+                        None => error.into(),
+                    }
+                }
+                ParseWithAbortError::Parse(error) => here(error),
+                aborted => aborted,
+            };
             if head.eq_ignore_ascii_case(".enddata") {
                 let table = data_table
                     .take()
                     .expect(".DATA builder exists while inside data block")
-                    .finish(line_num, abort)?;
+                    .finish(line_num, abort)
+                    .map_err(in_table)?;
+                data_opened = None;
                 state.data_tables.push(table);
             } else if head.eq_ignore_ascii_case(".data") {
-                return Err(ParseError::Syntax {
+                return Err(here(ParseError::Syntax {
                     line: line_num,
                     message: ".DATA cannot be nested inside another .DATA block".to_string(),
-                }
-                .into());
+                }));
             } else if is_dot_command_head(head) {
-                return Err(ParseError::Syntax {
-                    line: table.opened_at_line,
-                    message: ".DATA without a matching .ENDDATA".to_string(),
-                }
-                .into());
+                return Err(in_table(
+                    ParseError::Syntax {
+                        line: table.opened_at_line,
+                        message: ".DATA without a matching .ENDDATA".to_string(),
+                    }
+                    .into(),
+                ));
             } else {
-                table.push_line(line_num, trimmed, &state.params, abort)?;
+                table
+                    .push_line(line_num, trimmed, &state.params, abort)
+                    .map_err(in_table)?;
             }
             continue;
         }
@@ -179,22 +214,25 @@ pub(super) fn parse(
             // continuation's own text, and the deck would silently gain a card
             // the author never wrote.
             if let Some(directive_line) = veriloga_directive_line {
-                return Err(ParseError::Syntax {
+                return Err(here(ParseError::Syntax {
                     line: line_num,
                     message: format!(
                         "continuation line has nothing to continue: the Verilog-A source \
                          directive on line {directive_line} takes no '+' continuation"
                     ),
-                }
-                .into());
+                }));
             }
             // Before any card, ngspice drops a continuation line with a
             // message rather than read its text as a card of its own.
             if continuation.is_empty() && !xyce_syntax {
+                let message = format!(
+                    "continuation line {} follows no card and is ignored",
+                    origin.line
+                );
                 state.diagnostics.push(ParseDiagnostic::warning_at(
                     origin,
                     "orphan-continuation",
-                    format!("continuation line {line_num} follows no card and is ignored"),
+                    message,
                 ));
                 continue;
             }
@@ -226,12 +264,19 @@ pub(super) fn parse(
         // Inactive cards use ordinary logical-line collection so '+' text
         // stays attached to its card and cannot invent a conditional directive.
         if head.eq_ignore_ascii_case(".data") && !state.conditionals_suppress() {
-            data_table = Some(DataTableBuilder::new(
-                line_num,
-                trimmed,
-                options.resource_limits,
-                abort,
-            )?);
+            data_table = Some(
+                DataTableBuilder::new(line_num, trimmed, options.resource_limits, abort).map_err(
+                    |error| match error {
+                        ParseWithAbortError::Parse(error) => here(error),
+                        aborted => aborted,
+                    },
+                )?,
+            );
+            data_opened = Some(Written {
+                expanded: line_num,
+                origin: origin.clone(),
+                included,
+            });
             continue;
         }
         // Xyce ignores a `.ENDDATA` that no `.DATA` opened, since it never
@@ -242,11 +287,10 @@ pub(super) fn parse(
             if xyce_syntax {
                 continue;
             }
-            return Err(ParseError::Syntax {
+            return Err(here(ParseError::Syntax {
                 line: line_num,
                 message: ".ENDDATA without matching .DATA".to_string(),
-            }
-            .into());
+            }));
         }
 
         if head.eq_ignore_ascii_case(".connectrules") {
@@ -255,23 +299,32 @@ pub(super) fn parse(
                 continue;
             }
             if let Some(frame) = state.subckt_stack.last() {
-                return Err(ParseError::Syntax {
+                return Err(here(ParseError::Syntax {
                     line: line_num,
                     message: format!(
                         ".CONNECTRULES is a deck-level card; it cannot be written inside \
                          subcircuit '{}'",
                         frame.qualified_name
                     ),
-                }
-                .into());
+                }));
             }
-            let card =
-                crate::netlist::connect_rules::ConnectRulesCard::open(line, line_num, origin)
-                    .map_err(|message| ParseError::Syntax {
-                        line: line_num,
-                        message,
-                    })?;
+            let card = crate::netlist::connect_rules::ConnectRulesCard::open(
+                line,
+                line_num,
+                origin.clone(),
+            )
+            .map_err(|message| {
+                here(ParseError::Syntax {
+                    line: line_num,
+                    message,
+                })
+            })?;
             connect_rules = Some(Some(card));
+            connect_rules_opened = Some(Written {
+                expanded: line_num,
+                origin,
+                included,
+            });
             continue;
         }
 
@@ -285,13 +338,13 @@ pub(super) fn parse(
             // deck deliberately switched off, and an instance beside it would
             // resolve against a module the author excluded.
             if state.conditionals_suppress() {
-                veriloga_directive_line = Some(line_num);
+                veriloga_directive_line = Some(origin.line);
                 continue;
             }
-            let mut include = parse_veriloga_directive(trimmed).ok_or_else(|| ParseError::Syntax {
+            let mut include = parse_veriloga_directive(trimmed).ok_or_else(|| here(ParseError::Syntax {
                 line: line_num,
                 message: "Invalid Verilog-A include; expected .VERILOGA filename [MODELNAME] [module=MODULE] [incdir=PATH]... [undef=NAME]... [define=NAME[=VALUE]]... with closed quotes and no extra fields".to_owned(),
-            })?;
+            }))?;
             // A Verilog-A source names a global instance master, the way
             // Spectre's `ahdl_include` does, so writing one inside a
             // `.SUBCKT` body does not scope it to that subcircuit. Keep the
@@ -308,8 +361,9 @@ pub(super) fn parse(
                     "veriloga-directive-hoisted",
                     format!(
                         "Verilog-A source directive inside subcircuit '{subcircuit}' at line \
-                         {line_num} is hoisted to the top level; the master it defines is \
-                         visible to the whole deck"
+                         {} is hoisted to the top level; the master it defines is \
+                         visible to the whole deck",
+                        origin.line
                     ),
                 ));
             }
@@ -318,7 +372,7 @@ pub(super) fn parse(
             include.origin = origin.clone();
             log::debug!("Found .VERILOGA include: {:?}", include.file_path);
             state.push_veriloga_include(include);
-            veriloga_directive_line = Some(line_num);
+            veriloga_directive_line = Some(origin.line);
             continue; // Skip normal processing
         }
 
@@ -343,14 +397,17 @@ pub(super) fn parse(
         )?;
     }
 
-    close_connect_rules(connect_rules.take(), state)?;
+    close_connect_rules(connect_rules.take(), connect_rules_opened.take(), state)?;
 
     if let Some(table) = data_table {
-        return Err(ParseError::Syntax {
+        let error = ParseError::Syntax {
             line: table.opened_at_line,
             message: ".DATA without a matching .ENDDATA".to_string(),
-        }
-        .into());
+        };
+        return Err(match &data_opened {
+            Some(opened) => opened.locate(error),
+            None => error.into(),
+        });
     }
 
     // Process final line
@@ -374,10 +431,15 @@ pub(super) fn parse(
     }
 
     if let Some(frame) = state.conditional_stack.last() {
-        return Err(ParseError::Syntax {
-            line: frame.opened_at_line,
-            message: ".if without a matching .endif".to_string(),
-        }
+        return Err(source_map_logical_line_error(
+            ParseError::Syntax {
+                line: frame.opened_at_line,
+                message: ".if without a matching .endif".to_string(),
+            },
+            frame.opened_at_line,
+            &frame.opened_at,
+            frame.opened_in_include,
+        )
         .into());
     }
 
@@ -401,31 +463,53 @@ pub(super) fn parse(
     Ok(root_eof)
 }
 
-/// Close a `.CONNECTRULES` card: a block is named once in a deck.
+/// Where a card the body reads over several lines was written: its line in
+/// the text read, the file and line that wrote it, and whether that file is
+/// an include.
+struct Written {
+    expanded: usize,
+    origin: NetlistSourceLocation,
+    included: bool,
+}
+
+impl Written {
+    /// `error`, a refusal of the card as a whole, on the line of the file
+    /// that wrote the card.
+    fn locate(&self, error: ParseError) -> ParseWithAbortError {
+        source_map_logical_line_error(error, self.expanded, &self.origin, self.included).into()
+    }
+}
+
+/// Close a `.CONNECTRULES` card, written where `opened` says: a block is
+/// named once in a deck.
 fn close_connect_rules(
     card: Option<Option<crate::netlist::connect_rules::ConnectRulesCard>>,
+    opened: Option<Written>,
     state: &mut ParseState,
 ) -> Result<(), ParseWithAbortError> {
     let Some(Some(card)) = card else {
         return Ok(());
     };
     let line = card.line();
+    let locate = |error: ParseError| match &opened {
+        Some(opened) => opened.locate(error),
+        None => error.into(),
+    };
     let block = card
         .finish()
-        .map_err(|message| ParseError::Syntax { line, message })?;
+        .map_err(|message| locate(ParseError::Syntax { line, message }))?;
     if let Some(first) = state
         .connect_rules
         .iter()
         .find(|existing| existing.name == block.name)
     {
-        return Err(ParseError::Syntax {
+        return Err(locate(ParseError::Syntax {
             line,
             message: format!(
                 ".CONNECTRULES {} is already written at {}; a block is named once",
                 block.name, first.origin
             ),
-        }
-        .into());
+        }));
     }
     state.connect_rules.push(block);
     Ok(())
