@@ -1,27 +1,47 @@
 use super::*;
 
-pub(in crate::engine::builder) fn resolve_xspice_node(
-    circuit: &mut CircuitData,
+/// Where port coercion numbers the nodes and branches an A-card's ports
+/// name: the circuit being built, or a translation that only needs to know
+/// which name each port connection refers to.
+pub(in crate::engine::builder) trait XspicePortNumbering {
+    /// The number of the node `name`, creating it if needed.
+    fn port_node(&mut self, name: &str) -> usize;
+    /// The ordinal of a new branch named `name`.
+    fn port_branch(&mut self, name: &str) -> usize;
+}
+
+impl XspicePortNumbering for CircuitData {
+    fn port_node(&mut self, name: &str) -> usize {
+        self.get_or_create_node(name)
+    }
+
+    fn port_branch(&mut self, name: &str) -> usize {
+        self.allocate_branch_named(name)
+    }
+}
+
+pub(in crate::engine::builder) fn resolve_xspice_node<N: XspicePortNumbering>(
+    circuit: &mut N,
     name: &str,
 ) -> usize {
     if name.eq_ignore_ascii_case("0") {
         0
     } else {
-        circuit.get_or_create_node(name)
+        circuit.port_node(name)
     }
 }
 
 #[cfg(test)]
-pub(in crate::engine::builder) fn coerce_xspice_connection(
-    circuit: &mut CircuitData,
+pub(in crate::engine::builder) fn coerce_xspice_connection<N: XspicePortNumbering>(
+    circuit: &mut N,
     port_spec: &crate::xspice::PortSpec,
     parsed_port: &crate::netlist::XspicePort,
 ) -> Result<crate::xspice::PortConnection, SimulationError> {
     coerce_xspice_connection_named(circuit, port_spec, parsed_port, "Axspice#port")
 }
 
-fn coerce_xspice_connection_named(
-    circuit: &mut CircuitData,
+fn coerce_xspice_connection_named<N: XspicePortNumbering>(
+    circuit: &mut N,
     port_spec: &crate::xspice::PortSpec,
     parsed_port: &crate::netlist::XspicePort,
     branch_name: &str,
@@ -43,8 +63,8 @@ fn coerce_xspice_connection_named(
     let expects_event = port_spec.default_type.is_event_driven();
     let expects_real = port_spec.default_type == crate::xspice::PortType::Real;
 
-    let make_hybrid = |circuit: &mut CircuitData, pos: usize, neg: usize| {
-        let branch_ordinal = circuit.allocate_branch_named(branch_name);
+    let make_hybrid = |circuit: &mut N, pos: usize, neg: usize| {
+        let branch_ordinal = circuit.port_branch(branch_name);
         PortConnection::Hybrid {
             pos,
             neg,
@@ -52,7 +72,7 @@ fn coerce_xspice_connection_named(
         }
     };
 
-    let convert_scalar = |circuit: &mut CircuitData, node_name: &str| {
+    let convert_scalar = |circuit: &mut N, node_name: &str| {
         let node = resolve_xspice_node(circuit, node_name);
         if port_spec.is_vector {
             if expects_real {
@@ -73,7 +93,7 @@ fn coerce_xspice_connection_named(
         }
     };
 
-    let convert_vector = |circuit: &mut CircuitData, node_names: &[String]| {
+    let convert_vector = |circuit: &mut N, node_names: &[String]| {
         let nodes: Vec<usize> = node_names
             .iter()
             .map(|name| resolve_xspice_node(circuit, name))
@@ -104,7 +124,7 @@ fn coerce_xspice_connection_named(
         }
     };
 
-    let convert_digital_inverted = |circuit: &mut CircuitData,
+    let convert_digital_inverted = |circuit: &mut N,
                                     node_name: &str|
      -> Result<crate::xspice::PortConnection, SimulationError> {
         if !expects_event {
@@ -123,7 +143,7 @@ fn coerce_xspice_connection_named(
     };
 
     let convert_mixed_digital_vector =
-        |circuit: &mut CircuitData,
+        |circuit: &mut N,
          node_refs: &[crate::netlist::XspiceDigitalNode]|
          -> Result<crate::xspice::PortConnection, SimulationError> {
             if !expects_event {
@@ -196,7 +216,7 @@ fn coerce_xspice_connection_named(
                 })
             } else {
                 let pos = resolve_xspice_node(circuit, name);
-                let branch_ordinal = circuit.allocate_branch_named(branch_name);
+                let branch_ordinal = circuit.port_branch(branch_name);
                 Ok(PortConnection::CurrentProbe {
                     pos,
                     neg: 0,
@@ -236,7 +256,7 @@ fn coerce_xspice_connection_named(
                     neg: neg_node,
                 })
             } else {
-                let branch_ordinal = circuit.allocate_branch_named(branch_name);
+                let branch_ordinal = circuit.port_branch(branch_name);
                 Ok(PortConnection::CurrentProbe {
                     pos: pos_node,
                     neg: neg_node,
@@ -248,8 +268,8 @@ fn coerce_xspice_connection_named(
     }
 }
 
-pub(in crate::engine::builder) fn coerce_xspice_connections(
-    circuit: &mut CircuitData,
+pub(in crate::engine::builder) fn coerce_xspice_connections<N: XspicePortNumbering>(
+    circuit: &mut N,
     port_specs: &[crate::xspice::PortSpec],
     parsed_ports: &[crate::netlist::XspicePort],
     element_name: &str,
@@ -618,8 +638,8 @@ fn pack_scalar_vector_port(
     })
 }
 
-fn coerce_xspice_vector_connection(
-    circuit: &mut CircuitData,
+fn coerce_xspice_vector_connection<N: XspicePortNumbering>(
+    circuit: &mut N,
     port_spec: &crate::xspice::PortSpec,
     parsed_ports: &[crate::netlist::XspicePort],
     element_name: &str,
@@ -704,10 +724,8 @@ fn coerce_xspice_vector_connection(
                     }
                 } else {
                     let pos = resolve_xspice_node(circuit, name);
-                    let branch_ordinal = circuit.allocate_branch_named(&format!(
-                        "{element_name}#{}[{index}]#sense",
-                        port_spec.name
-                    ));
+                    let branch_ordinal = circuit
+                        .port_branch(&format!("{element_name}#{}[{index}]#sense", port_spec.name));
                     AnalogInputConnection::CurrentProbe {
                         pos,
                         neg: 0,
@@ -726,7 +744,7 @@ fn coerce_xspice_vector_connection(
             XspicePort::Hybrid(name) => {
                 all_simple_nodes = false;
                 let node = resolve_xspice_node(circuit, name);
-                let branch_ordinal = circuit.allocate_branch_named(&format!(
+                let branch_ordinal = circuit.port_branch(&format!(
                     "{element_name}#{}[{index}]#hybrid",
                     port_spec.name
                 ));
@@ -740,7 +758,7 @@ fn coerce_xspice_vector_connection(
                 all_simple_nodes = false;
                 let pos_node = resolve_xspice_node(circuit, pos);
                 let neg_node = resolve_xspice_node(circuit, neg);
-                let branch_ordinal = circuit.allocate_branch_named(&format!(
+                let branch_ordinal = circuit.port_branch(&format!(
                     "{element_name}#{}[{index}]#hybrid",
                     port_spec.name
                 ));
@@ -760,10 +778,8 @@ fn coerce_xspice_vector_connection(
                         neg: neg_node,
                     }
                 } else {
-                    let branch_ordinal = circuit.allocate_branch_named(&format!(
-                        "{element_name}#{}[{index}]#sense",
-                        port_spec.name
-                    ));
+                    let branch_ordinal = circuit
+                        .port_branch(&format!("{element_name}#{}[{index}]#sense", port_spec.name));
                     AnalogInputConnection::CurrentProbe {
                         pos: pos_node,
                         neg: neg_node,

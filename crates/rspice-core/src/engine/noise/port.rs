@@ -395,6 +395,7 @@ impl PortNoiseLinearization {
             return Err(SimulationError::Aborted);
         }
         let omega = 2.0 * PI * frequency;
+        circuit.refuse_translated_transfers_at(omega)?;
         circuit
             .prepare_veriloga_frequency_analysis_point(3, final_step)
             .map_err(SimulationError::Circuit)?;

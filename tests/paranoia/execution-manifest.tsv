@@ -115,6 +115,7 @@ various/ro_17_4.cir	executes	original unforced 5 ns startup characterization, ex
 various/ro_17_4_startup.cir	executes	explicit initial condition, startup crossings and settled period/rail qualification with original tolerances !control !measures
 xspice/original-examples/analog_models4_transient.deck	executes	one-shot trigger quantized by ngspice outer step !measures
 xspice/original-examples/mixed_mode.deck	executes	event-driven sampled filter phase at adaptive output steps !measures
+xspice/original-examples/analog_models2_transient.deck	executes	s_xfer v(30) against its closed-form response; ngspice-46 integrates it up to 3e-2 off !measures=v(30)
 xspice/xspice_c3.cir	executes	duplicate sampled-filter example with adaptive output phase !measures
 vbic/DFF_Y_ECL.sp	executes	unsteered bistable startup root; clock resolves dynamic state !measures
 #

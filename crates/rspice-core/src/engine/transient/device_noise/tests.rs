@@ -875,9 +875,9 @@ fn a_force_accepted_point_refreshes_the_injected_densities() {
     let deck = format!(
         "force-accepted transient noise\n\
          VX x 0 PWL(0 0 {tstop:e} 1)\n\
-         A9 x xo gainblk\n\
+         A9 x xo followblk\n\
          Rxo xo 0 1k\n\
-         .MODEL gainblk gain(gain=1)\n\
+         .MODEL followblk slew(rise_slope=1e9 fall_slope=1e9)\n\
          B1 s 0 V=if(V(xo)>{threshold:.12},1,0)\n\
          R1 s a 1m\n\
          C1 a 0 1p\n\

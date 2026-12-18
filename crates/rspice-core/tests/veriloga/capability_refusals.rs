@@ -781,8 +781,12 @@ mod capability_matrix_cells {
                 "d1 out dn dmod\nrdn dn 0 10k\nc1 out 0 1n\n.model dmod d is=1e-14\n".into(),
                 Vec::new(),
             ),
+            // `slew` stays on the code-model host: no native device
+            // reproduces its accepted-step law.
             CapabilityFamily::XspiceAnalog => (
-                "again out xo gainblk\n.model gainblk gain (gain=0.5)\nrxo xo 0 1k\n".into(),
+                "aslew out xo slewblk\n.model slewblk slew (rise_slope=1e6 fall_slope=1e6)\n\
+                 rxo xo 0 1k\n"
+                    .into(),
                 Vec::new(),
             ),
             CapabilityFamily::XspiceEvent => (

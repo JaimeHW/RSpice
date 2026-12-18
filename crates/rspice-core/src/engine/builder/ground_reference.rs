@@ -43,6 +43,10 @@
 //! Nor does a node a module keeps as private state, such as a potential that
 //! carries a charge, or a thermal port's tie to ambient.
 //!
+//! A code model the build translates onto native elements is judged by its
+//! A-card, as the host would judge it: its elements read node 0 where the
+//! A-card only senses it, and its private states are referred to node 0.
+//!
 //! A native device is judged by its card alone. A Verilog-A or Verilog-AMS
 //! module is judged by its equations, read from its canonical IR by
 //! `rspice_veriloga::canonical_ir::ground_reference`: the build reads them
@@ -60,9 +64,10 @@ use super::*;
 /// ground itself, or has no voltage source to take one from.
 ///
 /// It runs before the terminal-current meters are added, so a meter is never
-/// the source it is taken from.
-pub(super) fn automatic(elements: &[Element]) -> Option<&str> {
-    if elements.iter().any(names_ground) {
+/// the source it is taken from. `translated_cards_name_ground` is whether a
+/// translated A-card named node 0 as written.
+pub(super) fn automatic(elements: &[Element], translated_cards_name_ground: bool) -> Option<&str> {
+    if translated_cards_name_ground || elements.iter().any(names_ground) {
         return None;
     }
     elements.iter().find_map(|element| match element.kind {
@@ -73,8 +78,15 @@ pub(super) fn automatic(elements: &[Element]) -> Option<&str> {
 
 /// Whether the element connects node 0 on a net the build resolves: a
 /// terminal, a controlled source's or switch's control node, a code model's
-/// port, or a PSpice digital device's power pin.
-fn names_ground(element: &Element) -> bool {
+/// port, or a PSpice digital device's power pin. A translated code model's
+/// elements answer through their A-card instead.
+pub(super) fn names_ground(element: &Element) -> bool {
+    if matches!(
+        element.provenance,
+        crate::netlist::ElementProvenance::TranslatedCodeModel { .. }
+    ) {
+        return false;
+    }
     let ground = |node: &str| crate::naming::is_spice_ground_name(node);
     element.nodes.iter().any(|node| ground(node))
         || match &element.kind {
@@ -141,6 +153,9 @@ fn referent(circuit: &CircuitData) -> Option<String> {
     }) {
         return Some(format!("'{}'", instance.name));
     }
+    if let Some(owner) = circuit.translated_ground_referents.first() {
+        return Some(format!("'{owner}'"));
+    }
     #[cfg(feature = "veriloga")]
     if let Some(host) = circuit
         .mixed_signal_hosts
@@ -150,6 +165,10 @@ fn referent(circuit: &CircuitData) -> Option<String> {
         return Some(format!("a converter of '{}'", host.instance_name()));
     }
     let grounded = |pos: crate::NodeId, neg: crate::NodeId| pos == 0 || neg == 0;
+    // A translated code model's elements answered above, through its A-card.
+    let authored = |name: Option<&String>| {
+        name.is_none_or(|name| !circuit.is_translated_code_model_element(name))
+    };
     let resistors = &circuit.resistors;
     let capacitors = &circuit.capacitors;
     let inductors = &circuit.inductors;
@@ -160,6 +179,7 @@ fn referent(circuit: &CircuitData) -> Option<String> {
                 .device_owners
                 .get(index)
                 .is_none_or(Option::is_none)
+                && authored(resistors.names.get(index))
                 && grounded(
                     resistors.stamps[index].pp.row,
                     resistors.stamps[index].nn.row,
@@ -170,6 +190,7 @@ fn referent(circuit: &CircuitData) -> Option<String> {
             (0..capacitors.stamps.len())
                 .find(|&index| {
                     !capacitors.internal.get(index).copied().unwrap_or(false)
+                        && authored(capacitors.names.get(index))
                         && grounded(
                             capacitors.stamps[index].pp.row,
                             capacitors.stamps[index].nn.row,
@@ -179,24 +200,36 @@ fn referent(circuit: &CircuitData) -> Option<String> {
         })
         .or_else(|| {
             (0..inductors.names.len())
-                .find(|&index| grounded(inductors.node_pos[index], inductors.node_neg[index]))
+                .find(|&index| {
+                    authored(inductors.names.get(index))
+                        && grounded(inductors.node_pos[index], inductors.node_neg[index])
+                })
                 .map(|index| &inductors.names[index])
         })
         .or_else(|| {
             (0..branches.names.len())
-                .find(|&index| grounded(branches.node_pos[index], branches.node_neg[index]))
+                .find(|&index| {
+                    authored(branches.names.get(index))
+                        && grounded(branches.node_pos[index], branches.node_neg[index])
+                })
                 .map(|index| &branches.names[index])
         })
         .or_else(|| {
             let sources = &circuit.voltage_sources;
             (0..sources.names.len())
-                .find(|&index| grounded(sources.node_pos[index], sources.node_neg[index]))
+                .find(|&index| {
+                    authored(sources.names.get(index))
+                        && grounded(sources.node_pos[index], sources.node_neg[index])
+                })
                 .map(|index| &sources.names[index])
         })
         .or_else(|| {
             let sources = &circuit.current_sources;
             (0..sources.names.len())
-                .find(|&index| grounded(sources.node_pos[index], sources.node_neg[index]))
+                .find(|&index| {
+                    authored(sources.names.get(index))
+                        && grounded(sources.node_pos[index], sources.node_neg[index])
+                })
                 .map(|index| &sources.names[index])
         })
         .or_else(|| {
@@ -225,7 +258,7 @@ fn referent(circuit: &CircuitData) -> Option<String> {
             .into_iter()
             .find_map(|(names, pos, neg)| {
                 (0..names.len())
-                    .find(|&index| grounded(pos[index], neg[index]))
+                    .find(|&index| authored(names.get(index)) && grounded(pos[index], neg[index]))
                     .map(|index| &names[index])
             })
         })
@@ -234,13 +267,18 @@ fn referent(circuit: &CircuitData) -> Option<String> {
             sources
                 .voltage_sources
                 .iter()
-                .find(|source| grounded(source.node_pos, source.node_neg))
+                .find(|source| {
+                    authored(Some(&source.name)) && grounded(source.node_pos, source.node_neg)
+                })
                 .map(|source| &source.name)
                 .or_else(|| {
                     sources
                         .current_sources
                         .iter()
-                        .find(|source| grounded(source.node_pos, source.node_neg))
+                        .find(|source| {
+                            authored(Some(&source.name))
+                                && grounded(source.node_pos, source.node_neg)
+                        })
                         .map(|source| &source.name)
                 })
         });
@@ -252,7 +290,7 @@ fn referent(circuit: &CircuitData) -> Option<String> {
 /// current input's zero-volt probe and a hybrid port do, single-ended or as a
 /// pair with ground at one end. A voltage input only senses its nets and
 /// stamps nothing at them, single-ended or not, so it does not count.
-fn port_connects_ground(
+pub(super) fn port_connects_ground(
     port: &crate::xspice::PortSpec,
     connection: &crate::xspice::PortConnection,
 ) -> bool {
@@ -376,7 +414,7 @@ mod tests {
 
     fn reference(deck: &str) -> Option<String> {
         let netlist = Netlist::parse(deck).expect("deck parses");
-        automatic(&netlist.elements).map(str::to_ascii_lowercase)
+        automatic(&netlist.elements, false).map(str::to_ascii_lowercase)
     }
 
     #[test]

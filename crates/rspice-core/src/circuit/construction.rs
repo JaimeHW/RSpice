@@ -75,6 +75,9 @@ impl CircuitData {
             veriloga_instance_unknowns: Vec::new(),
             veriloga_potential_units: Vec::new(),
             compact_model_private_nodes: HashSet::new(),
+            translated_code_model_elements: HashSet::new(),
+            translated_transfers: Vec::new(),
+            translated_ground_referents: Vec::new(),
             settled_compact_model_private_nodes: None,
             floating_compact_model_islands: Vec::new(),
             settled_compact_model_terminal_nets: Vec::new(),
@@ -482,6 +485,22 @@ impl CircuitData {
             .get(name)
             .or_else(|| self.branch_names.get(&name.to_uppercase()))
             .copied()
+    }
+
+    /// Record that the element `name` stands for part of a translated XSPICE
+    /// code model.
+    pub(crate) fn note_translated_code_model_element(&mut self, name: &str) {
+        self.translated_code_model_elements
+            .insert(name.to_ascii_uppercase());
+    }
+
+    /// Whether the element `name` stands for part of a translated XSPICE code
+    /// model.
+    pub(crate) fn is_translated_code_model_element(&self, name: &str) -> bool {
+        !self.translated_code_model_elements.is_empty()
+            && self
+                .translated_code_model_elements
+                .contains(&name.to_ascii_uppercase())
     }
 
     /// Register a CCCS element for pending control branch resolution

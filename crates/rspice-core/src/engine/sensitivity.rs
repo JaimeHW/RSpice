@@ -284,7 +284,7 @@ impl Engine {
                         .copied()
                         .unwrap_or(0.0)
                 });
-            if !g.is_finite() || g == 0.0 {
+            if !g.is_finite() || g == 0.0 || circuit.is_translated_code_model_element(&name) {
                 continue;
             }
 
@@ -299,7 +299,10 @@ impl Engine {
         for (idx, name) in circuit.resistor_branches.names.iter().enumerate() {
             let resistance = circuit.resistor_branches.small_signal_resistances[idx];
             let branch = circuit.resistor_branches.branch_indices[idx];
-            if !resistance.is_finite() || branch == 0 {
+            if !resistance.is_finite()
+                || branch == 0
+                || circuit.is_translated_code_model_element(name)
+            {
                 continue;
             }
             let mut element = ElementDesc::resistor(
@@ -315,7 +318,7 @@ impl Engine {
         for idx in 0..circuit.current_sources.names.len() {
             let name = circuit.current_sources.names[idx].clone();
             let value = circuit.current_sources.dc_values[idx];
-            if !value.is_finite() {
+            if !value.is_finite() || circuit.is_translated_code_model_element(&name) {
                 continue;
             }
 
@@ -331,7 +334,10 @@ impl Engine {
             let name = circuit.voltage_sources.names[idx].clone();
             let value = circuit.voltage_sources.dc_values[idx];
             let branch_ordinal = circuit.voltage_sources.branch_indices[idx];
-            if !value.is_finite() || branch_ordinal == 0 {
+            if !value.is_finite()
+                || branch_ordinal == 0
+                || circuit.is_translated_code_model_element(&name)
+            {
                 continue;
             }
 

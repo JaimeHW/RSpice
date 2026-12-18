@@ -215,6 +215,8 @@ impl VolterraContext<'_> {
     ) -> Result<Vec<Complex64>, SimulationError> {
         check_abort(self.abort)?;
         self.circuit
+            .refuse_translated_transfers_at(2.0 * PI * frequency)?;
+        self.circuit
             .prepare_behavioral_small_signal_at_frequency(self.operating_state, frequency)
             .map_err(SimulationError::Circuit)?;
         let mut operator = Engine::try_build_small_signal_ac_matrix(

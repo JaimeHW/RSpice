@@ -1142,6 +1142,10 @@ impl<'a> Flattener<'a> {
                         }
                     }
                 }
+                // A translated code model's private nodes are created by the
+                // circuit builder after flattening, so no flattened element
+                // can name one.
+                super::ElementProvenance::TranslatedCodeModel { .. } => {}
                 _ => {}
             }
         }
@@ -1158,7 +1162,8 @@ impl<'a> Flattener<'a> {
                 | super::ElementProvenance::GeneratedDynamicStateDerivative { owner, .. }
                 | super::ElementProvenance::GeneratedFrequencyResponseInput { owner, .. }
                 | super::ElementProvenance::GeneratedFrequencyResponseOutput { owner, .. }
-                | super::ElementProvenance::GeneratedVariableDelay { owner, .. } => {
+                | super::ElementProvenance::GeneratedVariableDelay { owner, .. }
+                | super::ElementProvenance::TranslatedCodeModel { owner, .. } => {
                     Some(owner.as_str())
                 }
                 _ => None,
@@ -2288,6 +2293,15 @@ impl<'a> Flattener<'a> {
                     maximum: maximum
                         .as_ref()
                         .map(|maximum| self.qualify_hierarchy_name(prefix, maximum)),
+                },
+                super::ElementProvenance::TranslatedCodeModel {
+                    owner,
+                    model_type,
+                    role,
+                } => super::ElementProvenance::TranslatedCodeModel {
+                    owner: self.remap_local_element_reference(owner, prefix),
+                    model_type: model_type.clone(),
+                    role: *role,
                 },
             },
         }

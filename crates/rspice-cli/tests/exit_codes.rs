@@ -2045,8 +2045,8 @@ fn a_failed_energy_checksum_exits_three_and_keeps_its_error_line() {
         "* a code model whose terminal currents the ledger cannot read\n\
          vin in 0 sin(0 1 1k)\n\
          rin in 0 1k\n\
-         a1 in out amp\n\
-         .model amp gain(gain=2)\n\
+         a1 in out follow\n\
+         .model follow slew(rise_slope=1e9 fall_slope=1e9)\n\
          rload out 0 1k\n\
          .options effinput=vin effload=rload\n\
          .tran 0 2m 0 10u\n\

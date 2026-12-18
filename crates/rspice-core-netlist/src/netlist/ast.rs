@@ -290,6 +290,31 @@ pub enum ElementProvenance {
         delay: String,
         maximum: Option<String>,
     },
+    /// Native element standing for part of an XSPICE code-model instance the
+    /// circuit builder translated.
+    ///
+    /// `owner` is the A-card's name and `model_type` the code model it named,
+    /// such as `gain` or `s_xfer`. The element with the
+    /// [`CodeModelTranslationRole::Principal`] role keeps the A-card's name
+    /// and drives its nodes; every other element is named
+    /// `{owner}.__{role}{n}`, and so is every node the translation adds.
+    TranslatedCodeModel {
+        owner: String,
+        model_type: String,
+        role: CodeModelTranslationRole,
+    },
+}
+
+/// What one native element does inside a translated XSPICE code model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeModelTranslationRole {
+    /// The element that keeps the A-card's name and drives its output.
+    Principal,
+    /// Any other part: a sense source, an offset, one stage of a sum.
+    Helper,
+    /// A state capacitor that holds its initial condition through every
+    /// operating point, as the code model's integrator state does.
+    HeldState,
 }
 
 /// How a dynamic controlled source realized from existing elements was

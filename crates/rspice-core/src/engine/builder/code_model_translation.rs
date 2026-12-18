@@ -1,0 +1,1307 @@
+//! Native translations of XSPICE analog code models.
+//!
+//! An A-card whose code model has a native equivalent is rewritten, before
+//! any element is built, into the native elements that compute the same
+//! answers. Those run every analysis the native devices run, the periodic
+//! ones included, where the code-model host refuses them.
+//!
+//! The element that drives the A-card's output keeps the A-card's name and
+//! nodes, so `.print`, `.save`, `.meas` and probes read what they read
+//! before. Every other element, and every node the translation adds, is named
+//! `{owner}.__{role}{n}`, and every element carries
+//! [`ElementProvenance::TranslatedCodeModel`].
+//!
+//! Ports and parameters are resolved, defaulted and validated by the code
+//! model's own declarations and `init`, exactly as the host does, so a deck
+//! the code model refuses is refused with the same words. An instance a
+//! translation cannot carry is refused with the reason. Only a lossy `tline`
+//! stays on the code-model host, until the native lossy line's operating
+//! point includes its conductance.
+
+use super::*;
+use crate::circuit::TranslatedTransfer;
+use crate::netlist::{CodeModelTranslationRole, ElementProvenance, SourceMultiplicity, SourceSpec};
+use crate::xspice::{
+    AnalogInputConnection, CodeModelRegistry, PortConnection, PortSpec, PortType, XspiceInstance,
+};
+
+/// What a translation needs from the build besides the deck.
+#[derive(Clone, Copy)]
+pub(super) struct TranslationSettings {
+    pub(super) temperature: f64,
+    pub(super) spice_dialect: SpiceDialect,
+}
+
+/// What the translation pass leaves for the rest of the build.
+#[derive(Default)]
+pub(super) struct Translations {
+    /// The rational transfers the translated `s_xfer` instances realize.
+    pub(super) transfers: Vec<TranslatedTransfer>,
+    /// Whether a translated A-card names node 0, as written.
+    pub(super) name_ground: bool,
+    /// The translated A-cards whose ports connect node 0, as the code-model
+    /// host's ground census reads them.
+    pub(super) connecting_ground: Vec<String>,
+}
+
+/// Rewrite every A-card in `elements` whose code model translates into its
+/// native elements, in place. Every other element keeps its position.
+///
+/// A translated instance still chooses the reference of a deck that names
+/// no node 0 as its A-card did: its native elements read and stamp node 0
+/// where the code model only senses it, so the A-card's own verdicts are
+/// returned for the build to use in their place.
+pub(super) fn translate_code_models(
+    netlist: &ModelResolution<'_>,
+    registry: &CodeModelRegistry,
+    elements: &mut Vec<Element>,
+    settings: TranslationSettings,
+) -> Result<Translations, SimulationError> {
+    let mut replacements: Vec<(usize, Vec<Element>)> = Vec::new();
+    let mut translations = Translations::default();
+    let mut authored_nodes: Option<HashSet<String>> = None;
+    for (index, element) in elements.iter().enumerate() {
+        let Some(model_type) = translatable_model_type(netlist, element) else {
+            continue;
+        };
+        if let Some(translated) =
+            translate_instance(netlist, registry, element, model_type, settings, elements)?
+        {
+            let nodes = authored_nodes.get_or_insert_with(|| node_names(elements));
+            reject_hidden_node_collisions(&translated.elements, nodes)?;
+            replacements.push((index, translated.elements));
+            translations.transfers.extend(translated.transfer);
+            translations.name_ground |= super::ground_reference::names_ground(element);
+            if translated.connects_ground {
+                translations.connecting_ground.push(element.name.clone());
+            }
+        }
+    }
+    if replacements.is_empty() {
+        return Ok(translations);
+    }
+    let added: usize = replacements.iter().map(|(_, native)| native.len()).sum();
+    let original = std::mem::take(elements);
+    elements.reserve(original.len() + added);
+    let mut replacements = replacements.into_iter().peekable();
+    for (index, element) in original.into_iter().enumerate() {
+        match replacements.next_if(|(at, _)| *at == index) {
+            Some((_, native)) => elements.extend(native),
+            None => elements.push(element),
+        }
+    }
+    Ok(translations)
+}
+
+/// One A-card's native elements.
+struct TranslatedInstance {
+    elements: Vec<Element>,
+    transfer: Option<TranslatedTransfer>,
+    /// Whether the A-card's ports connect node 0.
+    connects_ground: bool,
+}
+
+/// The code model an A-card names, when it is one this module translates.
+fn translatable_model_type<'a>(
+    netlist: &'a ModelResolution<'_>,
+    element: &'a Element,
+) -> Option<&'static str> {
+    let ElementKind::Xspice {
+        model,
+        pspice_u_timing: None,
+        ..
+    } = &element.kind
+    else {
+        return None;
+    };
+    let model_type = find_model_def(netlist, model)
+        .map_or(model.as_str(), |definition| definition.model_type.as_str());
+    TRANSLATED_MODELS
+        .iter()
+        .copied()
+        .find(|name| name.eq_ignore_ascii_case(model_type))
+}
+
+/// The code models this module translates.
+const TRANSLATED_MODELS: &[&str] = &[
+    "gain",
+    "summer",
+    "potentiometer",
+    "cmeter",
+    "lmeter",
+    "s_xfer",
+    "lcouple",
+    "tline",
+];
+
+fn translate_instance(
+    netlist: &ModelResolution<'_>,
+    registry: &CodeModelRegistry,
+    element: &Element,
+    model_type: &'static str,
+    settings: TranslationSettings,
+    elements: &[Element],
+) -> Result<Option<TranslatedInstance>, SimulationError> {
+    let ElementKind::Xspice {
+        model,
+        ports,
+        params,
+        expr_params,
+        string_params,
+        string_expr_params,
+        string_vector_params,
+        string_vector_expr_params,
+        real_vector_params,
+        real_vector_expr_params,
+        ..
+    } = &element.kind
+    else {
+        return Ok(None);
+    };
+    let resolved = resolve_xspice_model_instance(
+        netlist,
+        registry,
+        model,
+        XspiceInstanceParams {
+            params,
+            expr_params,
+            string_params,
+            string_expr_params,
+            string_vector_params,
+            string_vector_expr_params,
+            real_vector_params,
+            real_vector_expr_params,
+        },
+    )
+    .map_err(|error| match error {
+        SimulationError::Circuit(message) => SimulationError::Circuit(format!(
+            "Failed to resolve XSPICE model '{}' for element {}: {}",
+            model, element.name, message
+        )),
+        error => error,
+    })?;
+    if !resolved.code_model.name().eq_ignore_ascii_case(model_type) {
+        return Ok(None);
+    }
+    let mut names = PortNames::default();
+    let connections = coerce_xspice_connections(
+        &mut names,
+        resolved.code_model.ports(),
+        ports,
+        &element.name,
+        resolved.code_model.name(),
+    )?;
+    let mut numeric_params = resolved.numeric_params.clone();
+    let meter = match model_type {
+        "cmeter" => Some(XspiceMeterKind::Capacitance),
+        "lmeter" => Some(XspiceMeterKind::Inductance),
+        _ => None,
+    };
+    if let Some(kind) = meter {
+        // The meter reads the deck as written, before any translation.
+        let measured = xspice_meter_measured_value(
+            netlist,
+            elements,
+            XspiceMeterProbe {
+                element_name: &element.name,
+                model_name: model,
+                ports,
+                kind,
+            },
+            settings.temperature,
+            settings.spice_dialect,
+        )?;
+        numeric_params.push((
+            crate::xspice::models::XTRADEV_METER_MEASURED_VALUE_PARAM.to_string(),
+            measured,
+        ));
+    }
+    let instance = validated_instance(element, &resolved, &numeric_params, connections.clone())?;
+    let ports = Ports {
+        specs: resolved.code_model.ports(),
+        connections: &connections,
+        names: &names,
+    };
+    let mut emitter = Emitter::new(&element.name, model_type);
+    match model_type {
+        "gain" => translate_gain(&mut emitter, &ports, &instance)?,
+        "summer" => translate_summer(&mut emitter, &ports, &instance)?,
+        "potentiometer" => translate_potentiometer(&mut emitter, &ports, &instance)?,
+        "cmeter" | "lmeter" => translate_meter(&mut emitter, &ports, &instance)?,
+        "s_xfer" => translate_s_xfer(&mut emitter, &ports, &instance)?,
+        "lcouple" => translate_lcouple(&mut emitter, &ports, &instance)?,
+        "tline" => {
+            if !translate_tline(&mut emitter, &ports, &instance)? {
+                return Ok(None);
+            }
+        }
+        _ => return Ok(None),
+    }
+    let connects_ground = resolved
+        .code_model
+        .ports()
+        .iter()
+        .zip(&connections)
+        .any(|(port, connection)| super::ground_reference::port_connects_ground(port, connection));
+    Ok(Some(TranslatedInstance {
+        elements: emitter.elements,
+        transfer: emitter.transfer,
+        connects_ground,
+    }))
+}
+
+/// The code model's own instance, built and initialized as the host builds
+/// it, so its declarations default and validate every parameter and its
+/// `init` refuses what it refuses, in the same words. Translations read their
+/// parameters from it.
+fn validated_instance(
+    element: &Element,
+    resolved: &ResolvedXspiceModel,
+    numeric_params: &[(String, f64)],
+    connections: Vec<PortConnection>,
+) -> Result<XspiceInstance, SimulationError> {
+    let mut instance = XspiceInstance::new_with_string_vectors(
+        element.name.clone(),
+        resolved.code_model.clone(),
+        connections,
+        numeric_params,
+        CodeModelVectorParams {
+            string_params: &resolved.string_params,
+            string_vector_params: &resolved.string_vector_params,
+            real_vector_params: &resolved.real_vector_params,
+            integer_vector_params: &resolved.integer_vector_params,
+        },
+    )
+    .map_err(|error| {
+        xspice_creation_error(
+            format!("Failed to create XSPICE instance '{}'", element.name),
+            error,
+        )
+    })?;
+    instance.init().map_err(|error| {
+        SimulationError::Circuit(format!(
+            "Failed to initialize XSPICE instance '{}': {}",
+            element.name, error
+        ))
+    })?;
+    Ok(instance)
+}
+
+/// The node names port coercion's numbers stand for.
+#[derive(Default)]
+struct PortNames {
+    nodes: Vec<String>,
+    branches: usize,
+}
+
+impl XspicePortNumbering for PortNames {
+    fn port_node(&mut self, name: &str) -> usize {
+        if crate::naming::is_spice_ground_name(name) {
+            return 0;
+        }
+        self.nodes.push(name.to_string());
+        self.nodes.len()
+    }
+
+    fn port_branch(&mut self, _name: &str) -> usize {
+        self.branches += 1;
+        self.branches
+    }
+}
+
+impl PortNames {
+    fn name(&self, node: usize) -> String {
+        node.checked_sub(1)
+            .and_then(|index| self.nodes.get(index))
+            .cloned()
+            .unwrap_or_else(|| "0".to_string())
+    }
+}
+
+/// An analog quantity a port reads.
+#[derive(Clone, Debug)]
+enum Signal {
+    /// `V(pos) - V(neg)`.
+    Voltage { pos: String, neg: String },
+    /// The current from `pos` to `neg` through a zero-volt source the
+    /// translation inserts, as the host's `%i` input does.
+    SensedCurrent { pos: String, neg: String },
+    /// The current through an existing branch, as `%vnam` reads it.
+    Branch(String),
+}
+
+/// How a port drives its nodes.
+#[derive(Clone, Debug)]
+enum Drive {
+    /// An ideal voltage source from `pos` to `neg`.
+    Voltage { pos: String, neg: String },
+    /// A current from `pos` through the source to `neg`.
+    Current { pos: String, neg: String },
+}
+
+/// The A-card's ports as port coercion assigned them, read by name.
+struct Ports<'a> {
+    specs: &'a [PortSpec],
+    connections: &'a [PortConnection],
+    names: &'a PortNames,
+}
+
+impl Ports<'_> {
+    fn connection(&self, port: &str) -> Option<(&PortSpec, &PortConnection)> {
+        self.specs
+            .iter()
+            .zip(self.connections)
+            .find(|(spec, _)| spec.name.eq_ignore_ascii_case(port))
+    }
+
+    /// The signal a scalar input port reads, or `None` for a connection no
+    /// translation reproduces.
+    fn input(&self, port: &str) -> Option<Signal> {
+        let (spec, connection) = self.connection(port)?;
+        let name = |node: &usize| self.names.name(*node);
+        match connection {
+            PortConnection::Analog(node) if voltage_type(spec.default_type) => {
+                Some(Signal::Voltage {
+                    pos: name(node),
+                    neg: "0".to_string(),
+                })
+            }
+            PortConnection::Differential(pos, neg) if voltage_type(spec.default_type) => {
+                Some(Signal::Voltage {
+                    pos: name(pos),
+                    neg: name(neg),
+                })
+            }
+            PortConnection::CurrentProbe { pos, neg, .. } => Some(Signal::SensedCurrent {
+                pos: name(pos),
+                neg: name(neg),
+            }),
+            PortConnection::NamedBranchCurrent { source_name, .. } => {
+                Some(Signal::Branch(source_name.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    /// The signals a vector input port reads, in order.
+    fn vector_input(&self, port: &str) -> Option<Vec<Signal>> {
+        let (spec, connection) = self.connection(port)?;
+        let name = |node: &usize| self.names.name(*node);
+        match connection {
+            PortConnection::AnalogVector(nodes) if voltage_type(spec.default_type) => Some(
+                nodes
+                    .iter()
+                    .map(|node| Signal::Voltage {
+                        pos: name(node),
+                        neg: "0".to_string(),
+                    })
+                    .collect(),
+            ),
+            PortConnection::TypedAnalogVector(entries) => entries
+                .iter()
+                .map(|entry| match entry {
+                    AnalogInputConnection::Node(node) if voltage_type(spec.default_type) => {
+                        Some(Signal::Voltage {
+                            pos: name(node),
+                            neg: "0".to_string(),
+                        })
+                    }
+                    AnalogInputConnection::Differential(pos, neg) => Some(Signal::Voltage {
+                        pos: name(pos),
+                        neg: name(neg),
+                    }),
+                    AnalogInputConnection::CurrentProbe { pos, neg, .. } => {
+                        Some(Signal::SensedCurrent {
+                            pos: name(pos),
+                            neg: name(neg),
+                        })
+                    }
+                    AnalogInputConnection::NamedBranchCurrent { source_name, .. } => {
+                        Some(Signal::Branch(source_name.clone()))
+                    }
+                    _ => None,
+                })
+                .collect(),
+            _ => None,
+        }
+    }
+
+    /// How a scalar output port drives its nodes.
+    fn output(&self, port: &str) -> Option<Drive> {
+        let (spec, connection) = self.connection(port)?;
+        let name = |node: &usize| self.names.name(*node);
+        match connection {
+            PortConnection::Analog(node) if voltage_type(spec.default_type) => {
+                Some(Drive::Voltage {
+                    pos: name(node),
+                    neg: "0".to_string(),
+                })
+            }
+            PortConnection::Analog(node) if current_type(spec.default_type) => {
+                Some(Drive::Current {
+                    pos: name(node),
+                    neg: "0".to_string(),
+                })
+            }
+            PortConnection::VoltageOutput { pos, neg } => Some(Drive::Voltage {
+                pos: name(pos),
+                neg: name(neg),
+            }),
+            PortConnection::CurrentOutput { pos, neg } => Some(Drive::Current {
+                pos: name(pos),
+                neg: name(neg),
+            }),
+            _ => None,
+        }
+    }
+}
+
+impl Ports<'_> {
+    /// `value`, or the refusal for a port connected in a way no native
+    /// element reads. The code model's port declarations admit none today;
+    /// this keeps a future port type from being dropped unseen.
+    fn require<T>(
+        &self,
+        owner: &str,
+        model: &str,
+        port: &str,
+        value: Option<T>,
+    ) -> Result<T, SimulationError> {
+        value.ok_or_else(|| {
+            let reason = match self.connection(port).map(|(_, connection)| connection) {
+                Some(PortConnection::Digital(_) | PortConnection::DigitalInverted(_)) => {
+                    "is connected to a digital node, which no analog element reads"
+                }
+                Some(PortConnection::Real(_) | PortConnection::RealVector(_)) => {
+                    "is connected to a real-valued node, which no analog element reads"
+                }
+                Some(PortConnection::Null) | None => "is not connected",
+                Some(_) => "has a connection type no analog element reads",
+            };
+            SimulationError::Circuit(format!(
+                "XSPICE instance '{owner}' ({model}) cannot be simulated: its port '{port}' \
+                 {reason}"
+            ))
+        })
+    }
+
+    /// The two nodes a single-node conductance port connects, as `%g` does.
+    fn conductance_node(&self, port: &str) -> Option<String> {
+        match self.connection(port)? {
+            (spec, PortConnection::Analog(node)) if spec.default_type == PortType::Conductance => {
+                Some(self.names.name(*node))
+            }
+            _ => None,
+        }
+    }
+
+    /// The nodes of a hybrid port: its output drives `pos` to `neg`, and the
+    /// current through that same branch is its input.
+    fn hybrid(&self, port: &str) -> Option<(String, String)> {
+        match self.connection(port)? {
+            (_, PortConnection::Hybrid { pos, neg, .. }) => {
+                Some((self.names.name(*pos), self.names.name(*neg)))
+            }
+            _ => None,
+        }
+    }
+}
+
+fn voltage_type(port_type: PortType) -> bool {
+    matches!(port_type, PortType::Voltage | PortType::DifferentialVoltage)
+}
+
+fn current_type(port_type: PortType) -> bool {
+    matches!(port_type, PortType::Current | PortType::DifferentialCurrent)
+}
+
+/// What a controlled source reads.
+#[derive(Clone, Debug)]
+enum Control {
+    Voltage(String, String),
+    Branch(String),
+}
+
+/// Builds one A-card's native elements and names them.
+struct Emitter<'a> {
+    owner: &'a str,
+    model_type: &'static str,
+    elements: Vec<Element>,
+    counters: HashMap<&'static str, usize>,
+    /// The rational transfer an `s_xfer` realizes.
+    transfer: Option<TranslatedTransfer>,
+}
+
+impl<'a> Emitter<'a> {
+    fn new(owner: &'a str, model_type: &'static str) -> Self {
+        Self {
+            owner,
+            model_type,
+            elements: Vec::new(),
+            counters: HashMap::new(),
+            transfer: None,
+        }
+    }
+
+    /// `{owner}.__{role}{n}`, with `n` counting this role's names.
+    fn hidden_name(&mut self, role: &'static str) -> String {
+        let count = self.counters.entry(role).or_insert(0);
+        *count += 1;
+        format!("{}.__{role}{count}", self.owner)
+    }
+
+    fn push(
+        &mut self,
+        name: String,
+        nodes: Vec<String>,
+        kind: ElementKind,
+        role: CodeModelTranslationRole,
+    ) {
+        self.elements.push(Element {
+            name,
+            kind,
+            nodes,
+            provenance: ElementProvenance::TranslatedCodeModel {
+                owner: self.owner.to_string(),
+                model_type: self.model_type.to_string(),
+                role,
+            },
+        });
+    }
+
+    /// The control that reads `signal`, inserting the zero-volt source a
+    /// sensed current flows through.
+    fn control(&mut self, signal: &Signal) -> Control {
+        match signal {
+            Signal::Voltage { pos, neg } => Control::Voltage(pos.clone(), neg.clone()),
+            Signal::Branch(name) => Control::Branch(name.clone()),
+            Signal::SensedCurrent { pos, neg } => {
+                let name = self.hidden_name("sense");
+                self.push(
+                    name.clone(),
+                    vec![pos.clone(), neg.clone()],
+                    ElementKind::VoltageSource(SourceSpec::Dc(0.0)),
+                    CodeModelTranslationRole::Helper,
+                );
+                Control::Branch(name)
+            }
+        }
+    }
+
+    /// Drive `output` with `Σ gain·control + constant`: a voltage as a series
+    /// chain of controlled voltage sources and a constant one, a current as
+    /// parallel controlled current sources and a constant one. The first
+    /// element is the principal.
+    fn drive_linear(&mut self, output: &Drive, terms: &[(Control, f64)], constant: f64) {
+        let constant_stage = constant != 0.0 || terms.is_empty();
+        let stages = terms.len() + usize::from(constant_stage);
+        match output {
+            Drive::Voltage { pos, neg } => {
+                let mut from = pos.clone();
+                for stage in 0..stages {
+                    let to = if stage + 1 == stages {
+                        neg.clone()
+                    } else {
+                        self.hidden_name("sum")
+                    };
+                    let kind = match terms.get(stage) {
+                        Some((Control::Voltage(cp, cn), gain)) => ElementKind::Vcvs {
+                            gain: *gain,
+                            gain_expr: None,
+                            control_nodes: (cp.clone(), cn.clone()),
+                        },
+                        Some((Control::Branch(branch), gain)) => ElementKind::Ccvs {
+                            transresistance: *gain,
+                            transresistance_expr: None,
+                            control_element: branch.clone(),
+                        },
+                        None => ElementKind::VoltageSource(SourceSpec::Dc(constant)),
+                    };
+                    let (name, role) = self.stage_name(stage, terms.get(stage).is_none());
+                    self.push(name, vec![from, to.clone()], kind, role);
+                    from = to;
+                }
+            }
+            Drive::Current { pos, neg } => {
+                for stage in 0..stages {
+                    let kind = match terms.get(stage) {
+                        Some((Control::Voltage(cp, cn), gain)) => ElementKind::Vccs {
+                            transconductance: *gain,
+                            transconductance_expr: None,
+                            multiplicity: SourceMultiplicity::default(),
+                            control_nodes: (cp.clone(), cn.clone()),
+                        },
+                        Some((Control::Branch(branch), gain)) => ElementKind::Cccs {
+                            gain: *gain,
+                            gain_expr: None,
+                            control_element: branch.clone(),
+                        },
+                        None => ElementKind::CurrentSource(SourceSpec::Dc(constant)),
+                    };
+                    let (name, role) = self.stage_name(stage, terms.get(stage).is_none());
+                    self.push(name, vec![pos.clone(), neg.clone()], kind, role);
+                }
+            }
+        }
+    }
+
+    fn stage_name(&mut self, stage: usize, constant: bool) -> (String, CodeModelTranslationRole) {
+        if stage == 0 {
+            (self.owner.to_string(), CodeModelTranslationRole::Principal)
+        } else if constant {
+            (self.hidden_name("offset"), CodeModelTranslationRole::Helper)
+        } else {
+            (self.hidden_name("stage"), CodeModelTranslationRole::Helper)
+        }
+    }
+}
+
+fn node_names(elements: &[Element]) -> HashSet<String> {
+    elements
+        .iter()
+        .flat_map(|element| element.nodes.iter())
+        .map(|node| node.to_ascii_lowercase())
+        .collect()
+}
+
+/// A node the translation adds must not be one the deck already names.
+fn reject_hidden_node_collisions(
+    native: &[Element],
+    authored: &HashSet<String>,
+) -> Result<(), SimulationError> {
+    for element in native {
+        let ElementProvenance::TranslatedCodeModel { owner, .. } = &element.provenance else {
+            continue;
+        };
+        let private = format!("{}.__", owner.to_ascii_lowercase());
+        for node in &element.nodes {
+            let node = node.to_ascii_lowercase();
+            if node.starts_with(&private) && authored.contains(&node) {
+                return Err(SimulationError::Circuit(format!(
+                    "XSPICE instance '{owner}' needs a private node '{node}', which the deck \
+                     already uses"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+//=============================================================================
+// Translations
+//=============================================================================
+
+/// `gain`: out = gain·(in + in_offset) + out_offset.
+fn translate_gain(
+    emitter: &mut Emitter<'_>,
+    ports: &Ports<'_>,
+    instance: &XspiceInstance,
+) -> Result<(), SimulationError> {
+    let input = ports.require(emitter.owner, "gain", "in", ports.input("in"))?;
+    let output = ports.require(emitter.owner, "gain", "out", ports.output("out"))?;
+    let gain = instance.param("gain");
+    let constant = gain * instance.param("in_offset") + instance.param("out_offset");
+    let control = emitter.control(&input);
+    emitter.drive_linear(&output, &[(control, gain)], constant);
+    Ok(())
+}
+
+/// `summer`: out = out_gain·Σ in_gain[i]·(in[i] + in_offset[i]) + out_offset.
+/// An authored `in_gain` or `in_offset` has the input's width (the code
+/// model's `init` checks it); an empty one is the broadcast default.
+fn translate_summer(
+    emitter: &mut Emitter<'_>,
+    ports: &Ports<'_>,
+    instance: &XspiceInstance,
+) -> Result<(), SimulationError> {
+    let inputs = ports.require(emitter.owner, "summer", "in", ports.vector_input("in"))?;
+    let output = ports.require(emitter.owner, "summer", "out", ports.output("out"))?;
+    let in_gain = instance.real_vector_param("in_gain").unwrap_or(&[]);
+    let in_offset = instance.real_vector_param("in_offset").unwrap_or(&[]);
+    for (name, values) in [("in_gain", in_gain), ("in_offset", in_offset)] {
+        if let Some(index) = values.iter().position(|value| !value.is_finite()) {
+            return Err(SimulationError::Circuit(format!(
+                "XSPICE instance '{}' (summer): {name}[{index}] is not a finite number",
+                emitter.owner
+            )));
+        }
+    }
+    let out_gain = instance.param("out_gain");
+    let mut terms = Vec::with_capacity(inputs.len());
+    let mut offset = 0.0;
+    for (index, input) in inputs.iter().enumerate() {
+        let gain = in_gain.get(index).copied().unwrap_or(1.0);
+        offset += gain * in_offset.get(index).copied().unwrap_or(0.0);
+        let control = emitter.control(input);
+        terms.push((control, out_gain * gain));
+    }
+    emitter.drive_linear(
+        &output,
+        &terms,
+        out_gain * offset + instance.param("out_offset"),
+    );
+    Ok(())
+}
+
+/// `potentiometer`: a resistor from `r0` to the wiper and one from the wiper
+/// to `r1`, split by the position (clamped inside the track) linearly or by
+/// ngspice's log law r/10^(position·log_multiplier). Code models are
+/// noiseless, so both resistors are.
+fn translate_potentiometer(
+    emitter: &mut Emitter<'_>,
+    ports: &Ports<'_>,
+    instance: &XspiceInstance,
+) -> Result<(), SimulationError> {
+    let owner = emitter.owner;
+    let r0 = ports.require(owner, "potentiometer", "r0", ports.conductance_node("r0"))?;
+    let wiper = ports.require(
+        owner,
+        "potentiometer",
+        "wiper",
+        ports.conductance_node("wiper"),
+    )?;
+    let r1 = ports.require(owner, "potentiometer", "r1", ports.conductance_node("r1"))?;
+    let position = instance.param("position");
+    let position = if position <= 0.0 {
+        1.0e-9
+    } else if position >= 1.0 {
+        0.999_999_999
+    } else {
+        position
+    };
+    let resistance = instance.param("r");
+    let lower = if instance.param("log") > 0.5 {
+        resistance / 10.0_f64.powf(position * instance.param("log_multiplier"))
+    } else {
+        position * resistance
+    };
+    let upper = resistance - lower;
+    for (name, role, nodes, value) in [
+        (
+            emitter.owner.to_string(),
+            CodeModelTranslationRole::Principal,
+            vec![r0, wiper.clone()],
+            lower,
+        ),
+        (
+            emitter.hidden_name("upper"),
+            CodeModelTranslationRole::Helper,
+            vec![wiper, r1],
+            upper,
+        ),
+    ] {
+        emitter.push(name, nodes, noiseless_resistor(value), role);
+    }
+    Ok(())
+}
+
+fn noiseless_resistor(value: f64) -> ElementKind {
+    ElementKind::Resistor {
+        value,
+        value_expr: None,
+        model: None,
+        instance_params: vec![("NOISY".to_string(), 0.0)],
+        deferred_params: Vec::new(),
+    }
+}
+
+/// `cmeter` and `lmeter`: the output is a constant, the gain times the
+/// capacitance or inductance the build measured at the input node.
+fn translate_meter(
+    emitter: &mut Emitter<'_>,
+    ports: &Ports<'_>,
+    instance: &XspiceInstance,
+) -> Result<(), SimulationError> {
+    let model = emitter.model_type;
+    let output = ports.require(emitter.owner, model, "out", ports.output("out"))?;
+    let value = instance.param("gain")
+        * instance.param(crate::xspice::models::XTRADEV_METER_MEASURED_VALUE_PARAM);
+    if !value.is_finite() {
+        return Err(SimulationError::Circuit(format!(
+            "XSPICE instance '{}' ({model}): its gain times the value it measures is not a \
+             finite number",
+            emitter.owner
+        )));
+    }
+    emitter.drive_linear(&output, &[], value);
+    Ok(())
+}
+
+/// `s_xfer`: the code model's controller-canonical realization, balanced so
+/// that every value it stamps sits near 1.
+///
+/// The code model realizes N(s/ω_d)/D(s/ω_d) (coefficients authored from the
+/// highest power down) on states x_k with x_k' = x_{k+1} below the top and
+/// x_{n-1}' = g'·u − Σ a_k x_k, u = in + in_offset, a_k = d_k ω_d^{n-k}/d_n,
+/// g' = gain·ω_d^n/d_n; `int_ic` holds those states. Its output is
+/// Σ c_k x_k + b_n g' u with b_k = n_k ω_d^{-k} and c_k = b_k − b_n a_k.
+///
+/// This realization keeps the states, scaled: z_k = λ·Ω^{-k}·x_k, with each
+/// integrator a 1/Ω capacitor. Ω and λ are powers of two, so the scaling
+/// itself rounds nothing: Ω is the geometric mean of the nonzero poles'
+/// magnitudes, and λ balances the input feed against the output taps. A
+/// factor s^m common to numerator and denominator is cancelled first: its m
+/// lowest states feed nothing and nothing reads them, so their `int_ic`
+/// cannot change any answer. A transfer that is identically zero drives zero.
+/// Only a value still outside the double range after balancing is refused,
+/// by name.
+fn translate_s_xfer(
+    emitter: &mut Emitter<'_>,
+    ports: &Ports<'_>,
+    instance: &XspiceInstance,
+) -> Result<(), SimulationError> {
+    let input = ports.require(emitter.owner, "s_xfer", "in", ports.input("in"))?;
+    let output = ports.require(emitter.owner, "s_xfer", "out", ports.output("out"))?;
+    // `init` has refused non-finite coefficients, a numerator longer than
+    // the denominator, a zero leading denominator coefficient and a zero or
+    // non-finite denormalized_freq, in the code model's words.
+    let numerator = instance.real_vector_param("num_coeff").unwrap_or(&[]);
+    let denominator = instance.real_vector_param("den_coeff").unwrap_or(&[]);
+    let gain = instance.param("gain");
+    let in_offset = instance.param("in_offset");
+    let order = denominator.len() - 1;
+    let den: Vec<f64> = denominator.iter().rev().copied().collect();
+    let num: Vec<f64> = (0..=order)
+        .map(|power| {
+            numerator
+                .len()
+                .checked_sub(1 + power)
+                .map_or(0.0, |index| numerator[index])
+        })
+        .collect();
+    let owner = emitter.owner.to_string();
+    let refuse = |what: &str| {
+        SimulationError::Circuit(format!(
+            "XSPICE instance '{owner}' (s_xfer) cannot be realized: {what} is outside the \
+             double-precision range even after its transfer is balanced"
+        ))
+    };
+    let normal = |value: Scaled, what: &str| value.normal().ok_or_else(|| refuse(what));
+    // A current-probe input is a zero-volt branch whatever the transfer.
+    let control = emitter.control(&input);
+    if gain == 0.0 || num.iter().all(|&coefficient| coefficient == 0.0) {
+        emitter.drive_linear(&output, &[], 0.0);
+        return Ok(());
+    }
+    let lowest = |coefficients: &[f64]| coefficients.iter().position(|&value| value != 0.0);
+    let common = lowest(&num)
+        .unwrap_or(order)
+        .min(lowest(&den).unwrap_or(order));
+    let leading = Scaled::new(den[order]);
+    let feedthrough = Scaled::new(gain).mul(Scaled::new(num[order])).div(leading);
+    let num_name = |power: usize| match numerator.len().checked_sub(1 + power) {
+        Some(index) => format!("num_coeff[{index}]"),
+        None => "num_coeff".to_string(),
+    };
+    if common == order {
+        // A constant quotient, after any common power of s.
+        let direct = normal(feedthrough, "gain × num_coeff / den_coeff")?;
+        let constant = normal(feedthrough.mul(Scaled::new(in_offset)), "in_offset")?;
+        emitter.drive_linear(&output, &[(control, direct)], constant);
+        return Ok(());
+    }
+    let frequency = Scaled::new(instance.param("denormalized_freq"));
+    // Ω: the geometric mean of the nonzero poles' magnitudes, |a_j|^(1/(n−j))
+    // for the lowest nonzero a_j; with every pole at the origin, |ω_d|.
+    let scale_log2 = match (common..order).find(|&power| den[power] != 0.0) {
+        Some(power) => {
+            frequency.log2_abs()
+                + (Scaled::new(den[power]).log2_abs() - leading.log2_abs()) / (order - power) as f64
+        }
+        None => frequency.log2_abs(),
+    };
+    // Held where both Ω and the 1/Ω capacitance are normal doubles; past
+    // that the poles' own values carry the rest of the scale.
+    let scale_exponent = (scale_log2.round() as i64).clamp(-1022, 1022);
+    let omega_scale = normal(Scaled::power_of_two(scale_exponent), "denormalized_freq")?;
+    let capacitance = normal(Scaled::power_of_two(-scale_exponent), "denormalized_freq")?;
+    let rho = frequency.mul(Scaled::power_of_two(-scale_exponent));
+    let power_of = |base: Scaled, exponent: usize| {
+        (0..exponent).fold(Scaled::new(1.0), |product, _| product.mul(base))
+    };
+    // ã_k = (d_k/d_n)·ρ^{n−k}, monic.
+    let feedback: Vec<Scaled> = (common..=order)
+        .map(|power| {
+            Scaled::new(den[power])
+                .div(leading)
+                .mul(power_of(rho, order - power))
+        })
+        .collect();
+    // c_k·Ω^k = ρ^{-k}·(n_k − n_n·d_k/d_n): the output weights before λ.
+    let mut weights = Vec::with_capacity(order - common);
+    for power in common..order {
+        let correction = Scaled::new(num[order])
+            .mul(Scaled::new(den[power]))
+            .div(leading);
+        let difference = Scaled::new(num[power]).add(correction.neg());
+        weights.push(difference.div(power_of(rho, power)));
+    }
+    let input_weight = Scaled::new(gain).div(leading).mul(power_of(rho, order));
+    let direct = normal(feedthrough, "gain × num_coeff[0] / den_coeff[0]")?;
+    // Every product γ·ĉ_k is a coefficient of the balanced transfer itself.
+    for weight in &weights {
+        normal(weight.mul(input_weight), "gain × num_coeff")?;
+    }
+    let tap_log2 = weights
+        .iter()
+        .filter(|weight| !weight.is_zero())
+        .map(|weight| weight.log2_abs())
+        .fold(f64::NEG_INFINITY, f64::max);
+    // A numerator that is the feedthrough times the denominator reads no
+    // state; its states still run, as the code model's do.
+    let lambda_exponent = if tap_log2.is_finite() {
+        (0.5 * (tap_log2 - input_weight.log2_abs())).round() as i64
+    } else {
+        (-input_weight.log2_abs()).round() as i64
+    };
+    let lambda = Scaled::power_of_two(lambda_exponent);
+    let top_gain = normal(input_weight.mul(lambda), "gain")?;
+    let int_ic = instance.real_vector_param("int_ic").unwrap_or(&[]);
+    let states: Vec<String> = (common..order)
+        .map(|_| emitter.hidden_name("state"))
+        .collect();
+    for (state, power) in states.iter().zip(common..order) {
+        let ic = int_ic.get(order - 1 - power).copied().unwrap_or(0.0);
+        let held = normal(
+            lambda
+                .mul(Scaled::power_of_two(-scale_exponent * power as i64))
+                .mul(Scaled::new(ic)),
+            &format!("int_ic[{}]", order - 1 - power),
+        )?;
+        let name = emitter.hidden_name("integrator");
+        emitter.push(
+            name,
+            vec![state.clone(), "0".to_string()],
+            ElementKind::Capacitor {
+                value: capacitance,
+                value_expr: None,
+                initial_voltage: Some(held),
+                model: None,
+                instance_params: Vec::new(),
+                deferred_params: Vec::new(),
+            },
+            CodeModelTranslationRole::HeldState,
+        );
+    }
+    // Each state's derivative is a current into its capacitor.
+    let feed = |emitter: &mut Emitter<'_>, state: &str, control: Control, gain: f64| {
+        let name = emitter.hidden_name("feed");
+        let kind = match control {
+            Control::Voltage(cp, cn) => ElementKind::Vccs {
+                transconductance: gain,
+                transconductance_expr: None,
+                multiplicity: SourceMultiplicity::default(),
+                control_nodes: (cp, cn),
+            },
+            Control::Branch(branch) => ElementKind::Cccs {
+                gain,
+                gain_expr: None,
+                control_element: branch,
+            },
+        };
+        emitter.push(
+            name,
+            vec!["0".to_string(), state.to_string()],
+            kind,
+            CodeModelTranslationRole::Helper,
+        );
+    };
+    for pair in states.windows(2) {
+        feed(
+            emitter,
+            &pair[0],
+            Control::Voltage(pair[1].clone(), "0".to_string()),
+            1.0,
+        );
+    }
+    let top = &states[states.len() - 1];
+    feed(emitter, top, control.clone(), top_gain);
+    let top_offset = normal(
+        input_weight.mul(lambda).mul(Scaled::new(in_offset)),
+        "in_offset",
+    )?;
+    if top_offset != 0.0 {
+        let name = emitter.hidden_name("feed");
+        emitter.push(
+            name,
+            vec!["0".to_string(), top.clone()],
+            ElementKind::CurrentSource(SourceSpec::Dc(top_offset)),
+            CodeModelTranslationRole::Helper,
+        );
+    }
+    let mut denominator = Vec::with_capacity(feedback.len());
+    for (index, coefficient) in feedback.iter().enumerate() {
+        let power = common + index;
+        let value = normal(*coefficient, &format!("den_coeff[{}]", order - power))?;
+        denominator.push(value);
+        if power < order && value != 0.0 {
+            feed(
+                emitter,
+                top,
+                Control::Voltage(states[index].clone(), "0".to_string()),
+                -value,
+            );
+        }
+    }
+    let mut terms = Vec::with_capacity(weights.len() + 1);
+    for (index, weight) in weights.iter().enumerate() {
+        let tap = normal(weight.div(lambda), &num_name(common + index))?;
+        if tap != 0.0 {
+            terms.push((
+                Control::Voltage(states[index].clone(), "0".to_string()),
+                tap,
+            ));
+        }
+    }
+    if direct != 0.0 {
+        terms.push((control, direct));
+    }
+    let constant = normal(feedthrough.mul(Scaled::new(in_offset)), "in_offset")?;
+    emitter.drive_linear(&output, &terms, constant);
+    emitter.transfer = Some(TranslatedTransfer {
+        owner,
+        denominator,
+        frequency_scale: omega_scale,
+        input_gain: top_gain,
+    });
+    Ok(())
+}
+
+/// A value as m·2^e, m in [0.5, 1), so the products a balanced transfer
+/// stamps are formed exactly as their factors allow, without an
+/// intermediate overflowing or underflowing before the product does.
+#[derive(Clone, Copy, Debug)]
+struct Scaled {
+    mantissa: f64,
+    exponent: i64,
+}
+
+impl Scaled {
+    /// `value`; a non-finite one is beyond every range.
+    fn new(value: f64) -> Self {
+        if !value.is_finite() {
+            return Self {
+                mantissa: 0.5,
+                exponent: 1 << 20,
+            };
+        }
+        if value == 0.0 {
+            return Self {
+                mantissa: 0.0,
+                exponent: 0,
+            };
+        }
+        // A subnormal is scaled into the normal range first, exactly.
+        let (value, shift) = if value.abs() < f64::MIN_POSITIVE {
+            (value * 2f64.powi(64), -64)
+        } else {
+            (value, 0)
+        };
+        let bits = value.to_bits();
+        let biased = ((bits >> 52) & 0x7ff) as i64;
+        let mantissa = f64::from_bits((bits & !(0x7ff << 52)) | (1022 << 52));
+        Self {
+            mantissa,
+            exponent: biased - 1022 + shift,
+        }
+    }
+
+    fn power_of_two(exponent: i64) -> Self {
+        Self {
+            mantissa: 0.5,
+            exponent: exponent + 1,
+        }
+    }
+
+    fn renormalized(mantissa: f64, exponent: i64) -> Self {
+        let scaled = Self::new(mantissa);
+        Self {
+            mantissa: scaled.mantissa,
+            exponent: if mantissa == 0.0 {
+                0
+            } else {
+                scaled.exponent + exponent
+            },
+        }
+    }
+
+    fn mul(self, other: Self) -> Self {
+        Self::renormalized(
+            self.mantissa * other.mantissa,
+            self.exponent + other.exponent,
+        )
+    }
+
+    /// `self / other`, `other` nonzero.
+    fn div(self, other: Self) -> Self {
+        Self::renormalized(
+            self.mantissa / other.mantissa,
+            self.exponent - other.exponent,
+        )
+    }
+
+    /// `self + other`, rounded once.
+    fn add(self, other: Self) -> Self {
+        if self.is_zero() {
+            return other;
+        }
+        if other.is_zero() {
+            return self;
+        }
+        let top = self.exponent.max(other.exponent);
+        // A term more than 2^1000 below the other is below its rounding.
+        let aligned = |value: Self| match value.exponent - top {
+            shift if shift < -1000 => 0.0,
+            shift => value.mantissa * 2f64.powi(shift as i32),
+        };
+        Self::renormalized(aligned(self) + aligned(other), top)
+    }
+
+    fn neg(self) -> Self {
+        Self {
+            mantissa: -self.mantissa,
+            exponent: self.exponent,
+        }
+    }
+
+    fn is_zero(self) -> bool {
+        self.mantissa == 0.0
+    }
+
+    fn log2_abs(self) -> f64 {
+        self.mantissa.abs().log2() + self.exponent as f64
+    }
+
+    /// The value as a double, when it is zero or a normal finite double.
+    fn normal(self) -> Option<f64> {
+        if self.is_zero() {
+            return Some(0.0);
+        }
+        // |value| lies in [2^(e−1), 2^e): normal from e − 1 = −1022, finite to
+        // e = 1024. (2m)·2^(e−1) is exact, 2m in [1, 2).
+        let exponent = self.exponent - 1;
+        if !(-1022..=1023).contains(&exponent) {
+            return None;
+        }
+        Some(2.0 * self.mantissa * f64::from_bits(((exponent + 1023) as u64) << 52))
+    }
+}
+
+/// `lcouple`: the winding port `l` is a voltage source whose current drives
+/// the magnetic port `mmf_out` as num_turns·i, and whose voltage is
+/// num_turns·dΦ/dt for the flux Φ the magnetic port carries (ngspice reads
+/// it as minus that port's current). An inductor of num_turns henries
+/// fed with −i(mmf_out) gives that voltage on a private node, zero at DC as
+/// ngspice's is.
+fn translate_lcouple(
+    emitter: &mut Emitter<'_>,
+    ports: &Ports<'_>,
+    instance: &XspiceInstance,
+) -> Result<(), SimulationError> {
+    let (l_pos, l_neg) = ports.require(emitter.owner, "lcouple", "l", ports.hybrid("l"))?;
+    let (m_pos, m_neg) =
+        ports.require(emitter.owner, "lcouple", "mmf_out", ports.hybrid("mmf_out"))?;
+    let turns = instance.param("num_turns");
+    let flux = emitter.hidden_name("flux");
+    let owner = emitter.owner.to_string();
+    emitter.push(
+        owner.clone(),
+        vec![l_pos, l_neg],
+        ElementKind::Vcvs {
+            gain: 1.0,
+            gain_expr: None,
+            control_nodes: (flux.clone(), "0".to_string()),
+        },
+        CodeModelTranslationRole::Principal,
+    );
+    let mmf = emitter.hidden_name("mmf");
+    emitter.push(
+        mmf.clone(),
+        vec![m_pos, m_neg],
+        ElementKind::Ccvs {
+            transresistance: turns,
+            transresistance_expr: None,
+            control_element: owner,
+        },
+        CodeModelTranslationRole::Helper,
+    );
+    let drive = emitter.hidden_name("drive");
+    emitter.push(
+        drive,
+        vec!["0".to_string(), flux.clone()],
+        ElementKind::Cccs {
+            gain: -1.0,
+            gain_expr: None,
+            control_element: mmf,
+        },
+        CodeModelTranslationRole::Helper,
+    );
+    let winding = emitter.hidden_name("winding");
+    emitter.push(
+        winding,
+        vec![flux, "0".to_string()],
+        ElementKind::Inductor {
+            value: turns,
+            value_expr: None,
+            initial_current: None,
+            model: None,
+            instance_params: Vec::new(),
+            deferred_params: Vec::new(),
+        },
+        CodeModelTranslationRole::Helper,
+    );
+    Ok(())
+}
+
+/// The speed the code models' lines propagate at, in m/s.
+const SPEED_OF_LIGHT: f64 = 299_792_458.0;
+
+/// `tline` without attenuation: the native lossless line, of impedance `z`
+/// and delay l/c0, between the two hybrid ports.
+///
+/// ngspice's own transient couples the two ends instantly before one time of
+/// flight and reads its history at or after t − τ without interpolating; the
+/// native line does neither. A lossy line (`a` > 0) stays on the code model
+/// until the native lossy line's operating point includes its conductance.
+/// A line whose voltage-sense ports are not its own terminals is no line,
+/// and is refused.
+fn translate_tline(
+    emitter: &mut Emitter<'_>,
+    ports: &Ports<'_>,
+    instance: &XspiceInstance,
+) -> Result<bool, SimulationError> {
+    if instance.param("a") != 0.0 {
+        return Ok(false);
+    }
+    let (p1, n1) = ports.require(emitter.owner, "tline", "in", ports.hybrid("in"))?;
+    let (p2, n2) = ports.require(emitter.owner, "tline", "out", ports.hybrid("out"))?;
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    match (ports.input("V1sens"), ports.input("V2sens")) {
+        (
+            Some(Signal::Voltage { pos: s1p, neg: s1n }),
+            Some(Signal::Voltage { pos: s2p, neg: s2n }),
+        ) if same(&s1p, &p1) && same(&s1n, &n1) && same(&s2p, &p2) && same(&s2n, &n2) => {}
+        _ => {
+            return Err(SimulationError::Circuit(format!(
+                "XSPICE instance '{}' (tline): its voltage-sense ports V1sens and V2sens must \
+                 connect to its own in and out terminals",
+                emitter.owner
+            )));
+        }
+    }
+    let owner = emitter.owner.to_string();
+    emitter.push(
+        owner,
+        vec![p1, n1, p2, n2],
+        ElementKind::TransmissionLine {
+            z0: Some(instance.param("z")),
+            td: Some(instance.param("l") / SPEED_OF_LIGHT),
+            freq: None,
+            nl: None,
+            model: None,
+            deferred_params: Vec::new(),
+        },
+        CodeModelTranslationRole::Principal,
+    );
+    Ok(true)
+}

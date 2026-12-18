@@ -435,15 +435,29 @@ pub fn analyze_dc_ground_paths_with_ic_modes<'a>(
                 | crate::netlist::ElementProvenance::GeneratedFrequencyResponseOutput { .. }
                 | crate::netlist::ElementProvenance::GeneratedVariableDelay { .. }
         );
+        // A translated code model's own nodes are as private as a
+        // realization's: their operating point is set by the translation's
+        // equations, a held integrator state among them.
+        let translation_private = match &element.provenance {
+            crate::netlist::ElementProvenance::TranslatedCodeModel { owner, .. } => {
+                Some(format!("{owner}.__"))
+            }
+            _ => None,
+        };
         let model_specific_leads = refuse_model_specific_leads(element).is_err();
         if model_specific_leads {
             analysis_complete = false;
         }
-        for &index in &indices {
+        for (&index, terminal) in indices.iter().zip(&terminals) {
             if authored.len() <= index {
                 authored.resize(index + 1, false);
             }
-            authored[index] |= !synthesized;
+            let private = translation_private.as_deref().is_some_and(|prefix| {
+                terminal.len() > prefix.len()
+                    && terminal.is_char_boundary(prefix.len())
+                    && terminal[..prefix.len()].eq_ignore_ascii_case(prefix)
+            });
+            authored[index] |= !synthesized && !private;
             if model_specific_leads {
                 uncertain_nodes.push(index);
             }

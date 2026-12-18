@@ -52,7 +52,8 @@ fn rational_transfer_preserves_order_scaling_and_integrator_modes() {
         ("1", "1 2", -3.0, vec![6.0]),
         ("1", "1 0", 1.0, vec![0.0]),
         ("2", "4", 1.0, vec![]),
-        ("0", "1 -2", 1.0, vec![2.0]),
+        // A transfer that is identically zero is a zero source: no state.
+        ("0", "1 -2", 1.0, vec![]),
     ] {
         let netlist = transfer(&format!(
             "s_xfer(num_coeff=[{numerator}] den_coeff=[{denominator}] denormalized_freq={frequency})"
@@ -151,23 +152,33 @@ fn stb_feedback_moves_the_rational_pole_and_retains_hidden_instability() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
-fn rational_private_states_are_included_in_resource_limits() {
+fn private_states_are_included_in_resource_limits() {
     use rspice_core::{ResourceKind, SimulationError};
-    let netlist = transfer("s_xfer(num_coeff=[1] den_coeff=[1 3 2])");
-    let mut config = rspice_core::engine::SimulationConfig::default();
-    config.resource_limits.max_matrix_unknowns = 4;
-    let error = Engine::new(config).run_pole_spectrum(&netlist).unwrap_err();
-    assert!(
-        matches!(error, SimulationError::ResourceLimit(error) if error.resource == ResourceKind::MatrixUnknowns && error.requested == 6 && error.limit == 4),
-        "{error}"
-    );
-    let mut config = rspice_core::engine::SimulationConfig::default();
-    config.resource_limits.max_result_values = 4 * (8 * 4 + 1);
-    let error = Engine::new(config).run_pole_spectrum(&netlist).unwrap_err();
-    assert!(
-        matches!(error, SimulationError::ResourceLimit(error) if error.resource == ResourceKind::ResultValues && error.requested == 6 * (8 * 6 + 1)),
-        "{error}"
-    );
+    // Every unknown counts, a device's private states included. An idt()
+    // source: in, out and its integral state, and the branches of V1, B1 and
+    // the state's held initial condition. A translated second-order s_xfer:
+    // in, out and its two states, and the branches of V1, its output and its
+    // two states' held initial conditions.
+    let integral =
+        Netlist::parse("Integral state\nV1 in 0 0\nB1 out 0 V=idt(V(in))\nR1 out 0 1k\n.end\n")
+            .unwrap();
+    let rational = transfer("s_xfer(num_coeff=[1] den_coeff=[1 3 2])");
+    for (netlist, unknowns) in [(&integral, 6), (&rational, 8)] {
+        let mut config = rspice_core::engine::SimulationConfig::default();
+        config.resource_limits.max_matrix_unknowns = 4;
+        let error = Engine::new(config).run_pole_spectrum(netlist).unwrap_err();
+        assert!(
+            matches!(error, SimulationError::ResourceLimit(ref error) if error.resource == ResourceKind::MatrixUnknowns && error.requested == unknowns && error.limit == 4),
+            "{error}"
+        );
+        let mut config = rspice_core::engine::SimulationConfig::default();
+        config.resource_limits.max_result_values = 4 * (8 * 4 + 1);
+        let error = Engine::new(config).run_pole_spectrum(netlist).unwrap_err();
+        assert!(
+            matches!(error, SimulationError::ResourceLimit(ref error) if error.resource == ResourceKind::ResultValues && error.requested == unknowns * (8 * unknowns + 1)),
+            "{error}"
+        );
+    }
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]

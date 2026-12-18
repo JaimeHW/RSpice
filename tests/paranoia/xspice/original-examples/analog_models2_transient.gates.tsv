@@ -1,0 +1,30 @@
+# v(30) is the s_xfer Butterworth 1/(s^2 + 1.414214 s + 1) driven by v(2)'s
+# ramps. It is judged against the closed-form response, built from its poles
+# and the four PWL breakpoints (ODE residual 1.6e-14), at rows of the replayed
+# reference grid; the deck's other traces stay on the ngspice oracle.
+# ngspice-46 is 2.46e-3 off it at 0.3057 s and 2.96e-2 at 1.476 s: its
+# code model integrates its states with its own semi-implicit update, which
+# RSpice's code model copied. QSPICE, the same filter as a Laplace source on
+# the same PWL: 1.247560e-2 and 4.528419e-1 at its default tolerances,
+# 1.238036e-2 and 4.527550e-1 at a 1 ms step, closing on the closed form.
+# Each tolerance bounds RSpice's own integration error on this grid (steps up
+# to the deck's 0.1 s TSTEP, the breakpoints on it): backward Euler on the
+# first step, trapezoidal after, local errors h^2/2 |x''| and h^3/12 |x'''|
+# from the closed form's derivatives, carried to the row in absolute value
+# through each step's own update matrices, plus 2e-13 of round-off. The
+# deck's default reltol only sets the Newton test, which a linear circuit
+# meets at its first solve; on a replayed grid it selects no steps.
+v(30)	value	t=1.00000000000000006e-1	tol_abs=9.6e-7	ref=1.608574222742e-04
+v(30)	value	t=2.00000000000000011e-1	tol_abs=1.5e-5	ref=2.367718574433e-03
+v(30)	value	t=2.99999999999999989e-1	tol_abs=1.8e-5	ref=1.160892602622e-02
+v(30)	value	t=3.05692753934648509e-1	tol_abs=1.8e-5	ref=1.237819799068e-02
+v(30)	value	t=4.76475371974100392e-1	tol_abs=1.1e-4	ref=4.640166957657e-02
+v(30)	value	t=9.76475371974100392e-1	tol_abs=5.7e-4	ref=2.277593372739e-01
+v(30)	value	t=1.17647537197410101e0	tol_abs=7.0e-4	ref=3.169008220921e-01
+v(30)	value	t=1.47647537197410106e0	tol_abs=8.4e-4	ref=4.527516048143e-01
+v(30)	value	t=1.97647537197410106e0	tol_abs=8.9e-4	ref=6.597602664409e-01
+v(30)	value	t=2.97647537197410195e0	tol_abs=6.5e-4	ref=9.326649146199e-01
+v(30)	value	t=4.37647537197410141e0	tol_abs=3.0e-4	ref=1.042013308726e+00
+v(30)	value	t=4.97647537197409928e0	tol_abs=2.2e-4	ref=1.040538123239e+00
+v(30)	value	t=6.97647537197409218e0	tol_abs=8.4e-5	ref=1.007053699147e+00
+v(30)	value	t=1.00000000000000000e1	tol_abs=1.4e-5	ref=9.986718298249e-01

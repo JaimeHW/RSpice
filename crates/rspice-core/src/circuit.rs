@@ -70,7 +70,9 @@ pub use terminals::{BjtTerminalLayout, MosTerminalLayout};
 mod module_operating_points;
 pub(crate) mod module_variable_units;
 mod terminal_meters;
+mod translated_transfer;
 pub(crate) use terminal_meters::{VerilogATerminalMeter, VerilogAVariableReads};
+pub(crate) use translated_transfer::TranslatedTransfer;
 mod boundary_edges;
 pub(crate) mod dae;
 pub(crate) mod device_noise;
@@ -711,6 +713,17 @@ pub struct CircuitData {
     /// drops from the set any node no equation reaches, which takes the floor
     /// again (`Engine::settle_compact_model_private_nodes`).
     pub(crate) compact_model_private_nodes: HashSet<NodeId>,
+    /// The native elements that stand for translated XSPICE code models, by
+    /// uppercased name. They are a code model's insides, not devices of their
+    /// own, so the linearized `.sens` reports no row for them, as ngspice
+    /// reports none for a code model.
+    pub(crate) translated_code_model_elements: HashSet<String>,
+    /// The rational transfers translated `s_xfer` code models realize, so a
+    /// small-signal analysis names the instance whose pole it lands on.
+    pub(crate) translated_transfers: Vec<TranslatedTransfer>,
+    /// The translated A-cards whose ports connect node 0, for the ground
+    /// census of a deck that names no node 0.
+    pub(crate) translated_ground_referents: Vec<String>,
     /// The nodes the first operating-point assembly dropped from
     /// [`Self::compact_model_private_nodes`] because nothing reads their
     /// voltage, or `None` before that assembly; a node a later assembly's

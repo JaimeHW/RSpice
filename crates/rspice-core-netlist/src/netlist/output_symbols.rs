@@ -1925,6 +1925,15 @@ fn collect_output_element_nodes(element: &Element, nodes: &mut HashSet<String>) 
         // Every non-ground terminal on a state-derivative equation is an
         // implementation-owned state node. Ground is seeded independently.
         super::ElementProvenance::GeneratedDynamicStateDerivative { .. } => {}
+        // A translated code model's private nodes are named after it.
+        super::ElementProvenance::TranslatedCodeModel { owner, .. } => {
+            let private = format!("{}.__", owner.to_ascii_lowercase());
+            for node in &element.nodes {
+                if !node.to_ascii_lowercase().starts_with(&private) {
+                    nodes.insert(canonical_symbol(node));
+                }
+            }
+        }
         _ => {
             for node in &element.nodes {
                 nodes.insert(canonical_symbol(node));

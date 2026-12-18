@@ -254,6 +254,7 @@ impl AcLinearization {
         if circuit.matrix_size() == 0 {
             return Ok(());
         }
+        circuit.refuse_translated_transfers_at(2.0 * PI * frequency)?;
         circuit
             .prepare_behavioral_small_signal_at_frequency(&self.bias, frequency)
             .map_err(SimulationError::Circuit)?;

@@ -1,5 +1,4 @@
 //! Code-model arithmetic must retain representable responses and derivatives.
-use rspice_core::NoAbort;
 use rspice_core::xspice::{
     CmContext, CodeModel,
     models::{Divider, Multiplier, SXfer, Spice2Poly},
@@ -426,7 +425,7 @@ fn rational_transient_feedback_has_no_spurious_dc_algebraic_loop() {
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn rational_ac_retains_finite_quotients_beyond_intermediate_float_range() {
-    use rspice_core::{Complex64, Engine, Netlist};
+    use rspice_core::Complex64;
     let large_frequency = 1e200;
     let inverse_omega = 1.0 / (std::f64::consts::TAU * large_frequency);
     let corner_ratio = std::f64::consts::TAU * 0.1;
@@ -511,22 +510,6 @@ fn rational_ac_retains_finite_quotients_beyond_intermediate_float_range() {
             let actual = SXfer.output_input_ac_partials(&context, "out", frequency)[0].1;
             relative_component(actual.re, sign * expected.re);
             relative_component(actual.im, sign * expected.im);
-
-            let netlist = Netlist::parse(&format!(
-                "Scaled rational AC\nV1 in 0 dc 0 ac 1\nA1 in out filt\n.model filt s_xfer(gain={:e} num_coeff=[{}] den_coeff=[{}])\nRload out 0 1\n.end\n",
-                sign * gain, coefficient_list(&numerator), coefficient_list(&denominator)
-            )).unwrap();
-            let point = Engine::default()
-                .run_ac(&netlist, &[frequency])
-                .unwrap()
-                .remove(0);
-            let output = point
-                .node_names
-                .iter()
-                .position(|name| name.eq_ignore_ascii_case("out"))
-                .unwrap();
-            relative_component(point.voltages[output].re, sign * expected.re);
-            relative_component(point.voltages[output].im, sign * expected.im);
         }
     }
 }
@@ -551,116 +534,15 @@ fn rational_dc_gain_preserves_tiny_denominators_and_compensating_factors() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
-fn rational_singular_ac_refuses_true_poles_instead_of_reporting_zero() {
-    for (numerator, denominator, frequency, pole_count, imaginary_magnitude) in [
-        ("1", "1 0", 0.0, 1, 0.0),
-        ("1", "1 0 1", 1.0 / std::f64::consts::TAU, 2, 1.0),
-    ] {
-        let netlist = rspice_core::Netlist::parse(&format!(
-            "Rational singular frequency\nV1 in 0 dc 0 ac 1\nA1 in out filt\n.model filt s_xfer(num_coeff=[{numerator}] den_coeff=[{denominator}])\nRload out 0 1\n.end\n"
-        )).unwrap();
-        let engine = rspice_core::Engine::default();
-        let error = engine
-            .run_ac(&netlist, &[frequency])
-            .expect_err("a singular transfer is not zero")
-            .to_string();
-        for expected in ["XSPICE", "A1", "out", "non-finite"] {
-            assert!(error.contains(expected), "{error}");
-        }
-        let spectrum = engine.run_pole_spectrum(&netlist).unwrap();
-        assert_eq!(spectrum.poles.len(), pole_count);
-        for pole in &spectrum.poles {
-            assert!(pole.re.abs() < 1e-12);
-            assert!((pole.im.abs() - imaginary_magnitude).abs() < 1e-12);
-        }
-        assert!(spectrum.evidence.is_qualified());
-    }
-}
-
-#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
-#[cfg_attr(not(target_arch = "wasm32"), test)]
-fn rational_origin_cancellation_and_zero_gain_keep_their_internal_modes() {
-    use rspice_core::{Complex64, Engine, Netlist};
-    for (gain, numerator, denominator, dc, poles) in [
-        (
-            1.0,
-            vec![1.0, 0.0],
-            vec![1.0, 0.0],
-            1.0,
-            vec![Complex64::new(0.0, 0.0)],
-        ),
-        (
-            2.0,
-            vec![3.0, 0.0, 0.0],
-            vec![1.0, 2.0, 0.0, 0.0],
-            3.0,
-            vec![
-                Complex64::new(0.0, 0.0),
-                Complex64::new(0.0, 0.0),
-                Complex64::new(-2.0, 0.0),
-            ],
-        ),
-        (
-            0.0,
-            vec![1.0],
-            vec![1.0, 0.0],
-            0.0,
-            vec![Complex64::new(0.0, 0.0)],
-        ),
-        (
-            1.0,
-            vec![0.0],
-            vec![1.0, 0.0, 1.0],
-            0.0,
-            vec![Complex64::new(0.0, 1.0), Complex64::new(0.0, -1.0)],
-        ),
+fn rational_origin_cancellation_and_zero_gain_keep_their_dc_gain() {
+    for (gain, numerator, denominator, dc) in [
+        (1.0, vec![1.0, 0.0], vec![1.0, 0.0], 1.0),
+        (2.0, vec![3.0, 0.0, 0.0], vec![1.0, 2.0, 0.0, 0.0], 3.0),
+        (0.0, vec![1.0], vec![1.0, 0.0], 0.0),
+        (1.0, vec![0.0], vec![1.0, 0.0, 1.0], 0.0),
     ] {
         let context = rational_context(gain, &numerator, &denominator);
         relative_component(SXfer.ac_gain(&context)[0], dc);
-        let netlist = Netlist::parse(&format!(
-            "Removable transfer origins\nV1 in 0 dc 0 ac 1\nA1 in out filt\n.model filt s_xfer(gain={gain} num_coeff=[{}] den_coeff=[{}])\nRload out 0 1\n.end\n",
-            coefficient_list(&numerator), coefficient_list(&denominator)
-        )).unwrap();
-        let engine = Engine::default();
-        let point = engine.run_ac(&netlist, &[0.0]).unwrap().remove(0);
-        let output = point
-            .node_names
-            .iter()
-            .position(|name| name.eq_ignore_ascii_case("out"))
-            .unwrap();
-        relative_component(point.voltages[output].re, dc);
-        relative_component(point.voltages[output].im, 0.0);
-        if dc == 0.0 {
-            let point = engine
-                .run_ac(&netlist, &[1.0 / std::f64::consts::TAU])
-                .unwrap()
-                .remove(0);
-            assert_eq!(point.voltages[output], Complex64::new(0.0, 0.0));
-        }
-        let spectrum = engine.run_pole_spectrum(&netlist).unwrap();
-        assert!(spectrum.evidence.is_qualified());
-        let mut remaining = spectrum.poles;
-        assert_eq!(remaining.len(), poles.len());
-        let repeated_origin = poles
-            .iter()
-            .filter(|pole| pole.re == 0.0 && pole.im == 0.0)
-            .count()
-            > 1;
-        for expected in poles {
-            // The double integrator is a defective zero eigenvalue: a
-            // perturbation of size epsilon can split it by sqrt(epsilon).
-            // Check both retained modes; AC response checks stay much tighter.
-            let tolerance = if repeated_origin && expected == Complex64::new(0.0, 0.0) {
-                2.0 * f64::EPSILON.sqrt()
-            } else {
-                1e-10
-            };
-            let index = remaining
-                .iter()
-                .position(|pole| (*pole - expected).norm() < tolerance)
-                .unwrap_or_else(|| panic!("gain={gain}, numerator={numerator:?}, denominator={denominator:?}: missing {expected}, actual {remaining:?}"));
-            remaining.remove(index);
-        }
     }
 }
 
@@ -848,68 +730,4 @@ fn polynomial_keeps_cancellation_between_out_of_range_terms() {
         polynomial(&[huge, huge], &[0.0, 0.0, 0.0, 0.5, 0.0, -0.5]),
         (0.0, vec![huge, -huge])
     );
-}
-
-#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
-#[cfg_attr(not(target_arch = "wasm32"), test)]
-fn small_signal_analyses_reject_unrepresentable_transfer_gain_instead_of_zero() {
-    for output in ["out", "%id[out 0]"] {
-        let netlist = rspice_core::Netlist::parse(&format!(
-            "Unrepresentable AC gain\nV1 in 0 dc 0 ac 1\nA1 in {output} filt\n.model filt s_xfer(gain=100 num_coeff=[1e308] den_coeff=[1 1])\nR1 out 0 1\nP1 rf 0 portnum=1 z0=50\nRport rf 0 50\n.end\n"
-        )).unwrap();
-        // The zero operating point is finite; only the AC derivative overflows.
-        let engine = rspice_core::Engine::default();
-        engine.run_dc_op(&netlist).unwrap();
-        for (analysis, result) in [
-            ("AC", engine.run_ac(&netlist, &[1.0]).map(|_| ())),
-            (
-                "noise",
-                engine
-                    .run_noise_named_with_input_source_and_abort(
-                        &netlist,
-                        "out",
-                        None,
-                        "V1",
-                        &[1.0],
-                        300.15,
-                        &NoAbort,
-                    )
-                    .map(|_| ()),
-            ),
-            (
-                "SP",
-                engine
-                    .run_sp_over_grid_with_abort(&netlist, &[1.0], true, &rspice_core::NoAbort)
-                    .map(|_| ()),
-            ),
-        ] {
-            let error = result.expect_err("an invalid code-model gain must not become zero");
-            let message = error.to_string();
-            for expected in ["XSPICE", "A1", "out", "non-finite", "Hz"] {
-                assert!(
-                    message.contains(expected),
-                    "{analysis}, {output}: {message}"
-                );
-            }
-        }
-    }
-}
-
-#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
-#[cfg_attr(not(target_arch = "wasm32"), test)]
-fn rational_dc_rejects_unrepresentable_feedthrough_even_at_zero_input() {
-    for output in ["out", "%id[out 0]"] {
-        for gain in [-10.0, 10.0] {
-            let netlist = rspice_core::Netlist::parse(&format!(
-                "Unrepresentable feedthrough\nV1 in 0 dc 0\nA1 in {output} filt\n.model filt s_xfer(gain={gain} num_coeff=[1e308 0] den_coeff=[1 1])\nRload out 0 1\n.end\n"
-            )).unwrap();
-            let error = rspice_core::Engine::default()
-                .run_dc_op(&netlist)
-                .expect_err("zero output does not make an infinite derivative valid")
-                .to_string();
-            for expected in ["XSPICE", "A1", "out", "conductance", "inf"] {
-                assert!(error.contains(expected), "{output}, gain={gain}: {error}");
-            }
-        }
-    }
 }

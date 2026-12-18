@@ -73,6 +73,7 @@ pub(in crate::engine) use model_resolution::{
 mod behavioral;
 mod boundary_supply;
 mod builtin_models;
+mod code_model_translation;
 mod electronic_load;
 mod transmission_lines;
 mod vector_inputs;
@@ -5216,14 +5217,18 @@ fn add_generated_xspice_auto_bridge_capacitor(
 }
 
 #[inline]
-/// The state capacitor of a behavioral `idt()` holds its initial condition
-/// through every operating point in all dialects: the integral is defined
-/// there, not an equilibrium of its input.
+/// The state capacitor of a behavioral `idt()`, or of a translated code
+/// model's integrator, holds its initial condition through every operating
+/// point in all dialects: the integral is defined there, not an equilibrium
+/// of its input.
 fn holds_integral_initial_condition(element: &Element) -> bool {
     matches!(
         element.provenance,
         crate::netlist::ElementProvenance::GeneratedDynamicInternalNode {
             form: crate::netlist::SynthesizedTransferForm::Integral,
+            ..
+        } | crate::netlist::ElementProvenance::TranslatedCodeModel {
+            role: crate::netlist::CodeModelTranslationRole::HeldState,
             ..
         }
     )
@@ -7381,6 +7386,19 @@ impl Engine {
         let has_passive_helpers = bind_passive_copy_counts(&mut flat_elements, abort)?;
         let resolution = ModelResolution::new(netlist, abort);
         let netlist = &resolution;
+        // An A-card whose code model has a native equivalent becomes those
+        // native elements now, before any element is classified or built.
+        let translations = code_model_translation::translate_code_models(
+            netlist,
+            &circuit.xspice_registry,
+            &mut flat_elements,
+            code_model_translation::TranslationSettings {
+                temperature: self.config.temperature,
+                spice_dialect: self.config.spice_dialect,
+            },
+        )?;
+        circuit.translated_transfers = translations.transfers;
+        circuit.translated_ground_referents = translations.connecting_ground;
         geometry_scale::scale_instance_geometry(
             &mut flat_elements,
             netlist,
@@ -7441,7 +7459,8 @@ impl Engine {
                 circuit.reference_ground_at(reference);
                 None
             }
-            None => ground_reference::automatic(&flat_elements).map(str::to_owned),
+            None => ground_reference::automatic(&flat_elements, translations.name_ground)
+                .map(str::to_owned),
         };
         #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
         if candidate_reference.is_some() {
@@ -7893,7 +7912,15 @@ impl Engine {
             }
             // A parameter the element's model replaces while it is bound is
             // reported against this element and its card.
-            let _binding = crate::notice::binding(&element.name, element_model_name(&element.kind));
+            // A translated code model's elements report against its A-card.
+            let binding_name = match &element.provenance {
+                crate::netlist::ElementProvenance::TranslatedCodeModel { owner, .. } => {
+                    circuit.note_translated_code_model_element(&element.name);
+                    owner
+                }
+                _ => &element.name,
+            };
+            let _binding = crate::notice::binding(binding_name, element_model_name(&element.kind));
             // A statistical function its value draws as it is built is the
             // element's own.
             let _draws = crate::statistical_draws::label_kept(

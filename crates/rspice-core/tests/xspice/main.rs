@@ -30,6 +30,7 @@ mod xspice_seegen_models;
 mod xspice_signed_expressions;
 mod xspice_static_precision;
 mod xspice_table_models;
+mod xspice_translations;
 mod xspice_vector_aliases;
 mod xspice_vector_kinds;
 mod xspice_vector_literals;
