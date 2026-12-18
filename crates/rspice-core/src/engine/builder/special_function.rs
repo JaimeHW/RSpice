@@ -13,7 +13,7 @@ use crate::device::special_function::{
     SpecialFunctionError,
 };
 use crate::expr::{
-    CompiledExpr, Expr, compile, function_uses_implicit_time, parse_expression_strict,
+    CompiledExpr, Expr, compile_shared, function_uses_implicit_time, parse_expression_strict,
 };
 use crate::netlist::SpecialFunction;
 use crate::xspice::{
@@ -281,7 +281,8 @@ fn noise_density(
     if reads_time(&parsed) {
         return Err(fail("reads the time".to_string()));
     }
-    Ok(compile(&parsed))
+    // The program keeps its tree, so the noise analysis can compile it.
+    Ok(compile_shared(&Arc::new(parsed)))
 }
 
 fn reads_time(expression: &Expr) -> bool {
