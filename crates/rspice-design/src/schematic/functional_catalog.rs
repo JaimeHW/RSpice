@@ -1955,6 +1955,38 @@ pub fn functional_card_nodes(
         .collect())
 }
 
+/// The drawn input pins of a Logic & timing part or an oscillator wired to
+/// ground, by index among `nodes`, the nodes its drawn pins land on. The
+/// part's devices take an input on node 0, their common, as no input at all,
+/// as LTspice's do, so the card gives each of these a node of its own held at
+/// 0 V, where a logic input reads low and a control reads 0 V.
+pub fn grounded_inputs(
+    descriptor: &FunctionalPartDescriptor,
+    binding: &LibraryCellInstance,
+    nodes: &[String],
+) -> Vec<usize> {
+    if !matches!(
+        descriptor.category,
+        ComponentCategory::LogicTiming | ComponentCategory::Sources
+    ) {
+        return Vec::new();
+    }
+    binding
+        .terminal_order
+        .iter()
+        .zip(nodes)
+        .enumerate()
+        .filter(|(_, (pin, node))| {
+            node.as_str() == "0"
+                && descriptor
+                    .pins
+                    .iter()
+                    .any(|part| part.direction == In && part.name.eq_ignore_ascii_case(pin))
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
 /// The setting of `preset` that `value` names, quoted or not.
 fn preset_choice(preset: &FunctionalPreset, value: &str) -> Option<FunctionalPresetChoice> {
     let value = value.trim();

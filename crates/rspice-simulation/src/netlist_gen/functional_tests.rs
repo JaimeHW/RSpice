@@ -330,6 +330,263 @@ fn placed_logic_parts_settle_at_their_truth_table_levels() {
     }
 }
 
+/// Every gate's truth table at two to five inputs with each low input wired
+/// to ground, and each input of the one-input parts and the tri-state buffer
+/// wired there: an input on ground reads low, where the parts' devices take
+/// one on node 0 as no input at all.
+#[test]
+fn a_grounded_logic_input_reads_low_through_every_truth_table() {
+    type Truth = fn(&[bool]) -> bool;
+    let gates: [(&str, Truth); 6] = [
+        ("and", |inputs| inputs.iter().all(|high| *high)),
+        ("nand", |inputs| !inputs.iter().all(|high| *high)),
+        ("or", |inputs| inputs.iter().any(|high| *high)),
+        ("nor", |inputs| !inputs.iter().any(|high| *high)),
+        ("xor", |inputs| {
+            inputs.iter().filter(|high| **high).count() % 2 == 1
+        }),
+        ("xnor", |inputs| {
+            inputs.iter().filter(|high| **high).count() % 2 == 0
+        }),
+    ];
+    // A tri-state output pulled up by 1 kOhm to 5 V, driven behind 50 Ohm or
+    // let go, beside its 1 GOhm to ground.
+    let driven_low = (5.0 / 1e3) / (1.0 / 50.0 + 1.0 / 1e3 + 1e-9);
+    let driven_high = (5.0 / 50.0 + 5.0 / 1e3) / (1.0 / 50.0 + 1.0 / 1e3 + 1e-9);
+    let released = (5.0 / 1e3) / (1.0 / 1e3 + 1e-9);
+    let mut checks = Vec::new();
+    let mut bench = Bench::default();
+    bench.primitive(ComponentType::VoltageSource, "VH", "5", &["h", "0"]);
+    for (gate, truth) in gates {
+        for count in 2..=5 {
+            for pattern in 0..1usize << count {
+                let inputs = (0..count)
+                    .map(|bit| pattern >> bit & 1 == 1)
+                    .collect::<Vec<_>>();
+                let output = format!("{gate}{count}_{pattern}");
+                let mut nets = inputs
+                    .iter()
+                    .map(|high| if *high { "h" } else { "0" })
+                    .collect::<Vec<_>>();
+                nets.push(&output);
+                bench.part(
+                    &format!("rspice.functional.{gate}"),
+                    &format!("X{output}"),
+                    &format!("INPUTS={count}"),
+                    &nets,
+                );
+                checks.push((output.clone(), if truth(&inputs) { 5.0 } else { 0.0 }));
+            }
+        }
+    }
+    for (part, output, level) in [
+        ("inverter", "inv", 5.0),
+        ("buffer", "buf", 0.0),
+        ("schmitt_inverter", "sinv", 5.0),
+        ("schmitt_buffer", "sbuf", 0.0),
+    ] {
+        bench.part(
+            &format!("rspice.functional.{part}"),
+            &format!("X{output}"),
+            "",
+            &["0", output],
+        );
+        checks.push((output.to_owned(), level));
+    }
+    for (name, settings, nets, level) in [
+        ("tri_a", "", ["0", "h"], driven_low),
+        ("tri_en", "", ["h", "0"], released),
+        ("tri_both", "", ["0", "0"], released),
+        ("tri_low_a", "ENLEVEL=0", ["0", "0"], driven_low),
+        ("tri_low_en", "ENLEVEL=0", ["h", "0"], driven_high),
+    ] {
+        bench.part(
+            "rspice.functional.tristate",
+            &format!("X{name}"),
+            settings,
+            &[nets[0], nets[1], name],
+        );
+        bench.primitive(
+            ComponentType::Resistor,
+            &format!("R{name}"),
+            "1k",
+            &[name, "h"],
+        );
+        checks.push((name.to_owned(), level));
+    }
+    let nodes = checks
+        .iter()
+        .map(|(node, _)| node.as_str())
+        .collect::<Vec<_>>();
+    for ((node, expected), voltage) in checks.iter().zip(bench.operating_points(&nodes)) {
+        assert!((voltage - expected).abs() < 1e-9, "{node}: {voltage}");
+    }
+}
+
+/// Each input of every sequential and timing part and of the VCO wired to
+/// ground, beside a twin with that input on a 0 V source: the two run alike.
+/// A D flip-flop with D on ground clocks in a low after its preset.
+#[test]
+fn a_grounded_input_of_every_sequential_part_reads_as_zero_volts() {
+    let mut bench = Bench::default();
+    for (name, value, net) in [
+        ("VL", "0", "lo"),
+        ("VH", "5", "h"),
+        ("VC", "PULSE(0 5 1u 1n 1n 0.5u 1u)", "clk"),
+        ("VD", "PULSE(0 5 0.5u 1n 1n 1u 2u)", "d"),
+        ("VS", "PULSE(0 5 0.2u 1n 1n 0.2u 10u)", "set"),
+        ("VR", "PULSE(0 5 1.7u 1n 1n 0.2u 10u)", "reset"),
+        ("VM", "PULSE(0 5 0.5u 1n 1n 0.3u 1u)", "sample"),
+        ("VI", "PULSE(0 4 0 3u 1n 1n 10u)", "ramp"),
+    ] {
+        let kind = if value.starts_with("PULSE") {
+            ComponentType::VoltageSourcePulse
+        } else {
+            ComponentType::VoltageSource
+        };
+        bench.primitive(kind, name, value, &[net, "0"]);
+    }
+    // Each part's pins as it is wired, the input pins first, then its other
+    // pins, each named by its output or the load that pin takes.
+    struct Part {
+        id: &'static str,
+        settings: &'static str,
+        inputs: &'static [&'static str],
+        outputs: &'static [&'static str],
+    }
+    let parts = [
+        Part {
+            id: "dff",
+            settings: "",
+            inputs: &["d", "clk", "set", "reset"],
+            outputs: &["q", "qb"],
+        },
+        Part {
+            id: "dff",
+            settings: "PCLEVEL=0",
+            inputs: &["d", "clk", "h", "h"],
+            outputs: &["q", "qb"],
+        },
+        Part {
+            id: "sr_latch",
+            settings: "",
+            inputs: &["set", "reset"],
+            outputs: &["q", "qb"],
+        },
+        Part {
+            id: "counter",
+            settings: "",
+            inputs: &["clk", "reset"],
+            outputs: &["out"],
+        },
+        Part {
+            id: "phase_detector",
+            settings: "",
+            inputs: &["clk", "d"],
+            outputs: &["pump"],
+        },
+        Part {
+            id: "sample_hold",
+            settings: "",
+            inputs: &["ramp", "sample"],
+            outputs: &["out"],
+        },
+        Part {
+            id: "tristate",
+            settings: "",
+            inputs: &["d", "clk"],
+            outputs: &["pulled"],
+        },
+        Part {
+            id: "timer555",
+            settings: "",
+            inputs: &["d", "clk", "h"],
+            outputs: &["out", "dis", "ctrl", "vcc", "gnd"],
+        },
+        Part {
+            id: "vco",
+            settings: "F0=1Meg KV=1Meg",
+            inputs: &["ramp"],
+            outputs: &["sin", "sqr", "tri"],
+        },
+    ];
+    let mut twins = Vec::new();
+    for (index, part) in parts.iter().enumerate() {
+        for grounded in 0..part.inputs.len() {
+            let mut outputs = [Vec::new(), Vec::new()];
+            for (twin, low) in [(0, "0"), (1, "lo")] {
+                let name = format!("p{index}_{grounded}_{twin}");
+                let mut nets = part
+                    .inputs
+                    .iter()
+                    .enumerate()
+                    .map(|(pin, net)| {
+                        if pin == grounded {
+                            low.to_owned()
+                        } else {
+                            (*net).to_owned()
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                for output in part.outputs {
+                    let node = format!("{name}_{output}");
+                    match *output {
+                        "vcc" => nets.push("h".to_owned()),
+                        "gnd" => nets.push("0".to_owned()),
+                        _ => {
+                            outputs[twin].push(node.clone());
+                            nets.push(node);
+                        }
+                    }
+                }
+                let names = nets.iter().map(String::as_str).collect::<Vec<_>>();
+                bench.part(
+                    &format!("rspice.functional.{}", part.id),
+                    &format!("X{name}"),
+                    part.settings,
+                    &names,
+                );
+                // A current output into a capacitor, an open output pulled
+                // up, and the 555's control pin decoupled.
+                for output in part.outputs {
+                    let node = format!("{name}_{output}");
+                    let load = match *output {
+                        "pump" | "ctrl" => Some((ComponentType::Capacitor, "1n", "0")),
+                        "pulled" | "dis" => Some((ComponentType::Resistor, "1k", "h")),
+                        _ => None,
+                    };
+                    if let Some((kind, value, to)) = load {
+                        bench.primitive(kind, &format!("L{node}"), value, &[&node, to]);
+                    }
+                }
+            }
+            let [grounded_outputs, driven_outputs] = outputs;
+            twins.extend(grounded_outputs.into_iter().zip(driven_outputs));
+        }
+    }
+    let tran = Engine::default()
+        .run_tran(&bench.deck(), 2.5e-6, 5e-9)
+        .expect("transient solves");
+    let wave = |node: &str| tran.try_voltage_waveform_named(node).expect(node);
+    // The bound is the solver's own: RELTOL 1e-3 of the level plus VNTOL
+    // 1 uV.
+    for (grounded, driven) in &twins {
+        for (step, (a, b)) in wave(grounded).iter().zip(wave(driven)).enumerate() {
+            assert!(
+                (a - b).abs() <= 1e-3 * a.abs().max(b.abs()) + 1e-6,
+                "{grounded} {a} V and {driven} {b} V at {} s",
+                tran.time[step]
+            );
+        }
+    }
+    let at = |node: &str, time: f64| {
+        let index = tran.time.iter().position(|&t| t >= time).expect("in run");
+        wave(node)[index]
+    };
+    assert!(at("p0_0_0_q", 0.9e-6) > 4.9, "preset");
+    assert!(at("p0_0_0_q", 1.2e-6) < 0.1, "a grounded D clocks in a low");
+}
+
 #[test]
 fn a_placed_cmos_555_astable_oscillates_at_its_textbook_frequency() {
     // RA=1k, RB=10k, C=10n with the CMOS preset chosen by its label.

@@ -1073,7 +1073,8 @@ impl<'a> NetlistGenerator<'a> {
         instance_name: &str,
     ) -> Option<String> {
         use rspice_design::schematic::functional_catalog::{
-            functional_card_nodes, functional_card_parameters, validate_builtin_functional_binding,
+            functional_card_nodes, functional_card_parameters, grounded_inputs,
+            validate_builtin_functional_binding,
         };
         let descriptor = match validate_builtin_functional_binding(binding) {
             Ok(descriptor) => descriptor,
@@ -1085,7 +1086,15 @@ impl<'a> NetlistGenerator<'a> {
                 return None;
             }
         };
-        let nodes = match functional_card_nodes(descriptor, binding, node_names) {
+        // An input wired to ground reads 0 V through a node of its own held
+        // there, because the part's devices ignore an input on node 0.
+        let mut node_names = node_names.to_vec();
+        let grounded = grounded_inputs(descriptor, binding, &node_names);
+        let ground = format!("__rspice_part_{}_ground", component.id);
+        for index in &grounded {
+            node_names[*index] = ground.clone();
+        }
+        let nodes = match functional_card_nodes(descriptor, binding, &node_names) {
             Ok(nodes) => nodes,
             Err(error) => {
                 self.errors.push(format!(
@@ -1112,6 +1121,12 @@ impl<'a> NetlistGenerator<'a> {
                 .unwrap_or_else(|| (descriptor.subcircuit.to_owned(), None));
         if let Some(block) = block {
             self.kept_parts.entry(subcircuit.clone()).or_insert(block);
+        }
+        if !grounded.is_empty() {
+            self.lines.push(format!(
+                "V__RSPICE_PART_{}_GROUND {ground} 0 0",
+                component.id
+            ));
         }
         Some(format!(
             "{instance_name} {} {subcircuit}{params}",
