@@ -261,7 +261,8 @@ pub fn plan_clashes(
                     }
                 }
                 ".temp" if plan.temperature => refuse(
-                    "the test sets the temperature in Simulate ▸ Corners & sweeps:                      delete this .temp, or set the temperature there"
+                    "the test sets the temperature in Simulate ▸ Corners & sweeps: delete this \
+                     .temp, or set the temperature there"
                         .to_owned(),
                 ),
                 ".options" | ".option" | ".opt" => {
@@ -269,7 +270,8 @@ pub fn plan_clashes(
                         let key = word.split('=').next().unwrap_or(word).to_ascii_uppercase();
                         if plan_options.contains(&key) {
                             refuse(format!(
-                                "the test's options already set {key}: delete it here, or                                  change it in Simulate ▸ Options"
+                                "the test's options already set {key}: delete it here, or \
+                                 change it in Simulate ▸ Options"
                             ));
                         }
                     }
@@ -354,6 +356,52 @@ mod tests {
             [
                 (2, ".param".to_owned(), ".param a=1 b=2".to_owned()),
                 (5, ".ic".to_owned(), ".ic v(out)=0".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_note_stating_what_the_plan_states_is_refused_on_its_line() {
+        let mut document = SchematicDocument::default();
+        document.design_notes.push(
+            DesignNote::new(
+                4,
+                Point::new(0, 0),
+                DesignNoteKind::SpiceDirective,
+                ".temp 50\n.options reltol=1e-6",
+            )
+            .expect("a directive note"),
+        );
+        let cell_view = CellViewRef::new("work", "amp", "schematic");
+        let clashes = plan_clashes(
+            &document,
+            &cell_view,
+            PlanStatements {
+                design_variables: &[],
+                options_block: ".OPTIONS\n+ RELTOL=1e-4",
+                temperature: true,
+            },
+        );
+        let place = |line| DirectiveNoteLine {
+            cell_view: Some(cell_view.clone()),
+            note: 4,
+            line,
+        };
+        assert_eq!(
+            clashes,
+            [
+                NetlistDefect::DirectiveLine {
+                    place: place(1),
+                    message: "the test sets the temperature in Simulate ▸ Corners & sweeps: \
+                              delete this .temp, or set the temperature there"
+                        .to_owned(),
+                },
+                NetlistDefect::DirectiveLine {
+                    place: place(2),
+                    message: "the test's options already set RELTOL: delete it here, or change \
+                              it in Simulate ▸ Options"
+                        .to_owned(),
+                },
             ]
         );
     }
