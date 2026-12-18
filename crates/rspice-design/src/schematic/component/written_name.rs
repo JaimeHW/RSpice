@@ -33,14 +33,22 @@ impl Component {
     /// when it writes the component's own card.
     ///
     /// A VCVS, VCCS, CCVS or CCCS is lowered by a polynomial or by either
-    /// output limit. An op-amp is written as a VCVS and is lowered by either
-    /// rail; it has no polynomial. A blank limit or rail is none.
+    /// output limit, a VCVS or VCCS only in its Gain mode. An op-amp is
+    /// written as a VCVS and is lowered by either rail; it has no polynomial.
+    /// A blank limit or rail is none.
     pub fn behavioral_lowering(&self) -> Option<BehavioralLowering> {
         let (upper_key, lower_key) = match self.kind {
             ComponentType::OpAmp | ComponentType::Vcvs | ComponentType::Ccvs => ("vmax", "vmin"),
             ComponentType::Vccs | ComponentType::Cccs => ("imax", "imin"),
             _ => return None,
         };
+        // A Laplace or frequency-table source is written as its own card; the
+        // gain mode's polynomial and limits do not apply to it.
+        if matches!(self.kind, ComponentType::Vcvs | ComponentType::Vccs)
+            && crate::schematic::transfer::mode(&self.params) != crate::schematic::transfer::GAIN
+        {
+            return None;
+        }
         let params = crate::parameters::parse_params_string(&self.params);
         let authored = |key: &str| {
             params

@@ -1213,6 +1213,25 @@ impl<'a> NetlistGenerator<'a> {
         }
 
         let params = rspice_design::parameters::parse_params_string(&component.params);
+        let multiplier = params
+            .get("m")
+            .map(|value| value.trim())
+            .filter(|value| !value.is_empty() && *value != "1");
+
+        // A Laplace or frequency-table source reads its control voltage, the
+        // multiplier scaling it, through its transfer function or table.
+        let control = format!("V({},{})", node_names[2], node_names[3]);
+        let input = multiplier
+            .map(|multiplier| format!("({control})*({multiplier})"))
+            .unwrap_or_else(|| control.clone());
+        if let Some(tail) = rspice_design::schematic::transfer::card_tail(&component.params, &input)
+        {
+            return Some(format!(
+                "{} {} {} {}",
+                instance_name, node_names[0], node_names[1], tail
+            ));
+        }
+
         let ac_magnitude_key = if component.kind == ComponentType::Vcvs {
             "ac_gain"
         } else {
@@ -1236,10 +1255,6 @@ impl<'a> NetlistGenerator<'a> {
         }
 
         let gain = self.format_value(&component.value);
-        let multiplier = params
-            .get("m")
-            .map(|value| value.trim())
-            .filter(|value| !value.is_empty() && *value != "1");
 
         if let Some(lowering) = component.behavioral_lowering() {
             let control = format!("v({},{})", node_names[2], node_names[3]);
@@ -2391,6 +2406,140 @@ mod controlled_source_lowering_tests {
         assert!(line.contains("v(inp,inn)"), "{line}");
         rspice_core::netlist::parse_netlist(&format!("controlled\n{line}\n.end\n"))
             .expect("behavioral VCCS must parse");
+    }
+
+    /// The AC voltage across a 1 Ohm load on `out` with 1 V at `in`, from
+    /// the controlled source `component` writes.
+    fn load_response(component: &Component, frequency: f64) -> num_complex::Complex64 {
+        let schematic = Schematic::default();
+        let mut generator =
+            NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
+        let nodes = ["out", "0", "in", "0"].map(str::to_owned);
+        let line = generator
+            .generate_voltage_controlled_source(component, &nodes, &component.name)
+            .expect("controlled source line");
+        assert!(generator.errors().is_empty(), "{:?}", generator.errors());
+        let deck = format!("controlled\nVI in 0 DC 0 AC 1\n{line}\nRL out 0 1\n.end\n");
+        let netlist = rspice_core::netlist::parse_netlist(&deck)
+            .unwrap_or_else(|error| panic!("{error}\n{deck}"));
+        let points = rspice_core::Engine::default()
+            .run_ac(&netlist, &[frequency])
+            .unwrap_or_else(|error| panic!("{error:?}\n{deck}"));
+        let out = points[0]
+            .node_names
+            .iter()
+            .position(|name| name.eq_ignore_ascii_case("out"))
+            .expect("out node");
+        points[0].voltages[out]
+    }
+
+    fn source(kind: ComponentType, name: &str, value: &str, params: &str) -> Component {
+        let mut component = Component::new(1, kind, Point::origin()).with_name_value(name, value);
+        component.params = params.to_owned();
+        component
+    }
+
+    /// A Laplace or frequency-table source answers AC with its transfer
+    /// function or its table at the frequency, scaled by its multiplier, as
+    /// against the same source at unit gain. The state-space realization and
+    /// the table read at an entry are exact, so the two agree to rounding:
+    /// a relative 1e-9 is a few thousand ulps of the solve.
+    #[test]
+    fn laplace_and_frequency_table_sources_answer_ac_with_their_response() {
+        use num_complex::Complex64;
+        use std::f64::consts::TAU;
+        let close = |label: &str, actual: Complex64, expected: Complex64| {
+            assert!(
+                (actual - expected).norm() <= 1e-9 * expected.norm(),
+                "{label}: {actual} vs {expected}"
+            );
+        };
+        let corner = 1.0 / (TAU * 1e-3);
+        let low_pass =
+            |frequency: f64| Complex64::new(1.0, 0.0) / Complex64::new(1.0, TAU * frequency * 1e-3);
+        for (kind, name, unit) in [
+            (ComponentType::Vcvs, "E1", "1"),
+            (ComponentType::Vccs, "G1", "1"),
+        ] {
+            let reference = load_response(&source(kind, name, unit, ""), 1e3);
+            for frequency in [corner, 1e3, 37e3] {
+                let unit_gain = load_response(&source(kind, name, unit, ""), frequency);
+                close(
+                    &format!("{name} Laplace at {frequency} Hz"),
+                    load_response(&source(kind, name, unit, "mode=Laplace"), frequency),
+                    unit_gain * low_pass(frequency),
+                );
+                close(
+                    &format!("{name} Laplace with m=2 at {frequency} Hz"),
+                    load_response(&source(kind, name, unit, "mode=Laplace m=2"), frequency),
+                    unit_gain * low_pass(frequency) * 2.0,
+                );
+            }
+            // The default table at its 1 kHz entry: -3 dB at -45 degrees.
+            close(
+                &format!("{name} table in dB and degrees"),
+                load_response(&source(kind, name, unit, "mode=\"Frequency table\""), 1e3),
+                reference * Complex64::from_polar(10f64.powf(-3.0 / 20.0), -45f64.to_radians()),
+            );
+            // A first-order low pass at 2 kHz, its entries stated in each
+            // of the units, rounded; the source answers 1 kHz with the 1 kHz
+            // entry as written.
+            for (units, table, expected) in [
+                (
+                    "dB and radians",
+                    "(0, 0, 0) (1k, -0.969100, -0.463648) (10k, -14.149733, -1.373401)",
+                    Complex64::from_polar(10f64.powf(-0.969100 / 20.0), -0.463648),
+                ),
+                (
+                    "Magnitude and degrees",
+                    "(0, 1, 0) (1k, 0.894427, -26.5651) (10k, 0.196116, -78.6901)",
+                    Complex64::from_polar(0.894427, -26.5651f64.to_radians()),
+                ),
+                (
+                    "Magnitude and radians",
+                    "(0, 1, 0) (1k, 0.894427, -0.463648) (10k, 0.196116, -1.373401)",
+                    Complex64::from_polar(0.894427, -0.463648),
+                ),
+                (
+                    "Real and imaginary",
+                    "(0, 1, 0) (1k, 0.8, -0.4) (10k, 0.0384615, -0.192308)",
+                    Complex64::new(0.8, -0.4),
+                ),
+            ] {
+                let params = format!(
+                    "mode=\"Frequency table\" freq_units=\"{units}\" freq_table=\"{table}\""
+                );
+                close(
+                    &format!("{name} table in {units}"),
+                    load_response(&source(kind, name, unit, &params), 1e3),
+                    reference * expected,
+                );
+            }
+        }
+    }
+
+    /// Outside the Gain mode the gain mode's polynomial and limits, kept from
+    /// before the mode changed, do not turn the source into a behavioural one.
+    #[test]
+    fn a_laplace_source_keeps_its_own_card_whatever_gain_settings_it_kept() {
+        let component = source(
+            ComponentType::Vcvs,
+            "E1",
+            "10",
+            "mode=Laplace vmax=5 poly=\"1,2\"",
+        );
+        assert!(component.behavioral_lowering().is_none());
+        assert_eq!(component.written_element_name(), "E1");
+        let schematic = Schematic::default();
+        let mut generator =
+            NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
+        let line = generator
+            .generate_voltage_controlled_source(&component, &nodes(), "E1")
+            .expect("Laplace line");
+        assert_eq!(line, "E1 outp outn LAPLACE {V(inp,inn)} = {1/(1+s*1m)}");
+        // A blank limit is no limit.
+        let blank = source(ComponentType::Vcvs, "E2", "10", "vmax=\"\" vmin=\"\"");
+        assert!(blank.behavioral_lowering().is_none());
     }
 
     #[test]

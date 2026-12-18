@@ -251,6 +251,52 @@ pub fn pasted_table_rows(text: &str) -> Result<Vec<[String; 3]>, String> {
     Ok(line.chunks(3).map(row).collect())
 }
 
+/// What the deck writes after a source's two output nodes in the Laplace or
+/// frequency-table mode: the keyword, the control `input` it reads, and its
+/// transfer function, or its table with the units its entries are stated in
+/// and the delay its phase includes. None in the Gain mode, whose card is
+/// its gain.
+#[must_use]
+pub fn card_tail(params: &str, input: &str) -> Option<String> {
+    let parsed = crate::parameters::parse_params_string(params);
+    let field = |name: &str| {
+        parsed
+            .get(name)
+            .map(|value| value.trim().trim_matches(['"', '\'']).trim().to_owned())
+            .filter(|value| !value.is_empty())
+    };
+    match mode(params) {
+        LAPLACE => {
+            let function = field(LAPLACE_FIELD).unwrap_or_else(|| DEFAULT_LAPLACE.to_owned());
+            let function = function
+                .strip_prefix('{')
+                .and_then(|inner| inner.strip_suffix('}'))
+                .unwrap_or(&function);
+            Some(format!("LAPLACE {{{input}}} = {{{function}}}"))
+        }
+        FREQUENCY_TABLE => {
+            let units = field(TABLE_UNITS_FIELD).unwrap_or_else(|| TABLE_UNITS[0].to_owned());
+            let keywords = match TABLE_UNITS
+                .iter()
+                .position(|setting| setting.eq_ignore_ascii_case(&units))
+            {
+                Some(1) => "DB RAD",
+                Some(2) => "MAG DEG",
+                Some(3) => "MAG RAD",
+                Some(4) => "R_I",
+                _ => "DB DEG",
+            };
+            let table = field(TABLE_FIELD).unwrap_or_else(|| DEFAULT_TABLE.to_owned());
+            let entries = table_text(&table_rows(&table));
+            let delay = field(TABLE_DELAY_FIELD)
+                .map(|delay| format!(" DELAY={delay}"))
+                .unwrap_or_default();
+            Some(format!("FREQ {{{input}}} {keywords} = {entries}{delay}"))
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -260,6 +306,48 @@ mod tests {
             .iter()
             .map(|entry| entry.map(str::to_owned))
             .collect()
+    }
+
+    #[test]
+    fn a_laplace_or_table_source_writes_its_keyword_its_input_and_its_response() {
+        let input = "V(c,0)";
+        assert_eq!(card_tail("", input), None);
+        assert_eq!(card_tail("mode=Gain gain=2", input), None);
+        assert_eq!(
+            card_tail("mode=Laplace", input).as_deref(),
+            Some("LAPLACE {V(c,0)} = {1/(1+s*1m)}")
+        );
+        assert_eq!(
+            card_tail("mode=Laplace laplace=\"{w/(s+w)}\"", input).as_deref(),
+            Some("LAPLACE {V(c,0)} = {w/(s+w)}")
+        );
+        assert_eq!(
+            card_tail("mode=\"Frequency table\"", input).as_deref(),
+            Some("FREQ {V(c,0)} DB DEG = (0, 0, 0) (1k, -3, -45) (10k, -20, -84)")
+        );
+        assert_eq!(
+            card_tail(
+                "mode=\"Frequency table\" freq_units=\"Real and imaginary\" \
+                 freq_table=\"(1k, 0.5, -0.5) (0, 1, 0)\" freq_delay=1u",
+                input
+            )
+            .as_deref(),
+            Some("FREQ {V(c,0)} R_I = (0, 1, 0) (1k, 0.5, -0.5) DELAY=1u")
+        );
+        for (setting, keywords) in TABLE_UNITS
+            .iter()
+            .zip(["DB DEG", "DB RAD", "MAG DEG", "MAG RAD", "R_I"])
+        {
+            let tail = card_tail(
+                &format!("mode=\"Frequency table\" freq_units=\"{setting}\""),
+                input,
+            )
+            .expect("a table card");
+            assert!(
+                tail.starts_with(&format!("FREQ {{V(c,0)}} {keywords} = ")),
+                "{tail}"
+            );
+        }
     }
 
     #[test]
