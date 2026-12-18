@@ -1493,6 +1493,7 @@ impl SourceCheck {
                         Some((at, files)) => parse_stored(
                             source,
                             at,
+                            is_dependency,
                             files,
                             sealed_sources.as_ref(),
                             messages,
@@ -1503,6 +1504,7 @@ impl SourceCheck {
                             source,
                             source_path.as_deref(),
                             shown_path.as_deref(),
+                            is_dependency,
                             &include_search,
                             platform_include_access(),
                             sealed_sources.as_ref(),
@@ -1591,6 +1593,7 @@ fn parse_buffer(buffer: &str) -> (Vec<Diagnostic>, Option<Vec<completion::Symbol
         buffer,
         None,
         None,
+        false,
         &rspice_simulation::netlist_preparation::IncludeSearchChain::default(),
         platform_include_access(),
         None,
@@ -1651,12 +1654,14 @@ fn checked_includes(netlist: &rspice_core::Netlist) -> Vec<CheckedInclude> {
 /// called `name`, as the engine reads it under that name: SPICE, or Spectre
 /// for a `.scs` name or a `simulator lang=` line; within the limits a run of
 /// it on `machine` is held to. A run of it is `given` what that lookup
-/// finds beyond its own lines.
+/// finds beyond its own lines. An `include` is read as a deck includes it:
+/// its first line is a card, where a deck's first line is its title.
 #[allow(clippy::too_many_arguments)]
 fn parse_buffer_with_context(
     buffer: &str,
     source_path: Option<&Path>,
     name: Option<&Path>,
+    include: bool,
     include_search: &rspice_simulation::netlist_preparation::IncludeSearchChain,
     include_access: IncludeAccess,
     sealed_sources: Option<&crate::state::model_library::SealedModelExecutionSources>,
@@ -1679,6 +1684,7 @@ fn parse_buffer_with_context(
     );
     let options = rspice_core::netlist::NetlistParseOptions {
         resource_limits: rspice_simulation::execution::run_memory::deck_limits(machine),
+        read_as_include: include,
         ..Default::default()
     };
     // The name the parse reads the text under, which its findings name, and
@@ -1785,10 +1791,13 @@ fn parse_buffer_with_context(
 /// Check `buffer`, the file of a deck the project keeps as text that the
 /// engine reads at `at`, among `files`, every file of the deck where the
 /// engine reads it, and beside the model sources sealed for it; within the
-/// limits a run of it on `machine` is held to.
+/// limits a run of it on `machine` is held to. An `include` is read as the
+/// deck includes it, from its first line.
+#[allow(clippy::too_many_arguments)]
 fn parse_stored(
     buffer: &str,
     at: &Path,
+    include: bool,
     files: &[(PathBuf, String)],
     sealed_sources: Option<&crate::state::model_library::SealedModelExecutionSources>,
     messages: MessageCatalog,
@@ -1807,6 +1816,7 @@ fn parse_stored(
     };
     let options = rspice_core::netlist::NetlistParseOptions {
         resource_limits: rspice_simulation::execution::run_memory::deck_limits(machine),
+        read_as_include: include,
         ..Default::default()
     };
     let parsed = rspice_core::Netlist::parse_with_path_and_sealed_sources_and_options_and_abort(
