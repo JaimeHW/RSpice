@@ -181,6 +181,16 @@ impl DcSweepEvidence {
         }
     }
 
+    /// A nested member's name split into the quantity it labels and its
+    /// point number, as [`Self::member_trace_name`] writes them: `("V(OUT)",
+    /// 4)` for `V(OUT) [V2=0, V3=1; point 4]`. `None` for any other name.
+    pub fn split_member_point(name: &str) -> Option<(&str, usize)> {
+        let (head, point) = name.strip_suffix(']')?.rsplit_once("; point ")?;
+        let point = point.parse().ok()?;
+        let (label, _) = head.rsplit_once(" [")?;
+        Some((label, point))
+    }
+
     /// Each outer source of a nested family and its value at `member`,
     /// nearest the primary first. Empty for any other family.
     pub fn member_coordinates(&self, member: usize) -> Vec<(&str, f64)> {

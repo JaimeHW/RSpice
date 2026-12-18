@@ -4,6 +4,19 @@
 
 use rspice_vocabulary::natural_order::natural_cmp;
 
+/// The order the browser lists two signal names in: by name, numbers
+/// counted, except that one quantity's members of a nested DC sweep read in
+/// the order the sweep stepped them, point 10 after point 9, whatever values
+/// their sources held.
+pub(super) fn signal_name_cmp(left: &str, right: &str) -> std::cmp::Ordering {
+    use rspice_results::dc_sweep::DcSweepEvidence;
+    let key = |name| DcSweepEvidence::split_member_point(name).unwrap_or((name, 0));
+    let ((left_label, left_point), (right_label, right_point)) = (key(left), key(right));
+    natural_cmp(left_label, right_label)
+        .then(left_point.cmp(&right_point))
+        .then_with(|| natural_cmp(left, right))
+}
+
 /// What the browser's query asks for.
 ///
 /// A query that uses glob syntax (`*`, `?`, `[...]`) is a pattern over a
@@ -419,7 +432,7 @@ impl InstanceNode {
         keyed.sort_by(|((left_rank, left), _), ((right_rank, right), _)| {
             left_rank
                 .cmp(right_rank)
-                .then_with(|| natural_cmp(left, right))
+                .then_with(|| signal_name_cmp(left, right))
         });
         self.items = keyed.into_iter().map(|(_, item)| item).collect();
         self.children

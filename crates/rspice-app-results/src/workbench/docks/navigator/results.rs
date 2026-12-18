@@ -36,7 +36,7 @@ use super::results_rows::{
     signal_rows,
 };
 use super::results_sets::{save_ticked_as_set, signal_sets_menu};
-use super::results_tree::{BrowserQuery, SignalKind};
+use super::results_tree::{BrowserQuery, SignalKind, signal_name_cmp};
 use rspice_app_workbench::workbench::docks::navigator::muted;
 use rspice_app_workbench::workbench::docks::navigator::{
     PANEL_SEARCH_MARGIN_X, search_focus_requested,
@@ -2730,7 +2730,7 @@ impl ResultsBrowserOrder {
     /// How two signals of a flat list read in this order. The run's order
     /// is a stable sort's: every pair ties.
     pub(super) fn compare(self, left: Quantity<'_>, right: Quantity<'_>) -> std::cmp::Ordering {
-        let by_name = || natural_cmp(left.name, right.name);
+        let by_name = || signal_name_cmp(left.name, right.name);
         match self {
             Self::Name => by_name(),
             Self::Unit => natural_cmp(left.unit, right.unit).then_with(by_name),

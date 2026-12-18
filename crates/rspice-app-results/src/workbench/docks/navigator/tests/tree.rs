@@ -157,6 +157,64 @@ fn a_level_lists_by_kind_then_by_name_with_numbers_counted() {
     assert_eq!(x1.items, [2, 0, 1, 3].map(TreeItem::Signal));
 }
 
+/// A nested DC sweep's members of one quantity list in the order the sweep
+/// stepped them, point 10 after point 9, whatever values their sources held:
+/// negative, fractional or falling.
+#[test]
+fn nested_dc_members_list_in_point_order() {
+    let two = (1..=12)
+        .map(|point| format!("V(OUT) [V2={}; point {point}]", 1.5 - 0.25 * point as f64))
+        .rev();
+    let three = (1..=12).map(|point| {
+        let member = point - 1;
+        format!(
+            "I(V1) [V2={}, V3={}; point {point}]",
+            member % 3,
+            member / 3
+        )
+    });
+    let mut names = two.chain(three).collect::<Vec<_>>();
+    names.reverse();
+    names.push("V(A)".to_owned());
+    let mut tree = build_tree(
+        names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| (TreeItem::Signal(index), name.as_str())),
+    );
+    tree.sort(&|item| {
+        let TreeItem::Signal(index) = item else {
+            panic!("signals only")
+        };
+        (0, names[index].clone())
+    });
+    let listed = tree
+        .items
+        .iter()
+        .map(|item| {
+            let TreeItem::Signal(index) = item else {
+                panic!("signals only")
+            };
+            names[*index].as_str()
+        })
+        .collect::<Vec<_>>();
+    let points = |quantity: &str| {
+        listed
+            .iter()
+            .filter(|name| name.starts_with(quantity))
+            .map(|name| {
+                let point = name.rsplit_once("; point ").unwrap().1;
+                point.trim_end_matches(']').parse::<usize>().unwrap()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(points("V(OUT) ["), (1..=12).collect::<Vec<_>>());
+    assert_eq!(points("I(V1) ["), (1..=12).collect::<Vec<_>>());
+    assert_eq!(listed[0], "I(V1) [V2=0, V3=0; point 1]");
+    assert_eq!(listed[12], "V(A)");
+    assert_eq!(listed[13], "V(OUT) [V2=1.25; point 1]");
+}
+
 #[test]
 fn an_instance_takes_the_spelling_the_design_wrote() {
     // A converter's endpoint comes back in SPICE's capitals; the testbench's
