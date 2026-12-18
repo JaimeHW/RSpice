@@ -7038,6 +7038,62 @@ enum XyceStaticDcContract {
     WrapperTopLevelExecutionDir,
     WrapperTopLevelExecutionDirWorker,
     WrapperVoltageAccessor,
+    WrapperFileCompare(XyceFileCompareDcWrapper),
+}
+
+/// A DC sweep whose removed Release 7.10 `.cir.sh` sidecar compares the
+/// `.prn` with `file_compare.pl` rather than xyce_verify, which "doesn't like
+/// lots of swept DC variables". Each sidecar states its own tolerances, and
+/// the contract name carries them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum XyceFileCompareDcWrapper {
+    /// `DIGITAL/digintstate_*_test.cir`: abs 1e-6, rel 1e-4, zero 1e-12.
+    InitialState,
+    /// `DIGITAL/digintstate_invalid_test.cir`, whose sidecar also looks for
+    /// the warning that DIGINITSTATE=4 falls back to 3.
+    InvalidInitialState,
+    /// `DIGITAL/dltch_dc_test.cir`: abs 1e-8, rel 1e-3, zero 1e-12.
+    LatchDc,
+}
+
+impl XyceFileCompareDcWrapper {
+    fn for_record(relative_path: &str) -> Option<Self> {
+        let key = XyceTestRunner::normalize_manifest_key(relative_path);
+        let name = key.strip_prefix("netlists/digital/")?;
+        match name {
+            "dltch_dc_test.cir" => Some(Self::LatchDc),
+            "digintstate_invalid_test.cir" => Some(Self::InvalidInitialState),
+            _ if name.starts_with("digintstate_") && name.ends_with("_test.cir") => {
+                Some(Self::InitialState)
+            }
+            _ => None,
+        }
+    }
+
+    fn tolerance(self) -> XyceFileCompareTolerance {
+        match self {
+            Self::InitialState | Self::InvalidInitialState => XyceFileCompareTolerance {
+                absolute: 1.0e-6,
+                relative: 1.0e-4,
+                zero: 1.0e-12,
+            },
+            Self::LatchDc => XyceFileCompareTolerance {
+                absolute: 1.0e-8,
+                relative: 1.0e-3,
+                zero: 1.0e-12,
+            },
+        }
+    }
+
+    fn result_contract(self) -> &'static str {
+        match self {
+            Self::InitialState => "wrapper_file_compare_prn_dc_abs1e-6_rel1e-4_zero1e-12",
+            Self::InvalidInitialState => {
+                "wrapper_file_compare_prn_dc_abs1e-6_rel1e-4_zero1e-12_warns_invalid_diginitstate"
+            }
+            Self::LatchDc => "wrapper_file_compare_prn_dc_abs1e-8_rel1e-3_zero1e-12",
+        }
+    }
 }
 
 impl XyceStaticDcContract {
@@ -7081,6 +7137,8 @@ impl XyceStaticDcContract {
             }
             (Self::WrapperVoltageAccessor, false) => "wrapper_voltage_accessor_prn_dc",
             (Self::WrapperVoltageAccessor, true) => "wrapper_voltage_accessor_prn_step_dc",
+            // The sidecars sweep no .STEP; the contract refuses one.
+            (Self::WrapperFileCompare(wrapper), _) => wrapper.result_contract(),
         }
     }
 

@@ -3120,7 +3120,35 @@ impl XyceTestRunner {
         if matches!(contract, XyceStaticDcContract::WrapperResistorDefault) {
             Self::validate_resistor_default_wrapper_diagnostics(plan)?;
         }
+        if let XyceStaticDcContract::WrapperFileCompare(wrapper) = contract {
+            Self::validate_file_compare_dc_wrapper(wrapper, plan)?;
+        }
 
+        Ok(())
+    }
+
+    /// The file_compare sidecars sweep plain DC and compare one `.prn`; the
+    /// invalid-state one also looks for Xyce's warning, which Xyce ties to
+    /// the first digital device and RSpice to the `.OPTIONS` card.
+    pub(super) fn validate_file_compare_dc_wrapper(
+        wrapper: XyceFileCompareDcWrapper,
+        plan: &XyceStaticDcPlan,
+    ) -> Result<(), String> {
+        if !plan.steps.is_empty() || plan.dc_data.is_some() {
+            return Err("a file_compare DC sidecar sweeps plain .DC cards only".to_string());
+        }
+        if wrapper == XyceFileCompareDcWrapper::InvalidInitialState
+            && !plan.diagnostics.iter().any(|diagnostic| {
+                diagnostic.code == "invalid-option-defaulted"
+                    && diagnostic
+                        .message
+                        .contains("Invalid DIGINITSTATE: 4. Setting to default DIGINITSTATE: 3")
+            })
+        {
+            return Err(
+                "the sidecar expects the warning that DIGINITSTATE=4 falls back to 3".to_string(),
+            );
+        }
         Ok(())
     }
 
@@ -3153,6 +3181,10 @@ impl XyceTestRunner {
         deck_path: &Path,
         source: &str,
     ) -> Result<XyceStaticDcContract, String> {
+        if let Some(wrapper) = XyceFileCompareDcWrapper::for_record(relative_path) {
+            return Ok(XyceStaticDcContract::WrapperFileCompare(wrapper));
+        }
+
         if Self::is_native_gnuplot_splot_wrapper_candidate(source) {
             return Ok(XyceStaticDcContract::WrapperGnuplotSplot);
         }

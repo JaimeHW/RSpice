@@ -5259,13 +5259,25 @@ impl XyceTestRunner {
         };
 
         let mismatches = if let Some(reference) = &reference {
-            match self.compare_dc_prn_reference_batches(
-                reference,
-                &plan.print,
-                &plan.source,
-                &plan.dc,
-                &batches,
-            ) {
+            let compared = if let XyceStaticDcContract::WrapperFileCompare(wrapper) = plan.contract
+            {
+                self.compare_file_compare_dc_batches(
+                    reference,
+                    &plan.print,
+                    &plan.dc,
+                    &batches,
+                    wrapper.tolerance(),
+                )
+            } else {
+                self.compare_dc_prn_reference_batches(
+                    reference,
+                    &plan.print,
+                    &plan.source,
+                    &plan.dc,
+                    &batches,
+                )
+            };
+            match compared {
                 Ok(mismatches) => mismatches,
                 Err(err) => {
                     return self.failure_result(
@@ -14271,6 +14283,32 @@ impl XyceTestRunner {
         )?;
         engine.ensure_batch_runs(batch_count)?;
 
+        // The engine sweeps every dimension in one nested sweep, each point
+        // starting from the one before it, as Xyce does. The harness then
+        // slices the result per outer coordinate so each slice's probes are
+        // read against a netlist carrying that coordinate.
+        let outer = dimensions[1..]
+            .iter()
+            .cloned()
+            .map(XyceDcSweepDimension::into_second_sweep)
+            .collect::<Vec<_>>();
+        let mut results = engine
+            .run_nested_dc_sweep_spec_with_report_and_abort(
+                netlist,
+                &dimensions[0].source,
+                &dimensions[0].spec(),
+                &outer,
+                &abort,
+            )?
+            .into_iter();
+        if results.len() != batch_count.saturating_mul(inner_count) {
+            return Err(SimulationError::Circuit(format!(
+                "nested DC sweep returned {} points, expected {}",
+                results.len(),
+                batch_count.saturating_mul(inner_count)
+            )));
+        }
+
         let mut indices = vec![0usize; outer_points.len()];
         let mut batches = Vec::with_capacity(batch_count);
         loop {
@@ -14310,17 +14348,9 @@ impl XyceTestRunner {
                 Self::apply_static_dc_dimension(&mut swept, dimension, points[index])?;
             }
 
-            let secondary = dimensions[1].clone().into_second_sweep();
-            let results = engine.run_dc_sweep2_spec_with_report_and_abort(
-                &swept,
-                &dimensions[0].source,
-                &dimensions[0].spec(),
-                Some(&secondary),
-                &abort,
-            )?;
             batches.push(XyceDcResultBatch {
                 netlist: swept,
-                results,
+                results: results.by_ref().take(inner_count).collect(),
             });
 
             let mut position = 0usize;

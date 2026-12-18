@@ -1536,6 +1536,52 @@ impl XyceTestRunner {
         Ok(mismatches)
     }
 
+    /// Compare a DC sweep the way its removed sidecar did: render the run as
+    /// Xyce's `.prn`, with one Index over every point, and compare both
+    /// tables as Release 7.10's `file_compare.pl` does at the sidecar's
+    /// tolerances, but without its FFT-phase escape. That clause lacks an
+    /// outer absolute value, so it passes any pair of values below 180 in
+    /// magnitude, every value of a DC voltage table; kept, the comparison
+    /// could not see a wrong number. A DC table has no phase column for it
+    /// to serve.
+    pub(super) fn compare_file_compare_dc_batches(
+        &self,
+        reference: &XycePrnTable,
+        print: &XycePrintRequest,
+        dc: &XyceDcSweep,
+        batches: &[XyceDcResultBatch],
+        tolerance: XyceFileCompareTolerance,
+    ) -> Result<Vec<XyceValueMismatch>, String> {
+        let mut test = XycePrnTable {
+            columns: Vec::new(),
+            rows: Vec::new(),
+        };
+        for batch in batches {
+            let table =
+                self.dc_projection_results_to_prn_table(print, dc, &batch.netlist, &batch.results)?;
+            test.columns = table.columns;
+            for mut row in table.rows {
+                row[0] = test.rows.len() as f64;
+                test.rows.push(row);
+            }
+        }
+        // Xyce writes the probe names in upper case.
+        if test.columns.len() != reference.columns.len()
+            || test
+                .columns
+                .iter()
+                .zip(&reference.columns)
+                .any(|(test, gold)| !test.eq_ignore_ascii_case(gold))
+        {
+            return Err(format!(
+                "Release 7.10 file_compare headers differ: gold {:?}, test {:?}",
+                reference.columns, test.columns
+            ));
+        }
+        test.columns.clone_from(&reference.columns);
+        self.compare_file_compare_tables(reference, &test, tolerance, false)
+    }
+
     /// Reproduce the numeric-table comparison performed by Xyce Release
     /// 7.10's `file_compare.pl`.
     ///
@@ -1550,6 +1596,18 @@ impl XyceTestRunner {
         gold: &XycePrnTable,
         test: &XycePrnTable,
         tolerance: XyceFileCompareTolerance,
+    ) -> Result<Vec<XyceValueMismatch>, String> {
+        self.compare_file_compare_tables(gold, test, tolerance, true)
+    }
+
+    /// [`Self::compare_release_7_10_file_compare_tables`], with or without
+    /// the script's FFT-phase escape.
+    fn compare_file_compare_tables(
+        &self,
+        gold: &XycePrnTable,
+        test: &XycePrnTable,
+        tolerance: XyceFileCompareTolerance,
+        phase_escape: bool,
     ) -> Result<Vec<XyceValueMismatch>, String> {
         let tolerance = tolerance.validate()?;
         if gold.columns != test.columns {
@@ -1598,7 +1656,8 @@ impl XyceTestRunner {
                 let both_zero = actual.abs() <= tolerance.zero && expected.abs() <= tolerance.zero;
                 let within_both =
                     absolute_error < tolerance.absolute && relative_error < tolerance.relative;
-                let phase_clause = (expected.abs() - 180.0) < tolerance.absolute
+                let phase_clause = phase_escape
+                    && (expected.abs() - 180.0) < tolerance.absolute
                     && (actual.abs() - 180.0) < tolerance.absolute;
                 if exact || both_zero || within_both || phase_clause {
                     continue;
