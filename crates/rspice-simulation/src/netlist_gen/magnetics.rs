@@ -6,7 +6,10 @@
 //! `rspice_design::schematic::component`, which the design check reads too.
 
 use super::*;
-use rspice_design::schematic::component::{TransformerCards, coupling_cards};
+use rspice_design::schematic::component::{
+    CardRole, CouplingCard, TransformerCards, coupling_cards,
+};
+use rspice_design::schematic::magnetic_core::{CoreCard, core_card};
 
 impl<'a> NetlistGenerator<'a> {
     /// Each transformer's cards, with the nets its windings connect.
@@ -202,9 +205,10 @@ impl<'a> NetlistGenerator<'a> {
 
     /// The mutual-inductance cards the cellview's couplings ask for, as
     /// [`coupling_cards`] decides them; each coupling it refuses is an error.
-    /// Each coupling card, with the component it is written for and the
-    /// element it writes.
-    pub(super) fn collect_coupling_lines(&mut self) -> Vec<(u64, String, String)> {
+    /// Each coupling card, with the component it is written for, the
+    /// element it writes and its lines: the card, and after a core's card
+    /// the model card the core writes.
+    pub(super) fn collect_coupling_lines(&mut self) -> Vec<(u64, String, Vec<String>)> {
         let couplings = coupling_cards(&self.schematic.components);
         self.errors
             .extend(couplings.refusals.iter().map(ToString::to_string));
@@ -212,18 +216,56 @@ impl<'a> NetlistGenerator<'a> {
             .cards
             .into_iter()
             .map(|card| {
-                (
-                    card.component,
-                    card.name.clone(),
-                    format!(
-                        "{} {} {}",
-                        card.name,
-                        card.windings.join(" "),
-                        card.coefficient
-                    ),
-                )
+                let mut lines = vec![format!(
+                    "{} {} {}",
+                    card.name,
+                    card.windings.join(" "),
+                    card.coefficient
+                )];
+                if let Some(core) = self.coupling_core(&card) {
+                    lines[0].push_str(&format!(" {}", core.model));
+                    lines.extend(core.model_card);
+                }
+                (card.component, card.name.clone(), lines)
             })
             .collect()
+    }
+
+    /// The core a drawn coupling's card links its windings through, if any.
+    fn coupling_core(&self, card: &CouplingCard) -> Option<CoreCard> {
+        if card.role != CardRole::Element {
+            return None;
+        }
+        let component = self.schematic.components.iter().find(|component| {
+            component.id == card.component && component.kind == ComponentType::CoupledInductor
+        })?;
+        core_card(&component.params, &card.name)
+    }
+
+    /// Each winding a core couples, by its written name without case, with
+    /// its turns on the core, which its card writes in place of its
+    /// inductance. A coupling whose turns do not number its windings is an
+    /// error.
+    pub(super) fn core_winding_turns(&mut self) -> HashMap<String, String> {
+        let mut turns = HashMap::new();
+        for card in coupling_cards(&self.schematic.components).cards {
+            let Some(core) = self.coupling_core(&card) else {
+                continue;
+            };
+            if core.turns.len() != card.windings.len() {
+                self.errors.push(format!(
+                    "Coupling '{}' gives {} turns for {} windings; its Turns needs one number for each winding, in the order Windings lists them",
+                    card.name,
+                    core.turns.len(),
+                    card.windings.len()
+                ));
+                continue;
+            }
+            for (winding, count) in card.windings.iter().zip(core.turns) {
+                turns.insert(winding.to_ascii_uppercase(), count);
+            }
+        }
+        turns
     }
 }
 
@@ -337,6 +379,84 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A Jiles-Atherton core writes each winding's turns as its value and
+    /// the core in the model's centimetres, so the drawing, its secondary
+    /// loaded by 4 Ohm, answers AC as the same core written by hand does.
+    #[test]
+    fn a_core_coupling_writes_its_turns_and_its_core_in_centimetres() {
+        let mut schematic = circuit(ComponentType::CoupledInductor, "1", false);
+        let load = Component::new(6, ComponentType::Resistor, Point::new(1000, 0))
+            .with_name_value("R2", "4");
+        let document = schematic.document_mut_for_test();
+        for ((_, point), node) in load.terminal_positions().iter().zip(["s", "0"]) {
+            document.net_labels.push(NetLabel::new(
+                document.net_labels.len() as u64 + 1,
+                *point,
+                node,
+            ));
+        }
+        document.components.push(load);
+        schematic.document_mut_for_test().components[4].params = "inductors=\"L1 L2\" \
+             core=Jiles-Atherton core_turns=\"40 10\" core_ms=1.6e6 core_area=25 \
+             core_path=50 core_gap=0.5"
+            .to_owned();
+        let result = generated(&schematic);
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        let deck = &result.netlist;
+        let card = |head: &str| {
+            deck.lines()
+                .find(|line| line.starts_with(head))
+                .unwrap_or_else(|| panic!("no {head} card in\n{deck}"))
+        };
+        assert_eq!(card("L1 "), "L1 p 0 40");
+        assert_eq!(card("L2 "), "L2 s 0 10");
+        assert_eq!(card("K1 "), "K1 L1 L2 1 K1_core");
+        assert_eq!(
+            card(".model K1_core"),
+            ".model K1_core CORE(LEVEL=2 MS=1600000 AREA=0.25 PATH=5 GAP=0.05)"
+        );
+        let by_hand = Netlist::parse(
+            "core by hand\nV1 in 0 0.5 AC 1\nR1 in p 50\nL1 p 0 40\nL2 s 0 10\nR2 s 0 4\n\
+             K1 L1 L2 1 core\n.model core CORE(LEVEL=2 MS=1.6e6 AREA=0.25 PATH=5 GAP=0.05)\n.end\n",
+        )
+        .unwrap();
+        let frequencies = [10.0, 1e3, 1e5];
+        let engine = Engine::default();
+        let drawn = engine
+            .run_ac(&Netlist::parse(deck).unwrap(), &frequencies)
+            .unwrap();
+        let written = engine.run_ac(&by_hand, &frequencies).unwrap();
+        for (drawn, written) in drawn.iter().zip(&written) {
+            let node = |point: &rspice_core::analysis::AcResult, name: &str| {
+                let index = point
+                    .node_names
+                    .iter()
+                    .position(|node| node.eq_ignore_ascii_case(name))
+                    .unwrap_or_else(|| panic!("no node {name}"));
+                point.voltages[index]
+            };
+            for name in ["p", "s"] {
+                let (actual, expected) = (node(drawn, name), node(written, name));
+                assert!(
+                    (actual - expected).norm() <= 1e-12 * expected.norm().max(1e-300),
+                    "{name} at {} Hz: {actual} vs {expected}",
+                    drawn.frequency
+                );
+            }
+            assert!(node(drawn, "s").norm() > 0.0);
+        }
+
+        // Turns that do not number the windings are refused by name.
+        schematic.document_mut_for_test().components[4].params =
+            "inductors=\"L1 L2\" core=Jiles-Atherton core_turns=40".to_owned();
+        assert!(
+            generated(&schematic)
+                .errors
+                .iter()
+                .any(|error| error.contains("Coupling 'K1' gives 1 turns for 2 windings")),
+        );
     }
 
     #[test]

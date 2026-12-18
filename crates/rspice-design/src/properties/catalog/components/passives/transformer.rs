@@ -1,6 +1,9 @@
 //! Property sheet for the transformer: turns ratio and coupling.
 
 use super::*;
+use crate::schematic::magnetic_core::{
+    CORE as COUPLING_CORE, JILES_ATHERTON as JILES_ATHERTON_CORE, MODEL_FIELD, NO_CORE, TURNS_FIELD,
+};
 
 impl PropertyCatalog {
     /// Register schematic transformer properties.
@@ -171,7 +174,7 @@ impl PropertyCatalog {
             value: JILES_ATHERTON_CORE.to_owned(),
         };
         sheet.add(
-            PropertyDefinition::new("core_model")
+            PropertyDefinition::new(MODEL_FIELD)
                 .with_display_name("Core model")
                 .with_description(
                     "A CORE model from a library; left blank, the core takes the parameters below",
@@ -183,7 +186,7 @@ impl PropertyCatalog {
                 .with_visibility(with_core.clone()),
         );
         sheet.add(
-            PropertyDefinition::new("core_turns")
+            PropertyDefinition::new(TURNS_FIELD)
                 .with_display_name("Turns")
                 .with_description(
                     "Each winding's number of turns on the core, in the order Windings lists them (for example: 100 50)",
@@ -279,8 +282,3 @@ impl PropertyCatalog {
         self.sheets.insert(ComponentType::CoupledInductor, sheet);
     }
 }
-
-/// The coupling's Core setting and its two settings.
-pub const COUPLING_CORE: &str = "core";
-pub const NO_CORE: &str = "None";
-pub const JILES_ATHERTON_CORE: &str = "Jiles-Atherton";

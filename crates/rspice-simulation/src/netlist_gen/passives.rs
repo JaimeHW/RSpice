@@ -146,6 +146,22 @@ impl NetlistGenerator<'_> {
         params.remove("lser");
 
         let mut value = self.format_value(component.value.trim());
+        // A winding on a core is written with its turns on the core, which
+        // the core's card reads in place of an inductance; a tolerance on the
+        // inductance has nothing to scale.
+        let turns = (component.kind == ComponentType::Inductor)
+            .then(|| {
+                self.core_windings
+                    .get(&component.written_element_name().to_ascii_uppercase())
+            })
+            .flatten();
+        let tolerance = match turns {
+            Some(turns) => {
+                value.clone_from(turns);
+                None
+            }
+            None => tolerance,
+        };
         // Only the root makes a draw. Each copy of a master receives a
         // different argument, even when its nominal is a shared variable.
         if let Some(tolerance) = tolerance.filter(|tolerance| tolerance.percent > 0.0) {

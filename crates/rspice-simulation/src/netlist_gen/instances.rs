@@ -106,6 +106,7 @@ impl<'a> NetlistGenerator<'a> {
         // value parameter, belongs to the cell view and to no component.
         self.lines.set_origin(self.cell_origin());
         self.lines.push("* Circuit netlist".to_string());
+        self.core_windings = self.core_winding_turns();
 
         for component in &self.schematic.components {
             if component.kind == ComponentType::Ground
@@ -173,7 +174,7 @@ impl<'a> NetlistGenerator<'a> {
             }
         }
 
-        for (component, element, line) in self.collect_coupling_lines() {
+        for (component, element, lines) in self.collect_coupling_lines() {
             let origin = match self
                 .schematic
                 .components
@@ -186,7 +187,9 @@ impl<'a> NetlistGenerator<'a> {
                 },
                 None => self.cell_origin(),
             };
-            self.lines.push_for(line, origin);
+            for line in lines {
+                self.lines.push_for(line, origin.clone());
+            }
         }
     }
 

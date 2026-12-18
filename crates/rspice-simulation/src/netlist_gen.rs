@@ -387,6 +387,9 @@ pub struct NetlistGenerator<'a> {
     /// parameters; `None` writes every part as drawn.
     part_sweeps: Option<&'a PartSweepRoutes>,
     tolerances: passives::ToleranceRoutes,
+    /// Each winding a core couples, by its written name without case, with
+    /// its turns on the core.
+    core_windings: HashMap<String, String>,
 }
 
 impl<'a> NetlistGenerator<'a> {
@@ -419,6 +422,7 @@ impl<'a> NetlistGenerator<'a> {
             master_geometry: Vec::new(),
             part_sweeps: None,
             tolerances: Default::default(),
+            core_windings: HashMap::new(),
         }
     }
 
