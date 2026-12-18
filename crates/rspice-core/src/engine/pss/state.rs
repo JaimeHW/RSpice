@@ -31,6 +31,14 @@ pub(in crate::engine) fn winding_current_sources(circuit: &CircuitData) -> Vec<u
         .collect()
 }
 
+/// For each winding of `circuit`, its switches conducting, the current
+/// sources whose currents it carries and the sign each enters it by.
+pub(in crate::engine) fn winding_current_source_weights(
+    circuit: &CircuitData,
+) -> Vec<Vec<(usize, Value)>> {
+    PssCurrentBasis::with_switches(circuit).prescribed_weights()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum ConstraintSource {
     Voltage,

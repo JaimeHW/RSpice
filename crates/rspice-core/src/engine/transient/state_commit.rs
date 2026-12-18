@@ -1255,6 +1255,7 @@ impl Engine {
                 circuit.inductors.v_prev[l_idx] = v_new;
             }
         }
+        circuit.commit_prescribed_winding_currents(accepted_time);
         circuit.update_coupled_inductor_pair_state(accepted_solution);
         circuit.update_multi_winding_transformer_state(accepted_solution);
         circuit.refresh_jiles_atherton_inductances(accepted_solution);

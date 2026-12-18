@@ -4036,3 +4036,108 @@ fn pss_judges_a_slowly_settling_orbit_by_its_state_error() {
         analysis.floquet_multipliers
     );
 }
+
+/// The switch event shooting takes a smooth circuit beside: it never
+/// changes state, and nothing of the circuit beside it reaches it.
+const IDLE_SWITCH: &str =
+    "S9 x 0 xc 0 idle\nRX x 0 1k\nVXC xc 0 DC 0\n.model idle sw vt=0.5 ron=1 roff=1meg\n";
+
+/// Beside a switch, which only event shooting follows, a winding a current
+/// triangle drives reads `R·i + L·di/dt` at every sample, and at a corner
+/// the slope that leaves it, as native shooting reads it. A transient reads
+/// the corner at the slope that reaches it, 0.4 V away here.
+#[test]
+fn event_shooting_reads_a_winding_at_a_source_corner_by_the_slope_that_leaves_it() {
+    let engine = Engine::default();
+    for source in [
+        "PWL(0 0.2m 0.5u 1.2m 1u 0.2m) R=0",
+        "PULSE(0.2m 1.2m 0 0.5u 0.5u 0 1u)",
+    ] {
+        let netlist = Netlist::parse(&format!(
+            "current triangle beside an idle switch\nI1 0 a {source}\nL1 a b 100u\nR1 b 0 100\n{IDLE_SWITCH}.end\n"
+        ))
+        .unwrap();
+        let analysis = engine
+            .run_pss(
+                &netlist,
+                PssConfig::new(F0)
+                    .with_tstab_periods(0)
+                    .with_points_per_period(128),
+            )
+            .unwrap_or_else(|error| panic!("{source}: {error}"));
+        assert!(!analysis.mesh.is_empty(), "{source} takes event shooting");
+        let result = &analysis.result;
+        let a = result
+            .node_names
+            .iter()
+            .position(|name| name.eq_ignore_ascii_case("a"))
+            .unwrap();
+        for (&time, &actual) in result.time.iter().zip(&result.waveforms[a].values) {
+            // A sample within rounding of a corner is the corner, and the
+            // period's end is its start.
+            let phase = time / 1e-6;
+            let falling = phase > 0.5 - 1e-9 && phase < 1.0 - 1e-9;
+            let current = if phase <= 0.5 {
+                0.2e-3 + 2e-3 * phase
+            } else {
+                1.2e-3 - 2e-3 * (phase - 0.5)
+            };
+            let expected = 100.0 * current + if falling { -0.2 } else { 0.2 };
+            assert!(
+                (actual - expected).abs() < 1e-12,
+                "{source} at {time:e}: {actual} vs {expected}"
+            );
+        }
+    }
+}
+
+/// Beside a switch, a winding's ripple voltage under a prescribed current
+/// does not depend on the current's bias, under every formula the card can
+/// ask for, as native shooting's does
+/// (`prescribed_current_ripple_voltage_is_independent_of_dc_bias`), here at
+/// the run's default tolerance. Differenced with its bias, the ripple was
+/// 3e-4 V off at every bias and 6.5e-4 V at 1 MA.
+#[test]
+fn event_shooting_keeps_a_prescribed_ripple_voltage_independent_of_dc_bias() {
+    use rspice_core::numerics::integration::IntegrationMethod;
+    let omega = std::f64::consts::TAU * F0;
+    for bias in [1e-3, 1.0, 1e3, 1e6] {
+        let netlist = Netlist::parse(&format!(
+            "prescribed ripple beside an idle switch\nI1 0 a SIN({bias} 1m 1meg 0 0 37)\nL1 a b 100u\nR1 b 0 0.0001\n{IDLE_SWITCH}.end\n"
+        ))
+        .unwrap();
+        for method in [
+            None,
+            Some(IntegrationMethod::BackwardEuler),
+            Some(IntegrationMethod::Trapezoidal),
+            Some(IntegrationMethod::Gear2),
+            Some(IntegrationMethod::TrapGear),
+        ] {
+            let mut config = PssConfig::new(F0)
+                .with_tstab_periods(0)
+                .with_points_per_period(256);
+            config.integration_method = method;
+            let analysis = Engine::default()
+                .run_pss(&netlist, config)
+                .unwrap_or_else(|error| panic!("bias={bias:e}, {method:?}: {error}"));
+            assert!(!analysis.mesh.is_empty(), "the switch takes event shooting");
+            let result = &analysis.result;
+            let node = |name: &str| {
+                result
+                    .node_names
+                    .iter()
+                    .position(|n| n.eq_ignore_ascii_case(name))
+                    .unwrap()
+            };
+            for (sample, &time) in result.time.iter().enumerate() {
+                let expected = 100e-6 * 1e-3 * omega * (omega * time + 37.0_f64.to_radians()).cos();
+                let actual = result.waveforms[node("a")].values[sample]
+                    - result.waveforms[node("b")].values[sample];
+                assert!(
+                    (actual - expected).abs() < 1e-10,
+                    "bias={bias:e}, {method:?}, t={time:e}: {actual:e} vs {expected:e}"
+                );
+            }
+        }
+    }
+}

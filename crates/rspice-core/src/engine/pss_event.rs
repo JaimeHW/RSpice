@@ -1124,11 +1124,21 @@ impl Engine {
             },
         )?;
         let boundary_time = candidate_probes[choice.candidate].0;
-        let image = images
+        let mut image = images
             .iter()
             .find(|image| image.time == boundary_time)
             .cloned()
             .ok_or_else(|| SimulationError::Circuit("PSS lost its boundary image".to_string()))?;
+        // A winding a current source's current runs through takes that
+        // current's exact rate, as native shooting's does: differenced, it
+        // would lose a ripple under a large bias and read a corner's slope
+        // from the segment before it.
+        image.circuit.inductors.prescribed = crate::circuit::PrescribedWindingCurrents::starting(
+            super::pss::winding_current_source_weights(&image.circuit),
+            &image.circuit.current_sources,
+            image.time,
+        )
+        .map(Box::new);
         let basis = ShootingBasis::of(&image)?;
         // The stabilization's own history already shows a discrete state
         // that repeats only after several periods.

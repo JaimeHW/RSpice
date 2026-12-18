@@ -1796,6 +1796,7 @@ impl Engine {
                 },
             )
             .map_err(SimulationError::Circuit)?;
+        circuit.prepare_prescribed_winding_currents(time, ctx.source_time_side);
         circuit.stamp_transient_inductor_companions(matrix, rhs, dt, &companion_coeff, num_nodes);
         if ctx.xyce_one_step_order2 {
             circuit
@@ -1822,6 +1823,7 @@ impl Engine {
             },
         );
         circuit.stamp_coupled_inductor_pairs_transient(matrix, rhs, dt, &companion_coeff);
+        circuit.stamp_prescribed_winding_flux(rhs, dt, &companion_coeff);
         circuit.stamp_multi_winding_transformers_transient(matrix, rhs, dt, &companion_coeff);
 
         Self::stamp_bjt_transient_companions(

@@ -54,6 +54,10 @@ pub struct Inductors {
     /// The windings that act in the transient solve alone, shorts to AC: the
     /// series inductance LTspice gives a switch card's `Lser`.
     pub(crate) transient_only: std::collections::BTreeSet<usize>,
+    /// The currents independent sources prescribe in windings, whose
+    /// companions then difference only the rest: set on an event-shooting
+    /// traversal's circuit alone.
+    pub(crate) prescribed: Option<Box<PrescribedWindingCurrents>>,
 }
 
 impl Inductors {

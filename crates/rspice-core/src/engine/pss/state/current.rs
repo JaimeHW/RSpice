@@ -325,6 +325,34 @@ impl PssCurrentBasis {
             .map(|&(index, _, _)| index)
     }
 
+    /// For each winding, the current sources whose currents it carries and
+    /// the sign each enters it by: its prescribed current with the free
+    /// currents at zero.
+    pub(super) fn prescribed_weights(&self) -> Vec<Vec<(usize, Value)>> {
+        let mut weights = vec![Vec::new(); self.components.len()];
+        if !self.has_prescribed_currents() {
+            return weights;
+        }
+        let mut balance = vec![0.0; self.workspace_size()];
+        let mut currents = vec![0.0; self.components.len()];
+        for &(source, pos, neg) in &self.source_ports {
+            balance.fill(0.0);
+            if let Some(pos) = pos {
+                balance[pos] += 1.0;
+            }
+            if let Some(neg) = neg {
+                balance[neg] -= 1.0;
+            }
+            self.set_state(&[], &mut currents, &mut balance);
+            for (row, &weight) in weights.iter_mut().zip(&currents) {
+                if weight != 0.0 {
+                    row.push((source, weight));
+                }
+            }
+        }
+        weights
+    }
+
     pub(super) fn has_prescribed_currents(&self) -> bool {
         !self.tree.is_empty() && !self.source_ports.is_empty()
     }

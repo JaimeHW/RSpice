@@ -171,6 +171,87 @@ impl CircuitData {
         }
     }
 
+    /// Evaluate the prescribed winding currents, if the circuit carries
+    /// any, for the step that reaches `time` with its sources on `side`.
+    pub(crate) fn prepare_prescribed_winding_currents(
+        &mut self,
+        time: Value,
+        side: crate::circuit::SourceTimeSide,
+    ) {
+        if let Some(prescribed) = self.inductors.prescribed.as_deref_mut() {
+            prescribed.prepare(&self.current_sources, time, side);
+        }
+    }
+
+    /// Accept the prescribed winding currents at `time`.
+    pub(crate) fn commit_prescribed_winding_currents(&mut self, time: Value) {
+        if let Some(prescribed) = self.inductors.prescribed.as_deref_mut() {
+            prescribed.commit(&self.current_sources, time);
+        }
+    }
+
+    /// The windings of each coupled pair, by storage index.
+    fn coupled_windings(&self) -> impl Iterator<Item = (usize, usize, Value)> + '_ {
+        let winding = |ordinal| {
+            self.inductors
+                .branch_indices
+                .iter()
+                .position(|&branch| branch == ordinal)
+        };
+        self.coupled_inductor_pairs.iter().filter_map(move |pair| {
+            Some((
+                winding(pair.branch1_ordinal)?,
+                winding(pair.branch2_ordinal)?,
+                pair.device.m,
+            ))
+        })
+    }
+
+    /// Add `flux(winding, inductance)` to every winding row it reaches: its
+    /// own through its inductance and its coupled partner's through the
+    /// mutual one.
+    fn add_prescribed_flux(&self, rows: &mut [Value], flux: impl Fn(usize, Value) -> Value) {
+        let Some(prescribed) = self.inductors.prescribed.as_deref() else {
+            return;
+        };
+        let row = |index: usize| self.num_nodes + self.inductors.branch_indices[index] - 1;
+        for index in 0..self.inductors.len() {
+            if prescribed.prescribes(index)
+                && let Some(slot) = rows.get_mut(row(index))
+            {
+                *slot += flux(index, self.inductors.inductances[index]);
+            }
+        }
+        for (first, second, mutual) in self.coupled_windings() {
+            if prescribed.prescribes(second)
+                && let Some(slot) = rows.get_mut(row(first))
+            {
+                *slot += flux(second, mutual);
+            }
+            if prescribed.prescribes(first)
+                && let Some(slot) = rows.get_mut(row(second))
+            {
+                *slot += flux(first, mutual);
+            }
+        }
+    }
+
+    /// Give the absolute companion rows of windings that carry a prescribed
+    /// current the sources' exact rate in place of the companion's
+    /// difference of that current.
+    pub(crate) fn stamp_prescribed_winding_flux(
+        &self,
+        rhs: &mut [Value],
+        dt: Value,
+        coeff: &CompanionCoefficients,
+    ) {
+        if let Some(prescribed) = self.inductors.prescribed.as_deref() {
+            self.add_prescribed_flux(rhs, |index, inductance| {
+                inductance * prescribed.absolute_rate(index, dt, coeff)
+            });
+        }
+    }
+
     /// Whether the circuit contains a single-winding Xyce nonlinear Core.
     /// Core branches are nonlinear transient participants even though they
     /// own their accepted-state lifecycle outside `update_nonlinear`.
@@ -1844,7 +1925,9 @@ impl CircuitData {
 
     /// Replace inductive branch entries in `b - A*x` with DAE residuals
     /// evaluated from current differences. This is the correction-form
-    /// counterpart to the absolute companion stamps above.
+    /// counterpart to the absolute companion stamps above. A winding that
+    /// carries a prescribed current differences only the rest of it and
+    /// takes the sources' exact rate for that part.
     pub fn stabilize_inductor_transient_correction_rhs(
         &self,
         correction_rhs: &mut [Value],
@@ -1852,13 +1935,37 @@ impl CircuitData {
         dt: Value,
         coeff: &CompanionCoefficients,
     ) {
+        let Some(prescribed) = self.inductors.prescribed.as_deref() else {
+            self.stabilize_inductor_transient_correction_rhs_with_current_map(
+                correction_rhs,
+                iterate,
+                dt,
+                coeff,
+                |_, currents| currents,
+            );
+            return;
+        };
         self.stabilize_inductor_transient_correction_rhs_with_current_map(
             correction_rhs,
             iterate,
             dt,
             coeff,
-            |_, currents| currents,
+            |branch, currents| {
+                let ordinal = branch - self.num_nodes;
+                match self
+                    .inductors
+                    .branch_indices
+                    .iter()
+                    .position(|&own| own == ordinal)
+                {
+                    Some(index) if prescribed.prescribes(index) => prescribed.free(index, currents),
+                    _ => currents,
+                }
+            },
         );
+        self.add_prescribed_flux(correction_rhs, |index, inductance| {
+            inductance * prescribed.rate(index, coeff)
+        });
     }
 
     /// Apply a current-coordinate map to the native linear windings before
