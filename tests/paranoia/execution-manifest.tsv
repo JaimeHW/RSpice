@@ -6,6 +6,8 @@
 # A note ending in `!extended` marks a deck too expensive for a routine run;
 # `!measures` gates its transient on the engineering quantities declared in
 # <deck>.gates.tsv instead of point for point (see the Measure gates section).
+# `!measures=<trace>[,<trace>...]` gates only the named traces that way and
+# compares the deck's other traces point for point.
 # `!script` runs the deck's `.control` script through `rspice run`, the way a
 # user runs it, and the run must succeed (crates/rspice-cli/tests/
 # ngspice_control_decks.rs).

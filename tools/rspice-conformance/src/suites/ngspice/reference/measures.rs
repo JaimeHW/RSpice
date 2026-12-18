@@ -82,6 +82,11 @@ enum MeasureKind {
         tol_abs: f64,
         tol_rel: f64,
     },
+    /// The waveform at time `t`, interpolated linearly between samples;
+    /// tolerance is `tol_abs + tol_rel * |reference|`. With `ref=` it pins
+    /// a trace to an independent reference, such as a closed-form response,
+    /// at chosen instants.
+    Value { t: f64, tol_abs: f64, tol_rel: f64 },
 }
 
 #[derive(Debug, Clone)]
@@ -105,6 +110,44 @@ impl MeasureGate {
 }
 
 impl TestRunner {
+    /// A deck gated on measures for some traces only: those traces on the
+    /// sidecar's gates, every other trace point for point, from one run.
+    /// The manifest's list and the sidecar's gates must name the same traces.
+    pub(crate) fn compare_transient_traces(
+        &self,
+        cir_path: &Path,
+        netlist: &Netlist,
+        result: &rspice_core::engine::TransientResult,
+        traces: &[String],
+    ) -> Result<Vec<ValueMismatch>, String> {
+        let gates = Self::load_measure_gates(cir_path)?;
+        let same =
+            |a: &str, b: &str| Self::normalize_variable_name(a) == Self::normalize_variable_name(b);
+        if let Some(gate) = gates
+            .iter()
+            .find(|gate| !traces.iter().any(|trace| same(trace, &gate.signal)))
+        {
+            return Err(format!(
+                "measure gate '{}' of '{}' judges a trace the manifest's !measures= does not name",
+                gate.label,
+                cir_path.display()
+            ));
+        }
+        if let Some(trace) = traces
+            .iter()
+            .find(|trace| !gates.iter().any(|gate| same(trace, &gate.signal)))
+        {
+            return Err(format!(
+                "the manifest gates '{trace}' of '{}' on measures but its sidecar declares none",
+                cir_path.display()
+            ));
+        }
+        let mut mismatches =
+            self.compare_transient_reference_except(cir_path, netlist, result, traces)?;
+        mismatches.extend(self.compare_transient_measures(cir_path, result)?);
+        Ok(mismatches)
+    }
+
     pub(crate) fn compare_transient_measures(
         &self,
         cir_path: &Path,
@@ -197,6 +240,9 @@ impl TestRunner {
                     tol_abs, tol_rel, ..
                 }
                 | MeasureKind::Period {
+                    tol_abs, tol_rel, ..
+                }
+                | MeasureKind::Value {
                     tol_abs, tol_rel, ..
                 } => (tol_abs, tol_rel),
             };
@@ -383,6 +429,19 @@ impl TestRunner {
                         ),
                     )
                 }
+                "value" => {
+                    let t = parse_value("t")?;
+                    let tol_abs = parse_optional("tol_abs")?;
+                    let tol_rel = parse_optional("tol_rel")?;
+                    (
+                        MeasureKind::Value {
+                            t,
+                            tol_abs,
+                            tol_rel,
+                        },
+                        format!("{signal} value at {t:.9e}"),
+                    )
+                }
                 other => {
                     return Err(format!(
                         "{}:{}: unknown measure kind '{other}'",
@@ -536,6 +595,7 @@ impl TestRunner {
                 area += 0.5 * (prev_v + end_v) * (t1 - prev_t);
                 Some(area / (t1 - t0))
             }
+            MeasureKind::Value { t, .. } => Self::interpolate_series(x, y, t),
             MeasureKind::PeakAbs { t0, t1, .. } => {
                 if t1 <= t0 {
                     return None;
@@ -778,6 +838,27 @@ mod tests {
         let y = [0.0, 1.0, 0.0, 1.0, 0.0];
         assert_eq!(gates[0].expected(&x, &y), Some(0.25));
         assert_eq!(gates[1].expected(&x, &y), Some(0.5));
+    }
+
+    #[test]
+    fn a_value_gate_reads_the_waveform_between_samples() {
+        let deck = temp_deck("value");
+        std::fs::write(
+            deck.with_extension("gates.tsv"),
+            "v(q)\tvalue\tt=1.5\ttol_abs=1e-9\tref=2.5\n",
+        )
+        .unwrap();
+        let gates = TestRunner::load_measure_gates(&deck).expect("the sidecar parses");
+        let (x, y) = ([0.0, 1.0, 2.0], [0.0, 2.0, 3.0]);
+        assert_eq!(
+            TestRunner::evaluate_measure(&gates[0].kind, &x, &y),
+            Some(2.5)
+        );
+        assert_eq!(gates[0].expected(&x, &[0.0; 3]), Some(2.5));
+        assert!(matches!(
+            gates[0].kind,
+            MeasureKind::Value { t, tol_abs, tol_rel } if t == 1.5 && tol_abs == 1e-9 && tol_rel == 0.0
+        ));
     }
 
     #[test]

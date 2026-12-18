@@ -147,8 +147,9 @@ impl ExecutionRunner {
         // replace a pointwise gate, and a marker without gates would judge
         // nothing — so both halves have to agree before anything runs.
         let measures = self.is_measures(key);
+        let measured_traces = self.measured_traces(key).to_vec();
         let has_gates_sidecar = path.with_extension("gates.tsv").is_file();
-        if measures != has_gates_sidecar {
+        if (measures || !measured_traces.is_empty()) != has_gates_sidecar {
             let diagnostic = if measures {
                 "manifest marks the deck !measures but no <deck>.gates.tsv sidecar declares the gates"
             } else {
@@ -202,6 +203,7 @@ impl ExecutionRunner {
                 &abort,
                 oracle.as_ref(),
                 measures,
+                &measured_traces,
             );
             oracle_compared |= compared;
             match analysis_outcome {
@@ -264,6 +266,7 @@ impl ExecutionRunner {
         abort: &DeadlineAbort,
         oracle: Option<&NgspiceOracleRunner>,
         measures: bool,
+        measured_traces: &[String],
     ) -> (AnalysisOutcome, bool) {
         match analysis {
             AnalysisCommand::Op => match engine.run_dc_op_with_abort(netlist, abort) {
@@ -414,7 +417,10 @@ impl ExecutionRunner {
                 // reference grid. An INTERP reference was printed on the TSTEP
                 // grid, not where ngspice stepped, so it is compared
                 // free-running too: replaying it would force one TSTEP step
-                // out of the initial state.
+                // out of the initial state. A deck that gates only some
+                // traces on measures replays the grid too: its other traces
+                // are compared point for point, and the gated ones are read
+                // from the same run.
                 let interpolated_reference = netlist.options.interp.unwrap_or(false);
                 let locked_time_grid = match oracle
                     .filter(|_| !measures && !interpolated_reference)
@@ -443,8 +449,15 @@ impl ExecutionRunner {
                         oracle.map_or((AnalysisOutcome::Completed, false), |oracle| {
                             compare_oracle(if measures {
                                 oracle.compare_transient_measures(deck_path, &result)
-                            } else {
+                            } else if measured_traces.is_empty() {
                                 oracle.compare_transient_reference(deck_path, netlist, &result)
+                            } else {
+                                oracle.compare_transient_traces(
+                                    deck_path,
+                                    netlist,
+                                    &result,
+                                    measured_traces,
+                                )
                             })
                         })
                     }

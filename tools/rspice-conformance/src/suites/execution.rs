@@ -257,11 +257,14 @@ pub struct ExecutionRunner {
     manifest: HashMap<String, ManifestEntry>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct ManifestEntry {
     contract: ExecutionContract,
     extended: bool,
     measures: bool,
+    /// The traces a `!measures=` row judges on its gates sidecar; the deck's
+    /// other traces stay point for point.
+    measured_traces: Vec<String>,
     control: bool,
     /// The deck's own oracle tolerance, `(relative, absolute)`, in place of
     /// [`ORACLE_RELATIVE_TOLERANCE`] and [`ORACLE_ABSOLUTE_TOLERANCE`].

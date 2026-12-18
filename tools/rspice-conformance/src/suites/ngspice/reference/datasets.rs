@@ -144,6 +144,18 @@ impl TestRunner {
         netlist: &Netlist,
         result: &rspice_core::engine::TransientResult,
     ) -> Result<Vec<ValueMismatch>, String> {
+        self.compare_transient_reference_except(cir_path, netlist, result, &[])
+    }
+
+    /// The pointwise comparison of every reference trace but `except`, which
+    /// a deck judges on its gates sidecar instead.
+    pub(crate) fn compare_transient_reference_except(
+        &self,
+        cir_path: &Path,
+        netlist: &Netlist,
+        result: &rspice_core::engine::TransientResult,
+        except: &[String],
+    ) -> Result<Vec<ValueMismatch>, String> {
         let mut mismatches = Vec::new();
         if let Some(reference) = self.load_digital_eprint_reference(cir_path)? {
             mismatches.extend(self.compare_digital_eprint_reference(&reference, result));
@@ -152,9 +164,14 @@ impl TestRunner {
             }
         }
 
-        let Some(reference) = self.reference_table_or_absence(cir_path, &["time"])? else {
+        let Some(mut reference) = self.reference_table_or_absence(cir_path, &["time"])? else {
             return Ok(mismatches);
         };
+        reference.variables.retain(|name, _| {
+            !except.iter().any(|trace| {
+                Self::normalize_variable_name(trace) == Self::normalize_variable_name(name)
+            })
+        });
 
         let x_sim = result.time.clone();
         let mut node_to_idx = HashMap::with_capacity(result.node_names.len() + 1);

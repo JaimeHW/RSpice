@@ -11,7 +11,10 @@
 //! the engineering quantities declared in `<deck>.gates.tsv` rather than
 //! point for point — the same contract the ngspice suite calls `measures`,
 //! for waveforms whose raw samples encode the producing binary's step
-//! choices. Decks absent from the manifest are required to execute, so the
+//! choices. `!measures=<trace>[,<trace>...]` judges only the named traces on
+//! the sidecar's gates and every other trace point for point, from one run
+//! on the reference's own grid: the form for a deck where the reference is
+//! wrong on one trace and right on the rest. Decks absent from the manifest are required to execute, so the
 //! file records only exceptions and stays readable as a list of known gaps
 //! rather than an inventory of everything vendored.
 //!
@@ -35,6 +38,8 @@ pub(super) const FILE_NAME: &str = "execution-manifest.tsv";
 const EXTENDED_MARKER: &str = "!extended";
 /// Marks a deck whose transient is gated on `<deck>.gates.tsv` measures.
 const MEASURES_MARKER: &str = "!measures";
+/// Names the traces gated on `<deck>.gates.tsv`, the rest compared pointwise.
+const MEASURED_TRACES_MARKER: &str = "!measures=";
 /// Execute the ordered script and compare every declared run occurrence.
 const CONTROL_MARKER: &str = "!control";
 /// A deck's own relative oracle tolerance.
@@ -78,12 +83,20 @@ fn parse(content: &str, root: &Path) -> HashMap<String, ManifestEntry> {
             Ok(tolerance) => tolerance,
             Err(error) => panic!("{}/{FILE_NAME}:{}: {error}", root.display(), index + 1),
         };
+        let measures = note
+            .split_whitespace()
+            .any(|token| token == MEASURES_MARKER);
+        let measured_traces = match measured_traces(note, measures) {
+            Ok(traces) => traces,
+            Err(error) => panic!("{}/{FILE_NAME}:{}: {error}", root.display(), index + 1),
+        };
         manifest.insert(
             normalize_key(path),
             ManifestEntry {
                 contract,
                 extended: note.contains(EXTENDED_MARKER),
-                measures: note.contains(MEASURES_MARKER),
+                measures,
+                measured_traces,
                 control: note.contains(CONTROL_MARKER),
                 tolerance,
             },
@@ -118,6 +131,32 @@ fn deck_tolerance(note: &str) -> Result<Option<(f64, f64)>, String> {
     }
 }
 
+/// Read a row's `!measures=` trace list. A deck is gated on measures whole
+/// or trace by trace, never both, and an empty trace name is an error.
+fn measured_traces(note: &str, measures: bool) -> Result<Vec<String>, String> {
+    let mut lists = note
+        .split_whitespace()
+        .filter_map(|token| token.strip_prefix(MEASURED_TRACES_MARKER));
+    let Some(list) = lists.next() else {
+        return Ok(Vec::new());
+    };
+    if lists.next().is_some() {
+        return Err(format!("{MEASURED_TRACES_MARKER} appears twice"));
+    }
+    if measures {
+        return Err(format!(
+            "{MEASURES_MARKER} and {MEASURED_TRACES_MARKER} cannot be given together"
+        ));
+    }
+    let traces: Vec<String> = list.split(',').map(str::to_owned).collect();
+    if traces.iter().any(String::is_empty) {
+        return Err(format!(
+            "{MEASURED_TRACES_MARKER}{list} names an empty trace"
+        ));
+    }
+    Ok(traces)
+}
+
 pub(super) fn normalize_key(path: &str) -> String {
     path.trim().replace('\\', "/")
 }
@@ -142,6 +181,14 @@ impl ExecutionRunner {
         self.manifest
             .get(&normalize_key(key))
             .is_some_and(|entry| entry.measures)
+    }
+
+    /// The traces the manifest gates on measures while the rest of the
+    /// deck's transient is compared point for point.
+    pub fn measured_traces(&self, key: &str) -> &[String] {
+        self.manifest
+            .get(&normalize_key(key))
+            .map_or(&[], |entry| entry.measured_traces.as_slice())
     }
 
     /// Whether this deck requires ordered, per-occurrence control conformance.
@@ -172,12 +219,13 @@ mod tests {
              85/c432/c432.net\texecutes\n\
              85/c7552/c7552_ann.net\texecutes\t20k devices !extended\n\
              lines/cpl.sp\texecutes\tcoupled-line tails !measures\n\
+             own.sp\texecutes\tone trace wrong !measures=v(30),v(4) !rel=1e-6 !abs=1e-9\n\
              cider\\diode.cir\texpected_unsupported\tCIDER numerical devices\n\
              bad.cir\tnot_a_contract\tignored\n",
             Path::new("corpus"),
         );
 
-        assert_eq!(manifest.len(), 4);
+        assert_eq!(manifest.len(), 5);
         assert_eq!(
             manifest["85/c432/c432.net"].contract,
             ExecutionContract::Executes
@@ -186,6 +234,9 @@ mod tests {
         assert!(manifest["85/c7552/c7552_ann.net"].extended);
         assert!(!manifest["85/c7552/c7552_ann.net"].measures);
         assert!(manifest["lines/cpl.sp"].measures);
+        assert!(manifest["lines/cpl.sp"].measured_traces.is_empty());
+        assert!(!manifest["own.sp"].measures);
+        assert_eq!(manifest["own.sp"].measured_traces, ["v(30)", "v(4)"]);
         assert!(!manifest["lines/cpl.sp"].extended);
         // Backslash-separated keys normalize, so a manifest stays portable
         // between the platform that wrote it and the one that reads it.
