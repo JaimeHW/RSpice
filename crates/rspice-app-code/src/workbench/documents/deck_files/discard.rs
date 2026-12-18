@@ -24,6 +24,9 @@ pub enum AfterDeckChoice {
     OpenDeckAt(PathBuf, bool),
     /// The project's deck of this id, named so, opens.
     OpenProjectDeck(DeckId, String),
+    /// The file `include` names (the deck itself for `None`) takes back
+    /// what is on disk, as a step Undo takes back.
+    Revert(Option<String>),
 }
 
 impl AfterDeckChoice {
@@ -42,7 +45,8 @@ impl AfterDeckChoice {
             Self::CloseTab(_)
             | Self::OpenDeckPicker
             | Self::NewDeck
-            | Self::SaveGeneratedAsDeck => None,
+            | Self::SaveGeneratedAsDeck
+            | Self::Revert(_) => None,
         }
     }
 }
@@ -118,7 +122,7 @@ impl DeckChoice {
                 std::path::absolute(path).is_ok_and(|path| path == deck.root.path)
             }
             AfterDeckChoice::OpenProjectDeck(id, _) => *id == deck.id,
-            AfterDeckChoice::CloseTab(_) => true,
+            AfterDeckChoice::CloseTab(_) | AfterDeckChoice::Revert(_) => true,
             _ => false,
         };
         let files = unsaved_files(deck);
@@ -128,6 +132,27 @@ impl DeckChoice {
             then,
             answer: None,
         })
+    }
+
+    /// Revert to saved on the file in front of the Netlist page, a file of
+    /// a deck on disk holding edits, whose file is still on disk: the
+    /// question asks first.
+    #[must_use]
+    pub fn reverting(netlist: &NetlistDocumentState) -> Option<Self> {
+        let deck = netlist.open_deck.as_ref()?;
+        let (include, file) = front_file(netlist)?;
+        reverts(file).then(|| Self {
+            deck: deck.id,
+            files: vec![include.map(str::to_owned)],
+            then: AfterDeckChoice::Revert(include.map(str::to_owned)),
+            answer: None,
+        })
+    }
+
+    /// Whether the question asks to revert a file to what is on disk.
+    #[must_use]
+    pub fn reverts(&self) -> bool {
+        matches!(self.then, AfterDeckChoice::Revert(_))
     }
 
     /// Whether any file the question names still holds unsaved work: one
@@ -170,9 +195,16 @@ impl DeckChoice {
             .filter_map(|key| deck?.file(key.as_deref()).map(OpenFile::name))
             .collect::<Vec<_>>();
         let name = names.first().cloned().unwrap_or_default();
+        if self.reverts() {
+            return (
+                messages.format(MessageId::NetlistRevertFileTitle, &[("name", &name)]),
+                messages.format(MessageId::NetlistRevertFileBody, &[("name", &name)]),
+                Vec::new(),
+            );
+        }
         // A deck taking the open one's place says so first.
         let replaced = match (&self.then, self.then.next()) {
-            (AfterDeckChoice::CloseTab(_), _) => None,
+            (AfterDeckChoice::CloseTab(_) | AfterDeckChoice::Revert(_), _) => None,
             (_, Some(next)) => {
                 Some(messages.format(MessageId::NetlistOneDeckAtATimeNext, &[("next", &next)]))
             }
@@ -230,6 +262,29 @@ impl crate::workbench::slots::code::SourceState {
         }
         true
     }
+}
+
+/// The file of a deck on disk in front of the Netlist page, and the include
+/// it is (none for the deck itself).
+#[must_use]
+pub fn front_file(netlist: &NetlistDocumentState) -> Option<(Option<&str>, &OpenFile)> {
+    if !netlist.front.shows_deck() {
+        return None;
+    }
+    let include = netlist.front.include();
+    netlist
+        .open_deck
+        .as_ref()
+        .filter(|deck| !deck.is_stored())?
+        .file(include)
+        .map(|file| (include, file))
+}
+
+/// Whether Revert to saved can put back what is on disk in place of the
+/// edits in `file`: it holds some, and its file is on disk.
+#[must_use]
+pub fn reverts(file: &OpenFile) -> bool {
+    file.dirty && file.disk.is_some() && !file.deleted
 }
 
 /// The files of `deck` that hold unsaved work, the deck itself first.

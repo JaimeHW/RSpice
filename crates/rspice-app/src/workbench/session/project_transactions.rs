@@ -1047,8 +1047,26 @@ impl AppState {
     /// Ask the reader to review reverting the active document to what its
     /// project last saved. Returns whether the review opened.
     pub(crate) fn request_revert_active_document(&mut self) -> bool {
+        // A file of a deck on disk in front reverts on its own, once the
+        // reader agrees, as a step Undo takes back.
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.workbench.workspace == Workspace::Netlist
+            && let Some(question) =
+                rspice_app_code::workbench::documents::deck_files::discard::DeckChoice::reverting(
+                    &self.code.netlist,
+                )
+        {
+            if self.code.deck_choice.is_none() {
+                self.code.deck_choice = Some(Box::new(question));
+            }
+            return true;
+        }
         if self.external_work() && self.workbench.workspace == Workspace::Netlist {
-            self.prompt("Save the edited deck files before reverting the project's deck list.");
+            let refusal = self
+                .workbench
+                .messages()
+                .text(rspice_app_workbench::workbench::localization::MessageId::NetlistRevertProjectWithEditedFiles);
+            self.prompt(refusal);
             return false;
         }
         match rspice_app_services::workbench::lifecycle::project_lifecycle::prepare_revert_active_document(self) {

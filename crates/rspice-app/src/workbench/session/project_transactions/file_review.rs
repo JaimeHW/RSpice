@@ -348,6 +348,28 @@ impl AppState {
             AfterDeckChoice::SaveGeneratedAsDeckAt(path) => self.save_generated_as_deck_at(path),
             AfterDeckChoice::OpenDeckAt(path, new_project) => self.open_deck_at(path, *new_project),
             AfterDeckChoice::OpenProjectDeck(id, _) => self.open_project_deck(*id),
+            AfterDeckChoice::Revert(include) => self.revert_deck_file(include.as_deref()),
+        }
+    }
+
+    /// Put what is on disk in place of the edits in the file `include`
+    /// names (the deck itself for `None`), read away from the frame, as a
+    /// step Undo takes back; whether the read began.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn revert_deck_file(&mut self, include: Option<&str>) -> bool {
+        let messages = self.workbench.messages();
+        match deck_files::discard::Reread::start(&self.code.netlist, include, true, messages) {
+            Ok(reread) => {
+                if let Some(earlier) = self.code.deck_reread.replace(Box::new(reread)) {
+                    earlier.cancel();
+                }
+                self.poll_deck_reread();
+                true
+            }
+            Err(why) => {
+                self.report_failure(messages.text(MessageId::NetlistFileNotReadAgainTitle), why);
+                false
+            }
         }
     }
 
@@ -488,6 +510,25 @@ impl RSpiceApp {
         {
             let (title, sentence, names) =
                 choice.words(&self.state.code.netlist, self.state.workbench.messages());
+            if choice.reverts() {
+                let answer = Dialog::new(title, "Revert")
+                    .description(sentence.clone())
+                    .size(DialogSize::Confirmation)
+                    .ghost("Cancel")
+                    .show(_ctx, |ui| deck_question(ui, &sentence, &names));
+                match answer {
+                    DialogChoice::Primary => {
+                        if let Some(choice) = self.state.code.deck_choice.take() {
+                            self.state.follow_deck_choice(&choice.then);
+                        }
+                    }
+                    DialogChoice::Ghost | DialogChoice::Cancelled => {
+                        self.state.code.deck_choice = None;
+                    }
+                    DialogChoice::Secondary | DialogChoice::None => {}
+                }
+                return true;
+            }
             // The question every save prompt in the application asks, in
             // its words.
             let answer = Dialog::new(title, "Save")

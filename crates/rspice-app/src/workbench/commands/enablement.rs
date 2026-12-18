@@ -20,6 +20,19 @@ impl ShellCommand {
                 workspace_available(state.platform.project_lifecycle.is_open(), workspace)
             }
             Self::RevertActiveDocument => {
+                // A file of a deck on disk in front of the Netlist page
+                // reverts on its own, when it holds edits and its file is
+                // on disk; anything else reverts with the project.
+                #[cfg(not(target_arch = "wasm32"))]
+                if state.workbench.workspace == rspice_app_state::workbench::workspace::Workspace::Netlist
+                    && let Some((_, file)) =
+                        rspice_app_code::workbench::documents::deck_files::discard::front_file(
+                            &state.code.netlist,
+                        )
+                {
+                    return rspice_app_code::workbench::documents::deck_files::discard::reverts(file)
+                        && !state.model.simulation.execution.has_active_execution();
+                }
                 state.platform.project_lifecycle.accepted().is_some()
                     && rspice_app_services::workbench::lifecycle::project_lifecycle::active_document_is_dirty(
                         state,

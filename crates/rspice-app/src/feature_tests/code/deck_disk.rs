@@ -1023,3 +1023,49 @@ fn a_deck_opened_through_a_symbolic_link_saves_to_its_target_and_keeps_the_link(
         .collect();
     assert_eq!(names.len(), 3, "nothing staged is left: {names:?}");
 }
+
+/// Revert to saved on an edited deck asks first, then puts back what is on
+/// disk as one step Undo takes back. Nothing to revert, nothing offered.
+#[test]
+fn revert_puts_back_the_file_on_disk_and_undo_brings_the_edits_back() {
+    use crate::workbench::commands::vocabulary::ShellCommand;
+    use rspice_app_code::workbench::documents::netlist_document::undo_netlist_edit;
+    let folder = Folder::new();
+    let path = folder.write("amp.cir", DECK);
+    let mut app = app_with_deck(&path);
+    app.state.workbench.activate(Workspace::Netlist);
+    let revert = ShellCommand::RevertActiveDocument.key();
+    assert!(!app.command_key_enabled(revert), "nothing to revert yet");
+    assert!(edit_deck_file(
+        &mut app.state.model,
+        &mut app.state.code.netlist,
+        EDITED.to_owned()
+    ));
+    assert!(app.command_key_enabled(revert));
+
+    app.execute_command_key(revert);
+    let ctx = themed_context();
+    // The dialog fades in over its first frame.
+    frame(&ctx, &mut app, DESKTOP);
+    let painted = painted_text(&frame(&ctx, &mut app, DESKTOP));
+    assert!(
+        painted.contains("Revert amp.cir to the file on disk?"),
+        "{painted}"
+    );
+    assert_eq!(
+        root(&app.state).text,
+        EDITED,
+        "nothing changes before the answer"
+    );
+    super::veriloga_import::click(&ctx, &mut app, "Revert");
+
+    assert_eq!(root(&app.state).text, DECK);
+    assert!(!root(&app.state).dirty);
+    assert!(!app.command_key_enabled(revert));
+    assert_eq!(std::fs::read_to_string(&path).expect("the deck"), DECK);
+    let messages = app.state.workbench.messages();
+    let state = &mut app.state;
+    undo_netlist_edit(&mut state.model, &mut state.code.netlist, messages).expect("undone");
+    assert_eq!(root(&app.state).text, EDITED);
+    assert!(root(&app.state).dirty);
+}
