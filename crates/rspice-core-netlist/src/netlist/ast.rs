@@ -6148,6 +6148,12 @@ pub struct SimulationOptions {
     /// contributions. RSpice's full-assembly path remains mathematically
     /// equivalent to the disabled Xyce path.
     pub device_separate_load: Option<bool>,
+    /// Xyce `.OPTIONS DEVICE DIGINITSTATE`: how a `DIG` flip-flop or latch
+    /// sets its outputs at the operating point, unless its own IC1/IC2 do.
+    /// 0 clears (Q low, QBAR high), 1 sets, 2 drives both rails (the X
+    /// state), and 3, the default, takes the truth table's value. An
+    /// authored value outside 0-3 is warned and stored as 3.
+    pub digital_init_state: Option<u8>,
     /// Xyce `.OPTIONS LINSOL TR_PARTITION`: requested transform partitioning.
     /// Serial Xyce 7.10 forces this value to zero, but retaining the authored
     /// option keeps parsing lossless and prevents it from becoming a probe or
@@ -6479,6 +6485,9 @@ impl SimulationOptions {
         }
         if other.device_separate_load.is_some() {
             self.device_separate_load = other.device_separate_load;
+        }
+        if other.digital_init_state.is_some() {
+            self.digital_init_state = other.digital_init_state;
         }
         if other.linsol_tr_partition.is_some() {
             self.linsol_tr_partition = other.linsol_tr_partition;

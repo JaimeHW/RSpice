@@ -43,7 +43,12 @@ const STATE_T: usize = 11;
 const STATE_CLK_VOLTAGE: usize = 12;
 const STATE_T_VOLTAGE: usize = 13;
 const STATE_T_TRANSITION_TIME: usize = 14;
-const STATE_COUNT: usize = 15;
+/// QBAR's own logic state and where its transition started from. They
+/// differ from Q's complement only after an IC or DIGINITSTATE set the two
+/// outputs apart at the operating point.
+const STATE_QBAR: usize = 15;
+const STATE_QBAR_TRANSITION_FROM: usize = 16;
+const STATE_COUNT: usize = 17;
 
 const Q_UNKNOWN: Value = -1.0;
 const Q_LOW: Value = 0.0;
@@ -69,6 +74,13 @@ struct DigitalOutputStateSlots {
 struct DigitalOutputTransition {
     transition_start: Value,
     transition_from: Option<bool>,
+}
+
+/// Where Q's and QBAR's current transitions came from.
+#[derive(Clone, Copy)]
+struct DigitalOutputTransitionSources {
+    q: Option<bool>,
+    qbar: Option<bool>,
 }
 
 /// The two rail voltages a stamp drives between.
@@ -365,11 +377,75 @@ fn q_state(value: Value) -> Option<bool> {
     }
 }
 
-/// The value an output takes on a DCOP load: the IC its instance line gives
-/// (`ic` names the parameter) over the truth table's. Xyce's `setIC`
-/// (N_DEV_Digital.C:1988-2005) runs after the truth table on every DCOP load.
+/// Xyce's `.OPTIONS DEVICE DIGINITSTATE`, which the builder hands each DIG
+/// flip-flop and latch as `diginitstate`: 0 clears the outputs at the
+/// operating point, 1 sets them, 2 holds them in the X state, and 3, Xyce's
+/// default, leaves them to the truth table.
+fn dig_init_state(ctx: &CmContext) -> Value {
+    ctx.param_or("diginitstate", 3.0)
+}
+
+/// The value a flip-flop or latch output takes on a DCOP load: the IC its
+/// instance line gives (`ic1` for Q, `ic2` for QBAR), else the state
+/// DIGINITSTATE 0 or 1 forces, else the truth table's. This is Xyce's
+/// `setIC` (N_DEV_Digital.C:2627-2678), which runs after the truth table on
+/// every DCOP load, so DIGINITSTATE overrides PREB and CLRB too.
 fn dcop_output(ctx: &CmContext, ic: &str, truth_table: Option<bool>) -> Option<bool> {
-    q_state(ctx.param_or(ic, f64::NAN)).or(truth_table)
+    if let Some(state) = q_state(ctx.param_or(ic, f64::NAN)) {
+        return Some(state);
+    }
+    let is_q = ic.eq_ignore_ascii_case("ic1");
+    let init_state = dig_init_state(ctx);
+    if init_state == 0.0 {
+        Some(!is_q)
+    } else if init_state == 1.0 {
+        Some(is_q)
+    } else {
+        truth_table
+    }
+}
+
+/// Whether flip-flop or latch output `port` is in Xyce's X state on this
+/// load: DIGINITSTATE 2 puts an output with no IC of its own there for the
+/// operating point only (N_DEV_Digital.C:1090-1097). Its logic state stays
+/// the truth table's, which the transient goes on from.
+fn holds_unknown_at_operating_point(ctx: &CmContext, port: &str) -> bool {
+    let ic = if port.eq_ignore_ascii_case("q") {
+        "ic1"
+    } else if port.eq_ignore_ascii_case("qbar") {
+        "ic2"
+    } else {
+        return false;
+    };
+    ctx.is_dc_operating_point()
+        && dig_init_state(ctx) == 2.0
+        && q_state(ctx.param_or(ic, f64::NAN)).is_none()
+}
+
+/// The resistances output `port` drives through on this load. In the X state
+/// both rails pull through their strong resistance, S0RLO low and S1RHI
+/// high: Xyce's X-state formula with the transition fraction its operating
+/// point always has, zero.
+fn output_resistances(
+    ctx: &CmContext,
+    port: &str,
+    state: Option<bool>,
+    transition: DigitalOutputTransition,
+    params: DigParams,
+) -> OutputResistances {
+    if holds_unknown_at_operating_point(ctx, port) {
+        return OutputResistances {
+            low: params.s0_rlo,
+            high: params.s1_rhi,
+        };
+    }
+    interpolated_resistances(
+        state,
+        transition.transition_from,
+        transition.transition_start,
+        ctx.time,
+        params,
+    )
 }
 
 fn state_resistances(state: Option<bool>, params: DigParams) -> OutputResistances {
@@ -518,6 +594,20 @@ fn q_parameters() -> &'static [ParamSpec] {
     })
 }
 
+/// The T flip-flop's parameters: the DIG card's, the IC1/IC2 output states
+/// its instance line may give, and DIGINITSTATE.
+fn tff_parameters() -> &'static [ParamSpec] {
+    use std::sync::OnceLock;
+    static PARAMS: OnceLock<Vec<ParamSpec>> = OnceLock::new();
+    PARAMS.get_or_init(|| {
+        let mut params = q_parameters().to_vec();
+        params.push(ParamSpec::real("ic1", f64::NAN));
+        params.push(ParamSpec::real("ic2", f64::NAN));
+        params.push(ParamSpec::real("diginitstate", 3.0));
+        params
+    })
+}
+
 /// Xyce-compatible finite-output T flip-flop.
 #[derive(Debug, Default)]
 pub struct XyceDTff;
@@ -629,11 +719,17 @@ impl XyceDTff {
         (state, transition_time, changed)
     }
 
+    /// Q, QBAR, when their transition started, and where each came from.
     fn update_logic_state(
         &self,
         ctx: &mut CmContext,
         params: DigParams,
-    ) -> (Option<bool>, Option<bool>, Value, Option<bool>) {
+    ) -> (
+        Option<bool>,
+        Option<bool>,
+        Value,
+        DigitalOutputTransitionSources,
+    ) {
         let (t, t_transition_time, _) = Self::sample_input(
             ctx,
             "t",
@@ -654,19 +750,29 @@ impl XyceDTff {
         if q.is_none() {
             q = t;
         }
+        // QBAR is Q's complement unless an IC or DIGINITSTATE set it apart at
+        // the operating point; Xyce's next toggle makes it the complement
+        // again (TffData::evalTruthTable).
+        let mut qbar = q_state(ctx.state_prev(STATE_QBAR)).or(q.map(|value| !value));
         let old_clk = q_state(ctx.state_prev(STATE_CLK));
         let mut transition_start = ctx.state_prev(STATE_Q_TRANSITION_START);
         let mut transition_from = q_state(ctx.state_prev(STATE_Q_TRANSITION_FROM));
+        let mut qbar_from = q_state(ctx.state_prev(STATE_QBAR_TRANSITION_FROM));
         if q.is_some() && transition_from.is_none() {
             transition_start = 0.0;
             transition_from = q;
         }
+        if qbar.is_some() && qbar_from.is_none() {
+            qbar_from = qbar;
+        }
         let mut pending_q = q_state(ctx.state_prev(STATE_PENDING_Q));
 
         if ctx.is_dc_operating_point() {
-            q = t;
+            q = dcop_output(ctx, "ic1", t);
+            qbar = dcop_output(ctx, "ic2", t.map(|value| !value));
             transition_start = 0.0;
             transition_from = q;
+            qbar_from = qbar;
             pending_q = None;
         } else if clk_changed && old_clk == Some(false) && clk == Some(true) && t == Some(true) {
             let input_transition_time = clk_transition_time.max(t_transition_time);
@@ -674,7 +780,9 @@ impl XyceDTff {
             let pending_time = input_transition_time + params.delay;
             if ctx.is_due(pending_time) {
                 transition_from = q;
+                qbar_from = qbar;
                 q = Some(target);
+                qbar = Some(!target);
                 transition_start = pending_time;
                 pending_q = None;
             } else {
@@ -688,7 +796,9 @@ impl XyceDTff {
             let pending_time = ctx.state_prev(STATE_PENDING_TIME);
             if pending_time.is_finite() && ctx.is_due(pending_time) {
                 transition_from = q;
+                qbar_from = qbar;
                 q = Some(target);
+                qbar = Some(!target);
                 transition_start = pending_time;
                 pending_q = None;
                 Self::set_state_if_committed(ctx, STATE_PENDING_TIME, f64::NAN);
@@ -703,6 +813,14 @@ impl XyceDTff {
                 transition_from.map_or(Q_UNKNOWN, |value| if value { Q_HIGH } else { Q_LOW }),
             );
         }
+        if let Some(qbar) = qbar {
+            Self::set_state_if_committed(ctx, STATE_QBAR, if qbar { Q_HIGH } else { Q_LOW });
+            Self::set_state_if_committed(
+                ctx,
+                STATE_QBAR_TRANSITION_FROM,
+                qbar_from.map_or(Q_UNKNOWN, |value| if value { Q_HIGH } else { Q_LOW }),
+            );
+        }
         Self::set_state_if_committed(
             ctx,
             STATE_CLK,
@@ -715,7 +833,15 @@ impl XyceDTff {
             pending_q.map_or(Q_PENDING_NONE, |value| if value { Q_HIGH } else { Q_LOW }),
         );
 
-        (q, q.map(|value| !value), transition_start, transition_from)
+        (
+            q,
+            qbar,
+            transition_start,
+            DigitalOutputTransitionSources {
+                q: transition_from,
+                qbar: qbar_from,
+            },
+        )
     }
 
     fn stamp_output(
@@ -727,15 +853,10 @@ impl XyceDTff {
         params: DigParams,
         transition: DigitalOutputTransition,
     ) {
-        let DigitalOutputTransition {
-            transition_start,
-            transition_from,
-        } = transition;
         let output_pair = ctx.port_node_pair(port_name).unwrap_or((0, 0));
         let dpwr_pair = ctx.port_node_pair("dpwr").unwrap_or((0, 0));
         let dgnd_pair = ctx.port_node_pair("dgnd").unwrap_or((0, 0));
-        let resistances =
-            interpolated_resistances(state, transition_from, transition_start, ctx.time, params);
+        let resistances = output_resistances(ctx, port_name, state, transition, params);
         let g_low = 1.0 / resistances.low;
         let g_high = 1.0 / resistances.high;
         if ctx.is_ac() {
@@ -822,7 +943,7 @@ impl CodeModel for XyceDTff {
     }
 
     fn parameters(&self) -> &[ParamSpec] {
-        q_parameters()
+        tff_parameters()
     }
 
     fn init(&self, ctx: &mut CmContext) -> CmResult<()> {
@@ -843,12 +964,14 @@ impl CodeModel for XyceDTff {
         ctx.set_initial_state(STATE_CLK_VOLTAGE, f64::NAN);
         ctx.set_initial_state(STATE_T_VOLTAGE, f64::NAN);
         ctx.set_initial_state(STATE_T_TRANSITION_TIME, 0.0);
+        ctx.set_initial_state(STATE_QBAR, f64::NAN);
+        ctx.set_initial_state(STATE_QBAR_TRANSITION_FROM, f64::NAN);
         Ok(())
     }
 
     fn evaluate(&self, ctx: &mut CmContext) -> CmResult<()> {
         let params = dig_params(ctx)?;
-        let (q, qbar, transition_start, transition_from) = self.update_logic_state(ctx, params);
+        let (q, qbar, transition_start, sources) = self.update_logic_state(ctx, params);
         Self::stamp_output(
             ctx,
             "q",
@@ -858,7 +981,7 @@ impl CodeModel for XyceDTff {
             params,
             DigitalOutputTransition {
                 transition_start,
-                transition_from,
+                transition_from: sources.q,
             },
         );
         Self::stamp_output(
@@ -870,7 +993,7 @@ impl CodeModel for XyceDTff {
             params,
             DigitalOutputTransition {
                 transition_start,
-                transition_from: transition_from.map(|value| !value),
+                transition_from: sources.qbar,
             },
         );
 
@@ -896,19 +1019,19 @@ impl CodeModel for XyceDTff {
         let Ok(params) = dig_params(ctx) else {
             return Vec::new();
         };
-        let state = q_state(ctx.state_prev(STATE_Q));
-        let from = q_state(ctx.state_prev(STATE_Q_TRANSITION_FROM));
+        let q = q_state(ctx.state_prev(STATE_Q));
+        let q_from = q_state(ctx.state_prev(STATE_Q_TRANSITION_FROM));
+        let (state, from) = if output_port.eq_ignore_ascii_case("q") {
+            (q, q_from)
+        } else {
+            (
+                q_state(ctx.state_prev(STATE_QBAR)).or(q.map(|v| !v)),
+                q_state(ctx.state_prev(STATE_QBAR_TRANSITION_FROM)).or(q_from.map(|v| !v)),
+            )
+        };
         let resistance = interpolated_resistances(
-            if output_port.eq_ignore_ascii_case("q") {
-                state
-            } else {
-                state.map(|v| !v)
-            },
-            if output_port.eq_ignore_ascii_case("q") {
-                from
-            } else {
-                from.map(|v| !v)
-            },
+            state,
+            from,
             ctx.state_prev(STATE_Q_TRANSITION_START),
             ctx.time,
             params,
@@ -2193,10 +2316,6 @@ impl XyceDLegacyGate {
         levels: DigitalOutputLevels,
     ) {
         let DigitalOutputLevels { vlo, vhi } = levels;
-        let DigitalOutputTransition {
-            transition_start,
-            transition_from,
-        } = transition;
         let DigitalOutputStateSlots {
             previous_low_voltage_state,
             previous_high_voltage_state,
@@ -2207,8 +2326,7 @@ impl XyceDLegacyGate {
         } = slots;
         let output_pair = ctx.port_node_pair(port_name).unwrap_or((0, 0));
         let ground = (0, 0);
-        let resistances =
-            interpolated_resistances(state, transition_from, transition_start, ctx.time, params);
+        let resistances = output_resistances(ctx, port_name, state, transition, params);
         let g_low = 1.0 / resistances.low;
         let g_high = 1.0 / resistances.high;
 
@@ -2616,6 +2734,7 @@ impl XyceDLegacyDff {
             params.push(ParamSpec::real("vhi", 0.0));
             params.push(ParamSpec::real("ic1", f64::NAN));
             params.push(ParamSpec::real("ic2", f64::NAN));
+            params.push(ParamSpec::real("diginitstate", 3.0));
             params
         })
     }
@@ -3459,6 +3578,7 @@ impl XyceDSequential {
                 params.push(ParamSpec::real("vhi", 0.0));
                 params.push(ParamSpec::real("ic1", f64::NAN));
                 params.push(ParamSpec::real("ic2", f64::NAN));
+                params.push(ParamSpec::real("diginitstate", 3.0));
                 params
             })
             .as_slice()
@@ -3732,10 +3852,6 @@ impl XyceDSequential {
         params: DigParams,
         transition: DigitalOutputTransition,
     ) {
-        let DigitalOutputTransition {
-            transition_start,
-            transition_from,
-        } = transition;
         let DigitalOutputStateSlots {
             previous_low_voltage_state,
             previous_high_voltage_state,
@@ -3747,8 +3863,7 @@ impl XyceDSequential {
         let output_pair = ctx.port_node_pair(port_name).unwrap_or((0, 0));
         let low_pair = ctx.port_node_pair("dgnd").unwrap_or((0, 0));
         let high_pair = ctx.port_node_pair("dpwr").unwrap_or((0, 0));
-        let resistances =
-            interpolated_resistances(state, transition_from, transition_start, ctx.time, params);
+        let resistances = output_resistances(ctx, port_name, state, transition, params);
         let g_low = 1.0 / resistances.low;
         let g_high = 1.0 / resistances.high;
         if ctx.is_ac() {

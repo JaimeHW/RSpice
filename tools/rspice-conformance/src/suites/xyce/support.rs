@@ -2566,6 +2566,7 @@ impl XyceTestRunner {
             device_pnjmaxi,
             device_debug_level,
             device_separate_load,
+            digital_init_state,
             linsol_tr_partition,
             b3soi_gmin_scaling,
             device_try_to_compact,
@@ -2627,6 +2628,7 @@ impl XyceTestRunner {
             && device_pnjmaxi.is_none()
             && device_debug_level.is_none()
             && device_separate_load.is_none()
+            && digital_init_state.is_none()
             && linsol_tr_partition.is_none()
             && nonlin_transient_reltol.is_none()
             && nonlin_transient_abstol.is_none()

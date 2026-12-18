@@ -3210,42 +3210,76 @@ fn parse_pspice_u_sequential_ic_params(
     params: &ParamContext,
 ) -> Result<Vec<(String, Value)>, ParseError> {
     let mut values = Vec::new();
-    for token in tokens {
+    let mut index = 0;
+    while index < tokens.len() {
+        let token = &tokens[index];
+        index += 1;
         let Some((raw_name, raw_value)) = token.split_once('=') else {
             continue;
         };
         let key = raw_name.trim().to_ascii_uppercase();
-        let canonical = match key.as_str() {
-            "IC" | "IC1" => "ic1",
-            "IC2" => "ic2",
+        let canonical: &[&str] = match key.as_str() {
+            // Xyce's IC is a two-element vector, IC=<Q>,<QBAR>
+            // (N_DEV_Digital.C: makeVector("IC", 2)); one value sets Q only.
+            "IC" => &["ic1", "ic2"],
+            "IC1" => &["ic1"],
+            "IC2" => &["ic2"],
             _ => continue,
         };
-        let expression = strip_wrapping_expression_delimiters(raw_value).trim();
-        let upper = expression.to_ascii_uppercase();
-        let value = match upper.as_str() {
-            "FALSE" | "LOW" => 0.0,
-            "TRUE" | "HIGH" => 1.0,
-            _ => params
-                .get(expression)
-                .or_else(|| crate::netlist::lexer::parse_spice_value(expression).ok())
-                .ok_or_else(|| ParseError::Syntax {
-                    line: line_num,
-                    message: format!(
-                        "PSpice sequential U-device '{}' IC parameter '{}' requires a finite numeric or logic-state value",
-                        name, raw_value
-                    ),
-                })?,
-        };
-        if !value.is_finite() {
+        let mut parts = raw_value
+            .split(',')
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>();
+        // The card's commas may already have split the vector into fields.
+        if canonical.len() == 2
+            && parts.len() == 1
+            && let Some(next) = tokens.get(index).filter(|next| !next.contains('='))
+        {
+            parts.push(next.trim());
+            index += 1;
+        }
+        if parts.is_empty() || parts.len() > canonical.len() {
             return Err(ParseError::Syntax {
                 line: line_num,
                 message: format!(
-                    "PSpice sequential U-device '{}' IC parameter '{}' is not finite",
-                    name, raw_value
+                    "PSpice sequential U-device '{}' {}= takes {} output state{}, found '{}'",
+                    name,
+                    key,
+                    canonical.len(),
+                    if canonical.len() == 1 { "" } else { "s" },
+                    raw_value.trim()
                 ),
             });
         }
-        values.push((canonical.to_string(), value));
+        for (canonical, raw_part) in canonical.iter().zip(parts) {
+            let expression = strip_wrapping_expression_delimiters(raw_part).trim();
+            let upper = expression.to_ascii_uppercase();
+            let value = match upper.as_str() {
+                "FALSE" | "LOW" => 0.0,
+                "TRUE" | "HIGH" => 1.0,
+                _ => params
+                    .get(expression)
+                    .or_else(|| crate::netlist::lexer::parse_spice_value(expression).ok())
+                    .ok_or_else(|| ParseError::Syntax {
+                        line: line_num,
+                        message: format!(
+                            "PSpice sequential U-device '{}' IC parameter '{}' requires a finite numeric or logic-state value",
+                            name, raw_part
+                        ),
+                    })?,
+            };
+            if !value.is_finite() {
+                return Err(ParseError::Syntax {
+                    line: line_num,
+                    message: format!(
+                        "PSpice sequential U-device '{}' IC parameter '{}' is not finite",
+                        name, raw_part
+                    ),
+                });
+            }
+            values.push((canonical.to_string(), value));
+        }
     }
     Ok(values)
 }
@@ -3422,11 +3456,14 @@ fn parse_pspice_u_tff(
             ));
             timing
         });
-    push_pspice_u_xspice_element_with_timing(
+    let instance_params =
+        parse_pspice_u_sequential_ic_params(&pins[required..], name, line_num, params)?;
+    push_pspice_u_xspice_element_with_params(
         elements,
         name.to_string(),
         "xyce_d_tff",
         vec![dpwr, dgnd, toggle, clock, output, inverted_output],
+        instance_params,
         pspice_u_timing,
     );
 
@@ -7079,6 +7116,18 @@ fn parse_xyce_y_legacy_dff(
             });
         };
         instance_params.push((canonical.to_string(), value));
+        // IC is Xyce's two-element vector: IC=<Q>,<QBAR>.
+        if parameter == "IC" && stream.consume(&TokenKind::Comma) {
+            let value_token = stream.peek().clone();
+            stream.advance();
+            let Some(value) = parse_xyce_y_ic_value(&value_token, params) else {
+                return Err(ParseError::Syntax {
+                    line: line_num,
+                    message: "Invalid QBAR value in legacy Xyce YDFF parameter 'IC'".to_string(),
+                });
+            };
+            instance_params.push(("ic2".to_string(), value));
+        }
     }
 
     elements.push(Element {

@@ -436,6 +436,24 @@ pub(in crate::netlist::parser) fn parse_options_command(
                     options.device_separate_load =
                         Some(parse_boolean_option(stream, line_num, params, has_equals)?);
                 }
+                OptionId::DeviceDigInitState => {
+                    let value = expect_value(stream, line_num, params)?;
+                    let state = parse_xyce_i32_option("DEVICE.DIGINITSTATE", value, line_num)?;
+                    // Xyce reads the integer, then every flip-flop and latch
+                    // warns about a value outside 0-3 and uses the default.
+                    options.digital_init_state = Some(if (0..=3).contains(&state) {
+                        state as u8
+                    } else {
+                        diagnostics.push(ParseDiagnostic::warning(
+                            line_num,
+                            "invalid-option-defaulted",
+                            format!(
+                                "Invalid DIGINITSTATE: {state}. Setting to default DIGINITSTATE: 3"
+                            ),
+                        ));
+                        3
+                    });
+                }
                 OptionId::TimeintDebugLevel => {
                     let value = expect_value(stream, line_num, params)?;
                     options.timeint_debug_level = Some(parse_xyce_i32_option(

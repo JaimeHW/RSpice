@@ -65,6 +65,7 @@ mod xyce_core_ac;
 mod xyce_core_temperature;
 mod xyce_core_transient;
 mod xyce_data_sweep;
+mod xyce_dig_init_state;
 mod xyce_dig_input_thresholds;
 mod xyce_instance_parameter_output;
 mod xyce_model_diagnostics;

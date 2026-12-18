@@ -4174,11 +4174,21 @@ fn pspice_u_dig_model_params(
         return Vec::new();
     }
 
-    timing
+    let mut params = timing
         .and_then(|timing| find_model_def(netlist, &timing.timing_model))
         .filter(|model_def| model_def.model_type.eq_ignore_ascii_case("DIG"))
         .map(|model_def| model_def.params.clone())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    // Xyce's DIGINITSTATE reaches every flip-flop and latch, and nothing else.
+    if let Some(state) = netlist.options.digital_init_state
+        && matches!(
+            model.to_ascii_lowercase().as_str(),
+            "xyce_d_tff" | "xyce_d_dff" | "xyce_d_dlatch" | "xyce_d_jkff" | "xyce_legacy_d_dff"
+        )
+    {
+        params.push(("diginitstate".to_string(), crate::Value::from(state)));
+    }
+    params
 }
 
 fn pspice_u_dig_gate_model(

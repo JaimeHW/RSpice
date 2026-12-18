@@ -175,6 +175,7 @@ pub(in crate::netlist::parser) enum OptionId {
     DeviceVoltLim,
     DeviceDebugLevel,
     DeviceSeparateLoad,
+    DeviceDigInitState,
     TimeintDebugLevel,
     DeviceTryToCompact,
     GlobalTopologySupernode,
@@ -359,6 +360,7 @@ pub static OPTION_NAMES: &[OptionName] = &[
         In(&["DEVICE"]),
         &["SEPARATELOAD", "SEPARATE_LOAD"],
     ),
+    row(Id::DeviceDigInitState, In(&["DEVICE"]), &["DIGINITSTATE"]),
     row(
         Id::TimeintDebugLevel,
         In(&["TIMEINT"]),
