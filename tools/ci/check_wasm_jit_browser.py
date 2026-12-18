@@ -40,8 +40,11 @@ EXPECTED_STAMPS = 20000
 # ABI 21 adds second and third spline derivative actions (403 and 404).
 # Both use the two operands of 402 and require a runtime session.
 # ABI 22 adds the table grid slice (405), with its dimension and order.
-EXPECTED_WASM_JIT_ABI_VERSION = 22
-EXPECTED_ABI_CHECKS = 60
+# ABI 23 adds the SPICE expression functions from opcode 4096 on the unary,
+# binary and slice entry points; an extended-range derivative that leaves
+# the ordinary doubles reports status -3.
+EXPECTED_WASM_JIT_ABI_VERSION = 23
+EXPECTED_ABI_CHECKS = 64
 
 # The page runs on a real clock, so the runner cannot bound it with
 # --virtual-time-budget and read the DOM afterwards: a virtual clock reports a

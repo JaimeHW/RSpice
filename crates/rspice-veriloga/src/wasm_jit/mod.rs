@@ -24,7 +24,7 @@ pub(crate) use abi::WasmJitEvalFrame;
 pub use abi::{
     WASM_JIT_EVAL_FRAME_BYTES, WASM_JIT_FRAME_MAGIC, WASM_JIT_MAX_EVAL_FRAME_BYTES,
     WASM_JIT_MAX_SLICE_OPERANDS, WASM_JIT_SLICE_OPERANDS_OFFSET, WASM_JIT_STATUS_ABI_MISMATCH,
-    WASM_JIT_STATUS_OK, WASM_JIT_STATUS_RUNTIME_ERROR,
+    WASM_JIT_STATUS_OK, WASM_JIT_STATUS_RUNTIME_ERROR, WASM_JIT_STATUS_SPICE_WIDE,
 };
 #[cfg(target_arch = "wasm32")]
 pub(crate) use dispatch::dispatch_model_entry;
@@ -71,7 +71,9 @@ use wasmparser::{Encoding, ExternalKind, Imports, Operator, Parser, Payload, Typ
 /// Version 20 adds selected discrete-value validity helper opcode 341.
 /// Version 21 adds second and third spline derivative helpers 403 and 404.
 /// Version 22 adds multidimensional table slice helper 405.
-pub const WASM_JIT_ABI_VERSION: u32 = 22;
+/// Version 23 adds the SPICE expression functions: opcodes from
+/// [`codegen::SPICE_OPCODE_BASE`] on the unary, binary and slice imports.
+pub const WASM_JIT_ABI_VERSION: u32 = 23;
 
 /// Version of the deterministic encoder. It participates in cache identity
 /// independently of the ABI because code layout may change without changing

@@ -26,6 +26,8 @@ use super::{
     X64DataRange, X64FunctionBody, X64RipRelativeRelocation,
 };
 use crate::jit::plan_program::PlanProgram;
+use crate::jit::spice::native as spice_native;
+use crate::jit::spice::{ScaledOp, SpiceCall, SpiceFunction};
 use crate::native::FUSED_KERNEL_INLINE_LIMIT;
 use crate::native::abi::{
     INTEGER_CAST_DESCRIPTOR, integer_binary_const_descriptor, integer_binary_descriptor,
@@ -1238,6 +1240,7 @@ impl FunctionCompiler {
                         }
                         NativeOp::UnaryMath(op) => self.emit_unary_math(op)?,
                         NativeOp::BinaryMath(op) => self.emit_binary_math(op)?,
+                        NativeOp::SpiceCall(call) => self.emit_spice_call(call)?,
                         NativeOp::SumProductsDiv(_) => {
                             unreachable!("handled before register preparation")
                         }
@@ -3262,6 +3265,120 @@ impl FunctionCompiler {
         self.depth = 0;
         self.spilled_depth = 0;
         Ok(())
+    }
+
+    /// A SPICE function the operand-array path did not take: a one- or
+    /// two-operand register helper, or an extended-range operation.
+    fn emit_spice_call(&mut self, call: SpiceCall) -> JitResult<()> {
+        if let SpiceFunction::Scaled(op) = call.function() {
+            return self.emit_scaled_arith(op, call);
+        }
+        if self.depth < call.arity() {
+            return Err(JitError::Encoding {
+                model: MODEL.into(),
+                detail: format!("{call:?} requires stack depth {}", call.arity()).into(),
+            });
+        }
+        if let Some(helper) = spice_native::unary_helper(call) {
+            let target = self.register_stack[self.depth - 1];
+            self.emit_unary_helper_call(target, helper);
+            return Ok(());
+        }
+        if let Some(helper) = spice_native::binary_helper(call) {
+            let left = self.register_stack[self.depth - 2];
+            let right = self.register_stack[self.depth - 1];
+            self.emit_binary_helper_call(left, right, helper);
+            return self.drop_stack_values(1);
+        }
+        Err(JitError::Encoding {
+            model: MODEL.into(),
+            detail: format!("{call:?} has no register helper").into(),
+        })
+    }
+
+    /// `left op right` in the derivative evaluator's extended-range
+    /// arithmetic, inline wherever the plain result is that arithmetic's.
+    ///
+    /// The plain result is kept unless its magnitude leaves the range
+    /// [`ScaledOp::plain_is_exact`] accepts. A product or quotient outside it
+    /// is still exact when an operand is zero, which is common in a
+    /// derivative lane, so that is tested next, still inline. Only what is
+    /// left calls the helper, which returns the exact result or marks the
+    /// evaluation wide.
+    fn emit_scaled_arith(&mut self, op: ScaledOp, call: SpiceCall) -> JitResult<()> {
+        if self.depth < 2 || self.depth + 2 > XMM_STACK.len() {
+            return Err(JitError::Encoding {
+                model: MODEL.into(),
+                detail: format!(
+                    "extended-range {op:?} requires stack depth 2 and two scratch registers, found depth {}",
+                    self.depth
+                )
+                .into(),
+            });
+        }
+        let left = self.register_stack[self.depth - 2];
+        let right = self.register_stack[self.depth - 1];
+        let plain = self.register_stack[self.depth];
+        let magnitude = self.register_stack[self.depth + 1];
+        self.encoder.movsd_xmm_xmm(plain, left);
+        match op {
+            ScaledOp::Add => self.encoder.addsd_xmm_xmm(plain, right),
+            ScaledOp::Mul => self.encoder.mulsd_xmm_xmm(plain, right),
+            ScaledOp::Div => self.encoder.divsd_xmm_xmm(plain, right),
+        }
+        self.encoder.movsd_xmm_xmm(magnitude, plain);
+        self.emit_abs_register(magnitude);
+        let mut slow = Vec::with_capacity(2);
+        if op != ScaledOp::Add {
+            self.emit_literal_compare(magnitude, f64::MIN_POSITIVE);
+            // Below is also taken for NaN.
+            slow.push(self.encoder.jcc_rel32_placeholder(ConditionCode::Below));
+        }
+        self.emit_literal_compare(magnitude, f64::MAX);
+        slow.push(self.encoder.jcc_rel32_placeholder(ConditionCode::Above));
+        if op == ScaledOp::Add {
+            slow.push(self.encoder.jcc_rel32_placeholder(ConditionCode::Parity));
+        }
+        self.encoder.movsd_xmm_xmm(left, plain);
+        let mut done = vec![self.encoder.jmp_rel32_placeholder()];
+
+        for patch in slow {
+            self.patch_rel32_to_current(patch)?;
+        }
+        let mut keep = Vec::new();
+        if op != ScaledOp::Add {
+            // A zero result from a zero dividend or factor is the plain one.
+            let zero = magnitude;
+            self.encoder.xorpd_xmm_xmm(zero, zero);
+            self.encoder.ucomisd_xmm_xmm(plain, zero);
+            let nonzero = self.encoder.jcc_rel32_placeholder(ConditionCode::NotEqual);
+            let unordered = self.encoder.jcc_rel32_placeholder(ConditionCode::Parity);
+            self.encoder.ucomisd_xmm_xmm(left, zero);
+            keep.push(self.encoder.jcc_rel32_placeholder(ConditionCode::Equal));
+            if op == ScaledOp::Mul {
+                self.encoder.ucomisd_xmm_xmm(right, zero);
+                keep.push(self.encoder.jcc_rel32_placeholder(ConditionCode::Equal));
+            }
+            self.patch_rel32_to_current(nonzero)?;
+            self.patch_rel32_to_current(unordered)?;
+        }
+        self.emit_operand_context_filter_helper_call(
+            left,
+            2,
+            call.descriptor(),
+            spice_native::operand_array_helper,
+        );
+        if !keep.is_empty() {
+            done.push(self.encoder.jmp_rel32_placeholder());
+            for patch in keep {
+                self.patch_rel32_to_current(patch)?;
+            }
+            self.encoder.movsd_xmm_xmm(left, plain);
+        }
+        for patch in done {
+            self.patch_rel32_to_current(patch)?;
+        }
+        self.drop_stack_values(1)
     }
 
     fn emit_binary_math(&mut self, op: BinaryMathOp) -> JitResult<()> {

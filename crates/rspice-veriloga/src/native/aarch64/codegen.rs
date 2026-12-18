@@ -11,6 +11,8 @@ use super::encoder::{
 };
 use super::verifier::{verify_exact_function, verify_exact_function_at};
 use crate::jit::plan_program::PlanProgram;
+use crate::jit::spice::native as spice_native;
+use crate::jit::spice::{ScaledOp, SpiceCall, SpiceFunction};
 use crate::native::FUSED_KERNEL_INLINE_LIMIT;
 use crate::native::abi::{
     INTEGER_CAST_DESCRIPTOR, integer_binary_const_descriptor, integer_binary_descriptor,
@@ -1731,6 +1733,7 @@ impl FunctionCompiler {
             }
             NativeOp::UnaryMath(math) => self.emit_unary_math(prepared, math)?,
             NativeOp::BinaryMath(math) => self.emit_binary_math(prepared, math)?,
+            NativeOp::SpiceCall(call) => self.emit_spice_call(prepared, call)?,
             NativeOp::SumProductsDiv(_) => unreachable!("operand-array helper prepared separately"),
             NativeOp::ProductRatio => self.emit_operand_context_helper(
                 prepared,
@@ -2021,6 +2024,104 @@ impl FunctionCompiler {
     ) -> JitResult<()> {
         let (left, right) = binary_operands(prepared)?;
         self.emit_binary_helper_call(prepared.result, left, right, binary_math_helper(op))
+    }
+
+    /// A SPICE function the operand-array path did not take: a one- or
+    /// two-operand register helper, or an extended-range operation.
+    fn emit_spice_call(
+        &mut self,
+        prepared: &mut PreparedInstruction,
+        call: SpiceCall,
+    ) -> JitResult<()> {
+        if let SpiceFunction::Scaled(op) = call.function() {
+            return self.emit_scaled_arith(prepared, op, call);
+        }
+        if let Some(helper) = spice_native::unary_helper(call) {
+            let source = unary_operand(prepared)?;
+            return self.emit_unary_helper_call(prepared.result, source, helper);
+        }
+        if let Some(helper) = spice_native::binary_helper(call) {
+            let (left, right) = binary_operands(prepared)?;
+            return self.emit_binary_helper_call(prepared.result, left, right, helper);
+        }
+        Err(encoding_error(format!("{call:?} has no register helper")))
+    }
+
+    /// `left op right` in the derivative evaluator's extended-range
+    /// arithmetic: the x86-64 sequence, inline wherever the plain result is
+    /// that arithmetic's, the helper only for what is left.
+    fn emit_scaled_arith(
+        &mut self,
+        prepared: &mut PreparedInstruction,
+        op: ScaledOp,
+        call: SpiceCall,
+    ) -> JitResult<()> {
+        let (left, right) = binary_operands(prepared)?;
+        let plain = take_temporary(&mut prepared.used_mask)?;
+        let magnitude = take_temporary(&mut prepared.used_mask)?;
+        let bound = take_temporary(&mut prepared.used_mask)?;
+        match op {
+            ScaledOp::Add => self.encoder.fadd_d(plain, left, right),
+            ScaledOp::Mul => self.encoder.fmul_d(plain, left, right),
+            ScaledOp::Div => self.encoder.fdiv_d(plain, left, right),
+        }
+        self.encoder.fabs_d(magnitude, plain);
+        let mut slow = Vec::with_capacity(2);
+        if op == ScaledOp::Add {
+            self.emit_literal(bound, f64::MAX)?;
+            self.encoder.fcmp_d(magnitude, bound);
+            // Higher is also taken for an unordered comparison.
+            slow.push(self.encoder.b_cond_placeholder(Condition::UnsignedHigher));
+        } else {
+            self.emit_literal(bound, f64::MIN_POSITIVE)?;
+            self.encoder.fcmp_d(magnitude, bound);
+            // Signed-less is also taken for an unordered comparison.
+            slow.push(self.encoder.b_cond_placeholder(Condition::SignedLess));
+            self.emit_literal(bound, f64::MAX)?;
+            self.encoder.fcmp_d(magnitude, bound);
+            slow.push(self.encoder.b_cond_placeholder(Condition::SignedGreater));
+        }
+        self.encoder.fmov_d(prepared.result, plain);
+        let mut done = vec![self.encoder.b_placeholder()];
+
+        let slow_target = self.encoder.position();
+        for patch in slow {
+            self.encoder.patch_branch(patch, slow_target)?;
+        }
+        let mut keep = Vec::new();
+        if op != ScaledOp::Add {
+            // A zero result from a zero dividend or factor is the plain one.
+            self.encoder.fcmp_d_zero(plain);
+            // Not-equal is also taken for an unordered comparison.
+            let nonzero = self.encoder.b_cond_placeholder(Condition::NotEqual);
+            self.encoder.fcmp_d_zero(left);
+            keep.push(self.encoder.b_cond_placeholder(Condition::Equal));
+            if op == ScaledOp::Mul {
+                self.encoder.fcmp_d_zero(right);
+                keep.push(self.encoder.b_cond_placeholder(Condition::Equal));
+            }
+            let call_target = self.encoder.position();
+            self.encoder.patch_branch(nonzero, call_target)?;
+        }
+        self.emit_operand_context_helper(
+            prepared,
+            2,
+            call.descriptor(),
+            spice_native::operand_array_helper as *const () as usize,
+        )?;
+        if !keep.is_empty() {
+            done.push(self.encoder.b_placeholder());
+            let keep_target = self.encoder.position();
+            for patch in keep {
+                self.encoder.patch_branch(patch, keep_target)?;
+            }
+            self.encoder.fmov_d(prepared.result, plain);
+        }
+        let done_target = self.encoder.position();
+        for patch in done {
+            self.encoder.patch_branch(patch, done_target)?;
+        }
+        Ok(())
     }
 
     fn emit_unary_helper_call(

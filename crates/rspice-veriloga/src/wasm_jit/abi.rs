@@ -16,6 +16,9 @@ pub const WASM_JIT_FRAME_MAGIC: u32 = 0x5253_574a; // "RSWJ"
 pub const WASM_JIT_STATUS_OK: i32 = 0;
 pub const WASM_JIT_STATUS_ABI_MISMATCH: i32 = -1;
 pub const WASM_JIT_STATUS_RUNTIME_ERROR: i32 = -2;
+/// A compiled SPICE expression's derivative left the ordinary doubles; its
+/// caller takes the derivative from the evaluator instead.
+pub const WASM_JIT_STATUS_SPICE_WIDE: i32 = -3;
 /// Fixed start of the authenticated, frame-relative variable-arity operand
 /// region. The stable header remains independently addressable at its original
 /// offsets.

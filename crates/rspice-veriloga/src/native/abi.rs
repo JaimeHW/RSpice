@@ -68,6 +68,20 @@ pub(crate) fn operand_array_call(
             helper: table_grid_native,
         }));
     }
+    if let NativeOp::SpiceCall(call) = op {
+        // A register helper and the inline extended-range operations are
+        // emitted by each backend; everything else goes through the array.
+        if call.uses_register_helper()
+            || matches!(call.function(), crate::jit::spice::SpiceFunction::Scaled(_))
+        {
+            return Ok(None);
+        }
+        return Ok(Some(OperandArrayCall {
+            count: call.arity(),
+            descriptor: call.descriptor(),
+            helper: crate::jit::spice::native::operand_array_helper,
+        }));
+    }
     if matches!(op, NativeOp::RecordAnalogCounter) {
         return Ok(Some(OperandArrayCall {
             count: 4,
@@ -697,6 +711,19 @@ impl NativeRuntimeStatus {
 
     pub(crate) fn clear(&self) {
         let _ = self.take();
+    }
+
+    /// Mark the dispatch failed without a diagnostic: a compiled SPICE
+    /// expression's caller reads only that it failed.
+    pub(crate) fn mark_failed(&self) {
+        // Safety: EvalContext's contract requires exclusive dispatch access.
+        unsafe { *self.failed.get() = 1 };
+    }
+
+    /// Whether a helper marked the dispatch failed.
+    pub(crate) fn failed(&self) -> bool {
+        // Safety: as for `mark_failed`.
+        unsafe { *self.failed.get() != 0 }
     }
 
     pub(crate) fn failed_offset() -> usize {

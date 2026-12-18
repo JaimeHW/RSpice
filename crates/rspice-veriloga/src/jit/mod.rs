@@ -28,6 +28,7 @@ pub(crate) mod noise_metadata;
 pub(crate) mod plan_builder;
 #[path = "../native/plan_program.rs"]
 pub(crate) mod plan_program;
+pub mod spice;
 #[path = "../native/ssa.rs"]
 pub(crate) mod ssa;
 #[path = "../native/value_cache.rs"]

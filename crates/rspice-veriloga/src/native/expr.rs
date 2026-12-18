@@ -291,6 +291,10 @@ pub(crate) enum NativeOp {
     /// Publish a canonical readback into the validated model-variable array.
     /// Like a prelude publication, this yields its operand unchanged.
     StoreVariable(usize),
+    /// Call a SPICE behavioural-expression function on the call's operand
+    /// count, replacing them with its result. Only compiled SPICE expressions
+    /// emit it; see [`crate::jit::spice`].
+    SpiceCall(crate::jit::spice::SpiceCall),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -8883,6 +8887,7 @@ pub(crate) fn native_op_name(op: &NativeOp) -> &'static str {
         NativeOp::LoadEvaluationStateDyn => "LoadEvaluationStateDyn",
         NativeOp::StorePreludeSlot(_) => "StorePreludeSlot",
         NativeOp::StoreVariable(_) => "StoreVariable",
+        NativeOp::SpiceCall(_) => "SpiceCall",
     }
 }
 
@@ -9886,6 +9891,7 @@ pub(crate) fn native_op_stack_effect(op: &NativeOp) -> (usize, usize) {
         | NativeOp::AbsDelayStateDerivativeMax(_)
         | NativeOp::CrossState(_) => (5, 1),
         NativeOp::SlewStateDerivative(_) | NativeOp::IdtModDerivativeState(_) => (6, 1),
+        NativeOp::SpiceCall(call) => (call.arity(), 1),
     }
 }
 

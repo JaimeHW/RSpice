@@ -22,6 +22,7 @@ use crate::jit::expr::{
     VoltageNode,
 };
 use crate::jit::plan_program::PlanProgramRef;
+use crate::jit::spice::{ScaledOp, SpiceCall, SpiceFunction};
 use crate::jit::ssa::{Instruction, Program, Terminator};
 
 pub(crate) const WASM_JIT_EVAL_HELPER_IMPORT: &str = "eval_op_v1";
@@ -1818,8 +1819,112 @@ fn emit_instruction(body: &mut WasmBody, instruction: &Instruction) -> WasmJitRe
             },
             &|body| emit_operand(body, operands, 0),
         )?,
+        NativeOp::SpiceCall(call) => emit_spice_call(body, call, operands, instruction.result())?,
         _ => emit_helper_call(body, op, operands, instruction.result())?,
     };
+    Ok(())
+}
+
+/// The first opcode of the SPICE expression functions: the function's code
+/// is added to it, on whichever import the call takes.
+pub(crate) const SPICE_OPCODE_BASE: i32 = 0x1000;
+
+/// A SPICE function: a one- or two-operand pure function through the
+/// frame-free math imports, an extended-range operation inline with the slice
+/// import on its slow path, and everything else through the slice import.
+fn emit_spice_call(
+    body: &mut WasmBody,
+    call: SpiceCall,
+    operands: &[crate::jit::ssa::ValueId],
+    result: crate::jit::ssa::ValueId,
+) -> WasmJitResult<()> {
+    if operands.len() != call.arity() {
+        return Err(WasmJitError::Encoding(format!(
+            "{call:?} lowering supplied {} operands",
+            operands.len()
+        )));
+    }
+    let opcode = SPICE_OPCODE_BASE
+        + i32::try_from(call.function().code())
+            .map_err(|_| WasmJitError::Encoding("SPICE function code exceeds i32".into()))?;
+    let descriptor = HelperDescriptor {
+        opcode,
+        aux0: 0,
+        aux1: 0,
+        aux2: 0,
+    };
+    if let SpiceFunction::Scaled(op) = call.function() {
+        return emit_scaled_arith(body, op, descriptor, operands, result);
+    }
+    if call.uses_register_helper() {
+        body.instruction(&WasmInstruction::I32Const(opcode));
+        for index in 0..call.arity() {
+            emit_operand(body, operands, index)?;
+        }
+        body.instruction(&WasmInstruction::Call(if call.arity() == 1 {
+            MATH1_FUNCTION_INDEX
+        } else {
+            MATH2_FUNCTION_INDEX
+        }));
+        return Ok(());
+    }
+    emit_slice_helper_call(body, descriptor, operands, result)
+}
+
+/// `left op right` in the derivative evaluator's extended-range arithmetic:
+/// the plain result, kept under the native backends' test, and the slice
+/// helper otherwise.
+fn emit_scaled_arith(
+    body: &mut WasmBody,
+    op: ScaledOp,
+    descriptor: HelperDescriptor,
+    operands: &[crate::jit::ssa::ValueId],
+    result: crate::jit::ssa::ValueId,
+) -> WasmJitResult<()> {
+    let result_local = value_local(result.index())?;
+    emit_operand(body, operands, 0)?;
+    emit_operand(body, operands, 1)?;
+    body.instruction(&match op {
+        ScaledOp::Add => WasmInstruction::F64Add,
+        ScaledOp::Mul => WasmInstruction::F64Mul,
+        ScaledOp::Div => WasmInstruction::F64Div,
+    });
+    body.instruction(&WasmInstruction::LocalSet(result_local));
+    let magnitude_within = |body: &mut WasmBody, bound: f64, test: WasmInstruction<'static>| {
+        body.instruction(&WasmInstruction::LocalGet(result_local));
+        body.instruction(&WasmInstruction::F64Abs);
+        body.instruction(&WasmInstruction::F64Const(bound.into()));
+        body.instruction(&test);
+    };
+    magnitude_within(body, f64::MAX, WasmInstruction::F64Le);
+    if op != ScaledOp::Add {
+        magnitude_within(body, f64::MIN_POSITIVE, WasmInstruction::F64Ge);
+        body.instruction(&WasmInstruction::I32And);
+        // A zero result from a zero dividend or factor is the plain one.
+        let is_zero = |body: &mut WasmBody, value: &dyn Fn(&mut WasmBody) -> WasmJitResult<()>| {
+            value(body)?;
+            body.instruction(&WasmInstruction::F64Const(0.0.into()));
+            body.instruction(&WasmInstruction::F64Eq);
+            Ok::<(), WasmJitError>(())
+        };
+        is_zero(body, &|body| {
+            body.instruction(&WasmInstruction::LocalGet(result_local));
+            Ok(())
+        })?;
+        is_zero(body, &|body| emit_operand(body, operands, 0))?;
+        if op == ScaledOp::Mul {
+            is_zero(body, &|body| emit_operand(body, operands, 1))?;
+            body.instruction(&WasmInstruction::I32Or);
+        }
+        body.instruction(&WasmInstruction::I32And);
+        body.instruction(&WasmInstruction::I32Or);
+    }
+    body.instruction(&WasmInstruction::I32Eqz);
+    body.instruction(&WasmInstruction::If(BlockType::Empty));
+    emit_slice_helper_call(body, descriptor, operands, result)?;
+    body.instruction(&WasmInstruction::Drop);
+    body.instruction(&WasmInstruction::End);
+    body.instruction(&WasmInstruction::LocalGet(result_local));
     Ok(())
 }
 
@@ -2698,6 +2803,18 @@ pub(super) fn define_test_math_imports_with_session<T: 'static>(
                     .chunks_exact(8)
                     .map(|bytes| f64::from_le_bytes(bytes.try_into().unwrap()))
                     .collect::<Vec<_>>();
+                if let Some(call) = super::runtime::spice_call(opcode, count) {
+                    return crate::jit::spice::evaluate(call, &operands).unwrap_or_else(|_| {
+                        memory
+                            .write(
+                                &mut caller,
+                                frame as usize + FRAME_ERROR_STATUS_OFFSET as usize,
+                                &WASM_JIT_STATUS_SPICE_WIDE.to_le_bytes(),
+                            )
+                            .expect("write helper status");
+                        0.0
+                    });
+                }
                 let result = if opcode == 251 {
                     super::runtime::evaluate_sum_products_div(aux0, aux1, aux2, &operands)
                 } else {

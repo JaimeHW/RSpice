@@ -1,6 +1,6 @@
-// Independent ABI 22 release fixture. Keep these bytes and opcodes explicit:
+// Independent ABI 23 release fixture. Keep these bytes and opcodes explicit:
 // deriving them from the compiler would let both sides drift together.
-const ABI = 22;
+const ABI = 23;
 const HEADER_BYTES = 176; // ABI 16 adds immutable evaluation-input pointer/length.
 const FRAME_BYTES = 8368; // Header plus the bounded 1,024-element operand region.
 const STACK_BYTES = 8368; // Preserve the WASM stack's 16-byte alignment.
@@ -161,6 +161,16 @@ export async function qualifyAbi(wasm) {
       invokeSliceOp(405, 0, 2, [1.25, 1.5], 1025), 0, -1);
     reset();
     expect("hypot", instance.exports.math2(202, 3, 4), 5);
+    // ABI 23 SPICE expression functions: 4096 plus the function's number.
+    // A SPICE min or max drops a NaN operand, where IEEE propagates it.
+    expect("SPICE minimum", instance.exports.math2(4096 + 56, NaN, 2), 2);
+    expect("SPICE maximum", instance.exports.math2(4096 + 57, 2, NaN), 2);
+    reset();
+    expect("SPICE extended-range product",
+      invokeSliceOp(4096 + 0x201, 0, 0, [3, 4]), 12);
+    reset();
+    expect("SPICE extended-range product below the normal range",
+      invokeSliceOp(4096 + 0x201, 0, 0, [1e-200, 1e-200]), 0, -3);
     for (const [label, opcode, operands] of [
       ["nonfinite integer", 300, [NaN]],
       ["invalid derivative primal", 340, [NaN, 0.25]],

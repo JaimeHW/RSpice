@@ -1001,6 +1001,12 @@ pub fn eval_op_slice_v1(
         unsafe { record_frame_status(frame_offset, WASM_JIT_STATUS_ABI_MISMATCH) };
         return 0.0;
     };
+    if let Some(call) = spice_call(opcode, operand_count) {
+        return crate::jit::spice::evaluate(call, operands).unwrap_or_else(|_| {
+            frame.error_status = super::abi::WASM_JIT_STATUS_SPICE_WIDE;
+            0.0
+        });
+    }
     let token = frame.session_token;
     let generation = frame.session_generation;
     let result = if opcode == 251 {
@@ -1038,6 +1044,13 @@ pub fn eval_op_slice_v1(
     }
 }
 
+/// The SPICE expression function `opcode` names on an import handed `count`
+/// operands, or `None` for any other opcode.
+pub(crate) fn spice_call(opcode: i32, count: usize) -> Option<crate::jit::spice::SpiceCall> {
+    let code = u32::try_from(opcode.checked_sub(super::codegen::SPICE_OPCODE_BASE)?).ok()?;
+    crate::jit::spice::SpiceCall::new(crate::jit::spice::SpiceFunction::from_code(code)?, count)
+}
+
 /// Frame-free unary transcendental capability imported by generated modules.
 ///
 /// Deliberately not `wasm32`-gated and deliberately not taking a frame: this
@@ -1047,6 +1060,9 @@ pub fn eval_op_slice_v1(
 /// emitter; returning NaN for one keeps the failure loud, because every
 /// consumer of a value entry rejects a non-finite result with a typed error.
 pub fn math1_v1(opcode: i32, value: f64) -> f64 {
+    if let Some(call) = spice_call(opcode, 1) {
+        return crate::jit::spice::evaluate(call, &[value]).unwrap_or(f64::NAN);
+    }
     match unary(opcode - 100) {
         Ok(op) => constant_unary_math(op, value),
         Err(_) => f64::NAN,
@@ -1055,6 +1071,9 @@ pub fn math1_v1(opcode: i32, value: f64) -> f64 {
 
 /// Frame-free binary transcendental capability. See [`math1_v1`].
 pub fn math2_v1(opcode: i32, left: f64, right: f64) -> f64 {
+    if let Some(call) = spice_call(opcode, 2) {
+        return crate::jit::spice::evaluate(call, &[left, right]).unwrap_or(f64::NAN);
+    }
     match binary(opcode - 200) {
         Ok(op) => constant_binary_math(op, left, right),
         Err(_) => f64::NAN,

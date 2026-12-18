@@ -4049,6 +4049,9 @@ fn op_is_pure_math_call(op: NativeOp) -> bool {
             BinaryMathOp::Pow | BinaryMathOp::Atan2 | BinaryMathOp::Hypot | BinaryMathOp::Mod
         ) | NativeOp::ProductRatio
             | NativeOp::SumProductsDiv(_)
+            // A SPICE function depends only on its operands. A checked one's
+            // failure does too, so sharing it shares the failure.
+            | NativeOp::SpiceCall(_)
     )
 }
 
@@ -4115,9 +4118,16 @@ fn op_may_call(op: NativeOp) -> bool {
             NativeOp::LoadVariableDyn { len, lower, .. }
                 if !dynamic_variable_inline_supported(len, lower)
         )
+        // Every SPICE function is a helper, or has one on its slow path.
+        || matches!(op, NativeOp::SpiceCall(_))
 }
 
 fn op_reads_entry_args(op: NativeOp) -> bool {
+    // A register helper takes only its operands; every other SPICE call
+    // hands its helper the context, to mark a wide result.
+    if let NativeOp::SpiceCall(call) = op {
+        return !call.uses_register_helper();
+    }
     !matches!(
         op,
         NativeOp::Const(_)
