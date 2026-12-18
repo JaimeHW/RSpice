@@ -241,11 +241,8 @@ fn every_category_the_deck_declares_is_a_group_of_its_declarations() {
                 Some("1"),
                 vec![row("amp", Some("2 ports"), 5)]
             ),
-            (
-                "Instances",
-                Some("1"),
-                vec![row("amp", Some(".subckt"), 5), row("M1", Some("nch"), 6)]
-            ),
+            // The instance inside it is listed once, as written.
+            ("Instances", Some("1"), vec![row("M1", Some("nch"), 6)]),
             (
                 "Solver options",
                 Some("1"),
