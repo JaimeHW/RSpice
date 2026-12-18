@@ -1176,6 +1176,18 @@ fn summarize_model_plan(
 /// result in the second value, and returns status zero. This establishes the
 /// exact shared-memory and async browser-compilation path used by later model
 /// kernels without pretending that a JavaScript-only mock is a JIT backend.
+/// One verified module of compiled SPICE expressions, the n-th exported as
+/// `rspice_wasm_jit_value_{n:08x}`.
+pub(crate) fn emit_spice_module(
+    programs: &[&crate::jit::plan_program::BlockProgram],
+) -> WasmJitResult<Vec<u8>> {
+    let programs = programs
+        .iter()
+        .map(|program| crate::jit::plan_program::PlanProgramRef::Blocks(program))
+        .collect::<Vec<_>>();
+    codegen::emit_verified_value_program_set(&programs)
+}
+
 pub fn emit_architecture_probe() -> WasmJitResult<WasmJitArtifact> {
     let bytes = encode_architecture_probe();
     verify_architecture_probe(&bytes)?;

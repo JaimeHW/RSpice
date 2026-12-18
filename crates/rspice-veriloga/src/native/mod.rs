@@ -100,7 +100,7 @@ mod math_sharing;
 ))]
 mod mir_postfix;
 mod model;
-mod runtime;
+pub(crate) mod runtime;
 #[cfg(all(
     test,
     feature = "native",

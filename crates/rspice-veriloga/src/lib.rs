@@ -135,6 +135,10 @@ pub mod digital_jit {
 #[cfg(feature = "wasm-jit")]
 pub mod wasm_jit;
 
+/// SPICE behavioural expressions compiled to machine code and WebAssembly.
+#[cfg(any(feature = "native", feature = "wasm-jit"))]
+pub mod spice_kernel;
+
 /// Laplace (s-domain) filters for transient analysis
 pub mod laplace;
 

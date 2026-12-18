@@ -38,6 +38,8 @@ use super::model_plan::{
     NativeObservationPlan,
 };
 use super::plan_program::PlanProgramRef;
+#[cfg(target_arch = "x86_64")]
+use super::runtime::ExecutableMemory;
 #[cfg(all(windows, target_arch = "x86_64"))]
 use super::runtime::WindowsX64RuntimeFunction;
 use super::value_cache::ValueEntryCache;
@@ -758,19 +760,66 @@ fn verify_x64_image_layout(
     image: &[u8],
     entry_starts: &[CodeOffset],
 ) -> JitResult<X64ImageCalls> {
+    verify_x64_image_entries(&model.name, image, entry_starts)
+}
+
+/// Publish one value function per SSA program in one executable image, and
+/// the offset of each.
+///
+/// The SPICE expression kernels' route: each program is compiled, verified
+/// and placed exactly as a model's value entry is, with its unwind record.
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn publish_spice_kernels(
+    programs: &[&crate::jit::ssa::Program],
+) -> JitResult<(ExecutableMemory, Vec<usize>)> {
+    let mut image = Vec::new();
+    let mut entry_starts = Vec::with_capacity(programs.len());
+    let mut windows_unwind_functions = Vec::new();
+    for program in programs {
+        let artifact = codegen::compile_value_function_artifact_from_ssa(program)?;
+        let offset = align_image_for_entry(&mut image, &mut entry_starts);
+        append_compiled_function_at_offset(
+            &mut image,
+            offset,
+            &mut windows_unwind_functions,
+            artifact,
+        )?;
+    }
+    verify_x64_image_entries(&"spice-expression".into(), &image, &entry_starts)?;
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let memory = {
+        let functions = append_windows_x64_unwind_metadata(&mut image, &windows_unwind_functions)?;
+        ExecutableMemory::allocate_with_windows_unwind(&image, &functions)?
+    };
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    let memory = {
+        let _ = windows_unwind_functions;
+        ExecutableMemory::allocate(&image)?
+    };
+    Ok((
+        memory,
+        entry_starts.into_iter().map(CodeOffset::as_usize).collect(),
+    ))
+}
+
+fn verify_x64_image_entries(
+    name: &smol_str::SmolStr,
+    image: &[u8],
+    entry_starts: &[CodeOffset],
+) -> JitResult<X64ImageCalls> {
     let mut calls = X64ImageCalls {
         absolute: Vec::new(),
         other: 0,
     };
     if entry_starts.is_empty() {
         return Err(JitError::Verifier {
-            model: model.name.clone(),
+            model: name.clone(),
             detail: "emitted x64 image has no entry points".into(),
         });
     }
     if entry_starts[0].as_usize() != 0 {
         return Err(JitError::Verifier {
-            model: model.name.clone(),
+            model: name.clone(),
             detail: format!(
                 "first x64 entry starts at byte {}, expected byte 0",
                 entry_starts[0].as_usize()
@@ -782,7 +831,7 @@ fn verify_x64_image_layout(
         let start = start.as_usize();
         if start % ENTRY_ALIGNMENT != 0 {
             return Err(JitError::Verifier {
-                model: model.name.clone(),
+                model: name.clone(),
                 detail: format!(
                     "x64 entry {index} starts at unaligned byte {start}; required alignment is {ENTRY_ALIGNMENT}"
                 )
@@ -794,7 +843,7 @@ fn verify_x64_image_layout(
             .map_or(image.len(), |offset| offset.as_usize());
         if end <= start || end > image.len() {
             return Err(JitError::Verifier {
-                model: model.name.clone(),
+                model: name.clone(),
                 detail: format!(
                     "x64 entry {index} has invalid byte range {start}..{end} for image length {}",
                     image.len()
@@ -822,7 +871,7 @@ fn verify_x64_image_layout(
                     .is_err()
             }) {
                 return Err(JitError::Verifier {
-                    model: model.name.clone(),
+                    model: name.clone(),
                     detail: format!(
                         "x64 entry {index} has a direct call to non-entry byte {absolute_target:?}"
                     )

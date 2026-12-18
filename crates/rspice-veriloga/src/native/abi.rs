@@ -442,7 +442,6 @@ unsafe extern "C" fn rspice_evaluation_state_dynamic_native(
     unsafe { rspice_evaluation_state_native(std::ptr::null(), ctx, raw as usize) }
 }
 
-#[cfg(test)]
 pub(crate) static DEFAULT_SIMULATION_PARAMETERS:
     rspice_veriloga_runtime::GeneratedSimulationParameters =
     rspice_veriloga_runtime::GeneratedSimulationParameters::new();
@@ -1091,6 +1090,12 @@ impl EvalContext {
 
     #[cfg(test)]
     pub(crate) fn empty_for_test() -> Self {
+        Self::unbound()
+    }
+
+    /// A context bound to no device: every array null and the status clear.
+    /// A compiled SPICE expression reads only the arrays its caller binds.
+    pub(crate) fn unbound() -> Self {
         Self {
             voltages: std::ptr::null(),
             internal_voltages: std::ptr::null(),

@@ -312,6 +312,38 @@ pub(super) fn emit_observation_image(
     ))
 }
 
+/// Publish one value function per SSA program in one executable image, and
+/// the offset of each: the SPICE expression kernels' route, through the
+/// same emitter, verifier and unwind publication as a model's value entries.
+#[cfg(target_arch = "aarch64")]
+pub(crate) fn publish_spice_kernels(
+    programs: &[&crate::jit::ssa::Program],
+) -> JitResult<(crate::native::runtime::ExecutableMemory, Vec<usize>)> {
+    use crate::native::runtime::ExecutableMemory;
+    let mut image = A64ImageBuilder::new();
+    let mut starts = Vec::with_capacity(programs.len());
+    for program in programs {
+        let bytes = codegen::compile_value_function_from_ssa(program)?;
+        starts.push(image.append_function(bytes, "SPICE expression")?.as_usize());
+    }
+    let finished = image.finish_image()?;
+    #[cfg(windows)]
+    let executable = {
+        let mut bytes = finished.bytes;
+        let runtime_functions =
+            unwind::append_windows_unwind_data(&mut bytes, &finished.unwind_functions)?;
+        ExecutableMemory::allocate_with_aarch64_unwind(&bytes, &runtime_functions)?
+    };
+    #[cfg(unix)]
+    let executable = ExecutableMemory::allocate_with_aarch64_unwind(
+        &finished.bytes,
+        &finished.unwind_functions,
+    )?;
+    #[cfg(not(any(unix, windows)))]
+    let executable = ExecutableMemory::allocate(&finished.bytes)?;
+    Ok((executable, starts))
+}
+
 #[cfg(all(test, target_arch = "aarch64"))]
 mod tests {
     use super::compile_model_plan;

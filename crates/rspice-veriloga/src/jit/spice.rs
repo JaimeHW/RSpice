@@ -418,3 +418,71 @@ pub(crate) mod native {
         }
     }
 }
+
+/// The calls and operands every backend's differential check visits.
+#[cfg(test)]
+pub(crate) mod differential {
+    use super::{ScaledOp, SpiceCall, SpiceFunction, SpiceRule, WAVEFORMS};
+    use rspice_veriloga_runtime::spice_expr::SpiceOp;
+    use rspice_veriloga_runtime::spice_expr::grid::{Points, edges};
+
+    /// Random operand tuples per call, beyond the edge products.
+    const RANDOM_POINTS: usize = 20_000;
+
+    /// Every call a backend compiles: each table operation, each waveform at
+    /// every parameter count it accepts, each scaled operation and each rule.
+    pub(crate) fn calls() -> Vec<SpiceCall> {
+        let mut calls = SpiceOp::ALL
+            .iter()
+            .map(|&op| SpiceCall::op(op))
+            .collect::<Vec<_>>();
+        for waveform in WAVEFORMS {
+            calls.extend(
+                (0..=u8::MAX as usize)
+                    .filter_map(|arity| SpiceCall::new(SpiceFunction::Waveform(waveform), arity)),
+            );
+        }
+        calls.extend(ScaledOp::ALL.map(SpiceCall::scaled));
+        calls.extend(SpiceRule::ALL.map(SpiceCall::rule));
+        calls
+    }
+
+    /// The operand tuples `arity` operands are checked on: every tuple of
+    /// edges up to three operands, then random tuples drawing each operand
+    /// from the edges one time in four and from [`Points`] otherwise.
+    pub(crate) fn points(arity: usize, seed: u64) -> Vec<Vec<f64>> {
+        let edges = edges();
+        let mut tuples = Vec::new();
+        if arity <= 3 {
+            let mut tuple = vec![0usize; arity];
+            loop {
+                tuples.push(tuple.iter().map(|&index| edges[index]).collect());
+                let Some(position) = tuple.iter().rposition(|&index| index + 1 < edges.len())
+                else {
+                    break;
+                };
+                tuple[position] += 1;
+                tuple[position + 1..].fill(0);
+            }
+        }
+        let mut random = Points::new(seed);
+        let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        for _ in 0..RANDOM_POINTS {
+            tuples.push(
+                (0..arity)
+                    .map(|_| {
+                        state ^= state << 13;
+                        state ^= state >> 7;
+                        state ^= state << 17;
+                        if state & 3 == 0 {
+                            edges[(state >> 2) as usize % edges.len()]
+                        } else {
+                            random.next().expect("an endless stream")
+                        }
+                    })
+                    .collect(),
+            );
+        }
+        tuples
+    }
+}

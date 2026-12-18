@@ -41,10 +41,11 @@ pub const REGENERATE_BUILTINS_COMMAND: &str = "cargo run -p rspice-veriloga --pr
 /// at `rust_backend` and the `rspice-veriloga-gen` entry point, plus the
 /// build inputs that decide how it is compiled.
 ///
-/// Six source paths are absent on purpose. `src/native`, `src/wasm_jit`
-/// and `src/jit` sit behind the `native` / `wasm-jit` features, which the
-/// documented generator commands do not enable, so they are not in the
-/// binary at all. `src/device.rs` and its `src/device` submodules own
+/// Several source paths are absent on purpose. `src/native`, `src/wasm_jit`,
+/// `src/jit`, and `src/spice_kernel.rs` with its `src/spice_kernel` tests
+/// sit behind the `native` / `wasm-jit` features, which the documented
+/// generator commands do not enable, so they are not in the binary at all.
+/// `src/device.rs` and its `src/device` submodules own
 /// runtime instances, including accepted derivative history and checkpoint
 /// rotation. The generator never constructs or advances those instances.
 /// A generated built-in reaches `rspice-core` through `rust_backend` alone,
@@ -2128,6 +2129,8 @@ mod tests {
             "native",
             "small_signal",
             "small_signal.rs",
+            "spice_kernel",
+            "spice_kernel.rs",
             "wasm_jit",
         ];
 

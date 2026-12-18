@@ -99,6 +99,19 @@ impl BlockProgram {
         Self::from_lowered(program)
     }
 
+    /// Adopt a compiled SPICE expression: a program that names no state, so
+    /// there is no state vocabulary to consult.
+    pub(crate) fn adopt_stateless(program: ssa::Program) -> Self {
+        debug_assert!(
+            program
+                .instructions()
+                .iter()
+                .all(|instruction| state_slot(instruction.op()).is_none()),
+            "a stateless program names a state slot"
+        );
+        Self::from_lowered(program)
+    }
+
     fn from_lowered(program: ssa::Program) -> Self {
         let dependencies = collect_op_dependencies(
             program

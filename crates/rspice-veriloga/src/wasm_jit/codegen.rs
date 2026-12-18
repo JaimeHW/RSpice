@@ -4843,4 +4843,80 @@ endmodule
             "the untaken arm's exponential reaches the join parameter"
         );
     }
+
+    /// Every SPICE expression call through a WebAssembly module, held to its
+    /// definition bit for bit, a wide derivative as the wide status.
+    #[test]
+    fn every_spice_call_matches_its_definition_bit_for_bit_in_webassembly() {
+        use crate::jit::spice::differential::{calls, points};
+        use crate::spice_kernel::{Wide, evaluate, wasm_module};
+        use rspice_veriloga_runtime::spice_expr::grid::same_bits;
+
+        const PARAMETERS: u32 = 4096;
+        const OUTPUTS: u32 = 8192;
+        let frame_bytes = WASM_JIT_EVAL_FRAME_BYTES.max(WASM_JIT_SLICE_OPERANDS_OFFSET + 8 * 16);
+
+        let calls = calls();
+        let kernels = calls
+            .iter()
+            .map(|&call| crate::spice_kernel::tests::single_call_kernel(call))
+            .collect::<Vec<_>>();
+        let bytes = wasm_module(&kernels.iter().collect::<Vec<_>>()).expect("emit module");
+        let engine = Engine::default();
+        let (mut store, memory, instance) = instantiate_value_module(&engine, &bytes);
+
+        let mut frame = vec![0_u8; frame_bytes as usize];
+        let mut write_u32 = |offset: u64, value: u32| {
+            let offset = offset as usize;
+            frame[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        };
+        write_u32(FRAME_MAGIC_OFFSET, WASM_JIT_FRAME_MAGIC);
+        write_u32(FRAME_ABI_VERSION_OFFSET, WASM_JIT_ABI_VERSION);
+        write_u32(FRAME_BYTE_LEN_OFFSET, frame_bytes);
+        write_u32(FRAME_PARAMETERS_PTR_OFFSET, PARAMETERS);
+        write_u32(FRAME_VARIABLES_PTR_OFFSET, OUTPUTS);
+        write_u32(FRAME_VARIABLES_LEN_OFFSET, 1);
+
+        let mut checked = 0_usize;
+        for (index, &call) in calls.iter().enumerate() {
+            let entry = instance
+                .get_typed_func::<i32, i32>(&store, &format!("rspice_wasm_jit_value_{index:08x}"))
+                .expect("resolve kernel export");
+            let mut header = frame.clone();
+            header[FRAME_PARAMETERS_LEN_OFFSET as usize..FRAME_PARAMETERS_LEN_OFFSET as usize + 4]
+                .copy_from_slice(&(call.arity() as u32).to_le_bytes());
+            for operands in points(call.arity(), index as u64 + 1) {
+                memory.write(&mut store, 0, &header).expect("write frame");
+                let operand_bytes = operands
+                    .iter()
+                    .flat_map(|value| value.to_le_bytes())
+                    .collect::<Vec<_>>();
+                memory
+                    .write(&mut store, PARAMETERS as usize, &operand_bytes)
+                    .expect("write operands");
+                let status = entry.call(&mut store, 0).expect("run kernel");
+                let mut output = [0_u8; 8];
+                memory
+                    .read(&store, OUTPUTS as usize, &mut output)
+                    .expect("read output");
+                let compiled = match status {
+                    WASM_JIT_STATUS_OK => Ok(f64::from_le_bytes(output)),
+                    WASM_JIT_STATUS_SPICE_WIDE => Err(Wide),
+                    other => panic!("{call:?} at {operands:?}: status {other}"),
+                };
+                let expected = evaluate(call, &operands);
+                let same = match (compiled, expected) {
+                    (Ok(compiled), Ok(expected)) => same_bits(compiled, expected),
+                    (Err(Wide), Err(Wide)) => true,
+                    _ => false,
+                };
+                assert!(
+                    same,
+                    "{call:?} at {operands:?}: compiled {compiled:?}, expected {expected:?}"
+                );
+                checked += 1;
+            }
+        }
+        eprintln!("{} calls, {checked} operand tuples", calls.len());
+    }
 }
