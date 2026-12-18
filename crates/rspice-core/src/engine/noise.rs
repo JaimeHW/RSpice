@@ -3446,6 +3446,8 @@ impl Engine {
             correlated: mut correlated_noise_sources,
             private_bjts,
         } = Self::try_collect_noise_sources(&circuit, &dc_solution, engine.config.spice_dialect)?;
+        #[cfg(feature = "veriloga-native")]
+        engine.install_noise_kernels(&mut noise_sources)?;
         Self::configure_noise_physical_constants(
             &mut noise_sources,
             &mut correlated_noise_sources,

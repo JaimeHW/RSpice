@@ -652,7 +652,7 @@ pub struct NoiseSource {
 
 /// A noise density `scale · s(f)² · (1 + corner / f)`, with `s` an expression
 /// of the frequency `f` and of node voltages held at the operating point.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct SpectralDensity {
     pub(crate) expression: crate::expr::CompiledExpr,
     /// The operating-point voltage of each node the expression reads, by the

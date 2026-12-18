@@ -213,6 +213,32 @@ impl Engine {
         self.install_kernels(sites)
     }
 
+    /// Lower and compile the densities of `sources` written as expressions,
+    /// which the noise analysis evaluates for their values at every
+    /// frequency, and install each kernel on its density.
+    pub(in crate::engine) fn install_noise_kernels(
+        &self,
+        sources: &mut [crate::analysis::NoiseSource],
+    ) -> Result<(), SimulationError> {
+        let sites = sources
+            .iter_mut()
+            .filter_map(|source| {
+                let density = Arc::make_mut(source.spectrum.as_mut()?);
+                Some(Site {
+                    owner: "Noise source",
+                    name: &source.identity.device,
+                    program: (&mut density.expression).into(),
+                    // A density evaluates in a context of its own, in the
+                    // default dialect and without opting into IEEE.
+                    dialect: ExpressionDialect::Ngspice,
+                    domain: LogarithmDomain::Guarded,
+                    entries: Entries::VALUE,
+                })
+            })
+            .collect();
+        self.install_kernels(sites)
+    }
+
     /// Lower and compile every site's expression, and install each kernel,
     /// keeping compiled shapes within the shared cache budget, across the
     /// engine's workers when there are enough sites to share.
