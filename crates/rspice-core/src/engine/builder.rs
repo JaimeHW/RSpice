@@ -11588,6 +11588,31 @@ impl Engine {
                             Some(r * len)
                         })
                         .unwrap_or(0.0);
+                    // At DC an RLGC line is its RG line: its OP carries the
+                    // shunt G*len as well as the series R*len.
+                    let dc_shunt_conductance = model_params
+                        .and_then(|p| {
+                            let g = p.g?;
+                            if !g.is_finite() || g <= 0.0 {
+                                return None;
+                            }
+                            let len = p.len.unwrap_or(1.0);
+                            if !len.is_finite() || len <= 0.0 {
+                                return None;
+                            }
+                            Some(g * len)
+                        })
+                        .unwrap_or(0.0);
+                    let dc_two_port = crate::device::LtraRgTwoPort::of_line_totals(
+                        dc_series_resistance,
+                        dc_shunt_conductance,
+                    )
+                    .map_err(|reason| {
+                        SimulationError::Circuit(format!(
+                            "Transmission line '{}': {reason}",
+                            element.name
+                        ))
+                    })?;
                     // An RG line's ABCD parameters are real constants, so they
                     // are resolved once here: a nonrepresentable R/G/LEN
                     // combination must fail before any instance exists rather
@@ -11630,7 +11655,7 @@ impl Engine {
                         );
                         tline.freq = freq_eff;
                         tline.nl = nl_eff;
-                        tline.set_dc_series_resistance(dc_series_resistance);
+                        tline.set_dc_line(dc_series_resistance, dc_two_port);
                         if self.config.spice_dialect == SpiceDialect::Xyce
                             && self.config.xyce_tra_interpolation
                                 == crate::engine::XyceTraInterpolation::DerivativeGuarded

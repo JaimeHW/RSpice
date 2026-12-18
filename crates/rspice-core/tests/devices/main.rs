@@ -53,5 +53,6 @@ mod switch_model_policy;
 mod switch_noise;
 mod switch_transition_law;
 mod thermal_model_evaluation;
+mod txl_operating_point;
 mod vbic_excess_phase_oracle;
 mod vdmos_native;

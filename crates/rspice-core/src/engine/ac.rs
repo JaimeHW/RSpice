@@ -721,15 +721,18 @@ impl Engine {
 
     /// Native TXL small-signal load. ngspice registers the regular TXLload
     /// as DEVacLoad, and the AC driver runs it under MODEDC, so the oracle
-    /// semantic is the DC resistive two-port: `I1 + I2 = 0` and
-    /// `V1 - V2 - R*len*I1 = 0` on the reserved branch rows.
+    /// semantic is the line's DC two-port `(A, B, C)`: `I1 + A*I2 - C*V2 = 0`
+    /// and `A*V1 - V2 - B*I1 = 0` on the reserved branch rows. Without G that
+    /// is ngspice's resistive `I1 + I2 = 0`, `V1 - V2 - R*len*I1 = 0`; with G
+    /// it keeps the AC's DC limit equal to the operating point's slope, where
+    /// ngspice's own TXL OP and AC drop G.
     fn stamp_txl_branch_ac(
         matrix: &mut ComplexMatrix,
         tline: &crate::device::TransmissionLine,
         br1: NodeId,
         br2: NodeId,
     ) {
-        let r_series = tline.dc_series_resistance();
+        let dc = tline.dc_two_port();
         let mut add = |row: NodeId, col: NodeId, value: Value| {
             if row > 0 && col > 0 {
                 matrix.add_real(row - 1, col - 1, value);
@@ -742,13 +745,18 @@ impl Engine {
         add(tline.node2_neg, br2, -1.0);
 
         add(br1, br1, 1.0);
-        add(br1, br2, 1.0);
+        add(br1, br2, dc.cosh_theta());
+        let shunt = dc.transfer_admittance();
+        if shunt != 0.0 {
+            add(br1, tline.node2_pos, -shunt);
+            add(br1, tline.node2_neg, shunt);
+        }
 
-        add(br2, tline.node1_pos, 1.0);
-        add(br2, tline.node1_neg, -1.0);
+        add(br2, tline.node1_pos, dc.cosh_theta());
+        add(br2, tline.node1_neg, -dc.cosh_theta());
         add(br2, tline.node2_pos, -1.0);
         add(br2, tline.node2_neg, 1.0);
-        add(br2, br1, -r_series);
+        add(br2, br1, -dc.transfer_impedance());
     }
 
     #[inline]

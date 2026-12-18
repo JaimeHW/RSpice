@@ -144,6 +144,42 @@ impl LtraRgTwoPort {
         })
     }
 
+    /// The DC two-port of a uniform line from its total series resistance
+    /// `resistance = R*len` and total shunt conductance `conductance = G*len`.
+    /// At DC an RLGC line is its RG line, whatever its L and C, with
+    /// `theta = sqrt(R*len * G*len)`.
+    ///
+    /// Either total may be zero. A line without shunt conductance is
+    /// `(1, R*len, 0)` exactly, its series resistance alone; one without
+    /// series resistance is `(1, 0, G*len)`, a short loaded by the whole
+    /// shunt.
+    #[doc(hidden)]
+    pub fn of_line_totals(resistance: Value, conductance: Value) -> Result<Self, String> {
+        let theta = (resistance * conductance).sqrt();
+        let sinhc = if theta == 0.0 {
+            1.0
+        } else {
+            theta.sinh() / theta
+        };
+        let two_port = Self {
+            cosh_theta: theta.cosh(),
+            transfer_impedance: resistance * sinhc,
+            transfer_admittance: conductance * sinhc,
+        };
+        if two_port.cosh_theta.is_finite()
+            && two_port.transfer_impedance.is_finite()
+            && two_port.transfer_admittance.is_finite()
+        {
+            Ok(two_port)
+        } else {
+            Err(format!(
+                "its DC two-port is not representable for R*LEN={resistance}, G*LEN={conductance} \
+                 (cosh={}, B={}, C={})",
+                two_port.cosh_theta, two_port.transfer_impedance, two_port.transfer_admittance
+            ))
+        }
+    }
+
     /// `A = D = cosh(theta)`.
     #[doc(hidden)]
     pub fn cosh_theta(&self) -> Value {
@@ -199,6 +235,8 @@ pub struct TransmissionLine {
     /// DC equivalent series resistance used to couple near/far conductors
     /// during operating-point solves. `0` means "ideal short fallback".
     dc_series_resistance: Value,
+    /// The line's exact DC two-port from its total `R*len` and `G*len`.
+    dc_two_port: LtraRgTwoPort,
     /// Characteristic loss-dispersion time constant used to smooth the
     /// delayed-wave history for RLGC model-card lines.
     loss_time_constant: Value,
@@ -770,6 +808,11 @@ impl TransmissionLine {
             nl: None,
             attenuation: 1.0,
             dc_series_resistance: 0.0,
+            dc_two_port: LtraRgTwoPort {
+                cosh_theta: 1.0,
+                transfer_impedance: 0.0,
+                transfer_admittance: 0.0,
+            },
             loss_time_constant: 0.0,
             branch1: None,
             branch2: None,
@@ -1043,13 +1086,23 @@ impl TransmissionLine {
         self.attenuation
     }
 
-    /// Configure the DC equivalent series resistance used by OP/DC analyses.
-    pub fn set_dc_series_resistance(&mut self, resistance: Value) {
+    /// Configure what OP/DC analyses solve: the total series resistance
+    /// `R*len`, and the exact DC two-port `two_port` from it and `G*len`
+    /// (`LtraRgTwoPort::of_line_totals`).
+    pub fn set_dc_line(&mut self, resistance: Value, two_port: LtraRgTwoPort) {
         if resistance.is_finite() && resistance > 0.0 {
             self.dc_series_resistance = resistance;
         } else {
             self.dc_series_resistance = 0.0;
         }
+        self.dc_two_port = two_port;
+    }
+
+    /// The line's exact DC two-port, `(1, R*len, 0)` without shunt
+    /// conductance.
+    #[inline]
+    pub fn dc_two_port(&self) -> LtraRgTwoPort {
+        self.dc_two_port
     }
 
     /// Get the configured DC series resistance.
@@ -1549,15 +1602,26 @@ impl TransmissionLine {
             .map(|kernel| kernel.max_safe_step)
     }
 
-    /// Get DC equivalent conductance used by OP/DC fallback stamping.
+    /// Get DC equivalent conductance used by OP/DC fallback stamping: the
+    /// series arm `1/B` of the DC two-port's pi equivalent.
     #[inline]
     pub fn dc_series_conductance(&self) -> Value {
-        let r = if self.dc_series_resistance > 0.0 {
-            self.dc_series_resistance
+        let b = self.dc_two_port.transfer_impedance;
+        let r = if b > 0.0 {
+            b
         } else {
             TLINE_DC_SHORT_RESISTANCE
         };
         1.0 / r
+    }
+
+    /// The shunt conductance across each port of the DC two-port's pi
+    /// equivalent, `(A - 1)/B`, evaluated as `C/(1 + A)` (equal because
+    /// `A^2 - B*C = 1`), which stays exact as `theta` goes to zero. It is
+    /// zero for a line without shunt conductance.
+    #[inline]
+    pub fn dc_port_shunt_conductance(&self) -> Value {
+        self.dc_two_port.transfer_admittance / (1.0 + self.dc_two_port.cosh_theta)
     }
 
     #[inline]

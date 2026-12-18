@@ -293,9 +293,11 @@ impl CircuitData {
         }
     }
 
-    /// The DC series path carries I1 = G * (V1 - V2), I2 = -I1,
-    /// where V1/V2 are differential port voltages. Separate conductor shorts
-    /// would incorrectly couple the two ports' common-mode voltages.
+    /// The DC path is the line's DC two-port as a pi: the series arm carries
+    /// I1 = G * (V1 - V2), I2 = -I1, where V1/V2 are differential port
+    /// voltages, and each port carries its shunt arm, zero for a line without
+    /// G. Separate conductor shorts would incorrectly couple the two ports'
+    /// common-mode voltages.
     fn stamp_tline_dc_fallback(
         tl: &crate::device::TransmissionLine,
         mut add: impl FnMut(usize, usize, Value),
@@ -330,6 +332,22 @@ impl CircuitData {
                 }
             }
         }
+        let shunt = tl.dc_port_shunt_conductance();
+        if shunt == 0.0 {
+            return;
+        }
+        for (pos, neg) in [(tl.node1_pos, tl.node1_neg), (tl.node2_pos, tl.node2_neg)] {
+            if pos == neg {
+                continue;
+            }
+            for (row, row_sign) in [(pos, 1.0), (neg, -1.0)] {
+                for (col, col_sign) in [(pos, 1.0), (neg, -1.0)] {
+                    if row != 0 && col != 0 {
+                        add(row - 1, col - 1, shunt * row_sign * col_sign);
+                    }
+                }
+            }
+        }
     }
 
     #[inline]
@@ -339,12 +357,28 @@ impl CircuitData {
         };
         let br1 = self.get_branch_matrix_index(br1_ordinal);
         let br2 = self.get_branch_matrix_index(br2_ordinal);
-        let r_series = tl.dc_series_resistance();
+        let dc = tl.dc_two_port();
 
         Self::stamp_branch_kcl_direct(matrix, tl.node1_pos, tl.node1_neg, br1, 1.0);
         Self::stamp_branch_kcl_direct(matrix, tl.node2_pos, tl.node2_neg, br2, 1.0);
+        // Row ibr1: I1 + A*I2 - C*V2 = 0.
         matrix.add(br1 - 1, br1 - 1, 1.0);
-        matrix.add(br1 - 1, br2 - 1, 1.0);
+        matrix.add(br1 - 1, br2 - 1, dc.cosh_theta());
+        if dc.transfer_admittance() != 0.0 {
+            Self::stamp_branch_voltage_row_direct(
+                matrix,
+                br1,
+                ControlledBranchRow {
+                    p1: tl.node2_pos,
+                    n1: tl.node2_neg,
+                    p2: 0,
+                    n2: 0,
+                    c1: -dc.transfer_admittance(),
+                    c2: 0.0,
+                },
+            );
+        }
+        // Row ibr2: A*V1 - V2 - B*I1 = 0.
         Self::stamp_branch_voltage_row_direct(
             matrix,
             br2,
@@ -353,11 +387,11 @@ impl CircuitData {
                 n1: tl.node1_neg,
                 p2: tl.node2_pos,
                 n2: tl.node2_neg,
-                c1: 1.0,
+                c1: dc.cosh_theta(),
                 c2: -1.0,
             },
         );
-        matrix.add(br2 - 1, br1 - 1, -r_series);
+        matrix.add(br2 - 1, br1 - 1, -dc.transfer_impedance());
     }
 
     #[inline]
@@ -540,12 +574,28 @@ impl CircuitData {
         };
         let br1 = self.get_branch_matrix_index(br1_ordinal);
         let br2 = self.get_branch_matrix_index(br2_ordinal);
-        let r_series = tl.dc_series_resistance();
+        let dc = tl.dc_two_port();
 
         Self::stamp_branch_kcl_triplet(matrix, tl.node1_pos, tl.node1_neg, br1, 1.0);
         Self::stamp_branch_kcl_triplet(matrix, tl.node2_pos, tl.node2_neg, br2, 1.0);
+        // Row ibr1: I1 + A*I2 - C*V2 = 0.
         matrix.push(br1 - 1, br1 - 1, 1.0);
-        matrix.push(br1 - 1, br2 - 1, 1.0);
+        matrix.push(br1 - 1, br2 - 1, dc.cosh_theta());
+        if dc.transfer_admittance() != 0.0 {
+            Self::stamp_branch_voltage_row_triplet(
+                matrix,
+                br1,
+                ControlledBranchRow {
+                    p1: tl.node2_pos,
+                    n1: tl.node2_neg,
+                    p2: 0,
+                    n2: 0,
+                    c1: -dc.transfer_admittance(),
+                    c2: 0.0,
+                },
+            );
+        }
+        // Row ibr2: A*V1 - V2 - B*I1 = 0.
         Self::stamp_branch_voltage_row_triplet(
             matrix,
             br2,
@@ -554,11 +604,11 @@ impl CircuitData {
                 n1: tl.node1_neg,
                 p2: tl.node2_pos,
                 n2: tl.node2_neg,
-                c1: 1.0,
+                c1: dc.cosh_theta(),
                 c2: -1.0,
             },
         );
-        matrix.push(br2 - 1, br1 - 1, -r_series);
+        matrix.push(br2 - 1, br1 - 1, -dc.transfer_impedance());
     }
 
     #[inline]

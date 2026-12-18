@@ -1,0 +1,140 @@
+//! A TXL line's operating point is its exact RLGC DC two-port.
+//!
+//! At DC a uniform RLGC line is its RG line: with `theta = len*sqrt(R*G)`,
+//! `A = cosh(theta)`, `B = R*len*sinh(theta)/theta` and
+//! `C = G*len*sinh(theta)/theta`, and port currents entering the line,
+//! `V1 = A*V2 - B*I2` and `I1 = C*V2 - A*I2`. ngspice-46's TXL operating
+//! point keeps only the series `R*len` (`txlload.c`'s MODEDC load), while its
+//! transient settles to the RLGC DC: on the native line below it gives
+//! 0.856816 / 0.286369 at the operating point and settles to
+//! 0.689896 / 0.109566. Every deck here drives the line from 1 V through
+//! 50 Ω into a 100 Ω load.
+
+use rspice_core::Netlist;
+use rspice_core::engine::{Engine, SimulationConfig};
+
+const SOURCE: f64 = 50.0;
+const LOAD: f64 = 100.0;
+
+/// Per-unit-length R, L, G, C and the length of a TXL card.
+#[derive(Clone, Copy)]
+struct Line {
+    r: f64,
+    l: f64,
+    g: f64,
+    c: f64,
+    len: f64,
+}
+
+/// A line TXL's own transient runtime takes.
+const NATIVE: Line = Line {
+    r: 12.45,
+    l: 8.972e-9,
+    g: 1.0e-3,
+    c: 0.468e-12,
+    len: 16.0,
+};
+
+/// A distortionless line (`R/L = G/C`), on which TXL's fit has no real
+/// roots, as in ngspice, so it runs as a lossy delay line.
+const DISTORTIONLESS: Line = Line {
+    r: 8.634694098727673,
+    l: 1.6678204759907602e-7,
+    g: 3.453877639491069e-3,
+    c: 6.67128190396304e-11,
+    len: 1.0,
+};
+
+impl Line {
+    /// The closed-form `(V(q1), V(q2))` of the terminated line at DC.
+    fn exact_dc(self) -> (f64, f64) {
+        let theta = self.len * (self.r * self.g).sqrt();
+        let a = theta.cosh();
+        let sinhc = theta.sinh() / theta;
+        let b = self.r * self.len * sinhc;
+        let c = self.g * self.len * sinhc;
+        // The load sets I2 = -V2/RL, so V1 = (A + B/RL)*V2 and
+        // I1 = (C + A/RL)*V2; the source sets 1 = V1 + RS*I1.
+        let v2 = 1.0 / ((a + b / LOAD) + SOURCE * (c + a / LOAD));
+        ((a + b / LOAD) * v2, v2)
+    }
+
+    fn deck(self, source: &str, analysis: &str) -> String {
+        let Line { r, l, g, c, len } = self;
+        format!(
+            "* terminated TXL line\n\
+             vin in 0 {source}\n\
+             rs in q1 {SOURCE}\n\
+             y1 q1 0 q2 0 ymod\n\
+             rl q2 0 {LOAD}\n\
+             .model ymod txl r={r:e} l={l:e} g={g:e} c={c:e} length={len:e}\n\
+             {analysis}\n\
+             .end\n"
+        )
+    }
+}
+
+fn engine() -> Engine {
+    Engine::new(SimulationConfig::default())
+}
+
+fn node(names: &[String], name: &str) -> usize {
+    names
+        .iter()
+        .position(|candidate| candidate.eq_ignore_ascii_case(name))
+        .unwrap_or_else(|| panic!("node {name} missing from {names:?}"))
+}
+
+/// The operating point of a two-port as small as this one is a linear solve
+/// of six unknowns whose entries span 1e-3 to 2e2: its condition number is
+/// below 1e5, so its rounding stays below 1e5 times a few units of
+/// `f64::EPSILON`, under 1e-10 relative. cosh and sinh add a few ulps.
+const DC_TOLERANCE: f64 = 1.0e-10;
+
+fn operating_point(line: Line) -> (f64, f64) {
+    let netlist = Netlist::parse(&line.deck("dc 1", ".op")).expect("TXL deck parses");
+    let result = engine()
+        .run_dc_op(&netlist)
+        .expect("TXL operating point solves");
+    let names = result.node_names.to_vec();
+    (
+        result.node_voltages[node(&names, "q1")],
+        result.node_voltages[node(&names, "q2")],
+    )
+}
+
+#[test]
+fn txl_operating_point_includes_the_line_conductance() {
+    for (label, line) in [("native", NATIVE), ("distortionless", DISTORTIONLESS)] {
+        let (q1, q2) = operating_point(line);
+        let (want1, want2) = line.exact_dc();
+        for (port, got, want) in [("q1", q1, want1), ("q2", q2, want2)] {
+            assert!(
+                (got - want).abs() <= DC_TOLERANCE * want.abs(),
+                "{label} V({port}) {got:.15e} against the RLGC DC {want:.15e}"
+            );
+        }
+    }
+}
+
+/// TXL's small-signal load is its DC two-port at every frequency, as
+/// ngspice's AC runs TXLload under MODEDC, so its AC is the operating
+/// point's slope.
+#[test]
+fn txl_ac_is_the_slope_of_its_operating_point() {
+    let netlist = Netlist::parse(&NATIVE.deck("dc 1 ac 1", "")).expect("TXL deck parses");
+    let (want1, want2) = NATIVE.exact_dc();
+    for result in engine()
+        .run_ac(&netlist, &[1.0, 1.0e9])
+        .expect("TXL AC solves")
+    {
+        let names = result.node_names.to_vec();
+        for (port, want) in [("q1", want1), ("q2", want2)] {
+            let got = result.voltages[node(&names, port)];
+            assert!(
+                (got.re - want).abs() <= DC_TOLERANCE * want.abs() && got.im == 0.0,
+                "AC V({port}) {got} against the RLGC DC {want:.15e}"
+            );
+        }
+    }
+}
