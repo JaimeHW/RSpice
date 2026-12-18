@@ -251,6 +251,7 @@ pub fn show(
     let unanswered_history;
     let view;
     let paste_refused;
+    let refused_edit;
     // The first time a document draws after a launch, its editor shows it
     // as the last launch left it.
     let front = netlist.front.clone();
@@ -361,6 +362,7 @@ pub fn show(
         unanswered_history = output.unanswered_history;
         view = output.view;
         paste_refused = output.paste_refused;
+        refused_edit = output.refused_edit;
         editor_response = output.response.clone();
         anchor = completion::CompletionAnchor {
             focused: output.response.has_focus(),
@@ -459,6 +461,11 @@ pub fn show(
             refusal,
         );
     }
+    // Text typed into a tab that cannot be edited changes nothing, and the
+    // status line says why.
+    if refused_edit && let Some(why) = read_only_reason(model, netlist, workbench.messages()) {
+        workbench.prompt(why);
+    }
     // The editor's history starts again whenever the document is replaced
     // underneath it, so once it is spent the next older step is the
     // netlist's own: a replace-all or a rename.
@@ -532,6 +539,35 @@ pub fn show(
             .on_hover_ui_at_pointer(|ui| card.ui(ui));
     }
     editor_response
+}
+
+/// Why the tab in front cannot be edited: what it shows, and where to make
+/// the change instead. `None` for a deck's own files.
+fn read_only_reason(
+    model: &super::Model,
+    netlist: &super::NetlistDocumentState,
+    messages: MessageCatalog,
+) -> Option<String> {
+    match &netlist.front {
+        super::NetlistTab::Generated => Some(messages.text(MessageId::NetlistGeneratedNotEditable)),
+        super::NetlistTab::Include { deck: None, path } => {
+            let file = super::active_dependency_in(model, netlist).map_or_else(
+                || path.clone(),
+                |dependency| dependency.locator().display_name().to_owned(),
+            );
+            Some(messages.format(
+                MessageId::NetlistGeneratedIncludeNotEditable,
+                &[("file", &file)],
+            ))
+        }
+        super::NetlistTab::RunInput { .. } => {
+            Some(messages.text(MessageId::NetlistRunInputNotEditable))
+        }
+        super::NetlistTab::Compare { .. } => {
+            Some(messages.text(MessageId::NetlistComparisonNotEditable))
+        }
+        super::NetlistTab::Deck(_) | super::NetlistTab::Include { deck: Some(_), .. } => None,
+    }
 }
 
 /// The marks the editor drew last, with the revision and the findings they

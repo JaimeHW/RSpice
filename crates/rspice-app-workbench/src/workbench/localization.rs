@@ -1054,6 +1054,12 @@ define_messages! {
     NetlistFormatHasErrors => "Fix the errors the check found before formatting.",
     NetlistFormatUnchanged => "The file is already formatted.",
     NetlistFormatted => "Formatted the file.",
+    // The Netlist editor: why typing into a tab that cannot be edited
+    // changes nothing.
+    NetlistGeneratedNotEditable => "The generated netlist comes from the schematic. To change it, edit the schematic or add a SPICE directive.",
+    NetlistGeneratedIncludeNotEditable => "{file} is read by the generated netlist and cannot be edited here.",
+    NetlistRunInputNotEditable => "This is the deck a run read, kept as it was. Edit the deck itself to change the next run.",
+    NetlistComparisonNotEditable => "A comparison cannot be edited.",
     NetlistManageNeedsProject => "Open a project before managing its decks.",
     NetlistManageNeedsDeck => "Open a deck in the Netlist workspace to set its include folders.",
     NetlistManageGenerated => "The generated netlist is read-only. Open a deck to manage one.",

@@ -548,3 +548,52 @@ fn export_writes_the_deck_in_front_and_the_generated_netlist_behind_its_dialog()
     );
     std::fs::remove_dir_all(folder).expect("fixture removed");
 }
+
+/// Text typed into the generated netlist changes nothing, and the status
+/// line says why and where the change goes instead.
+#[test]
+fn typing_into_the_generated_netlist_says_why() {
+    use crate::feature_tests::replay::Replay;
+    use egui::accesskit::Role;
+
+    let mut replay = Replay::new();
+    replay.app.state.model.schematic.add_component(
+        rspice_app_state::state::ComponentType::Resistor,
+        rspice_app_state::state::Point::new(0, 0),
+    );
+    replay.app.state.workbench.activate(Workspace::Netlist);
+    replay.frames(Vec::new());
+    assert_eq!(replay.app.state.code.netlist.front, NetlistTab::Generated);
+    let before = replay
+        .app
+        .state
+        .model
+        .simulation
+        .source
+        .netlist_content
+        .as_str()
+        .to_owned();
+    assert!(!before.is_empty(), "the generated netlist is shown");
+
+    replay.click("Generated netlist viewer", Role::MultilineTextInput);
+    replay.type_text("R9");
+
+    assert_eq!(
+        replay
+            .app
+            .state
+            .model
+            .simulation
+            .source
+            .netlist_content
+            .as_str(),
+        before,
+        "nothing typed is kept"
+    );
+    assert_eq!(
+        replay.app.state.prompt_text(),
+        Some(
+            "The generated netlist comes from the schematic. To change it, edit the schematic or add a SPICE directive."
+        )
+    );
+}
