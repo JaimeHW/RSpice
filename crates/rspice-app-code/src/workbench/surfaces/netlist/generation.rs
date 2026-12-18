@@ -574,7 +574,8 @@ pub struct GeneratedDeckJob {
 struct Answered {
     /// The answer, until it is taken.
     answer: Option<GeneratedDeckAnswer>,
-    /// Whether the job has answered, taken or not.
+    /// Whether the job has answered, taken or not: what a test waits on.
+    #[cfg(any(test, feature = "test-support"))]
     done: bool,
 }
 
@@ -636,6 +637,7 @@ fn answered(slot: &(Mutex<Answered>, Condvar), outcome: GeneratedDeckAnswer) {
     let (answer, ready) = slot;
     *answer.lock().unwrap_or_else(PoisonError::into_inner) = Answered {
         answer: Some(outcome),
+        #[cfg(any(test, feature = "test-support"))]
         done: true,
     };
     ready.notify_all();
