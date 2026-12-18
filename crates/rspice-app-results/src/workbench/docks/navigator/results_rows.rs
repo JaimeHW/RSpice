@@ -2638,7 +2638,7 @@ fn paint_row_line(
         );
         name_right -= width + 8.0;
     }
-    let shown = super::super::super::design_system::elide_text(ui, name, &font, name_right - left);
+    let shown = elide_row_name(ui, name, &font, name_right - left);
     ui.painter().text(
         egui::pos2(left, rect.center().y),
         egui::Align2::LEFT_CENTER,
@@ -2646,6 +2646,38 @@ fn paint_row_line(
         font,
         name_color,
     );
+}
+
+/// A row's name cut to `room`. A nested DC sweep's member keeps its quantity
+/// and its `; point n]` whole and gives up the middle of its source values,
+/// so members that differ only in their point never read alike. Any other
+/// name is cut at its end.
+fn elide_row_name(ui: &Ui, name: &str, font: &egui::FontId, room: f32) -> String {
+    use super::super::super::design_system::{elide_middle, elide_text};
+    use rspice_results::dc_sweep::DcSweepEvidence;
+    let width = |text: &str| {
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::WHITE)
+            .size()
+            .x
+    };
+    let member = DcSweepEvidence::split_member_point(name).and_then(|(label, _)| {
+        let open = label.len() + " [".len();
+        let close = name.rfind("; point ")?;
+        Some((name.get(..open)?, name.get(open..close)?, &name[close..]))
+    });
+    let Some((head, assignments, tail)) = member else {
+        return elide_text(ui, name, font, room);
+    };
+    if width(name) <= room {
+        return name.to_owned();
+    }
+    let kept = elide_middle(ui, assignments, font, room - width(head) - width(tail));
+    if kept.is_empty() {
+        // Too narrow for even one source value: the point still decides.
+        return elide_middle(ui, name, font, room);
+    }
+    format!("{head}{kept}{tail}")
 }
 
 struct ArtifactRowResponses {
