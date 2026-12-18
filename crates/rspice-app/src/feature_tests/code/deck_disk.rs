@@ -943,10 +943,9 @@ fn an_include_deleted_on_disk_says_so_until_it_is_back() {
     );
 }
 
-/// A symbolic link at `link` to `target`; `false`, said on the test's
-/// output, where Windows will not make one without the privilege
-/// (developer mode).
-fn symbolic_link(target: &std::path::Path, link: &std::path::Path) -> bool {
+/// A symbolic link at `link` to `target`, or the refusal of a Windows that
+/// will not make one without the privilege (developer mode).
+fn symbolic_link(target: &std::path::Path, link: &std::path::Path) -> Result<(), std::io::Error> {
     #[cfg(unix)]
     std::os::unix::fs::symlink(target, link).expect("the link is made");
     #[cfg(windows)]
@@ -957,14 +956,9 @@ fn symbolic_link(target: &std::path::Path, link: &std::path::Path) -> bool {
             Some(1314),
             "the link is made: {error}"
         );
-        use std::io::Write as _;
-        let _ = writeln!(
-            std::io::stderr(),
-            "skipped: this system will not make a symbolic link without the privilege: {error}"
-        );
-        return false;
+        return Err(error);
     }
-    true
+    Ok(())
 }
 
 /// A deck opened through a symbolic link is saved to the file the link
@@ -975,7 +969,12 @@ fn a_deck_opened_through_a_symbolic_link_saves_to_its_target_and_keeps_the_link(
     let folder = Folder::new();
     let target = folder.write("decks/amp.cir", DECK);
     let link = folder.0.join("amp.cir");
-    if !symbolic_link(&target, &link) {
+    if let Err(error) = symbolic_link(&target, &link) {
+        use std::io::Write as _;
+        let _ = writeln!(
+            std::io::stderr(),
+            "skipped: this system will not make a symbolic link without the privilege: {error}"
+        );
         return;
     }
     let mut state = opened(&link);
