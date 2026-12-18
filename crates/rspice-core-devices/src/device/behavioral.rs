@@ -17,7 +17,7 @@ pub(crate) use crate::expr::behavioral_derivative::{
 };
 use crate::expr::{
     BinaryOp, CompiledExpr, Context, EXPR_ZERO_TOLERANCE, Expr, Function, LogarithmDomain, UnaryOp,
-    Vm, compile, normalize_expression_boundary, parse_expression_strict,
+    Vm, compile, compile_shared, normalize_expression_boundary, parse_expression_strict,
     resolve_file_lookup_functions_with_limits,
 };
 use crate::solver::StaticMatrix;
@@ -491,7 +491,8 @@ impl BehavioralVoltageSource {
         let transient_voltage_lte_excluded =
             expression_excludes_voltage_output_from_transient_lte(&ast);
         let frequency_dependent = expression_depends_on_frequency(&ast);
-        let program = compile(&ast);
+        let ast = Arc::new(ast);
+        let program = compile_shared(&ast);
         let integral_equations = integrals::IntegralEquations::new(&ast, &program);
 
         Ok(Self {
@@ -499,7 +500,7 @@ impl BehavioralVoltageSource {
             node_pos,
             node_neg,
             branch_ordinal,
-            ast: Arc::new(ast),
+            ast,
             program: Arc::new(program),
             integral_equations,
             vm: Vm::new(),
@@ -1785,14 +1786,15 @@ impl BehavioralCurrentSource {
         let ast = resolve_file_lookup_functions_with_limits(ast, source_path, resource_limits)
             .map_err(|e| format!("Invalid behavioral expression '{}': {}", expression, e))?;
         let frequency_dependent = expression_depends_on_frequency(&ast);
-        let program = compile(&ast);
+        let ast = Arc::new(ast);
+        let program = compile_shared(&ast);
         let integral_equations = integrals::IntegralEquations::new(&ast, &program);
 
         Ok(Self {
             name,
             node_pos,
             node_neg,
-            ast: Arc::new(ast),
+            ast,
             program: Arc::new(program),
             integral_equations,
             vm: Vm::new(),

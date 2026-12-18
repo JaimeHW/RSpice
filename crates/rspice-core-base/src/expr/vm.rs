@@ -2,7 +2,8 @@
 //!
 //! Fast execution of compiled expressions without parsing overhead.
 
-use super::ast::LookupTable;
+use super::ast::{Expr, LookupTable};
+use super::kernel::ExprKernelRef;
 use crate::Value;
 use crate::config::ExpressionDialect;
 use rspice_veriloga_runtime::spice_expr::{
@@ -10,6 +11,7 @@ use rspice_veriloga_runtime::spice_expr::{
     lookup_table_interpolate_with_derivative, spice_exp_parameters, spice_waveform_parameters,
 };
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Bytecode instruction
 #[derive(Debug, Clone)]
@@ -133,6 +135,14 @@ pub struct CompiledExpr {
     pub sdt_count: usize,
     /// The constants `smallsig()` compiled to.
     pub small_signal_constants: Vec<usize>,
+    /// The tree this program was compiled from, when its owner shares it
+    /// (see [`super::compile_shared`]): what a compiled kernel is lowered
+    /// from, and how the derivative evaluator recognizes the program's own
+    /// root.
+    source: Option<Arc<Expr>>,
+    /// The compiled form the evaluators run instead of the bytecode, once
+    /// the circuit builder installs one.
+    kernel: Option<ExprKernelRef>,
 }
 
 impl CompiledExpr {
@@ -150,8 +160,41 @@ impl CompiledExpr {
         }
     }
 
+    /// The tree this program was compiled from, if its owner shared it.
+    #[doc(hidden)]
+    pub fn source(&self) -> Option<&Arc<Expr>> {
+        self.source.as_ref()
+    }
+
+    pub(crate) fn set_source(&mut self, source: Arc<Expr>) {
+        self.source = Some(source);
+    }
+
+    /// Whether `expr` is this program's own source tree, the very
+    /// allocation rather than an equal copy.
+    #[inline]
+    pub(crate) fn is_source(&self, expr: &Expr) -> bool {
+        self.source
+            .as_deref()
+            .is_some_and(|source| std::ptr::eq(source, expr))
+    }
+
+    /// The installed kernel, if any.
+    #[inline]
+    #[doc(hidden)]
+    pub fn kernel(&self) -> Option<&ExprKernelRef> {
+        self.kernel.as_ref()
+    }
+
+    /// Run `kernel` in place of this program's bytecode from now on.
+    #[doc(hidden)]
+    pub fn install_kernel(&mut self, kernel: ExprKernelRef) {
+        self.kernel = Some(kernel);
+    }
+
     /// What `smallsig()` reads in this program.
-    pub(crate) fn small_signal_value(&self) -> Value {
+    #[doc(hidden)]
+    pub fn small_signal_value(&self) -> Value {
         match self
             .small_signal_constants
             .first()
@@ -287,6 +330,12 @@ impl<'a> Context<'a> {
         self
     }
 
+    /// How a logarithm outside its domain is evaluated in this context.
+    #[doc(hidden)]
+    pub fn logarithm_domain(&self) -> LogarithmDomain {
+        self.logarithm_domain
+    }
+
     /// This context at another time, everything else unchanged, for sampling
     /// one expression across an interval. The logarithm domain travels with
     /// it, so a caller outside this crate never has to name it.
@@ -322,13 +371,15 @@ impl Clone for Vm {
     }
 }
 
+/// One `sdt` occurrence's accepted history and its trial update.
 #[derive(Debug, Clone, Copy, Default)]
-struct SdtState {
-    accepted_time: Value,
-    accepted_input: Value,
-    accepted_integral: Value,
-    trial_input: Value,
-    trial_integral: Value,
+#[doc(hidden)]
+pub struct SdtState {
+    pub accepted_time: Value,
+    pub accepted_input: Value,
+    pub accepted_integral: Value,
+    pub trial_input: Value,
+    pub trial_integral: Value,
 }
 
 /// Only accepted history survives a restart; trial frames are reconstructed.
@@ -413,7 +464,22 @@ impl Vm {
     /// Evaluate bytecode inside an expression, retaining the raw result until
     /// its actual public boundary. Constant folding must not apply Xyce's
     /// nonfinite replacement to individual operators.
+    #[inline]
     pub(crate) fn execute_raw(&mut self, program: &CompiledExpr, ctx: &Context) -> Value {
+        if let Some(kernel) = &program.kernel {
+            if self.sdt_states.len() < program.sdt_count {
+                self.sdt_states
+                    .resize(program.sdt_count, SdtState::default());
+            }
+            if let Some(value) = kernel.execute_raw(program, ctx, &mut self.sdt_states) {
+                return value;
+            }
+        }
+        self.interpret(program, ctx)
+    }
+
+    /// Run `program`'s bytecode.
+    fn interpret(&mut self, program: &CompiledExpr, ctx: &Context) -> Value {
         self.stack.clear();
 
         for instr in &program.instructions {

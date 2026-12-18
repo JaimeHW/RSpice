@@ -5,11 +5,22 @@
 use super::ast::{BinaryOp, Expr, Function, UnaryOp};
 use super::vm::{CompiledExpr, Context, Instruction, Vm};
 use crate::Value;
+use std::sync::Arc;
 
 /// Compile an expression AST to bytecode
 pub fn compile(expr: &Expr) -> CompiledExpr {
     let mut program = CompiledExpr::new();
     compile_expr(expr, &mut program, None);
+    program
+}
+
+/// Compile a tree its owner keeps shared, recording it as the program's
+/// source: a compiled kernel is lowered from it, and the derivative evaluator
+/// recognizes the program's root by it.
+#[doc(hidden)]
+pub fn compile_shared(expr: &Arc<Expr>) -> CompiledExpr {
+    let mut program = compile(expr);
+    program.set_source(Arc::clone(expr));
     program
 }
 

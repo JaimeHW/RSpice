@@ -12,6 +12,7 @@ mod ast;
 pub mod behavioral_derivative;
 mod compiler;
 mod file_table;
+mod kernel;
 mod parser;
 mod time_derivatives;
 mod time_enclosure;
@@ -20,12 +21,16 @@ mod vm;
 pub use ast::{BinaryOp, Expr, Function, LookupInterpolation, LookupTable, UnaryOp};
 pub use compiler::compile;
 #[doc(hidden)]
+pub use compiler::compile_shared;
+#[doc(hidden)]
 pub use compiler::{
     compile_time_expression, constant_over_time, constant_value, function_uses_implicit_time,
 };
 pub use file_table::resolve_file_lookup_functions_with_limits;
 #[doc(hidden)]
 pub use file_table::{file_lookup_dependency, is_file_lookup_function};
+#[doc(hidden)]
+pub use kernel::{ExprKernelRef, ExpressionKernel};
 pub use parser::{ParseError, parse_expression, parse_expression_strict};
 #[doc(hidden)]
 pub use parser::{ParseExpressionWithAbortError, parse_expression_strict_with_abort};
@@ -47,7 +52,7 @@ pub use time_enclosure::{TimeEnclosure, TimeInterval};
 pub(crate) use vm::spice_waveform_value_and_time_derivative;
 #[doc(hidden)]
 pub use vm::{
-    AcceptedSdtState, seeded_random, spice_waveform_is_periodic, spice_waveform_max_tone_cycles,
-    spice_waveform_minimum_interval,
+    AcceptedSdtState, SdtState, seeded_random, spice_waveform_is_periodic,
+    spice_waveform_max_tone_cycles, spice_waveform_minimum_interval,
 };
 pub use vm::{CompiledExpr, Context, Instruction, Vm};

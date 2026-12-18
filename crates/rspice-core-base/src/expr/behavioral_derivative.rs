@@ -137,11 +137,25 @@ pub fn eval_behavioral_expr_with_derivative_at_boundary(
     ))
 }
 
+/// `expr`'s value and its derivative toward `context.target`, or `None` when
+/// that derivative is abandoned. A program's own source tree goes to its
+/// compiled kernel when one is installed and compiles the target's family.
 #[doc(hidden)]
 pub fn eval_behavioral_expr_with_derivative(
     expr: &Expr,
     context: &BehavioralDerivativeContext<'_>,
 ) -> Option<(Value, Derivative)> {
+    if let Some(kernel) = context.program.kernel()
+        && context.program.is_source(expr)
+        && let Some(result) = kernel.derivative(context)
+    {
+        return result;
+    }
+    walk(expr, context)
+}
+
+/// The tree walk itself; its recursion stays inside it.
+fn walk(expr: &Expr, context: &BehavioralDerivativeContext<'_>) -> Option<(Value, Derivative)> {
     if matches!(context.target, DerivativeTarget::Time) && !crate::expr::constant_over_time(expr) {
         // Newton's regularized slopes and pointwise Boolean/table derivatives
         // are not necessarily outgoing time derivatives. Only use the rules
@@ -218,8 +232,7 @@ pub fn eval_behavioral_expr_with_derivative(
         Expr::Gmin => derivative_pair(context.gmin, 0.0),
         Expr::StringLiteral(_) => derivative_pair(0.0, 0.0),
         Expr::LookupTable { input, table } => {
-            let (input_value, input_derivative) =
-                eval_behavioral_expr_with_derivative(input, context)?;
+            let (input_value, input_derivative) = walk(input, context)?;
             let (value, derivative) = lookup_table_interpolate_with_derivative(
                 input_value,
                 table,
@@ -263,17 +276,15 @@ pub fn eval_behavioral_expr_with_derivative(
             derivative_pair(value, derivative)
         }
         Expr::Unary { op, operand } => {
-            let (value, derivative) = eval_behavioral_expr_with_derivative(operand, context)?;
+            let (value, derivative) = walk(operand, context)?;
             match op {
                 UnaryOp::Neg => derivative_pair(-value, -derivative),
                 UnaryOp::Not => derivative_pair(spice_expr::not(value), 0.0),
             }
         }
         Expr::Binary { op, left, right } => {
-            let (left_value, left_derivative) =
-                eval_behavioral_expr_with_derivative(left, context)?;
-            let (right_value, right_derivative) =
-                eval_behavioral_expr_with_derivative(right, context)?;
+            let (left_value, left_derivative) = walk(left, context)?;
+            let (right_value, right_derivative) = walk(right, context)?;
             if matches!(context.target, DerivativeTarget::Time)
                 && matches!(
                     op,
@@ -383,10 +394,7 @@ fn eval_function_with_derivative(
     args: &[Expr],
     context: &BehavioralDerivativeContext<'_>,
 ) -> Option<(Value, Derivative)> {
-    let eval_arg = |index: usize| {
-        args.get(index)
-            .and_then(|arg| eval_behavioral_expr_with_derivative(arg, context))
-    };
+    let eval_arg = |index: usize| args.get(index).and_then(|arg| walk(arg, context));
 
     match func {
         Function::Abs => {
@@ -781,13 +789,13 @@ fn eval_piecewise_function_with_derivative(
     if args.len() < 3 {
         return None;
     }
-    let (x, dx) = eval_behavioral_expr_with_derivative(&args[0], context)?;
+    let (x, dx) = walk(&args[0], context)?;
     let mut points = Vec::new();
     for pair in args[1..].chunks(2) {
         let x_expr = pair.first()?;
         let y_expr = pair.get(1)?;
-        let (px, _) = eval_behavioral_expr_with_derivative(x_expr, context)?;
-        let (py, _) = eval_behavioral_expr_with_derivative(y_expr, context)?;
+        let (px, _) = walk(x_expr, context)?;
+        let (py, _) = walk(y_expr, context)?;
         points.push((px, py));
     }
     evaluator(x, dx, &points)
