@@ -355,6 +355,65 @@ fn cell_instance_multiplicity_round_trips_through_the_typed_field() {
     );
 }
 
+/// A functional part's sheet spells its settings in capitals, and parameter
+/// text reads in any case: the dialog opens on the instance's own values, and
+/// committing it unchanged keeps each value once.
+#[test]
+fn a_cell_instance_reads_its_settings_whatever_case_the_sheet_spells_them_in() {
+    use crate::properties::{PropertyDefinition, PropertyType};
+    let choices = |options: &[&str]| -> Vec<String> {
+        options.iter().map(|option| (*option).to_owned()).collect()
+    };
+    let mut sheet = PropertySheet::new();
+    sheet.add(
+        PropertyDefinition::new("INPUTS")
+            .with_type(PropertyType::Enum)
+            .with_default(PropertyValue::enumeration(
+                "2",
+                choices(&["2", "3", "4", "5"]),
+            )),
+    );
+    sheet.add(
+        PropertyDefinition::new("OUTPUT")
+            .with_type(PropertyType::Enum)
+            .with_default(PropertyValue::enumeration(
+                "Push-pull",
+                choices(&["Push-pull", "Open drain", "Open source"]),
+            )),
+    );
+    sheet.add(
+        PropertyDefinition::new("VHIGH")
+            .with_type(PropertyType::Expression)
+            .with_default(PropertyValue::expression("5")),
+    );
+    let mut component = Component::new(1, ComponentType::CellInstance, Point::origin());
+    component.params = "INPUTS=3 output=\"Open drain\" Vhigh=3.3".to_owned();
+
+    let properties = collect_properties_with_sheet(&component, Some(&sheet));
+    assert!(matches!(
+        properties.get("INPUTS"),
+        Some(PropertyValue::Enum { selected, .. }) if selected == "3"
+    ));
+    assert!(matches!(
+        properties.get("OUTPUT"),
+        Some(PropertyValue::Enum { selected, .. }) if selected == "Open drain"
+    ));
+    assert_eq!(
+        properties.get("VHIGH"),
+        Some(&PropertyValue::expression("3.3"))
+    );
+    for lower in ["inputs", "output", "vhigh"] {
+        assert!(!properties.contains_key(lower), "{lower} read twice");
+    }
+
+    apply_properties_with_sheet(&mut component, &properties, Some(&sheet)).unwrap();
+    let params = parse_params_string(&component.params);
+    assert_eq!(params.len(), 3, "{}", component.params);
+    assert_eq!(params.get("inputs").map(String::as_str), Some("3"));
+    assert_eq!(params.get("output").map(String::as_str), Some("Open drain"));
+    assert_eq!(params.get("vhigh").map(String::as_str), Some("3.3"));
+}
+
 #[test]
 fn a_primitive_keeps_its_own_m_parameter_in_parameter_text() {
     let registry = PropertyCatalog::new();

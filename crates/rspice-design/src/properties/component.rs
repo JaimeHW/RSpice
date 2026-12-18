@@ -210,7 +210,19 @@ pub fn collect_properties_with_sheet(
             continue;
         }
 
+        // Parameter text reads case-insensitively, so a field takes the
+        // sheet's own spelling of its name: a functional part's sheet names
+        // `INPUTS` and `OUTPUT`, which the parsed text holds in lower case.
         let field = parameter_field(component.kind, &key);
+        let field = sheet
+            .and_then(|sheet| {
+                sheet.get(field).or_else(|| {
+                    sheet
+                        .iter()
+                        .find(|definition| definition.name.eq_ignore_ascii_case(field))
+                })
+            })
+            .map_or(field, |definition| definition.name.as_str());
         let prop_value = property_value_from_schema(field, value, sheet);
         properties.insert(field.to_owned(), prop_value);
     }
