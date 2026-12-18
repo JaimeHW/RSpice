@@ -13,10 +13,13 @@ pub(crate) fn nested_config() -> DcSweepConfig {
         start: 0.0,
         stop: 1.0,
         step: 0.5,
-        source2: Some("V2".to_owned()),
-        start2: Some(1.0e-7),
-        stop2: Some(3.0e-7),
-        step2: Some(1.0e-7),
+        outer: vec![rspice_simulation_contract::config::DcOuterSweep {
+            source: "V2".to_owned(),
+            start: 1.0e-7,
+            stop: 3.0e-7,
+            step: 1.0e-7,
+            mode: Default::default(),
+        }],
         ..Default::default()
     }
 }
@@ -91,10 +94,16 @@ fn dc_display_order_preserves_actual_terminal_coordinates_and_branch_units() {
                 start: if descending { 1.0 } else { 0.0 },
                 stop: if descending { 0.0 } else { 1.0 },
                 step: if descending { -0.3 } else { 0.3 },
-                source2: nested.then(|| "V2".to_owned()),
-                start2: nested.then_some(3.0e-7),
-                stop2: nested.then_some(0.0),
-                step2: nested.then_some(-1.1e-7),
+                outer: nested
+                    .then(|| rspice_simulation_contract::config::DcOuterSweep {
+                        source: "V2".to_owned(),
+                        start: 3.0e-7,
+                        stop: 0.0,
+                        step: -1.1e-7,
+                        mode: Default::default(),
+                    })
+                    .into_iter()
+                    .collect(),
                 ..nested_config()
             };
             let result = retain(solve(config));
@@ -107,7 +116,8 @@ fn dc_display_order_preserves_actual_terminal_coordinates_and_branch_units() {
             );
             let last_member = metadata.member_count() - 1;
             let expected_secondary = if nested { 0.8e-7 } else { 0.0 };
-            if let DcSweepFamily::Nested { values, .. } = &metadata.family {
+            if let DcSweepFamily::Nested { axes } = &metadata.family {
+                let values = &axes[0].values;
                 assert_eq!(values.len(), 3);
                 assert!((values[2] - expected_secondary).abs() < 1e-20);
             }
@@ -183,10 +193,9 @@ fn single_point_and_retraced_dc_keep_member_traversal() {
 
 #[test]
 fn nested_dc_accepts_one_secondary_coordinate() {
-    let result = retain(solve(DcSweepConfig {
-        stop2: Some(1e-7),
-        ..nested_config()
-    }));
+    let mut config = nested_config();
+    config.outer[0].stop = 1e-7;
+    let result = retain(solve(config));
     assert!(result.success, "{:?}", result.error_message);
     assert_eq!(evidence(&result).member_count(), 1);
     assert_eq!(result.waveforms.len(), 4);
@@ -215,16 +224,16 @@ fn ordered_dc_lists_preserve_repeats_on_both_axes_and_in_retained_results() {
     use rspice_simulation_contract::config::{DcAxisMode, DcSweepModes};
     let primary = vec![1.0, 0.25, 0.25, -0.5, 1.0];
     let secondary = vec![2.0, -1.0, 2.0];
-    let config = DcSweepConfig {
+    let mut config = DcSweepConfig {
         modes: DcSweepModes {
             primary: DcAxisMode::List {
                 values: primary.clone(),
             },
-            secondary: DcAxisMode::List {
-                values: secondary.clone(),
-            },
         },
         ..nested_config()
+    };
+    config.outer[0].mode = DcAxisMode::List {
+        values: secondary.clone(),
     };
     config.validate().unwrap();
     let retained = retain(solve(config));
@@ -264,16 +273,18 @@ fn logarithmic_dc_axes_and_a_current_source_outer_sweep_execute_exact_points() {
         start: 1.0,
         stop: 100.0,
         step: 0.0,
-        source2: Some("I2".into()),
-        start2: Some(0.001),
-        stop2: Some(0.004),
-        step2: Some(0.0),
+        outer: vec![rspice_simulation_contract::config::DcOuterSweep {
+            source: "I2".into(),
+            start: 0.001,
+            stop: 0.004,
+            step: 0.0,
+            mode: DcAxisMode::Octave {
+                points_per_octave: 1,
+            },
+        }],
         modes: DcSweepModes {
             primary: DcAxisMode::Decade {
                 points_per_decade: 1,
-            },
-            secondary: DcAxisMode::Octave {
-                points_per_octave: 1,
             },
         },
         ..Default::default()

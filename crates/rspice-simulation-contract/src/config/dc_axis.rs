@@ -18,13 +18,69 @@ pub enum DcAxisMode {
     },
 }
 
+/// The primary source's axis mode. Each outer source carries its own, on
+/// its [`DcOuterSweep`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DcSweepModes {
     #[serde(default)]
     pub primary: DcAxisMode,
+}
+
+/// A source a DC sweep steps around the primary one, with its own range and
+/// mode.
+///
+/// A sweep lists its outer sources nearest the primary first, in the order
+/// the `.dc` card names them: each sweeps fully at every value of the next,
+/// so the last is the outermost and the first varies fastest, as SPICE,
+/// Xyce and LTspice order them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DcOuterSweep {
+    pub source: String,
+    pub start: f64,
+    pub stop: f64,
+    pub step: f64,
     #[serde(default)]
-    pub secondary: DcAxisMode,
+    pub mode: DcAxisMode,
+}
+
+impl DcOuterSweep {
+    pub fn spec(&self) -> DcSweepSpec {
+        self.mode.spec(self.start, self.stop, self.step)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        self.mode.validate(self.start, self.stop, self.step)
+    }
+
+    pub fn card_axis(&self) -> String {
+        self.mode
+            .card_axis(&self.source, self.start, self.stop, self.step)
+    }
+
+    /// The engine's form of this sweep.
+    pub fn second_sweep(&self) -> rspice_core::netlist::DcSecondSweep {
+        let spec = self.spec();
+        rspice_core::netlist::DcSecondSweep {
+            source: self.source.clone(),
+            start: spec.start,
+            stop: spec.stop,
+            step: spec.step,
+            mode: spec.mode,
+        }
+    }
+
+    /// An authored `.dc` card's outer source.
+    pub fn from_card(sweep: &rspice_core::netlist::DcSecondSweep) -> Self {
+        Self {
+            source: sweep.source.clone(),
+            start: sweep.start,
+            stop: sweep.stop,
+            step: sweep.step,
+            mode: (&sweep.mode).into(),
+        }
+    }
 }
 
 impl From<&DcSweepMode> for DcAxisMode {

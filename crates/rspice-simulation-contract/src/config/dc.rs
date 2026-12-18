@@ -1,5 +1,5 @@
-//! DC sweep configuration: the swept source, its range, any nested second
-//! sweep, and whether the sweep retraces.
+//! DC sweep configuration: the swept source, its range, the sources nested
+//! around it, and whether the sweep retraces.
 
 // DC Sweep Configuration
 //=============================================================================
@@ -15,14 +15,9 @@ pub struct DcSweepConfig {
     pub stop: f64,
     /// Step size
     pub step: f64,
-    /// Secondary sweep source (optional)
-    pub source2: Option<String>,
-    /// Secondary start value
-    pub start2: Option<f64>,
-    /// Secondary stop value
-    pub stop2: Option<f64>,
-    /// Secondary step size
-    pub step2: Option<f64>,
+    /// The sources swept around the primary one, nearest it first: the
+    /// first varies fastest and the last is the outermost.
+    pub outer: Vec<crate::config::DcOuterSweep>,
     /// Sweep to `stop` and then back to `start`, as one continued solve.
     ///
     /// This is what makes a hysteresis measurement a measurement rather than
@@ -41,10 +36,7 @@ impl Default for DcSweepConfig {
             start: 0.0,
             stop: 5.0,
             step: 0.1,
-            source2: None,
-            start2: None,
-            stop2: None,
-            step2: None,
+            outer: Vec::new(),
             hysteresis: false,
             modes: Default::default(),
         }
@@ -113,13 +105,8 @@ impl DcSweepConfig {
                     .card_axis(&self.source, self.start, self.stop, self.step)
             )
         };
-        if let (Some(src2), Some(start2), Some(stop2), Some(step2)) =
-            (&self.source2, self.start2, self.stop2, self.step2)
-        {
-            cmd.push_str(&format!(
-                " {}",
-                self.modes.secondary.card_axis(src2, start2, stop2, step2)
-            ));
+        for axis in &self.outer {
+            cmd.push_str(&format!(" {}", axis.card_axis()));
         }
         cmd
     }
@@ -139,28 +126,38 @@ impl DcSweepConfig {
             errors.push(error);
         }
 
-        match (&self.source2, self.start2, self.stop2, self.step2) {
-            (None, None, None, None) => {}
-            (Some(source2), Some(start2), Some(stop2), Some(step2)) => {
-                if source2.trim().is_empty() {
-                    errors.push("Secondary source name is required".to_string());
-                }
-                if source2.eq_ignore_ascii_case(&self.source) {
-                    errors.push("Secondary source must differ from primary source".to_string());
-                }
-                if let Err(error) = self.modes.secondary.validate(start2, stop2, step2) {
-                    errors.push(format!("Secondary {error}"));
-                }
+        for (index, axis) in self.outer.iter().enumerate() {
+            // The second source keeps the name the form gives it; any
+            // further ones are numbered as the card orders them.
+            let (name, source) = if index == 0 {
+                ("Secondary".to_string(), "Secondary source".to_string())
+            } else {
+                let name = format!("Source {}", index + 2);
+                (name.clone(), name)
+            };
+            if axis.source.trim().is_empty() {
+                errors.push(format!("{source} name is required"));
             }
-            _ => errors
-                .push("Secondary sweep requires source2/start2/stop2/step2 values".to_string()),
+            if axis.source.eq_ignore_ascii_case(&self.source) {
+                errors.push(format!("{source} must differ from primary source"));
+            } else if self.outer[..index]
+                .iter()
+                .any(|inner| inner.source.eq_ignore_ascii_case(&axis.source))
+            {
+                errors.push(format!(
+                    "{source} must differ from the sources nested inside it"
+                ));
+            }
+            if let Err(error) = axis.validate() {
+                errors.push(format!("{name} {error}"));
+            }
         }
 
         // A nested sweep is a family of curves, and "retrace" does not say
         // which axis retraces or whether the outer source rewinds between
         // branches. Rather than pick one silently, refuse the pair: the
         // measurement an engineer means by this is a single swept source.
-        if self.hysteresis && self.source2.is_some() {
+        if self.hysteresis && !self.outer.is_empty() {
             errors.push(
                 "Bidirectional sweep applies to a single swept source; disable the nested sweep \
                  or the retrace"
@@ -230,10 +227,13 @@ mod tests {
                 start: 0.4,
                 stop: 0.4,
                 step,
-                source2: Some("VBIAS".to_owned()),
-                start2: Some(0.2),
-                stop2: Some(0.2),
-                step2: Some(step),
+                outer: vec![crate::config::DcOuterSweep {
+                    source: "VBIAS".to_owned(),
+                    start: 0.2,
+                    stop: 0.2,
+                    step,
+                    mode: Default::default(),
+                }],
                 ..Default::default()
             };
             config.validate().unwrap();
@@ -256,10 +256,13 @@ mod tests {
                     ..Default::default()
                 };
                 let secondary = DcSweepConfig {
-                    source2: Some("VBIAS".to_owned()),
-                    start2: Some(start),
-                    stop2: Some(stop),
-                    step2: Some(step),
+                    outer: vec![crate::config::DcOuterSweep {
+                        source: "VBIAS".to_owned(),
+                        start,
+                        stop,
+                        step,
+                        mode: Default::default(),
+                    }],
                     ..Default::default()
                 };
                 for config in [primary, secondary] {
@@ -351,10 +354,13 @@ mod tests {
     #[test]
     fn retracing_a_nested_sweep_is_refused_rather_than_guessed() {
         let mut config = retracing();
-        config.source2 = Some("VBIAS".to_owned());
-        config.start2 = Some(0.0);
-        config.stop2 = Some(1.0);
-        config.step2 = Some(1.0);
+        config.outer = vec![crate::config::DcOuterSweep {
+            source: "VBIAS".to_owned(),
+            start: 0.0,
+            stop: 1.0,
+            step: 1.0,
+            mode: Default::default(),
+        }];
 
         let errors = config.validate().expect_err("the pair is refused");
         assert!(
@@ -365,14 +371,44 @@ mod tests {
         );
     }
 
+    /// Each source after the second is checked as the second is, and none
+    /// may repeat a source nested inside it.
+    #[test]
+    fn every_outer_source_is_validated_and_written_in_card_order() {
+        let axis = |source: &str, stop: f64| crate::config::DcOuterSweep {
+            source: source.to_owned(),
+            start: 0.0,
+            stop,
+            step: 1.0,
+            mode: Default::default(),
+        };
+        let mut config = retracing();
+        config.hysteresis = false;
+        config.outer = vec![axis("V2", 2.0), axis("V3", 1.0)];
+        config.validate().expect("three sources are valid");
+        assert_eq!(config.to_spice(), ".dc VIN 0 1 0.5 V2 0 2 1 V3 0 1 1");
+
+        config.outer = vec![axis("V2", 2.0), axis("v2", 1.0)];
+        let errors = config.validate().expect_err("a repeated source is refused");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error == "Source 3 must differ from the sources nested inside it"),
+            "{errors:?}"
+        );
+    }
+
     #[test]
     fn a_one_way_sweep_accepts_a_nested_sweep_as_before() {
         let mut config = retracing();
         config.hysteresis = false;
-        config.source2 = Some("VBIAS".to_owned());
-        config.start2 = Some(0.0);
-        config.stop2 = Some(1.0);
-        config.step2 = Some(1.0);
+        config.outer = vec![crate::config::DcOuterSweep {
+            source: "VBIAS".to_owned(),
+            start: 0.0,
+            stop: 1.0,
+            step: 1.0,
+            mode: Default::default(),
+        }];
         config.validate().expect("a nested one-way sweep is valid");
     }
 

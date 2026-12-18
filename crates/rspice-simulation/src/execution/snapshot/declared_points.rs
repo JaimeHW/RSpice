@@ -264,10 +264,7 @@ fn point_base_analysis_request(
                 start: *start,
                 stop: *stop,
                 step: *step,
-                source2: None,
-                start2: None,
-                stop2: None,
-                step2: None,
+                outer: Vec::new(),
                 // Retraces in study bases are already represented by an explicit
                 // continued list, so do not retrace that list a second time.
                 hysteresis: false,
@@ -285,30 +282,26 @@ fn point_base_analysis_request(
             start,
             stop,
             step,
-            source2,
-            start2,
-            stop2,
-            step2,
+            outer,
         } => (
             AnalysisSpec::DcSweep {
                 source_name: source_name.clone(),
                 start: *start,
                 stop: *stop,
                 step: *step,
-                source2: Some(source2.clone()),
-                start2: Some(*start2),
-                stop2: Some(*stop2),
-                step2: Some(*step2),
-                // Both axes retain their exact authored modes.
+                outer: outer.clone(),
+                // Every axis retains its exact authored mode.
                 hysteresis: false,
                 modes: modes.clone(),
             },
             None,
-            format!(
-                ".dc {} {}",
-                modes.primary.card_axis(source_name, *start, *stop, *step),
-                modes.secondary.card_axis(source2, *start2, *stop2, *step2)
-            ),
+            std::iter::once(format!(
+                ".dc {}",
+                modes.primary.card_axis(source_name, *start, *stop, *step)
+            ))
+            .chain(outer.iter().map(|axis| axis.card_axis()))
+            .collect::<Vec<_>>()
+            .join(" "),
         ),
         CornerBaseMode::Transient {
             stop_time,

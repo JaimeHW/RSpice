@@ -43,7 +43,7 @@ fn dc_project_round_trip_preserves_coordinates_units_selection_and_immutable_own
     for (path, value) in [
         ("/source", serde_json::json!("V9")),
         ("/direction", serde_json::json!("descending")),
-        ("/family/values/0", serde_json::json!(1.01e-7)),
+        ("/family/axes/0/values/0", serde_json::json!(1.01e-7)),
         ("/quantities/0/name", serde_json::json!("DIFFERENT")),
         (
             "/selection",
@@ -90,10 +90,7 @@ fn filtered_dc_curves_and_derived_aliases_keep_exact_projection_evidence() {
         start: 0.0,
         stop: 1.0,
         step: 0.5,
-        source2: None,
-        start2: None,
-        stop2: None,
-        step2: None,
+        outer: Vec::new(),
         hysteresis: false,
         modes: Default::default(),
     };
@@ -126,4 +123,76 @@ fn filtered_dc_curves_and_derived_aliases_keep_exact_projection_evidence() {
     ));
     analysis.validate_retained_evidence().unwrap();
     stored(analysis).validate().unwrap();
+}
+
+/// A `.dc` card over three sources runs through the app's own run: one
+/// member for each pair of outer values, the second source varying fastest,
+/// each labelled with both outer values as LTspice orders them, and each
+/// member's curve the engine's flat table for the card, point for point.
+#[test]
+fn a_three_source_dc_card_runs_in_the_app_as_the_engine_tables_it() {
+    const DECK: &str = "Three sources\nV1 in 0 0\nV2 b 0 0\nV3 c 0 0\nR1 in out 1k\n\
+                        R2 b out 2k\nR3 c out 3k\nR4 out 0 4k\n\
+                        .dc V1 0 1 0.5 V2 0 2 1 V3 0 1 1\n.end\n";
+    let run = super::test_execution::run_manual_batch(DECK);
+    let analysis = &run.analyses[0];
+    assert!(analysis.success, "{:?}", analysis.error_message);
+    analysis.validate_retained_evidence().unwrap();
+    assert_eq!(evidence(analysis).member_count(), 6);
+
+    let netlist = rspice_core::Netlist::parse(DECK).expect("the deck parses");
+    let outer = |source: &str, stop: f64| rspice_core::netlist::DcSecondSweep {
+        source: source.to_owned(),
+        start: 0.0,
+        stop,
+        step: 1.0,
+        mode: rspice_core::netlist::DcSweepMode::Linear,
+    };
+    let table = rspice_core::engine::Engine::new(rspice_core::SimulationConfig::default())
+        .run_nested_dc_sweep_spec_with_report_and_abort(
+            &netlist,
+            "V1",
+            &rspice_core::netlist::DcSweepSpec::linear(0.0, 1.0, 0.5),
+            &[outer("V2", 2.0), outer("V3", 1.0)],
+            &rspice_core::abort_signal::NoAbort,
+        )
+        .expect("the engine runs the card");
+    assert_eq!(table.len(), 18);
+    let out = table[0]
+        .result
+        .node_names
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case("out"))
+        .expect("the engine solves out");
+    for member in 0..6 {
+        let name = format!(
+            "V(OUT) [V2={}, V3={}; point {}]",
+            member % 3,
+            member / 3,
+            member + 1
+        );
+        let trace = analysis
+            .waveforms
+            .iter()
+            .find(|trace| trace.name == name)
+            .unwrap_or_else(|| panic!("the run keeps {name}"));
+        let points = &table[member * 3..member * 3 + 3];
+        assert_eq!(
+            trace.x.read_whole().unwrap().as_ref(),
+            points
+                .iter()
+                .map(|point| point.sweep_value)
+                .collect::<Vec<_>>()
+                .as_slice()
+        );
+        assert_eq!(
+            trace.y.read_whole().unwrap().as_ref(),
+            points
+                .iter()
+                .map(|point| point.result.node_voltages[out])
+                .collect::<Vec<_>>()
+                .as_slice(),
+            "{name}"
+        );
+    }
 }

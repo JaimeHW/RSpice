@@ -15,10 +15,16 @@ fn spec(nested: bool, retraced: bool) -> AnalysisSpec {
         start: 1.0,
         stop: 0.0,
         step: -0.5,
-        source2: nested.then(|| "V2".to_owned()),
-        start2: nested.then_some(1e-7),
-        stop2: nested.then_some(3e-7),
-        step2: nested.then_some(1e-7),
+        outer: nested
+            .then(|| rspice_simulation_contract::config::DcOuterSweep {
+                source: "V2".to_owned(),
+                start: 1e-7,
+                stop: 3e-7,
+                step: 1e-7,
+                mode: Default::default(),
+            })
+            .into_iter()
+            .collect(),
         hysteresis: retraced,
         modes: Default::default(),
     }
@@ -71,7 +77,7 @@ fn assert_outputs(spec: AnalysisSpec, member_count: usize) {
     };
     for member in 0..member_count {
         let bias = match &evidence.family {
-            DcSweepFamily::Nested { values, .. } => values[member],
+            DcSweepFamily::Nested { axes } => axes[0].values[member],
             _ => 1e-7,
         };
         for (name, unit) in [
@@ -139,10 +145,7 @@ fn ascending_and_single_secondary_point_dc_families_keep_their_output_members() 
         }
         let count = if matches!(
             &spec,
-            AnalysisSpec::DcSweep {
-                source2: Some(_),
-                ..
-            }
+            AnalysisSpec::DcSweep { outer, .. } if !outer.is_empty()
         ) {
             3
         } else {
@@ -151,8 +154,8 @@ fn ascending_and_single_secondary_point_dc_families_keep_their_output_members() 
         assert_outputs(spec, count);
     }
     let mut spec = spec(true, false);
-    if let AnalysisSpec::DcSweep { stop2, .. } = &mut spec {
-        *stop2 = Some(1e-7);
+    if let AnalysisSpec::DcSweep { outer, .. } = &mut spec {
+        outer[0].stop = 1e-7;
     }
     assert_outputs(spec, 1);
 }

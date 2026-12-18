@@ -954,6 +954,78 @@ fn operating_point_digest_is_sensitive_to_every_contract_field() {
     }
 }
 
+/// A third source and anything about it is a different sweep, in the spec,
+/// the configuration and a temperature study's base alike.
+#[test]
+fn every_outer_dc_source_moves_the_identity() {
+    use crate::sweeps::{CornerBaseMode, TempRunConfig};
+    use rspice_simulation_contract::config::{DcAxisMode, DcOuterSweep, DcSweepConfig};
+    let axis = |source: &str| DcOuterSweep {
+        source: source.to_owned(),
+        start: 0.0,
+        stop: 1.0,
+        step: 0.5,
+        mode: DcAxisMode::Linear,
+    };
+    let digest = |outer: Vec<DcOuterSweep>| {
+        let config = DcSweepConfig {
+            source: "V1".to_owned(),
+            start: 0.0,
+            stop: 1.0,
+            step: 0.5,
+            outer: outer.clone(),
+            ..Default::default()
+        };
+        let spec = AnalysisSpec::DcSweep {
+            source_name: "V1".to_owned(),
+            start: 0.0,
+            stop: 1.0,
+            step: 0.5,
+            outer: outer.clone(),
+            hysteresis: false,
+            modes: Default::default(),
+        };
+        let options = SpecExecutionOptions {
+            temp: Some(TempRunConfig {
+                temperatures_c: vec![25.0],
+                base_mode: CornerBaseMode::from_dc_config(&config),
+            }),
+            ..SpecExecutionOptions::default()
+        };
+        [
+            analysis_config_digest(".dc", &spec, None, &SpecExecutionOptions::default(), None),
+            analysis_config_digest(
+                ".dc",
+                &AnalysisSpec::dc_op(),
+                Some(&AnalysisConfig::DcSweep(config)),
+                &SpecExecutionOptions::default(),
+                None,
+            ),
+            analysis_config_digest(".op", &AnalysisSpec::dc_op(), None, &options, None),
+        ]
+    };
+    let two = vec![axis("V2")];
+    let three = vec![axis("V2"), axis("V3")];
+    let mut variants = vec![two.clone(), vec![axis("V2"), axis("V4")]];
+    for change in 0..4 {
+        let mut outer = three.clone();
+        match change {
+            0 => outer[1].start = 0.25,
+            1 => outer[1].stop = 2.0,
+            2 => outer[1].step = 0.25,
+            _ => outer[1].mode = DcAxisMode::List { values: vec![1.0] },
+        }
+        variants.push(outer);
+    }
+    let baseline = digest(three);
+    for variant in variants {
+        let moved = digest(variant.clone());
+        for (index, (before, after)) in baseline.iter().zip(&moved).enumerate() {
+            assert_ne!(before, after, "encoding {index} unchanged for {variant:?}");
+        }
+    }
+}
+
 #[test]
 fn length_prefixes_prevent_concatenation_collisions() {
     let mut left = CanonicalWriter::new("collision-test");

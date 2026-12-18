@@ -214,7 +214,8 @@ fn nested_dc_curves_and_exact_traversal_survive_the_worker_and_structured_clone(
         3,
         serde_json::json!({"DcSweep": {
             "source_name": "V1", "start": 1.0, "stop": 0.0, "step": -0.5,
-            "source2": "V2", "start2": 1e-7, "stop2": 3e-7, "step2": 1e-7, "hysteresis": false
+            "outer": [{"source": "V2", "start": 1e-7, "stop": 3e-7, "step": 1e-7}],
+            "hysteresis": false
         }}),
         "Nested worker DC\nV1 in 0 0\nV2 out 0 0\nR1 in out 1k\n.end\n",
     );
@@ -236,9 +237,9 @@ fn nested_dc_curves_and_exact_traversal_survive_the_worker_and_structured_clone(
     let dc = &metadata["outcome"]["Success"]["DcSweep"];
     assert_eq!(dc["evidence"]["direction"], "descending");
     assert_eq!(dc["evidence"]["source"], "V1");
-    assert_eq!(dc["evidence"]["family"]["source"], "V2");
+    assert_eq!(dc["evidence"]["family"]["axes"][0]["source"], "V2");
     assert_eq!(
-        transferred_series(&buffers, &dc["evidence"]["family"]["values"]).to_vec(),
+        transferred_series(&buffers, &dc["evidence"]["family"]["axes"][0]["values"]).to_vec(),
         [1e-7, 2e-7, 3e-7]
     );
     assert_eq!(

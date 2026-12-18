@@ -1255,7 +1255,8 @@ fn manual_temperature_sweep_retains_nested_dc_and_full_transient_forms() {
         .expect("nested DC temperature sweep");
     assert!(matches!(
         nested[0].spec_options.temp.as_ref().map(|config| &config.base_mode),
-        Some(CornerBaseMode::DcSweepNested { source2, .. }) if source2 == "V2"
+        Some(CornerBaseMode::DcSweepNested { outer, .. })
+            if outer.len() == 1 && outer[0].source == "V2"
     ));
 
     let transient = build_manual_deck_queue(

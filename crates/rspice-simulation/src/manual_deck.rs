@@ -787,11 +787,17 @@ fn unique_temp_directive_values(analyses: &[AnalysisCommand]) -> Vec<f64> {
     temperatures
 }
 
-/// The app runs a `.DC` card over at most two sources.
-fn nested_dc_refusal(sources: usize) -> String {
-    format!(
-        "This .DC card sweeps {sources} sources, but the app can run a DC sweep over at most two."
-    )
+/// The sources a `.dc` card sweeps around its primary one, nearest it
+/// first: the first varies fastest.
+fn dc_outer_sweeps(
+    sweep2: Option<&rspice_core::netlist::DcSecondSweep>,
+    further_sweeps: &[rspice_core::netlist::DcSecondSweep],
+) -> Vec<rspice_simulation_contract::config::DcOuterSweep> {
+    sweep2
+        .into_iter()
+        .chain(further_sweeps)
+        .map(rspice_simulation_contract::config::DcOuterSweep::from_card)
+        .collect()
 }
 
 fn is_analysis_command(command: &AnalysisCommand) -> bool {
@@ -821,33 +827,22 @@ fn temperature_base_mode(command: &AnalysisCommand) -> Result<CornerBaseMode, St
             mode,
             ..
         } => {
-            if !further_sweeps.is_empty() {
-                return Err(nested_dc_refusal(further_sweeps.len() + 2));
-            }
-            if let Some(second) = sweep2 {
+            let outer = dc_outer_sweeps(sweep2.as_ref(), further_sweeps);
+            if !outer.is_empty() {
                 return Ok(CornerBaseMode::DcSweepNested {
                     modes: rspice_simulation_contract::config::DcSweepModes {
                         primary: mode.into(),
-                        secondary: sweep2
-                            .as_ref()
-                            .map_or_else(Default::default, |second| (&second.mode).into()),
                     },
                     source_name: source.clone(),
                     start: *start,
                     stop: *stop,
                     step: *step,
-                    source2: second.source.clone(),
-                    start2: second.start,
-                    stop2: second.stop,
-                    step2: second.step,
+                    outer,
                 });
             }
             Ok(CornerBaseMode::DcSweep {
                 modes: rspice_simulation_contract::config::DcSweepModes {
                     primary: mode.into(),
-                    secondary: sweep2
-                        .as_ref()
-                        .map_or_else(Default::default, |second| (&second.mode).into()),
                 },
                 source_name: source.clone(),
                 start: *start,
@@ -1141,35 +1136,19 @@ pub(crate) fn command_to_queue_item(
             mode,
             ..
         } => {
-            if !further_sweeps.is_empty() {
-                return Err(nested_dc_refusal(further_sweeps.len() + 2));
-            }
-            let (source2, start2, stop2, step2) = match sweep2 {
-                Some(second) => (
-                    Some(second.source.clone()),
-                    Some(second.start),
-                    Some(second.stop),
-                    Some(second.step),
-                ),
-                None => (None, None, None, None),
+            let outer = dc_outer_sweeps(sweep2.as_ref(), further_sweeps);
+            let modes = rspice_simulation_contract::config::DcSweepModes {
+                primary: mode.into(),
             };
             let spec = AnalysisSpec::DcSweep {
                 source_name: source.clone(),
                 start: *start,
                 stop: *stop,
                 step: *step,
-                source2: source2.clone(),
-                start2,
-                stop2,
-                step2,
+                outer: outer.clone(),
                 // LIST retains the card's visiting order, including retraces.
                 hysteresis: false,
-                modes: rspice_simulation_contract::config::DcSweepModes {
-                    primary: mode.into(),
-                    secondary: sweep2
-                        .as_ref()
-                        .map_or_else(Default::default, |second| (&second.mode).into()),
-                },
+                modes: modes.clone(),
             };
             Ok(QueuedAnalysis {
                 numeric_override: None,
@@ -1178,17 +1157,9 @@ pub(crate) fn command_to_queue_item(
                     start: *start,
                     stop: *stop,
                     step: *step,
-                    source2,
-                    start2,
-                    stop2,
-                    step2,
+                    outer,
                     hysteresis: false,
-                    modes: rspice_simulation_contract::config::DcSweepModes {
-                        primary: mode.into(),
-                        secondary: sweep2
-                            .as_ref()
-                            .map_or_else(Default::default, |second| (&second.mode).into()),
-                    },
+                    modes,
                 })),
                 analysis_line: ".dc".to_string(),
                 spec,

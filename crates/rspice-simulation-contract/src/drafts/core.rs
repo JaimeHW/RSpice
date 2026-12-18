@@ -280,25 +280,19 @@ impl DcSetup {
             stop,
             step,
             hysteresis: self.hysteresis,
-            modes: DcSweepModes {
-                primary,
-                secondary: DcAxisMode::Linear,
-            },
+            modes: DcSweepModes { primary },
             ..Default::default()
         };
         if self.nested {
-            config.modes.secondary =
-                DcAxisMode::from_draft(self.mode2, &self.values2, &self.points2)?;
-            let (start, stop, step) = axis(
-                &config.modes.secondary,
-                &self.start2,
-                &self.stop2,
-                &self.step2,
-            )?;
-            config.source2 = Some(self.source2.trim().into());
-            config.start2 = Some(start);
-            config.stop2 = Some(stop);
-            config.step2 = Some(step);
+            let mode = DcAxisMode::from_draft(self.mode2, &self.values2, &self.points2)?;
+            let (start, stop, step) = axis(&mode, &self.start2, &self.stop2, &self.step2)?;
+            config.outer = vec![crate::config::DcOuterSweep {
+                source: self.source2.trim().into(),
+                start,
+                stop,
+                step,
+                mode,
+            }];
         }
         config.validate().map_err(|errors| errors.join("; "))?;
         Ok(config)

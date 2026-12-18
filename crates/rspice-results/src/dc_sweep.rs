@@ -60,14 +60,24 @@ impl DcSweepQuantity {
 pub enum DcSweepFamily {
     Single,
     Nested {
-        source: String,
-        /// Actual solved secondary coordinates, in traversal order.
-        values: Vec<f64>,
+        /// The outer sources, nearest the primary first: from one member to
+        /// the next the first varies fastest, as SPICE and LTspice step them.
+        axes: Vec<DcNestedAxis>,
     },
     Retraced,
 }
 
-/// One quantity basis and one optional secondary axis describe every curve.
+/// One outer source of a nested DC family, and the coordinates it was solved
+/// at.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DcNestedAxis {
+    pub source: String,
+    /// Actual solved coordinates, in traversal order.
+    pub values: Vec<f64>,
+}
+
+/// One quantity basis and the outer axes of a family describe every curve.
 /// Samples remain in the ordinary waveform owner, with ascending display axes.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -140,7 +150,7 @@ impl DcSweepEvidence {
     pub fn member_count(&self) -> usize {
         match &self.family {
             DcSweepFamily::Single => 1,
-            DcSweepFamily::Nested { values, .. } => values.len(),
+            DcSweepFamily::Nested { axes } => axes.iter().map(|axis| axis.values.len()).product(),
             DcSweepFamily::Retraced => 2,
         }
     }
@@ -155,18 +165,37 @@ impl DcSweepEvidence {
     pub fn member_trace_name(&self, label: &str, member: usize) -> String {
         match &self.family {
             DcSweepFamily::Single => label.to_owned(),
-            DcSweepFamily::Nested { source, values } => {
-                format!(
-                    "{label} [{source}={}; point {}]",
-                    values[member],
-                    member + 1
-                )
+            DcSweepFamily::Nested { .. } => {
+                let coordinates = self
+                    .member_coordinates(member)
+                    .into_iter()
+                    .map(|(source, value)| format!("{source}={value}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("{label} [{coordinates}; point {}]", member + 1)
             }
             DcSweepFamily::Retraced => {
                 let branch = if member == 0 { "forward" } else { "reverse" };
                 format!("{label} [{branch}]")
             }
         }
+    }
+
+    /// Each outer source of a nested family and its value at `member`,
+    /// nearest the primary first. Empty for any other family.
+    pub fn member_coordinates(&self, member: usize) -> Vec<(&str, f64)> {
+        let DcSweepFamily::Nested { axes } = &self.family else {
+            return Vec::new();
+        };
+        let mut rest = member;
+        axes.iter()
+            .filter(|axis| !axis.values.is_empty())
+            .map(|axis| {
+                let value = axis.values[rest % axis.values.len()];
+                rest /= axis.values.len();
+                (axis.source.as_str(), value)
+            })
+            .collect()
     }
 
     pub fn terminal_sample(&self, member: usize, sample_count: usize) -> Option<usize> {
@@ -244,17 +273,30 @@ impl DcSweepEvidence {
                 );
             }
         }
-        if let DcSweepFamily::Nested { source, values } = &self.family {
-            if source.trim().is_empty() || source.trim() != source || values.is_empty() {
+        if let DcSweepFamily::Nested { axes } = &self.family {
+            if axes.is_empty() {
                 return Err("Nested DC sweep is missing its secondary source or points".to_owned());
             }
-            if source.eq_ignore_ascii_case(&self.source) {
-                return Err(
-                    "Nested DC sweep must name distinct primary and secondary sources".to_owned(),
-                );
-            }
-            if values.iter().any(|value| !value.is_finite()) {
-                return Err("Nested DC sweep has a non-finite coordinate".to_owned());
+            for (index, axis) in axes.iter().enumerate() {
+                let source = &axis.source;
+                if source.trim().is_empty() || source.trim() != source || axis.values.is_empty() {
+                    return Err(
+                        "Nested DC sweep is missing its secondary source or points".to_owned()
+                    );
+                }
+                if source.eq_ignore_ascii_case(&self.source)
+                    || axes[..index]
+                        .iter()
+                        .any(|inner| inner.source.eq_ignore_ascii_case(source))
+                {
+                    return Err(
+                        "Nested DC sweep must name distinct primary and secondary sources"
+                            .to_owned(),
+                    );
+                }
+                if axis.values.iter().any(|value| !value.is_finite()) {
+                    return Err("Nested DC sweep has a non-finite coordinate".to_owned());
+                }
             }
         }
         if let DcCurveSelection::Saved(curves) = &self.selection {

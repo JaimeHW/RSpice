@@ -86,10 +86,8 @@ pub enum CornerBaseMode {
         start: Value,
         stop: Value,
         step: Value,
-        source2: String,
-        start2: Value,
-        stop2: Value,
-        step2: Value,
+        /// The sources swept around the primary one, nearest it first.
+        outer: Vec<rspice_simulation_contract::config::DcOuterSweep>,
     },
     /// Run transient analysis and record the terminal sample at each corner.
     Transient { stop_time: Value, step_time: Value },
@@ -308,22 +306,29 @@ pub fn validate_base_mode(context: &str, base_mode: &CornerBaseMode) -> Result<(
             start,
             stop,
             step,
-            source2,
-            start2,
-            stop2,
-            step2,
+            outer,
         } => {
-            if source_name.trim().is_empty() || source2.trim().is_empty() {
+            if source_name.trim().is_empty()
+                || outer.is_empty()
+                || outer.iter().any(|axis| axis.source.trim().is_empty())
+            {
                 return Err(format!(
-                    "{context} nested DC sweep requires two source names"
+                    "{context} nested DC sweep requires a name for every source"
                 ));
             }
             modes.primary.validate(*start, *stop, *step)?;
-            modes.secondary.validate(*start2, *stop2, *step2)?;
-            if source_name.eq_ignore_ascii_case(source2) {
-                return Err(format!(
-                    "{context} nested DC base mode requires two distinct sources"
-                ));
+            for (index, axis) in outer.iter().enumerate() {
+                axis.validate()?;
+                let inner = std::iter::once(source_name.as_str())
+                    .chain(outer[..index].iter().map(|inner| inner.source.as_str()));
+                if inner
+                    .into_iter()
+                    .any(|name| name.eq_ignore_ascii_case(&axis.source))
+                {
+                    return Err(format!(
+                        "{context} nested DC base mode requires distinct sources"
+                    ));
+                }
             }
         }
         CornerBaseMode::Transient {
@@ -440,18 +445,13 @@ impl CornerMetricLabel {
 
 impl CornerBaseMode {
     pub fn from_dc_config(config: &rspice_simulation_contract::config::DcSweepConfig) -> Self {
-        if let (Some(source2), Some(start2), Some(stop2), Some(step2)) =
-            (&config.source2, config.start2, config.stop2, config.step2)
-        {
+        if !config.outer.is_empty() {
             Self::DcSweepNested {
                 source_name: config.source.clone(),
                 start: config.start,
                 stop: config.stop,
                 step: config.step,
-                source2: source2.clone(),
-                start2,
-                stop2,
-                step2,
+                outer: config.outer.clone(),
                 modes: config.modes.clone(),
             }
         } else {

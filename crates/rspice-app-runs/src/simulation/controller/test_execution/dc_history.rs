@@ -12,10 +12,13 @@ pub fn nested_config() -> DcSweepConfig {
         start: 0.0,
         stop: 1.0,
         step: 0.5,
-        source2: Some("V2".to_owned()),
-        start2: Some(1.0e-7),
-        stop2: Some(3.0e-7),
-        step2: Some(1.0e-7),
+        outer: vec![rspice_simulation_contract::config::DcOuterSweep {
+            source: "V2".to_owned(),
+            start: 1.0e-7,
+            stop: 3.0e-7,
+            step: 1.0e-7,
+            mode: Default::default(),
+        }],
         ..Default::default()
     }
 }

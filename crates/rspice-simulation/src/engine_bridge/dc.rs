@@ -8,6 +8,7 @@ use rspice_core::solver::InstanceUnknown;
 use super::{EngineBridge, ensure_not_aborted};
 use crate::error::SimulationError;
 use crate::results::{DcOpResult, SampledWaveform, SimulationResult};
+use rspice_results::dc_sweep::DcNestedAxis;
 use rspice_results::dc_sweep::DcSweepDirection;
 use rspice_results::dc_sweep::DcSweepEvidence;
 use rspice_results::dc_sweep::DcSweepFamily;
@@ -237,10 +238,8 @@ impl EngineBridge {
         // A design's `$finish`, `$stop` or `$fatal` ends the sweep at its
         // point; the result's checks name it.
         let model_scope = super::checks::ModelFinishScope::new(abort);
-        let nested_cfg = nested_dc_sweep_config(config);
         let saved = &DcSweepSaves::of(netlist);
         ensure_not_aborted(abort)?;
-        let nested_cfg = nested_cfg?;
         let mut sweep_values = Vec::new();
         let mut waveforms = HashMap::new();
         let mut measurements = Vec::new();
@@ -262,27 +261,37 @@ impl EngineBridge {
             selection: rspice_results::dc_sweep::DcCurveSelection::All,
         };
 
-        if let Some((source2, start2, stop2, step2)) = nested_cfg {
-            let sweep2 = config.modes.secondary.spec(start2, stop2, step2);
-            let sweep2_values = sweep2.points();
-            let second = rspice_core::netlist::DcSecondSweep {
-                source: source2.to_owned(),
-                start: sweep2.start,
-                stop: sweep2.stop,
-                step: sweep2.step,
-                mode: sweep2.mode,
-            };
+        if !config.outer.is_empty() {
+            let outer = config
+                .outer
+                .iter()
+                .map(rspice_simulation_contract::config::DcOuterSweep::second_sweep)
+                .collect::<Vec<_>>();
+            let axes = config
+                .outer
+                .iter()
+                .map(|axis| DcNestedAxis {
+                    source: axis.source.clone(),
+                    values: axis.spec().points(),
+                })
+                .collect::<Vec<_>>();
+            let members = axes
+                .iter()
+                .map(|axis| axis.values.len())
+                .try_fold(1_usize, usize::checked_mul);
             let points_per_member = config.forward_points().len();
             let points = engine
-                .run_dc_sweep2_spec_keeping_saves_with_report_and_abort(
+                .run_nested_dc_sweep_spec_keeping_saves_with_report_and_abort(
                     netlist,
                     &config.source,
                     &config.primary_spec(),
-                    Some(&second),
+                    &outer,
                     model_scope.signal(),
                 )
                 .map_err(|error| self.translate_error(error))?;
-            if points_per_member.checked_mul(sweep2_values.len()) != Some(points.len()) {
+            if members.and_then(|members| points_per_member.checked_mul(members))
+                != Some(points.len())
+            {
                 return Err(SimulationError::SolverError(
                     "Nested DC result does not cover the requested axis grid".into(),
                 ));
@@ -298,21 +307,22 @@ impl EngineBridge {
             }
             let mut points = points.into_iter();
             ensure_not_aborted(abort)?;
-            if sweep2_values.is_empty() {
+            if axes.iter().any(|axis| axis.values.is_empty()) {
                 return Err(SimulationError::InvalidConfig(
                     "Nested DC secondary sweep produced no points".to_string(),
                 ));
             }
 
-            evidence.family = DcSweepFamily::Nested {
-                source: source2.to_owned(),
-                values: sweep2_values,
-            };
+            evidence.family = DcSweepFamily::Nested { axes };
             for member in 0..evidence.member_count() {
-                let DcSweepFamily::Nested { values, .. } = &evidence.family else {
-                    unreachable!();
-                };
-                let sweep2_value = values[member];
+                // Every outer source's value at this member, nearest the
+                // primary first.
+                let coordinates = evidence
+                    .member_coordinates(member)
+                    .into_iter()
+                    .map(|(source, value)| format!("{source}={value:.16e}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 ensure_not_aborted(abort)?;
                 let sweep_results = points
                     .by_ref()
@@ -325,8 +335,7 @@ impl EngineBridge {
                 let mut point_measurements =
                     rspice_core::analysis::evaluate_dc_measurements(netlist, &sweep_results);
                 for measurement in &mut point_measurements {
-                    measurement.name =
-                        format!("{} [{}={:.16e}]", measurement.name, source2, sweep2_value);
+                    measurement.name = format!("{} [{coordinates}]", measurement.name);
                 }
                 measurements.extend(point_measurements);
                 ensure_not_aborted(abort)?;
@@ -963,20 +972,6 @@ fn validate_dc_signal_identities(
         )));
     }
     Ok(())
-}
-
-fn nested_dc_sweep_config(
-    config: &DcSweepConfig,
-) -> Result<Option<(&str, f64, f64, f64)>, SimulationError> {
-    match (&config.source2, config.start2, config.stop2, config.step2) {
-        (None, None, None, None) => Ok(None),
-        (Some(source2), Some(start2), Some(stop2), Some(step2)) => {
-            Ok(Some((source2.as_str(), start2, stop2, step2)))
-        }
-        _ => Err(SimulationError::InvalidConfig(
-            "Nested DC sweep requires source2/start2/stop2/step2".to_string(),
-        )),
-    }
 }
 
 #[cfg(test)]

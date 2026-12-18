@@ -2,6 +2,7 @@
 
 use super::*;
 use rspice_results::dc_sweep::DcCurveSelection;
+use rspice_results::dc_sweep::DcNestedAxis;
 use rspice_results::dc_sweep::DcSweepDirection;
 use rspice_results::dc_sweep::DcSweepEvidence;
 use rspice_results::dc_sweep::DcSweepFamily;
@@ -20,11 +21,15 @@ pub(crate) struct WorkerDcSweepEvidence {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum WorkerDcSweepFamily {
     Single,
-    Nested {
-        source: String,
-        values: WorkerF64Series,
-    },
+    Nested { axes: Vec<WorkerDcNestedAxis> },
     Retraced,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkerDcNestedAxis {
+    source: String,
+    values: WorkerF64Series,
 }
 
 impl WorkerDcSweepEvidence {
@@ -36,9 +41,14 @@ impl WorkerDcSweepEvidence {
             quantities: evidence.quantities,
             family: match evidence.family {
                 DcSweepFamily::Single => WorkerDcSweepFamily::Single,
-                DcSweepFamily::Nested { source, values } => WorkerDcSweepFamily::Nested {
-                    source,
-                    values: WorkerF64Series::from_vec(values, buffers),
+                DcSweepFamily::Nested { axes } => WorkerDcSweepFamily::Nested {
+                    axes: axes
+                        .into_iter()
+                        .map(|axis| WorkerDcNestedAxis {
+                            source: axis.source,
+                            values: WorkerF64Series::from_vec(axis.values, buffers),
+                        })
+                        .collect(),
                 },
                 DcSweepFamily::Retraced => WorkerDcSweepFamily::Retraced,
             },
@@ -52,17 +62,22 @@ impl WorkerDcSweepEvidence {
             quantities: self.quantities,
             family: match self.family {
                 WorkerDcSweepFamily::Single => DcSweepFamily::Single,
-                WorkerDcSweepFamily::Nested { source, values } => {
-                    if matches!(values, WorkerF64Series::Inline(_)) {
-                        return Err(
-                            "Nested DC coordinates must use a dedicated transfer buffer".to_owned()
-                        );
-                    }
-                    DcSweepFamily::Nested {
-                        source,
-                        values: values.into_vec(buffers)?,
-                    }
-                }
+                WorkerDcSweepFamily::Nested { axes } => DcSweepFamily::Nested {
+                    axes: axes
+                        .into_iter()
+                        .map(|axis| {
+                            if matches!(axis.values, WorkerF64Series::Inline(_)) {
+                                return Err("Nested DC coordinates must use a dedicated transfer \
+                                            buffer"
+                                    .to_owned());
+                            }
+                            Ok(DcNestedAxis {
+                                source: axis.source,
+                                values: axis.values.into_vec(buffers)?,
+                            })
+                        })
+                        .collect::<Result<_, String>>()?,
+                },
                 WorkerDcSweepFamily::Retraced => DcSweepFamily::Retraced,
             },
             selection: DcCurveSelection::All,
@@ -80,7 +95,11 @@ pub(super) fn validate_dc_transport_coverage(
         evidence.ok_or_else(|| "Worker DC transport is missing exact curve evidence".to_owned())?;
     let members = match &evidence.family {
         WorkerDcSweepFamily::Single => 1,
-        WorkerDcSweepFamily::Nested { values, .. } => values.len(),
+        WorkerDcSweepFamily::Nested { axes } => axes
+            .iter()
+            .map(|axis| axis.values.len())
+            .try_fold(1_usize, usize::checked_mul)
+            .unwrap_or(usize::MAX),
         WorkerDcSweepFamily::Retraced => 2,
     };
     if evidence.quantities.len().checked_mul(members) != Some(waveforms.len()) {

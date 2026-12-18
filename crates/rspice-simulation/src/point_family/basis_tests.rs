@@ -45,10 +45,13 @@ fn base_modes() -> [CornerBaseMode; 6] {
             start: 0.0,
             stop: 1.8,
             step: 0.9,
-            source2: "VBIAS".to_owned(),
-            start2: 0.0,
-            stop2: 0.1,
-            step2: 0.1,
+            outer: vec![rspice_simulation_contract::config::DcOuterSweep {
+                source: "VBIAS".to_owned(),
+                start: 0.0,
+                stop: 0.1,
+                step: 0.1,
+                mode: Default::default(),
+            }],
         },
         CornerBaseMode::Transient {
             stop_time: 1.0e-6,
@@ -180,10 +183,13 @@ fn pvt_nested_dc_reduces_the_last_solved_pair_in_both_traversal_directions() {
             start: if descending { 1.0 } else { 0.0 },
             stop: if descending { 0.0 } else { 1.0 },
             step: if descending { -0.3 } else { 0.3 },
-            source2: "VBIAS".to_owned(),
-            start2: 3.0e-7,
-            stop2: 0.0,
-            step2: -1.1e-7,
+            outer: vec![rspice_simulation_contract::config::DcOuterSweep {
+                source: "VBIAS".to_owned(),
+                start: 3.0e-7,
+                stop: 0.0,
+                step: -1.1e-7,
+                mode: Default::default(),
+            }],
         };
         let result = run(REORDERED, [27.0, 85.0], base);
         let summary = &result.analyses[2];

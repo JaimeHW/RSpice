@@ -267,25 +267,18 @@ fn run_base_analysis(
             start,
             stop,
             step,
-            source2,
-            start2,
-            stop2,
-            step2,
+            outer,
         } => {
-            let second_spec = modes.secondary.spec(*start2, *stop2, *step2);
-            let second = rspice_core::netlist::DcSecondSweep {
-                source: source2.clone(),
-                start: second_spec.start,
-                stop: second_spec.stop,
-                step: second_spec.step,
-                mode: second_spec.mode,
-            };
+            let outer = outer
+                .iter()
+                .map(rspice_simulation_contract::config::DcOuterSweep::second_sweep)
+                .collect::<Vec<_>>();
             let result = engine
-                .run_dc_sweep2_spec_with_report_and_abort(
+                .run_nested_dc_sweep_spec_with_report_and_abort(
                     netlist,
                     source_name,
                     &modes.primary.spec(*start, *stop, *step),
-                    Some(&second),
+                    &outer,
                     abort,
                 )?
                 .into_iter()

@@ -174,10 +174,13 @@ fn analysis_config_round_trips_supported_variants() {
             start: 0.0,
             stop: 5.0,
             step: 0.5,
-            source2: Some("V2".to_string()),
-            start2: Some(0.0),
-            stop2: Some(1.0),
-            step2: Some(0.25),
+            outer: vec![rspice_simulation_contract::config::DcOuterSweep {
+                source: "V2".to_string(),
+                start: 0.0,
+                stop: 1.0,
+                step: 0.25,
+                mode: Default::default(),
+            }],
             hysteresis: false,
             modes: Default::default(),
         }),
@@ -189,10 +192,7 @@ fn analysis_config_round_trips_supported_variants() {
             start: 0.0,
             stop: 5.0,
             step: 0.5,
-            source2: None,
-            start2: None,
-            stop2: None,
-            step2: None,
+            outer: Vec::new(),
             hysteresis: true,
             modes: Default::default(),
         }),
@@ -265,10 +265,7 @@ fn analysis_spec_round_trips_supported_variants() {
             start: 0.0,
             stop: 1.0,
             step: 0.1,
-            source2: None,
-            start2: None,
-            stop2: None,
-            step2: None,
+            outer: Vec::new(),
             // Retracing, so the round trip proves the flag crosses rather than
             // being defaulted back to a one-way sweep on the far side.
             hysteresis: true,
@@ -1031,10 +1028,7 @@ pub(super) fn assert_analysis_configs_match(actual: &AnalysisConfig, expected: &
             assert_eq!(actual.start, expected.start);
             assert_eq!(actual.stop, expected.stop);
             assert_eq!(actual.step, expected.step);
-            assert_eq!(actual.source2, expected.source2);
-            assert_eq!(actual.start2, expected.start2);
-            assert_eq!(actual.stop2, expected.stop2);
-            assert_eq!(actual.step2, expected.step2);
+            assert_eq!(actual.outer, expected.outer);
         }
         (AnalysisConfig::Transient(actual), AnalysisConfig::Transient(expected)) => {
             assert_eq!(actual.stop_time, expected.stop_time);
@@ -1228,17 +1222,35 @@ fn assert_corner_base_mode_matches(
 
 #[test]
 fn dc_axis_modes_survive_both_worker_contracts() {
-    use rspice_simulation_contract::config::{DcAxisMode, DcSweepConfig, DcSweepModes};
+    use rspice_simulation_contract::config::{
+        DcAxisMode, DcOuterSweep, DcSweepConfig, DcSweepModes,
+    };
     let modes = DcSweepModes {
         primary: DcAxisMode::List {
             values: vec![1.0, 0.0, 1.0],
         },
-        secondary: DcAxisMode::Decade {
-            points_per_decade: 7,
-        },
     };
+    let outer = vec![
+        DcOuterSweep {
+            source: "V2".into(),
+            start: 1.0,
+            stop: 10.0,
+            step: 7.0,
+            mode: DcAxisMode::Decade {
+                points_per_decade: 7,
+            },
+        },
+        DcOuterSweep {
+            source: "V3".into(),
+            start: 0.0,
+            stop: 1.0,
+            step: 0.5,
+            mode: DcAxisMode::Linear,
+        },
+    ];
     let config = AnalysisConfig::DcSweep(DcSweepConfig {
         modes: modes.clone(),
+        outer: outer.clone(),
         ..Default::default()
     });
     let wire = WorkerAnalysisConfig::from(&config);
@@ -1248,15 +1260,13 @@ fn dc_axis_modes_survive_both_worker_contracts() {
         panic!("expected DC");
     };
     assert_eq!(restored.modes, modes);
+    assert_eq!(restored.outer, outer);
     let spec = AnalysisSpec::DcSweep {
         source_name: "V1".into(),
         start: 1.0,
         stop: 1.0,
         step: 0.0,
-        source2: Some("V2".into()),
-        start2: Some(1.0),
-        stop2: Some(10.0),
-        step2: Some(7.0),
+        outer: outer.clone(),
         hysteresis: false,
         modes: modes.clone(),
     };
@@ -1264,12 +1274,15 @@ fn dc_axis_modes_survive_both_worker_contracts() {
     let decoded: WorkerAnalysisSpec =
         serde_json::from_str(&serde_json::to_string(&wire).unwrap()).unwrap();
     let AnalysisSpec::DcSweep {
-        modes: restored, ..
+        modes: restored,
+        outer: restored_outer,
+        ..
     } = AnalysisSpec::from(decoded)
     else {
         panic!("expected DC");
     };
     assert_eq!(restored, modes);
+    assert_eq!(restored_outer, outer);
 }
 
 #[test]

@@ -84,12 +84,12 @@ pub fn run(deck: &str, spec: &AnalysisSpec) -> SimulationRun {
             start,
             stop,
             step,
-            source2,
+            outer,
             hysteresis,
             modes,
             ..
         } => {
-            assert!(*hysteresis && source2.is_none());
+            assert!(*hysteresis && outer.is_empty());
             assert_eq!(modes, &Default::default());
             AnalysisDraft::DcSweep(DcSetup {
                 source: source_name.clone(),

@@ -84,10 +84,9 @@ pub enum WorkerAnalysisSpec {
         start: f64,
         stop: f64,
         step: f64,
-        source2: Option<String>,
-        start2: Option<f64>,
-        stop2: Option<f64>,
-        step2: Option<f64>,
+        /// The sources swept around the primary one, nearest it first.
+        #[serde(default)]
+        outer: Vec<crate::config::DcOuterSweep>,
         /// Sweep out and back as one continued solve. Defaulted on read so a
         /// worker message from an older build is understood as the one-way
         /// sweep it described.
@@ -368,10 +367,7 @@ impl From<&AnalysisSpec> for WorkerAnalysisSpec {
                 start,
                 stop,
                 step,
-                source2,
-                start2,
-                stop2,
-                step2,
+                outer,
                 hysteresis,
                 modes,
             } => Self::DcSweep {
@@ -381,10 +377,7 @@ impl From<&AnalysisSpec> for WorkerAnalysisSpec {
                 step: *step,
                 hysteresis: *hysteresis,
                 modes: modes.clone(),
-                source2: source2.clone(),
-                start2: *start2,
-                stop2: *stop2,
-                step2: *step2,
+                outer: outer.clone(),
             },
             AnalysisSpec::Transient {
                 stop_time,
@@ -749,10 +742,7 @@ impl From<WorkerAnalysisSpec> for AnalysisSpec {
                 start,
                 stop,
                 step,
-                source2,
-                start2,
-                stop2,
-                step2,
+                outer,
                 hysteresis,
                 modes,
             } => Self::DcSweep {
@@ -760,10 +750,7 @@ impl From<WorkerAnalysisSpec> for AnalysisSpec {
                 start,
                 stop,
                 step,
-                source2,
-                start2,
-                stop2,
-                step2,
+                outer,
                 hysteresis,
                 modes,
             },
@@ -1099,10 +1086,9 @@ pub enum WorkerAnalysisConfig {
         start: f64,
         stop: f64,
         step: f64,
-        source2: Option<String>,
-        start2: Option<f64>,
-        stop2: Option<f64>,
-        step2: Option<f64>,
+        /// The sources swept around the primary one, nearest it first.
+        #[serde(default)]
+        outer: Vec<crate::config::DcOuterSweep>,
         /// Sweep out and back as one continued solve. Defaulted on read so a
         /// worker message from an older build is understood as the one-way
         /// sweep it described.
@@ -1173,10 +1159,7 @@ impl From<&AnalysisConfig> for WorkerAnalysisConfig {
                 start: config.start,
                 stop: config.stop,
                 step: config.step,
-                source2: config.source2.clone(),
-                start2: config.start2,
-                stop2: config.stop2,
-                step2: config.step2,
+                outer: config.outer.clone(),
                 hysteresis: config.hysteresis,
                 modes: config.modes.clone(),
             },
@@ -1237,10 +1220,7 @@ impl From<WorkerAnalysisConfig> for AnalysisConfig {
                 start,
                 stop,
                 step,
-                source2,
-                start2,
-                stop2,
-                step2,
+                outer,
                 hysteresis,
                 modes,
             } => Self::DcSweep(DcSweepConfig {
@@ -1248,10 +1228,7 @@ impl From<WorkerAnalysisConfig> for AnalysisConfig {
                 start,
                 stop,
                 step,
-                source2,
-                start2,
-                stop2,
-                step2,
+                outer,
                 hysteresis,
                 modes,
             }),

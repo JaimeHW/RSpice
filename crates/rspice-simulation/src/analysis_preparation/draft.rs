@@ -103,10 +103,7 @@ where
                 start: config.start,
                 stop: config.stop,
                 step: config.step,
-                source2: config.source2,
-                start2: config.start2,
-                stop2: config.stop2,
-                step2: config.step2,
+                outer: config.outer,
                 hysteresis: config.hysteresis,
                 modes: config.modes,
             }

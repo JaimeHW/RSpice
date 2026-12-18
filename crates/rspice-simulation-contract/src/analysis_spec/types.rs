@@ -150,10 +150,9 @@ pub enum AnalysisSpec {
         start: f64,
         stop: f64,
         step: f64,
-        source2: Option<String>,
-        start2: Option<f64>,
-        stop2: Option<f64>,
-        step2: Option<f64>,
+        /// The sources swept around the primary one, nearest it first.
+        #[serde(default)]
+        outer: Vec<crate::config::DcOuterSweep>,
         /// Sweep to `stop` and then back to `start` as one continued solve.
         ///
         /// Defaulted on read: every run recorded before retracing existed was

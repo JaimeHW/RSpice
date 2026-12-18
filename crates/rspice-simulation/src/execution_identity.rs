@@ -308,10 +308,8 @@ fn encode_analysis_config(writer: &mut CanonicalWriter, config: Option<&Analysis
             writer.f64(config.start);
             writer.f64(config.stop);
             writer.f64(config.step);
-            writer.option(config.source2.as_ref(), |w, v| w.string(v));
-            writer.option(config.start2.as_ref(), |w, v| w.f64(*v));
-            writer.option(config.stop2.as_ref(), |w, v| w.f64(*v));
-            writer.option(config.step2.as_ref(), |w, v| w.f64(*v));
+            encode_dc_outer_sweeps(writer, &config.outer);
+            encode_further_dc_sweeps(writer, &config.outer);
         }
         AnalysisConfig::Transient(config) => {
             writer.u8(2);
@@ -886,31 +884,78 @@ fn encode_spec_options(writer: &mut CanonicalWriter, options: &SpecExecutionOpti
     });
 }
 
+/// The outer sources of a DC sweep. The second source is written as the
+/// optional fields it always had, so a one- or two-source sweep keeps the
+/// identity it had before sweeps could nest further; each further source
+/// follows in its own tagged block, mode included.
+fn encode_dc_outer_sweeps(
+    writer: &mut CanonicalWriter,
+    outer: &[rspice_simulation_contract::config::DcOuterSweep],
+) {
+    let second = outer.first();
+    writer.option(second.map(|axis| &axis.source), |w, v| w.string(v));
+    writer.option(second.map(|axis| &axis.start), |w, v| w.f64(*v));
+    writer.option(second.map(|axis| &axis.stop), |w, v| w.f64(*v));
+    writer.option(second.map(|axis| &axis.step), |w, v| w.f64(*v));
+}
+
+/// The sources after the second, for sweeps that nest three or more. Writes
+/// nothing for fewer.
+fn encode_further_dc_sweeps(
+    writer: &mut CanonicalWriter,
+    outer: &[rspice_simulation_contract::config::DcOuterSweep],
+) {
+    let Some(further) = outer.get(1..).filter(|further| !further.is_empty()) else {
+        return;
+    };
+    writer.string("dc-further-sweeps-v1");
+    writer.sequence(further.len());
+    for axis in further {
+        writer.string(&axis.source);
+        writer.f64(axis.start);
+        writer.f64(axis.stop);
+        writer.f64(axis.step);
+        encode_dc_axis_mode(writer, &axis.mode);
+    }
+}
+
+/// The primary source's mode and the second source's. Writes nothing when
+/// both are linear, as every sweep was before modes existed.
 fn encode_dc_modes(
     writer: &mut CanonicalWriter,
     modes: &rspice_simulation_contract::config::DcSweepModes,
+    outer: &[rspice_simulation_contract::config::DcOuterSweep],
 ) {
     use rspice_simulation_contract::config::DcAxisMode;
-    use rspice_simulation_contract::config::DcSweepModes;
-    if modes == &DcSweepModes::default() {
+    let linear = DcAxisMode::Linear;
+    let secondary = outer.first().map_or(&linear, |axis| &axis.mode);
+    if modes.primary == linear && *secondary == linear {
         return;
     }
     writer.string("dc-axis-modes-v1");
-    for mode in [&modes.primary, &modes.secondary] {
-        match mode {
-            DcAxisMode::Linear => writer.u8(0),
-            DcAxisMode::List { values } => {
-                writer.u8(1);
-                encode_f64_slice(writer, values);
-            }
-            DcAxisMode::Decade { points_per_decade } => {
-                writer.u8(2);
-                writer.usize(*points_per_decade);
-            }
-            DcAxisMode::Octave { points_per_octave } => {
-                writer.u8(3);
-                writer.usize(*points_per_octave);
-            }
+    for mode in [&modes.primary, secondary] {
+        encode_dc_axis_mode(writer, mode);
+    }
+}
+
+fn encode_dc_axis_mode(
+    writer: &mut CanonicalWriter,
+    mode: &rspice_simulation_contract::config::DcAxisMode,
+) {
+    use rspice_simulation_contract::config::DcAxisMode;
+    match mode {
+        DcAxisMode::Linear => writer.u8(0),
+        DcAxisMode::List { values } => {
+            writer.u8(1);
+            encode_f64_slice(writer, values);
+        }
+        DcAxisMode::Decade { points_per_decade } => {
+            writer.u8(2);
+            writer.usize(*points_per_decade);
+        }
+        DcAxisMode::Octave { points_per_octave } => {
+            writer.u8(3);
+            writer.usize(*points_per_octave);
         }
     }
 }
@@ -935,7 +980,7 @@ fn encode_corner_base_mode(writer: &mut CanonicalWriter, mode: &CornerBaseMode) 
             writer.f64(*start);
             writer.f64(*stop);
             writer.f64(*step);
-            encode_dc_modes(writer, modes);
+            encode_dc_modes(writer, modes, &[]);
         }
         CornerBaseMode::DcSweepNested {
             modes,
@@ -943,21 +988,21 @@ fn encode_corner_base_mode(writer: &mut CanonicalWriter, mode: &CornerBaseMode) 
             start,
             stop,
             step,
-            source2,
-            start2,
-            stop2,
-            step2,
+            outer,
         } => {
             writer.u8(4);
             writer.string(source_name);
             writer.f64(*start);
             writer.f64(*stop);
             writer.f64(*step);
-            writer.string(source2);
-            writer.f64(*start2);
-            writer.f64(*stop2);
-            writer.f64(*step2);
-            encode_dc_modes(writer, modes);
+            if let Some(second) = outer.first() {
+                writer.string(&second.source);
+                writer.f64(second.start);
+                writer.f64(second.stop);
+                writer.f64(second.step);
+            }
+            encode_dc_modes(writer, modes, outer);
+            encode_further_dc_sweeps(writer, outer);
         }
         CornerBaseMode::Transient {
             stop_time,

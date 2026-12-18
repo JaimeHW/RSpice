@@ -6,6 +6,8 @@
 //! may be reordered, widened or re-tagged without a domain version change.
 
 use super::encode_dc_modes;
+use super::encode_dc_outer_sweeps;
+use super::encode_further_dc_sweeps;
 
 use rspice_simulation_contract::analysis_spec::AnalysisSpec;
 use rspice_simulation_contract::analysis_spec::EnvelopeAdaptiveMode;
@@ -504,10 +506,7 @@ pub(super) fn encode_analysis_spec(writer: &mut CanonicalWriter, spec: &Analysis
             start,
             stop,
             step,
-            source2,
-            start2,
-            stop2,
-            step2,
+            outer,
             hysteresis,
             modes,
         } => {
@@ -515,16 +514,14 @@ pub(super) fn encode_analysis_spec(writer: &mut CanonicalWriter, spec: &Analysis
             writer.f64(*start);
             writer.f64(*stop);
             writer.f64(*step);
-            writer.option(source2.as_ref(), |w, v| w.string(v));
-            writer.option(start2.as_ref(), |w, v| w.f64(*v));
-            writer.option(stop2.as_ref(), |w, v| w.f64(*v));
-            writer.option(step2.as_ref(), |w, v| w.f64(*v));
+            encode_dc_outer_sweeps(writer, outer);
             // A retracing sweep visits twice the points and reports two
             // branches, so it is a different analysis from the one-way sweep
             // over the same range. Leaving it out of the identity would let
             // the two share a cache entry.
             writer.bool(*hysteresis);
-            encode_dc_modes(writer, modes);
+            encode_dc_modes(writer, modes, outer);
+            encode_further_dc_sweeps(writer, outer);
         }
         AnalysisSpec::Ac {
             start_freq,

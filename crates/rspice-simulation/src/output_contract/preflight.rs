@@ -387,24 +387,16 @@ fn fixed_point_count(spec: &AnalysisSpec) -> Option<usize> {
             start,
             stop,
             step,
-            source2,
-            start2,
-            stop2,
-            step2,
+            outer,
             hysteresis,
             modes,
             ..
         } => {
             let primary = modes.primary.spec(*start, *stop, *step).points().len();
-            if source2.is_some() {
-                match (start2, stop2, step2) {
-                    (Some(start), Some(stop), Some(step)) => {
-                        Some(primary.saturating_mul(
-                            modes.secondary.spec(*start, *stop, *step).points().len(),
-                        ))
-                    }
-                    _ => None,
-                }
+            if !outer.is_empty() {
+                Some(outer.iter().fold(primary, |points, axis| {
+                    points.saturating_mul(axis.spec().points().len())
+                }))
             } else if *hysteresis {
                 // Retained forward/reverse curves both include the turnaround.
                 Some(primary.saturating_mul(2))

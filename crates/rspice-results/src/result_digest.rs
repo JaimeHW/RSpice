@@ -836,12 +836,24 @@ fn encode_result_payload(writer: &mut ResultDigestWriter, payload: &AnalysisResu
             }
             match &evidence.family {
                 DcSweepFamily::Single => writer.u8(0),
-                DcSweepFamily::Nested { source, values } => {
+                // A family over one outer source keeps the encoding it always had.
+                DcSweepFamily::Nested { axes } if axes.len() == 1 => {
                     writer.u8(1);
-                    writer.string(source);
-                    writer.sequence(values.len());
-                    for value in values {
+                    writer.string(&axes[0].source);
+                    writer.sequence(axes[0].values.len());
+                    for value in &axes[0].values {
                         writer.f64(*value);
+                    }
+                }
+                DcSweepFamily::Nested { axes } => {
+                    writer.u8(3);
+                    writer.sequence(axes.len());
+                    for axis in axes {
+                        writer.string(&axis.source);
+                        writer.sequence(axis.values.len());
+                        for value in &axis.values {
+                            writer.f64(*value);
+                        }
                     }
                 }
                 DcSweepFamily::Retraced => writer.u8(2),

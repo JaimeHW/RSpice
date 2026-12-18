@@ -148,13 +148,16 @@ fn terminal_dc_node_samples<W: AsRef<RetainedWaveform>>(
             if source_name.eq_ignore_ascii_case(&evidence.source) => {}
         (
             CornerBaseMode::DcSweepNested {
-                source_name,
-                source2,
-                ..
+                source_name, outer, ..
             },
-            DcSweepFamily::Nested { source, .. },
+            DcSweepFamily::Nested { axes },
         ) if source_name.eq_ignore_ascii_case(&evidence.source)
-            && source2.eq_ignore_ascii_case(source) => {}
+            && outer.len() == axes.len()
+            && outer
+                .iter()
+                .zip(axes)
+                .all(|(declared, solved)| declared.source.eq_ignore_ascii_case(&solved.source)) => {
+        }
         _ => return Err("DC point evidence does not match its declared sweep family".to_owned()),
     }
     evidence.validate_retained_traces(analysis.waveforms.iter().map(AsRef::as_ref).map(

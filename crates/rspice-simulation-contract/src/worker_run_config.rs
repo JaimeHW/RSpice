@@ -29,10 +29,8 @@ pub enum WorkerCornerBaseMode {
         start: f64,
         stop: f64,
         step: f64,
-        source2: String,
-        start2: f64,
-        stop2: f64,
-        step2: f64,
+        /// The sources swept around the primary one, nearest it first.
+        outer: Vec<crate::config::DcOuterSweep>,
     },
     Transient {
         stop_time: f64,

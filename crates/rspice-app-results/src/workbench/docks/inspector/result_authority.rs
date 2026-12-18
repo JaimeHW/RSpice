@@ -256,8 +256,9 @@ fn materialize_action(ui: &mut Ui, row: Rect, name: &str) -> bool {
     clicked
 }
 
-/// A DC sweep's primary and secondary sources and the order it solved them
-/// in. A single sweep is the normal case and says so by naming nothing more.
+/// A DC sweep's primary source, the sources nested around it, and the order
+/// it solved them in. A single sweep is the normal case and says so by
+/// naming nothing more.
 pub(super) fn result_dc_sweep(ui: &mut Ui, analysis: &crate::state::AnalysisResult) {
     use crate::state::{AnalysisResultPayload, AnalysisType, DcSweepFamily};
     if analysis.analysis_type != AnalysisType::DcSweep || !analysis.success {
@@ -274,9 +275,20 @@ pub(super) fn result_dc_sweep(ui: &mut Ui, analysis: &crate::state::AnalysisResu
         DcSweepFamily::Retraced => {
             property_row(ui, "Sweep family", "Forward and reverse continuation");
         }
-        DcSweepFamily::Nested { source, values } => {
-            property_row(ui, "Secondary source", source);
-            property_row(ui, "Secondary points", &values.len().to_string());
+        DcSweepFamily::Nested { axes } => {
+            for (index, axis) in axes.iter().enumerate() {
+                // The second source keeps the name the Simulate form gives
+                // it; any further ones are numbered as the .DC card orders
+                // them.
+                let (source, points) = if index == 0 {
+                    ("Secondary source".to_owned(), "Secondary points".to_owned())
+                } else {
+                    let name = format!("Source {}", index + 2);
+                    (name.clone(), format!("{name} points"))
+                };
+                property_row(ui, &source, &axis.source);
+                property_row(ui, &points, &axis.values.len().to_string());
+            }
         }
     }
 }

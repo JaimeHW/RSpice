@@ -17,10 +17,7 @@ pub(super) fn validate(spec: &AnalysisSpec) -> Result<(), String> {
             start,
             stop,
             step,
-            source2,
-            start2,
-            stop2,
-            step2,
+            outer,
             hysteresis,
             modes,
         } => crate::config::DcSweepConfig {
@@ -28,10 +25,7 @@ pub(super) fn validate(spec: &AnalysisSpec) -> Result<(), String> {
             start: *start,
             stop: *stop,
             step: *step,
-            source2: source2.clone(),
-            start2: *start2,
-            stop2: *stop2,
-            step2: *step2,
+            outer: outer.clone(),
             hysteresis: *hysteresis,
             modes: modes.clone(),
         }

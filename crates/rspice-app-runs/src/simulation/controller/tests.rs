@@ -845,10 +845,7 @@ fn completed_dc_sweep_result_reuses_owned_shared_axis_buffers_in_run_history() {
         start: 0.0,
         stop: 2.0,
         step: 1.0,
-        source2: None,
-        start2: None,
-        stop2: None,
-        step2: None,
+        outer: Vec::new(),
         hysteresis: false,
         modes: Default::default(),
     });

@@ -1953,6 +1953,28 @@ impl Engine {
         )
     }
 
+    /// [`Self::run_nested_dc_sweep_spec_with_report_and_abort`], keeping of
+    /// each point only what the deck's save list names, as
+    /// [`Self::run_dc_sweep2_spec_keeping_saves_with_report_and_abort`] does.
+    pub fn run_nested_dc_sweep_spec_keeping_saves_with_report_and_abort(
+        &self,
+        netlist: &Netlist,
+        source_name: &str,
+        primary: &crate::netlist::DcSweepSpec,
+        outer: &[crate::netlist::DcSecondSweep],
+        abort: &dyn AbortSignal,
+    ) -> Result<Vec<DcSweepPointResult>, SimulationError> {
+        self.run_dc_sweep2_spec_with_linearization_and_abort(
+            netlist,
+            source_name,
+            primary,
+            outer,
+            None,
+            true,
+            abort,
+        )
+    }
+
     /// [`Self::run_nested_dc_sweep_spec_with_report_and_abort`], with
     /// `linearize` run against every converged point before it is accepted,
     /// and of each point only what the deck's save list names when

@@ -225,10 +225,16 @@ fn dc(nested: bool, retraced: bool) -> AnalysisSpec {
         start: -1.0,
         stop: 1.0,
         step: 1.0,
-        source2: nested.then(|| "V2".to_owned()),
-        start2: nested.then_some(-1.0),
-        stop2: nested.then_some(0.0),
-        step2: nested.then_some(1.0),
+        outer: nested
+            .then(|| rspice_simulation_contract::config::DcOuterSweep {
+                source: "V2".to_owned(),
+                start: -1.0,
+                stop: 0.0,
+                step: 1.0,
+                mode: Default::default(),
+            })
+            .into_iter()
+            .collect(),
         hysteresis: retraced,
         modes: Default::default(),
     }
@@ -266,16 +272,21 @@ fn dc_output_forecasts_count_authored_modes_and_both_retrace_members() {
                 start: 1.0,
                 stop: 8.0,
                 step: 1.0,
-                source2: nested.then(|| "V2".into()),
-                start2: nested.then_some(0.0),
-                stop2: nested.then_some(0.0),
-                step2: nested.then_some(0.0),
+                outer: nested
+                    .then(|| rspice_simulation_contract::config::DcOuterSweep {
+                        source: "V2".into(),
+                        start: 0.0,
+                        stop: 0.0,
+                        step: 0.0,
+                        mode: DcAxisMode::List {
+                            values: vec![0.0, 1.0, 3.0],
+                        },
+                    })
+                    .into_iter()
+                    .collect(),
                 hysteresis: retraced,
                 modes: crate::simulation::config::DcSweepModes {
                     primary: mode.clone(),
-                    secondary: DcAxisMode::List {
-                        values: vec![0.0, 1.0, 3.0],
-                    },
                 },
             };
             let output = output("V(pos)", "V(pos)");

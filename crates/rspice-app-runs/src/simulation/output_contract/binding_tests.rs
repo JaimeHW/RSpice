@@ -14,10 +14,13 @@ pub(super) fn dc() -> AnalysisSpec {
         start: 1.0,
         stop: 3.0,
         step: 1.0,
-        source2: Some("V2".to_owned()),
-        start2: Some(0.0),
-        stop2: Some(1.0),
-        step2: Some(1.0),
+        outer: vec![rspice_simulation_contract::config::DcOuterSweep {
+            source: "V2".to_owned(),
+            start: 0.0,
+            stop: 1.0,
+            step: 1.0,
+            mode: Default::default(),
+        }],
         hysteresis: false,
         modes: Default::default(),
     }
