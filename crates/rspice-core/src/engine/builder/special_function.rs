@@ -18,8 +18,8 @@ use crate::expr::{
 use crate::netlist::SpecialFunction;
 use crate::xspice::{
     CmContext, CmResult, CodeModel, EvaluationPhase, ParamSpec, PortNoiseCurrent, PortSpec,
-    PortType, XspiceCheckpointSupport, XspiceEventState, XspiceInputThreshold, XspiceInstance,
-    XspicePeriodicSupport, XspiceSmallSignalDescriptor,
+    PortType, XspiceCheckpointSupport, XspiceEventSource, XspiceEventState, XspiceEventTime,
+    XspiceInputThreshold, XspiceInstance, XspicePeriodicSupport, XspiceSmallSignalDescriptor,
 };
 use std::sync::Arc;
 
@@ -787,6 +787,102 @@ impl CodeModel for LogicModel {
             }
         }
         thresholds
+    }
+
+    fn event_sources(
+        &self,
+        start: &[Value],
+        end: &[Value],
+        (from_time, to_time): (Value, Value),
+    ) -> Vec<XspiceEventSource> {
+        let stage = &self.stage;
+        let read = |state: &[Value], slot: usize| state.get(slot).copied().unwrap_or(0.0);
+        let (was_level, level) = (read(start, slot::LEVEL), read(end, slot::LEVEL));
+        // The output switched inside the step where its word changed, at its
+        // edge: the delay after the instant its change was dated from.
+        let switched = level != was_level;
+        let since = read(end, slot::SINCE);
+        let edge = since + stage.delay;
+        let ((from, from_b), (to, to_b)) = (bits(was_level), bits(level));
+        self.output_ports()
+            .map(|(_, drive, true_output)| {
+                let (slot, from, to) = if true_output {
+                    (slot::Q, from, to)
+                } else {
+                    (slot::QB, from_b, to_b)
+                };
+                let x = read(start, slot);
+                let (carried, intervals) = if switched {
+                    let (moved, at_moved, before) = stage.slew_partials(x, from, edge - from_time);
+                    let (_, carried, after) = stage.slew_partials(moved, to, to_time - edge);
+                    (
+                        carried * at_moved,
+                        vec![
+                            (
+                                XspiceEventTime::Start,
+                                XspiceEventTime::Edge,
+                                carried * before,
+                            ),
+                            (XspiceEventTime::Edge, XspiceEventTime::End, after),
+                        ],
+                    )
+                } else {
+                    let (_, carried, rate) = stage.slew_partials(x, to, to_time - from_time);
+                    (
+                        carried,
+                        vec![(XspiceEventTime::Start, XspiceEventTime::End, rate)],
+                    )
+                };
+                XspiceEventSource {
+                    drive,
+                    slot,
+                    conductance: stage.source_conductance(to),
+                    carried,
+                    intervals,
+                    dated: switched.then_some(since),
+                    inputs: Vec::new(),
+                }
+            })
+            .collect()
+    }
+
+    fn event_moves(&self, state: &[Value], time: Value) -> Option<Value> {
+        let stage = &self.stage;
+        let read = |slot: usize| state.get(slot).copied().unwrap_or(0.0);
+        let (level, since) = (read(slot::LEVEL), read(slot::SINCE));
+        let edge = since + stage.delay;
+        let tripdt = stage.tripdt.unwrap_or(0.0);
+        let longest = stage.delay.max(stage.trise).max(stage.tfall).max(tripdt);
+        let resolution = (RAMP_RESOLUTION * longest).max(64.0 * Value::EPSILON * time.abs());
+        let near = |at: Value| (time - at).abs() <= resolution;
+        // The edge, where the output changes `Td` after its input crossed,
+        // and the breakpoint `Tripdt` after it.
+        if (stage.delay > 0.0 && near(edge)) || (stage.tripdt.is_some() && near(edge + tripdt)) {
+            return Some(since);
+        }
+        // A ramp's end, a full ramp after an edge that left the other level.
+        let (high, high_b) = bits(level);
+        for (_, _, true_output) in self.output_ports() {
+            let (source, high) = if true_output {
+                (read(slot::Q), high)
+            } else {
+                (read(slot::QB), high_b)
+            };
+            let Some(full) = stage.ramp_duration(stage.level(!high), high) else {
+                continue;
+            };
+            let ended = stage
+                .ramp_duration(source, high)
+                .is_none_or(|ramp| ramp <= RAMP_RESOLUTION * longest);
+            if ended && near(edge + full) {
+                return Some(since);
+            }
+        }
+        None
+    }
+
+    fn event_sources_are_complete(&self) -> bool {
+        true
     }
 
     fn init(&self, ctx: &mut CmContext) -> CmResult<()> {

@@ -2109,19 +2109,28 @@ impl XspiceInstance {
             .event_thresholds(&self.context)
             .into_iter()
             .filter_map(|threshold| {
-                let index = self
-                    .ports
-                    .iter()
-                    .position(|port| port.name.eq_ignore_ascii_case(threshold.port))?;
-                let nodes = match &self.connections[index] {
-                    PortConnection::Analog(node) => (*node, 0),
-                    PortConnection::Differential(pos, neg)
-                    | PortConnection::VoltageOutput { pos, neg } => (*pos, *neg),
-                    _ => return None,
-                };
-                Some((nodes, threshold.level, threshold.rising))
+                Some((
+                    self.port_nodes(threshold.port)?,
+                    threshold.level,
+                    threshold.rising,
+                ))
             })
             .collect()
+    }
+
+    /// The nodes `(positive, negative)` port `name` is connected across.
+    fn port_nodes(&self, name: &str) -> Option<(usize, usize)> {
+        let index = self
+            .ports
+            .iter()
+            .position(|port| port.name.eq_ignore_ascii_case(name))?;
+        match &self.connections[index] {
+            PortConnection::Analog(node) => Some((*node, 0)),
+            PortConnection::Differential(pos, neg) | PortConnection::VoltageOutput { pos, neg } => {
+                Some((*pos, *neg))
+            }
+            _ => None,
+        }
     }
 
     /// Set every input to its value in `solution`, the complete circuit

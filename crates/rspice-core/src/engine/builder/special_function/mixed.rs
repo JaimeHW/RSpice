@@ -132,6 +132,12 @@ impl CodeModel for PhaseDetectorModel {
         .collect()
     }
 
+    fn event_sources_are_complete(&self) -> bool {
+        // The output pumps a current its state picks, which changes where an
+        // input crossed: the landing's own instant.
+        true
+    }
+
     fn init(&self, ctx: &mut CmContext) -> CmResult<()> {
         ctx.allocate_states(pfd_slot::COUNT);
         Ok(())
@@ -308,6 +314,83 @@ impl CodeModel for SampleHoldModel {
     fn restart_event_inputs(&self, ctx: &mut CmContext) {
         ctx.set_initial_state(sh_slot::CONTROL, ctx.input(self.control_port()));
         ctx.set_initial_state(sh_slot::INPUT, ctx.input("in"));
+    }
+
+    fn event_sources(
+        &self,
+        start: &[Value],
+        end: &[Value],
+        _times: (Value, Value),
+    ) -> Vec<XspiceEventSource> {
+        let read = |state: &[Value], slot: usize| state.get(slot).copied().unwrap_or(0.0);
+        let reference = self.device.reference;
+        let port = self.control_port();
+        let (before, control) = (read(start, sh_slot::CONTROL), read(end, sh_slot::CONTROL));
+        let (input_before, input) = (read(start, sh_slot::INPUT), read(end, sh_slot::INPUT));
+        let holding = XspiceEventSource {
+            drive: "out",
+            slot: sh_slot::HELD,
+            conductance: -1.0 / self.device.rout,
+            carried: 1.0,
+            intervals: Vec::new(),
+            dated: None,
+            inputs: Vec::new(),
+        };
+        // The value held where the control crossed, a `fraction` of the way
+        // through the step, and that fraction's partials in the control at
+        // the step's two ends.
+        let sampled = |fraction: Value, (at_before, at_control): (Value, Value)| {
+            let change = input - input_before;
+            XspiceEventSource {
+                carried: 0.0,
+                inputs: vec![
+                    ("in", 1.0 - fraction, fraction),
+                    (port, at_before * change, at_control * change),
+                ],
+                ..holding.clone()
+            }
+        };
+        let source = if self.tracking {
+            if control >= reference {
+                // The output follows the input, through its partial in it.
+                XspiceEventSource {
+                    conductance: 0.0,
+                    carried: 0.0,
+                    inputs: vec![("in", 0.0, 1.0)],
+                    ..holding
+                }
+            } else if before >= reference {
+                let span = before - control;
+                sampled(
+                    ((before - reference) / span).clamp(0.0, 1.0),
+                    (
+                        (reference - control) / (span * span),
+                        (before - reference) / (span * span),
+                    ),
+                )
+            } else {
+                holding
+            }
+        } else {
+            match rising_fraction(before, control, reference) {
+                Some(fraction) => {
+                    let span = control - before;
+                    sampled(
+                        fraction,
+                        (
+                            (reference - control) / (span * span),
+                            -(reference - before) / (span * span),
+                        ),
+                    )
+                }
+                None => holding,
+            }
+        };
+        vec![source]
+    }
+
+    fn event_sources_are_complete(&self) -> bool {
+        true
     }
 
     fn event_thresholds(&self, ctx: &CmContext) -> Vec<XspiceInputThreshold> {

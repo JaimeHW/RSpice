@@ -3183,6 +3183,11 @@ impl CmContext {
         self.state.get(index).copied().unwrap_or(0.0)
     }
 
+    /// Every accepted state variable.
+    pub fn accepted_states(&self) -> &[Value] {
+        &self.state_prev
+    }
+
     /// Get previous state variable
     pub fn state_prev(&self, index: usize) -> Value {
         self.state_prev.get(index).copied().unwrap_or(0.0)

@@ -237,6 +237,71 @@ impl OutputStage {
         target - remaining.copysign(target - x)
     }
 
+    /// [`Self::slew`] with its partials in `x` and in `dt`. Where the move
+    /// has not started (`dt` not positive) the partial in `dt` is the rate it
+    /// starts at, infinite for a source that jumps (`Trise` or `Tfall` zero);
+    /// a source at its level holds there, and a nudge off it decays on the
+    /// exponential tail.
+    #[doc(hidden)]
+    pub fn slew_partials(&self, x: Value, high: bool, dt: Value) -> (Value, Value, Value) {
+        let value = self.slew(x, high, dt);
+        let target = self.level(high);
+        let distance = (target - x).abs();
+        let tau = self.settling();
+        if distance == 0.0 {
+            let held = if dt <= 0.0 {
+                1.0
+            } else if tau > 0.0 {
+                (-dt / tau).exp()
+            } else {
+                0.0
+            };
+            return (value, held, 0.0);
+        }
+        let sign = if target > x { 1.0 } else { -1.0 };
+        let slope = self.slope(target > x);
+        if slope.is_infinite() {
+            return if dt <= 0.0 {
+                (value, 1.0, sign * Value::INFINITY)
+            } else {
+                (value, 0.0, 0.0)
+            };
+        }
+        let tail = slope * tau;
+        let ramp = ((distance - tail) / slope).max(0.0);
+        if dt <= 0.0 {
+            let rate = if ramp > 0.0 { slope } else { distance / tau };
+            return (value, 1.0, sign * rate);
+        }
+        if dt <= ramp {
+            return (value, 1.0, sign * slope);
+        }
+        if tau == 0.0 {
+            return (value, 0.0, 0.0);
+        }
+        // `value = target − sign·remaining`, `remaining` the tail's distance
+        // left: `tail·e^{−(dt − ramp)/τ}` after a ramp, whose length grows
+        // with the distance at `1/slope`, else `distance·e^{−dt/τ}`.
+        let remaining = distance.min(tail) * (-(dt - ramp) / tau).exp();
+        let per_distance = if distance > tail {
+            remaining / tail
+        } else {
+            remaining / distance
+        };
+        (value, per_distance, sign * remaining / tau)
+    }
+
+    /// How the current of an output driven `high` moves with its source:
+    /// `−1/R` through the resistance, none for an `Isrc` or `Isink` drive.
+    #[doc(hidden)]
+    pub fn source_conductance(&self, high: bool) -> Value {
+        let drive = if high { self.isrc } else { self.isink };
+        match drive {
+            Some(_) => 0.0,
+            None => -1.0 / self.resistance(high),
+        }
+    }
+
     /// How long after `x` a move toward `high` stays on its linear ramp, when
     /// it has one; the stepper lands on its end.
     #[doc(hidden)]
@@ -362,6 +427,43 @@ mod tests {
         // Two partial steps compose to the single step.
         let split = stage.slew(stage.slew(0.0, true, 18.5e-9), true, 2.5e-9);
         assert!((split - tail).abs() < 1e-12);
+    }
+
+    #[test]
+    fn slew_partials_are_the_ramp_and_tail_closed_forms() {
+        // Trise=20n: slope 5e7 V/s, tau 1 ns, a 0.05 V tail after a 19 ns ramp.
+        let ramped = stage(&[("TRISE", 20e-9)]);
+        let close = |got: Value, expected: Value| {
+            assert!(
+                (got - expected).abs() <= 1e-12 * expected.abs().max(1.0),
+                "{got:e} against {expected:e}"
+            );
+        };
+        let check = |x: Value, dt: Value, (at_x, at_dt): (Value, Value)| {
+            let (value, got_x, got_dt) = ramped.slew_partials(x, true, dt);
+            close(value, ramped.slew(x, true, dt));
+            close(got_x, at_x);
+            close(got_dt, at_dt);
+        };
+        // On the ramp the source keeps its offset and moves at the slope.
+        check(0.0, 10e-9, (1.0, 5e7));
+        // Not yet moving, it starts at the slope.
+        check(0.0, 0.0, (1.0, 5e7));
+        // On the tail after the ramp, 1 − 0.05·e^{−(dt − (0.95 − x)/5e7)/τ}:
+        // its offset moves the ramp's end, by 20 tau per volt.
+        let decay = (-2.0_f64).exp();
+        check(0.0, 21e-9, (decay, 0.05 * decay / 1e-9));
+        // Within the tail of the level it decays from where it is.
+        check(0.98, 2e-9, (decay, 0.02 * decay / 1e-9));
+        // At the level a nudge decays on the tail.
+        check(1.0, 3e-9, ((-3.0_f64).exp(), 0.0));
+        // A source that jumps has moved at once and carries nothing, and has
+        // no finite rate before it moves.
+        let jump = stage(&[]);
+        assert_eq!(jump.slew_partials(0.0, true, 1e-9), (1.0, 0.0, 0.0));
+        let (value, at_x, at_dt) = jump.slew_partials(0.0, true, 0.0);
+        assert_eq!((value, at_x), (0.0, 1.0));
+        assert!(at_dt.is_infinite() && at_dt > 0.0);
     }
 
     #[test]

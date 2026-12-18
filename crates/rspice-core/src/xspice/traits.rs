@@ -706,6 +706,46 @@ pub struct XspiceEventState {
     pub busy: bool,
 }
 
+/// A source a code model event shooting carries drives an output from, and
+/// how it moved over one accepted step, as the period map's recurrence reads
+/// it: `source_end` as a function of `source_start`, the step's two ends, the
+/// instant its output's edge was dated from, and its inputs at the step's two
+/// ends.
+#[derive(Debug, Clone, PartialEq)]
+pub struct XspiceEventSource {
+    /// The output port whose current the source sets.
+    pub drive: &'static str,
+    /// The accepted-state slot that holds the source.
+    pub slot: usize,
+    /// How the port's current moves with the source at the step's end; zero
+    /// where the current reads it through an input's partial instead.
+    pub conductance: Value,
+    /// `∂source_end/∂source_start`.
+    pub carried: Value,
+    /// `∂source_end/∂` the length of each interval the source moved over in
+    /// the step: from its start or the output's edge to the edge or its end.
+    /// A rate may be infinite where the source jumps at an interval's end;
+    /// an interval whose length cannot move reads none of it.
+    pub intervals: Vec<(XspiceEventTime, XspiceEventTime, Value)>,
+    /// The instant the output's edge in the step was dated from; the edge
+    /// lies the output's delay after it.
+    pub dated: Option<Value>,
+    /// Each input port, and `∂source_end/∂` its value at the step's start
+    /// and at its end.
+    pub inputs: Vec<(&'static str, Value, Value)>,
+}
+
+/// A time an [`XspiceEventSource`] moves with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum XspiceEventTime {
+    /// The step's start.
+    Start,
+    /// The output's edge inside the step.
+    Edge,
+    /// The step's end.
+    End,
+}
+
 /// An input level whose crossing changes what a code model decides from its
 /// accepted state.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -949,6 +989,34 @@ pub trait CodeModel: Send + Sync {
     /// moves it with the state.
     fn event_thresholds(&self, _ctx: &super::CmContext) -> Vec<XspiceInputThreshold> {
         Vec::new()
+    }
+
+    /// The sources a model [`Self::event_state`] carries drives its outputs
+    /// from, over the accepted step from `start` to `end`, each the accepted
+    /// state at one of the step's ends, `times` apart.
+    fn event_sources(
+        &self,
+        _start: &[Value],
+        _end: &[Value],
+        _times: (Value, Value),
+    ) -> Vec<XspiceEventSource> {
+        Vec::new()
+    }
+
+    /// Where the accepted point at `time`, with accepted state `state`, is a
+    /// breakpoint a model [`Self::event_state`] carries asked for a fixed
+    /// interval after the instant it dated its latest change from, that
+    /// instant: the point moves with it.
+    fn event_moves(&self, _state: &[Value], _time: Value) -> Option<Value> {
+        None
+    }
+
+    /// Whether [`Self::event_sources`] and [`Self::event_moves`] state every
+    /// way the outputs of a model [`Self::event_state`] carries move with the
+    /// period map's coordinates and with the instants its inputs cross at,
+    /// so that the period map's recurrence can carry it.
+    fn event_sources_are_complete(&self) -> bool {
+        false
     }
 
     /// The thermal-noise conductances of a converter's finite-resistance
