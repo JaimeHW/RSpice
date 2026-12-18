@@ -860,7 +860,8 @@ impl CodeModel for LogicModel {
         if (stage.delay > 0.0 && near(edge)) || (stage.tripdt.is_some() && near(edge + tripdt)) {
             return Some(since);
         }
-        // A ramp's end, a full ramp after an edge that left the other level.
+        // A ramp's end, a full ramp after an edge that left the other level,
+        // and an edge a source with no ramp jumps from.
         let (high, high_b) = bits(level);
         for (_, _, true_output) in self.output_ports() {
             let (source, high) = if true_output {
@@ -869,6 +870,9 @@ impl CodeModel for LogicModel {
                 (read(slot::QB), high_b)
             };
             let Some(full) = stage.ramp_duration(stage.level(!high), high) else {
+                if source != stage.level(high) && near(edge) {
+                    return Some(since);
+                }
                 continue;
             };
             let ended = stage

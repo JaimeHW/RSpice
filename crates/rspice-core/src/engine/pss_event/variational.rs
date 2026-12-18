@@ -896,59 +896,71 @@ impl Orbit<'_> {
                 // A code model source moves with the step's end too, unless
                 // its end partials feed the step back.
                 let into_sources = &steps[previous].sources;
-                if into_sources
+                if into_sources.iter().any(|source| source.coupling.is_some()) {
+                    return Ok(None);
+                }
+                // A control that does not move into `τ`, or a source that
+                // jumps there, was carried across by a code model's jump at
+                // an instant already dated: the point moves with that one,
+                // and its steps with it.
+                let dated = moves_with[index].is_some_and(|(_, share)| share == 1.0);
+                let (rate, w) = if into_sources
                     .iter()
-                    .any(|source| !source.end_rate.is_finite() || source.coupling.is_some())
+                    .any(|source| !source.end_rate.is_finite())
                 {
+                    (0.0, Vec::new())
+                } else {
+                    for source in into_sources {
+                        source.stamp(&mut moved, source.end_rate);
+                    }
+                    let mut w = vec![0.0; n];
+                    working
+                        .of(previous, &steps[previous])
+                        .solve_many_into_with_factorization(
+                            &moved,
+                            1,
+                            &mut w,
+                            FactorizationRequest::Automatic,
+                        )
+                        .map_err(|error| {
+                            SimulationError::Circuit(format!(
+                                "the period map's recurrence does not solve the instant of \
+                                 its step {index}: {error}"
+                            ))
+                        })?;
+                    let rate: Value = gradient.iter().map(|&(row, weight)| weight * w[row]).sum();
+                    (rate, w)
+                };
+                if !rate.is_finite() || (rate == 0.0 && !dated) {
                     return Ok(None);
                 }
-                for source in into_sources {
-                    source.stamp(&mut moved, source.end_rate);
+                if rate != 0.0 {
+                    let mut charge = vec![0.0; n];
+                    multiply(&positions, &before.c, &w, &mut charge);
+                    let history = charge
+                        .iter()
+                        .zip(&reach)
+                        .map(|(q, reach)| into_g / into.step * q - reach)
+                        .collect();
+                    let source_rates = into_sources
+                        .iter()
+                        .map(|source| source.end_rate + source.read_end(&w))
+                        .collect();
+                    saltation = Some(Box::new(Saltation {
+                        instant: instants,
+                        gradient,
+                        rate,
+                        slope: w,
+                        charge,
+                        history,
+                        sources: source_rates,
+                        last: index,
+                    }));
+                    moves_with[index] = Some((instants, 1.0));
+                    landings.push(index);
+                    latest = Some(instants);
+                    instants += 1;
                 }
-                let mut w = vec![0.0; n];
-                working
-                    .of(previous, &steps[previous])
-                    .solve_many_into_with_factorization(
-                        &moved,
-                        1,
-                        &mut w,
-                        FactorizationRequest::Automatic,
-                    )
-                    .map_err(|error| {
-                        SimulationError::Circuit(format!(
-                            "the period map's recurrence does not solve the instant of \
-                             its step {index}: {error}"
-                        ))
-                    })?;
-                let rate: Value = gradient.iter().map(|&(row, weight)| weight * w[row]).sum();
-                if !rate.is_finite() || rate == 0.0 {
-                    return Ok(None);
-                }
-                let mut charge = vec![0.0; n];
-                multiply(&positions, &before.c, &w, &mut charge);
-                let history = charge
-                    .iter()
-                    .zip(&reach)
-                    .map(|(q, reach)| into_g / into.step * q - reach)
-                    .collect();
-                let source_rates = into_sources
-                    .iter()
-                    .map(|source| source.end_rate + source.read_end(&w))
-                    .collect();
-                saltation = Some(Box::new(Saltation {
-                    instant: instants,
-                    gradient,
-                    rate,
-                    slope: w,
-                    charge,
-                    history,
-                    sources: source_rates,
-                    last: index,
-                }));
-                moves_with[index] = Some((instants, 1.0));
-                landings.push(index);
-                latest = Some(instants);
-                instants += 1;
             }
             // The order-one step that leaves a landing ends a fixed interval
             // after it, and a code model's breakpoint lies a fixed interval

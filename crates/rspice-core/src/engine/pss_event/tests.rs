@@ -3663,6 +3663,38 @@ fn the_recurrence_meets_the_differenced_period_map_of_a_sample_and_hold() {
     );
 }
 
+/// A buck whose switch an SR flip-flop drives: a clock sets it and a second
+/// pulse resets it 4 us later. The flip-flop has no rise time, so its output
+/// jumps where an input crosses, and the switch it drives lands a step later
+/// on a control that never moved into that landing. That landing moves with
+/// the flip-flop's instant, and takes no saltation of its own.
+///
+/// Between steps of 1e-3 and 1e-4 the central differences change by 3.7e-9
+/// of the largest entry, at most `c` = 3.8e-3. Between 1e-5 and 3e-6 they
+/// change by 1.5e-9, all rounding: `ρ` = 6.5e-15. At 1e-4 they err by at
+/// most 3.8e-11 + 6.5e-11 = 1.1e-10, and the recurrence meets them to
+/// 3.8e-11.
+#[test]
+fn the_recurrence_meets_the_differenced_period_map_of_a_buck_under_a_jumping_flip_flop() {
+    let (miss, at) = recurrence_miss(
+        "buck under a flip-flop\nVIN in 0 12\nVCC vcc 0 5\n\
+         VCLK clk 0 PULSE(0 5 0 1n 1n 100n 10u)\nVCTL vc 0 1.0\nS1 in s1 q 0 swmod\n\
+         .model swmod sw vt=2.5 ron=10m roff=10meg\nRSENSE s1 sw 10m\nECS cs 0 s1 sw 50\n\
+         D1 0 sw dmod\n.model dmod d is=1e-12 rs=5m\nL1 sw out 47u\nC1 out 0 22u\n\
+         RL out 0 2\nVRST rst 0 PULSE(0 5 4u 1n 1n 100n 10u)\n\
+         A1 clk rst 0 0 0 0 q 0 SRFLOP VHIGH=5 VLOW=0\n.end\n",
+        100.0e3,
+        200.0e-6,
+        1.0e-4,
+    );
+    eprintln!("flip-flop buck: |exact - central| = {miss:e} of the largest entry at {at:?}");
+    assert!(
+        miss <= 1.1e-10,
+        "the recurrence misses the map by {miss:e} at {at:?}, beyond the differences' own \
+         error"
+    );
+}
+
 /// Forming an event orbit again is its PSS's own work. A point carried
 /// through transport keeps no orbit, and the first analysis on it forms the
 /// orbit afresh under the limits the PSS ran under, not its own. Under a
