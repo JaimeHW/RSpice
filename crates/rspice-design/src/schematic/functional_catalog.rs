@@ -1965,10 +1965,7 @@ pub fn grounded_inputs(
     binding: &LibraryCellInstance,
     nodes: &[String],
 ) -> Vec<usize> {
-    if !matches!(
-        descriptor.category,
-        ComponentCategory::LogicTiming | ComponentCategory::Sources
-    ) {
+    if !grounds_its_inputs(descriptor) {
         return Vec::new();
     }
     binding
@@ -1985,6 +1982,16 @@ pub fn grounded_inputs(
         })
         .map(|(index, _)| index)
         .collect()
+}
+
+/// Whether a placement of `descriptor` gives an input wired to ground a node
+/// of its own, as [`grounded_inputs`] finds them: a Logic & timing part's or
+/// an oscillator's.
+pub fn grounds_its_inputs(descriptor: &FunctionalPartDescriptor) -> bool {
+    matches!(
+        descriptor.category,
+        ComponentCategory::LogicTiming | ComponentCategory::Sources
+    ) && descriptor.pins.iter().any(|pin| pin.direction == In)
 }
 
 /// The setting of `preset` that `value` names, quoted or not.

@@ -1509,6 +1509,7 @@ fn card_label(component: &ComponentInfo, card: &WrittenCard) -> String {
         CardRole::ParallelResistance => "parallel resistance",
         CardRole::ParallelCapacitance => "parallel capacitance",
         CardRole::SeriesInductance => "series inductance",
+        CardRole::GroundSource => "ground source",
     };
     format!("{identity}'s {part}")
 }

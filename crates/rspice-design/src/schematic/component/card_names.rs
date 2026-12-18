@@ -28,8 +28,10 @@ const SENSE_SOURCE_PREFIX: &str = "VSENSE_";
 /// id to name a parasitic it writes beside that source.
 const SOURCE_PARASITIC_STEM: &str = "__RSPICE_SOURCE_";
 
-/// What the deck writes between an element letter and a resistor's id to
-/// name the series inductor its `lser` asks for.
+/// What the deck writes between an element letter and a part's id to name a
+/// card it writes beside the part: the series inductor a resistor's `lser`
+/// asks for, or the 0 V source a functional part's grounded input reads
+/// through.
 const PART_PARASITIC_STEM: &str = "__RSPICE_PART_";
 
 /// What a written card is to the component that makes the deck write it.
@@ -58,6 +60,9 @@ pub enum CardRole {
     /// The inductor a resistor's `lser` writes in series with its `+`
     /// terminal.
     SeriesInductance,
+    /// The 0 V source a functional part's input wired to ground reads
+    /// through.
+    GroundSource,
 }
 
 /// One card the deck writes.
@@ -206,6 +211,17 @@ impl Component {
         })
     }
 
+    /// The 0 V source the deck writes for a functional part whose input is
+    /// wired to ground, which that input reads through; `None` for a part
+    /// that never needs one. The name is held for the part whatever its
+    /// inputs are wired to, which is the drawing's to know, not the part's.
+    pub fn ground_source_name(&self) -> Option<String> {
+        let binding = self.library_cell.as_ref()?;
+        crate::schematic::functional_catalog::validate_builtin_functional_binding(binding)
+            .is_ok_and(crate::schematic::functional_catalog::grounds_its_inputs)
+            .then(|| format!("V{PART_PARASITIC_STEM}{}_GROUND", self.id))
+    }
+
     /// The cards this component makes the deck write on its own account: its
     /// own element where it has one, then the cards written beside or in
     /// place of it. A coupling is a question about the cellview, answered by
@@ -229,6 +245,9 @@ impl Component {
         );
         if let Some(inductor) = self.series_inductance() {
             cards.push(card(inductor.name, CardRole::SeriesInductance));
+        }
+        if let Some(name) = self.ground_source_name() {
+            cards.push(card(name, CardRole::GroundSource));
         }
         if let Some(parasitics) = self.source_parasitics() {
             cards.extend(

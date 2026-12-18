@@ -63,7 +63,7 @@ impl Bench {
         self.place(component, nets);
     }
 
-    fn deck(&self) -> Netlist {
+    fn text(&self) -> String {
         let libraries = LibraryCatalog::default();
         let mut buffers = HashMap::new();
         buffers.insert("user/top/schematic".to_owned(), self.schematic.clone());
@@ -75,8 +75,12 @@ impl Bench {
             &NetlistSourceData::fixture(),
         );
         assert!(generated.errors.is_empty(), "{:?}", generated.errors);
-        Netlist::parse(&generated.netlist)
-            .unwrap_or_else(|error| panic!("{error}\n{}", generated.netlist))
+        generated.netlist
+    }
+
+    fn deck(&self) -> Netlist {
+        let text = self.text();
+        Netlist::parse(&text).unwrap_or_else(|error| panic!("{error}\n{text}"))
     }
 
     fn operating_points(&self, nodes: &[&str]) -> Vec<f64> {
@@ -420,6 +424,34 @@ fn a_grounded_logic_input_reads_low_through_every_truth_table() {
         .collect::<Vec<_>>();
     for ((node, expected), voltage) in checks.iter().zip(bench.operating_points(&nodes)) {
         assert!((voltage - expected).abs() < 1e-9, "{node}: {voltage}");
+    }
+}
+
+/// The 0 V source a grounded input reads through is written under the name
+/// the design authority holds for it, so the duplicate-name check judges the
+/// card the deck writes, and only for a part with an input on ground.
+#[test]
+fn a_ground_source_is_written_under_the_name_held_for_it() {
+    let mut bench = Bench::default();
+    bench.primitive(ComponentType::VoltageSource, "VH", "5", &["h", "0"]);
+    bench.part("rspice.functional.and", "X1", "", &["0", "h", "y"]);
+    bench.part("rspice.functional.and", "X2", "", &["h", "h", "z"]);
+    let text = bench.text();
+    let document = bench.schematic.document_mut_for_test();
+    for (name, written) in [("X1", true), ("X2", false)] {
+        let held = document
+            .components
+            .iter()
+            .find(|component| component.name == name)
+            .and_then(Component::ground_source_name)
+            .expect("a logic part holds a ground source name");
+        let card = text
+            .lines()
+            .find(|line| line.split_whitespace().next() == Some(held.as_str()));
+        assert_eq!(card.is_some(), written, "{held} in\n{text}");
+        if let Some(card) = card {
+            assert!(card.ends_with(" 0 0"), "{card}");
+        }
     }
 }
 

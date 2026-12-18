@@ -1122,11 +1122,10 @@ impl<'a> NetlistGenerator<'a> {
         if let Some(block) = block {
             self.kept_parts.entry(subcircuit.clone()).or_insert(block);
         }
-        if !grounded.is_empty() {
-            self.lines.push(format!(
-                "V__RSPICE_PART_{}_GROUND {ground} 0 0",
-                component.id
-            ));
+        if let Some(source) = component.ground_source_name()
+            && !grounded.is_empty()
+        {
+            self.lines.push(format!("{source} {ground} 0 0"));
         }
         Some(format!(
             "{instance_name} {} {subcircuit}{params}",

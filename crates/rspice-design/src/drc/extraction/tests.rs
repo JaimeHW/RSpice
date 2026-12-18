@@ -1446,6 +1446,50 @@ fn a_source_parasitic_collides_with_a_part_drawn_under_its_name() {
     );
 }
 
+/// A logic part's input wired to ground reads through a 0 V source named from
+/// the part's id, so a part drawn under that name is a second card of it,
+/// whatever the logic part's inputs are wired to. A part that never writes one,
+/// such as an op-amp, has none to collide with.
+#[test]
+fn a_ground_source_collides_with_a_part_drawn_under_its_name() {
+    use crate::schematic::functional_catalog::{functional_library_binding, functional_part};
+    let functional = |stable_id: &str, name: &str| {
+        let descriptor = functional_part(stable_id).expect("catalog part");
+        let mut component = part(7, ComponentType::CellInstance, name)
+            .with_library_cell(functional_library_binding(descriptor));
+        component.value.clear();
+        component
+    };
+    assert_eq!(
+        duplicates_of(vec![
+            functional("rspice.functional.and", "U1"),
+            part(2, ComponentType::VoltageSource, "V__RSPICE_PART_7_GROUND"),
+        ]),
+        vec![
+            "V__RSPICE_PART_7_GROUND and U1's ground source are both written \
+             V__RSPICE_PART_7_GROUND"
+        ]
+    );
+    assert_eq!(
+        duplicates_of(vec![
+            functional("rspice.functional.dff", "U1"),
+            part(2, ComponentType::VoltageSource, "v__rspice_part_7_ground"),
+        ]),
+        vec![
+            "v__rspice_part_7_ground and U1's ground source are written \
+             V__RSPICE_PART_7_GROUND and v__rspice_part_7_ground, which the simulator reads \
+             as one name"
+        ]
+    );
+    assert_eq!(
+        duplicates_of(vec![
+            functional("rspice.functional.opamp", "U1"),
+            part(2, ComponentType::VoltageSource, "V__RSPICE_PART_7_GROUND"),
+        ]),
+        Vec::<String>::new()
+    );
+}
+
 /// An inductor's `coupled_to` asks for a coupling of a winding set, which the
 /// deck writes once, as `K` before the windings' names. That card collides
 /// with a coupling drawn under the same name, and two inductors that name each
