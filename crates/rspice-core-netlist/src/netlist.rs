@@ -152,6 +152,7 @@ pub(crate) use output_symbols::{
     OutputOperand, collect_output_node_namespace_from_elements_with_abort,
 };
 pub use param_scope::ParamResolver;
+pub(crate) use parser::read_subckt_optional_ports;
 pub(crate) use parser::strip_semicolon_comment;
 pub use parser::*;
 pub use prbs::{

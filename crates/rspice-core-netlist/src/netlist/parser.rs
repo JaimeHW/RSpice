@@ -201,6 +201,7 @@ use commands::*;
 use conditionals::*;
 use dynamic_operators::*;
 pub(in crate::netlist) use elements::lower_deferred_rf_port;
+pub(crate) use elements::read_subckt_optional_ports;
 use elements::*;
 use freq_synthesis::*;
 pub(in crate::netlist) use laplace_synthesis::TransferExpression;

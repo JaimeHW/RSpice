@@ -11689,7 +11689,51 @@ fn is_subckt_optional_marker(field: &str, expression_dialect: ExpressionDialect)
 }
 
 /// Read the `<port>=<default node>` pairs after a PSpice `OPTIONAL:` marker,
-/// up to `PARAMS:` or the end of the header, into `optional_ports`.
+/// up to `PARAMS:` or the end of the header, into `optional_ports`, each
+/// port as written. A pair may be written `PORT=NODE`, `PORT = NODE`,
+/// `PORT= NODE` or `PORT =NODE`. The deck parser and the library catalog
+/// both read a header's optional ports through this.
+pub(crate) fn read_subckt_optional_ports(
+    fields: &[String],
+    idx: &mut usize,
+    expression_dialect: ExpressionDialect,
+    optional_ports: &mut Vec<(String, String)>,
+) -> Result<(), String> {
+    while let Some(field) = fields.get(*idx) {
+        if is_subckt_params_marker(field, expression_dialect) {
+            break;
+        }
+        let next = fields
+            .get(*idx + 1)
+            .map(String::as_str)
+            .filter(|next| !is_subckt_params_marker(next, expression_dialect));
+        let (port, default, used) = match field.split_once('=') {
+            Some((port, "")) => (port, next.unwrap_or(""), 2),
+            Some((port, default)) => (port, default, 1),
+            None => match next {
+                Some("=") => (
+                    field.as_str(),
+                    fields.get(*idx + 2).map_or("", String::as_str),
+                    3,
+                ),
+                Some(next) if next.starts_with('=') => (field.as_str(), &next[1..], 2),
+                _ => (field.as_str(), "", 1),
+            },
+        };
+        let (port, default) = (port.trim(), default.trim());
+        if port.is_empty() || default.is_empty() {
+            return Err(format!(
+                "OPTIONAL: in a .SUBCKT line takes <port>=<default node> pairs, but found '{field}'"
+            ));
+        }
+        optional_ports.push((port.to_string(), default.to_string()));
+        *idx += used;
+    }
+    Ok(())
+}
+
+/// [`read_subckt_optional_ports`] for a deck line: its ports in upper case,
+/// as every formal port is.
 fn parse_subckt_optional_ports(
     fields: &[String],
     idx: &mut usize,
@@ -11697,31 +11741,15 @@ fn parse_subckt_optional_ports(
     line_num: usize,
     optional_ports: &mut Vec<(String, String)>,
 ) -> Result<(), ParseError> {
-    while let Some(field) = fields.get(*idx) {
-        if is_subckt_params_marker(field, expression_dialect) {
-            break;
-        }
-        let (port, default) = if let Some((port, default)) = field.split_once('=') {
-            *idx += 1;
-            (port, default)
-        } else if matches!(fields.get(*idx + 1).map(String::as_str), Some("=")) {
-            *idx += 3;
-            (
-                field.as_str(),
-                fields.get(*idx - 1).map_or("", String::as_str),
-            )
-        } else {
-            (field.as_str(), "")
-        };
-        if port.is_empty() || default.is_empty() {
-            return Err(ParseError::Syntax {
-                line: line_num,
-                message: format!(
-                    "OPTIONAL: in a .SUBCKT line takes <port>=<default node> pairs, but found '{field}'"
-                ),
-            });
-        }
-        optional_ports.push((port.to_ascii_uppercase(), default.to_string()));
+    let first = optional_ports.len();
+    read_subckt_optional_ports(fields, idx, expression_dialect, optional_ports).map_err(
+        |message| ParseError::Syntax {
+            line: line_num,
+            message,
+        },
+    )?;
+    for (port, _) in &mut optional_ports[first..] {
+        *port = port.to_ascii_uppercase();
     }
     Ok(())
 }

@@ -210,6 +210,9 @@ pub struct ParsedSubcircuit {
     pub name: String,
     /// Pin names in order
     pub pins: Vec<String>,
+    /// PSpice `OPTIONAL:` pins, after `pins`, each with the node an instance
+    /// that leaves it out takes: `("DPWR", "$G_DPWR")`.
+    pub optional_pins: Vec<(String, String)>,
     /// Parameters with default values
     pub parameters: HashMap<String, f64>,
     /// Exact source tokens for every parameter default, including expressions
@@ -251,6 +254,7 @@ impl ParsedSubcircuit {
         Self {
             name: name.into(),
             pins,
+            optional_pins: Vec::new(),
             parameters: HashMap::new(),
             parameter_defaults: HashMap::new(),
             content: String::new(),
@@ -1303,21 +1307,24 @@ impl LibParser {
             }
         }
 
-        let mut optional_mode = false;
+        let mut optional_pins = Vec::new();
         while index < fields.len() {
             let field = fields[index].as_str();
             if super::parser::is_subcircuit_params_marker(field) {
-                optional_mode = false;
                 index += 1;
                 continue;
             }
             if super::parser::is_subcircuit_optional_marker(field) {
-                optional_mode = true;
                 index += 1;
-                continue;
-            }
-            if optional_mode {
-                index += 1;
+                // The deck parser's reading, so a catalog part's optional
+                // pins are the ones a deck instantiating it binds.
+                crate::netlist::read_subckt_optional_ports(
+                    &fields,
+                    &mut index,
+                    crate::config::ExpressionDialect::Ngspice,
+                    &mut optional_pins,
+                )
+                .map_err(|message| format!(".subckt '{name}': {message}"))?;
                 continue;
             }
 
@@ -1350,6 +1357,7 @@ impl LibParser {
         }
 
         let mut subckt = ParsedSubcircuit::new(name, pins);
+        subckt.optional_pins = optional_pins;
         subckt.parameters = params;
         subckt.parameter_defaults = parameter_defaults;
         subckt.source_line = Some(line_number);
@@ -2469,6 +2477,51 @@ c1 a b {local*1p}\n\
             "OPTIONAL terminal defaults are not ordinary subcircuit parameters"
         );
         assert!(!subcircuit.parameters.contains_key("substrate"));
+        assert_eq!(
+            subcircuit.optional_pins,
+            [("substrate".to_string(), "0".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_pspice_part_lists_its_optional_pins_with_their_default_nodes() {
+        let mut parser = LibParser::new(".");
+        let result = parser.parse_string(
+            ".subckt 7404 A Y\n\
+             + optional: DPWR=$G_DPWR DGND = $G_DGND\n\
+             + params: MNTYMXDLY=0\n\
+             U1 inv DPWR DGND A Y D0_GATE IO_STD MNTYMXDLY={MNTYMXDLY}\n\
+             .ends 7404\n",
+        );
+
+        assert!(result.is_ok(), "{:?}", result.errors);
+        let part = result.top_level_subcircuits.first().expect("one part");
+        assert_eq!(part.pins, ["A", "Y"]);
+        assert_eq!(
+            part.optional_pins,
+            [
+                ("DPWR".to_string(), "$G_DPWR".to_string()),
+                ("DGND".to_string(), "$G_DGND".to_string()),
+            ]
+        );
+        assert_eq!(
+            part.parameter_defaults.get("MNTYMXDLY").map(String::as_str),
+            Some("0")
+        );
+    }
+
+    #[test]
+    fn an_optional_pin_without_a_default_node_is_reported() {
+        let mut parser = LibParser::new(".");
+        let result =
+            parser.parse_string(".subckt 7404 A Y optional: DPWR DGND=$G_DGND\n.ends 7404\n");
+
+        assert!(
+            result.errors.iter().any(|error| format!("{error:?}")
+                .contains("takes <port>=<default node> pairs, but found 'DPWR'")),
+            "{:?}",
+            result.errors
+        );
     }
 
     #[test]
