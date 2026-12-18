@@ -1536,8 +1536,7 @@ fn d_flip_flop_takes_d_on_the_rising_clock_and_presets_and_clears_at_either_leve
     // Rising clock edges at 1, 2, 3, 4 and 5 us; D is high for the edges at
     // 2 and 3 us. X1 and X2 only clock, with preset and clear held inactive
     // at either level. X3 and X4 are cleared from 2.2 to 2.4 us and preset
-    // from 4.2 to 4.4 us, active high and active low; X5 has both held
-    // active at once from 2.2 to 2.4 us, where clear wins. Each change lands
+    // from 4.2 to 4.4 us, active high and active low. Each change lands
     // 10 ns after its cause and slews 5 ns, so every sample is at least
     // 85 ns past one.
     let deck = "* d flip-flop
@@ -1553,7 +1552,6 @@ X1 d clk lo lo q1 qb1 RSPICE_FN_DFF
 X2 d clk hi hi q2 qb2 RSPICE_FN_DFF PCLEVEL=0
 X3 d clk preh clrh q3 qb3 RSPICE_FN_DFF
 X4 d clk prel clrl q4 qb4 RSPICE_FN_DFF PCLEVEL=0
-X5 d clk clrh clrh q5 qb5 RSPICE_FN_DFF
 .end
 ";
     let tran = transient(deck, 6e-6, 1e-9);
@@ -1582,7 +1580,6 @@ X5 d clk clrh clrh q5 qb5 RSPICE_FN_DFF
             .map(|&(at, high)| (at, !high))
             .collect::<Vec<_>>()
     };
-    let both: &[(f64, bool)] = &[(2.1e-6, true), (2.3e-6, false), (2.6e-6, false)];
     let (clocked_b, asynchronous_b) = (complement(clocked), complement(asynchronous));
     assert_states(
         &tran,
@@ -1595,7 +1592,48 @@ X5 d clk clrh clrh q5 qb5 RSPICE_FN_DFF
             ("q4", asynchronous),
             ("qb3", &asynchronous_b),
             ("qb4", &asynchronous_b),
-            ("q5", both),
+        ],
+    );
+}
+
+#[test]
+fn d_flip_flop_preset_and_clear_together_drive_both_outputs_high_and_the_last_released_decides() {
+    // As a 74HC74's (active low) and a CD4013's (active high) outputs do.
+    // The clock's edge at 2 us takes Q high, and the next is at 3 us. X1 and
+    // X2 have preset and clear active together from 2.2 to 2.4 us, active
+    // high and active low, and released at the same instant they leave Q
+    // low. X3 is cleared from 2.2 to 2.4 us and preset from 2.3 to 2.5 us,
+    // so clear is released first and leaves Q high; X4 is preset first and
+    // cleared second, and is left low. Each change lands 10 ns after its
+    // cause and slews 5 ns, and every sample is at least 49 ns past a cause.
+    let deck = "* d flip-flop, preset and clear together
+VC clk 0 PULSE(0 5 1u 1n 1n 0.5u 1u)
+VD d 0 PWL(0 0 1.7u 0 1.701u 5 3.7u 5 3.701u 0)
+VFH first 0 PULSE(0 5 2.2u 1n 1n 0.2u 10u)
+VSH second 0 PULSE(0 5 2.3u 1n 1n 0.2u 10u)
+VFL firstl 0 PULSE(5 0 2.2u 1n 1n 0.2u 10u)
+X1 d clk first first q1 qb1 RSPICE_FN_DFF
+X2 d clk firstl firstl q2 qb2 RSPICE_FN_DFF PCLEVEL=0
+X3 d clk second first q3 qb3 RSPICE_FN_DFF
+X4 d clk first second q4 qb4 RSPICE_FN_DFF
+.end
+";
+    let tran = transient(deck, 3e-6, 1e-9);
+    let together: &[(f64, bool)] = &[(2.1e-6, true), (2.3e-6, true), (2.6e-6, false)];
+    let together_b: &[(f64, bool)] = &[(2.1e-6, false), (2.3e-6, true), (2.6e-6, true)];
+    let at = [2.1e-6, 2.25e-6, 2.35e-6, 2.45e-6, 2.6e-6];
+    let states = |levels: [bool; 5]| at.into_iter().zip(levels).collect::<Vec<_>>();
+    assert_states(
+        &tran,
+        &[
+            ("q1", together),
+            ("qb1", together_b),
+            ("q2", together),
+            ("qb2", together_b),
+            ("q3", &states([true, false, true, true, true])),
+            ("qb3", &states([false, true, true, false, false])),
+            ("q4", &states([true, true, true, false, false])),
+            ("qb4", &states([false, false, true, true, true])),
         ],
     );
 }

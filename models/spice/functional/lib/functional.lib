@@ -192,19 +192,30 @@ ROFF Y 0 1G
 .ends RSPICE_FN_TRISTATE
 
 * D flip-flop. Pins: D CLK PRE CLR Q QB.
-* Q takes D on each rising CLK edge; while PRE or CLR is active it is held
-* high or low, CLR first, and QB is its complement. PRE and CLR are active
-* high with PCLEVEL=1 and active low with PCLEVEL=0: an active-low pin is read
-* reflected about VTH, so it is active at or below VTH. Q starts in the state
-* IC names (0 low, 1 high) and holds it through the operating point.
+* Q takes D on each rising CLK edge and QB is its complement. While PRE is
+* active Q is held high, and while CLR is active it is held low. While both
+* are active Q and QB are both high, as a 74HC74's and a CD4013's are, and
+* the one released last decides the state they leave: released before PRE,
+* CLR leaves Q high, and released after it, low. Released at the same
+* instant, they leave Q low, because the flip-flop keeps CLR's state while
+* both are held. PRE and CLR are active high with PCLEVEL=1 and active low
+* with PCLEVEL=0: an active-low pin is read reflected about VTH, so it is
+* active at or below VTH. Q starts in the state IC names (0 low, 1 high) and
+* holds it through the operating point. The flip-flop and the gate that
+* finds both pins active switch between VTH-1 and VTH+1 at once, so only the
+* gates driving Q and QB add TD and the edges.
 .subckt RSPICE_FN_DFF D CLK PRE CLR Q QB VHIGH=5 VLOW=0 VTH={(VHIGH+VLOW)/2} TD=10n TRISE=5n
 + TFALL=5n ROUT=50 IC=0 PCLEVEL=1
 EPR NPR 0 PRE 0 {2*PCLEVEL-1}
 VPR NPRE NPR {2*VTH*(1-PCLEVEL)}
 ECL NCL 0 CLR 0 {2*PCLEVEL-1}
 VCL NCLR NCL {2*VTH*(1-PCLEVEL)}
-A1 D 0 CLK NPRE NCLR QB Q 0 DFLOP VHIGH={VHIGH} VLOW={VLOW} REF={VTH} TD={TD}
-+ TRISE={TRISE} TFALL={TFALL} ROUT={ROUT} IC={IC}
+A1 D 0 CLK NPRE NCLR NQB NQ 0 DFLOP VHIGH={VTH+1} VLOW={VTH-1} REF={VTH} IC={IC}
+A2 NPRE NCLR 0 0 0 0 NB 0 AND VHIGH={VTH+1} VLOW={VTH-1} REF={VTH} IC=0
+A3 NQ NB 0 0 0 0 Q 0 OR VHIGH={VHIGH} VLOW={VLOW} REF={VTH} TD={TD} TRISE={TRISE}
++ TFALL={TFALL} ROUT={ROUT}
+A4 NQB NB 0 0 0 0 QB 0 OR VHIGH={VHIGH} VLOW={VLOW} REF={VTH} TD={TD} TRISE={TRISE}
++ TFALL={TFALL} ROUT={ROUT}
 .ends RSPICE_FN_DFF
 
 * SR latch. Pins: S R Q QB.
