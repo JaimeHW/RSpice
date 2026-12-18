@@ -1218,6 +1218,165 @@ fn schmitt_trigger_driven_by_a_sine_reaches_the_steady_state_of_a_long_transient
     }
 }
 
+/// The mean of `wave` over the period from `from`, by the trapezoid between
+/// its points and where the period cuts them.
+fn mean_in_period(time: &[f64], wave: &[f64], from: f64, period: f64) -> f64 {
+    let to = from + period;
+    let at = |index: usize, t: f64| {
+        wave[index - 1]
+            + (wave[index] - wave[index - 1]) * (t - time[index - 1])
+                / (time[index] - time[index - 1])
+    };
+    let mut area = 0.0;
+    for index in 1..time.len() {
+        let (lo, hi) = (time[index - 1].max(from), time[index].min(to));
+        if hi > lo {
+            area += 0.5 * (at(index, lo) + at(index, hi)) * (hi - lo);
+        }
+    }
+    area / period
+}
+
+/// A buck under peak current control: a 100 kHz clock sets an SR flip-flop
+/// that closes the switch, and a comparator on the sensed inductor current
+/// resets it at 2 A.
+const CURRENT_MODE_BUCK: &str = "* current-mode buck
+VIN in 0 12
+VCC vcc 0 5
+VCLK clk 0 PULSE(0 5 0 1n 1n 100n 10u)
+VCTL vc 0 1.0
+S1 in s1 q 0 swmod
+.model swmod sw vt=2.5 ron=10m roff=10meg
+RSENSE s1 sw 10m
+ECS cs 0 s1 sw 50
+D1 0 sw dmod
+.model dmod d is=1e-12 rs=5m
+L1 sw out 47u
+C1 out 0 22u
+RL out 0 2
+X1 cs vc vcc 0 rst RSPICE_FN_COMPARATOR
+A1 clk rst 0 0 0 0 q 0 SRFLOP VHIGH=5 VLOW=0
+.end
+";
+
+/// Event shooting carries the comparator and the flip-flop through the
+/// buck's period, and the orbit's mean output is where a hundred periods of
+/// transient settle, to the transient's own error.
+#[test]
+fn a_current_mode_buck_reaches_the_steady_state_of_a_long_transient() {
+    let period = 1e-5;
+    let analysis = Engine::default()
+        .run_pss(
+            &parse(CURRENT_MODE_BUCK),
+            rspice_core::analysis::PssConfig::new(1e5).with_tstab(20.0 * period),
+        )
+        .unwrap_or_else(|error| panic!("PSS solves: {error}"));
+    let result = &analysis.result;
+    let out = result
+        .node_names
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case("out"))
+        .expect("out solved");
+    let orbit = mean_in_period(
+        &result.time,
+        &result.waveforms[out].values,
+        result.time[0],
+        period,
+    );
+    // A hundred periods of transient: the mean output over its last period
+    // and over the one before it.
+    let settled = |step: f64| {
+        let tran = transient(CURRENT_MODE_BUCK, 100.0 * period, step);
+        let out = waveform(&tran, "out");
+        let mean = |from: f64| mean_in_period(&tran.time, out, from, period);
+        (mean(99.0 * period), mean(98.0 * period))
+    };
+    let ((coarse, _), (fine, earlier)) = (settled(5e-8), settled(2.5e-8));
+    // The transient's error at the finer step is at most the change halving
+    // made, as it falls at least as fast as the step: halving on to 1.25e-8
+    // and 6.25e-9 shrank that change 2.1 and then 4.9 times. The output
+    // settles by e in 41 us, and after a hundred periods the last one still
+    // moves by about 3e-11 V, which the bound takes as its distance from the
+    // settled orbit.
+    let bound = (coarse - fine).abs() + (fine - earlier).abs();
+    assert!(
+        (orbit - fine).abs() <= bound,
+        "the mean output is {orbit:.9} V over the PSS period and {fine:.9} V over the \
+         transient's ({coarse:.9} V at twice the step): {:e} V apart, more than {bound:e} V",
+        (orbit - fine).abs()
+    );
+}
+
+/// A 555 monostable a 10 kHz pulse train retriggers: each trigger starts an
+/// output pulse that ends when 10 kOhm has charged 4.7 nF to the threshold.
+const MONOSTABLE_555: &str = "* 555 monostable retriggered by a pulse train
+VCC vcc 0 5
+VTRIG trig 0 PULSE(5 0 0 10n 10n 1u 100u)
+RA vcc thr 10k
+CT thr 0 4.7n
+X1 trig thr vcc out thr ctrl vcc 0 RSPICE_FN_555
+CC ctrl 0 10n
+RLOAD out 0 10k
+.end
+";
+
+/// Event shooting carries the 555's comparators, latch and discharge
+/// through the period, and the orbit's output pulse ends, and averages,
+/// where five periods of transient settle, to the transient's own error.
+#[test]
+fn a_555_monostable_reaches_the_steady_state_of_a_long_transient() {
+    let period = 1e-4;
+    let analysis = Engine::default()
+        .run_pss(
+            &parse(MONOSTABLE_555),
+            rspice_core::analysis::PssConfig::new(1e4).with_tstab(5.0 * period),
+        )
+        .unwrap_or_else(|error| panic!("PSS solves: {error}"));
+    let result = &analysis.result;
+    let out = result
+        .node_names
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case("out"))
+        .expect("out solved");
+    let (time, values) = (&result.time, &result.waveforms[out].values);
+    let orbit = (
+        edges_in_period(time, values, 2.5, time[0], period).0,
+        mean_in_period(time, values, time[0], period),
+    );
+    // Five periods of transient: the pulse's end and the mean output over
+    // its last period and over the one before it.
+    let settled = |step: f64| {
+        let tran = transient(MONOSTABLE_555, 5.0 * period, step);
+        let out = waveform(&tran, "out");
+        let read = |from: f64| {
+            (
+                edges_in_period(&tran.time, out, 2.5, from, period).0,
+                mean_in_period(&tran.time, out, from, period),
+            )
+        };
+        (read(4.0 * period), read(3.0 * period))
+    };
+    let ((coarse, _), (fine, earlier)) = (settled(1e-6), settled(5e-7));
+    // The transient's error at the finer step is at most the change halving
+    // made, as it falls at least as fast as the step: halving on to 2.5e-7
+    // shrank the pulse end's change and the mean's 3.7 times, the
+    // trapezoid's second order. What the last period still moved by is its
+    // distance from the settled orbit.
+    for (what, unit, orbit, coarse, fine, earlier) in [
+        ("pulse ends", "s", orbit.0, coarse.0, fine.0, earlier.0),
+        ("mean output is", "V", orbit.1, coarse.1, fine.1, earlier.1),
+    ] {
+        let bound = (coarse - fine).abs() + (fine - earlier).abs();
+        assert!(
+            (orbit - fine).abs() <= bound,
+            "the {what} {orbit:.9e} {unit} in the PSS period and {fine:.9e} {unit} in the \
+             transient's ({coarse:.9e} {unit} at twice the step): {:e} {unit} apart, more \
+             than {bound:e} {unit}",
+            (orbit - fine).abs()
+        );
+    }
+}
+
 /// An SR latch the clock sets every 10 us, which an RC behind it resets
 /// through a Schmitt trigger: the RC charges toward 1 V until the trigger
 /// trips at 0.55 V, and the trigger's edge, 20 ns later and half through its
